@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { verifyStandaloneRuntime } from "./compat-standalone-runtime.mjs";
 import {
   loadAutomation,
   readIdentity,
@@ -139,6 +140,7 @@ run("npm", ["install", "--omit=dev", "--ignore-scripts", "--legacy-peer-deps"], 
   cwd: consumer,
   env,
 });
+verifyStandaloneRuntime(consumer, env);
 for (const name of [
   "@earendil-works/pi-ai",
   "@earendil-works/pi-coding-agent",
