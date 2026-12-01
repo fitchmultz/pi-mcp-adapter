@@ -7,6 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import MiniSearch from "minisearch";
@@ -606,9 +607,11 @@ const exportedSessionSchema = z.object({
 /** The cards Pi pre-rendered into an exported page, by tool call id. */
 async function exportedCards(path: string) {
   const page = new JSDOM(await readFile(path, "utf8"));
-  const data = page.window.document.querySelector("#session-data")?.textContent ?? "";
-  return exportedSessionSchema.parse(JSON.parse(Buffer.from(data, "base64").toString("utf8")))
-    .renderedTools;
+  const dataEl = page.window.document.querySelector("#session-data");
+  const rawBytes = Buffer.from(dataEl?.textContent ?? "", "base64");
+  const jsonBytes =
+    dataEl?.getAttribute("data-encoding") === "gzip" ? gunzipSync(rawBytes) : rawBytes;
+  return exportedSessionSchema.parse(JSON.parse(jsonBytes.toString("utf8"))).renderedTools;
 }
 
 function htmlRows(html: string | undefined): string[] {
