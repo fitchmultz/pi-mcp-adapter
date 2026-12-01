@@ -62,6 +62,58 @@ describe("SDK subpath packaging guarantees", () => {
     ).toBe(false);
   });
 
+  it("imports built @fitchmultz/pi-mcp-adapter/runtime in a cold Node process without optional host peers", () => {
+    const distRuntimeUrl = pathToFileURL(resolve("dist/public-runtime.js")).href;
+    const root = mkdtempSync(join(tmpdir(), "pi-mcp-sdk-standalone-runtime-"));
+    tempRoots.push(root);
+    const loaderScript = `
+      import { registerHooks } from "node:module";
+      const forbidden = [
+        "@earendil-works/pi-ai",
+        "@earendil-works/pi-coding-agent",
+        "@earendil-works/pi-tui",
+        "typebox",
+      ];
+      const loaded = [];
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          loaded.push(specifier);
+          if (forbidden.some((pkg) => specifier === pkg || specifier.startsWith(pkg + "/"))) {
+            throw new Error("Unexpected optional host peer import: " + specifier);
+          }
+          return nextResolve(specifier, context);
+        },
+      });
+      const mod = await import(${JSON.stringify(distRuntimeUrl)});
+      const oauth = mod.createOAuthRuntime();
+      const mgr = new mod.McpServerManager(${JSON.stringify(root)});
+      mgr.setOAuthRuntime(oauth);
+      await mgr.closeAll();
+      await mod.shutdownOAuth(oauth);
+      console.log(JSON.stringify({ exports: Object.keys(mod).sort(), loaded }));
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", loaderScript], {
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const parsed = z
+      .object({
+        exports: z.array(z.string()),
+        loaded: z.array(z.string()),
+      })
+      .parse(JSON.parse(result.stdout));
+    expect(parsed.exports).toContain("McpServerManager");
+    expect(parsed.exports).toContain("createOAuthRuntime");
+    expect(
+      parsed.loaded.some(
+        (specifier) =>
+          specifier === "typebox" ||
+          specifier.startsWith("typebox/") ||
+          specifier.startsWith("@earendil-works/pi-"),
+      ),
+    ).toBe(false);
+  });
+
   it("exports loadMcpConfig, getMcpDiscoverySummary, and getServerProvenance from /runtime", () => {
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-sdk-runtime-"));
     tempRoots.push(root);

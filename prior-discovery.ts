@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
 import type { Client, PriorDiscovery } from "@modelcontextprotocol/client";
 import type { CachedPriorDiscovery, ServerDefinition } from "./types.ts";
-import { CACHE_MAX_AGE_MS } from "./metadata-cache-format.ts";
+import { CACHE_MAX_AGE_MS } from "./metadata-cache-constants.ts";
 import {
   hasServerUrl,
   interpolateEnvRecord,

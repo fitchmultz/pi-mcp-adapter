@@ -19,6 +19,7 @@ import { pathToFileURL } from "node:url";
 import { hostCli, hostIndex, hostRoot } from "./compat-host.mjs";
 import { cliObservationSchema, packResultSchema } from "./compat-consumer-results.mjs";
 import { verifyNativeTools } from "./compat-native-tools.mjs";
+import { verifyStandaloneRuntime } from "./compat-standalone-runtime.mjs";
 import { verifyCommands } from "./native-compat/commands.ts";
 
 const root = mkdtempSync(join(tmpdir(), "mcp-package-"));
@@ -95,6 +96,7 @@ function installConsumer(npm) {
     }),
   );
   run(npm, ["install", "--omit=dev", "--no-audit", "--no-fund"], consumer);
+  verifyStandaloneRuntime(consumer, env);
   // Ordinary ESM consumers supply peers from the exact host graph, not private runtime copies.
   linkHostPeers(consumer);
   return join(consumer, "node_modules", "@fitchmultz", "pi-mcp-adapter");
