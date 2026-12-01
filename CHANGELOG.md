@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.71 - 2026-12-01
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Fix standalone /runtime startup without optional TypeBox peer (MCP-217) (#308) ([e0434eb](https://github.com/fitchmultz/pi-mcp-adapter/commit/e0434eb08b003b722369896dd7ad4e9866d1bec6))
+
+### What's Changed
+
+- Fix standalone /runtime startup without optional TypeBox peer (MCP-217) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/308
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.70...v8.0.71
+
 ## 8.0.70 - 2026-11-28
 
 <!-- npm-release:unreleased:start -->
