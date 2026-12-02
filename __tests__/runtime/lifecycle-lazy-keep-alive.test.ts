@@ -83,7 +83,21 @@ describe("lazy-keep-alive lifecycle", () => {
 
   it("consumes health-check rejections without an unhandled rejection", async () => {
     vi.useFakeTimers();
-    lifecycle.registerServer("srv", makeDefinition("lazy"), { idleTimeout: 1 });
+    const lazyDef = makeDefinition("lazy");
+    const lazyConnection: ServerConnection = {
+      client: new Client({ name: "lazy-test", version: "1" }),
+      transport: InMemoryTransport.createLinkedPair()[0],
+      definition: lazyDef,
+      tools: [],
+      resources: [],
+      prompts: [],
+      lastUsedAt: Date.now() - 60_000,
+      status: "connected",
+    };
+    lifecycle.registerServer("srv", lazyDef, { idleTimeout: 1 });
+    vi.spyOn(manager, "getConnection").mockImplementation((name) =>
+      name === "srv" ? lazyConnection : undefined,
+    );
     vi.spyOn(manager, "isIdle").mockReturnValue(true);
     vi.spyOn(manager, "close").mockRejectedValueOnce(
       new Error("idle close failed \u001b]52;c;secret\u0007"),
@@ -239,9 +253,25 @@ describe("lazy-keep-alive lifecycle", () => {
     };
     let fastConnected = false;
     let lazyIdle = true;
-    vi.spyOn(manager, "getConnection").mockImplementation((name) =>
-      name === "fast" && fastConnected ? fastConnection : undefined,
-    );
+    const lazyConnection: ServerConnection = {
+      client: new Client({ name: "lazy-test", version: "1" }),
+      transport: InMemoryTransport.createLinkedPair()[0],
+      definition: lazyDef,
+      tools: [],
+      resources: [],
+      prompts: [],
+      lastUsedAt: Date.now() - 60_000,
+      status: "connected",
+    };
+    vi.spyOn(manager, "getConnection").mockImplementation((name) => {
+      if (name === "fast" && fastConnected) {
+        return fastConnection;
+      }
+      if (name === "lazy") {
+        return lazyConnection;
+      }
+      return;
+    });
     const connect = vi.spyOn(manager, "connect").mockImplementation(async (name) => {
       if (name === "hung") {
         return hungGate.promise;

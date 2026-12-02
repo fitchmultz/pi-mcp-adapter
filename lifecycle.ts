@@ -27,7 +27,7 @@ export class McpLifecycleManager {
   private readonly activeReconnects = new Map<string, Promise<void>>();
   private readonly activeIdleCloses = new Map<string, Promise<void>>();
   private readonly keepAliveCheckDeadlines = new Map<string, number>();
-  private readonly idleCheckDeadlines = new Map<string, number>();
+  private readonly idleDeferralDeadlines = new Map<string, number>();
   private globalIdleTimeout = 10 * 60 * 1000;
   private healthCheckIntervalMs = DEFAULT_HEALTH_CHECK_INTERVAL_MS;
   private healthCheckTimer: NodeJS.Timeout | undefined;
@@ -87,7 +87,7 @@ export class McpLifecycleManager {
     } else {
       this.serverSettings.delete(name);
     }
-    this.idleCheckDeadlines.delete(name);
+    this.idleDeferralDeadlines.delete(name);
     this.scheduleNextTick();
   }
 
@@ -96,13 +96,13 @@ export class McpLifecycleManager {
     this.keepAliveServers.delete(name);
     this.serverSettings.delete(name);
     this.keepAliveCheckDeadlines.delete(name);
-    this.idleCheckDeadlines.delete(name);
+    this.idleDeferralDeadlines.delete(name);
     this.scheduleNextTick();
   }
 
   setGlobalIdleTimeout(minutes: number): void {
     this.globalIdleTimeout = minutes * 60 * 1000;
-    this.idleCheckDeadlines.clear();
+    this.idleDeferralDeadlines.clear();
     this.scheduleNextTick();
   }
 
@@ -143,7 +143,7 @@ export class McpLifecycleManager {
     this.healthCheckTimer = undefined;
     this.healthSignal = undefined;
     this.keepAliveCheckDeadlines.clear();
-    this.idleCheckDeadlines.clear();
+    this.idleDeferralDeadlines.clear();
     this.manager.setConnectionChangeListener(undefined);
     this.removeHealthAbortListener?.();
     this.removeHealthAbortListener = undefined;
@@ -228,31 +228,28 @@ export class McpLifecycleManager {
 
   private idleDelay(name: string, now: number): number | undefined {
     if (this.keepAliveServers.has(name) || this.activeIdleCloses.has(name)) {
-      this.idleCheckDeadlines.delete(name);
+      this.idleDeferralDeadlines.delete(name);
       return undefined;
     }
     const timeout = this.getIdleTimeout(name);
     if (timeout <= 0) {
-      this.idleCheckDeadlines.delete(name);
+      this.idleDeferralDeadlines.delete(name);
       return undefined;
     }
     const connection = this.manager.getConnection(name);
     if (connection?.status === "connected") {
       return this.connectedIdleDelay(name, connection.lastUsedAt + timeout, now);
     }
-    if (!connection && this.manager.isIdle(name, timeout)) {
-      return this.anchorDeadline(this.idleCheckDeadlines, name, now);
-    }
-    this.idleCheckDeadlines.delete(name);
+    this.idleDeferralDeadlines.delete(name);
     return undefined;
   }
 
   private connectedIdleDelay(name: string, idleAt: number, now: number): number {
     if (idleAt > now) {
-      this.idleCheckDeadlines.delete(name);
+      this.idleDeferralDeadlines.delete(name);
       return idleAt - now;
     }
-    const deferredUntil = this.idleCheckDeadlines.get(name);
+    const deferredUntil = this.idleDeferralDeadlines.get(name);
     if (deferredUntil !== undefined) {
       return Math.max(0, deferredUntil - now);
     }
@@ -372,9 +369,9 @@ export class McpLifecycleManager {
         this.keepAliveCheckDeadlines.delete(name);
       }
     }
-    for (const [name, deadline] of this.idleCheckDeadlines) {
+    for (const [name, deadline] of this.idleDeferralDeadlines) {
       if (deadline <= now) {
-        this.idleCheckDeadlines.delete(name);
+        this.idleDeferralDeadlines.delete(name);
       }
     }
   }
@@ -390,7 +387,7 @@ export class McpLifecycleManager {
       }
       const connection = this.manager.getConnection(name);
       if (connection?.status === "connected" && connection.lastUsedAt + timeout <= now) {
-        this.idleCheckDeadlines.set(name, now + this.healthCheckIntervalMs);
+        this.idleDeferralDeadlines.set(name, now + this.healthCheckIntervalMs);
       }
     }
   }
@@ -446,7 +443,7 @@ export class McpLifecycleManager {
       this.onIdleShutdown?.(name);
     } catch (error) {
       if (!this.isStopped(signal)) {
-        this.idleCheckDeadlines.set(name, Date.now() + this.healthCheckIntervalMs);
+        this.idleDeferralDeadlines.set(name, Date.now() + this.healthCheckIntervalMs);
       }
       logger.debug(`MCP: Health check failed: ${formatTerminalError(error)}`);
     }
@@ -479,7 +476,7 @@ export class McpLifecycleManager {
     this.activeIdleCloses.clear();
     this.reconnectBackoff.clear();
     this.keepAliveCheckDeadlines.clear();
-    this.idleCheckDeadlines.clear();
+    this.idleDeferralDeadlines.clear();
     this.onReconnect = undefined;
     this.onReconnectFailure = undefined;
     this.onIdleShutdown = undefined;
