@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.72 - 2026-12-02
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Reduce idle MCP work and reuse retained output (MCP-219) (#309) ([1add3f3](https://github.com/fitchmultz/pi-mcp-adapter/commit/1add3f3123e6d87fd8f9c276f1ae65f0b4c8e31d))
+
+### What's Changed
+
+- Reduce idle MCP work and reuse retained output (MCP-219) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/309
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.71...v8.0.72
+
 ## 8.0.71 - 2026-12-01
 
 <!-- npm-release:unreleased:start -->
