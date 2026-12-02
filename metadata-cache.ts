@@ -1,6 +1,17 @@
 // metadata-cache.ts - Persistent MCP metadata cache
-import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, statSync } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+  type BigIntStats,
+} from "node:fs";
 import { dirname } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { getAdapterPath } from "./agent-dir.ts";
 import { StorageLockBusyError, withStorageLock } from "./storage-lock.ts";
 import { hash } from "node:crypto";
@@ -49,8 +60,7 @@ const CACHE_VERSION = 2;
 let snapshot: { path: string; revision: string; cache: MetadataCache | null } | undefined;
 const toolProjections = new WeakMap<ServerCacheEntry, { key: string; metadata: ToolMetadata[] }>();
 
-function cacheRevision(path: string): string {
-  const stat = statSync(path, { bigint: true });
+function cacheRevision(stat: BigIntStats): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 }
 
@@ -83,7 +93,7 @@ export function loadMetadataCache(enabled = true): MetadataCache | null {
   }
   const cachePath = getMetadataCachePath();
   try {
-    const revision = cacheRevision(cachePath);
+    const revision = cacheRevision(statSync(cachePath, { bigint: true }));
     if (snapshot?.path === cachePath && snapshot.revision === revision) {
       return snapshot.cache;
     }
@@ -91,7 +101,9 @@ export function loadMetadataCache(enabled = true): MetadataCache | null {
     const cache = freezeMetadata(projectMetadataCache(raw));
     // A concurrent rename must not associate the old bytes with the new file's revision.
     snapshot =
-      cacheRevision(cachePath) === revision ? { path: cachePath, revision, cache } : undefined;
+      cacheRevision(statSync(cachePath, { bigint: true })) === revision
+        ? { path: cachePath, revision, cache }
+        : undefined;
     return cache;
   } catch {
     snapshot = undefined;
@@ -113,24 +125,33 @@ export function saveMetadataCache(
 
   try {
     withStorageLock(`${cachePath}.lock.sqlite`, () => {
-      const merged = {
-        version: CACHE_VERSION,
-        servers: { ...readExistingServers(cachePath), ...cache.servers },
-      };
-      const protectedServers = new Set([...selectedServers, ...Object.keys(cache.servers)]);
+      const existing = readCacheForSave(cachePath);
+      const existingServers = existing?.envelope.servers ?? {};
+      const incoming = cache.servers;
       const now = Date.now();
-      for (const [name, entry] of Object.entries(merged.servers)) {
-        if (protectedServers.has(name) || !isCacheEntry(entry)) {
-          continue;
+      const { servers, pruned } = mergeCacheServers({
+        existingServers,
+        incoming,
+        selectedServers,
+        now,
+      });
+      if (
+        !pruned &&
+        existing?.envelope.version === CACHE_VERSION &&
+        Object.entries(incoming).every(([name, entry]) =>
+          matchesFreshEntry(existingServers[name], entry, now),
+        )
+      ) {
+        if (snapshot?.path !== cachePath || snapshot.revision !== existing.revision) {
+          snapshot = {
+            path: cachePath,
+            revision: existing.revision,
+            cache: freezeMetadata(projectMetadataCache(existing.envelope)),
+          };
         }
-        if (entry.cachedAt > now || now - entry.cachedAt > CACHE_MAX_AGE_MS) {
-          delete merged.servers[name];
-        }
+        return;
       }
-
-      const tmpPath = `${cachePath}.${process.pid}.tmp`;
-      writeFileSync(tmpPath, JSON.stringify(merged, null, 2), "utf-8");
-      renameSync(tmpPath, cachePath);
+      writeCacheSnapshot(cachePath, { version: CACHE_VERSION, servers });
     });
     return "saved";
   } catch (error) {
@@ -138,6 +159,55 @@ export function saveMetadataCache(
       return "busy";
     }
     throw error;
+  }
+}
+
+function mergeCacheServers(options: {
+  existingServers: Record<string, unknown>;
+  incoming: MetadataCache["servers"];
+  selectedServers: Iterable<string>;
+  now: number;
+}): { servers: Record<string, unknown>; pruned: boolean } {
+  const { existingServers, incoming, selectedServers, now } = options;
+  const servers = { ...existingServers, ...incoming };
+  const protectedServers = new Set([...selectedServers, ...Object.keys(incoming)]);
+  let pruned = false;
+  for (const [name, entry] of Object.entries(servers)) {
+    if (protectedServers.has(name) || !isCacheEntry(entry)) {
+      continue;
+    }
+    if (entry.cachedAt > now || now - entry.cachedAt > CACHE_MAX_AGE_MS) {
+      delete servers[name];
+      pruned = true;
+    }
+  }
+  return { servers, pruned };
+}
+
+function matchesFreshEntry(existing: unknown, incoming: ServerCacheEntry, now: number): boolean {
+  if (!isCacheEntry(existing) || existing.cachedAt > now) {
+    return false;
+  }
+  return (
+    now - existing.cachedAt <= CACHE_MAX_AGE_MS / 2 &&
+    isDeepStrictEqual(existing, { ...incoming, cachedAt: existing.cachedAt })
+  );
+}
+
+function writeCacheSnapshot(cachePath: string, merged: object): void {
+  const serialized = JSON.stringify(merged);
+  // Project the exact persisted data without freezing objects borrowed from callers.
+  const raw: unknown = JSON.parse(serialized);
+  const cache = freezeMetadata(projectMetadataCache(raw));
+  const tmpPath = `${cachePath}.${process.pid}.tmp`;
+  const fd = openSync(tmpPath, "w");
+  try {
+    writeFileSync(fd, serialized, "utf-8");
+    renameSync(tmpPath, cachePath);
+    // Read the renamed file's own revision even if another writer replaces the path.
+    snapshot = { path: cachePath, revision: cacheRevision(fstatSync(fd, { bigint: true })), cache };
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -208,16 +278,20 @@ export function isServerCacheValid(
   return true;
 }
 
-function readExistingServers(path: string): Record<string, unknown> {
+function readCacheForSave(
+  path: string,
+): { revision: string; envelope: NonNullable<ReturnType<typeof readCacheEnvelope>> } | undefined {
   try {
-    if (existsSync(path)) {
-      const raw: unknown = JSON.parse(readFileSync(path, "utf-8"));
-      return readCacheEnvelope(raw)?.servers ?? {};
+    const revision = cacheRevision(statSync(path, { bigint: true }));
+    const raw: unknown = JSON.parse(readFileSync(path, "utf-8"));
+    const envelope = readCacheEnvelope(raw);
+    if (envelope) {
+      return { revision, envelope };
     }
   } catch {
     // Malformed cache envelopes do not prevent a fresh cache write.
   }
-  return {};
+  return undefined;
 }
 
 export function parseDirectToolSelectors(selectors: string[]): {

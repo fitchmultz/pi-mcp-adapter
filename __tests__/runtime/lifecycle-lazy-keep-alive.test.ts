@@ -69,7 +69,7 @@ describe("lazy-keep-alive lifecycle", () => {
     vi.useRealTimers();
   });
 
-  it("does not install a health interval for an already-aborted signal", async () => {
+  it("does not install a health timer for an already-aborted signal", async () => {
     vi.useFakeTimers();
     const connect = vi.spyOn(manager, "connect");
     lifecycle.markKeepAlive("srv", makeDefinition("keep-alive"));
@@ -333,27 +333,28 @@ describe("lazy-keep-alive lifecycle", () => {
     expect(connect).toHaveBeenCalledTimes(7);
   });
 
-  it("does not reconnect keep-alive servers while OAuth authorization is pending", async () => {
+  it("keeps reconnect checks at the normal cadence after backoff expires during OAuth", async () => {
     vi.useFakeTimers();
     const definition = makeDefinition("keep-alive");
-    const connection: ServerConnection = {
-      client: new Client({ name: "auth-test", version: "1" }),
-      transport: InMemoryTransport.createLinkedPair()[0],
-      definition,
-      tools: [],
-      resources: [],
-      prompts: [],
-      lastUsedAt: Date.now(),
-      status: "needs-auth",
-    };
-    vi.spyOn(manager, "getConnection").mockReturnValue(connection);
-    const connect = vi.spyOn(manager, "connect");
-    lifecycle = new McpLifecycleManager(manager, (name) => name === "srv");
+    const pendingAuth = vi.fn<() => boolean>().mockReturnValue(false);
+    const connect = vi.spyOn(manager, "connect").mockRejectedValue(new Error("server down"));
+    lifecycle = new McpLifecycleManager(manager, pendingAuth);
     lifecycle.registerServer("srv", definition, { idleTimeout: 0 });
     lifecycle.markKeepAlive("srv", definition);
     lifecycle.startHealthChecks(1000);
     await vi.advanceTimersByTimeAsync(1000);
-    expect(connect).not.toHaveBeenCalled();
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    pendingAuth.mockClear();
+    pendingAuth.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(pendingAuth.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    pendingAuth.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(connect).toHaveBeenCalledTimes(2);
   });
 
   it("never idle-shuts a server registered with idleTimeout 0", async () => {
@@ -366,6 +367,26 @@ describe("lazy-keep-alive lifecycle", () => {
       setTimeout(resolve, 75);
     });
     expect(manager.getConnection("srv")).toBe(connection);
+  });
+
+  it("arms an idle timer only after a lazy server connects", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const definition = makeDefinition("lazy");
+    lifecycle.registerServer("srv", definition, { idleTimeout: 1 });
+    lifecycle.startHealthChecks(1000);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const idle = Promise.withResolvers<string>();
+    lifecycle.setIdleShutdownCallback(idle.resolve);
+    const connection = await manager.connect("srv", definition);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(manager.getConnection("srv")).toBe(connection);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(idle.promise).resolves.toBe("srv");
+    expect(manager.getConnection("srv")).toBeUndefined();
   });
 
   it("idle-shuts a plain lazy server past its timeout", async () => {

@@ -475,6 +475,7 @@ class ConnectionSetup {
     this.client.onclose = () => {
       factory.callbacks.recordStderrTail(name, this.stderr.getTail());
       connection.status = "closed";
+      factory.lifecycle.notifyTransportClosed(name, connection);
     };
     const requestOptions = factory.requestOptions(definition, signal);
     await populateConnectionCatalogs({
