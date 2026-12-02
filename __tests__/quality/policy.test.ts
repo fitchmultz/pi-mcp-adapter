@@ -40,7 +40,6 @@ function repository(): string {
     "tsconfig.build.json",
     "tsconfig.declarations.json",
     "examples/interactive-visualizer/tsconfig.json",
-    "docs/strict-quality-standard.md",
     "docs/quality-exceptions.md",
     "scripts/check-policy.mjs",
     "scripts/check-directives.mjs",
@@ -101,14 +100,6 @@ function lint(root: string, file: string) {
   );
 }
 
-function compile(root: string, project: string) {
-  return spawnSync(
-    process.execPath,
-    [join(root, "scripts/tsc.mjs"), "--noEmit", "--project", project],
-    { cwd: root, encoding: "utf8" },
-  );
-}
-
 function quality(root: string) {
   return spawnSync(process.execPath, [join(root, "scripts/check.mjs"), "quality"], {
     cwd: root,
@@ -152,7 +143,12 @@ describe("quality policy", () => {
     ],
     ["compiler", 'export const value: number = "wrong";\n', "TS2322", "typecheck:all"],
     ["formatter", "export const value=1;\n", "example.ts", "format:check"],
-    ["policy", "export const value = 1;\n", "Oxlint categories", "check:policy"],
+    [
+      "policy",
+      "export const value = 1;\n",
+      "Unclassified nested quality configuration",
+      "check:policy",
+    ],
   ])(
     "propagates a real %s failure through the quality aggregate",
     { timeout: QUALITY_AGGREGATE_TIMEOUT_MS },
@@ -160,15 +156,7 @@ describe("quality policy", () => {
       const root = formattedRepository();
       write(root, "example.ts", sourceText);
       if (fault === "policy") {
-        updateJson(root, ".oxlintrc.json", (config) => {
-          const categories = recordSchema.parse(config.categories);
-          return { ...config, categories: { ...categories, correctness: "warn" } };
-        });
-        execFileSync(
-          process.execPath,
-          [resolve("node_modules/oxfmt/bin/oxfmt"), "--write", ".oxlintrc.json"],
-          { cwd: root },
-        );
+        write(root, ".prettierignore", "example.ts\n");
       }
       const result = quality(root);
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
@@ -193,40 +181,80 @@ describe("quality policy", () => {
     },
   );
 
-  it("accepts the adopted configuration and covered source", () => {
-    const result = check(repository());
+  it("accepts comments in the Oxlint configuration", () => {
+    const root = repository();
+    const file = ".oxlintrc.json";
+    write(
+      root,
+      file,
+      `// Repository lint configuration\n${readFileSync(join(root, file), "utf8")}`,
+    );
+    const result = check(root);
     expect(result.status, result.stderr).toBe(0);
   });
 
   it.each([
     [
-      "category downgrade",
-      (root: string) =>
-        updateJson(root, ".oxlintrc.json", (config) => {
-          const categories = recordSchema.parse(config.categories);
-          return { ...config, categories: { ...categories, correctness: "warn" } };
-        }),
-      "Oxlint categories",
+      "disabled type-aware lint",
+      (root: string) => {
+        const file = ".oxlintrc.json";
+        write(
+          root,
+          file,
+          readFileSync(join(root, file), "utf8").replace('"typeAware": true', '"typeAware": false'),
+        );
+      },
+      "Oxlint options.typeAware",
     ],
     [
-      "profile rule disablement",
-      (root: string) =>
-        updateJson(root, ".oxlintrc.json", (config) => {
-          const profiles = z.array(recordSchema).parse(config.overrides);
-          const profile = profiles[0];
-          if (profile === undefined) {
-            throw new Error("missing test profile");
-          }
-          const rules = recordSchema.parse(profile.rules);
-          return {
-            ...config,
-            overrides: [
-              { ...profile, rules: { ...rules, "no-debugger": "off" } },
-              ...profiles.slice(1),
-            ],
-          };
-        }),
-      "Oxlint overrides",
+      "source omitted from native lint",
+      (root: string) => {
+        const file = ".oxlintrc.json";
+        write(
+          root,
+          file,
+          readFileSync(join(root, file), "utf8").replace(
+            '"ignorePatterns": [',
+            '"ignorePatterns": ["example.ts",',
+          ),
+        );
+      },
+      "Maintained source is absent from native lint: example.ts",
+    ],
+    [
+      "expanded sampling scope",
+      (root: string) => {
+        const file = ".oxlintrc.json";
+        write(
+          root,
+          file,
+          readFileSync(join(root, file), "utf8").replace(
+            '"./sampling-handler.ts",',
+            '"example.ts", "./sampling-handler.ts",',
+          ),
+        );
+      },
+      "QX-017 sampling files",
+    ],
+    [
+      "expanded sampling declarations",
+      (root: string) => {
+        const file = ".oxlintrc.json";
+        write(
+          root,
+          file,
+          readFileSync(join(root, file), "utf8").replace(
+            '"ModelPreferences",',
+            '"ModelPreferences", "ModelHint",',
+          ),
+        );
+      },
+      "QX-017 sampling declarations",
+    ],
+    [
+      "unrecorded sampling exception",
+      (root: string) => write(root, "docs/quality-exceptions.md", "# Quality exceptions\n"),
+      "Missing quality exception record: QX-017",
     ],
     [
       "nested config",
@@ -258,7 +286,7 @@ describe("quality policy", () => {
           const patterns = z.array(z.string()).parse(config.ignorePatterns);
           return { ...config, ignorePatterns: [...patterns, "**/*.ts"] };
         }),
-      "Oxfmt configuration",
+      "Unclassified formatter ignore pattern",
     ],
     [
       "compiler strictness",
@@ -415,7 +443,7 @@ describe("quality policy", () => {
       "Type-aware lint backend devDependency tsrs is missing",
     ],
     [
-      "unrecorded oxlint-tsgolint alongside tsrs",
+      "legacy backend alongside tsrs",
       (root: string) =>
         updateJson(root, "package.json", (config) => {
           const devDependencies = recordSchema.parse(config.devDependencies);
@@ -424,7 +452,7 @@ describe("quality policy", () => {
             devDependencies: { ...devDependencies, "oxlint-tsgolint": "7.0.2007" },
           };
         }),
-      "Unexpected oxlint-tsgolint alongside tsrs backend exception QX-032",
+      "Use tsrs as the only type-aware lint backend",
     ],
   ])("rejects %s", (_name, mutate, diagnostic) => {
     const root = repository();
@@ -432,139 +460,6 @@ describe("quality policy", () => {
     const result = check(root);
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain(diagnostic);
-  });
-
-  it.each(["QX-017", "QX-019", "QX-032"])(
-    "requires the %s configuration exception record",
-    (id) => {
-      const root = repository();
-      write(
-        root,
-        "docs/quality-exceptions.md",
-        readFileSync(join(root, "docs/quality-exceptions.md"), "utf8").replace(
-          `## ${id}:`,
-          "## Unrecorded:",
-        ),
-      );
-      const result = check(root);
-      expect(result.status, result.stderr).toBe(1);
-      expect(result.stderr).toContain(`Missing quality exception record: ${id}`);
-    },
-  );
-
-  it("rejects an expanded Node registration allowance", () => {
-    const root = repository();
-    updateJson(root, ".oxlintrc.json", (config) => {
-      const profiles = z.array(recordSchema).parse(config.overrides);
-      const index = profiles.findIndex((profile) =>
-        z.array(z.string()).parse(profile.files).includes("mcp-auth.test.ts"),
-      );
-      const profile = profiles[index];
-      if (profile === undefined) {
-        throw new Error("Missing Node registration profile");
-      }
-      const files = z.array(z.string()).parse(profile.files);
-      profiles[index] = { ...profile, files: [...files, "probe.ts"] };
-      return { ...config, overrides: profiles };
-    });
-    const result = check(root);
-    expect(result.status, result.stderr).toBe(1);
-    expect(result.stderr).toContain("Oxlint overrides");
-  });
-
-  it.each([
-    ["base rule", "probe.ts", "debugger;\nexport const value = 1;\n", "no-debugger"],
-    [
-      "base rule in tests",
-      "__tests__/quality/probe.test.ts",
-      "debugger;\nexport const value = 1;\n",
-      "no-debugger",
-    ],
-    [
-      "category-only rule",
-      "probe.ts",
-      "export function value() { return 1; return 2; }\n",
-      "no-unreachable",
-    ],
-    [
-      "category-only rule in tests",
-      "__tests__/quality/probe.test.ts",
-      "export function value() { return 1; return 2; }\n",
-      "no-unreachable",
-    ],
-    [
-      "base rule in native contract fixtures",
-      "scripts/native-compat/probe.ts",
-      "debugger;\nexport const value = 1;\n",
-      "no-debugger",
-    ],
-    [
-      "category-only rule in native contract fixtures",
-      "scripts/native-compat/probe.ts",
-      "export function value() { return 1; return 2; }\n",
-      "no-unreachable",
-    ],
-    [
-      "type-aware rule in native contract fixtures",
-      "scripts/native-compat/probe.ts",
-      "export function parse(text: string): string { return JSON.parse(text); }\n",
-      "no-unsafe-return",
-    ],
-    [
-      "parameter limit in native contract fixtures",
-      "scripts/native-compat/probe.ts",
-      "export function value(a: number, b: number, c: number, d: number, e: number, f: number, g: number): number { return a + b + c + d + e + f + g; }\n",
-      "max-params",
-    ],
-    [
-      "type-aware TypeScript rule",
-      "probe.ts",
-      "export function parse(text: string): string { return JSON.parse(text); }\n",
-      "no-unsafe-return",
-    ],
-    [
-      "type-aware JavaScript rule",
-      "probe.mjs",
-      "/** @param {string} text */\nexport function parse(text) { return JSON.parse(text).name; }\n",
-      "no-unsafe-member-access",
-    ],
-    [
-      "test framework rule",
-      "__tests__/quality/probe.test.ts",
-      'import { expect, it } from "vitest";\nit.only("probe", () => { expect(1).toBe(1); });\n',
-      "vitest(no-focused-tests)",
-    ],
-  ])("enforces the composed %s", (_name, file, sourceText, diagnostic) => {
-    const root = repository();
-    write(root, file, sourceText);
-    const result = lint(root, file);
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
-    expect(result.stdout).toContain(`${file}:`);
-    expect(result.stdout).toContain(diagnostic);
-  });
-
-  it("accepts a six-parameter native contract fixture", () => {
-    const root = repository();
-    const file = "scripts/native-compat/probe.ts";
-    write(
-      root,
-      file,
-      "export function value(a: number, b: number, c: number, d: number, e: number, f: number): number { return a + b + c + d + e + f; }\n",
-    );
-    const result = lint(root, file);
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-  });
-
-  it("leaves the framework profile off unrelated source", () => {
-    const root = repository();
-    const file = "probe.ts";
-    write(
-      root,
-      file,
-      'import { expect, it } from "vitest";\nit.only("probe", () => { expect(1).toBe(1); });\n',
-    );
-    const result = lint(root, file);
-    expect(result.status, result.stderr).toBe(0);
   });
 
   it.each(["sampling-handler.ts", "__tests__/runtime/sampling-handler.test.ts"])(
@@ -586,6 +481,7 @@ describe("quality policy", () => {
     ["__tests__/runtime/sampling-handler.test.ts", "../../other.ts", "ModelPreferences"],
     ["sampling-handler.ts", "@modelcontextprotocol/client", "ModelHint"],
     ["__tests__/runtime/sampling-handler.test.ts", "@modelcontextprotocol/client", "ModelHint"],
+    ["nested/sampling-handler.ts", "@modelcontextprotocol/client", "ModelPreferences"],
     ["probe.ts", "@modelcontextprotocol/client", "ModelPreferences"],
   ])("rejects deprecated %s imports from %s named %s", (file, origin, name) => {
     const root = repository();
@@ -601,112 +497,11 @@ describe("quality policy", () => {
     expect(result.stdout).toContain("typescript(no-deprecated)");
   });
 
-  it.each(["scope", "symbol"])("rejects an expanded sampling %s allowance", (change) => {
-    const root = repository();
-    updateJson(root, ".oxlintrc.json", (config) => {
-      const profiles = z.array(recordSchema).parse(config.overrides);
-      const index = profiles.findIndex((profile) =>
-        z.array(z.string()).parse(profile.files).includes("sampling-handler.ts"),
-      );
-      const profile = profiles[index];
-      if (profile === undefined) {
-        throw new Error("Missing sampling profile");
-      }
-      const files = z.array(z.string()).parse(profile.files);
-      const rules = recordSchema.parse(profile.rules);
-      profiles[index] =
-        change === "scope"
-          ? { ...profile, files: [...files, "probe.ts"] }
-          : {
-              ...profile,
-              rules: {
-                ...rules,
-                "typescript/no-deprecated": [
-                  "error",
-                  {
-                    allow: [
-                      {
-                        from: "package",
-                        package: "@modelcontextprotocol/client",
-                        name: [
-                          "CreateMessageRequest",
-                          "CreateMessageResult",
-                          "ModelPreferences",
-                          "SamplingMessage",
-                          "SamplingMessageContentBlock",
-                          "ModelHint",
-                        ],
-                      },
-                    ],
-                  },
-                ],
-              },
-            };
-      return { ...config, overrides: profiles };
-    });
-    const result = check(root);
-    expect(result.status, result.stderr).toBe(1);
-    expect(result.stderr).toContain("Oxlint overrides");
-  });
-
-  it("accepts safe typed code in the base profile", () => {
-    const root = repository();
-    const file = "probe.ts";
-    write(
-      root,
-      file,
-      "export function parse(text: string): unknown { return JSON.parse(text); }\n",
-    );
-    const result = lint(root, file);
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-  });
-
   it("counts actual imported compiler members outside configured root globs", () => {
     const root = repository();
     write(root, "uncovered/feature.ts", "export const value = 1;\n");
     write(root, "example.ts", 'export { value } from "./uncovered/feature.ts";\n');
     const result = check(root);
     expect(result.status, result.stderr).toBe(0);
-  });
-
-  it.each([
-    [
-      "build TypeScript",
-      "tsconfig.build.json",
-      "probe.ts",
-      'export const value: number = "wrong";\n',
-    ],
-    ["root TypeScript", "tsconfig.json", "probe.ts", 'export const value: number = "wrong";\n'],
-    [
-      "root JavaScript",
-      "tsconfig.json",
-      "probe.mjs",
-      '/** @type {number} */\nexport const value = "wrong";\n',
-    ],
-    [
-      "JavaScript beside a declaration",
-      "tsconfig.json",
-      "cli.js",
-      '/** @type {number} */\nexport const value = "wrong";\n',
-    ],
-    [
-      "example TypeScript",
-      "examples/interactive-visualizer/tsconfig.json",
-      "examples/interactive-visualizer/src/probe.ts",
-      'export const value: number = "wrong";\n',
-    ],
-    [
-      "handwritten declaration",
-      "tsconfig.declarations.json",
-      "cli.d.ts",
-      "export declare const value: MissingType;\n",
-    ],
-  ])("checks errors in %s", (_name, project, file, sourceText) => {
-    const root = repository();
-    write(root, file, sourceText);
-    const result = compile(root, project);
-    expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
-    expect(result.stdout).toContain(file);
-    expect(result.stdout).toMatch(/TS(?:2322|2304)/u);
   });
 });

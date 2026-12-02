@@ -435,19 +435,18 @@ function convertAssistantResult(message: AssistantMessage): CreateMessageResult 
   }
 
   const text = message.content
-    .map((block) => {
+    .flatMap((block) => {
       if (block.type === "text") {
-        return block.text;
+        return [block.text];
       }
       if (block.type === "thinking") {
-        return;
+        return [];
       }
       throw new ProtocolError(
         ProtocolErrorCode.InternalError,
         `MCP sampling result ${block.type} content is not supported`,
       );
     })
-    .filter((value): value is string => value !== undefined)
     .join("\n\n")
     .trim();
 

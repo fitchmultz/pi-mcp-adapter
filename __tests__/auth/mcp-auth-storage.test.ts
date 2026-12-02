@@ -474,7 +474,6 @@ describe("OAuth credential-store diagnostics", () => {
         "config.ts",
         "config-contracts.ts",
         "config-diagnostics.ts",
-        "config-diff.ts",
         "config-disabled.ts",
         "config-discovery.ts",
         "config-file.ts",

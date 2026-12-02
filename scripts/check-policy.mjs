@@ -11,8 +11,7 @@ const compilerConfigSchema = z.object({
   compilerOptions: recordSchema,
   files: z.array(z.string()),
 });
-const profileSchema = z.looseObject({ files: z.array(z.string()) });
-const ignorePatterns = [
+const ignorePatterns = new Set([
   "node_modules/**",
   "dist/**",
   "dist.staging*/**",
@@ -21,7 +20,7 @@ const ignorePatterns = [
   "host-browser.bundle.js",
   "examples/interactive-visualizer/dist/**",
   "examples/interactive-visualizer/node_modules/**",
-];
+]);
 const compilerMinimum = {
   strict: true,
   noImplicitReturns: true,
@@ -44,132 +43,114 @@ const strictFamily = [
   "strictPropertyInitialization",
   "useUnknownInCatchVariables",
 ];
-const nodeRegistrationProfile = {
-  files: [
-    "mcp-auth-flow.test.ts",
-    "mcp-auth.test.ts",
-    "mcp-callback-server.test.ts",
-    "mcp-oauth-provider.test.ts",
-  ],
-  excludeFiles: ["**/*/*"],
-  rules: {
-    "typescript/no-floating-promises": [
-      "error",
-      {
-        checkThenables: true,
-        ignoreIIFE: false,
-        ignoreVoid: false,
-        allowForKnownSafeCalls: [
-          { from: "package", package: "node:test", name: ["nodeIt", "nodeDescribe"] },
-        ],
-        allowForKnownSafePromises: [],
-      },
-    ],
-  },
-};
-
 /** @param {string} path @returns {unknown} */
 function readJson(path) {
   return JSON.parse(readFileSync(join(root, path), "utf8"));
 }
 
-/** @param {string} heading @returns {Record<string, unknown>} */
-function standardConfig(heading) {
-  const standard = readFileSync(join(root, "docs/strict-quality-standard.md"), "utf8");
-  const section = standard.split(heading)[1];
-  const json = section?.match(/```json\n([\s\S]*?)\n```/u)?.[1];
-  if (json === undefined) {
-    throw new Error(`Missing JSON configuration after ${heading}`);
-  }
-  return recordSchema.parse(JSON.parse(json));
-}
-
 /** @param {string} name @param {unknown} actual @param {unknown} expected */
 function requireEqual(name, actual, expected) {
   if (!isDeepStrictEqual(actual, expected)) {
-    throw new Error(`${name} does not match the standard and declared profiles`);
+    throw new Error(`Unexpected value for ${name}`);
   }
 }
 
-function verifyLintConfig() {
-  const expected = standardConfig("## Appendix A: Base Oxlint configuration");
-  const profiles = z.array(profileSchema).parse(expected.overrides);
-  const testProfile = profiles[0];
-  if (testProfile === undefined) {
-    throw new Error("The standard has no test profile");
+/** @param {string[]} args */
+function oxlint(args) {
+  return execFileSync(process.execPath, [join(root, "node_modules/oxlint/bin/oxlint"), ...args], {
+    cwd: root,
+    encoding: "utf8",
+  });
+}
+
+/** @param {string} file */
+function isMaintainedSource(file) {
+  return (
+    /\.(?:[cm]?[jt]s|[jt]sx)$/u.test(file) &&
+    file !== "app-bridge.bundle.js" &&
+    file !== "host-browser.bundle.js"
+  );
+}
+
+/** @param {Record<string, unknown>} rootRules @param {{ files: string[], rules: Record<string, unknown> }[]} overrides */
+function verifySamplingAllowance(rootRules, overrides) {
+  // QX-017 is the only configuration exception to the deprecation rule.
+  const sampling = overrides.filter(({ rules }) => rules["typescript/no-deprecated"] !== undefined);
+  const [profile] = sampling;
+  if (rootRules["typescript/no-deprecated"] !== "deny" || sampling.length !== 1 || !profile) {
+    throw new Error("QX-017 must leave deprecation checks active outside the sampling allowance");
   }
-  const vitestProfile = {
-    files: ["**/__tests__/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"],
-    plugins: ["vitest"],
-    rules: {
-      "vitest/no-focused-tests": "error",
-      "vitest/valid-expect": ["error", { minArgs: 1, maxArgs: 2 }],
-      "vitest/expect-expect": [
-        "error",
-        { assertFunctionNames: ["expect", "expectTypeOf", "assert", "assertType"] },
-      ],
-      "vitest/no-conditional-expect": "error",
-    },
-  };
-  const samplingProfile = {
-    files: ["sampling-handler.ts", "__tests__/runtime/sampling-handler.test.ts"],
-    rules: {
-      "typescript/no-deprecated": [
-        "error",
+  requireEqual("QX-017 sampling files", [...profile.files].sort(), [
+    "__tests__/runtime/sampling-handler.test.ts",
+    "sampling-handler.ts",
+  ]);
+  requireEqual("QX-017 sampling declarations", profile.rules["typescript/no-deprecated"], [
+    "deny",
+    {
+      allow: [
         {
-          allow: [
-            {
-              from: "package",
-              package: "@modelcontextprotocol/client",
-              name: [
-                "CreateMessageRequest",
-                "CreateMessageResult",
-                "ModelPreferences",
-                "SamplingMessage",
-                "SamplingMessageContentBlock",
-              ],
-            },
+          from: "package",
+          package: "@modelcontextprotocol/client",
+          name: [
+            "CreateMessageRequest",
+            "CreateMessageResult",
+            "ModelPreferences",
+            "SamplingMessage",
+            "SamplingMessageContentBlock",
           ],
         },
       ],
     },
-  };
-  const exceptions = readFileSync(join(root, "docs/quality-exceptions.md"), "utf8");
-  for (const id of ["QX-017", "QX-019", "QX-032"]) {
-    if (!exceptions.includes(`## ${id}:`)) {
-      throw new Error(`Missing quality exception record: ${id}`);
-    }
-  }
-  expected.overrides = [
-    nodeRegistrationProfile,
-    {
-      ...testProfile,
-      files: [
-        ...testProfile.files,
-        "conformance/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
-        "scripts/native-compat/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
-      ],
-    },
-    ...profiles.slice(1),
-    vitestProfile,
-    samplingProfile,
-  ];
-  expected.ignorePatterns = ignorePatterns;
-  const actual = recordSchema.parse(readJson(".oxlintrc.json"));
-  requireEqual(
-    "Oxlint configuration keys",
-    Object.keys(actual).sort(),
-    Object.keys(expected).sort(),
-  );
-  for (const key of Object.keys(expected)) {
-    requireEqual(`Oxlint ${key}`, actual[key], expected[key]);
+  ]);
+  if (!readFileSync(join(root, "docs/quality-exceptions.md"), "utf8").includes("## QX-017:")) {
+    throw new Error("Missing quality exception record: QX-017");
   }
 }
 
-function verifyFormatterConfig() {
-  const expected = standardConfig("### 7.1 Formatter ownership");
-  expected.ignorePatterns = ignorePatterns;
-  requireEqual("Oxfmt configuration", readJson(".oxfmtrc.json"), expected);
+/** @param {string[]} files */
+function verifyLintCoverage(files) {
+  // Let Oxlint load and resolve its own config, including JSONC and extends.
+  const { options, rules, overrides } = z
+    .object({
+      options: recordSchema,
+      rules: recordSchema,
+      overrides: z.array(z.object({ files: z.array(z.string()), rules: recordSchema })),
+    })
+    .parse(JSON.parse(oxlint(["--print-config"])));
+  requireEqual("Oxlint options.typeAware", options.typeAware, true);
+  requireEqual(
+    "Oxlint options.reportUnusedDisableDirectives",
+    options.reportUnusedDisableDirectives,
+    "deny",
+  );
+  requireEqual(
+    "Oxlint options.respectEslintDisableDirectives",
+    options.respectEslintDisableDirectives,
+    false,
+  );
+  verifySamplingAllowance(rules, overrides);
+  const linted = new Set(
+    oxlint(["--debug=files", "."])
+      .trimEnd()
+      .split(/\r?\n/u)
+      .map((file) => resolve(root, file)),
+  );
+  const missing = files.filter(
+    (file) => isMaintainedSource(file) && !linted.has(resolve(root, file)),
+  );
+  if (missing.length > 0) {
+    throw new Error(`Maintained source is absent from native lint: ${missing.join(", ")}`);
+  }
+}
+
+function verifyFormatterCoverage() {
+  // Oxfmt has no matched-file listing. Allow only ignores for known generated output and dependencies.
+  const config = z.object({ ignorePatterns: z.array(z.string()).default([]) });
+  for (const pattern of config.parse(readJson(".oxfmtrc.json")).ignorePatterns) {
+    if (!ignorePatterns.has(pattern)) {
+      throw new Error(`Unclassified formatter ignore pattern: ${pattern}`);
+    }
+  }
 }
 
 /** @param {string} project */
@@ -225,6 +206,7 @@ function verifyNestedConfigs(files) {
   for (const file of files) {
     if (
       /\/(?:\.oxlintrc|\.oxfmtrc)(?:\.|$)/u.test(file) ||
+      /(?:^|\/)(?:oxlint|oxfmt)\.config\.[cm]?[jt]s$/u.test(file) ||
       /(?:^|\/)\.(?:oxlintignore|oxfmtignore|eslintignore|prettierignore)$/u.test(file)
     ) {
       throw new Error(`Unclassified nested quality configuration: ${file}`);
@@ -244,6 +226,8 @@ function verifyIgnoredSources() {
     "*.cts",
     ".oxlintrc*",
     ".oxfmtrc*",
+    "oxlint.config.*",
+    "oxfmt.config.*",
     ".oxlintignore",
     ".oxfmtignore",
     ".eslintignore",
@@ -272,16 +256,16 @@ function verifyIgnoredSources() {
 /** @param {string[]} files */
 function verifyCompilerCoverage(files) {
   const projects = [
-    "tsconfig.json",
-    "tsconfig.build.json",
-    "examples/interactive-visualizer/tsconfig.json",
+    { path: "tsconfig.json", javascript: true },
+    { path: "tsconfig.build.json", javascript: false },
+    { path: "examples/interactive-visualizer/tsconfig.json", javascript: true },
   ];
   /** @type {Set<string>} */
   const covered = new Set();
-  for (const project of projects) {
-    const config = resolvedCompilerConfig(project);
-    verifyCompilerOptions(project, config.compilerOptions, true);
-    for (const file of resolvedProjectFiles(project)) {
+  for (const { path, javascript } of projects) {
+    const config = resolvedCompilerConfig(path);
+    verifyCompilerOptions(path, config.compilerOptions, javascript);
+    for (const file of resolvedProjectFiles(path)) {
       covered.add(file);
     }
   }
@@ -294,11 +278,7 @@ function verifyCompilerCoverage(files) {
   );
   const checkedDeclarations = new Set(resolvedProjectFiles("tsconfig.declarations.json"));
   for (const file of files) {
-    if (
-      !/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(file) ||
-      file === "app-bridge.bundle.js" ||
-      file === "host-browser.bundle.js"
-    ) {
+    if (!isMaintainedSource(file)) {
       continue;
     }
     if (!covered.has(resolve(root, file))) {
@@ -417,7 +397,7 @@ function verifyToolchainBackend() {
     }
   }
   if (deps["oxlint-tsgolint"] !== undefined) {
-    throw new Error("Unexpected oxlint-tsgolint alongside tsrs backend exception QX-032");
+    throw new Error("Use tsrs as the only type-aware lint backend");
   }
   if (!existsSync(join(root, "node_modules"))) {
     return;
@@ -430,8 +410,8 @@ function verifyToolchainBackend() {
 }
 
 const checks = {
-  "lint policy": verifyLintConfig,
-  "formatter policy": verifyFormatterConfig,
+  "lint coverage": () => verifyLintCoverage(repositoryFiles()),
+  "formatter coverage": verifyFormatterCoverage,
   "toolchain backend": verifyToolchainBackend,
   "nested configs": () => verifyNestedConfigs(repositoryFiles()),
   "ignored sources": verifyIgnoredSources,

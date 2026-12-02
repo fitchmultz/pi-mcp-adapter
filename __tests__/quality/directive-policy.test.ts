@@ -42,6 +42,8 @@ function checkSource(file: string, source: string, sites: unknown[] = []) {
 function nativeLint(cwd: string, file = "forward.ts") {
   symlinkSync(modules, join(cwd, "node_modules"), "junction");
   symlinkSync(fileURLToPath(new URL("../..", import.meta.url)), join(cwd, "adapter"), "junction");
+  // Match the adapter's ESM package so transplanted files use the same SDK declarations.
+  writeFileSync(join(cwd, "package.json"), '{"type":"module"}\n');
   writeFileSync(
     join(cwd, "tsconfig.json"),
     JSON.stringify({
