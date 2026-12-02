@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.73 - 2026-12-02
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Adopt Strict Oxlint and Oxfmt Standard v5.8 (#310) ([03c6e91](https://github.com/fitchmultz/pi-mcp-adapter/commit/03c6e91c50fd9ea110425634c2a5d4a3e335467d))
+
+### What's Changed
+
+- Adopt Strict Oxlint and Oxfmt Standard v5.8 by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/310
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.72...v8.0.73
+
 ## 8.0.72 - 2026-12-02
 
 <!-- npm-release:unreleased:start -->
