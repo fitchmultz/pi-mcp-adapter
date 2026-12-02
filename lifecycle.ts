@@ -26,6 +26,8 @@ export class McpLifecycleManager {
   private readonly reconnectBackoff = new Map<string, ReconnectBackoff>();
   private readonly activeReconnects = new Map<string, Promise<void>>();
   private readonly activeIdleCloses = new Map<string, Promise<void>>();
+  private readonly keepAliveCheckDeadlines = new Map<string, number>();
+  private readonly idleDeferralDeadlines = new Map<string, number>();
   private globalIdleTimeout = 10 * 60 * 1000;
   private healthCheckIntervalMs = DEFAULT_HEALTH_CHECK_INTERVAL_MS;
   private healthCheckTimer: NodeJS.Timeout | undefined;
@@ -65,6 +67,7 @@ export class McpLifecycleManager {
 
   resetReconnectBackoff(name: string): void {
     this.reconnectBackoff.delete(name);
+    this.keepAliveCheckDeadlines.delete(name);
     this.scheduleNextTick();
   }
 
@@ -84,6 +87,7 @@ export class McpLifecycleManager {
     } else {
       this.serverSettings.delete(name);
     }
+    this.idleDeferralDeadlines.delete(name);
     this.scheduleNextTick();
   }
 
@@ -91,11 +95,14 @@ export class McpLifecycleManager {
     this.allServers.delete(name);
     this.keepAliveServers.delete(name);
     this.serverSettings.delete(name);
+    this.keepAliveCheckDeadlines.delete(name);
+    this.idleDeferralDeadlines.delete(name);
     this.scheduleNextTick();
   }
 
   setGlobalIdleTimeout(minutes: number): void {
     this.globalIdleTimeout = minutes * 60 * 1000;
+    this.idleDeferralDeadlines.clear();
     this.scheduleNextTick();
   }
 
@@ -135,6 +142,8 @@ export class McpLifecycleManager {
     clearTimeout(this.healthCheckTimer);
     this.healthCheckTimer = undefined;
     this.healthSignal = undefined;
+    this.keepAliveCheckDeadlines.clear();
+    this.idleDeferralDeadlines.clear();
     this.manager.setConnectionChangeListener(undefined);
     this.removeHealthAbortListener?.();
     this.removeHealthAbortListener = undefined;
@@ -175,36 +184,76 @@ export class McpLifecycleManager {
     return delay === Number.POSITIVE_INFINITY ? undefined : delay;
   }
 
-  private keepAliveDelay(name: string, now: number): number | undefined {
-    const status = this.manager.getConnection(name)?.status;
-    if (status === "connected") {
-      return this.healthCheckIntervalMs;
+  private anchorDeadline(deadlines: Map<string, number>, name: string, now: number): number {
+    let deadline = deadlines.get(name);
+    if (deadline === undefined) {
+      deadline = now + this.healthCheckIntervalMs;
+      deadlines.set(name, deadline);
     }
-    if (status === "needs-auth" || this.activeReconnects.has(name)) {
+    return Math.max(0, deadline - now);
+  }
+
+  private keepAliveDelay(name: string, now: number): number | undefined {
+    const definition = this.keepAliveServers.get(name);
+    if (!definition || isServerDisabled(definition) || this.activeReconnects.has(name)) {
+      this.keepAliveCheckDeadlines.delete(name);
       return undefined;
     }
-    const backoff = this.reconnectBackoff.get(name);
-    if (!backoff || (backoff.nextRetryAt <= now && this.hasPendingAuthForServer(name))) {
-      return this.healthCheckIntervalMs;
+    const status = this.manager.getConnection(name)?.status;
+    if (status === "needs-auth") {
+      this.keepAliveCheckDeadlines.delete(name);
+      return undefined;
     }
-    return Math.max(0, backoff.nextRetryAt - now);
+    if (status === "connected") {
+      return this.anchorDeadline(this.keepAliveCheckDeadlines, name, now);
+    }
+    const backoff = this.reconnectBackoff.get(name);
+    if (backoff) {
+      return this.backoffDelay(name, backoff, now);
+    }
+    return this.anchorDeadline(this.keepAliveCheckDeadlines, name, now);
+  }
+
+  private backoffDelay(name: string, backoff: ReconnectBackoff, now: number): number {
+    if (backoff.nextRetryAt > now) {
+      this.keepAliveCheckDeadlines.delete(name);
+      return backoff.nextRetryAt - now;
+    }
+    if (this.hasPendingAuthForServer(name)) {
+      return this.anchorDeadline(this.keepAliveCheckDeadlines, name, now);
+    }
+    this.keepAliveCheckDeadlines.delete(name);
+    return 0;
   }
 
   private idleDelay(name: string, now: number): number | undefined {
     if (this.keepAliveServers.has(name) || this.activeIdleCloses.has(name)) {
+      this.idleDeferralDeadlines.delete(name);
       return undefined;
     }
     const timeout = this.getIdleTimeout(name);
     if (timeout <= 0) {
+      this.idleDeferralDeadlines.delete(name);
       return undefined;
     }
     const connection = this.manager.getConnection(name);
     if (connection?.status === "connected") {
-      return Math.max(this.healthCheckIntervalMs, connection.lastUsedAt + timeout - now);
+      return this.connectedIdleDelay(name, connection.lastUsedAt + timeout, now);
     }
-    return !connection && this.manager.isIdle(name, timeout)
-      ? this.healthCheckIntervalMs
-      : undefined;
+    this.idleDeferralDeadlines.delete(name);
+    return undefined;
+  }
+
+  private connectedIdleDelay(name: string, idleAt: number, now: number): number {
+    if (idleAt > now) {
+      this.idleDeferralDeadlines.delete(name);
+      return idleAt - now;
+    }
+    const deferredUntil = this.idleDeferralDeadlines.get(name);
+    if (deferredUntil !== undefined) {
+      return Math.max(0, deferredUntil - now);
+    }
+    return 0;
   }
 
   private abortHealthController(reason?: unknown): void {
@@ -306,13 +355,44 @@ export class McpLifecycleManager {
     if (this.isStopped(signal)) {
       return;
     }
-    this.launchKeepAliveReconnects(signal);
+    const now = Date.now();
+    this.clearExpiredDeadlines(now);
+    this.launchKeepAliveReconnects(signal, now);
     this.launchIdleShutdowns(signal);
+    this.deferBusyIdleChecks(now);
     this.scheduleNextTick();
   }
 
-  private launchKeepAliveReconnects(signal?: AbortSignal): void {
-    const now = Date.now();
+  private clearExpiredDeadlines(now: number): void {
+    for (const [name, deadline] of this.keepAliveCheckDeadlines) {
+      if (deadline <= now) {
+        this.keepAliveCheckDeadlines.delete(name);
+      }
+    }
+    for (const [name, deadline] of this.idleDeferralDeadlines) {
+      if (deadline <= now) {
+        this.idleDeferralDeadlines.delete(name);
+      }
+    }
+  }
+
+  private deferBusyIdleChecks(now: number): void {
+    for (const name of this.allServers.keys()) {
+      if (this.keepAliveServers.has(name) || this.activeIdleCloses.has(name)) {
+        continue;
+      }
+      const timeout = this.getIdleTimeout(name);
+      if (timeout <= 0) {
+        continue;
+      }
+      const connection = this.manager.getConnection(name);
+      if (connection?.status === "connected" && connection.lastUsedAt + timeout <= now) {
+        this.idleDeferralDeadlines.set(name, now + this.healthCheckIntervalMs);
+      }
+    }
+  }
+
+  private launchKeepAliveReconnects(signal: AbortSignal | undefined, now: number): void {
     for (const [name, definition] of this.keepAliveServers) {
       if (this.activeReconnects.has(name) || !this.shouldAttemptReconnect(name, definition, now)) {
         continue;
@@ -362,6 +442,9 @@ export class McpLifecycleManager {
       }
       this.onIdleShutdown?.(name);
     } catch (error) {
+      if (!this.isStopped(signal)) {
+        this.idleDeferralDeadlines.set(name, Date.now() + this.healthCheckIntervalMs);
+      }
       logger.debug(`MCP: Health check failed: ${formatTerminalError(error)}`);
     }
   }
@@ -392,6 +475,8 @@ export class McpLifecycleManager {
     this.activeReconnects.clear();
     this.activeIdleCloses.clear();
     this.reconnectBackoff.clear();
+    this.keepAliveCheckDeadlines.clear();
+    this.idleDeferralDeadlines.clear();
     this.onReconnect = undefined;
     this.onReconnectFailure = undefined;
     this.onIdleShutdown = undefined;

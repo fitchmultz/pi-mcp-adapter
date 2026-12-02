@@ -83,7 +83,21 @@ describe("lazy-keep-alive lifecycle", () => {
 
   it("consumes health-check rejections without an unhandled rejection", async () => {
     vi.useFakeTimers();
-    lifecycle.registerServer("srv", makeDefinition("lazy"), { idleTimeout: 1 });
+    const lazyDef = makeDefinition("lazy");
+    const lazyConnection: ServerConnection = {
+      client: new Client({ name: "lazy-test", version: "1" }),
+      transport: InMemoryTransport.createLinkedPair()[0],
+      definition: lazyDef,
+      tools: [],
+      resources: [],
+      prompts: [],
+      lastUsedAt: Date.now() - 60_000,
+      status: "connected",
+    };
+    lifecycle.registerServer("srv", lazyDef, { idleTimeout: 1 });
+    vi.spyOn(manager, "getConnection").mockImplementation((name) =>
+      name === "srv" ? lazyConnection : undefined,
+    );
     vi.spyOn(manager, "isIdle").mockReturnValue(true);
     vi.spyOn(manager, "close").mockRejectedValueOnce(
       new Error("idle close failed \u001b]52;c;secret\u0007"),
@@ -239,9 +253,25 @@ describe("lazy-keep-alive lifecycle", () => {
     };
     let fastConnected = false;
     let lazyIdle = true;
-    vi.spyOn(manager, "getConnection").mockImplementation((name) =>
-      name === "fast" && fastConnected ? fastConnection : undefined,
-    );
+    const lazyConnection: ServerConnection = {
+      client: new Client({ name: "lazy-test", version: "1" }),
+      transport: InMemoryTransport.createLinkedPair()[0],
+      definition: lazyDef,
+      tools: [],
+      resources: [],
+      prompts: [],
+      lastUsedAt: Date.now() - 60_000,
+      status: "connected",
+    };
+    vi.spyOn(manager, "getConnection").mockImplementation((name) => {
+      if (name === "fast" && fastConnected) {
+        return fastConnection;
+      }
+      if (name === "lazy") {
+        return lazyConnection;
+      }
+      return;
+    });
     const connect = vi.spyOn(manager, "connect").mockImplementation(async (name) => {
       if (name === "hung") {
         return hungGate.promise;
@@ -396,6 +426,154 @@ describe("lazy-keep-alive lifecycle", () => {
     connection.lastUsedAt = Date.now() - 120_000;
     lifecycle.startHealthChecks(25);
     await vi.waitFor(() => expect(manager.getConnection("srv")).toBeUndefined(), { timeout: 5000 });
+  });
+
+  it("reconnects a crashed keep-alive stdio server on schedule despite continuous unrelated server churn", async () => {
+    const kaDef = makeDefinition("keep-alive");
+    const otherDef = makeDefinition("lazy");
+    lifecycle.registerServer("srv", kaDef, { idleTimeout: 0 });
+    lifecycle.registerServer("other", otherDef, { idleTimeout: 0 });
+
+    const first = await manager.connect("srv", kaDef);
+    lifecycle.markKeepAlive("srv", kaDef);
+    assert.ok(first.transport instanceof StdioClientTransport, "expected a stdio server");
+    const pid = first.transport.pid;
+    assert.ok(pid !== null, "expected a spawned server process");
+
+    const onReconnect = vi.fn<(name: string) => void>();
+    lifecycle.setReconnectCallback(onReconnect);
+    lifecycle.startHealthChecks(260);
+
+    process.kill(pid, "SIGTERM");
+    await vi.waitFor(() => expect(first.status).toBe("closed"), { timeout: 5000 });
+
+    // Repeatedly open and close an unrelated server faster than the 260ms health interval for >1s.
+    const churnUntil = Date.now() + 1200;
+    while (Date.now() < churnUntil) {
+      await manager.connect("other", otherDef);
+      await manager.close("other");
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 60);
+      });
+    }
+
+    expect(onReconnect).toHaveBeenCalledWith("srv");
+    const current = manager.getConnection("srv");
+    expect(current?.status).toBe("connected");
+    expect(current).not.toBe(first);
+  });
+
+  it("idle-closes a lazy stdio server on schedule despite continuous unrelated server churn", async () => {
+    const lazyDef = makeDefinition("lazy");
+    const otherDef = makeDefinition("lazy");
+    lifecycle.registerServer("srv", lazyDef, { idleTimeout: 0.005 });
+    lifecycle.registerServer("other", otherDef, { idleTimeout: 0 });
+
+    await manager.connect("srv", lazyDef);
+    const onIdleShutdown = vi.fn<(name: string) => void>();
+    lifecycle.setIdleShutdownCallback(onIdleShutdown);
+    lifecycle.startHealthChecks(260);
+
+    const churnUntil = Date.now() + 1200;
+    while (Date.now() < churnUntil) {
+      await manager.connect("other", otherDef);
+      await manager.close("other");
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 60);
+      });
+    }
+
+    expect(onIdleShutdown).toHaveBeenCalledWith("srv");
+    expect(manager.getConnection("srv")).toBeUndefined();
+  });
+
+  it("preserves already-due keep-alive and idle deadlines across unrelated connection changes", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const kaDef = makeDefinition("keep-alive");
+    const lazyDef = makeDefinition("lazy");
+    const otherDef = makeDefinition("lazy");
+    const start = Date.now();
+    const kaConnection: ServerConnection = {
+      client: new Client({ name: "ka-test", version: "1" }),
+      transport: InMemoryTransport.createLinkedPair()[0],
+      definition: kaDef,
+      tools: [],
+      resources: [],
+      prompts: [],
+      lastUsedAt: start,
+      status: "connected",
+    };
+    const lazyConnection: ServerConnection = {
+      client: new Client({ name: "lazy-test", version: "1" }),
+      transport: InMemoryTransport.createLinkedPair()[0],
+      definition: lazyDef,
+      tools: [],
+      resources: [],
+      prompts: [],
+      lastUsedAt: start,
+      status: "connected",
+    };
+    let kaConnected = false;
+    let lazyIdle = true;
+    const connect = vi.spyOn(manager, "connect").mockImplementation(async (name) => {
+      if (name === "ka") {
+        kaConnected = true;
+        return kaConnection;
+      }
+      return lazyConnection;
+    });
+    vi.spyOn(manager, "getConnection").mockImplementation((name) => {
+      if (name === "ka" && kaConnected) {
+        return kaConnection;
+      }
+      if (name === "lazy") {
+        return lazyConnection;
+      }
+      return;
+    });
+    vi.spyOn(manager, "isIdle").mockImplementation(
+      (name, timeoutMs) =>
+        name === "lazy" && lazyIdle && Date.now() - lazyConnection.lastUsedAt >= timeoutMs,
+    );
+    const close = vi.spyOn(manager, "close").mockResolvedValue(undefined);
+
+    lifecycle.registerServer("ka", kaDef, { idleTimeout: 0 });
+    lifecycle.markKeepAlive("ka", kaDef);
+    lifecycle.registerServer("lazy", lazyDef, { idleTimeout: 1 });
+    lifecycle.registerServer("other", otherDef, { idleTimeout: 0 });
+    lifecycle.startHealthChecks(30_000);
+
+    // Advance 25s (< 30s health interval), churn unrelated server via registerServer (triggers reschedule).
+    await vi.advanceTimersByTimeAsync(25_000);
+    lifecycle.registerServer("other", otherDef, { idleTimeout: 0 });
+    // At t=30s (only +5s more), keep-alive must reconnect at its original 30s deadline.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(connect).toHaveBeenCalledWith("ka", kaDef, expect.any(AbortSignal));
+
+    // Advance to t=50s (10s left before lazy's 60s idle deadline, < 30s health interval) and churn.
+    // Hold lazy busy at t=60s so its idle check defers to t=90s.
+    lazyIdle = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+    lifecycle.registerServer("other", otherDef, { idleTimeout: 0 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(close).not.toHaveBeenCalled();
+
+    // Release busy state and churn at t=75s (15s left before deferred 90s check, < 30s health interval).
+    lazyIdle = true;
+    await vi.advanceTimersByTimeAsync(15_000);
+    lifecycle.registerServer("other", otherDef, { idleTimeout: 0 });
+    // At t=90s (only +15s more), lazy must close at its anchored 90s deferral without drifting.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(close).toHaveBeenCalledWith("lazy");
+
+    // Now verify an already-due idle deadline fires immediately even if an unrelated change occurs first.
+    close.mockClear();
+    lazyConnection.lastUsedAt = Date.now() - 120_000;
+    lifecycle.registerServer("other", otherDef, { idleTimeout: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).toHaveBeenCalledWith("lazy");
   });
 
   it("marks lazyConnect first spawns for health-check reconnects", async () => {
