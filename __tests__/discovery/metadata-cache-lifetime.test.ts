@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
@@ -123,6 +124,50 @@ describe("metadata cache lifetime", () => {
       })
       .parse(JSON.parse(readFileSync(getMetadataCachePath(), "utf8")));
     expect(stored.servers.external.tools[0]?.name).toBe("search");
+  });
+
+  it("leaves fresh unchanged bytes on disk and fills a cold snapshot", () => {
+    const path = getMetadataCachePath();
+    const original = entry(Date.now() - 1000);
+    const stored = JSON.stringify({ version: 2, servers: { demo: original } });
+    writeFileSync(path, stored);
+    const inode = statSync(path, { bigint: true }).ino;
+
+    expect(saveMetadataCache({ version: 2, servers: { demo: entry() } })).toBe("saved");
+    expect(statSync(path, { bigint: true }).ino).toBe(inode);
+    expect(readFileSync(path, "utf8")).toBe(stored);
+
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect(loadMetadataCache()?.servers.demo).toEqual(original);
+      expect(parse).not.toHaveBeenCalledWith(stored);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("refreshes an older unchanged entry and immediately loads the new compact snapshot", () => {
+    const path = getMetadataCachePath();
+    writeFileSync(
+      path,
+      JSON.stringify({ version: 2, servers: { demo: entry(Date.now() - week / 2 - 1000) } }),
+    );
+    const old = loadMetadataCache();
+    const incoming = { version: 2, servers: { demo: entry() } };
+    expect(saveMetadataCache(incoming)).toBe("saved");
+    const stored = readFileSync(path, "utf8");
+    expect(stored).toBe(JSON.stringify(incoming));
+    expect(Object.isFrozen(incoming.servers.demo)).toBe(false);
+
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const refreshed = loadMetadataCache();
+      expect(refreshed).not.toBe(old);
+      expect(refreshed?.servers.demo).toEqual(incoming.servers.demo);
+      expect(parse).not.toHaveBeenCalledWith(stored);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it("observes atomic replacement even with an unchanged size and mtime, deletion, repair, and disabled reads", () => {

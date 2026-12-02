@@ -73,6 +73,10 @@ export class McpServerManager {
     this.serverClosedListener = listener;
   }
 
+  setConnectionChangeListener(listener: (() => void) | undefined): void {
+    this.lifecycle.onConnectionChange = listener;
+  }
+
   private notifyServerClosed(name?: string): void {
     try {
       this.serverClosedListener?.(name);

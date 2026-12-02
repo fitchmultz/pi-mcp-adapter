@@ -67,6 +67,7 @@ export class ConnectionLifecycle {
   readonly closeGenerations = new Map<string, number>();
   readonly disposal: ConnectionDisposal;
   runtimeSignal: AbortSignal | undefined;
+  onConnectionChange: (() => void) | undefined;
   stopped = false;
   private readonly createConnection: (
     name: string,
@@ -185,6 +186,7 @@ export class ConnectionLifecycle {
     this.callbacks.publish(connection);
     this.connections.set(name, connection);
     this.callbacks.activateSubscription(name, connection);
+    this.onConnectionChange?.();
     return connection;
   }
 
@@ -265,6 +267,20 @@ export class ConnectionLifecycle {
     }
     current.status = "closed";
     this.disposal.retire(name, current);
+    this.onConnectionChange?.();
+  }
+
+  notifyTransportClosed(name: string, connection: ServerConnection): void {
+    if (this.connections.get(name) === connection) {
+      this.onConnectionChange?.();
+    }
+  }
+
+  private unpublish(name: string): void {
+    if (this.connections.delete(name)) {
+      this.onConnectionChange?.();
+    }
+    this.callbacks.close(name);
   }
 
   private ignoreNonCleanupFailure(
@@ -297,8 +313,7 @@ export class ConnectionLifecycle {
       this.disposal.retired.set(name, owned);
     }
     // Remove the placeholder before awaiting cleanup; stale callers cannot resurrect it.
-    this.connections.delete(name);
-    this.callbacks.close(name);
+    this.unpublish(name);
     for (const item of owned) {
       item.status = "closed";
     }
@@ -398,6 +413,6 @@ export class ConnectionLifecycle {
     ) {
       return false;
     }
-    return Date.now() - connection.lastUsedAt > timeoutMs;
+    return Date.now() - connection.lastUsedAt >= timeoutMs;
   }
 }

@@ -69,7 +69,7 @@ describe("lazy-keep-alive lifecycle", () => {
     vi.useRealTimers();
   });
 
-  it("does not install a health interval for an already-aborted signal", async () => {
+  it("does not install a health timer for an already-aborted signal", async () => {
     vi.useFakeTimers();
     const connect = vi.spyOn(manager, "connect");
     lifecycle.markKeepAlive("srv", makeDefinition("keep-alive"));
@@ -366,6 +366,26 @@ describe("lazy-keep-alive lifecycle", () => {
       setTimeout(resolve, 75);
     });
     expect(manager.getConnection("srv")).toBe(connection);
+  });
+
+  it("arms an idle timer only after a lazy server connects", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const definition = makeDefinition("lazy");
+    lifecycle.registerServer("srv", definition, { idleTimeout: 1 });
+    lifecycle.startHealthChecks(1000);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const idle = Promise.withResolvers<string>();
+    lifecycle.setIdleShutdownCallback(idle.resolve);
+    const connection = await manager.connect("srv", definition);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(manager.getConnection("srv")).toBe(connection);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(idle.promise).resolves.toBe("srv");
+    expect(manager.getConnection("srv")).toBeUndefined();
   });
 
   it("idle-shuts a plain lazy server past its timeout", async () => {

@@ -9,8 +9,10 @@ export type ReconnectCallback = (serverName: string) => void;
 export type ReconnectFailureCallback = (serverName: string, error: unknown) => void;
 
 const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 30_000;
-// Background polling cannot retry faster than its tick; capping at 10x (5m at 30s) stops dead-daemon respawn loops.
+// Capping at 10x (5m at 30s) stops dead-daemon respawn loops.
 const MAX_RECONNECT_BACKOFF_MULTIPLIER = 10;
+// Node coerces larger setTimeout delays to 1 ms.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 interface ReconnectBackoff {
   failures: number;
@@ -26,8 +28,9 @@ export class McpLifecycleManager {
   private readonly activeIdleCloses = new Map<string, Promise<void>>();
   private globalIdleTimeout = 10 * 60 * 1000;
   private healthCheckIntervalMs = DEFAULT_HEALTH_CHECK_INTERVAL_MS;
-  private healthCheckInterval: NodeJS.Timeout | undefined;
+  private healthCheckTimer: NodeJS.Timeout | undefined;
   private healthController: AbortController | undefined;
+  private healthSignal: AbortSignal | undefined;
   private onReconnect: ReconnectCallback | undefined;
   private onReconnectFailure: ReconnectFailureCallback | undefined;
   private onIdleShutdown: ((serverName: string) => void) | undefined;
@@ -57,11 +60,12 @@ export class McpLifecycleManager {
       return;
     }
     this.keepAliveServers.set(name, definition);
-    this.reconnectBackoff.delete(name);
+    this.resetReconnectBackoff(name);
   }
 
   resetReconnectBackoff(name: string): void {
     this.reconnectBackoff.delete(name);
+    this.scheduleNextTick();
   }
 
   registerServer(
@@ -80,16 +84,19 @@ export class McpLifecycleManager {
     } else {
       this.serverSettings.delete(name);
     }
+    this.scheduleNextTick();
   }
 
   unregisterServer(name: string): void {
     this.allServers.delete(name);
     this.keepAliveServers.delete(name);
     this.serverSettings.delete(name);
+    this.scheduleNextTick();
   }
 
   setGlobalIdleTimeout(minutes: number): void {
     this.globalIdleTimeout = minutes * 60 * 1000;
+    this.scheduleNextTick();
   }
 
   setIdleShutdownCallback(callback: (serverName: string) => void): void {
@@ -102,7 +109,7 @@ export class McpLifecycleManager {
   ): void {
     const signal = typeof signalOrInterval === "number" ? undefined : signalOrInterval;
     const intervalMs = typeof signalOrInterval === "number" ? signalOrInterval : maybeIntervalMs;
-    this.clearHealthInterval();
+    this.disarmHealthChecks();
     this.healthCheckIntervalMs = intervalMs;
     this.phase = "running";
     if (signal?.aborted === true) {
@@ -113,26 +120,88 @@ export class McpLifecycleManager {
     if (!this.healthController || this.healthController.signal.aborted) {
       this.healthController = new AbortController();
     }
-    const healthSignal = combineAbortSignals(this.healthController.signal, signal);
+    this.healthSignal = combineAbortSignals(this.healthController.signal, signal);
     const stop = () => {
       this.phase = "stopped";
       this.stopHealthLoop(signal?.reason);
     };
     signal?.addEventListener("abort", stop, { once: true });
     this.removeHealthAbortListener = () => signal?.removeEventListener("abort", stop);
-    this.healthCheckInterval = setInterval(() => {
-      this.tick(healthSignal);
-    }, intervalMs);
-    this.healthCheckInterval.unref();
+    this.manager.setConnectionChangeListener(() => this.scheduleNextTick());
+    this.scheduleNextTick();
   }
 
-  private clearHealthInterval(): void {
-    if (this.healthCheckInterval) {
-      clearInterval(this.healthCheckInterval);
-    }
-    this.healthCheckInterval = undefined;
+  private disarmHealthChecks(): void {
+    clearTimeout(this.healthCheckTimer);
+    this.healthCheckTimer = undefined;
+    this.healthSignal = undefined;
+    this.manager.setConnectionChangeListener(undefined);
     this.removeHealthAbortListener?.();
     this.removeHealthAbortListener = undefined;
+  }
+
+  private scheduleNextTick(): void {
+    if (this.phase !== "running") {
+      return;
+    }
+    clearTimeout(this.healthCheckTimer);
+    this.healthCheckTimer = undefined;
+    const delay = this.nextTickDelay(Date.now());
+    if (delay !== undefined) {
+      this.healthCheckTimer = setTimeout(
+        () => {
+          this.healthCheckTimer = undefined;
+          this.tick(this.healthSignal);
+        },
+        Math.min(delay, MAX_TIMER_DELAY_MS),
+      ).unref();
+    }
+  }
+
+  private nextTickDelay(now: number): number | undefined {
+    let delay = Number.POSITIVE_INFINITY;
+    for (const name of this.keepAliveServers.keys()) {
+      const next = this.keepAliveDelay(name, now);
+      if (next !== undefined) {
+        delay = Math.min(delay, next);
+      }
+    }
+    for (const name of this.allServers.keys()) {
+      const next = this.idleDelay(name, now);
+      if (next !== undefined) {
+        delay = Math.min(delay, next);
+      }
+    }
+    return delay === Number.POSITIVE_INFINITY ? undefined : delay;
+  }
+
+  private keepAliveDelay(name: string, now: number): number | undefined {
+    const status = this.manager.getConnection(name)?.status;
+    if (status === "connected") {
+      return this.healthCheckIntervalMs;
+    }
+    if (status === "needs-auth" || this.activeReconnects.has(name)) {
+      return undefined;
+    }
+    const backoff = this.reconnectBackoff.get(name);
+    return backoff ? Math.max(0, backoff.nextRetryAt - now) : this.healthCheckIntervalMs;
+  }
+
+  private idleDelay(name: string, now: number): number | undefined {
+    if (this.keepAliveServers.has(name) || this.activeIdleCloses.has(name)) {
+      return undefined;
+    }
+    const timeout = this.getIdleTimeout(name);
+    if (timeout <= 0) {
+      return undefined;
+    }
+    const connection = this.manager.getConnection(name);
+    if (connection?.status === "connected") {
+      return Math.max(this.healthCheckIntervalMs, connection.lastUsedAt + timeout - now);
+    }
+    return !connection && this.manager.isIdle(name, timeout)
+      ? this.healthCheckIntervalMs
+      : undefined;
   }
 
   private abortHealthController(reason?: unknown): void {
@@ -144,7 +213,7 @@ export class McpLifecycleManager {
   }
 
   private stopHealthLoop(reason?: unknown): void {
-    this.clearHealthInterval();
+    this.disarmHealthChecks();
     this.abortHealthController(reason);
   }
 
@@ -236,6 +305,7 @@ export class McpLifecycleManager {
     }
     this.launchKeepAliveReconnects(signal);
     this.launchIdleShutdowns(signal);
+    this.scheduleNextTick();
   }
 
   private launchKeepAliveReconnects(signal?: AbortSignal): void {
@@ -251,6 +321,7 @@ export class McpLifecycleManager {
         .finally(() => {
           if (this.activeReconnects.get(name) === task) {
             this.activeReconnects.delete(name);
+            this.scheduleNextTick();
           }
         });
       this.activeReconnects.set(name, task);
@@ -273,6 +344,7 @@ export class McpLifecycleManager {
         .finally(() => {
           if (this.activeIdleCloses.get(name) === task) {
             this.activeIdleCloses.delete(name);
+            this.scheduleNextTick();
           }
         });
       this.activeIdleCloses.set(name, task);

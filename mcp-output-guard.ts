@@ -1,7 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, open, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { open } from "node:fs/promises";
+import { writeOutputArtifact } from "./mcp-output-directory.ts";
 import { byteLength, sanitizeContent, textStats, truncatedOutput } from "./mcp-output-preview.ts";
 import {
   classifyResourceBlob,
@@ -471,16 +469,13 @@ async function saveArtifact(
   options: { outputDirectory?: string | undefined; extension?: string | undefined } = {},
 ): Promise<{ path?: string; error?: string }> {
   try {
-    const { outputDirectory, extension } = options;
-    const parent = outputDirectory === undefined ? tmpdir() : resolve(outputDirectory);
-    if (outputDirectory !== undefined) {
-      await mkdir(parent, { recursive: true, mode: 0o700 });
-    }
-    const dir = await mkdtemp(join(parent, "pi-mcp-output-"));
     const fallbackExt = typeof text === "string" ? "txt" : "bin";
-    const safeExt = sanitizeExtension(extension) ?? fallbackExt;
-    const path = join(dir, `${kind}-${randomBytes(4).toString("hex")}.${safeExt}`);
-    await writeFile(path, text, { encoding: "utf8", mode: 0o600 });
+    const extension = sanitizeExtension(options.extension) ?? fallbackExt;
+    const path = await writeOutputArtifact(text, {
+      kind,
+      extension,
+      outputDirectory: options.outputDirectory,
+    });
     return { path };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };

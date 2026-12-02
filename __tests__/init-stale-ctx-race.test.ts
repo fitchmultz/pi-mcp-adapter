@@ -52,8 +52,8 @@ async function cancelledStartup() {
   const controller = new AbortController();
   vi.spyOn(host.context, "signal", "get").mockReturnValue(controller.signal);
   const connects = vi.spyOn(McpServerManager.prototype, "connect");
-  // Only the session's interval uses a fake clock; HTTP, cancellation and discovery stay native.
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  // Advance the session's health timer explicitly while leaving the wall clock real.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     const initialization = host.initialize({
       config: {

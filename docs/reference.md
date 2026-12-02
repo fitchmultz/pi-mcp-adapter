@@ -569,6 +569,8 @@ When `path` selects a string (such as `/content/0/text`), `read-result` returns 
 
 `fields` keeps immediate keys on the selected object or each object in an array. Selection happens before paging. `offset` and `limit` count characters in the selected text or compact JSON, starting at zero. Readback defaults to 12,000 characters and stays within the output guard's byte and line limits. Continue with `details.nextOffset` until it is `null`. A failed read, including a missing pointer, returns a tool error. Readback requires an existing adapter artifact in this host's output directory and never calls the server again.
 
+Retained results, rendered output, and UI history use unique files in a shared private directory per output root. The adapter leaves those files in place for readback after a reload. On first use of the system temporary directory, it removes empty `pi-mcp-output-*` directories older than one hour. Custom output roots are not swept.
+
 ### Multi-call work
 
 Use Pi's `codemode` tool for loops, filters, and dependent tool calls. Its scripts call any registered catalog tool, deferred or loaded, as `await tools.<flat_name>(args)`, and find unlisted tools with `searchTools(query, { namespace? })`, `describeTool(name)`, and `describeNamespace(name)` (accepting either `mcp_<server>` or the raw `<server>` alias). Gateway actions stay available as `tools.mcp({ action, ... })`, including `read-result` and `read-resource`. Each nested call runs through Pi's tool pipeline and the adapter's normal execution path, so authentication, approvals, filters, `beforeExecute`, `onToolCall`, output guards, and cancellation apply to it. Enable `codemode` with `+codemode` in `defaultTools` or `--tools`.

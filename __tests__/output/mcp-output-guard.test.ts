@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { createUiMessageHistory } from "../../ui-message-history.ts";
 import {
   guardMcpOutput,
   readMcpResult,
@@ -11,6 +22,83 @@ import {
   retainMcpResult,
   saveMcpOutputStream,
 } from "../../mcp-output-guard.ts";
+
+describe("retained output directory", () => {
+  it("shares one private directory across concurrent artifacts and history, then recovers if removed", async () => {
+    const outputDirectory = await mkdtemp(join(tmpdir(), "mcp-guard-shared-"));
+    const save = (value: string) => retainMcpResult(value, { outputDirectory });
+    try {
+      const pending = Promise.all([save("first"), save("second")]);
+      const history = createUiMessageHistory(outputDirectory);
+      expect(history.append("prompts", "accepted")).toBeUndefined();
+      const [{ resultRef: first }, { resultRef: second }] = await pending;
+      assert.ok(
+        first !== undefined && second !== undefined && history.messages.historyRef !== undefined,
+      );
+      expect(first).not.toBe(second);
+      expect(dirname(first)).toBe(dirname(second));
+      expect(dirname(history.messages.historyRef)).toBe(dirname(first));
+      expect(await readdir(outputDirectory)).toEqual([expect.stringMatching(/^pi-mcp-output-/)]);
+      expect((await stat(dirname(first))).mode & 0o777).toBe(0o700);
+      expect((await stat(first)).mode & 0o777).toBe(0o600);
+
+      await rm(dirname(first), { recursive: true });
+      const [{ resultRef: third }, { resultRef: fourth }] = await Promise.all([
+        save("third"),
+        save("fourth"),
+      ]);
+      assert.ok(third !== undefined && fourth !== undefined);
+      expect(dirname(third)).not.toBe(dirname(first));
+      expect(dirname(fourth)).toBe(dirname(third));
+      expect(await readFile(third, "utf8")).toBe('"third"');
+      expect(await readFile(fourth, "utf8")).toBe('"fourth"');
+      expect(await readdir(outputDirectory)).toHaveLength(1);
+
+      await rm(dirname(third), { recursive: true });
+      const newHistory = createUiMessageHistory(outputDirectory);
+      expect(newHistory.append("prompts", "new history")).toBeUndefined();
+      assert.ok(newHistory.messages.historyRef !== undefined);
+      expect(dirname(newHistory.messages.historyRef)).not.toBe(dirname(third));
+      const next = await save("after history");
+      assert.ok(next.resultRef !== undefined);
+      expect(dirname(next.resultRef)).toBe(dirname(newHistory.messages.historyRef));
+    } finally {
+      await rm(outputDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it("sweeps only stale empty directories on the first default directory use", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mcp-guard-sweep-"));
+    const stale = join(root, "pi-mcp-output-stale");
+    const recent = join(root, "pi-mcp-output-recent");
+    const occupied = join(root, "pi-mcp-output-occupied");
+    const ownFile = join(occupied, "output-abc.txt");
+    vi.stubEnv("TMPDIR", root);
+    try {
+      await Promise.all([mkdir(stale), mkdir(recent), mkdir(occupied)]);
+      await writeFile(ownFile, "still retained");
+      const old = new Date(Date.now() - 3_600_001);
+      await Promise.all([utimes(stale, old, old), utimes(occupied, old, old)]);
+
+      const custom = await retainMcpResult("custom", { outputDirectory: root });
+      assert.ok(custom.resultRef !== undefined);
+      expect((await stat(stale)).isDirectory()).toBe(true);
+
+      const saved = await retainMcpResult("default");
+      assert.ok(saved.resultRef !== undefined);
+      await vi.waitFor(async () => {
+        await expect(stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+      });
+      expect((await stat(recent)).isDirectory()).toBe(true);
+      expect(await readFile(ownFile, "utf8")).toBe("still retained");
+      expect(dirname(saved.resultRef)).toBe(dirname(custom.resultRef));
+      expect(await readFile(saved.resultRef, "utf8")).toBe('"default"');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("guardMcpOutput", () => {
   it("includes readback notices in the output budget and returned byte count", async () => {
@@ -438,6 +526,36 @@ describe("resolveMcpOutputGuardOptions", () => {
 });
 
 describe("readMcpResult readAll", () => {
+  it.each([
+    { raw: { nested: { emoji: "😀" } }, needsParse: false },
+    { raw: [{ nested: { emoji: "😀" } }], needsParse: false },
+    { raw: "malformed-envelope", needsParse: true },
+  ])(
+    "returns unfiltered retained $raw with only the necessary parsing",
+    async ({ raw, needsParse }) => {
+      const outputDirectory = await mkdtemp(join(tmpdir(), "mcp-readall-raw-"));
+      try {
+        const saved = await retainMcpResult(raw, { outputDirectory });
+        assert.ok(saved.resultRef !== undefined);
+        const serialized = await readFile(saved.resultRef, "utf8");
+        expect(serialized).toBe(JSON.stringify(raw));
+        const parse = vi.spyOn(JSON, "parse");
+        try {
+          const result = await readMcpResult({ ref: saved.resultRef }, { outputDirectory });
+          const expected = typeof raw === "string" ? raw : serialized;
+          expect(result.content).toEqual([{ type: "text", text: expected }]);
+          expect(parse.mock.calls.filter(([text]) => text === serialized)).toHaveLength(
+            Number(needsParse),
+          );
+        } finally {
+          parse.mockRestore();
+        }
+      } finally {
+        await rm(outputDirectory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("validates readAll format and paging incompatibility at runtime", async () => {
     const outputDirectory = await mkdtemp(join(tmpdir(), "mcp-readall-validate-"));
     try {

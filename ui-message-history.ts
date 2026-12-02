@@ -1,11 +1,9 @@
-import { createReadStream, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import type { UiSessionMessages } from "./types.ts";
 import { appendPlainOutput } from "./plain-result-reader.ts";
+import { createEmptyOutputFileSync } from "./mcp-output-directory.ts";
 
 type Category = "prompts" | "intents" | "notifications";
 type Intent = UiSessionMessages["intents"][number];
@@ -55,13 +53,7 @@ class MessageHistory implements UiMessageHistory {
     if (this.messages.historyRef !== undefined && this.messages.historyRef !== "") {
       return this.messages.historyRef;
     }
-    const root = this.outputDirectory === undefined ? tmpdir() : resolve(this.outputDirectory);
-    if (this.outputDirectory !== undefined) {
-      mkdirSync(root, { recursive: true, mode: 0o700 });
-    }
-    const dir = mkdtempSync(join(root, "pi-mcp-output-"));
-    const ref = join(dir, `output-${randomBytes(4).toString("hex")}.txt`);
-    writeFileSync(ref, "", { mode: 0o600 });
+    const ref = createEmptyOutputFileSync(this.outputDirectory);
     this.messages.historyRef = ref;
     this.messages.historyBytes = 0;
     this.messages.historyCount = 0;

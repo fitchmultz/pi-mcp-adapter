@@ -298,7 +298,9 @@ async function selectRenderedValue(ref: string, input: Record<string, unknown>):
   if (
     input.path === undefined &&
     input.fields === undefined &&
-    !basename(ref).startsWith("mcp-result-")
+    (!basename(ref).startsWith("mcp-result-") ||
+      rendered.startsWith("{") ||
+      rendered.startsWith("["))
   ) {
     return rendered;
   }
