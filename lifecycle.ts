@@ -184,7 +184,10 @@ export class McpLifecycleManager {
       return undefined;
     }
     const backoff = this.reconnectBackoff.get(name);
-    return backoff ? Math.max(0, backoff.nextRetryAt - now) : this.healthCheckIntervalMs;
+    if (!backoff || (backoff.nextRetryAt <= now && this.hasPendingAuthForServer(name))) {
+      return this.healthCheckIntervalMs;
+    }
+    return Math.max(0, backoff.nextRetryAt - now);
   }
 
   private idleDelay(name: string, now: number): number | undefined {
