@@ -207,9 +207,12 @@ export class HostBrowserSession {
       await this.bridge.teardownResource({});
     } catch (error) {
       // Apps may omit the optional teardown handler.
-      if (
-        !(typeof error === "object" && error !== null && "code" in error && error.code === -32601)
-      ) {
+      if (!(
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === -32601
+      )) {
         console.error("[host] Resource teardown failed:", error);
       }
     }

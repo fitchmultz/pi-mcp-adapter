@@ -347,7 +347,7 @@
     },
     "path": ["body", "body", 1, "argument", "properties", 12],
     "nodeType": "Property",
-    "operation": "saveAuthorizationServerUrl: (...args) =>\n      own(() => provider.saveAuthorizationServerUrl(...args))",
+    "operation": "saveAuthorizationServerUrl: (issuer) => own(() => provider.saveAuthorizationServerUrl(issuer))",
     "guards": []
   },
   {

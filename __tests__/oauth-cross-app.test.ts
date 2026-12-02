@@ -654,7 +654,7 @@ it("keeps all IdP sources lazy and renews the user-managed token without another
     clientSecret: "{env:CAA_SECRET}",
   };
   const provider = f.provider();
-  void provider.clientMetadata;
+  expect(provider.clientMetadata.client_name).toBe("Pi Coding Agent");
   await provider.clientInformation();
   expect(existsSync(marker)).toBe(false);
   process.env.CAA_IDP = f.idp;

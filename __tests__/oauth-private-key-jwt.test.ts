@@ -544,7 +544,7 @@ it.each(["PEM", "JWK"])(
       f.oauth.privateKeyJwt?.privateKey,
     );
     await provider.clientInformation();
-    void provider.clientMetadata;
+    expect(provider.clientMetadata.token_endpoint_auth_method).toBe("private_key_jwt");
     expect(existsSync(counter)).toBe(false);
     expect(await f.start()).toEqual({ authorizationUrl: "" });
     const next = key();

@@ -38,21 +38,18 @@ const config: McpConfig = { mcpServers: {} };
 const options: McpAdapterOptions = {
   config,
   transformConfig: (resolved, ctx) => {
-    const cwd: string = ctx.cwd;
-    void cwd;
+    const _cwd: string = ctx.cwd;
     return resolved;
   },
   beforeExecute: async (toolCallId, ctx, operation) => {
-    const id: string = toolCallId;
-    const trusted: boolean | undefined = operation?.annotationsTrusted;
-    const cwd: string = ctx.cwd;
-    void [id, trusted, cwd];
+    const _id: string = toolCallId;
+    const _trusted: boolean | undefined = operation?.annotationsTrusted;
+    const _cwd: string = ctx.cwd;
   },
   onToolCall: async (event: McpToolCallEvent) => {
-    const phase: "before" | "after" = event.phase;
+    const _phase: "before" | "after" = event.phase;
     // @ts-expect-error Call phases must remain a typed union.
-    const invalidPhase: "pending" = event.phase;
-    void [phase, invalidPhase];
+    const _invalidPhase: "pending" = event.phase;
   },
 };
 const extension: (pi: ExtensionAPI) => void = createMcpAdapter(options);
@@ -90,12 +87,11 @@ const authIdentity: AuthIdentity = { serverName: "atlas", serverUrl: "https://ex
 const authOpts: AuthenticateOptions = { runtime: oauthRuntime, authStorageOptions: authStorage };
 const oauthSupported: boolean = supportsOAuth({ url: authIdentity.serverUrl });
 const manager: McpServerManager = new McpServerManager("/tmp");
-const checkRuntimeSurface = (conn?: ServerConnection, status?: AuthStatus) => {
+const checkRuntimeSurface = (_conn?: ServerConnection, _status?: AuthStatus): void => {
   // @ts-expect-error The /runtime authenticate export must require an explicit OAuth runtime.
-  const opts: Parameters<typeof authenticate>[3] = {};
-  void [conn, status, opts, authOpts];
+  const _opts: Parameters<typeof authenticate>[3] = {};
 };
-void [
+export {
   extension,
   defaultExtension,
   channel,
@@ -110,6 +106,7 @@ void [
   oauthRuntime,
   authStorage,
   authIdentity,
+  authOpts,
   oauthSupported,
   manager,
   authenticate,
@@ -118,4 +115,4 @@ void [
   removeAuth,
   shutdownOAuth,
   checkRuntimeSurface,
-];
+};

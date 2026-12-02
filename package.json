@@ -2,6 +2,37 @@
   "name": "@fitchmultz/pi-mcp-adapter",
   "version": "8.0.72",
   "description": "Token-efficient MCP adapter for the Pi coding agent",
+  "keywords": [
+    "ai",
+    "claude",
+    "coding-agent",
+    "extension",
+    "llm",
+    "mcp",
+    "model-context-protocol",
+    "pi",
+    "pi-package"
+  ],
+  "homepage": "https://github.com/fitchmultz/pi-mcp-adapter",
+  "bugs": "https://github.com/fitchmultz/pi-mcp-adapter/issues",
+  "license": "MIT",
+  "author": "Mitch Fultz",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fitchmultz/pi-mcp-adapter.git"
+  },
+  "bin": {
+    "fitch-mcp-adapter": "cli.js"
+  },
+  "files": [
+    "dist",
+    "cli.js",
+    "docs/client-metadata.json",
+    "README.md",
+    "OAUTH.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
   "type": "module",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -18,18 +49,8 @@
       "default": "./dist/public-runtime.js"
     }
   },
-  "license": "MIT",
-  "author": "Mitch Fultz",
-  "homepage": "https://github.com/fitchmultz/pi-mcp-adapter",
-  "bugs": "https://github.com/fitchmultz/pi-mcp-adapter/issues",
   "publishConfig": {
     "access": "public"
-  },
-  "engines": {
-    "node": "^24.22.3 || >=26.13.1"
-  },
-  "bin": {
-    "fitch-mcp-adapter": "cli.js"
   },
   "scripts": {
     "build": "npm run check:cache-schema && node ./scripts/build.mjs",
@@ -94,36 +115,6 @@
     "format:check": "oxfmt --check .",
     "lint:manager-runtime": "oxlint --deny-warnings public-runtime.ts server-manager.ts server-connection.ts connection-runtime.ts connection-catalogs.ts connection-callbacks.ts connection-disposal.ts connection-factory.ts connection-handshake.ts connection-http.ts connection-lifecycle.ts connection-oauth-ownership.ts connection-stdio.ts session-recovery.ts tool-transport.ts __tests__/abort-signal.test.ts __tests__/server-manager-close-ownership.test.ts __tests__/server-manager-http-auth.test.ts __tests__/fixtures/abort-http.ts __tests__/session-recovery.test.ts __tests__/session-recovery-lifetime.test.ts __tests__/session-cache-real-path.test.ts __tests__/pi-reload-real-path.test.ts __tests__/proxy-modes-discovery.test.ts __tests__/structured-content-fallback-integration.test.ts __tests__/tool-call-parity.test.ts __tests__/ui-server.test.ts __tests__/ui-streaming.test.ts __tests__/ui-viewer-none.test.ts __tests__/fixtures/proxy-runtime.ts __tests__/fixtures/strict-ui-boundaries-http.ts __tests__/fixtures/strict-ui-boundaries-manager.ts __tests__/fixtures/strict-ui-boundaries-wire.ts"
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/fitchmultz/pi-mcp-adapter.git"
-  },
-  "keywords": [
-    "pi-package",
-    "pi",
-    "mcp",
-    "model-context-protocol",
-    "ai",
-    "coding-agent",
-    "extension",
-    "claude",
-    "llm"
-  ],
-  "pi": {
-    "extensions": [
-      "./dist/index.js"
-    ],
-    "video": "https://github.com/fitchmultz/pi-mcp-adapter/raw/refs/heads/main/pi-mcp.mp4"
-  },
-  "files": [
-    "dist",
-    "cli.js",
-    "docs/client-metadata.json",
-    "README.md",
-    "OAUTH.md",
-    "CHANGELOG.md",
-    "LICENSE"
-  ],
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/core": "2.4.0",
@@ -135,6 +126,24 @@
     "smol-toml": "1.9.1",
     "strip-json-comments": "5.0.3",
     "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "@types/cross-spawn": "6.0.6",
+    "@types/jsdom": "30.0.0",
+    "@types/node": "24.19.1",
+    "esbuild": "0.28.2",
+    "jsdom": "30.1.3",
+    "oxc-parser": "0.157.0",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "tsrs": "7.1.0-beta.tsrs8",
+    "typebox": "1.3.27",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
@@ -156,23 +165,14 @@
       "optional": true
     }
   },
-  "devDependencies": {
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
-    "@earendil-works/pi-tui": "1.7.0",
-    "@modelcontextprotocol/server": "2.4.0",
-    "@types/cross-spawn": "6.0.6",
-    "@types/jsdom": "30.0.0",
-    "@types/node": "24.19.1",
-    "esbuild": "0.28.2",
-    "jsdom": "30.1.3",
-    "oxc-parser": "0.157.0",
-    "oxfmt": "0.79.0",
-    "oxlint": "1.94.0",
-    "tsrs": "7.1.0-beta.tsrs2",
-    "typebox": "1.3.27",
-    "typescript": "7.0.2",
-    "vitest": "5.1.0"
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
   },
-  "packageManager": "npm@12.2.0"
+  "packageManager": "npm@12.2.0",
+  "pi": {
+    "extensions": [
+      "./dist/index.js"
+    ],
+    "video": "https://github.com/fitchmultz/pi-mcp-adapter/raw/refs/heads/main/pi-mcp.mp4"
+  }
 }

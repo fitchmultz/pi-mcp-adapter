@@ -1,6 +1,6 @@
 # Node registration ownership
 
-[QX-019](../quality-exceptions.md#qx-019-preserve-native-node-test-registration) covers the two declaration-qualified registration imports in the four root OAuth suites. Node owns their execution and failure reporting. Context subtests and work created by test bodies still need normal Promise ownership.
+The [v5.8 Node test-runner mapping](../quality-audit.md#source-profiles) covers the two declaration-qualified registration imports in the four root OAuth suites. Node owns their execution and failure reporting. Context subtests and work created by test bodies still need normal Promise ownership.
 
 ## Compliant comparison
 
