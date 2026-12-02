@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, rmdir, writeFile } from "node:fs/promises";
+import { lstat, readdir, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { logger } from "./logger.ts";
@@ -8,48 +8,12 @@ import { formatTerminalError } from "./utils.ts";
 
 const DIRECTORY_PREFIX = "pi-mcp-output-";
 const STALE_DIRECTORY_AGE_MS = 3_600_000;
-// Async artifacts share in-flight creation; synchronous history can use a ready path immediately.
-const directories = new Map<string, string | Promise<string>>();
+const directories = new Map<string, string>();
 let sweptTempDirectory = false;
 
-function beginDirectoryCreation(parent: string, useDefault: boolean): Promise<string> {
-  const pending = createDirectory(parent, useDefault).finally(() => {
-    if (directories.get(parent) === pending) {
-      directories.delete(parent);
-    }
-  });
-  directories.set(parent, pending);
-  return pending;
-}
-
-async function outputDirectoryFor(parent: string, useDefault: boolean): Promise<string> {
-  const path = await (directories.get(parent) ?? beginDirectoryCreation(parent, useDefault));
-  sweepDefaultParent(parent, path, useDefault);
-  return path;
-}
-
-async function createDirectory(parent: string, useDefault: boolean): Promise<string> {
-  if (!useDefault) {
-    await mkdir(parent, { recursive: true, mode: 0o700 });
-  }
-  const ready = directories.get(parent);
-  if (typeof ready === "string") {
-    return ready;
-  }
-  const path = await mkdtemp(join(parent, DIRECTORY_PREFIX));
-  // A synchronous history append may have created the shared dir during mkdtemp.
-  const current = directories.get(parent);
-  if (typeof current === "string") {
-    await removeEmptyDirectory(path);
-    return current;
-  }
-  directories.set(parent, path);
-  return path;
-}
-
-function outputDirectoryForSync(parent: string, useDefault: boolean): string {
+function outputDirectoryFor(parent: string, useDefault: boolean): string {
   let path = directories.get(parent);
-  if (typeof path !== "string") {
+  if (path === undefined) {
     if (!useDefault) {
       mkdirSync(parent, { recursive: true, mode: 0o700 });
     }
@@ -71,7 +35,7 @@ export async function writeOutputArtifact(
   const { outputDirectory, kind, extension } = options;
   const parent = resolve(outputDirectory ?? tmpdir());
   for (let attempt = 0; ; attempt++) {
-    const dir = await outputDirectoryFor(parent, outputDirectory === undefined);
+    const dir = outputDirectoryFor(parent, outputDirectory === undefined);
     const path = outputArtifactPath(dir, kind, extension);
     try {
       await writeFile(path, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
@@ -87,7 +51,7 @@ export async function writeOutputArtifact(
 export function createEmptyOutputFileSync(outputDirectory: string | undefined): string {
   const parent = resolve(outputDirectory ?? tmpdir());
   for (let attempt = 0; ; attempt++) {
-    const dir = outputDirectoryForSync(parent, outputDirectory === undefined);
+    const dir = outputDirectoryFor(parent, outputDirectory === undefined);
     const path = outputArtifactPath(dir, "output", "txt");
     try {
       writeFileSync(path, "", { mode: 0o600, flag: "wx" });
@@ -136,9 +100,9 @@ async function sweepStaleDirectories(parent: string, ownDirectory: string): Prom
   }
 }
 
-async function removeEmptyDirectory(path: string, cutoff?: number): Promise<void> {
+async function removeEmptyDirectory(path: string, cutoff: number): Promise<void> {
   try {
-    if (cutoff === undefined || (await lstat(path)).mtimeMs < cutoff) {
+    if ((await lstat(path)).mtimeMs < cutoff) {
       await rmdir(path);
     }
   } catch (error) {
