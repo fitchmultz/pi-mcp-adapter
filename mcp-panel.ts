@@ -52,6 +52,8 @@ class McpPanel implements Component, Focusable {
   private cursorIndex = 0;
   private mode: PanelInputMode = { kind: "browse" };
   private _focused = false;
+  private pasteBuffer = "";
+  private isInPaste = false;
   private dirty = false;
   private phase: "open" | "closing" | "disposed" = "open";
   private importNotice: string | null = null;
@@ -119,6 +121,8 @@ class McpPanel implements Component, Focusable {
 
   private setMode(mode: PanelInputMode): void {
     this.mode = mode;
+    this.isInPaste = false;
+    this.pasteBuffer = "";
     this.syncInputFocus();
   }
 
@@ -196,6 +200,9 @@ class McpPanel implements Component, Focusable {
     }
     if (this.mode.kind === "confirm-discard") {
       this.handleDiscardInput(data);
+      return;
+    }
+    if (this.consumeBracketedPaste(data)) {
       return;
     }
     if (matchesKey(data, "ctrl+c")) {
@@ -290,13 +297,55 @@ class McpPanel implements Component, Focusable {
     }
     return false;
   }
+  private activeSearchInput(): Input | undefined {
+    if (this.mode.kind === "browse") {
+      return this.nameInput;
+    }
+    return this.mode.kind === "description-search" ? this.descInput : undefined;
+  }
+  private consumeBracketedPaste(data: string): boolean {
+    if (!this.activeSearchInput()) {
+      return false;
+    }
+    let chunk = data;
+    if (!this.isInPaste) {
+      const startIdx = chunk.indexOf("\x1b[200~");
+      if (startIdx === -1) {
+        return false;
+      }
+      if (startIdx > 0) {
+        this.handleInput(chunk.slice(0, startIdx));
+      }
+      this.isInPaste = true;
+      this.pasteBuffer = "";
+      chunk = chunk.slice(startIdx + 6);
+    }
+    if (this.phase === "open") {
+      this.pasteBuffer += chunk;
+      this.flushCompletedPaste();
+    }
+    return true;
+  }
+  private flushCompletedPaste(): void {
+    const endIdx = this.pasteBuffer.indexOf("\x1b[201~");
+    if (endIdx === -1) {
+      return;
+    }
+    const sanitized = sanitizePastePayload(this.pasteBuffer.slice(0, endIdx));
+    const remaining = this.pasteBuffer.slice(endIdx + 6);
+    this.isInPaste = false;
+    this.pasteBuffer = "";
+    const input = this.activeSearchInput();
+    if (input) {
+      this.forwardInput(input, `\x1b[200~${sanitized}\x1b[201~`);
+    }
+    if (remaining.length > 0 && this.phase === "open") {
+      this.handleInput(remaining);
+    }
+  }
   private forwardInput(input: Input, data: string): void {
     const previous = input.getValue();
     input.handleInput(data);
-    const sanitized = sanitizePastePayload(input.getValue());
-    if (sanitized !== input.getValue()) {
-      input.setValue(sanitized);
-    }
     if (input.getValue() !== previous) {
       this.refreshSelection();
     }

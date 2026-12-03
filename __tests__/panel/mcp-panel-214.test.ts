@@ -359,13 +359,27 @@ describe("MCP-214 panel polish and single-pass open", () => {
 
     // Pasting OSC/CSI/APC/control sequences strips them cleanly and never leaks raw bytes to rendered rows
     panel.handleInput("\x1b");
+    panel.handleInput("abc");
     panel.handleInput(
       "\x1b[200~\x1b]52;c;ZXZpbA==\x07\x1b[?2004l\x1b_untrusted\x07cold\x07_remote\x1b[201~",
     );
     const sanitizedRender = panel.render(100).join("\n");
     const withoutAllowed = stripCursorMarkers(stripAnsi(sanitizedRender));
     expect(withoutAllowed).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
-    expect(withoutAllowed).toContain("◎  cold _remote");
+    expect(withoutAllowed).toContain("◎  abccold _remote");
+
+    // ctrl+- (\x1f) undoes the sanitized paste in one step and can still undo prior typed text
+    panel.handleInput("\x1f");
+    expect(stripCursorMarkers(stripAnsi(panel.render(100).join("\n")))).toContain("◎  abc ");
+    panel.handleInput("\x1f");
+    expect(stripCursorMarkers(stripAnsi(panel.render(100).join("\n")))).toContain("◎  search...");
+
+    // Mid-value sanitized paste keeps cursor right after the inserted text (Home -> paste -> type 'Z')
+    panel.handleInput("abcdef");
+    panel.handleInput("\x1b[H");
+    panel.handleInput("\x1b[200~\x1b[31mXY\x1b[0m\x1b[201~");
+    panel.handleInput("Z");
+    expect(stripCursorMarkers(stripAnsi(panel.render(100).join("\n")))).toContain("◎  XYZabcdef");
 
     // Clear and enter description-search mode: test emoji backspace, cursor line start, paste, and toggle
     panel.handleInput("\x1b");
