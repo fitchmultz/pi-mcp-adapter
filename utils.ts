@@ -1,5 +1,4 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
@@ -435,7 +434,11 @@ export function stripTerminalEscapeSequences(text: string): string {
 }
 
 export function sanitizeTerminalText(text: string): string {
-  return replaceControlCharacters(stripTerminalEscapeSequences(text)).replace(/\s+/g, " ").trim();
+  // Keep utils.ts free of @earendil-works/pi-tui value imports for standalone /runtime consumers.
+  return stripTerminalEscapeSequences(text)
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function formatTerminalError(error: unknown): string {
