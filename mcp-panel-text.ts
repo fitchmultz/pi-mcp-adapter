@@ -128,21 +128,49 @@ export function sanitizeDisplayText(text: string | null | undefined): string {
   return sanitizeTerminalText(text ?? "");
 }
 
+const ALLOWED_ROW_ESCAPE = /^(?:\x1b_pi:(?:c|\/?fc)\x07|\x1b\[[0-9;]*m)/;
+const NON_SGR_ESCAPE =
+  /^(?:\x1b_[\s\S]*?(?:\x07|\x1b\\|$)|\x1b[P^X][\s\S]*?(?:\x1b\\|$)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_])/;
+
+function isControlCode(code: number): boolean {
+  return code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f);
+}
+
+function consumeRowEscape(
+  rest: string,
+): { readonly emit: string; readonly length: number } | undefined {
+  const allowed = rest.match(ALLOWED_ROW_ESCAPE);
+  if (allowed) {
+    return { emit: allowed[0], length: allowed[0].length };
+  }
+  const stripped = rest.match(NON_SGR_ESCAPE);
+  if (stripped) {
+    return { emit: "", length: stripped[0].length };
+  }
+  return undefined;
+}
+
+export function sanitizePastePayload(text: string): string {
+  return stripOscSequences(text)
+    .replace(/\x1b_[\s\S]*?(?:\x07|\x1b\\|$)/g, "")
+    .replace(/\x1b[P^X][\s\S]*?(?:\x1b\\|$)/g, "")
+    .replace(/(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_])/g, "")
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
+}
+
 export function sanitizeRowContent(content: string): string {
   const withoutOsc = stripOscSequences(content);
   let result = "";
   let pendingSpace = false;
   for (let i = 0; i < withoutOsc.length; i++) {
-    const rest = withoutOsc.slice(i);
-    const ansi = rest.match(/^(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_])/);
-    if (ansi) {
-      result += ansi[0];
-      i += ansi[0].length - 1;
+    const escapeToken = consumeRowEscape(withoutOsc.slice(i));
+    if (escapeToken) {
+      result += escapeToken.emit;
+      i += escapeToken.length - 1;
       continue;
     }
 
-    const code = withoutOsc.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+    if (isControlCode(withoutOsc.charCodeAt(i))) {
       pendingSpace = true;
       continue;
     }

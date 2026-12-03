@@ -17,7 +17,7 @@ import {
   buildVisibleItems,
   type VisibleItem,
 } from "./mcp-panel-model.ts";
-import { createPanelStyler, type PanelThemeInput } from "./mcp-panel-text.ts";
+import { createPanelStyler, sanitizePastePayload, type PanelThemeInput } from "./mcp-panel-text.ts";
 import { PANEL_PAGE_SIZE, PanelView } from "./mcp-panel-view.ts";
 
 interface McpPanelInput {
@@ -293,6 +293,10 @@ class McpPanel implements Component, Focusable {
   private forwardInput(input: Input, data: string): void {
     const previous = input.getValue();
     input.handleInput(data);
+    const sanitized = sanitizePastePayload(input.getValue());
+    if (sanitized !== input.getValue()) {
+      input.setValue(sanitized);
+    }
     if (input.getValue() !== previous) {
       this.refreshSelection();
     }

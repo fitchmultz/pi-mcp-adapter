@@ -357,6 +357,16 @@ describe("MCP-214 panel polish and single-pass open", () => {
     expect(pastedName).toContain("cold_remote");
     expect(pastedName).not.toContain("desc:");
 
+    // Pasting OSC/CSI/APC/control sequences strips them cleanly and never leaks raw bytes to rendered rows
+    panel.handleInput("\x1b");
+    panel.handleInput(
+      "\x1b[200~\x1b]52;c;ZXZpbA==\x07\x1b[?2004l\x1b_untrusted\x07cold\x07_remote\x1b[201~",
+    );
+    const sanitizedRender = panel.render(100).join("\n");
+    const withoutAllowed = stripCursorMarkers(stripAnsi(sanitizedRender));
+    expect(withoutAllowed).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
+    expect(withoutAllowed).toContain("◎  cold _remote");
+
     // Clear and enter description-search mode: test emoji backspace, cursor line start, paste, and toggle
     panel.handleInput("\x1b");
     panel.handleInput("?");

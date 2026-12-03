@@ -35,12 +35,10 @@ class PanelLayout {
     this.s = styler;
   }
   row(content: string): string {
-    return this.rawRow(sanitizeRowContent(content));
-  }
-  rawRow(content: string): string {
+    const sanitized = sanitizeRowContent(content);
     return (
       this.s.border("│") +
-      truncateToWidth(" " + content, this.innerW, "…", true) +
+      truncateToWidth(" " + sanitized, this.innerW, "…", true) +
       this.s.border("│")
     );
   }
@@ -84,7 +82,7 @@ export class PanelView {
     const lines = [
       layout.title(this.state.authOnly ? " MCP OAuth " : " MCP Servers "),
       layout.emptyRow(),
-      layout.rawRow(this.state.searchLine),
+      layout.row(this.state.searchLine),
       layout.emptyRow(),
     ];
     if (this.state.noticeLines.length > 0) {
