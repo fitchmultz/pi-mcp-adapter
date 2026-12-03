@@ -76,7 +76,10 @@ describe("MCP output schema validation", () => {
           );
 
     expect(result.details).not.toMatchObject({ error: "call_failed" });
-    expect(result.content).toEqual([{ type: "text", text: name }]);
+    expect(result.content).toEqual([
+      { type: "text", text: name },
+      { type: "text", text: JSON.stringify({ values: ["ok", 1] }, null, 2) },
+    ]);
     const ref = result.details.resultRef;
     assert.ok(typeof ref === "string");
     const structured = path === "direct" ? result.structuredContent : result.details.mcpResult;

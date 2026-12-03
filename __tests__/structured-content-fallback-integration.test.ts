@@ -1,6 +1,9 @@
+import assert from "node:assert/strict";
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDirectToolExecutor } from "../direct-tools.ts";
+import { readMcpResult } from "../mcp-output-guard.ts";
+import { withMcpScriptOutput } from "../mcp-script-output.ts";
 import { executeCall } from "../proxy-modes.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import { firstText, proxyRuntimeState } from "./fixtures/proxy-runtime.ts";
@@ -180,5 +183,138 @@ describe("structuredContent fallback — proxy executeCall", () => {
       serverOverride: "demo",
     });
     expect(textOf(result)).toContain("(empty result)");
+  });
+
+  it("renders summary content plus structuredContent inline in one turn without a saved-result footer", async () => {
+    const structured = {
+      rows: [
+        { id: 1, name: "alpha" },
+        { id: 2, name: "beta" },
+      ],
+    };
+    const { state } = await proxyRuntimeState({
+      result: {
+        isError: false,
+        content: [{ type: "text", text: "Query returned 2 rows." }],
+        structuredContent: structured,
+      },
+      name: "query",
+    });
+    const proxy = await executeCall(state, {
+      toolName: "demo_query",
+      args: {},
+      serverOverride: "demo",
+    });
+    const executor = createDirectToolExecutor(
+      () => state,
+      () => null,
+      {
+        serverName: "demo",
+        originalName: "query",
+        prefixedName: "demo_query",
+        description: "Query",
+      },
+    );
+    const direct = await executor(
+      "id",
+      {},
+      undefined,
+      undefined,
+      host.runner.createToolContext("id", state.owner.signal),
+    );
+
+    const expectedBlocks = [
+      { type: "text", text: "Query returned 2 rows." },
+      { type: "text", text: JSON.stringify(structured, null, 2) },
+    ];
+    expect(proxy.content).toEqual(expectedBlocks);
+    expect(direct.content).toEqual(expectedBlocks);
+    expect(textOf(proxy)).not.toContain("[MCP result saved:");
+    expect(proxy.details.outputGuard).toBeUndefined();
+    expect(proxy.details.resultRef).toEqual(expect.any(String));
+    expect(direct.structuredContent).toEqual({
+      isError: false,
+      content: [{ type: "text", text: "Query returned 2 rows." }],
+      structuredContent: structured,
+    });
+  });
+
+  it.each([
+    { label: "compact JSON", format: (value: unknown) => JSON.stringify(value) },
+    { label: "pretty-printed JSON", format: (value: unknown) => JSON.stringify(value, null, 2) },
+  ])(
+    "deduplicates spec backwards-compatible $label content without duplicating or adding a footer",
+    async ({ format }) => {
+      const structured = { rows: [{ id: 1, title: "spec" }], total: 1 };
+      const serialized = format(structured);
+      const { state } = await proxyRuntimeState({
+        result: {
+          isError: false,
+          content: [{ type: "text", text: serialized }],
+          structuredContent: structured,
+        },
+        name: "spec-compat",
+      });
+      const result = await executeCall(state, {
+        toolName: "demo_spec-compat",
+        args: {},
+        serverOverride: "demo",
+      });
+
+      expect(result.content).toEqual([{ type: "text", text: serialized }]);
+      expect(textOf(result)).not.toContain("[MCP result saved:");
+      expect(result.details.outputGuard).toBeUndefined();
+      expect(result.details.resultRef).toEqual(expect.any(String));
+    },
+  );
+
+  it("spills summary plus oversized (>50 KiB) structuredContent through the output guard with intact read-result path", async () => {
+    const rows = Array.from({ length: 400 }, (_, index) => ({
+      id: index,
+      payload: `row-${index}-${"x".repeat(150)}`,
+    }));
+    expect(Buffer.byteLength(JSON.stringify({ rows }, null, 2), "utf8")).toBeGreaterThan(50 * 1024);
+
+    const { state } = await proxyRuntimeState({
+      result: {
+        isError: false,
+        content: [{ type: "text", text: "Query returned 400 rows." }],
+        structuredContent: { rows },
+      },
+      name: "big-query",
+    });
+    const result = await executeCall(state, {
+      toolName: "demo_big-query",
+      args: {},
+      serverOverride: "demo",
+    });
+
+    expect(result.details.outputGuard).toMatchObject({ truncated: true });
+    const ref = result.details.resultRef;
+    assert.ok(typeof ref === "string" && ref !== "");
+    const rendered = textOf(result);
+    expect(Buffer.byteLength(rendered, "utf8")).toBeLessThanOrEqual(50 * 1024);
+    expect(rendered).toContain("Query returned 400 rows.");
+    expect(rendered).toContain("MCP text output truncated");
+    expect(rendered).toContain(ref);
+
+    const readBack = await readMcpResult(
+      { ref, path: "/structuredContent/rows/399" },
+      state.outputDirectory !== undefined ? { outputDirectory: state.outputDirectory } : {},
+    );
+    expect(readBack.details.error).toBeUndefined();
+    expect(JSON.parse(textOf(readBack))).toEqual(rows[399]);
+
+    const scripted = withMcpScriptOutput(result);
+    expect(scripted.structuredContent).toMatchObject({
+      mcpResult: {
+        content: [{ type: "text", text: "Query returned 400 rows." }],
+        structuredContent: { rows },
+      },
+      mcpAdapter: {
+        omitted: false,
+        resultRef: ref,
+      },
+    });
   });
 });

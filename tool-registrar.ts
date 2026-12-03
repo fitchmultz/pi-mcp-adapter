@@ -1,8 +1,12 @@
 // MCP protocol content to model-visible content.
+import { isDeepStrictEqual } from "node:util";
 import type { McpContent, ContentBlock } from "./types.ts";
 import { formatMcpPayloadFile, type McpPayloadFile } from "./mcp-output-guard.ts";
 import { classifyResourceBlob } from "./mcp-output-media.ts";
 import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
+
+const LARGE_JSON_GUARD_CHARS = 256 * 1024;
+const MAX_JSON_LENGTH_RATIO = 16;
 
 function stringProperty(
   record: Record<string, unknown> | undefined,
@@ -91,13 +95,117 @@ function hasVisibleContent(blocks: readonly ContentBlock[]): boolean {
   return blocks.some((block) => block.type !== "text" || block.text.trim() !== "");
 }
 
-/** Fall back to structuredContent only when content has no visible blocks (matching Pi's builtin:mcp). */
+function looksLikeStructuredJson(trimmed: string, structuredContent: unknown): boolean {
+  if (trimmed === "") {
+    return false;
+  }
+  if (structuredContent === null) {
+    return trimmed === "null";
+  }
+  switch (typeof structuredContent) {
+    case "boolean":
+      return trimmed === (structuredContent ? "true" : "false");
+    case "number":
+      return Number.isFinite(structuredContent) && /^[-0-9]/.test(trimmed);
+    case "string":
+      return trimmed.startsWith('"') && trimmed.endsWith('"');
+    case "object":
+      return Array.isArray(structuredContent)
+        ? trimmed.startsWith("[") && trimmed.endsWith("]")
+        : trimmed.startsWith("{") && trimmed.endsWith("}");
+    case "bigint":
+    case "function":
+    case "symbol":
+    case "undefined":
+    default:
+      return false;
+  }
+}
+
+function safeCompactStringify(value: unknown): string | undefined {
+  try {
+    const rendered: unknown = JSON.stringify(value);
+    return typeof rendered === "string" ? rendered : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function lengthsDifferWildly(leftLength: number, rightLength: number): boolean {
+  if (leftLength <= LARGE_JSON_GUARD_CHARS && rightLength <= LARGE_JSON_GUARD_CHARS) {
+    return false;
+  }
+  const shorter = Math.min(leftLength, rightLength);
+  const longer = Math.max(leftLength, rightLength);
+  return longer > shorter * MAX_JSON_LENGTH_RATIO;
+}
+
+function textRepresentsStructuredContent(
+  text: string,
+  structuredContent: unknown,
+  compactJson: () => string | undefined,
+): boolean {
+  const trimmed = text.trim();
+  if (!looksLikeStructuredJson(trimmed, structuredContent)) {
+    return false;
+  }
+  if (structuredContent === null || typeof structuredContent === "boolean") {
+    return true;
+  }
+  const compact = compactJson();
+  if (compact === undefined) {
+    return false;
+  }
+  if (trimmed === compact) {
+    return true;
+  }
+  if (lengthsDifferWildly(trimmed.length, compact.length)) {
+    return false;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return isDeepStrictEqual(parsed, structuredContent);
+  } catch {
+    return false;
+  }
+}
+
+function blocksRepresentStructuredContent(
+  blocks: readonly ContentBlock[],
+  structuredContent: unknown,
+): boolean {
+  let cachedCompact: string | undefined;
+  let computedCompact = false;
+  const compactJson = (): string | undefined => {
+    if (!computedCompact) {
+      cachedCompact = safeCompactStringify(structuredContent);
+      computedCompact = true;
+    }
+    return cachedCompact;
+  };
+  return blocks.some(
+    (block) =>
+      block.type === "text" &&
+      textRepresentsStructuredContent(block.text, structuredContent, compactJson),
+  );
+}
+
+/**
+ * Render MCP content blocks and append structuredContent unless an existing text block
+ * already serializes an equal JSON value.
+ */
 export function resolveMcpResultContent(result: Record<string, unknown>): ContentBlock[] {
   const blocks = isUnknownArray(result.content) ? result.content.map(renderContent) : [];
-  if (!hasVisibleContent(blocks) && result.structuredContent !== undefined) {
+  if (result.structuredContent === undefined) {
+    return blocks;
+  }
+  if (!hasVisibleContent(blocks)) {
     return [{ type: "text", text: stringifyStructuredContent(result.structuredContent) }];
   }
-  return blocks;
+  if (blocksRepresentStructuredContent(blocks, result.structuredContent)) {
+    return blocks;
+  }
+  return [...blocks, { type: "text", text: stringifyStructuredContent(result.structuredContent) }];
 }
 
 function renderResourceContent(resource: unknown): unknown {

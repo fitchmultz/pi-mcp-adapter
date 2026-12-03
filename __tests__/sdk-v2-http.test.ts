@@ -1171,7 +1171,7 @@ describe("published SDK v2 over real local HTTP", () => {
       tool.inputSchema,
     );
     expect(savedRef).toBeDefined();
-    expect(savedText).toBe("ok");
+    expect(savedText).toBe(`ok\n${JSON.stringify({ value: "typed" }, null, 2)}`);
     expect(savedText).not.toContain("[MCP result saved:");
     const readback = requireValue(toolResults(session.messages).at(-1));
     expect(readback.isError).toBe(false);

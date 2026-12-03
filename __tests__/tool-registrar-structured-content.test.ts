@@ -1,10 +1,10 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Value } from "typebox/value";
 import { nativeMcpOutputSchema } from "../mcp-script-output.ts";
 import { resolveMcpResultContent } from "../tool-registrar.ts";
 
 describe("resolveMcpResultContent", () => {
-  it("omits duplicate structuredContent when content already provides visible text", () => {
+  it("omits duplicate structuredContent when a text block already serializes an equal JSON value", () => {
     const payload = { rows: [{ id: 1 }], count: 1 };
     expect(
       resolveMcpResultContent({
@@ -13,12 +13,86 @@ describe("resolveMcpResultContent", () => {
       }),
     ).toEqual([{ type: "text", text: JSON.stringify(payload) }]);
 
+    const pretty = JSON.stringify(payload, null, 2);
     expect(
       resolveMcpResultContent({
-        content: [{ type: "text", text: "Human summary" }],
-        structuredContent: { extra: true },
+        content: [{ type: "text", text: pretty }],
+        structuredContent: payload,
       }),
-    ).toEqual([{ type: "text", text: "Human summary" }]);
+    ).toEqual([{ type: "text", text: pretty }]);
+
+    const reordered = '  {\n  "count": 1,\n  "rows": [{ "id": 1 }]\n}  ';
+    expect(
+      resolveMcpResultContent({
+        content: [{ type: "text", text: reordered }],
+        structuredContent: payload,
+      }),
+    ).toEqual([{ type: "text", text: reordered }]);
+
+    expect(
+      resolveMcpResultContent({
+        content: [
+          { type: "text", text: "Query returned 1 row." },
+          { type: "text", text: pretty },
+        ],
+        structuredContent: payload,
+      }),
+    ).toEqual([
+      { type: "text", text: "Query returned 1 row." },
+      { type: "text", text: pretty },
+    ]);
+  });
+
+  it("appends pretty-printed structuredContent when content has a summary or different JSON", () => {
+    const structured = { rows: [{ id: 1 }, { id: 2 }] };
+    expect(
+      resolveMcpResultContent({
+        content: [{ type: "text", text: "Query returned 2 rows." }],
+        structuredContent: structured,
+      }),
+    ).toEqual([
+      { type: "text", text: "Query returned 2 rows." },
+      { type: "text", text: JSON.stringify(structured, null, 2) },
+    ]);
+
+    expect(
+      resolveMcpResultContent({
+        content: [{ type: "text", text: '{"summary":"2 rows"}' }],
+        structuredContent: structured,
+      }),
+    ).toEqual([
+      { type: "text", text: '{"summary":"2 rows"}' },
+      { type: "text", text: JSON.stringify(structured, null, 2) },
+    ]);
+
+    expect(
+      resolveMcpResultContent({
+        content: [{ type: "text", text: "{not valid json}" }],
+        structuredContent: { ok: true },
+      }),
+    ).toEqual([
+      { type: "text", text: "{not valid json}" },
+      { type: "text", text: JSON.stringify({ ok: true }, null, 2) },
+    ]);
+  });
+
+  it("skips parsing oversized JSON text blocks when lengths differ wildly from structuredContent", () => {
+    const hugeText = JSON.stringify({ blob: "x".repeat(300_000) });
+    const tinyStructured = { ok: true };
+    const parseSpy = vi.spyOn(JSON, "parse");
+    try {
+      const blocks = resolveMcpResultContent({
+        content: [{ type: "text", text: hugeText }],
+        structuredContent: tinyStructured,
+      });
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(blocks).toEqual([
+        { type: "text", text: hugeText },
+        { type: "text", text: JSON.stringify(tinyStructured, null, 2) },
+      ]);
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 
   it("falls back to structuredContent when content is empty, omitted, or whitespace-only", () => {
@@ -48,6 +122,12 @@ describe("resolveMcpResultContent", () => {
       expect(resolveMcpResultContent({ content: [], structuredContent })).toEqual([
         { type: "text", text: JSON.stringify(structuredContent) },
       ]);
+      expect(
+        resolveMcpResultContent({
+          content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+          structuredContent,
+        }),
+      ).toEqual([{ type: "text", text: JSON.stringify(structuredContent) }]);
     },
   );
 
@@ -58,13 +138,25 @@ describe("resolveMcpResultContent", () => {
     ]);
   });
 
-  it("keeps non-text content such as images without duplicating structuredContent", () => {
+  it("appends structuredContent alongside non-text content such as images and resource links", () => {
     const blocks = resolveMcpResultContent({
       content: [{ type: "image", data: "abc", mimeType: "image/png" }],
       structuredContent: { caption: "image" },
     });
 
-    expect(blocks).toEqual([{ type: "image", data: "abc", mimeType: "image/png" }]);
+    expect(blocks).toEqual([
+      { type: "image", data: "abc", mimeType: "image/png" },
+      { type: "text", text: JSON.stringify({ caption: "image" }, null, 2) },
+    ]);
+
+    const withLink = resolveMcpResultContent({
+      content: [{ type: "resource_link", name: "report", uri: "https://example.com/report" }],
+      structuredContent: { rows: 3 },
+    });
+    expect(withLink).toEqual([
+      { type: "text", text: "[Resource Link: report]\nURI: https://example.com/report" },
+      { type: "text", text: JSON.stringify({ rows: 3 }, null, 2) },
+    ]);
   });
 
   it("degrades gracefully when structuredContent is not serializable", () => {
