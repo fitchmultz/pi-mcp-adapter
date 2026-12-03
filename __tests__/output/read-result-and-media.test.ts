@@ -303,6 +303,153 @@ describe("MCP-209: read-result raw text and JSON-in-text traversal", () => {
       "Parsed JSON at /contents/0/text has array of length 2, indices 0..1",
     );
   });
+
+  it("projects fields on root structuredContent, single JSON-in-text payloads, and JSON-encoded text paths", async () => {
+    const outputDirectory = await createTempDir("mcp-222-fields-");
+
+    const jsonInText = await retainMcpResult(
+      {
+        content: [
+          { type: "text", text: "1 row returned:" },
+          {
+            type: "text",
+            text: JSON.stringify({ id: "r1", title: "Alpha", dropped: "secret" }),
+          },
+        ],
+      },
+      { outputDirectory, detailsMaxBytes: 1 },
+    );
+    assert.ok(typeof jsonInText.resultRef === "string");
+
+    const rootFields = await readMcpResult(
+      { ref: jsonInText.resultRef, fields: ["id", "title"] },
+      { outputDirectory },
+    );
+    expect(rootFields.details.error).toBeUndefined();
+    expect(rootFields.content[0]?.text).toBe(JSON.stringify({ id: "r1", title: "Alpha" }));
+
+    const emptyPathFields = await readMcpResult(
+      { ref: jsonInText.resultRef, path: "", fields: ["title"] },
+      { outputDirectory },
+    );
+    expect(emptyPathFields.details.error).toBeUndefined();
+    expect(emptyPathFields.content[0]?.text).toBe(JSON.stringify({ title: "Alpha" }));
+
+    const textBlockFields = await readMcpResult(
+      { ref: jsonInText.resultRef, path: "/content/1/text", fields: ["id"] },
+      { outputDirectory },
+    );
+    expect(textBlockFields.details.error).toBeUndefined();
+    expect(textBlockFields.content[0]?.text).toBe(JSON.stringify({ id: "r1" }));
+
+    const structured = await retainMcpResult(
+      {
+        content: [{ type: "text", text: "summary" }],
+        structuredContent: [
+          { id: 1, name: "one", extra: true },
+          { id: 2, name: "two", extra: false },
+        ],
+      },
+      { outputDirectory, detailsMaxBytes: 1 },
+    );
+    assert.ok(typeof structured.resultRef === "string");
+    const rootStructuredFields = await readMcpResult(
+      { ref: structured.resultRef, fields: ["id", "name"] },
+      { outputDirectory },
+    );
+    expect(rootStructuredFields.details.error).toBeUndefined();
+    expect(rootStructuredFields.content[0]?.text).toBe(
+      JSON.stringify([
+        { id: 1, name: "one" },
+        { id: 2, name: "two" },
+      ]),
+    );
+
+    const resourceBlob = Buffer.from(
+      JSON.stringify({ uri: "res://1", label: "BlobJson", internal: 99 }),
+      "utf8",
+    ).toString("base64");
+    const resourceSaved = await retainMcpResult(
+      { contents: [{ uri: "res://1", mimeType: "application/json", blob: resourceBlob }] },
+      { outputDirectory, detailsMaxBytes: 1 },
+    );
+    assert.ok(typeof resourceSaved.resultRef === "string");
+    const resourceRootFields = await readMcpResult(
+      { ref: resourceSaved.resultRef, fields: ["label"] },
+      { outputDirectory },
+    );
+    expect(resourceRootFields.details.error).toBeUndefined();
+    expect(resourceRootFields.content[0]?.text).toBe(JSON.stringify({ label: "BlobJson" }));
+    const resourceBlobFields = await readMcpResult(
+      { ref: resourceSaved.resultRef, path: "/contents/0/blob", fields: ["uri", "label"] },
+      { outputDirectory },
+    );
+    expect(resourceBlobFields.details.error).toBeUndefined();
+    expect(resourceBlobFields.content[0]?.text).toBe(
+      JSON.stringify({ uri: "res://1", label: "BlobJson" }),
+    );
+  });
+
+  it("falls back to embedded JSON when deeper pointers collide with envelope keys", async () => {
+    const outputDirectory = await createTempDir("mcp-222-collide-");
+    const embedded = {
+      content: { title: "Embedded Doc", items: [{ slug: "intro" }] },
+      isError: { code: "E_NONE" },
+    };
+    const saved = await retainMcpResult(
+      {
+        isError: false,
+        content: [{ type: "text", text: JSON.stringify(embedded) }],
+      },
+      { outputDirectory, detailsMaxBytes: 1 },
+    );
+    assert.ok(typeof saved.resultRef === "string");
+    const ref = saved.resultRef;
+
+    const title = await readMcpResult({ ref, path: "/content/title" }, { outputDirectory });
+    expect(title.details.error).toBeUndefined();
+    expect(title.content[0]?.text).toBe("Embedded Doc");
+
+    const itemSlug = await readMcpResult(
+      { ref, path: "/content/items/0/slug" },
+      { outputDirectory },
+    );
+    expect(itemSlug.details.error).toBeUndefined();
+    expect(itemSlug.content[0]?.text).toBe("intro");
+
+    const errorCode = await readMcpResult({ ref, path: "/isError/code" }, { outputDirectory });
+    expect(errorCode.details.error).toBeUndefined();
+    expect(errorCode.content[0]?.text).toBe("E_NONE");
+
+    // Direct envelope hits still win over embedded collisions.
+    const outerContent = await readMcpResult({ ref, path: "/content" }, { outputDirectory });
+    expect(outerContent.details.error).toBeUndefined();
+    expect(JSON.parse(outerContent.content[0]?.text ?? "")).toHaveLength(1);
+  });
+
+  it("treats path: '' like omitted path on plain-text output-*.txt artifacts", async () => {
+    const outputDirectory = await createTempDir("mcp-222-plain-empty-path-");
+    const text = "plain heading\nsecond line\n".repeat(40);
+    const guarded = await guardMcpOutput([{ type: "text", text }], {
+      outputDirectory,
+      maxBytes: 120,
+      maxLines: 3,
+    });
+    const ref = guarded.outputGuard?.fullOutputPath;
+    assert.ok(typeof ref === "string");
+
+    const paged = await readMcpResult({ ref, path: "", limit: 26 }, { outputDirectory });
+    expect(paged.details.error).toBeUndefined();
+    expect(paged.content[0]?.text).toBe("plain heading\nsecond line\n");
+    expect(paged.details.path).toBeUndefined();
+
+    const all = await readMcpResult(
+      { ref, path: "", format: "structured", readAll: true },
+      { outputDirectory },
+    );
+    assert.ok(!("isError" in all));
+    expect(all.structuredContent?.text).toBe(text);
+  });
 });
 
 describe("MCP-209: single-artifact spilling and unified truncation notice", () => {
@@ -748,7 +895,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
     expect(files.map((file) => basename(file.path).split(".").at(-1))).toEqual(["tiff"]);
   });
 
-  it("does not fall through to embedded JSON after a partial outer-envelope miss", async () => {
+  it("falls through to embedded JSON after a partial outer-envelope miss and preserves outer hint on total miss", async () => {
     const { state } = await createBoundaryFixture({
       toolResult: {
         content: [
@@ -773,9 +920,17 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
     expect("isError" in shortcut).toBe(false);
     expect(shortcut.content[0]?.text).toBe("ok");
 
-    // Partial outer-envelope miss under /structuredContent must fail rather than reading embedded JSON.
-    const missed = await readMcpResult(
+    // Partial outer-envelope miss falls back to matching embedded JSON.
+    const fallback = await readMcpResult(
       { ref, path: "/structuredContent/items/0/id" },
+      { outputDirectory },
+    );
+    expect("isError" in fallback).toBe(false);
+    expect(fallback.content[0]?.text).toBe("payload-item");
+
+    // When both outer and embedded JSON miss, the nearest outer parent hint is preserved.
+    const missed = await readMcpResult(
+      { ref, path: "/structuredContent/missing" },
       { outputDirectory },
     );
     expect("isError" in missed && missed.isError).toBe(true);

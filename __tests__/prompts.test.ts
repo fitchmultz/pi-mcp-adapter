@@ -18,6 +18,7 @@ import {
   parsePromptArgs,
   resolvePromptArgs,
 } from "../prompts.ts";
+import { resolveCompletionTarget } from "../prompt-completions.ts";
 import type { McpExtensionState } from "../state.ts";
 import { formatPromptCommandName, sanitizePromptName, type PromptMetadata } from "../types.ts";
 import type { McpServerManager, ServerConnection } from "../server-manager.ts";
@@ -129,6 +130,42 @@ describe("parsePromptArgs", () => {
     expect(parsePromptArgs("today topic=demo")).toEqual({
       positional: ["today"],
       named: { topic: "demo" },
+    });
+  });
+
+  it("keeps escaped \\= positional while splitting unquoted unescaped =", () => {
+    expect(parsePromptArgs("a\\=b")).toEqual({
+      positional: ["a=b"],
+      named: {},
+    });
+    expect(parsePromptArgs("a\\=b=c val=x\\=y plain\\\\=rhs")).toEqual({
+      positional: [],
+      named: {
+        "a=b": "c",
+        val: "x=y",
+        "plain\\": "rhs",
+      },
+    });
+    expect(parsePromptArgs("\"a=b\" 'c=d'")).toEqual({
+      positional: ["a=b", "c=d"],
+      named: {},
+    });
+  });
+
+  it("treats escaped \\= as positional during argument completion", () => {
+    expect(resolveCompletionTarget(meta(), "a\\=b")).toEqual({
+      name: "topic",
+      value: "a=b",
+      replacementPrefix: "",
+      isNamed: false,
+      contextArgs: {},
+    });
+    expect(resolveCompletionTarget(meta(), "a\\=b 2026")).toEqual({
+      name: "date",
+      value: "2026",
+      replacementPrefix: "a\\=b ",
+      isNamed: false,
+      contextArgs: { topic: "a=b" },
     });
   });
 });
