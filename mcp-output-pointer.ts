@@ -37,10 +37,7 @@ export function resolveArtifactPointer(root: unknown, path: unknown): unknown {
   }
 
   const payloads = extractEmbeddedJsonPayloads(root);
-  const embedded =
-    outer.parentTokens.length === 0
-      ? resolveEmbeddedPayloads(payloads, tokens)
-      : { found: false as const, bestMiss: undefined };
+  const embedded = resolveEmbeddedPayloads(payloads, tokens);
   if (embedded.found) {
     return embedded.value;
   }
@@ -147,6 +144,35 @@ function parseJsonContainer(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Unwraps MCP protocol envelopes or JSON-encoded text strings before `fields` projection.
+ */
+export function unwrapFieldSelectionTarget(value: unknown, hasPath: boolean): unknown {
+  if (typeof value === "string") {
+    return parseJsonContainer(value) ?? value;
+  }
+  if (hasPath) {
+    return value;
+  }
+  const record = asObjectRecord(value);
+  return record === undefined ? value : unwrapRootEnvelopePayload(record);
+}
+
+function unwrapRootEnvelopePayload(record: Record<string, unknown>): unknown {
+  if (record.structuredContent !== undefined) {
+    return typeof record.structuredContent === "string"
+      ? (parseJsonContainer(record.structuredContent) ?? record.structuredContent)
+      : record.structuredContent;
+  }
+  if (isUnknownArray(record.content) || isUnknownArray(record.contents)) {
+    const payloads = extractEmbeddedJsonPayloads(record);
+    if (payloads.length === 1) {
+      return payloads[0]?.parsed ?? record;
+    }
+  }
+  return record;
 }
 
 function resolveNestedJsonString(outer: PointerMiss, tokens: string[]): PointerWalk | undefined {

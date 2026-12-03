@@ -8,10 +8,20 @@ export interface ResolvedPromptArgs {
   error?: string;
 }
 
+export interface ScannedArgToken {
+  readonly value: string;
+  readonly start: number;
+  readonly equalsIndex: number;
+  readonly rawEqualsOffset: number;
+}
+
 export interface ActiveArgumentSplit {
-  priorTokens: string[];
-  prefixBeforeActive: string;
-  activeToken: string;
+  readonly priorTokens: ScannedArgToken[];
+  readonly prefixBeforeActive: string;
+  readonly activeToken: string;
+  readonly activeValue: string;
+  readonly activeEqualsIndex: number;
+  readonly activeRawEqualsOffset: number;
 }
 
 /**
@@ -26,10 +36,10 @@ export function parsePromptArgs(input: string): {
   positional: string[];
   named: Record<string, string>;
 } {
-  return parsePromptTokens(tokenizeArgs(input));
+  return parsePromptTokens(scanArgs(input).tokens);
 }
 
-export function parsePromptTokens(tokens: readonly string[]): {
+export function parsePromptTokens(tokens: readonly ScannedArgToken[]): {
   positional: string[];
   named: Record<string, string>;
 } {
@@ -37,24 +47,18 @@ export function parsePromptTokens(tokens: readonly string[]): {
   const named: Record<string, string> = {};
 
   for (const token of tokens) {
-    const eq = findUnquotedEquals(token);
-    if (eq > 0) {
-      const key = token.slice(0, eq).trim();
-      const value = stripQuotes(token.slice(eq + 1).trim());
+    if (token.equalsIndex > 0) {
+      const key = token.value.slice(0, token.equalsIndex).trim();
+      const value = stripQuotes(token.value.slice(token.equalsIndex + 1).trim());
       if (key !== "") {
         named[key] = value;
         continue;
       }
     }
-    positional.push(stripQuotes(token));
+    positional.push(stripQuotes(token.value));
   }
 
   return { positional, named };
-}
-
-interface ScannedArgToken {
-  readonly value: string;
-  readonly start: number;
 }
 
 class PromptArgTokenizer {
@@ -62,6 +66,8 @@ class PromptArgTokenizer {
   private current = "";
   private tokenStart = 0;
   private inToken = false;
+  private equalsIndex = -1;
+  private rawEqualsOffset = -1;
   private quote: '"' | "'" | null = null;
   private escaped = false;
 
@@ -75,10 +81,17 @@ class PromptArgTokenizer {
   private flushToken(): void {
     if (this.inToken) {
       if (this.current.length > 0) {
-        this.tokens.push({ value: this.current, start: this.tokenStart });
+        this.tokens.push({
+          value: this.current,
+          start: this.tokenStart,
+          equalsIndex: this.equalsIndex,
+          rawEqualsOffset: this.rawEqualsOffset,
+        });
       }
       this.current = "";
       this.inToken = false;
+      this.equalsIndex = -1;
+      this.rawEqualsOffset = -1;
     }
   }
 
@@ -115,25 +128,36 @@ class PromptArgTokenizer {
       return;
     }
     this.startToken(index);
+    if (char === "=" && this.equalsIndex < 0) {
+      this.equalsIndex = this.current.length;
+      this.rawEqualsOffset = index - this.tokenStart;
+    }
     this.current += char;
   }
 
   scan(input: string): {
     readonly tokens: ScannedArgToken[];
-    readonly activeStart: number | null;
+    readonly active: ScannedArgToken | null;
   } {
     for (let i = 0; i < input.length; i++) {
       this.step(i, input.charAt(i));
     }
-    const activeStart = this.inToken ? this.tokenStart : null;
+    const active: ScannedArgToken | null = this.inToken
+      ? {
+          value: this.current,
+          start: this.tokenStart,
+          equalsIndex: this.equalsIndex,
+          rawEqualsOffset: this.rawEqualsOffset,
+        }
+      : null;
     this.flushToken();
-    return { tokens: this.tokens, activeStart };
+    return { tokens: this.tokens, active };
   }
 }
 
 function scanArgs(input: string): {
   readonly tokens: ScannedArgToken[];
-  readonly activeStart: number | null;
+  readonly active: ScannedArgToken | null;
 } {
   return new PromptArgTokenizer().scan(input);
 }
@@ -144,47 +168,30 @@ function scanArgs(input: string): {
  * the active token currently being typed.
  */
 export function splitActiveArgument(input: string): ActiveArgumentSplit {
-  const { tokens, activeStart } = scanArgs(input);
-  if (activeStart === null) {
+  const { tokens, active } = scanArgs(input);
+  if (active === null) {
     return {
-      priorTokens: tokens.map((token) => token.value),
+      priorTokens: tokens,
       prefixBeforeActive: input,
       activeToken: "",
+      activeValue: "",
+      activeEqualsIndex: -1,
+      activeRawEqualsOffset: -1,
     };
   }
-  const completed = tokens.filter((token) => token.start < activeStart);
+  const completed = tokens.filter((token) => token.start < active.start);
   return {
-    priorTokens: completed.map((token) => token.value),
-    prefixBeforeActive: input.slice(0, activeStart),
-    activeToken: input.slice(activeStart),
+    priorTokens: completed,
+    prefixBeforeActive: input.slice(0, active.start),
+    activeToken: input.slice(active.start),
+    activeValue: active.value,
+    activeEqualsIndex: active.equalsIndex,
+    activeRawEqualsOffset: active.rawEqualsOffset,
   };
-}
-
-function tokenizeArgs(input: string): string[] {
-  return scanArgs(input).tokens.map((token) => token.value);
 }
 
 function isQuote(value: string): value is "'" | '"' {
   return value === "'" || value === '"';
-}
-
-export function findUnquotedEquals(token: string): number {
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < token.length; i++) {
-    const ch = token[i];
-    if (quote !== null) {
-      if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === "=") {
-      return i;
-    }
-  }
-  return -1;
 }
 
 export function stripQuotes(value: string): string {
