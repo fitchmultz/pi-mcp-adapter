@@ -1,3 +1,4 @@
+import { CURSOR_MARKER, isFocusable, renderFakeCursor, visibleWidth } from "@earendil-works/pi-tui";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,13 @@ const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 
 function stripAnsi(input: string): string {
   return input.replace(/\x1b\[[0-9;]*m/g, "");
+}
+
+function stripCursorMarkers(input: string): string {
+  return input
+    .replaceAll(CURSOR_MARKER, "")
+    .replaceAll("\x1b_pi:fc\x07", "")
+    .replaceAll("\x1b_pi:/fc\x07", "");
 }
 
 function makeTempDir(prefix: string): string {
@@ -273,7 +281,7 @@ describe("MCP-214 panel polish and single-pass open", () => {
     panel.handleInput("\x10"); // Unbound Ctrl+P must not enter the query.
     panel.handleInput("\x1b[32u"); // Encoded space remains a toggle, not search text.
     const nameSearch = stripAnsi(panel.render(100).join("\n"));
-    expect(nameSearch).toContain("Remote│");
+    expect(nameSearch).toContain(`◎  Remote${renderFakeCursor(" ")}`);
     expect(nameSearch).toContain("cold_remote");
     expect(nameSearch).toContain("broken_remote");
     expect(nameSearch).not.toContain("search_docs");
@@ -291,8 +299,171 @@ describe("MCP-214 panel polish and single-pass open", () => {
     panel.handleInput("\u0301");
     panel.handleInput("\x1b[127;2u");
     const descSearch = stripAnsi(panel.render(100).join("\n"));
-    expect(descSearch).toContain("desc: Billing│");
+    expect(descSearch).toContain(`desc: Billing${renderFakeCursor(" ")}`);
     expect(descSearch).toContain("cold_remote");
+    panel.dispose();
+  });
+
+  it("supports Input editing, multi-codepoint emoji backspace, paste, and horizontal alignment", () => {
+    const config: McpConfig = {
+      mcpServers: {
+        docs: { url: "https://docs.example.test/mcp" },
+        cold_remote: { url: "https://cold.example.test/mcp", description: "Billing API server" },
+      },
+    };
+    const panel = createMcpPanel({
+      config,
+      cache: createSampleCache(config),
+      provenance: new Map(),
+      callbacks: createPanelCallbacks(),
+      tui: { requestRender: noop },
+      done: noop,
+    });
+
+    // Cursor movement + mid-word insertion in browse nameInput
+    for (const ch of "clod") {
+      panel.handleInput(ch);
+    }
+    panel.handleInput("\x1b[D"); // left
+    panel.handleInput("\x1b[D"); // left
+    panel.handleInput("\x7f"); // delete 'l' -> "cod"
+    panel.handleInput("\x1b[C"); // right -> after 'o'
+    panel.handleInput("l"); // "col" + "d" -> "cold"
+    const edited = stripCursorMarkers(stripAnsi(panel.render(100).join("\n")));
+    expect(edited).toContain("◎  cold");
+    expect(edited).toContain("cold_remote");
+    expect(edited).not.toContain("docs");
+
+    // Multi-codepoint ZWJ emoji + backspace removes the whole grapheme cluster
+    panel.handleInput("\x1b[F"); // end
+    panel.handleInput("👨\u200d👩\u200d👧\u200d👦");
+    expect(stripCursorMarkers(stripAnsi(panel.render(100).join("\n")))).toContain(
+      "◎  cold👨\u200d👩\u200d👧\u200d👦",
+    );
+    panel.handleInput("\x7f");
+    expect(stripCursorMarkers(stripAnsi(panel.render(100).join("\n")))).toContain("cold_remote");
+
+    // Word delete + undo in browse nameInput
+    panel.handleInput("\x17"); // ctrl+w deletes "cold"
+    expect(stripCursorMarkers(stripAnsi(panel.render(100).join("\n")))).toContain("docs");
+    panel.handleInput("\x1f"); // ctrl+- undoes word delete
+    expect(stripCursorMarkers(stripAnsi(panel.render(100).join("\n")))).toContain("cold_remote");
+
+    // Escape clears nameInput, then bracketed paste (even containing '?' or ' ') stays in nameInput
+    panel.handleInput("\x1b");
+    panel.handleInput("\x1b[200~cold_remote\x1b[201~");
+    const pastedName = stripCursorMarkers(stripAnsi(panel.render(100).join("\n")));
+    expect(pastedName).toContain("◎  cold_remote");
+    expect(pastedName).toContain("cold_remote");
+    expect(pastedName).not.toContain("desc:");
+
+    // Pasting OSC/CSI/APC/control sequences strips them cleanly and never leaks raw bytes to rendered rows
+    panel.handleInput("\x1b");
+    panel.handleInput("abc");
+    panel.handleInput(
+      "\x1b[200~\x1b]52;c;ZXZpbA==\x07\x1b[?2004l\x1b_untrusted\x07cold\x07_remote\x1b[201~",
+    );
+    const sanitizedRender = panel.render(100).join("\n");
+    const withoutAllowed = stripCursorMarkers(stripAnsi(sanitizedRender));
+    expect(withoutAllowed).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
+    expect(withoutAllowed).toContain("◎  abccold _remote");
+
+    // ctrl+- (\x1f) undoes the sanitized paste in one step and can still undo prior typed text
+    panel.handleInput("\x1f");
+    expect(stripCursorMarkers(stripAnsi(panel.render(100).join("\n")))).toContain("◎  abc ");
+    panel.handleInput("\x1f");
+    expect(stripCursorMarkers(stripAnsi(panel.render(100).join("\n")))).toContain("◎  search...");
+
+    // Mid-value sanitized paste keeps cursor right after the inserted text (Home -> paste -> type 'Z')
+    panel.handleInput("abcdef");
+    panel.handleInput("\x1b[H");
+    panel.handleInput("\x1b[200~\x1b[31mXY\x1b[0m\x1b[201~");
+    panel.handleInput("Z");
+    expect(stripCursorMarkers(stripAnsi(panel.render(100).join("\n")))).toContain("◎  XYZabcdef");
+
+    // Clear and enter description-search mode: test emoji backspace, cursor line start, paste, and toggle
+    panel.handleInput("\x1b");
+    panel.handleInput("?");
+    panel.handleInput("👨\u200d👩\u200d👧\u200d👦");
+    panel.handleInput("\x7f");
+    panel.handleInput("\x1b[200~API server\x1b[201~");
+    panel.handleInput("\x01"); // ctrl+a moves cursor to start inside descInput
+    panel.handleInput("Billing ");
+    const descLines = panel.render(100);
+    for (const line of descLines) {
+      expect(visibleWidth(line)).toBe(100);
+    }
+    const descText = stripCursorMarkers(stripAnsi(descLines.join("\n")));
+    expect(descText).toContain("desc: Billing API server");
+    expect(descText).toContain("cold_remote");
+
+    // Long query scrolls cleanly inside Input without breaking panel border widths
+    panel.handleInput("x".repeat(120));
+    for (const line of panel.render(82)) {
+      expect(visibleWidth(line)).toBe(82);
+    }
+
+    // Escape exits description-search back to browse mode with empty desc query
+    panel.handleInput("\x1b");
+    const backToBrowse = stripCursorMarkers(stripAnsi(panel.render(100).join("\n")));
+    expect(backToBrowse).not.toContain("desc:");
+    expect(backToBrowse).toContain("docs");
+    panel.dispose();
+  });
+
+  it("implements Focusable and propagates focused only to the active Input", () => {
+    const config: McpConfig = {
+      mcpServers: {
+        docs: { url: "https://docs.example.test/mcp" },
+      },
+    };
+    const panel = createMcpPanel({
+      config,
+      cache: createSampleCache(config),
+      provenance: new Map(),
+      callbacks: createPanelCallbacks(),
+      tui: { requestRender: noop },
+      done: noop,
+    });
+
+    expect(isFocusable(panel)).toBe(true);
+    expect(panel.focused).toBe(false);
+    expect(panel.render(100).join("\n")).not.toContain(CURSOR_MARKER);
+
+    panel.focused = true;
+    const browseFocused = panel.render(100);
+    expect(stripAnsi(browseFocused[2] ?? "")).toContain(`${CURSOR_MARKER}${renderFakeCursor("s")}`);
+    expect(browseFocused.join("\n").split(CURSOR_MARKER)).toHaveLength(2);
+
+    // Entering description-search moves CURSOR_MARKER to descInput
+    panel.handleInput("?");
+    const descFocused = panel.render(100);
+    expect(stripAnsi(descFocused[2] ?? "")).toContain(
+      `desc: ${CURSOR_MARKER}${renderFakeCursor(" ")}`,
+    );
+    expect(descFocused.join("\n").split(CURSOR_MARKER)).toHaveLength(2);
+
+    // Returning to browse puts CURSOR_MARKER back on nameInput
+    panel.handleInput("\x1b");
+    expect(stripAnsi(panel.render(100)[2] ?? "")).toContain(
+      `${CURSOR_MARKER}${renderFakeCursor("s")}`,
+    );
+
+    // Entering confirm-discard unfocuses both inputs so CURSOR_MARKER disappears
+    panel.handleInput(" "); // make dirty
+    panel.handleInput("\x1b"); // open confirm-discard
+    const confirmLines = panel.render(100).join("\n");
+    expect(confirmLines).toContain("Discard unsaved changes?");
+    expect(confirmLines).not.toContain(CURSOR_MARKER);
+
+    // Cancelling confirm-discard restores focus to nameInput
+    panel.handleInput("\x1b");
+    expect(stripAnsi(panel.render(100)[2] ?? "")).toContain(
+      `${CURSOR_MARKER}${renderFakeCursor("s")}`,
+    );
+
+    panel.focused = false;
+    expect(panel.render(100).join("\n")).not.toContain(CURSOR_MARKER);
     panel.dispose();
   });
 

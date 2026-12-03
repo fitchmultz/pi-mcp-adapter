@@ -1,3 +1,4 @@
+import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -14,6 +15,13 @@ import type { McpConfig, McpPanelCallbacks, McpPanelResult } from "../../types.t
 
 function stripAnsi(input: string): string {
   return input.replace(/\x1b\[[0-9;]*m/g, "");
+}
+
+function stripCursorMarkers(input: string): string {
+  return input
+    .replaceAll(CURSOR_MARKER, "")
+    .replaceAll("\x1b_pi:fc\x07", "")
+    .replaceAll("\x1b_pi:/fc\x07", "");
 }
 
 function createCallbacks(): McpPanelCallbacks {
@@ -128,9 +136,11 @@ describe("mcp-panel rendering", () => {
 
     expect(output).toContain("search issues");
     expect(output).toContain("Search issues by query now");
-    expect(lines.some((line) => /[\r\n\u0000-\u001f\u007f-\u009f]/.test(stripAnsi(line)))).toBe(
-      false,
-    );
+    expect(
+      lines.some((line) =>
+        /[\r\n\u0000-\u001f\u007f-\u009f]/.test(stripCursorMarkers(stripAnsi(line))),
+      ),
+    ).toBe(false);
     expect(output).not.toContain("[31m");
     expect(output).not.toContain("\x1b]");
     expect(output).not.toContain("\x9d");

@@ -1,6 +1,11 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { fuzzyMatch } from "@earendil-works/pi-tui";
-import { sanitizeTerminalText, stripOscSequences } from "./utils.ts";
+import { fuzzyMatch, replaceControlCharacters } from "@earendil-works/pi-tui";
+import {
+  sanitizeTerminalText,
+  stripOscSequences,
+  stripTerminalEscapeSequences,
+  TERMINAL_ESCAPE_SEQUENCE,
+} from "./utils.ts";
 
 export type PanelThemeInput = Pick<Theme, "fg" | "bold" | "italic" | "inverse">;
 
@@ -128,21 +133,47 @@ export function sanitizeDisplayText(text: string | null | undefined): string {
   return sanitizeTerminalText(text ?? "");
 }
 
+const ALLOWED_ROW_ESCAPE = /^(?:\x1b_pi:(?:c|\/?fc)\x07|\x1b\[[0-9;]*m)/;
+
+function consumeRowEscape(
+  rest: string,
+): { readonly emit: string; readonly length: number } | undefined {
+  const allowed = rest.match(ALLOWED_ROW_ESCAPE);
+  if (allowed) {
+    return { emit: allowed[0], length: allowed[0].length };
+  }
+  const stripped = rest.match(TERMINAL_ESCAPE_SEQUENCE);
+  if (stripped) {
+    return { emit: "", length: stripped[0].length };
+  }
+  return undefined;
+}
+
+export function sanitizeBracketedPaste(data: string): string {
+  if (!data.includes("\x1b[200~")) {
+    return data;
+  }
+  return data.replace(
+    /\x1b\[200~([\s\S]*?)\x1b\[201~/g,
+    (_match, payload: string) =>
+      `\x1b[200~${replaceControlCharacters(stripTerminalEscapeSequences(payload))}\x1b[201~`,
+  );
+}
+
 export function sanitizeRowContent(content: string): string {
   const withoutOsc = stripOscSequences(content);
   let result = "";
   let pendingSpace = false;
   for (let i = 0; i < withoutOsc.length; i++) {
-    const rest = withoutOsc.slice(i);
-    const ansi = rest.match(/^(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_])/);
-    if (ansi) {
-      result += ansi[0];
-      i += ansi[0].length - 1;
+    const escapeToken = consumeRowEscape(withoutOsc.slice(i));
+    if (escapeToken) {
+      result += escapeToken.emit;
+      i += escapeToken.length - 1;
       continue;
     }
 
-    const code = withoutOsc.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+    const ch = withoutOsc.charAt(i);
+    if (replaceControlCharacters(ch) !== ch) {
       pendingSpace = true;
       continue;
     }
@@ -151,7 +182,7 @@ export function sanitizeRowContent(content: string): string {
       result += " ";
     }
     pendingSpace = false;
-    result += withoutOsc.charAt(i);
+    result += ch;
   }
   return result;
 }

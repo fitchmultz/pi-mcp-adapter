@@ -425,9 +425,17 @@ function oscEnd(text: string, start: number): number {
   return index;
 }
 
+export const TERMINAL_ESCAPE_SEQUENCE =
+  /^(?:\x1b_[\s\S]*?(?:\x07|\x1b\\|$)|\x1b[P^X][\s\S]*?(?:\x1b\\|$)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_])/;
+const TERMINAL_ESCAPE_SEQUENCE_GLOBAL = new RegExp(TERMINAL_ESCAPE_SEQUENCE.source.slice(1), "g");
+
+export function stripTerminalEscapeSequences(text: string): string {
+  return stripOscSequences(text).replace(TERMINAL_ESCAPE_SEQUENCE_GLOBAL, "");
+}
+
 export function sanitizeTerminalText(text: string): string {
-  return stripOscSequences(text)
-    .replace(/(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_])/g, "")
+  // Keep utils.ts free of @earendil-works/pi-tui value imports for standalone /runtime consumers.
+  return stripTerminalEscapeSequences(text)
     .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
