@@ -122,7 +122,7 @@ describe("McpOAuthProvider addClientAuthentication", () => {
       serverUrl,
       config: {
         clientId: "https://client.example/app?env=prod&v=1+2",
-        clientSecret: "sec:ret %&+\u00A3\u20AC",
+        clientSecret: "sec:ret %&+!'()*~\u00A3\u20AC",
       },
       callbacks: {
         onRedirect: async () => {
@@ -148,7 +148,7 @@ describe("McpOAuthProvider addClientAuthentication", () => {
     );
 
     const expectedCredentials =
-      "https%3A%2F%2Fclient.example%2Fapp%3Fenv%3Dprod%26v%3D1%2B2:sec%3Aret+%25%26%2B%C2%A3%E2%82%AC";
+      "https%3A%2F%2Fclient.example%2Fapp%3Fenv%3Dprod%26v%3D1%2B2:sec%3Aret+%25%26%2B%21%27%28%29*%7E%C2%A3%E2%82%AC";
     expect(headers.get("Authorization")).toBe(
       `Basic ${Buffer.from(expectedCredentials).toString("base64")}`,
     );

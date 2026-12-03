@@ -114,8 +114,9 @@ function secretAuthMethod(
   return "none";
 }
 
+/** Form-urlencoding per RFC 6749 §2.3.1 + Appendix B (`application/x-www-form-urlencoded`). */
 function formUrlEncode(value: string): string {
-  return encodeURIComponent(value).replaceAll("%20", "+");
+  return new URLSearchParams([[value, ""]]).toString().slice(0, -1);
 }
 
 type TokenMetadata = Parameters<AddClientAuthentication>[3];
