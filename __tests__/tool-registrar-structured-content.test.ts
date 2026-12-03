@@ -398,5 +398,79 @@ describe("nativeMcpOutputSchema", () => {
         structuredContent: { tag: "x", count: 3 },
       }),
     ).toBe(false);
+
+    const dynamicAndDefaultBaseSchema = nativeMcpOutputSchema({
+      type: "object",
+      $defs: {
+        Item: { type: "number" },
+        Flexible: { $dynamicAnchor: "flex", type: "string" },
+        Nested: {
+          $id: "nested/sub.json",
+          type: "object",
+          properties: {
+            fromRoot: { $ref: "../root.json#/$defs/Item" },
+          },
+          required: ["fromRoot"],
+        },
+      },
+      properties: {
+        dynPtr: { $dynamicRef: "#/$defs/Item" },
+        dynAnchor: { $dynamicRef: "#flex" },
+        nested: { $ref: "nested/sub.json" },
+      },
+      required: ["dynPtr", "dynAnchor", "nested"],
+    });
+    expect(dynamicAndDefaultBaseSchema).toMatchObject({
+      properties: {
+        structuredContent: {
+          $defs: {
+            Nested: {
+              properties: {
+                fromRoot: { $ref: "../root.json#/properties/structuredContent/$defs/Item" },
+              },
+            },
+          },
+          properties: {
+            dynPtr: { $dynamicRef: "#/properties/structuredContent/$defs/Item" },
+            dynAnchor: { $dynamicRef: "#flex" },
+          },
+        },
+      },
+    });
+    const dynamicValidator = compile(dynamicAndDefaultBaseSchema);
+    expect(
+      dynamicValidator.check({
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: { dynPtr: 7, dynAnchor: "ok", nested: { fromRoot: 9 } },
+      }),
+    ).toBe(true);
+    expect(
+      dynamicValidator.check({
+        content: [{ type: "text", text: "bad" }],
+        structuredContent: { dynPtr: "nope", dynAnchor: "ok", nested: { fromRoot: 9 } },
+      }),
+    ).toBe(false);
+
+    for (const malformed of [
+      { $id: "#tag%2", type: "object", properties: { a: { type: "string" } }, required: ["a"] },
+      {
+        $id: "https://x.test/s.json#%ZZ",
+        type: "object",
+        properties: { a: { type: "string" } },
+        required: ["a"],
+      },
+      {
+        type: "object",
+        definitions: { Bad: { $id: "#nested%2", type: "string" } },
+        properties: { a: { type: "string" } },
+        required: ["a"],
+      },
+    ]) {
+      const malformedWrapped = nativeMcpOutputSchema(malformed);
+      expect(malformedWrapped).not.toHaveProperty(["properties", "structuredContent", "$anchor"]);
+      const malformedValidator = compile(malformedWrapped);
+      expect(malformedValidator.check({ content: [], structuredContent: { a: "ok" } })).toBe(true);
+      expect(malformedValidator.check({ content: [], structuredContent: { a: 123 } })).toBe(false);
+    }
   });
 });
