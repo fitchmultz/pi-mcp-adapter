@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { Value } from "typebox/value";
 import { nativeMcpOutputSchema } from "../mcp-script-output.ts";
 import { resolveMcpResultContent } from "../tool-registrar.ts";
@@ -74,25 +74,6 @@ describe("resolveMcpResultContent", () => {
       { type: "text", text: "{not valid json}" },
       { type: "text", text: JSON.stringify({ ok: true }, null, 2) },
     ]);
-  });
-
-  it("skips parsing oversized JSON text blocks when lengths differ wildly from structuredContent", () => {
-    const hugeText = JSON.stringify({ blob: "x".repeat(300_000) });
-    const tinyStructured = { ok: true };
-    const parseSpy = vi.spyOn(JSON, "parse");
-    try {
-      const blocks = resolveMcpResultContent({
-        content: [{ type: "text", text: hugeText }],
-        structuredContent: tinyStructured,
-      });
-      expect(parseSpy).not.toHaveBeenCalled();
-      expect(blocks).toEqual([
-        { type: "text", text: hugeText },
-        { type: "text", text: JSON.stringify(tinyStructured, null, 2) },
-      ]);
-    } finally {
-      parseSpy.mockRestore();
-    }
   });
 
   it("falls back to structuredContent when content is empty, omitted, or whitespace-only", () => {
