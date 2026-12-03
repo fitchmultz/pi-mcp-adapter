@@ -4,8 +4,8 @@ import { isServerDisabled, type PromptMetadata } from "./types.ts";
 import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import { logger } from "./logger.ts";
 import {
-  findUnquotedEquals,
   parsePromptTokens,
+  type ScannedArgToken,
   splitActiveArgument,
   unquotePartial,
 } from "./prompt-args.ts";
@@ -124,18 +124,17 @@ export function resolveCompletionTarget(
   metadata: PromptMetadata,
   argumentPrefix: string,
 ): CompletionTarget | null {
-  const { priorTokens, prefixBeforeActive, activeToken } = splitActiveArgument(argumentPrefix);
-  const contextArgs = resolvePriorContextArgs(metadata, priorTokens);
-  const eq = findUnquotedEquals(activeToken);
-  if (eq > 0) {
-    const name = activeToken.slice(0, eq).trim();
+  const split = splitActiveArgument(argumentPrefix);
+  const contextArgs = resolvePriorContextArgs(metadata, split.priorTokens);
+  if (split.activeEqualsIndex > 0 && split.activeRawEqualsOffset >= 0) {
+    const name = split.activeValue.slice(0, split.activeEqualsIndex).trim();
     if (name === "") {
       return null;
     }
     return {
       name,
-      value: unquotePartial(activeToken.slice(eq + 1)),
-      replacementPrefix: `${prefixBeforeActive}${activeToken.slice(0, eq + 1)}`,
+      value: unquotePartial(split.activeValue.slice(split.activeEqualsIndex + 1)),
+      replacementPrefix: `${split.prefixBeforeActive}${split.activeToken.slice(0, split.activeRawEqualsOffset + 1)}`,
       isNamed: true,
       contextArgs,
     };
@@ -146,8 +145,8 @@ export function resolveCompletionTarget(
   }
   return {
     name: nextDeclared.name,
-    value: unquotePartial(activeToken),
-    replacementPrefix: prefixBeforeActive,
+    value: unquotePartial(split.activeValue),
+    replacementPrefix: split.prefixBeforeActive,
     isNamed: false,
     contextArgs,
   };
@@ -155,7 +154,7 @@ export function resolveCompletionTarget(
 
 function resolvePriorContextArgs(
   metadata: PromptMetadata,
-  priorTokens: readonly string[],
+  priorTokens: readonly ScannedArgToken[],
 ): Record<string, string> {
   const parsed = parsePromptTokens(priorTokens);
   const resolved: Record<string, string> = {};

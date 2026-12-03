@@ -10,7 +10,7 @@ import {
   type McpOutputGuardOptions,
 } from "./mcp-output-contracts.ts";
 import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
-import { resolveArtifactPointer } from "./mcp-output-pointer.ts";
+import { resolveArtifactPointer, unwrapFieldSelectionTarget } from "./mcp-output-pointer.ts";
 import type { McpReadPage } from "./mcp-script-output.ts";
 
 export interface ReadMcpResultInput {
@@ -87,8 +87,12 @@ export async function readMcpResult(
 
 function isPlainOutputRequest(ref: string, input: Record<string, unknown>): boolean {
   return (
-    basename(ref).startsWith("output-") && input.path === undefined && input.fields === undefined
+    basename(ref).startsWith("output-") && !hasPointerPath(input.path) && input.fields === undefined
   );
+}
+
+function hasPointerPath(path: unknown): boolean {
+  return path !== undefined && path !== "";
 }
 
 /** Validate readAll and its incompatible paging/format combinations. */
@@ -236,7 +240,7 @@ function pageRenderedResult(
       offset,
       nextOffset: end < rendered.length ? end : null,
       totalCharacters: rendered.length,
-      ...(typeof input.path === "string" ? { path: input.path } : {}),
+      ...(typeof input.path === "string" && input.path !== "" ? { path: input.path } : {}),
     },
     input.format,
   );
@@ -295,8 +299,9 @@ function renderedPageEnd(
 /** Read the artifact and apply any JSON Pointer/fields selection. */
 async function selectRenderedValue(ref: string, input: Record<string, unknown>): Promise<string> {
   const rendered = await readFile(ref, "utf8");
+  const hasPath = hasPointerPath(input.path);
   if (
-    input.path === undefined &&
+    !hasPath &&
     input.fields === undefined &&
     (!basename(ref).startsWith("mcp-result-") ||
       rendered.startsWith("{") ||
@@ -305,11 +310,11 @@ async function selectRenderedValue(ref: string, input: Record<string, unknown>):
     return rendered;
   }
   let value: unknown = JSON.parse(rendered);
-  if (input.path !== undefined && input.path !== "") {
+  if (hasPath) {
     value = resolveArtifactPointer(value, input.path);
   }
   if (input.fields !== undefined) {
-    value = applyFieldSelection(value, input.fields);
+    value = applyFieldSelection(unwrapFieldSelectionTarget(value, hasPath), input.fields);
   }
   return typeof value === "string" ? value : JSON.stringify(value);
 }
