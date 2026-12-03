@@ -114,6 +114,10 @@ function secretAuthMethod(
   return "none";
 }
 
+function formUrlEncode(value: string): string {
+  return encodeURIComponent(value).replaceAll("%20", "+");
+}
+
 type TokenMetadata = Parameters<AddClientAuthentication>[3];
 export function secretAuthentication(
   client: StoredOAuthClientInformation,
@@ -125,10 +129,8 @@ export function secretAuthentication(
       if (client.client_secret === undefined || client.client_secret === "") {
         throw new Error("client_secret_basic authentication requires a client_secret");
       }
-      headers.set(
-        "Authorization",
-        `Basic ${Buffer.from(`${client.client_id}:${client.client_secret}`).toString("base64")}`,
-      );
+      const credentials = `${formUrlEncode(client.client_id)}:${formUrlEncode(client.client_secret)}`;
+      headers.set("Authorization", `Basic ${Buffer.from(credentials).toString("base64")}`);
       return;
     }
     if (!params.has("client_id")) {
