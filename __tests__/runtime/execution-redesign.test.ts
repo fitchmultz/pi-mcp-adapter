@@ -314,13 +314,22 @@ describe("MCP execution redesign", () => {
     expect(readResource).toHaveBeenCalledWith({ uri: "test://two" }, expect.anything());
   });
 
-  it("avoids duplicating structured content when visible content is already present", () => {
+  it("appends non-duplicate structuredContent and avoids duplicating equal JSON content", () => {
     expect(
       resolveMcpResultContent({
         content: [{ type: "text", text: "Done" }],
         structuredContent: { id: 7 },
       }),
-    ).toEqual([{ type: "text", text: "Done" }]);
+    ).toEqual([
+      { type: "text", text: "Done" },
+      { type: "text", text: JSON.stringify({ id: 7 }, null, 2) },
+    ]);
+    expect(
+      resolveMcpResultContent({
+        content: [{ type: "text", text: '{"id":7}' }],
+        structuredContent: { id: 7 },
+      }),
+    ).toEqual([{ type: "text", text: '{"id":7}' }]);
   });
 
   it("does not dispatch an ambiguous unscoped name", async () => {

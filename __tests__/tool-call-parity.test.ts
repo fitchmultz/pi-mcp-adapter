@@ -173,7 +173,10 @@ describe("proxy and direct tool call parity", () => {
     const resultRef: unknown = expect.any(String);
     expect(proxy.details).toEqual({ mode: "call", ...direct.details, resultRef });
     expect(direct.content).toEqual(proxy.content);
-    expect(direct.content).toHaveLength(1);
+    expect(direct.content).toEqual([
+      { type: "text", text: "hello" },
+      { type: "text", text: JSON.stringify(MCP_RESULT.structuredContent, null, 2) },
+    ]);
     expect(direct.structuredContent).toEqual(MCP_RESULT);
   });
 
