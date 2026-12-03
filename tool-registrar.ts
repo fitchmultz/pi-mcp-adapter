@@ -5,9 +5,6 @@ import { formatMcpPayloadFile, type McpPayloadFile } from "./mcp-output-guard.ts
 import { classifyResourceBlob } from "./mcp-output-media.ts";
 import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
 
-const LARGE_JSON_GUARD_CHARS = 256 * 1024;
-const MAX_JSON_LENGTH_RATIO = 16;
-
 function stringProperty(
   record: Record<string, unknown> | undefined,
   key: string,
@@ -95,99 +92,12 @@ function hasVisibleContent(blocks: readonly ContentBlock[]): boolean {
   return blocks.some((block) => block.type !== "text" || block.text.trim() !== "");
 }
 
-function looksLikeStructuredJson(trimmed: string, structuredContent: unknown): boolean {
-  if (trimmed === "") {
-    return false;
-  }
-  if (structuredContent === null) {
-    return trimmed === "null";
-  }
-  switch (typeof structuredContent) {
-    case "boolean":
-      return trimmed === (structuredContent ? "true" : "false");
-    case "number":
-      return Number.isFinite(structuredContent) && /^[-0-9]/.test(trimmed);
-    case "string":
-      return trimmed.startsWith('"') && trimmed.endsWith('"');
-    case "object":
-      return Array.isArray(structuredContent)
-        ? trimmed.startsWith("[") && trimmed.endsWith("]")
-        : trimmed.startsWith("{") && trimmed.endsWith("}");
-    case "bigint":
-    case "function":
-    case "symbol":
-    case "undefined":
-    default:
-      return false;
-  }
-}
-
-function safeCompactStringify(value: unknown): string | undefined {
+function textRepresentsStructuredContent(text: string, structuredContent: unknown): boolean {
   try {
-    const rendered: unknown = JSON.stringify(value);
-    return typeof rendered === "string" ? rendered : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function lengthsDifferWildly(leftLength: number, rightLength: number): boolean {
-  if (leftLength <= LARGE_JSON_GUARD_CHARS && rightLength <= LARGE_JSON_GUARD_CHARS) {
-    return false;
-  }
-  const shorter = Math.min(leftLength, rightLength);
-  const longer = Math.max(leftLength, rightLength);
-  return longer > shorter * MAX_JSON_LENGTH_RATIO;
-}
-
-function textRepresentsStructuredContent(
-  text: string,
-  structuredContent: unknown,
-  compactJson: () => string | undefined,
-): boolean {
-  const trimmed = text.trim();
-  if (!looksLikeStructuredJson(trimmed, structuredContent)) {
-    return false;
-  }
-  if (structuredContent === null || typeof structuredContent === "boolean") {
-    return true;
-  }
-  const compact = compactJson();
-  if (compact === undefined) {
-    return false;
-  }
-  if (trimmed === compact) {
-    return true;
-  }
-  if (lengthsDifferWildly(trimmed.length, compact.length)) {
-    return false;
-  }
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    return isDeepStrictEqual(parsed, structuredContent);
+    return isDeepStrictEqual(JSON.parse(text), structuredContent);
   } catch {
     return false;
   }
-}
-
-function blocksRepresentStructuredContent(
-  blocks: readonly ContentBlock[],
-  structuredContent: unknown,
-): boolean {
-  let cachedCompact: string | undefined;
-  let computedCompact = false;
-  const compactJson = (): string | undefined => {
-    if (!computedCompact) {
-      cachedCompact = safeCompactStringify(structuredContent);
-      computedCompact = true;
-    }
-    return cachedCompact;
-  };
-  return blocks.some(
-    (block) =>
-      block.type === "text" &&
-      textRepresentsStructuredContent(block.text, structuredContent, compactJson),
-  );
 }
 
 /**
@@ -202,7 +112,13 @@ export function resolveMcpResultContent(result: Record<string, unknown>): Conten
   if (!hasVisibleContent(blocks)) {
     return [{ type: "text", text: stringifyStructuredContent(result.structuredContent) }];
   }
-  if (blocksRepresentStructuredContent(blocks, result.structuredContent)) {
+  if (
+    blocks.some(
+      (block) =>
+        block.type === "text" &&
+        textRepresentsStructuredContent(block.text, result.structuredContent),
+    )
+  ) {
     return blocks;
   }
   return [...blocks, { type: "text", text: stringifyStructuredContent(result.structuredContent) }];
