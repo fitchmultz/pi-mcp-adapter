@@ -17,9 +17,7 @@ export interface PanelViewState {
   cursorIndex: number;
   noticeLines: readonly string[];
   authOnly: boolean;
-  descSearchActive: boolean;
-  descQuery: string;
-  nameQuery: string;
+  searchLine: string;
   importNotice: string | null;
   authNotice: string | null;
   authInFlight: string | null;
@@ -37,9 +35,12 @@ class PanelLayout {
     this.s = styler;
   }
   row(content: string): string {
+    return this.rawRow(sanitizeRowContent(content));
+  }
+  rawRow(content: string): string {
     return (
       this.s.border("│") +
-      truncateToWidth(" " + sanitizeRowContent(content), this.innerW, "…", true) +
+      truncateToWidth(" " + content, this.innerW, "…", true) +
       this.s.border("│")
     );
   }
@@ -83,19 +84,9 @@ export class PanelView {
     const lines = [
       layout.title(this.state.authOnly ? " MCP OAuth " : " MCP Servers "),
       layout.emptyRow(),
+      layout.rawRow(this.state.searchLine),
+      layout.emptyRow(),
     ];
-    const cursor = this.s.selected("│");
-    const searchIcon = this.s.border("◎");
-    if (this.state.descSearchActive) {
-      lines.push(
-        layout.row(`${searchIcon}  ${this.s.needsAuth("desc:")} ${this.state.descQuery}${cursor}`),
-      );
-    } else if (this.state.nameQuery.length > 0) {
-      lines.push(layout.row(`${searchIcon}  ${this.state.nameQuery}${cursor}`));
-    } else {
-      lines.push(layout.row(`${searchIcon}  ${this.s.placeholder(this.s.italic("search..."))}`));
-    }
-    lines.push(layout.emptyRow());
     if (this.state.noticeLines.length > 0) {
       for (const notice of this.state.noticeLines) {
         lines.push(layout.row(this.s.hint(this.s.italic(sanitizeDisplayText(notice)))));

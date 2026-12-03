@@ -1,7 +1,8 @@
 import {
-  decodePrintableKey,
+  Input,
   matchesKey,
   type Component,
+  type Focusable,
   type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
@@ -16,7 +17,7 @@ import {
   buildVisibleItems,
   type VisibleItem,
 } from "./mcp-panel-model.ts";
-import type { PanelThemeInput } from "./mcp-panel-text.ts";
+import { createPanelStyler, type PanelThemeInput } from "./mcp-panel-text.ts";
 import { PANEL_PAGE_SIZE, PanelView } from "./mcp-panel-view.ts";
 
 interface McpPanelInput {
@@ -40,30 +41,17 @@ interface McpPanelInput {
  */
 type PanelInputMode =
   | { kind: "browse" }
-  | { kind: "description-search"; query: string }
+  | { kind: "description-search" }
   | { kind: "confirm-discard"; selected: number };
 
-const PRINTABLE_CHARACTER = /^[^\p{Cc}]$/u;
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-function isSearchBackspace(data: string): boolean {
-  return matchesKey(data, "backspace") || matchesKey(data, "shift+backspace");
-}
-
-function dropLastGrapheme(text: string): string {
-  let lastIndex = 0;
-  for (const segment of GRAPHEME_SEGMENTER.segment(text)) {
-    lastIndex = segment.index;
-  }
-  return text.slice(0, lastIndex);
-}
-
-class McpPanel implements Component {
+class McpPanel implements Component, Focusable {
   private readonly noticeLines: string[];
   private readonly servers: PanelServer[];
+  private readonly nameInput: Input;
+  private readonly descInput: Input;
   private cursorIndex = 0;
-  private nameQuery = "";
   private mode: PanelInputMode = { kind: "browse" };
+  private _focused = false;
   private dirty = false;
   private phase: "open" | "closing" | "disposed" = "open";
   private importNotice: string | null = null;
@@ -92,6 +80,16 @@ class McpPanel implements Component {
     this.authOnly = options.authOnly === true;
     this.keys = createPanelKeys(options.keybindings);
     this.theme = options.theme;
+    const styler = createPanelStyler(this.theme);
+    const searchIcon = styler.border("◎");
+    this.nameInput = new Input({
+      prompt: `${searchIcon}  `,
+      placeholder: "search...",
+      placeholderStyle: (text) => styler.placeholder(text),
+    });
+    this.descInput = new Input({
+      prompt: `${searchIcon}  ${styler.needsAuth("desc:")} `,
+    });
 
     this.servers = buildPanelServers({
       config,
@@ -102,6 +100,26 @@ class McpPanel implements Component {
     });
     this.rebuildVisibleItems();
     this.resetInactivityTimeout();
+  }
+
+  get focused(): boolean {
+    return this._focused;
+  }
+
+  set focused(value: boolean) {
+    this._focused = value;
+    this.syncInputFocus();
+  }
+
+  private syncInputFocus(): void {
+    const active = this._focused && this.phase === "open";
+    this.nameInput.focused = active && this.mode.kind === "browse";
+    this.descInput.focused = active && this.mode.kind === "description-search";
+  }
+
+  private setMode(mode: PanelInputMode): void {
+    this.mode = mode;
+    this.syncInputFocus();
   }
 
   private shouldPauseInactivityTimeout(): boolean {
@@ -134,8 +152,8 @@ class McpPanel implements Component {
     this.visibleItems = buildVisibleItems({
       servers: this.servers,
       descSearchActive: this.mode.kind === "description-search",
-      descQuery: this.mode.kind === "description-search" ? this.mode.query : "",
-      nameQuery: this.nameQuery,
+      descQuery: this.descInput.getValue(),
+      nameQuery: this.nameInput.getValue(),
       authOnly: this.authOnly,
     });
   }
@@ -189,7 +207,7 @@ class McpPanel implements Component {
       return;
     }
     if (this.mode.kind === "description-search") {
-      this.handleDescriptionInput(data, this.mode);
+      this.handleDescriptionInput(data);
       return;
     }
     this.handleBrowseInput(data);
@@ -243,6 +261,7 @@ class McpPanel implements Component {
       return;
     }
     this.phase = "closing";
+    this.syncInputFocus();
     this.cleanup();
     this.done(result);
   }
@@ -271,20 +290,18 @@ class McpPanel implements Component {
     }
     return false;
   }
-  private handleDescriptionInput(
-    data: string,
-    { query }: { kind: "description-search"; query: string },
-  ): void {
-    if (matchesKey(data, "escape") || this.keys.selectConfirm(data)) {
-      this.mode = { kind: "browse" };
+  private forwardInput(input: Input, data: string): void {
+    const previous = input.getValue();
+    input.handleInput(data);
+    if (input.getValue() !== previous) {
       this.refreshSelection();
-      return;
     }
-    if (isSearchBackspace(data)) {
-      if (query.length > 0) {
-        this.mode = { kind: "description-search", query: dropLastGrapheme(query) };
-        this.refreshSelection();
-      }
+  }
+  private handleDescriptionInput(data: string): void {
+    if (matchesKey(data, "escape") || this.keys.selectConfirm(data)) {
+      this.descInput.setValue("");
+      this.setMode({ kind: "browse" });
+      this.refreshSelection();
       return;
     }
     if (this.handleNavigation(data)) {
@@ -298,12 +315,7 @@ class McpPanel implements Component {
       }
       return;
     }
-    // Pi decodes escape sequences; plain terminal characters are already text.
-    const printable = decodePrintableKey(data) ?? data;
-    if (PRINTABLE_CHARACTER.test(printable)) {
-      this.mode = { kind: "description-search", query: query + printable };
-      this.refreshSelection();
-    }
+    this.forwardInput(this.descInput, data);
   }
   private handleBrowseInput(data: string): void {
     if (matchesKey(data, "escape")) {
@@ -324,24 +336,19 @@ class McpPanel implements Component {
       this.confirmSelection();
       return;
     }
-    if (matchesKey(data, "ctrl+a")) {
-      this.authenticateSelectedServer();
+    if (this.handleBrowseAction(data)) {
       return;
     }
-    if (matchesKey(data, "ctrl+r")) {
-      this.reconnectSelectedServer();
-      return;
-    }
-    this.handleSearchOrCopyInput(data);
+    this.forwardInput(this.nameInput, data);
   }
   private handleEscape(): void {
-    if (this.nameQuery.length > 0) {
-      this.nameQuery = "";
+    if (this.nameInput.getValue().length > 0) {
+      this.nameInput.setValue("");
       this.refreshSelection();
       return;
     }
     if (this.dirty) {
-      this.mode = { kind: "confirm-discard", selected: 1 };
+      this.setMode({ kind: "confirm-discard", selected: 1 });
       return;
     }
     this.closeCancelled();
@@ -378,36 +385,28 @@ class McpPanel implements Component {
     }
   }
 
-  private handleSearchOrCopyInput(data: string): void {
+  private handleBrowseAction(data: string): boolean {
+    if (matchesKey(data, "ctrl+a")) {
+      this.authenticateSelectedServer();
+      return true;
+    }
+    if (matchesKey(data, "ctrl+r")) {
+      this.reconnectSelectedServer();
+      return true;
+    }
     if (matchesKey(data, "ctrl+y")) {
       this.copySelectedError();
-      return;
+      return true;
     }
-
-    const printable = decodePrintableKey(data) ?? data;
-    if (printable === "?") {
-      if (this.authOnly) {
-        return;
-      }
-      this.mode = { kind: "description-search", query: "" };
-      this.refreshSelection();
-      return;
-    }
-
-    // Backspace removes from name query
-    if (isSearchBackspace(data)) {
-      if (this.nameQuery.length > 0) {
-        this.nameQuery = dropLastGrapheme(this.nameQuery);
+    if (matchesKey(data, "?")) {
+      if (!this.authOnly) {
+        this.descInput.setValue("");
+        this.setMode({ kind: "description-search" });
         this.refreshSelection();
       }
-      return;
+      return true;
     }
-
-    // All other printable chars → always-on name search
-    if (PRINTABLE_CHARACTER.test(printable)) {
-      this.nameQuery += printable;
-      this.refreshSelection();
-    }
+    return false;
   }
 
   private selectedServer(): PanelServer | undefined {
@@ -472,7 +471,7 @@ class McpPanel implements Component {
       return;
     }
     if (matchesKey(data, "escape") || data.toLowerCase() === "n") {
-      this.mode = { kind: "browse" };
+      this.setMode({ kind: "browse" });
       return;
     }
     if (this.keys.selectConfirm(data)) {
@@ -495,7 +494,7 @@ class McpPanel implements Component {
       return;
     }
     if (matchesKey(data, "left") || matchesKey(data, "right") || matchesKey(data, "tab")) {
-      this.mode = { kind: "confirm-discard", selected: this.mode.selected === 0 ? 1 : 0 };
+      this.setMode({ kind: "confirm-discard", selected: this.mode.selected === 0 ? 1 : 0 });
     }
   }
 
@@ -516,15 +515,15 @@ class McpPanel implements Component {
   }
 
   render(width: number): string[] {
+    const activeInput = this.mode.kind === "description-search" ? this.descInput : this.nameInput;
+    const [searchLine = ""] = activeInput.render(Math.max(1, width - 4));
     const { lines, itemRows } = new PanelView({
       servers: this.servers.map((server) => server.data),
       visibleItems: this.visibleItems,
       cursorIndex: this.cursorIndex,
       noticeLines: this.noticeLines,
       authOnly: this.authOnly,
-      descSearchActive: this.mode.kind === "description-search",
-      descQuery: this.mode.kind === "description-search" ? this.mode.query : "",
-      nameQuery: this.nameQuery,
+      searchLine,
       importNotice: this.importNotice,
       authNotice: this.connections.notice,
       authInFlight: this.connections.inFlight,
@@ -537,12 +536,14 @@ class McpPanel implements Component {
     return lines;
   }
   invalidate(): void {
-    // The hit targets are replaced along with the lines on the next render.
+    this.nameInput.invalidate();
+    this.descInput.invalidate();
   }
 
   /** Pi owns this panel; disposal releases its inactivity timer even without an answer. */
   dispose(): void {
     this.phase = "disposed";
+    this.syncInputFocus();
     this.cleanup();
   }
 }
