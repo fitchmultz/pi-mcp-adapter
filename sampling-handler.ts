@@ -1,7 +1,11 @@
 import type { Api, AssistantMessage, Message, Model, TextContent } from "@earendil-works/pi-ai";
 import { truncateAtWord } from "./utils.ts";
 import { throwIfAborted } from "./abort.ts";
-import type { ExtensionUIContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionUIContext,
+  ModelRegistry,
+  UsageRecord,
+} from "@earendil-works/pi-coding-agent";
 import {
   ProtocolError,
   ProtocolErrorCode,
@@ -20,6 +24,7 @@ export interface SamplingHandlerOptions {
   modelRegistry: ModelRegistry;
   getCurrentModel: () => Model<Api> | undefined;
   getSignal: () => AbortSignal | undefined;
+  recordUsage?: ((record: UsageRecord) => void) | undefined;
 }
 
 export type ServerSamplingConfig = Omit<SamplingHandlerOptions, "serverName">;
@@ -68,6 +73,16 @@ export async function handleSamplingRequest(
     },
     samplingCompletionOptions(model, params, signal),
   );
+
+  if (result.stopReason !== "error" && result.stopReason !== "aborted") {
+    options.recordUsage?.({
+      kind: "mcp_sampling",
+      provider: result.provider,
+      model: result.responseModel ?? result.model,
+      usage: result.usage,
+      note: options.serverName,
+    });
+  }
 
   const converted = convertAssistantResult(result);
   throwIfAborted(signal);

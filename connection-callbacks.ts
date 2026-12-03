@@ -14,6 +14,7 @@ import type {
   ServerConnection,
 } from "./server-connection.ts";
 import { type ServerDefinition, isNonInteractiveOAuth } from "./types.ts";
+import { protocolClientOptions } from "./config-protocol.ts";
 import { supportsOAuth } from "./mcp-oauth-runtime.ts";
 import { ADAPTER_VERSION, hasServerUrl } from "./utils.ts";
 import { logger } from "./logger.ts";
@@ -139,9 +140,9 @@ export class ConnectionCallbacks {
       { name: `pi-mcp-${serverName}`, version: ADAPTER_VERSION },
       {
         responseCacheStore: catalogs,
-        versionNegotiation: {
-          mode: definition.protocolVersion ?? (hasServerUrl(definition) ? "auto" : "legacy"),
-        },
+        ...protocolClientOptions(
+          definition.protocolVersion ?? (hasServerUrl(definition) ? "auto" : "legacy"),
+        ),
         // ponytail: reject catalogs over 1024 pages; raise this native cap if a real catalog needs more.
         listMaxPages: 1024,
         ...(Object.keys(capabilities).length > 0 ? { capabilities } : {}),

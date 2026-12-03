@@ -31,9 +31,12 @@ export interface LoadedNativePiConfig {
   readonly nativePolicies?: ReadonlyMap<string, NativeServerPolicy>;
 }
 
-type NativeBaseFields = Readonly<
-  Pick<McpServerConfig, "description" | "enabled" | "timeout" | "exposure" | "toolExposure">
->;
+type NativeBaseFields = {
+  readonly [Field in "description" | "enabled" | "timeout" | "exposure" | "toolExposure"]?: Exclude<
+    McpServerConfig[Field],
+    undefined
+  >;
+};
 
 const NATIVE_OVERRIDE_KEYS = new Set(["enabled", "exposure", "toolExposure"]);
 const ENV_REF_PREFIX = /^(?:\$\{\w+\}|\$env:\w+|\{env:\w+\})/;
@@ -320,6 +323,21 @@ interface MappedNativeEntry {
   readonly policy?: NativeServerPolicy;
 }
 
+function mapNativeProtocol(
+  protocol: unknown,
+  transport: ServerEntry,
+  ctx: NativeEntryContext,
+): ServerEntry["protocolVersion"] | null {
+  if (protocol === "auto") {
+    // Native auto starts stdio with initialize; the adapter SDK's auto probes a second process.
+    return "command" in transport ? "legacy" : "auto";
+  }
+  if (protocol === undefined || protocol === "2026-07-28") {
+    return protocol;
+  }
+  return warnNativeEntry(ctx, "unsupported protocol value");
+}
+
 function mapDefinitionEntry(
   raw: Record<string, unknown>,
   ctx: NativeEntryContext,
@@ -336,12 +354,17 @@ function mapDefinitionEntry(
   if (!transport) {
     return null;
   }
+  const protocolVersion = mapNativeProtocol(raw.protocol, transport, ctx);
+  if (protocolVersion === null) {
+    return null;
+  }
   const mappedExposure = mapNativeExposureFields(base, ctx);
   return {
     entry: {
       ...transport,
       ...(base.description !== undefined ? { description: base.description } : {}),
       ...(base.timeout !== undefined ? { requestTimeoutMs: Math.round(base.timeout * 1000) } : {}),
+      ...(protocolVersion !== undefined ? { protocolVersion } : {}),
       ...mappedExposure,
       ...resolveDisabledOverride(base.enabled, mappedExposure.disabled === true),
     },

@@ -65,7 +65,6 @@ export function verifyCommands(packageRoot: string, root: string): void {
           PI_PACKAGE_DIR: hostRoot,
           PI_CODING_AGENT_DIR: join(root, "peerless-agent"),
           PI_OFFLINE: "1",
-          PI_TELEMETRY: "0",
           PI_MCP_ADAPTER_TEST_AUTH_STORE: "memory",
         },
         input: `${JSON.stringify({ id: "command", type: "prompt", message: command })}\n`,

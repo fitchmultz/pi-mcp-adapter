@@ -333,7 +333,7 @@ class ConnectionSetup {
     const { factory, name, definition, runtime } = this.options;
     this.client = factory.callbacks.createClient(
       name,
-      this.attempt.transport === "legacy-sse"
+      this.attempt.transport === "legacy-sse" && definition.protocolVersion !== "2025-11-25"
         ? { ...definition, protocolVersion: "legacy" }
         : definition,
       runtime,
@@ -362,6 +362,7 @@ class ConnectionSetup {
       // Only handshake failures establish that HTTP is unsupported.
       if (
         !hasServerUrl(definition) ||
+        definition.protocolVersion === "2026-07-28" ||
         signal?.aborted === true ||
         this.attempt.transport === "legacy-sse" ||
         !(error instanceof runtime.SdkHttpError) ||

@@ -512,6 +512,21 @@ describe("published SDK v2 over real local HTTP", () => {
     expect((await f.connect()).connection.client.getProtocolEra()).toBe("legacy");
   });
 
+  it("does not initialize a legacy session when the stateless revision is pinned", async () => {
+    const f = await fixture((e) => {
+      if (e.body.method === "server/discover") {
+        rpcError(e, -32601);
+        return true;
+      }
+      return;
+    });
+
+    await expect(f.connect({ protocolVersion: "2026-07-28" })).rejects.toMatchObject({
+      code: SdkErrorCode.EraNegotiationFailed,
+    });
+    expect(f.requests.map((r) => r.body.method)).toEqual(["server/discover"]);
+  });
+
   it("reports the native HTTP200 null-ID limitation honestly; explicit legacy works", async () => {
     const f = await fixture((e) => {
       if (e.body.method !== "server/discover") {

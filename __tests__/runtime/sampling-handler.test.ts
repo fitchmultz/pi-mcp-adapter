@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionUIContext, UsageRecord } from "@earendil-works/pi-coding-agent";
 import type { CreateMessageRequest, ModelPreferences } from "@modelcontextprotocol/client";
 import type { SamplingHandlerOptions } from "../../sampling-handler.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
@@ -123,6 +123,47 @@ describe("sampling handler", () => {
   afterEach(async () => {
     await native.dispose();
     vi.restoreAllMocks();
+  });
+
+  it("records completed sampling usage before the response approval, skipping errors and aborts", async () => {
+    const { handleSamplingRequest } = await import("../../sampling-handler.ts");
+    const recordUsage = vi.fn<(record: UsageRecord) => void>();
+    const billedUsage = { ...usage, input: 15, output: 5, totalTokens: 20 };
+    const confirm = vi
+      .fn<ExtensionUIContext["confirm"]>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    const options = { ...createOptions({ autoApprove: false, ui: { confirm } }), recordUsage };
+    const request = createSamplingRequest({
+      messages: [{ role: "user", content: { type: "text", text: "Hello" } }],
+      maxTokens: 50,
+    });
+    for (const [stopReason, error] of [
+      ["stop", /sampling request was declined/u],
+      ["error", /model call failed/u],
+      ["aborted", /model call was aborted/u],
+    ] as const) {
+      mocks.complete.mockResolvedValueOnce({
+        role: "assistant",
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "claude-sonnet",
+        responseModel: "claude-sonnet-actual",
+        content: [{ type: "text", text: "Bonjour" }],
+        usage: billedUsage,
+        stopReason,
+        timestamp: 1,
+      });
+      await expect(handleSamplingRequest(options, request)).rejects.toThrow(error);
+    }
+    expect(recordUsage).toHaveBeenCalledExactlyOnceWith({
+      kind: "mcp_sampling",
+      provider: "anthropic",
+      model: "claude-sonnet-actual",
+      usage: billedUsage,
+      note: "i18n",
+    });
   });
 
   it("converts approved MCP sampling requests through Pi's model runtime", async () => {

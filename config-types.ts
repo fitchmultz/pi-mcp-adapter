@@ -78,7 +78,7 @@ export interface ServerEntry {
   env?: Record<string, string>;
   cwd?: string;
   /** HTTP defaults to auto negotiation; stdio/socket default to legacy. */
-  protocolVersion?: "auto" | "legacy";
+  protocolVersion?: "auto" | "legacy" | "2025-11-25" | "2026-07-28";
   /** Trust explicit readOnlyHint/idempotentHint annotations for one modern transport retry. Defaults to false. */
   retryOnTransportFailure?: boolean;
   /** HTTP endpoint. Null and blank strings clear an inherited URL. */

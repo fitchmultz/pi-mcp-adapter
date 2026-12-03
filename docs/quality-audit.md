@@ -1,6 +1,6 @@
 # Quality standard adoption
 
-`fitchmultz/pi-mcp-adapter` applies the [Strict Oxlint and Oxfmt Engineering Standard v5.8](https://fitchhub.com/standards/oxlint-oxfmt/v5.8.md). The adapter supports Pi 1.7.0 and later, Node `^24.22.3 || >=26.13.1`, and npm `12.2.0` for development. The installed quality tools are Oxlint `1.96.0`, `tsrs` `7.1.0-beta.tsrs8`, Oxfmt `0.81.0`, and TypeScript `7.0.2`. Oxlint uses `tsrs-lint` for type-aware rules; `tsc` owns compilation. Earlier adoption and backend comparison evidence is in [PR #208](https://github.com/fitchmultz/pi-mcp-adapter/pull/208) and [PR #270](https://github.com/fitchmultz/pi-mcp-adapter/pull/270).
+`fitchmultz/pi-mcp-adapter` applies the [Strict Oxlint and Oxfmt Engineering Standard v5.8](https://fitchhub.com/standards/oxlint-oxfmt/v5.8.md). The adapter supports Pi 1.8.0 and later, Node `^24.22.3 || >=26.13.1`, and npm `12.2.0` for development. The installed quality tools are Oxlint `1.96.0`, `tsrs` `7.1.0-beta.tsrs8`, Oxfmt `0.81.0`, and TypeScript `7.0.2`. Oxlint uses `tsrs-lint` for type-aware rules; `tsc` owns compilation. Earlier adoption and backend comparison evidence is in [PR #208](https://github.com/fitchmultz/pi-mcp-adapter/pull/208) and [PR #270](https://github.com/fitchmultz/pi-mcp-adapter/pull/270).
 
 ## Source profiles
 

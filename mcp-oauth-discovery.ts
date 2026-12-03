@@ -4,6 +4,7 @@ import {
   computeScopeUnion,
   extractWWWAuthenticateParams,
 } from "@modelcontextprotocol/client";
+import { protocolClientOptions } from "./config-protocol.ts";
 import type { AuthEntry } from "./mcp-auth.ts";
 import {
   validateOAuthClientMetadataUrl,
@@ -188,7 +189,7 @@ export async function probeAuthDiscovery(
   const client = new Client(
     { name: "pi-mcp-auth-discovery", version: ADAPTER_VERSION },
     {
-      versionNegotiation: { mode: definition?.protocolVersion ?? "auto" },
+      ...protocolClientOptions(definition?.protocolVersion ?? "auto"),
       ...discoveryCapabilities(definition),
     },
   );

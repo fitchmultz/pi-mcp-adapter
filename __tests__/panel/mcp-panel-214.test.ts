@@ -261,19 +261,31 @@ describe("MCP-214 panel polish and single-pass open", () => {
     expect(fullView).toMatch(/2 tools, 1 pinned \(~\d+\/\d+ tok\)/);
     expect(fullView).toMatch(/1 pinned \(~\d+ tok\) \/ 2 total \(~\d+ tok\)/);
 
-    for (const ch of "remote") {
+    // Shift+R in Kitty's CSI-u keyboard protocol, followed by plain text.
+    panel.handleInput("\x1b[114:82;2u");
+    for (const ch of "emotex") {
       panel.handleInput(ch);
     }
+    panel.handleInput("\x1b[127;2u"); // Kitty Shift+Backspace
+    panel.handleInput("\x10"); // Unbound Ctrl+P must not enter the query.
+    panel.handleInput("\x1b[32u"); // Encoded space remains a toggle, not search text.
     const nameSearch = stripAnsi(panel.render(100).join("\n"));
+    expect(nameSearch).toContain("Remote│");
     expect(nameSearch).toContain("cold_remote");
     expect(nameSearch).toContain("broken_remote");
+    expect(nameSearch).not.toContain("search_docs");
 
     panel.handleInput("\x1b");
-    panel.handleInput("?");
-    for (const ch of "Billing") {
+    panel.handleInput("\x1b[47:63;2u"); // Shift+/ opens description search.
+    // Shift+B in xterm's modifyOtherKeys protocol.
+    panel.handleInput("\x1b[27;2;66~");
+    for (const ch of "illingxy") {
       panel.handleInput(ch);
     }
+    panel.handleInput("\x1b[127;2u");
+    panel.handleInput("\x1b[127u");
     const descSearch = stripAnsi(panel.render(100).join("\n"));
+    expect(descSearch).toContain("desc: Billing│");
     expect(descSearch).toContain("cold_remote");
     panel.dispose();
   });

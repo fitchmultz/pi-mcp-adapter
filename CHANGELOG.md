@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Match Pi 1.8.0's native MCP protocol choices. Native stdio `auto` starts with `initialize` in one process instead of spawning a probe.
+- Use Shift+Backspace to delete a character in MCP panel name and description searches.
+
+- Require Pi 1.8.0 or later, and record MCP `sampling/createMessage` model usage on the active session through `pi.appendUsage()` (`kind: "mcp_sampling"`, `note: serverName`) (PEA-241).
+
 ## 8.0.73 - 2026-12-02
 
 <!-- npm-release:unreleased:start -->
