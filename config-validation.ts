@@ -123,8 +123,8 @@ export const serverFields = {
   socket: isNullableString,
   env: isStringRecord,
   cwd: isString,
-  protocolVersion: (value: unknown): value is "auto" | "legacy" =>
-    value === "auto" || value === "legacy",
+  protocolVersion: (value: unknown): value is NonNullable<ServerEntry["protocolVersion"]> =>
+    value === "auto" || value === "legacy" || value === "2025-11-25" || value === "2026-07-28",
   retryOnTransportFailure: isBoolean,
   url: isNullableString,
   headers: isStringRecord,

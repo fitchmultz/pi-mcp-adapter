@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createAgentSession,
@@ -73,6 +74,58 @@ describe("native Pi project .pi/mcp.json support", () => {
     }
     for (const root of tempRoots.splice(0)) {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts only Pi’s native protocol choices in a native project config", async () => {
+    const { project } = createWorkspace();
+    writeJson(join(project, ".pi", "mcp.json"), {
+      mcpServers: {
+        modern: { command: "local-server", protocol: "2026-07-28" },
+        legacy: { command: "local-server", protocol: "2025-11-25" },
+        auto: { url: "https://auto.example.com/mcp", protocol: "auto" },
+      },
+    });
+
+    const { loadMcpConfig } = await import("../config.ts");
+    const { mcpServers } = loadMcpConfig(undefined, project);
+    expect(Object.keys(mcpServers).sort()).toEqual(["auto", "modern"]);
+    expect(mcpServers).toMatchObject({
+      modern: { protocolVersion: "2026-07-28" },
+      auto: { protocolVersion: "auto" },
+    });
+  });
+
+  it("initializes native auto stdio in a single server process", async () => {
+    const { root, project } = createWorkspace();
+    const pids = join(root, "pids");
+    writeJson(join(project, ".pi", "mcp.json"), {
+      mcpServers: {
+        auto: {
+          command: process.execPath,
+          args: [
+            fileURLToPath(new URL("./fixtures/legacy-no-discover-server.mjs", import.meta.url)),
+          ],
+          env: { MCP_HANDSHAKE_PIDS: pids, MCP_EXIT_ON_DISCOVER: "1" },
+          protocol: "auto",
+          timeout: 1,
+        },
+      },
+    });
+
+    const { loadMcpConfig } = await import("../config.ts");
+    const definition = loadMcpConfig(undefined, project).mcpServers["auto"];
+    if (!definition) {
+      throw new Error("Expected the configured stdio server");
+    }
+    const { McpServerManager } = await import("../server-manager.ts");
+    const manager = new McpServerManager();
+    try {
+      const connection = await manager.connect("auto", definition);
+      expect(connection.tools.map((tool) => tool.name)).toEqual(["classic_initialize_reached"]);
+      expect(readFileSync(pids, "utf8").trim().split("\n")).toHaveLength(1);
+    } finally {
+      await manager.closeAll();
     }
   });
 

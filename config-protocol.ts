@@ -1,5 +1,18 @@
+import type { ClientOptions } from "@modelcontextprotocol/client";
 import type { ServerEntry, OAuthConfig } from "./config-types.ts";
-import { isConfigObject } from "./config-validation.ts";
+import { isConfigObject, serverFields } from "./config-validation.ts";
+
+export function protocolClientOptions(
+  protocol: NonNullable<ServerEntry["protocolVersion"]>,
+): Pick<ClientOptions, "versionNegotiation" | "supportedProtocolVersions"> {
+  if (protocol === "2026-07-28") {
+    return { versionNegotiation: { mode: { pin: protocol } } };
+  }
+  if (protocol === "2025-11-25") {
+    return { versionNegotiation: { mode: "legacy" }, supportedProtocolVersions: [protocol] };
+  }
+  return { versionNegotiation: { mode: protocol } };
+}
 
 /** Protocol options also enter from untyped file and JavaScript callers. */
 export function validateUnknownServerProtocolConfig(definition: unknown): void {
@@ -57,7 +70,7 @@ export function startsAtBoot(definition: Pick<ServerEntry, "lifecycle"> | undefi
 }
 
 function validateProtocolVersion(value: unknown): void {
-  if (value !== undefined && value !== "auto" && value !== "legacy") {
-    throw new Error("protocolVersion must be auto or legacy");
+  if (value !== undefined && !serverFields.protocolVersion(value)) {
+    throw new Error("protocolVersion must be auto, legacy, 2025-11-25, or 2026-07-28");
   }
 }

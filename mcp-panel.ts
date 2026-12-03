@@ -1,4 +1,5 @@
 import {
+  decodePrintableKey,
   matchesKey,
   type Component,
   type TUI,
@@ -41,6 +42,12 @@ type PanelInputMode =
   | { kind: "browse" }
   | { kind: "description-search"; query: string }
   | { kind: "confirm-discard"; selected: number };
+
+const PRINTABLE_CHARACTER = /^[^\p{Cc}]$/u;
+
+function isSearchBackspace(data: string): boolean {
+  return matchesKey(data, "backspace") || matchesKey(data, "shift+backspace");
+}
 
 class McpPanel implements Component {
   private readonly noticeLines: string[];
@@ -264,9 +271,9 @@ class McpPanel implements Component {
       this.refreshSelection();
       return;
     }
-    if (matchesKey(data, "backspace")) {
+    if (isSearchBackspace(data)) {
       if (query.length > 0) {
-        this.mode = { kind: "description-search", query: query.slice(0, -1) };
+        this.mode = { kind: "description-search", query: Array.from(query).slice(0, -1).join("") };
         this.refreshSelection();
       }
       return;
@@ -282,12 +289,12 @@ class McpPanel implements Component {
       }
       return;
     }
-    if (data.length === 1 && data.charCodeAt(0) >= 32) {
-      this.mode = { kind: "description-search", query: query + data };
+    // Pi decodes escape sequences; plain terminal characters are already text.
+    const printable = decodePrintableKey(data) ?? data;
+    if (PRINTABLE_CHARACTER.test(printable)) {
+      this.mode = { kind: "description-search", query: query + printable };
       this.refreshSelection();
-      return;
     }
-    return;
   }
   private handleBrowseInput(data: string): void {
     if (matchesKey(data, "escape")) {
@@ -368,7 +375,8 @@ class McpPanel implements Component {
       return;
     }
 
-    if (data === "?") {
+    const printable = decodePrintableKey(data) ?? data;
+    if (printable === "?") {
       if (this.authOnly) {
         return;
       }
@@ -378,19 +386,18 @@ class McpPanel implements Component {
     }
 
     // Backspace removes from name query
-    if (matchesKey(data, "backspace")) {
+    if (isSearchBackspace(data)) {
       if (this.nameQuery.length > 0) {
-        this.nameQuery = this.nameQuery.slice(0, -1);
+        this.nameQuery = Array.from(this.nameQuery).slice(0, -1).join("");
         this.refreshSelection();
       }
       return;
     }
 
     // All other printable chars → always-on name search
-    if (data.length === 1 && data.charCodeAt(0) >= 32) {
-      this.nameQuery += data;
+    if (PRINTABLE_CHARACTER.test(printable)) {
+      this.nameQuery += printable;
       this.refreshSelection();
-      return;
     }
   }
 

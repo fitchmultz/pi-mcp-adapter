@@ -57,13 +57,14 @@ export function configureRequests(
   options?: { readonly clearWhenDisabled?: boolean },
 ): void {
   const clearWhenDisabled = options?.clearWhenDisabled === true;
-  const { owner, config, ui } = state;
+  const { owner, config, ui, recordSamplingUsage } = state;
   const samplingAutoApprove = config.settings?.samplingAutoApprove === true;
   if (config.settings?.sampling !== false && (ctx.hasUI || samplingAutoApprove)) {
     manager.setSamplingConfig({
       autoApprove: samplingAutoApprove,
       ...(ui !== undefined ? { ui } : {}),
       modelRegistry: ctx.modelRegistry,
+      recordUsage: recordSamplingUsage,
       getCurrentModel: () => (owner.isActive() ? ctx.model : undefined),
       getSignal: () =>
         owner.isActive() ? combineAbortSignals(owner.signal, ctx.signal) : owner.signal,
@@ -150,6 +151,19 @@ function createSendMessage(
       { ...body, display: display !== undefined && display.length > 0 },
       deliveryOptions,
     );
+  };
+}
+
+function createRecordSamplingUsage(
+  pi: ExtensionAPI,
+  owner: McpRuntimeOwner,
+): NonNullable<McpExtensionState["recordSamplingUsage"]> {
+  const usageApi: Partial<Pick<ExtensionAPI, "appendUsage">> = pi;
+  return (record) => {
+    if (!owner.isActive()) {
+      return;
+    }
+    usageApi.appendUsage?.(record);
   };
 }
 
@@ -249,6 +263,7 @@ export function createInitialState(
     openBrowser: createOpenBrowser(pi, owner),
     ...(ui !== undefined ? { ui } : {}),
     sendMessage: createSendMessage(pi, owner),
+    recordSamplingUsage: createRecordSamplingUsage(pi, owner),
     ...(options.statusEvents !== undefined ? { statusEvents: options.statusEvents } : {}),
     ...(options.onToolCall ? { onToolCall: options.onToolCall } : {}),
   };

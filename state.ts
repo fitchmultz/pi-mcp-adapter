@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, UsageRecord } from "@earendil-works/pi-coding-agent";
 import type { ConsentManager } from "./consent-manager.ts";
 import type { McpLifecycleManager } from "./lifecycle.ts";
 import type { McpServerManager } from "./server-manager.ts";
@@ -56,6 +56,7 @@ export type McpInitializationOptions = McpAdapterOptions & {
 
 export interface McpExtensionState {
   owner: McpRuntimeOwner;
+  recordSamplingUsage?: (record: UsageRecord) => void;
   manager: McpServerManager;
   lifecycle: McpLifecycleManager;
   toolMetadata: Map<string, ToolMetadata[]>;

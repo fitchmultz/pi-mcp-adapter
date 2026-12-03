@@ -24,7 +24,11 @@ export function safeResolveServerUrl(definition: ServerDefinition): string | und
 }
 
 export function supportsPriorDiscovery(definition: ServerDefinition): boolean {
-  return hasServerUrl(definition) && definition.protocolVersion !== "legacy";
+  return (
+    hasServerUrl(definition) &&
+    definition.protocolVersion !== "legacy" &&
+    definition.protocolVersion !== "2025-11-25"
+  );
 }
 
 /**

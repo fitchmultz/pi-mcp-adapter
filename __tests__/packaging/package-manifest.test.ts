@@ -94,9 +94,11 @@ describe("public OAuth client metadata", () => {
 });
 
 describe("package.json dependency policy", () => {
-  it("treats Pi host packages as optional wildcard peers with exact dev pins", () => {
+  it("keeps Pi host packages optional with exact dev pins and a decoder version floor", () => {
     for (const name of hostPeerPackages) {
-      expect(packageJson.peerDependencies?.[name]).toBe("*");
+      expect(packageJson.peerDependencies?.[name]).toBe(
+        name === "@earendil-works/pi-tui" ? ">=1.8.0" : "*",
+      );
       expect(packageJson.peerDependenciesMeta?.[name]?.optional).toBe(true);
       expect(packageJson.dependencies?.[name]).toBeUndefined();
       expect(packageJson.devDependencies?.[name]).toMatch(/^\d+\.\d+\.\d+$/);

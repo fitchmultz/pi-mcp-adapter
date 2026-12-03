@@ -32,7 +32,6 @@ const env = {
   PI_PACKAGE_DIR: hostRoot,
   PI_CODING_AGENT_DIR: agentDir,
   PI_OFFLINE: "1",
-  PI_TELEMETRY: "0",
   PI_MCP_ADAPTER_TEST_AUTH_STORE: "memory",
 };
 /**

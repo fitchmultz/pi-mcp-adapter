@@ -99,7 +99,6 @@ export async function verifyCli(fixture: NativeFixture): Promise<void> {
         PI_PACKAGE_DIR: hostRoot,
         PI_CODING_AGENT_DIR: join(fixture.root, "cli-agent"),
         PI_OFFLINE: "1",
-        PI_TELEMETRY: "0",
         PI_MCP_ADAPTER_TEST_AUTH_STORE: "memory",
         PI_NATIVE_URL: fixture.url,
         PI_NATIVE_IDENTITY: identityPath,

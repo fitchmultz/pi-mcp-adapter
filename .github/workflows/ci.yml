@@ -90,7 +90,6 @@ jobs:
         env:
           FORK_REF: ${{ steps.fork.outputs.commit }}
           PI_OFFLINE: "1"
-          PI_TELEMETRY: "0"
         run: |
           npm ci --ignore-scripts
           npm run hydrate:model-data
