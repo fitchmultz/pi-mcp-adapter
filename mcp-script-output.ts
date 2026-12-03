@@ -31,10 +31,108 @@ const SCHEMA_MAP_KEYWORDS = new Set([
   "$defs",
   "definitions",
 ]);
+/** Default base URI matching `@earendil-works/pi-schema` when a root schema omits `$id`. */
+const DEFAULT_SCHEMA_BASE = "https://json-schema.invalid/root.json";
+const STRUCTURED_CONTENT_POINTER = "#/properties/structuredContent";
 
-function relocateEntry(key: string, value: unknown, pointer: string): unknown {
-  if (key === "$ref" && typeof value === "string" && (value === "#" || value.startsWith("#/"))) {
-    return `${pointer}${value.slice(1)}`;
+interface RelocateContext {
+  readonly currentBase: string;
+  readonly rootDoc: string;
+  readonly inRootResource: boolean;
+  readonly pointer: string;
+}
+
+interface SchemaScope {
+  readonly context: RelocateContext;
+  readonly stripId: boolean;
+  readonly anchor: string | undefined;
+}
+
+function documentOfUri(uri: string): string {
+  const hash = uri.indexOf("#");
+  return hash < 0 ? uri : uri.slice(0, hash);
+}
+
+function resolveSchemaUri(ref: string, base: string): string {
+  try {
+    return new URL(ref, base).href;
+  } catch {
+    return ref.startsWith("#") ? `${documentOfUri(base)}${ref}` : ref;
+  }
+}
+
+function decodeAnchorFragment(fragment: string): string {
+  try {
+    return decodeURIComponent(fragment);
+  } catch {
+    return fragment;
+  }
+}
+
+function formatRelocatedRootPointer(pointerFragment: string, context: RelocateContext): string {
+  return context.inRootResource ? pointerFragment : `${context.rootDoc}${pointerFragment}`;
+}
+
+function relocateRef(ref: string, context: RelocateContext): string {
+  if (context.inRootResource && (ref === "#" || ref.startsWith("#/"))) {
+    return `${context.pointer}${ref.slice(1)}`;
+  }
+  if (ref.startsWith("#")) {
+    return ref;
+  }
+  const resolved = resolveSchemaUri(ref, context.currentBase);
+  const targetDoc = documentOfUri(resolved);
+  if (targetDoc !== context.rootDoc) {
+    return ref;
+  }
+  const fragment = resolved.slice(targetDoc.length);
+  if (fragment === "" || fragment === "#") {
+    return formatRelocatedRootPointer(context.pointer, context);
+  }
+  if (fragment.startsWith("#/")) {
+    return formatRelocatedRootPointer(`${context.pointer}${fragment.slice(1)}`, context);
+  }
+  return ref;
+}
+
+function extractIdAnchor(fragment: string, existingAnchor: unknown): string | undefined {
+  if (fragment.length <= 1 || fragment.startsWith("#/") || existingAnchor !== undefined) {
+    return undefined;
+  }
+  return decodeAnchorFragment(fragment.slice(1));
+}
+
+function enterSchemaScope(
+  record: Record<string, unknown>,
+  context: RelocateContext,
+  isRoot: boolean,
+): SchemaScope {
+  const rawId = typeof record.$id === "string" ? record.$id : undefined;
+  if (rawId === undefined) {
+    return { context, stripId: false, anchor: undefined };
+  }
+  const docPart = documentOfUri(rawId);
+  if (isRoot || docPart === "") {
+    return {
+      context,
+      stripId: true,
+      anchor: extractIdAnchor(rawId.slice(docPart.length), record.$anchor),
+    };
+  }
+  return {
+    context: {
+      ...context,
+      currentBase: documentOfUri(resolveSchemaUri(docPart, context.currentBase)),
+      inRootResource: false,
+    },
+    stripId: false,
+    anchor: undefined,
+  };
+}
+
+function relocateEntry(key: string, value: unknown, context: RelocateContext): unknown {
+  if (key === "$ref" && typeof value === "string") {
+    return relocateRef(value, context);
   }
   if (SCHEMA_DATA_KEYWORDS.has(key)) {
     return value;
@@ -43,25 +141,42 @@ function relocateEntry(key: string, value: unknown, pointer: string): unknown {
     const map = asObjectRecord(value);
     if (map !== undefined && !Array.isArray(value)) {
       return Object.fromEntries(
-        Object.entries(map).map(([name, subschema]) => [name, relocateSchema(subschema, pointer)]),
+        Object.entries(map).map(([name, subschema]) => [
+          name,
+          relocateSchema(subschema, context, false),
+        ]),
       );
     }
   }
-  return relocateSchema(value, pointer);
+  return relocateSchema(value, context, false);
 }
 
 /** Rewrite local JSON Pointer `$ref`s so an embedded server outputSchema stays valid. */
-function relocateSchema(schema: unknown, pointer: string): unknown {
+function relocateSchema(schema: unknown, context: RelocateContext, isRoot: boolean): unknown {
   if (Array.isArray(schema)) {
-    return schema.map((item) => relocateSchema(item, pointer));
+    return schema.map((item) => relocateSchema(item, context, false));
   }
   const record = asObjectRecord(schema);
   if (record === undefined) {
     return schema;
   }
-  return Object.fromEntries(
-    Object.entries(record).map(([key, value]) => [key, relocateEntry(key, value, pointer)]),
-  );
+  const scope = enterSchemaScope(record, context, isRoot);
+  const entries: Array<[string, unknown]> = [];
+  for (const [key, value] of Object.entries(record)) {
+    if (scope.stripId && key === "$id") {
+      continue;
+    }
+    entries.push([key, relocateEntry(key, value, scope.context)]);
+  }
+  if (scope.anchor !== undefined) {
+    entries.push(["$anchor", scope.anchor]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function hoistedSchemaId(schema: Record<string, unknown> | undefined): string | undefined {
+  const docPart = typeof schema?.$id === "string" ? documentOfUri(schema.$id) : "";
+  return docPart !== "" ? docPart : undefined;
 }
 
 /**
@@ -71,12 +186,27 @@ function relocateSchema(schema: unknown, pointer: string): unknown {
 export function nativeMcpOutputSchema(
   structuredContentSchema?: Record<string, unknown>,
 ): TUnsafe<Record<string, unknown>> {
+  const hoistedId = hoistedSchemaId(structuredContentSchema);
+  const rootDoc =
+    hoistedId !== undefined
+      ? documentOfUri(resolveSchemaUri(hoistedId, DEFAULT_SCHEMA_BASE))
+      : DEFAULT_SCHEMA_BASE;
   return Type.Unsafe<Record<string, unknown>>({
+    ...(hoistedId !== undefined ? { $id: hoistedId } : {}),
     type: "object",
     properties: {
       content: { type: "array", items: CONTENT_BLOCK_SCHEMA },
       structuredContent: structuredContentSchema
-        ? relocateSchema(structuredContentSchema, "#/properties/structuredContent")
+        ? relocateSchema(
+            structuredContentSchema,
+            {
+              currentBase: rootDoc,
+              rootDoc,
+              inRootResource: true,
+              pointer: STRUCTURED_CONTENT_POINTER,
+            },
+            true,
+          )
         : {},
       isError: { type: "boolean" },
     },

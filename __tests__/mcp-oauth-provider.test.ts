@@ -116,6 +116,44 @@ describe("McpOAuthProvider addClientAuthentication", () => {
     expect(params.has("client_secret")).toBe(false);
   });
 
+  it("form-urlencodes client_id and client_secret before base64 in client_secret_basic", async () => {
+    const provider = new McpOAuthProvider({
+      serverName: "auth-basic-rfc6749",
+      serverUrl,
+      config: {
+        clientId: "https://client.example/app?env=prod&v=1+2",
+        clientSecret: "sec:ret %&+\u00A3\u20AC",
+      },
+      callbacks: {
+        onRedirect: async () => {
+          // These provider-only checks do not open a browser.
+        },
+      },
+    });
+    const headers = new Headers();
+    const params = new URLSearchParams({ grant_type: "authorization_code", code: "abc" });
+
+    await provider.addClientAuthentication(
+      headers,
+      params,
+      new URL("https://auth.example.com/token"),
+      {
+        issuer: "https://auth.example.com",
+        authorization_endpoint: "https://auth.example.com/authorize",
+        token_endpoint: "https://auth.example.com/token",
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code"],
+        token_endpoint_auth_methods_supported: ["client_secret_basic"],
+      },
+    );
+
+    const expectedCredentials =
+      "https%3A%2F%2Fclient.example%2Fapp%3Fenv%3Dprod%26v%3D1%2B2:sec%3Aret+%25%26%2B%C2%A3%E2%82%AC";
+    expect(headers.get("Authorization")).toBe(
+      `Basic ${Buffer.from(expectedCredentials).toString("base64")}`,
+    );
+  });
+
   it("uses client_secret_post when metadata is absent", async () => {
     const provider = new McpOAuthProvider({
       serverName: "auth-post",

@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { arr, compile, obj, opt, recursive, str } from "@earendil-works/pi-schema";
 import { Value } from "typebox/value";
 import { nativeMcpOutputSchema } from "../mcp-script-output.ts";
 import { resolveMcpResultContent } from "../tool-registrar.ts";
@@ -241,5 +242,161 @@ describe("nativeMcpOutputSchema", () => {
         isError: true,
       }),
     ).toBe(true);
+  });
+
+  it("resolves root $id with local and same-document $refs while preserving nested $id boundaries", () => {
+    const serverSchema = {
+      $id: "https://example.com/schemas/query-output.json",
+      type: "object",
+      $defs: {
+        Row: {
+          type: "object",
+          properties: {
+            id: { type: "number" },
+            $id: { type: "string" },
+          },
+          required: ["id"],
+        },
+        EmbeddedResource: {
+          $id: "nested/embedded.json",
+          type: "object",
+          $defs: {
+            Row: {
+              type: "object",
+              properties: { label: { type: "string", minLength: 2 } },
+              required: ["label"],
+            },
+          },
+          properties: {
+            localRow: { $ref: "#/$defs/Row" },
+            localSelf: { $ref: "#" },
+            rootRow: { $ref: "../query-output.json#/$defs/Row" },
+          },
+          required: ["localRow"],
+        },
+      },
+      properties: {
+        rows: { type: "array", items: { $ref: "#/$defs/Row" } },
+        byDocUri: { $ref: "https://example.com/schemas/query-output.json#/$defs/Row" },
+        selfRoot: { $ref: "#" },
+        selfByUri: { $ref: "https://example.com/schemas/query-output.json" },
+        embeddedRel: { $ref: "nested/embedded.json" },
+        embeddedAbs: { $ref: "https://example.com/schemas/nested/embedded.json" },
+        literalDefault: {
+          type: "object",
+          default: { $id: "https://example.com/literal", $ref: "#/should-stay-literal" },
+        },
+      },
+      required: ["rows", "embeddedRel", "embeddedAbs"],
+    };
+
+    const schema = nativeMcpOutputSchema(serverSchema);
+    const validator = compile(schema);
+    expect(schema).toHaveProperty("$id", "https://example.com/schemas/query-output.json");
+    expect(schema).toMatchObject({
+      properties: {
+        structuredContent: {
+          $defs: {
+            EmbeddedResource: {
+              $id: "nested/embedded.json",
+              properties: {
+                localRow: { $ref: "#/$defs/Row" },
+                localSelf: { $ref: "#" },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(schema).not.toHaveProperty(["properties", "structuredContent", "$id"]);
+
+    const validResult = {
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: {
+        rows: [{ id: 1, $id: "row-1" }],
+        byDocUri: { id: 2 },
+        embeddedRel: { localRow: { label: "ok" }, rootRow: { id: 3 } },
+        embeddedAbs: {
+          localRow: { label: " nested " },
+          localSelf: { localRow: { label: "inner" } },
+        },
+      },
+    };
+    const invalidRootRef = {
+      content: [{ type: "text", text: "bad" }],
+      structuredContent: {
+        rows: [{ id: "wrong-type" }],
+        embeddedRel: { localRow: { label: "ok" } },
+        embeddedAbs: { localRow: { label: "ok" } },
+      },
+    };
+    const invalidNestedBoundaryRef = {
+      content: [{ type: "text", text: "bad" }],
+      structuredContent: {
+        rows: [{ id: 1 }],
+        // Would pass if nested `#/$defs/Row` had been rewritten to root's Row `{ id: number }`.
+        embeddedRel: { localRow: { id: 1 } },
+        embeddedAbs: { localRow: { label: "ok" } },
+      },
+    };
+
+    expect(validator.check(validResult)).toBe(true);
+    expect(validator.check(invalidRootRef)).toBe(false);
+    expect(validator.check(invalidNestedBoundaryRef)).toBe(false);
+    expect(Value.Check(schema, validResult)).toBe(true);
+    expect(Value.Check(schema, invalidRootRef)).toBe(false);
+    expect(Value.Check(schema, invalidNestedBoundaryRef)).toBe(false);
+  });
+
+  it("supports recursive root $id schemas and draft-7 fragment $id anchors", () => {
+    interface Tree {
+      readonly name: string;
+      readonly children?: readonly Tree[];
+    }
+    const treeSchema = recursive<Tree>("Tree", (tree) =>
+      obj({ name: str(), children: opt(arr(tree)) }),
+    );
+    const wrappedTree = nativeMcpOutputSchema(treeSchema);
+    const treeValidator = compile(wrappedTree);
+    expect(
+      treeValidator.check({
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: { name: "root", children: [{ name: "leaf" }] },
+      }),
+    ).toBe(true);
+    expect(
+      treeValidator.check({
+        content: [{ type: "text", text: "bad" }],
+        structuredContent: { name: "root", children: [{ name: 42 }] },
+      }),
+    ).toBe(false);
+
+    const fragmentAnchorSchema = nativeMcpOutputSchema({
+      $id: "#RootPayload",
+      type: "object",
+      definitions: {
+        Tag: { $id: "#TagAnchor", type: "string", minLength: 2 },
+        Count: { type: "number" },
+      },
+      properties: {
+        tag: { $ref: "#TagAnchor" },
+        count: { $ref: "#/definitions/Count" },
+        again: { $ref: "#RootPayload" },
+      },
+      required: ["tag", "count"],
+    });
+    const anchorValidator = compile(fragmentAnchorSchema);
+    expect(
+      anchorValidator.check({
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: { tag: "ab", count: 3, again: { tag: "cd", count: 4 } },
+      }),
+    ).toBe(true);
+    expect(
+      anchorValidator.check({
+        content: [{ type: "text", text: "bad" }],
+        structuredContent: { tag: "x", count: 3 },
+      }),
+    ).toBe(false);
   });
 });
