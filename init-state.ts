@@ -158,12 +158,11 @@ function createRecordSamplingUsage(
   pi: ExtensionAPI,
   owner: McpRuntimeOwner,
 ): NonNullable<McpExtensionState["recordSamplingUsage"]> {
-  const usageApi: Partial<Pick<ExtensionAPI, "appendUsage">> = pi;
   return (record) => {
     if (!owner.isActive()) {
       return;
     }
-    usageApi.appendUsage?.(record);
+    pi.appendUsage(record);
   };
 }
 

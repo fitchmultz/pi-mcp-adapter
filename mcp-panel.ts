@@ -44,9 +44,18 @@ type PanelInputMode =
   | { kind: "confirm-discard"; selected: number };
 
 const PRINTABLE_CHARACTER = /^[^\p{Cc}]$/u;
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function isSearchBackspace(data: string): boolean {
   return matchesKey(data, "backspace") || matchesKey(data, "shift+backspace");
+}
+
+function dropLastGrapheme(text: string): string {
+  let lastIndex = 0;
+  for (const segment of GRAPHEME_SEGMENTER.segment(text)) {
+    lastIndex = segment.index;
+  }
+  return text.slice(0, lastIndex);
 }
 
 class McpPanel implements Component {
@@ -273,7 +282,7 @@ class McpPanel implements Component {
     }
     if (isSearchBackspace(data)) {
       if (query.length > 0) {
-        this.mode = { kind: "description-search", query: Array.from(query).slice(0, -1).join("") };
+        this.mode = { kind: "description-search", query: dropLastGrapheme(query) };
         this.refreshSelection();
       }
       return;
@@ -388,7 +397,7 @@ class McpPanel implements Component {
     // Backspace removes from name query
     if (isSearchBackspace(data)) {
       if (this.nameQuery.length > 0) {
-        this.nameQuery = Array.from(this.nameQuery).slice(0, -1).join("");
+        this.nameQuery = dropLastGrapheme(this.nameQuery);
         this.refreshSelection();
       }
       return;

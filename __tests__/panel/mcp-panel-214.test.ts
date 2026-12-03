@@ -267,6 +267,9 @@ describe("MCP-214 panel polish and single-pass open", () => {
       panel.handleInput(ch);
     }
     panel.handleInput("\x1b[127;2u"); // Kitty Shift+Backspace
+    panel.handleInput("e");
+    panel.handleInput("\u0301"); // Combining acute accent forms one grapheme cluster with "e".
+    panel.handleInput("\x7f"); // Backspace deletes the full grapheme cluster, not only the accent.
     panel.handleInput("\x10"); // Unbound Ctrl+P must not enter the query.
     panel.handleInput("\x1b[32u"); // Encoded space remains a toggle, not search text.
     const nameSearch = stripAnsi(panel.render(100).join("\n"));
@@ -284,6 +287,9 @@ describe("MCP-214 panel polish and single-pass open", () => {
     }
     panel.handleInput("\x1b[127;2u");
     panel.handleInput("\x1b[127u");
+    panel.handleInput("e");
+    panel.handleInput("\u0301");
+    panel.handleInput("\x1b[127;2u");
     const descSearch = stripAnsi(panel.render(100).join("\n"));
     expect(descSearch).toContain("desc: Billing│");
     expect(descSearch).toContain("cold_remote");
