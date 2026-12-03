@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { replaceControlCharacters } from "@earendil-works/pi-tui";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
@@ -425,12 +426,16 @@ function oscEnd(text: string, start: number): number {
   return index;
 }
 
+export const TERMINAL_ESCAPE_SEQUENCE =
+  /^(?:\x1b_[\s\S]*?(?:\x07|\x1b\\|$)|\x1b[P^X][\s\S]*?(?:\x1b\\|$)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_])/;
+const TERMINAL_ESCAPE_SEQUENCE_GLOBAL = new RegExp(TERMINAL_ESCAPE_SEQUENCE.source.slice(1), "g");
+
+export function stripTerminalEscapeSequences(text: string): string {
+  return stripOscSequences(text).replace(TERMINAL_ESCAPE_SEQUENCE_GLOBAL, "");
+}
+
 export function sanitizeTerminalText(text: string): string {
-  return stripOscSequences(text)
-    .replace(/(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_])/g, "")
-    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return replaceControlCharacters(stripTerminalEscapeSequences(text)).replace(/\s+/g, " ").trim();
 }
 
 export function formatTerminalError(error: unknown): string {
