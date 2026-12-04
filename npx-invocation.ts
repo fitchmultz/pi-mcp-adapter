@@ -102,14 +102,13 @@ function parseNpxArgs(args: string[]): ParsedInvocation | null {
   if (!options) {
     return null;
   }
-  // With no earlier positional, `--` ends npx's options. Otherwise it belongs to the executable.
-  const [positional, ...extraArgs] =
-    options.positionals.length === 0
-      ? after
-      : options.positionals.concat(after.length > 0 ? ["--", ...after] : after);
+  const positional = options.positionals[0];
   if (positional === undefined || positional === "") {
     return null;
   }
+  const extraArgs = options.positionals
+    .slice(1)
+    .concat(after.length > 0 ? ["--", ...after] : after);
   return options.packageSpec === undefined
     ? { packageSpec: positional, extraArgs }
     : { packageSpec: options.packageSpec, binName: positional, extraArgs };

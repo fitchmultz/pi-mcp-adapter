@@ -113,10 +113,12 @@ export function extractStdioCallbackPort(
       ? parseMcpRemoteCallbackPort(invocation.extraArgs)
       : undefined;
   }
-  const launcherIndex = [command, ...args].findIndex((token) =>
-    MCP_REMOTE_TOKEN_PATTERN.test(token),
-  );
-  return launcherIndex === -1 ? undefined : parseMcpRemoteCallbackPort(args.slice(launcherIndex));
+  const separatorIndex = args.indexOf("--");
+  const searchTokens = separatorIndex === -1 ? [command, ...args] : args.slice(separatorIndex + 1);
+  const launcherIndex = searchTokens.findIndex((token) => MCP_REMOTE_TOKEN_PATTERN.test(token));
+  return launcherIndex === -1
+    ? undefined
+    : parseMcpRemoteCallbackPort(searchTokens.slice(launcherIndex + 1));
 }
 
 function parseMcpRemoteCallbackPort(args: readonly string[]): number | undefined {
