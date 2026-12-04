@@ -21,14 +21,10 @@ concurrency:
   group: mcp-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  PI_AUTOMATION_REF: 788061a362a34e0912b7c464d0ff0d854edb1805 # main
-
 jobs:
   resolve:
-    uses: fitchmultz/.github/.github/workflows/resolve-hosts.yml@788061a362a34e0912b7c464d0ff0d854edb1805 # main
+    uses: fitchmultz/.github/.github/workflows/resolve-hosts.yml@main
     with:
-      automation-ref: 788061a362a34e0912b7c464d0ff0d854edb1805 # main
       official-version: ${{ inputs.official-version }}
       fork-ref: ${{ inputs.fork-ref }}
 
@@ -48,7 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: fitchmultz/.github
-          ref: ${{ env.PI_AUTOMATION_REF }}
+          ref: ${{ needs.resolve.outputs.automation-ref }}
           path: automation
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,7 +60,10 @@ jobs:
         run: |
           PM="$(jq -er .packageManager automation/package.json)"
           npm install --global "$PM"
-      - uses: fitchmultz/.github/.github/actions/setup-linux-dns@788061a362a34e0912b7c464d0ff0d854edb1805 # main
+      - name: Configure backup DNS resolvers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash automation/scripts/setup-linux-dns.sh
       - name: Install native TUI prerequisites
         run: |
           sudo rm -f /etc/apt/sources.list.d/google-chrome.sources
@@ -82,7 +81,7 @@ jobs:
         id: fork-cache
         with:
           path: ${{ runner.temp }}/fork-package
-          key: pi-fork-${{ runner.os }}-${{ runner.arch }}-${{ steps.fork.outputs.commit }}-${{ env.PI_AUTOMATION_REF }}-${{ hashFiles('fork/package-lock.json') }}
+          key: pi-fork-${{ runner.os }}-${{ runner.arch }}-${{ steps.fork.outputs.commit }}-${{ needs.resolve.outputs.automation-ref }}-${{ hashFiles('fork/package-lock.json') }}
       - name: Build fork once
         id: fork-build
         if: steps.fork-cache.outputs.cache-hit != 'true'
@@ -173,7 +172,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: fitchmultz/.github
-          ref: ${{ env.PI_AUTOMATION_REF }}
+          ref: ${{ needs.resolve.outputs.automation-ref }}
           path: automation
           persist-credentials: false
         id: automation
