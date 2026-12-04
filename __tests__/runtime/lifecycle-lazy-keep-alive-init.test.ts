@@ -50,6 +50,7 @@ vi.mock("../../metadata-cache.ts", () => ({
   computeServerHash: vi.fn<typeof Metadata.computeServerHash>(() => "hash"),
   getMetadataCachePath: vi.fn<typeof Metadata.getMetadataCachePath>(() => mocks.cachePath),
   getMissingConfiguredDirectToolServers: mocks.getMissingConfiguredDirectToolServers,
+  isServerCacheUsable: vi.fn<typeof Metadata.isServerCacheUsable>(() => false),
   isServerCacheValid: vi.fn<typeof Metadata.isServerCacheValid>(() => false),
   loadMetadataCache: vi.fn<typeof Metadata.loadMetadataCache>(() => mocks.state.cache),
   reconstructToolMetadata: vi.fn<typeof Metadata.reconstructToolMetadata>(() => []),

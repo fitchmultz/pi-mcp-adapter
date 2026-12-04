@@ -25,6 +25,7 @@ export function createTestState(overrides: Partial<McpExtensionState> = {}): Mcp
     resourceTemplates: new Map(),
     promptMetadata: new Map(),
     promptMetadataLive: new Set(),
+    staleCachedServers: new Set(),
     serverInstructions: new Map(),
     config: { mcpServers: {}, settings: {} },
     oauthRuntime,

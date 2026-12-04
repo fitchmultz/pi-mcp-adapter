@@ -27,6 +27,7 @@ import {
 import { McpHostCommands } from "./host-commands.ts";
 import {
   isBuiltinMcpActive,
+  withResolvedExecutionCwd,
   type LiveServerToggleResult,
   type McpAdapterHost,
 } from "./host-contract.ts";
@@ -319,18 +320,27 @@ export class McpHostRuntime implements McpAdapterHost {
     return started;
   }
 
+  private resolveContextCwd(
+    ctx: ExtensionContext,
+    fallbackCwd: string = this.runtimeCwd ?? ctx.cwd,
+  ): ExtensionContext {
+    return withResolvedExecutionCwd(this.pi, ctx, fallbackCwd);
+  }
+
   private async ensureBeforeAgentSession(ctx: ExtensionContext): Promise<void> {
     if (this.startSessionPromise) {
       await this.awaitInFlightSessionStart();
     }
     if (!this.isSessionStarted()) {
-      await this.trackSessionStart(this.startSession(ctx, this.directToolsFrozen));
+      const initialCtx = this.resolveContextCwd(ctx, ctx.cwd);
+      await this.trackSessionStart(this.startSession(initialCtx, this.directToolsFrozen));
     }
+    const resolvedCtx = this.resolveContextCwd(ctx);
     if (
       this.isSessionStarted() &&
-      (ctx.cwd !== this.runtimeCwd || (this.services?.reconcile.retryPending ?? false))
+      (resolvedCtx.cwd !== this.runtimeCwd || (this.services?.reconcile.retryPending ?? false))
     ) {
-      await this.syncWorkingDirectory(ctx);
+      await this.syncWorkingDirectory(resolvedCtx);
     }
   }
 
@@ -342,9 +352,11 @@ export class McpHostRuntime implements McpAdapterHost {
       this.services?.serversPrompt.clearSurfaced();
       this.services?.skillsTracker.reset();
       this.settlePinsOrDefer();
-      return this.trackSessionStart(this.startSession(ctx, false, event));
+      const resolvedCtx = this.resolveContextCwd(ctx, ctx.cwd);
+      return this.trackSessionStart(this.startSession(resolvedCtx, false, event));
     });
     this.pi.on("resources_discover", async (_event, ctx) => {
+      const resolvedCtx = this.resolveContextCwd(ctx);
       const { services } = await this.ensureModulesAndServices();
       return services.skillsTracker.discover({
         readHostState: () => ({
@@ -354,7 +366,7 @@ export class McpHostRuntime implements McpAdapterHost {
           config: this.config,
           hasReloadSkills: this.hasReloadSkills,
         }),
-        ctx,
+        ctx: resolvedCtx,
       });
     });
     // Pi restores the target branch's recorded loadout before session_tree.
@@ -535,21 +547,23 @@ export class McpHostRuntime implements McpAdapterHost {
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
     }
+    const resolvedCtx = this.resolveContextCwd(ctx);
     if (
       this.runtimeCwd === undefined ||
-      (ctx.cwd === this.runtimeCwd && !(this.services?.reconcile.retryPending ?? false))
+      (resolvedCtx.cwd === this.runtimeCwd && !(this.services?.reconcile.retryPending ?? false))
     ) {
       return;
     }
     const { services } = await this.ensureModulesAndServices();
     await services.reconcile.enqueue(async () => {
+      const currentCtx = this.resolveContextCwd(ctx);
       if (
         this.runtimeCwd === undefined ||
-        (ctx.cwd === this.runtimeCwd && !services.reconcile.retryPending)
+        (currentCtx.cwd === this.runtimeCwd && !services.reconcile.retryPending)
       ) {
         return;
       }
-      await this.reconcileLiveSession(ctx, ctx.cwd !== this.runtimeCwd);
+      await this.reconcileLiveSession(currentCtx, currentCtx.cwd !== this.runtimeCwd);
     });
   }
 
@@ -564,7 +578,10 @@ export class McpHostRuntime implements McpAdapterHost {
     if (!reconcile) {
       return;
     }
-    await reconcile.enqueue(() => this.reconcileLiveSession(ctx, false));
+    await reconcile.enqueue(() => {
+      const resolvedCtx = this.resolveContextCwd(ctx);
+      return this.reconcileLiveSession(resolvedCtx, resolvedCtx.cwd !== this.runtimeCwd);
+    });
   }
 
   private snapshotRuntime() {
@@ -610,10 +627,11 @@ export class McpHostRuntime implements McpAdapterHost {
     const { services } = await this.ensureModulesAndServices();
     let result: LiveServerToggleResult = { applied: false };
     await services.reconcile.enqueue(async () => {
+      const resolvedCtx = this.resolveContextCwd(ctx);
       result = await services.toggleServer({
         serverName,
         disabled,
-        ctx,
+        ctx: resolvedCtx,
         getConfig: () => this.config,
         getRuntimeCwd: () => this.runtimeCwd,
         applySurface: (nextConfig, state) => {
@@ -746,7 +764,10 @@ export class McpHostRuntime implements McpAdapterHost {
       }
       return null;
     }
-    return this.services.session.ensureCommandState(owner ?? this.owner, ctx);
+    return this.services.session.ensureCommandState(
+      owner ?? this.owner,
+      this.resolveContextCwd(ctx),
+    );
   }
 
   consumePendingSkillReload(): boolean {

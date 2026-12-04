@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -55,6 +56,45 @@ export type HostToolArguments<Params> = Parameters<HostToolExecute<Params>>;
 
 const BUILTIN_MCP_EXTENSION_PATH = "builtin:mcp";
 const MCP_COMMAND_NAME_PATTERN = /^mcp(?::\d+)?$/;
+export const RESOLVE_EXECUTION_CWD_EVENT = "pi-change-working-dir:resolve-execution-cwd";
+
+function parseExecutionCwdResult(result: unknown, defaultCwd: string, fallbackCwd: string): string {
+  if (typeof result !== "object" || result === null || Array.isArray(result)) {
+    return defaultCwd;
+  }
+  if ("error" in result && result.error !== undefined) {
+    return fallbackCwd;
+  }
+  const cwd = "cwd" in result ? result.cwd : undefined;
+  return typeof cwd === "string" && isAbsolute(cwd) && !cwd.includes("\0") ? cwd : fallbackCwd;
+}
+
+/**
+ * Resolve the active session working directory through `pi-change-working-dir` when installed,
+ * falling back to `ctx.cwd` (or `fallbackCwd` if the active virtual directory reported an error).
+ */
+export function resolveExecutionCwd(
+  pi: Partial<Pick<ExtensionAPI, "events">> | undefined,
+  ctx: Pick<ExtensionContext, "cwd" | "sessionManager">,
+  fallbackCwd: string = ctx.cwd,
+): string {
+  const events = pi?.events;
+  if (typeof events?.emit !== "function") {
+    return fallbackCwd;
+  }
+  const request: { sessionManager: unknown; result?: unknown } = {
+    sessionManager: ctx.sessionManager,
+  };
+  events.emit(RESOLVE_EXECUTION_CWD_EVENT, request);
+  return parseExecutionCwdResult(request.result, ctx.cwd, fallbackCwd);
+}
+
+export function withResolvedExecutionCwd<
+  T extends Pick<ExtensionContext, "cwd" | "sessionManager">,
+>(pi: Partial<Pick<ExtensionAPI, "events">> | undefined, ctx: T, fallbackCwd: string = ctx.cwd): T {
+  const cwd = resolveExecutionCwd(pi, ctx, fallbackCwd);
+  return cwd === ctx.cwd ? ctx : { ...ctx, cwd };
+}
 
 /**
  * Detect whether another Pi MCP extension (either `builtin:mcp` or an inline

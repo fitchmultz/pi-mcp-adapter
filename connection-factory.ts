@@ -27,7 +27,7 @@ import {
   resolveConfigPath,
   resolveServerUrl,
 } from "./utils.ts";
-import { throwIfAborted } from "./abort.ts";
+import { abortable, throwIfAborted } from "./abort.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import {
   createMcpTraceWriter,
@@ -43,6 +43,7 @@ import { createHttpConnection } from "./connection-http.ts";
 import {
   attachStdioDiagnostics,
   createStdioConnection,
+  extractStdioCallbackPort,
   resolveStdioCommand,
   StdioDiagnostics,
 } from "./connection-stdio.ts";
@@ -73,6 +74,7 @@ export class ConnectionFactory {
   private traceWriter: McpTraceWriter | undefined;
   private readonly needsAuthTokens = new WeakMap<ServerConnection, TokenSnapshot | undefined>();
   private readonly retiredTraceWriters: McpTraceWriter[] = [];
+  private readonly stdioCallbackPortQueues = new Map<number, Promise<void>>();
 
   readonly lifecycle: ConnectionLifecycle;
   readonly callbacks: ConnectionCallbacks;
@@ -162,7 +164,51 @@ export class ConnectionFactory {
     return { record: (event) => writer.write(event) };
   }
 
+  private async withStdioCallbackPortGate<T>(
+    definition: ServerDefinition,
+    signal: AbortSignal | undefined,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const port =
+      typeof definition.command === "string" && definition.command.length > 0
+        ? extractStdioCallbackPort(definition.command, definition.args ?? [])
+        : undefined;
+    if (port === undefined) {
+      return run();
+    }
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const previous = this.stdioCallbackPortQueues.get(port);
+    const tail = (previous ?? Promise.resolve()).then(() => gate);
+    this.stdioCallbackPortQueues.set(port, tail);
+    try {
+      if (previous) {
+        await abortable(previous, signal);
+      }
+      throwIfAborted(signal);
+      return await run();
+    } finally {
+      release?.();
+      if (this.stdioCallbackPortQueues.get(port) === tail) {
+        this.stdioCallbackPortQueues.delete(port);
+      }
+    }
+  }
+
   async create(
+    name: string,
+    definition: ServerDefinition,
+    signal?: AbortSignal,
+    requestSignal?: AbortSignal,
+  ): Promise<ServerConnection> {
+    return this.withStdioCallbackPortGate(definition, signal, () =>
+      this.createUngated(name, definition, signal, requestSignal),
+    );
+  }
+
+  private async createUngated(
     name: string,
     definition: ServerDefinition,
     signal?: AbortSignal,
@@ -248,7 +294,7 @@ class ConnectionSetup {
   private authError: Error | undefined;
   private usedPrior: CachedPriorDiscovery | undefined;
   private bypassPrior = false;
-  private readonly stderr = new StdioDiagnostics();
+  private readonly stderr: StdioDiagnostics;
 
   private readonly options: SetupOptions;
   private client: ManagedClient;
@@ -265,6 +311,9 @@ class ConnectionSetup {
       command: options.definition.command ?? "",
       args: options.definition.args ?? [],
     };
+    this.stderr = new StdioDiagnostics(
+      extractStdioCallbackPort(this.command.command, this.command.args),
+    );
   }
 
   resolveCommand(): Promise<StdioCommand> | undefined {

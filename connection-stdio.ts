@@ -92,9 +92,75 @@ function boundStderrLines(lines: readonly string[], maxBytes: number): string {
   return kept.reverse().join("\n");
 }
 
+const MCP_REMOTE_TOKEN_PATTERN = /(?:^|[\\/])mcp-remote(?:@[^\\/]+)?(?:[\\/]|$)/;
+const MCP_REMOTE_VALUE_FLAGS = new Set([
+  "--header",
+  "--transport",
+  "--static-oauth-client-info",
+  "--static-oauth-client-metadata",
+]);
+
+function parsePortNumber(value: string): number | undefined {
+  if (!/^\d{1,5}$/.test(value)) {
+    return undefined;
+  }
+  const port = Number(value);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
+}
+
+export function extractStdioCallbackPort(
+  command: string,
+  args: readonly string[],
+): number | undefined {
+  if (![command, ...args].some((token) => MCP_REMOTE_TOKEN_PATTERN.test(token))) {
+    return undefined;
+  }
+  const urlIndex = args.findIndex((arg) => /^https?:\/\//i.test(arg));
+  if (urlIndex === -1) {
+    return undefined;
+  }
+  for (let index = urlIndex + 1; index < args.length; index++) {
+    const arg = args[index] ?? "";
+    if (MCP_REMOTE_VALUE_FLAGS.has(arg)) {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      continue;
+    }
+    const port = parsePortNumber(arg);
+    if (port !== undefined) {
+      return port;
+    }
+  }
+  return undefined;
+}
+
+export function resolveConfiguredCallbackPort(definition: ServerDefinition): number | undefined {
+  if (typeof definition.command === "string" && definition.command.length > 0) {
+    return extractStdioCallbackPort(definition.command, definition.args ?? []);
+  }
+  const redirectUri =
+    typeof definition.oauth === "object" && definition.oauth !== null
+      ? definition.oauth.redirectUri
+      : undefined;
+  if (typeof redirectUri !== "string" || !URL.canParse(redirectUri)) {
+    return undefined;
+  }
+  const parsed = new URL(redirectUri);
+  return parsed.protocol === "http:" && parsed.port !== ""
+    ? parsePortNumber(parsed.port)
+    : undefined;
+}
+
 export class StdioDiagnostics {
   private tail: Buffer = Buffer.alloc(0);
   private detachStream: (() => void) | undefined;
+  readonly callbackPort: number | undefined;
+
+  constructor(callbackPort?: number) {
+    this.callbackPort = callbackPort;
+  }
 
   attach(stream: Stream | null | undefined): void {
     this.detach();
@@ -149,7 +215,13 @@ export class StdioDiagnostics {
       return error;
     }
     const base = error instanceof Error ? error.message : String(error);
-    return new Error(`${base} (${lines.slice(-MAX_CAPTURED_STDERR_LINES).join(" — ")})`, {
+    const detail = lines.slice(-MAX_CAPTURED_STDERR_LINES).join(" — ");
+    const combined = `${base} ${detail}`;
+    const portHint =
+      this.callbackPort !== undefined && /EADDRINUSE|address already in use/i.test(combined)
+        ? `; OAuth callback port ${this.callbackPort} is already in use — finish or stop the other OAuth/mcp-remote process sharing port ${this.callbackPort}, or configure a distinct callback port`
+        : "";
+    return new Error(`${base} (${detail}${portHint})`, {
       cause: error,
     });
   }

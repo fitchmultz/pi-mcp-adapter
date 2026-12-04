@@ -6,6 +6,7 @@ import { supportsOAuth } from "./mcp-oauth-runtime.ts";
 import { isAbortError, combineAbortSignals } from "./runtime-owner.ts";
 import { throwIfAborted } from "./abort.ts";
 import { clearFailure, updateStatusBar } from "./init.ts";
+import { resolveConfiguredCallbackPort } from "./connection-stdio.ts";
 type AutoAuthResult =
   | { status: "skipped" }
   | { status: "success" }
@@ -41,6 +42,32 @@ function getAuthFailedMessage(
     return `OAuth authentication failed for "${serverName}": ${message}. ${getAuthRequiredMessage(state, serverName)}`;
   }
   return `OAuth authentication failed for "${serverName}": ${message}. Run mcp({ action: "auth-start", server: "${serverName}" }) to get a browser URL, or /mcp-auth ${serverName} in an interactive local session.`;
+}
+
+function appendSharedCallbackPortHint(
+  state: McpExtensionState,
+  serverName: string,
+  message: string,
+): string {
+  if (!/already in use|EADDRINUSE/i.test(message)) {
+    return message;
+  }
+  const definition = state.config.mcpServers[serverName];
+  const port = definition ? resolveConfiguredCallbackPort(definition) : undefined;
+  if (port === undefined) {
+    return message;
+  }
+  const siblings = Object.entries(state.config.mcpServers)
+    .filter(
+      ([otherName, otherDef]) =>
+        otherName !== serverName &&
+        !isServerDisabled(otherDef) &&
+        resolveConfiguredCallbackPort(otherDef) === port,
+    )
+    .map(([otherName]) => otherName);
+  return siblings.length > 0
+    ? `${message} (port ${port} is also configured on: ${siblings.join(", ")})`
+    : message;
 }
 
 function getRedirectPort(authorizationUrl: string): number | undefined {
@@ -173,7 +200,11 @@ async function authenticateConnection(
     if (isAbortError(error, signal)) {
       throw error;
     }
-    const message = error instanceof Error ? error.message : String(error);
+    const message = appendSharedCallbackPortHint(
+      state,
+      serverName,
+      error instanceof Error ? error.message : String(error),
+    );
     return {
       status: "failed",
       message: getAuthFailedMessage(state, serverName, message),
@@ -240,7 +271,11 @@ export async function executeAuthStart(
       details: { mode: "auth-start", server: serverName, authorizationUrl },
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = appendSharedCallbackPortHint(
+      state,
+      serverName,
+      error instanceof Error ? error.message : String(error),
+    );
     return {
       content: [
         { type: "text" as const, text: `Failed to start OAuth for "${serverName}": ${message}` },

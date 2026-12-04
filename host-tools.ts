@@ -13,7 +13,7 @@ import {
   getMissingConfiguredDirectToolServers,
 } from "./direct-tools.ts";
 import {
-  isServerCacheValid,
+  isServerCacheUsable,
   reconstructToolMetadata,
   type MetadataCache,
 } from "./metadata-cache.ts";
@@ -174,7 +174,7 @@ export class McpHostTools {
     const entry = cache?.servers[server];
     return (
       this.host.state?.toolMetadata.get(server) ??
-      (entry && isServerCacheValid(entry, definition)
+      (entry && isServerCacheUsable(entry, definition)
         ? reconstructToolMetadata(server, entry, config.settings?.toolPrefix, definition)
         : [])
     );

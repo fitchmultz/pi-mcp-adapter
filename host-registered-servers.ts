@@ -15,7 +15,7 @@ import { isBuiltinMcpActive } from "./host-contract.ts";
 import { canPreserveFrozenTools, type FrozenToolsSnapshot } from "./host-session.ts";
 import { logger } from "./logger.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
-import { getMetadataCachePath, isServerCacheValid, loadMetadataCache } from "./metadata-cache.ts";
+import { getMetadataCachePath, isServerCacheUsable, loadMetadataCache } from "./metadata-cache.ts";
 import { createPromptCommand, resolveCachedPrompts } from "./prompts.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
@@ -170,7 +170,7 @@ function matchesUnprefixedCachedTool(
   }
   return unprefixedServers.some(([serverName, definition]) => {
     const entry = cache.servers[serverName];
-    if (!entry || !isServerCacheValid(entry, definition)) {
+    if (!entry || !isServerCacheUsable(entry, definition)) {
       return false;
     }
     return entry.tools.some((tool) => formatToolName(tool.name, serverName, "none") === toolName);

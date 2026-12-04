@@ -6,9 +6,10 @@ import type {
 import { fuzzyFilter, type AutocompleteItem } from "@earendil-works/pi-tui";
 import type * as CommandsMod from "./commands.ts";
 import type { McpExtensionState } from "./state.ts";
-import type {
-  McpAdapterHost,
-  nativePiConfigOptions as NativePiConfigOptionsType,
+import {
+  resolveExecutionCwd,
+  type McpAdapterHost,
+  type nativePiConfigOptions as NativePiConfigOptionsType,
 } from "./host-contract.ts";
 import type { createOwnedUi as CreateOwnedUiType, McpRuntimeOwner } from "./runtime-owner.ts";
 import type { ServerEntry } from "./types.ts";
@@ -58,16 +59,19 @@ function fuzzyCompletions(items: AutocompleteItem[], query: string): Autocomplet
 }
 
 function snapshotContext(
+  pi: ExtensionAPI,
   ctx: ExtensionContext,
   owner: McpRuntimeOwner | null,
   createOwnedUi: typeof CreateOwnedUiType,
 ): ExtensionContext {
   const trusted = ctx.isProjectTrusted();
+  const cwd = resolveExecutionCwd(pi, ctx);
   // A stopped runtime has nothing left to fence: its UI calls must not become undefined, or a
   // failed session could not even report why it failed.
   const live = owner?.isActive() === true ? owner : null;
   return {
     ...ctx,
+    cwd,
     ui: live !== null && ctx.hasUI ? createOwnedUi(ctx.ui, live) : ctx.ui,
     signal: live?.signal ?? ctx.signal,
     isProjectTrusted: () => trusted,
@@ -176,7 +180,7 @@ export class McpHostCommands {
       import("./host-contract.ts"),
     ]);
     const owner = this.host.owner;
-    const ctx = snapshotContext(original, owner, createOwnedUi);
+    const ctx = snapshotContext(this.pi, original, owner, createOwnedUi);
     await this.host.syncWorkingDirectory(ctx);
     const activeOwner = this.host.owner;
     const state = await this.host.ensureCommandState(activeOwner, ctx);
@@ -475,7 +479,7 @@ export class McpHostCommands {
       import("./commands.ts"),
       import("./host-contract.ts"),
     ]);
-    const ctx = snapshotContext(original, this.host.owner, createOwnedUi);
+    const ctx = snapshotContext(this.pi, original, this.host.owner, createOwnedUi);
     if (serverName.length === 0 && !ctx.hasUI) {
       return;
     }

@@ -1,6 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type * as Proxy from "./proxy-modes.ts";
-import type { McpAdapterHost, HostToolArguments } from "./host-contract.ts";
+import { abortable } from "./abort.ts";
+import {
+  withResolvedExecutionCwd,
+  type McpAdapterHost,
+  type HostToolArguments,
+} from "./host-contract.ts";
 import type { ProxyToolUpdateCallback } from "./proxy-result.ts";
 import type { McpAdapterOptions, McpOperationContext } from "./types.ts";
 import type { McpExtensionState } from "./state.ts";
@@ -228,15 +233,39 @@ function formatGatewayResult(params: GatewayArguments, result: GatewayResult): G
     : result;
 }
 
+async function prepareGatewayState(
+  pi: ExtensionAPI,
+  host: McpAdapterHost,
+  options: McpAdapterOptions,
+  input: {
+    id: string;
+    action: GatewayArguments["action"];
+    signal: AbortSignal | undefined;
+    rawCtx: HostToolArguments<Record<string, unknown>>[4];
+  },
+): Promise<{
+  readonly ctx: HostToolArguments<Record<string, unknown>>[4];
+  readonly ready: Awaited<ReturnType<McpAdapterHost["getToolState"]>>;
+}> {
+  const ctx = withResolvedExecutionCwd(pi, input.rawCtx);
+  await beforeGateway(host, options.beforeExecute, { id: input.id, ctx, action: input.action });
+  await abortable(host.syncWorkingDirectory(ctx), input.signal);
+  return { ctx, ready: await host.getToolState(input.signal) };
+}
+
 export async function executeGateway(
   pi: ExtensionAPI,
   host: McpAdapterHost,
   options: McpAdapterOptions,
-  [toolCallId, rawParams, signal, onUpdate, ctx]: HostToolArguments<Record<string, unknown>>,
+  [toolCallId, rawParams, signal, onUpdate, rawCtx]: HostToolArguments<Record<string, unknown>>,
 ): Promise<GatewayResult> {
   const params = parseGatewayArguments(prepareGatewayArguments(rawParams));
-  await beforeGateway(host, options.beforeExecute, { id: toolCallId, ctx, action: params.action });
-  const ready = await host.getToolState(signal);
+  const { ctx, ready } = await prepareGatewayState(pi, host, options, {
+    id: toolCallId,
+    action: params.action,
+    signal,
+    rawCtx,
+  });
   if ("content" in ready) {
     return formatGatewayResult(params, ready);
   }

@@ -278,6 +278,22 @@ export function isServerCacheValid(
   return true;
 }
 
+/**
+ * Whether a cached entry can seed deferred tool discovery before a lazy server connects,
+ * including entries older than `CACHE_MAX_AGE_MS` or whose `configHash` drifted.
+ */
+export function isServerCacheUsable(entry: unknown, definition: ServerEntry): boolean {
+  if (isServerDisabled(definition) || !isCacheEntry(entry) || entry.cachedAt > Date.now()) {
+    return false;
+  }
+  try {
+    computeServerHash(definition);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function readCacheForSave(
   path: string,
 ): { revision: string; envelope: NonNullable<ReturnType<typeof readCacheEnvelope>> } | undefined {

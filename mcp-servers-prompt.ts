@@ -1,6 +1,6 @@
 import type { ToolResultEvent, ToolResultEventResult } from "@earendil-works/pi-coding-agent";
 import { asObjectRecord } from "./mcp-output-values.ts";
-import { isServerCacheValid, loadMetadataCache, type MetadataCache } from "./metadata-cache.ts";
+import { isServerCacheUsable, loadMetadataCache, type MetadataCache } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type McpConfig, type ServerEntry } from "./types.ts";
 import { truncateAtWord } from "./utils.ts";
@@ -48,7 +48,7 @@ function serverSummary(
     return liveInstructions;
   }
   const cached = cache?.servers[serverName];
-  if (cached && isServerCacheValid(cached, definition)) {
+  if (cached && isServerCacheUsable(cached, definition)) {
     return firstLineSummary(cached.instructions);
   }
   return "";

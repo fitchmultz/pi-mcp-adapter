@@ -535,6 +535,7 @@ export function createHostServices(input: {
     getState: () => session.currentState,
     getInitPromise: () => session.pendingInitialization,
     beforeExecute: options.beforeExecute,
+    syncWorkingDirectory: (ctx) => host.syncWorkingDirectory(ctx),
     removedOnBranch: (name) => {
       const manager = getSessionManager();
       return manager !== undefined && modules.toolLoader.removedOnBranch(manager, name);

@@ -52,6 +52,7 @@ export function updateServerMetadata(state: McpExtensionState, serverName: strin
     return;
   }
   if (isServerDisabled(definition)) {
+    state.staleCachedServers?.delete(serverName);
     state.toolMetadata.delete(serverName);
     state.resourceCounts.delete(serverName);
     state.resourceTemplates.delete(serverName);
@@ -111,6 +112,7 @@ export function applyServerMetadata(
   },
 ): number {
   const { serverName, connection, definition } = input;
+  state.staleCachedServers?.delete(serverName);
   const prefix = state.config.settings?.toolPrefix;
 
   const { metadata, failedTools } = buildToolMetadata({

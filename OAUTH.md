@@ -405,7 +405,7 @@ Some servers require pre-registered clients. Obtain a client ID from your OAuth 
 
 Dynamic browser OAuth uses a lazy OS-assigned port on the default loopback host (`localhost`), so the configured default port being busy should not block dynamic registration.
 
-For pre-registered OAuth clients (`oauth.clientId`), the callback redirect URI must match exactly. Set `oauth.redirectUri` to the full registered callback, such as Slack MCP's Claude-compatible `http://localhost:3118/callback`, or free/set `MCP_OAUTH_CALLBACK_PORT` when you rely on the default `/callback` path without an explicit redirect URI.
+For pre-registered OAuth clients (`oauth.clientId`) or fixed loopback ports (`oauth.callbackPort` / `oauth.redirectUri`, such as `8787`), the callback redirect URI must match the registered port. Multiple native OAuth servers sharing the same loopback host, port, and path multiplex their pending callbacks by `state`, and concurrent `mcp-remote <url> <port>` stdio servers serialize their startup handshakes per port. If an external process holds the port, finish or stop that process, set `MCP_OAUTH_CALLBACK_PORT` / a distinct `oauth.callbackPort` when the OAuth client allows it, or inspect shared callback ports with `/mcp doctor`.
 
 ### Browser doesn't open
 

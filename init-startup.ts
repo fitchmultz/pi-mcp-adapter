@@ -2,6 +2,7 @@ import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type ServerDefinition, type ToolPrefix } from "./types.ts";
 import {
   loadMetadataCache,
+  isServerCacheUsable,
   isServerCacheValid,
   reconstructToolMetadata,
   reconstructPromptMetadata,
@@ -96,6 +97,19 @@ function restoreCachedResources(
     );
   }
 }
+function recordServerCacheFreshness(
+  state: McpExtensionState,
+  name: string,
+  definition: ServerDefinition,
+  cachedEntry: ServerCacheEntry,
+): void {
+  if (isServerCacheValid(cachedEntry, definition)) {
+    state.staleCachedServers?.delete(name);
+  } else {
+    state.staleCachedServers?.add(name);
+  }
+}
+
 export function restoreCachedMetadata(
   state: McpExtensionState,
   input: {
@@ -106,12 +120,13 @@ export function restoreCachedMetadata(
   },
 ): void {
   const { name, definition, prefix, cachedEntry } = input;
-  if (!cachedEntry || !isServerCacheValid(cachedEntry, definition)) {
+  if (!cachedEntry || !isServerCacheUsable(cachedEntry, definition)) {
     return;
   }
+  recordServerCacheFreshness(state, name, definition, cachedEntry);
   state.toolMetadata.set(name, reconstructToolMetadata(name, cachedEntry, prefix, definition));
   restoreCachedResources(state, name, definition, cachedEntry);
-  if ((cachedEntry.prompts?.length ?? 0) > 0) {
+  if ((cachedEntry.prompts?.length ?? 0) > 0 && isServerCacheValid(cachedEntry, definition, 0)) {
     state.promptMetadata.set(
       name,
       reconstructPromptMetadata(name, cachedEntry.prompts ?? [], prefix, definition),

@@ -358,7 +358,7 @@ function reuseCallbackServer(endpoint: CallbackEndpoint): boolean {
   if (needsRebind || callbackServerHost !== requestedHost) {
     if (callbacks.size > 0) {
       throw new Error(
-        `OAuth callback server is running on ${callbackServerHost}:${getOAuthCallbackPort()}, but strict callback endpoint ${requestedHost}:${requiredPort} is required and cannot be switched while authorizations are pending`,
+        `OAuth callback server is running on ${callbackServerHost}:${getOAuthCallbackPort()}, but strict callback endpoint ${requestedHost}:${requiredPort} is required and cannot be switched while authorizations are pending; complete or cancel the active OAuth sign-in first`,
       );
     }
     return false;
@@ -368,7 +368,7 @@ function reuseCallbackServer(endpoint: CallbackEndpoint): boolean {
   }
   if (callbacks.size > 0) {
     throw new Error(
-      `OAuth callback server is using path ${getOAuthCallbackPath()}, but callback path ${requestedPath} is required and cannot be switched while authorizations are pending`,
+      `OAuth callback server is using path ${getOAuthCallbackPath()}, but callback path ${requestedPath} is required and cannot be switched while authorizations are pending; complete or cancel the active OAuth sign-in first`,
     );
   }
   setOAuthCallbackPath(requestedPath);
@@ -416,13 +416,14 @@ async function ensureCallbackServerLocked(
     return;
   }
   const previousServer = server;
+  if (previousServer) {
+    server = undefined;
+    await closeServer(previousServer);
+  }
   const candidateServer = createServer(handleRequest);
   let reservedState: string | undefined;
   try {
     await bindCallbackServer(candidateServer, endpoint);
-    if (previousServer) {
-      await closeServer(previousServer);
-    }
     callbackServerHost = endpoint.requestedHost;
     setOAuthCallbackPath(endpoint.requestedPath);
     server = candidateServer;
@@ -435,7 +436,7 @@ async function ensureCallbackServerLocked(
     await closeServer(candidateServer);
     if (endpoint.strictPort && isAddressInUse(error)) {
       throw new Error(
-        `OAuth callback port ${endpoint.requiredPort} is already in use. Pre-registered OAuth clients require an exact redirect URI; set MCP_OAUTH_CALLBACK_PORT to your registered port or free port ${endpoint.requiredPort}`,
+        `OAuth callback port ${endpoint.requiredPort} is already in use (for example by another MCP OAuth sign-in or mcp-remote process sharing callbackPort ${endpoint.requiredPort}). Finish or stop the active process using port ${endpoint.requiredPort}, set MCP_OAUTH_CALLBACK_PORT / a distinct oauth.callbackPort when the OAuth client allows it, or free port ${endpoint.requiredPort}`,
         { cause: error },
       );
     }
