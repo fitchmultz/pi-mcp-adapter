@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { basename, dirname, isAbsolute } from "node:path";
 import {
   getAgentDir,
   ProjectTrustStore,
@@ -93,6 +93,21 @@ function resolveExecutionCwd(
   return parseExecutionCwdResult(request.result, ctx.cwd);
 }
 
+function sessionAgentDir(ctx: ExtensionContext): string {
+  // createAgentSession uses <agentDir>/sessions/--encoded-cwd-- unless storage is overridden.
+  const dir = ctx.sessionManager.getSessionDir();
+  if (isAbsolute(dir) && basename(dirname(dir)) === "sessions") {
+    const encoded = ctx.sessionManager
+      .getCwd()
+      .replace(/^[/\\]/, "")
+      .replace(/[/\\:]/g, "-");
+    if (basename(dir) === `--${encoded}--`) {
+      return dirname(dirname(dir));
+    }
+  }
+  return getAgentDir();
+}
+
 /** Resolve directory and project trust once for this invocation, including during reconciliation. */
 export function withResolvedExecutionCwd<T extends ExtensionContext>(
   pi: Partial<Pick<ExtensionAPI, "events">> | undefined,
@@ -104,7 +119,7 @@ export function withResolvedExecutionCwd<T extends ExtensionContext>(
   const cwd = resolveExecutionCwd(pi, ctx);
   const projectTrusted = samePath(cwd, ctx.cwd)
     ? ctx.isProjectTrusted()
-    : new ProjectTrustStore(getAgentDir()).get(cwd) === true;
+    : new ProjectTrustStore(sessionAgentDir(ctx)).get(cwd) === true;
   // Retain Pi's live getters and non-enumerable tool methods.
   return Object.defineProperties(
     { ...ctx },

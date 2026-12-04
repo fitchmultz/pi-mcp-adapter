@@ -847,7 +847,7 @@ describe("Pi host parity (MCP-212)", () => {
         version: 2,
         servers: {
           "cached-b": {
-            configHash: computeServerHash(lazyServer),
+            configHash: computeServerHash(lazyServer, projectB),
             tools: serializeTools([
               { name: "noop", description: "Noop tool", inputSchema: { type: "object" } },
             ]),

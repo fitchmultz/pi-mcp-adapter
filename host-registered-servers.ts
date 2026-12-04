@@ -15,7 +15,12 @@ import { isBuiltinMcpActive } from "./host-contract.ts";
 import { canPreserveFrozenTools, type FrozenToolsSnapshot } from "./host-session.ts";
 import { logger } from "./logger.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
-import { getMetadataCachePath, isServerCacheUsable, loadMetadataCache } from "./metadata-cache.ts";
+import {
+  bindServerWorkingDirectories,
+  getMetadataCachePath,
+  isServerCacheUsable,
+  loadMetadataCache,
+} from "./metadata-cache.ts";
 import { createPromptCommand, resolveCachedPrompts } from "./prompts.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
@@ -76,9 +81,12 @@ export function resolveHostConfig(input: {
     }
   }
   return {
-    config: options.transformConfig
-      ? cloneMcpConfig(options.transformConfig(cloneMcpConfig(config), ctx))
-      : config,
+    config: bindServerWorkingDirectories(
+      options.transformConfig
+        ? cloneMcpConfig(options.transformConfig(cloneMcpConfig(config), ctx))
+        : config,
+      ctx.cwd,
+    ),
     configPath,
   };
 }
@@ -130,6 +138,7 @@ export function stageHostReconcile(input: {
 export function withDirectToolOverrides(
   config: McpConfig,
   changes: Map<string, true | string[] | false>,
+  cwd: string,
 ): McpConfig {
   const mcpServers = { ...config.mcpServers };
   for (const [name, value] of changes) {
@@ -138,7 +147,7 @@ export function withDirectToolOverrides(
       mcpServers[name] = { ...definition, directTools: value };
     }
   }
-  return { ...config, mcpServers };
+  return bindServerWorkingDirectories({ ...config, mcpServers }, cwd);
 }
 
 function matchesConfiguredPrefix(toolName: string, config: McpConfig): boolean {
@@ -244,12 +253,18 @@ function collectLiveServerPrompts(
 export class HostPromptRegistry {
   private readonly pi: ExtensionAPI;
   private readonly getState: () => McpExtensionState | null;
+  private readonly syncWorkingDirectory: (ctx: ExtensionContext) => Promise<ExtensionContext>;
   private readonly active = new Map<string, PromptMetadata>();
   private readonly registeredDescriptions = new Map<string, string>();
 
-  constructor(pi: ExtensionAPI, getState: () => McpExtensionState | null) {
+  constructor(
+    pi: ExtensionAPI,
+    getState: () => McpExtensionState | null,
+    syncWorkingDirectory: (ctx: ExtensionContext) => Promise<ExtensionContext>,
+  ) {
     this.pi = pi;
     this.getState = getState;
+    this.syncWorkingDirectory = syncWorkingDirectory;
   }
 
   clear(): void {
@@ -298,7 +313,13 @@ export class HostPromptRegistry {
         this.active.get(commandName),
       );
       if (this.registeredDescriptions.get(commandName) !== command.description) {
-        this.pi.registerCommand(commandName, command);
+        this.pi.registerCommand(commandName, {
+          ...command,
+          handler: async (args, ctx) => {
+            await this.syncWorkingDirectory(ctx);
+            await command.handler(args, ctx);
+          },
+        });
         this.registeredDescriptions.set(commandName, command.description);
       }
     }

@@ -420,8 +420,9 @@ export class McpHostRuntime implements McpAdapterHost {
       return;
     }
     const { withDirectToolOverrides } = this.modules.registeredServers;
-    this.state.config = withDirectToolOverrides(this.state.config, changes);
-    this.config = withDirectToolOverrides(this.config, changes);
+    const cwd = this.runtimeCwd ?? process.cwd();
+    this.state.config = withDirectToolOverrides(this.state.config, changes, cwd);
+    this.config = withDirectToolOverrides(this.config, changes, cwd);
   }
 
   private isWorkingSessionSaving(): boolean {
@@ -556,9 +557,8 @@ export class McpHostRuntime implements McpAdapterHost {
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
     }
-    if (this.needsWorkingDirectoryReconcile(resolvedCtx)) {
-      const { services } = await this.ensureModulesAndServices();
-      await services.reconcile.enqueue(async () => {
+    if (this.runtimeCwd !== undefined && this.services) {
+      await this.services.reconcile.enqueue(async () => {
         if (this.needsWorkingDirectoryReconcile(resolvedCtx)) {
           await this.reconcileLiveSession(resolvedCtx, resolvedCtx.cwd !== this.runtimeCwd);
         }
@@ -611,8 +611,8 @@ export class McpHostRuntime implements McpAdapterHost {
           runtimeCacheEnabled: next.runtimeCacheEnabled,
           directToolsFrozen: next.directToolsFrozen,
         });
-        this.onReconciledSurface();
       },
+      refreshSurface: () => this.onReconciledSurface(),
     });
   }
 

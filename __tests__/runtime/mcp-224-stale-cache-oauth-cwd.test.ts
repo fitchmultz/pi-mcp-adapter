@@ -18,7 +18,6 @@ import {
   DefaultResourceLoader,
   ModelRuntime,
   ProjectTrustStore,
-  SessionManager,
   SettingsManager,
   createAgentSession,
   createCodemodeExtension,
@@ -212,6 +211,7 @@ async function createPiTestSession(
     readonly cwd?: string;
     readonly extraExtension?: ExtensionFactory;
     readonly beforeExecute?: McpAdapterOptions["beforeExecute"];
+    readonly transformConfig?: McpAdapterOptions["transformConfig"];
   },
 ) {
   const cwd = options?.cwd ?? root;
@@ -238,7 +238,10 @@ async function createPiTestSession(
     noThemes: true,
     extensionFactories: [
       ...(options?.extraExtension ? [options.extraExtension] : []),
-      createMcpAdapter(options?.beforeExecute ? { beforeExecute: options.beforeExecute } : {}),
+      createMcpAdapter({
+        ...(options?.beforeExecute && { beforeExecute: options.beforeExecute }),
+        ...(options?.transformConfig && { transformConfig: options.transformConfig }),
+      }),
       createCodemodeExtension({ models: false }),
       createToolSearchExtension(),
     ],
@@ -252,7 +255,6 @@ async function createPiTestSession(
     resourceLoader,
     modelRuntime,
     model: FIXTURE_MODEL,
-    sessionManager: SessionManager.inMemory(cwd),
     noTools: "builtin",
   });
   await session.bindExtensions({
@@ -301,6 +303,7 @@ const storedCacheEnvelopeSchema = z.object({
 const CWD_STDIO_FIXTURE_SOURCE = `
 import { createInterface } from "node:readline";
 const label = process.argv[2] ?? "cwd";
+if (process.argv[3]) await fetch(process.argv[3]);
 const rl = createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   const msg = JSON.parse(line);
@@ -311,7 +314,7 @@ rl.on("line", (line) => {
       id: msg.id,
       result: {
         protocolVersion: "2025-11-25",
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, prompts: {} },
         serverInfo: { name: label, version: "1.0.0" },
       },
     }) + "\\n");
@@ -331,6 +334,10 @@ rl.on("line", (line) => {
       id: msg.id,
       result: { content: [{ type: "text", text: label + ":" + process.cwd() }] },
     }) + "\\n");
+    return;
+  }
+  if (msg.method === "prompts/list") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { prompts: [{ name: "brief" }] } }) + "\\n");
     return;
   }
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
@@ -752,11 +759,25 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     process.env.HOME = root;
     process.env.PI_CODING_AGENT_DIR = agentDir;
     delete process.env.MCP_DIRECT_TOOLS;
-    const trust = new ProjectTrustStore(agentDir);
+    const sdkDir = join(root, "sdk-agent");
+    await mkdir(sdkDir);
+    const trust = new ProjectTrustStore(sdkDir);
     trust.set(launchDir, true);
     trust.set(projectA, true);
 
     const cwdFixture = join(root, "cwd-stdio-server.mjs");
+    const held = Promise.withResolvers<ServerResponse>();
+    let hold = true;
+    const barrier = createServer((_req, res) => {
+      if (hold) {
+        hold = false;
+        held.resolve(res);
+      } else {
+        res.end();
+      }
+    });
+    const port = await listenLoopback(barrier);
+    cleanups.push(() => closeHttpServer(barrier));
     await writeFile(cwdFixture, CWD_STDIO_FIXTURE_SOURCE);
     await writeFile(
       join(projectA, ".mcp.json"),
@@ -770,7 +791,12 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
       join(projectB, ".mcp.json"),
       JSON.stringify({
         mcpServers: {
-          "proj-b": { command: process.execPath, args: [cwdFixture, "proj-b"], directTools: true },
+          "proj-b": {
+            command: process.execPath,
+            args: [cwdFixture, "proj-b", `http://127.0.0.1:${port}`],
+            directTools: true,
+            lifecycle: "eager",
+          },
         },
       }),
     );
@@ -780,8 +806,9 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     let cwdAtHook: string | undefined;
     let ownerApi: ExtensionAPI | undefined;
     const missingCwdMessage = `Execution directory no longer exists: ${projectB}`;
-    const { session, runTool } = await createPiTestSession(root, agentDir, {
+    const { session, runTool } = await createPiTestSession(root, sdkDir, {
       cwd: launchDir,
+      transformConfig: (config) => config,
       extraExtension: (pi) => {
         ownerApi = pi;
         pi.events.on(RESOLVE_EXECUTION_CWD_EVENT, (payload: unknown) => {
@@ -816,16 +843,48 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     const mcpTool = session.agent.state.tools.find((candidate) => candidate.name === "mcp");
     assert.ok(mcpTool);
     const beforeSnapshot = resolutions;
-    const snapshotStatus = await mcpTool.execute("cwd-snapshot", { action: "status" });
+    const gateway = session.extensionRunner.getToolDefinition("mcp");
+    assert.ok(gateway);
+    const pending = gateway.execute(
+      "cwd-snapshot",
+      { action: "status" },
+      undefined,
+      undefined,
+      session.extensionRunner.createToolContext("cwd-snapshot", undefined),
+    );
+    activeExecutionCwd = projectB;
+    const snapshotStatus = await pending;
     expect(cwdAtHook).toBe(projectA);
     expect.soft(resolutions - beforeSnapshot).toBe(1);
     expect.soft(textBlocks(snapshotStatus)).toContain("proj-a");
 
+    const command = session.extensionRunner.getCommand("mcp__proj_a__brief");
+    assert.ok(command);
+    const cmdCtx = session.extensionRunner.createCommandContext();
+    const notify = vi.fn<typeof cmdCtx.ui.notify>();
+    await command.handler("", { ...cmdCtx, hasUI: true, ui: { ...cmdCtx.ui, notify } });
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining("no longer available"), "error");
     const untrustedStatus = await mcpTool.execute("untrusted-project", { action: "status" });
     expect.soft(textBlocks(untrustedStatus)).not.toContain("proj-b");
     expect.soft(session.getCallableToolNames()).not.toContain("mcp__proj_b__pwd");
 
-    // Trust can change while the current selection stays the same.
+    activeExecutionCwd = projectA;
+    await mcpTool.execute("back-to-a", { action: "status" });
+    trust.set(projectB, true);
+    activeExecutionCwd = projectB;
+    const switching = mcpTool.execute("switch-to-b", { action: "status" });
+    const response = await held.promise;
+    activeExecutionCwd = projectA;
+    const returning = mcpTool.execute("return-to-a", { action: "status" });
+    await nextTick();
+    response.end();
+    await switching;
+    expect(textBlocks(await returning)).toContain("proj-a");
+    activeExecutionCwd = projectB;
+    trust.set(projectB, false);
+    expect(textBlocks(await mcpTool.execute("revoked", { action: "status" }))).not.toContain(
+      "proj-b",
+    );
     trust.set(projectB, true);
     const midTurnCallB = await mcpTool.execute("mid-turn-call-b", {
       action: "call",
@@ -851,6 +910,9 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
       .rejects.toThrow(missingCwdMessage);
     await expect.soft(session.prompt("/mcp doctor")).rejects.toThrow(missingCwdMessage);
     await expect.soft(session.prompt("/mcp-auth proj-b")).rejects.toThrow(missingCwdMessage);
+    await expect(
+      session.extensionRunner.emit({ type: "mcp_servers_change", servers: [] }),
+    ).rejects.toThrow(missingCwdMessage);
 
     assert.ok(ownerApi);
     const initialApi = ownerApi;

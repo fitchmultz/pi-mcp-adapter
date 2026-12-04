@@ -1,6 +1,10 @@
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
-import type { McpAdapterHost, HostToolExecute } from "./host-contract.ts";
+import {
+  withResolvedExecutionCwd,
+  type McpAdapterHost,
+  type HostToolExecute,
+} from "./host-contract.ts";
 import {
   parseEnvDirectToolOverride,
   type DirectToolSpec,
@@ -29,10 +33,11 @@ async function executeGateway(
   options: McpAdapterOptions,
   args: Parameters<HostToolExecute<Record<string, unknown>>>,
 ) {
-  const [, , signal] = args;
+  const [id, params, signal, onUpdate, rawCtx] = args;
   throwIfAborted(signal);
+  const ctx = withResolvedExecutionCwd(pi, rawCtx);
   const gateway = await abortable(import("./host-gateway.ts"), signal);
-  return gateway.executeGateway(pi, host, options, args);
+  return gateway.executeGateway(pi, host, options, [id, params, signal, onUpdate, ctx]);
 }
 
 export class McpHostTools {

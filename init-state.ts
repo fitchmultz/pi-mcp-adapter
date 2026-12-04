@@ -6,7 +6,7 @@ import { nativePiConfigOptions, withResolvedExecutionCwd } from "./host-contract
 import { cloneMcpConfig, isPathInsideProject, loadMcpConfig } from "./config.ts";
 import { ConsentManager } from "./consent-manager.ts";
 import { McpLifecycleManager } from "./lifecycle.ts";
-import { getMetadataCachePath } from "./metadata-cache.ts";
+import { bindServerWorkingDirectories, getMetadataCachePath } from "./metadata-cache.ts";
 import { McpServerManager } from "./server-manager.ts";
 import { UiResourceHandler } from "./ui-resource-handler.ts";
 import { openUrl } from "./utils.ts";
@@ -225,7 +225,7 @@ export function createInitialState(
   const ctx = withResolvedExecutionCwd(pi, rawCtx);
   const cwd = ctx.cwd;
   const ui = ctx.hasUI ? createOwnedUi(ctx.ui, owner) : undefined;
-  const config = resolveConfig(pi, cwd, options);
+  const config = bindServerWorkingDirectories(resolveConfig(pi, cwd, options), cwd);
   const authStorageOptions = getAuthStorageOptions(config.settings?.oauthDir, cwd);
   const oauthRuntime = options.oauthRuntime ?? createOAuthRuntime(owner.signal);
   const manager = createConfiguredManager({ cwd, owner, oauthRuntime, authStorageOptions, config });

@@ -113,7 +113,7 @@ async function harness(
       version: 2,
       servers: {
         demo: {
-          configHash: computeServerHash(definition),
+          configHash: computeServerHash(definition, root),
           cachedAt,
           resources: [],
           tools: [
@@ -367,7 +367,7 @@ describe("cached tool surface through Pi SessionManager", () => {
     );
   });
 
-  it("protects other configured servers when live discovery saves metadata and prunes obsolete entries", async () => {
+  it("preserves other projects’ stale schemas when live discovery saves metadata", async () => {
     const h = await harness();
     const live = {
       command: process.execPath,
@@ -377,8 +377,12 @@ describe("cached tool surface through Pi SessionManager", () => {
     const protectedDefinition = { command: "synthetic-never-started", lifecycle: "lazy" as const };
     const stale = {
       ...h.cache("protected").servers.demo,
-      configHash: computeServerHash(protectedDefinition),
+      configHash: computeServerHash(protectedDefinition, h.root),
       cachedAt: Date.now() - 8 * 86400000,
+    };
+    const otherProject = {
+      ...stale,
+      configHash: computeServerHash(protectedDefinition, join(h.root, "other-project")),
     };
     const unknown = { futureFormat: true, cachedAt: Date.now() + 86400000 };
     try {
@@ -394,9 +398,9 @@ describe("cached tool surface through Pi SessionManager", () => {
         JSON.stringify({
           version: 2,
           servers: {
-            demo: { ...h.cache("demo").servers.demo, configHash: computeServerHash(live) },
+            demo: { ...h.cache("demo").servers.demo, configHash: computeServerHash(live, h.root) },
             protected: stale,
-            "recovery-old": stale,
+            "other-project-only": otherProject,
             "recovery-future": { ...stale, cachedAt: Date.now() + 86400000 },
             unknown,
           },
@@ -412,7 +416,7 @@ describe("cached tool surface through Pi SessionManager", () => {
       expect(stored.servers.demo?.tools?.map((tool) => tool.name)).toEqual(["reload_identity"]);
       expect(stored.servers.protected).toEqual(stale);
       expect(stored.servers.unknown).toEqual(unknown);
-      expect(stored.servers["recovery-old"]).toBeUndefined();
+      expect(stored.servers["other-project-only"]).toEqual(otherProject);
       expect(stored.servers["recovery-future"]).toBeUndefined();
       expect(h.errors).toEqual([]);
     } finally {
