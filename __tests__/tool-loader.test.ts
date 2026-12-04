@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createToolLoader } from "../tool-loader.ts";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { createToolLoader, removedOnBranch } from "../tool-loader.ts";
 import { computeServerHash } from "../metadata-cache.ts";
 import { executeCall, executeDescribe, executeSearch } from "../proxy-modes.ts";
 import { buildToolMetadata } from "../tool-metadata.ts";
@@ -208,6 +209,16 @@ describe("MCP catalog registration", () => {
     const h = await host((ref) => ["mcp", "read"].includes(ref.name));
     const loader = createToolLoader(h.api, { getState: () => null, getInitPromise: () => null });
     expect(loader.sync(config, cache())).toEqual([]);
+  });
+
+  it("defers images when replaying a recorded tool removal", () => {
+    const manager = SessionManager.inMemory();
+    const name = "mcp__demo__pinned";
+    manager.appendMessage({ role: "system", content: "", toolsRemoved: [{ name }], timestamp: 1 });
+    const getBranch = vi.spyOn(manager, "getBranch");
+
+    expect(removedOnBranch(manager, name)).toBe(true);
+    expect(getBranch.mock.calls).toEqual([[undefined, { images: "defer" }]]);
   });
 
   it("keeps a live pin deselection until a session boundary, which keeps a recorded removal", async () => {
