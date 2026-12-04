@@ -1,6 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { McpAdapterOptions } from "./types.ts";
-import { cloneMcpConfig } from "./config.ts";
 import { McpHostRuntime } from "./host-runtime.ts";
 
 export type {
@@ -18,14 +17,14 @@ export {
 } from "./types.ts";
 
 export function createMcpAdapter(options: McpAdapterOptions = {}): (pi: ExtensionAPI) => void {
-  const factoryConfig = options.config !== undefined ? cloneMcpConfig(options.config) : undefined;
+  const factoryConfig = options.config !== undefined ? structuredClone(options.config) : undefined;
   return function mcpAdapter(pi: ExtensionAPI) {
     const runtime = new McpHostRuntime(pi, {
       ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),
       ...(options.outputDirectory !== undefined
         ? { outputDirectory: options.outputDirectory }
         : {}),
-      ...(factoryConfig !== undefined ? { config: cloneMcpConfig(factoryConfig) } : {}),
+      ...(factoryConfig !== undefined ? { config: structuredClone(factoryConfig) } : {}),
       ...(options.beforeExecute ? { beforeExecute: options.beforeExecute } : {}),
       ...(options.transformConfig ? { transformConfig: options.transformConfig } : {}),
       ...(options.onToolCall ? { onToolCall: options.onToolCall } : {}),

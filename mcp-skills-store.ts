@@ -1,10 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  ResourcesDiscoverResult,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ResourcesDiscoverResult } from "@earendil-works/pi-coding-agent";
 import { logger } from "./logger.ts";
 import { discoverServerSkills, type VerifiedSkillBundle } from "./mcp-skills.ts";
 import {
@@ -460,14 +456,5 @@ export class HostSkillsTracker {
     const pending = this.pendingReload;
     this.pendingReload = false;
     return pending;
-  }
-
-  register(pi: ExtensionAPI, readHostState: () => HostSkillsStateSnapshot): void {
-    pi.on("resources_discover", (_event, ctx) =>
-      this.discover({
-        readHostState,
-        ctx,
-      }),
-    );
   }
 }

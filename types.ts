@@ -273,4 +273,7 @@ export interface McpPanelResult {
   cancelled: boolean;
 }
 
+export const MAX_PAGE_SIZE = 100;
+export const MAX_TOOL_NAME_LENGTH = 512;
+
 export * from "./tool-names.ts";

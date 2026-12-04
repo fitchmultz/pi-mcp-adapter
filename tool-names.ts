@@ -253,3 +253,10 @@ export function isServerToolAllowed(
     isToolAllowedByExposure(toolName, definition.toolExposure)
   );
 }
+
+export function parseEnvDirectToolOverride(envRaw: string | undefined): string[] | undefined {
+  return envRaw
+    ?.split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
