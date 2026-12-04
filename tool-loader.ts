@@ -1,6 +1,7 @@
 import type {
   ExtensionAPI,
   ExtensionContext,
+  SessionEntry,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { MetadataCache } from "./metadata-cache.ts";
@@ -58,13 +59,21 @@ interface ToolLoader {
   serverForTool: (name: string) => string | undefined;
 }
 
+type DeferredBranchManager = {
+  getBranch: (fromId?: string, options?: { images: "defer" }) => SessionEntry[];
+};
+
+function getDeferredBranch(manager: DeferredBranchManager): SessionEntry[] {
+  return manager.getBranch(undefined, { images: "defer" });
+}
+
 /** Replays the branch's recorded tool loadout (Pi docs/session-format.md) for one tool. */
 export function removedOnBranch(
   manager: ExtensionContext["sessionManager"],
   name: string,
 ): boolean {
   let removed = false;
-  for (const entry of manager.getBranch()) {
+  for (const entry of getDeferredBranch(manager)) {
     if (entry.type !== "message" || entry.message.role !== "system") {
       continue;
     }
