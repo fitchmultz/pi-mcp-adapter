@@ -407,6 +407,62 @@ function isAddressInUse(error: unknown): boolean {
   );
 }
 
+function shouldCloseBeforeRebind(endpoint: CallbackEndpoint): boolean {
+  return (
+    server !== undefined && endpoint.strictPort && getOAuthCallbackPort() === endpoint.requiredPort
+  );
+}
+
+async function restorePreviousCallbackServer(snapshot: {
+  readonly port: number;
+  readonly host: string;
+  readonly path: string;
+}): Promise<void> {
+  const replacement = createServer(handleRequest);
+  try {
+    await bindCallbackServer(replacement, {
+      requiredPort: snapshot.port,
+      strictPort: true,
+      requestedHost: snapshot.host,
+      requestedPath: snapshot.path,
+    });
+    callbackServerHost = snapshot.host;
+    setOAuthCallbackPath(snapshot.path);
+    server = replacement;
+    replacement.unref();
+  } catch {
+    await closeServer(replacement);
+    callbackServerHost = DEFAULT_OAUTH_CALLBACK_HOST;
+    setOAuthCallbackPath(DEFAULT_OAUTH_CALLBACK_PATH);
+    setOAuthCallbackPort(getConfiguredOAuthCallbackPort());
+  }
+}
+
+async function rollbackCandidateBind(input: {
+  readonly candidateServer: Server;
+  readonly reservedState: string | undefined;
+  readonly previousSnapshot:
+    | { readonly port: number; readonly host: string; readonly path: string }
+    | undefined;
+}): Promise<void> {
+  if (input.reservedState !== undefined) {
+    callbacks.delete(input.reservedState);
+  }
+  await closeServer(input.candidateServer);
+  if (input.previousSnapshot) {
+    await restorePreviousCallbackServer(input.previousSnapshot);
+  }
+}
+
+function throwIfStrictAddressInUse(endpoint: CallbackEndpoint, error: unknown): void {
+  if (endpoint.strictPort && isAddressInUse(error)) {
+    throw new Error(
+      `OAuth callback port ${endpoint.requiredPort} is already in use (for example by another MCP OAuth sign-in or mcp-remote process sharing callbackPort ${endpoint.requiredPort}). Finish or stop the active process using port ${endpoint.requiredPort}, set MCP_OAUTH_CALLBACK_PORT / a distinct oauth.callbackPort when the OAuth client allows it, or free port ${endpoint.requiredPort}`,
+      { cause: error },
+    );
+  }
+}
+
 async function ensureCallbackServerLocked(
   options: EnsureCallbackServerOptions = {},
 ): Promise<void> {
@@ -416,7 +472,16 @@ async function ensureCallbackServerLocked(
     return;
   }
   const previousServer = server;
-  if (previousServer) {
+  const closeEarly = shouldCloseBeforeRebind(endpoint);
+  const previousSnapshot =
+    closeEarly && previousServer
+      ? {
+          port: getOAuthCallbackPort(),
+          host: callbackServerHost,
+          path: getOAuthCallbackPath(),
+        }
+      : undefined;
+  if (previousSnapshot && previousServer) {
     server = undefined;
     await closeServer(previousServer);
   }
@@ -424,22 +489,17 @@ async function ensureCallbackServerLocked(
   let reservedState: string | undefined;
   try {
     await bindCallbackServer(candidateServer, endpoint);
+    if (!closeEarly && previousServer) {
+      await closeServer(previousServer);
+    }
     callbackServerHost = endpoint.requestedHost;
     setOAuthCallbackPath(endpoint.requestedPath);
     server = candidateServer;
     reservedState = reserveCallback(options);
     candidateServer.unref();
   } catch (error) {
-    if (reservedState !== undefined) {
-      callbacks.delete(reservedState);
-    }
-    await closeServer(candidateServer);
-    if (endpoint.strictPort && isAddressInUse(error)) {
-      throw new Error(
-        `OAuth callback port ${endpoint.requiredPort} is already in use (for example by another MCP OAuth sign-in or mcp-remote process sharing callbackPort ${endpoint.requiredPort}). Finish or stop the active process using port ${endpoint.requiredPort}, set MCP_OAUTH_CALLBACK_PORT / a distinct oauth.callbackPort when the OAuth client allows it, or free port ${endpoint.requiredPort}`,
-        { cause: error },
-      );
-    }
+    await rollbackCandidateBind({ candidateServer, reservedState, previousSnapshot });
+    throwIfStrictAddressInUse(endpoint, error);
     throw error;
   }
 }
