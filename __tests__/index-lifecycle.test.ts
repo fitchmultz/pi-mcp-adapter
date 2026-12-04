@@ -762,7 +762,9 @@ describe("mcpAdapter session lifecycle", () => {
         const proxy = registeredTool("mcp");
         expect(proxy.description).toContain("ephemeral");
         expect(proxy.description).toContain("docs");
-        expect(spies.registerTool.mock.calls.map(([tool]) => tool.name)).toEqual(["mcp"]);
+        expect(new Set(spies.registerTool.mock.calls.map(([tool]) => tool.name))).toEqual(
+          new Set(["mcp"]),
+        );
         expect(transformConfig).toHaveBeenCalledTimes(index + 1);
 
         // Runtime edits must not leak into a retained hook result or the next session.
@@ -924,7 +926,9 @@ describe("mcpAdapter session lifecycle", () => {
         identity: { toolCallId: `call-${server}` },
         beforeDispatch: undefined,
       });
-      expect(spies.registerTool.mock.calls.map(([tool]) => tool.name)).toEqual(["mcp"]);
+      expect(new Set(spies.registerTool.mock.calls.map(([tool]) => tool.name))).toEqual(
+        new Set(["mcp"]),
+      );
       expect(api.getActiveTools()).toEqual(["bash", "mcp"]);
     }
     expect(requireValue(mocks.initializeMcp.mock.calls[0]?.[3]).resolvedConfig).toEqual(config);

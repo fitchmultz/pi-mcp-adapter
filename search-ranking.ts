@@ -4,16 +4,17 @@ import {
   type ServerEntry,
   type ToolMetadata,
   type ToolPrefix,
+  MAX_PAGE_SIZE,
+  MAX_TOOL_NAME_LENGTH,
   getServerToolPrefix,
   isServerDisabled,
   isServerToolAllowed,
   resolveToolPrefix,
 } from "./types.ts";
 
-type ToolCatalog = Readonly<Pick<McpExtensionState, "config" | "toolMetadata">>;
+export { MAX_PAGE_SIZE, MAX_TOOL_NAME_LENGTH };
 
-export const MAX_PAGE_SIZE = 100;
-export const MAX_TOOL_NAME_LENGTH = 512;
+type ToolCatalog = Readonly<Pick<McpExtensionState, "config" | "toolMetadata">>;
 
 /** Minimum stemmed term length for edit-distance fuzziness so short tokens avoid noisy matches. */
 const MIN_FUZZY_TERM_LENGTH = 4;

@@ -1,4 +1,3 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { hasAnyPendingAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { McpExtensionState } from "./state.ts";
 
@@ -18,35 +17,6 @@ export interface DeferredToolSurfaceActions {
   readonly toolSync: boolean;
   readonly activateToolSearch: boolean;
   readonly promptSync: boolean;
-}
-
-interface WorkingSessionEventHost {
-  readonly on: (
-    event: "working_session_save",
-    handler: (
-      event: WorkingSessionSaveEvent,
-      ctx: ExtensionContext,
-    ) => Promise<WorkingSessionReadiness | undefined> | WorkingSessionReadiness | undefined,
-  ) => () => void;
-}
-
-function supportsWorkingSessionSave(
-  pi: Partial<Pick<ExtensionAPI, "on">>,
-): pi is Partial<Pick<ExtensionAPI, "on">> & WorkingSessionEventHost {
-  return typeof pi.on === "function";
-}
-
-export function registerWorkingSessionSaveHandler(
-  pi: Partial<Pick<ExtensionAPI, "on">>,
-  handler: (
-    event: WorkingSessionSaveEvent,
-    ctx: ExtensionContext,
-  ) => Promise<WorkingSessionReadiness | undefined> | WorkingSessionReadiness | undefined,
-): (() => void) | undefined {
-  if (!supportsWorkingSessionSave(pi)) {
-    return undefined;
-  }
-  return pi.on("working_session_save", handler);
 }
 
 /**

@@ -4,13 +4,9 @@ import type { McpExtensionState } from "./state.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { parseDirectToolSelectors } from "./metadata-cache.ts";
 export { getMissingConfiguredDirectToolServers } from "./metadata-cache.ts";
-import {
-  type DirectToolSpec,
-  type McpAdapterOptions,
-  type McpConfig,
-  isServerDisabled,
-} from "./types.ts";
+import type { DirectToolSpec, McpAdapterOptions, McpConfig } from "./types.ts";
 import { nativeMcpResult } from "./mcp-script-output.ts";
+export { buildProxyDescription } from "./gateway-arguments.ts";
 
 export function directToolSelection(
   config: McpConfig,
@@ -26,20 +22,6 @@ export function directToolSelection(
     return tools ? [...tools] : false;
   }
   return config.mcpServers[serverName]?.directTools ?? config.settings?.directTools ?? false;
-}
-
-export function buildProxyDescription(config: McpConfig): string {
-  const servers = Object.entries(config.mcpServers)
-    .filter(([, definition]) => !isServerDisabled(definition))
-    .map(([name]) => name)
-    .sort();
-  return [
-    "MCP gateway. Typed MCP tools are separate Pi tools: tool_search loads them and codemode can call them directly.",
-    `Configured servers: ${servers.length > 0 ? servers.join(", ") : "none"}. Catalog discovery is lazy.`,
-    "Actions: status; list/search/describe; call (tool,args,server?); connect (server); instructions (server); resources (server); read-resource (server,uri); prompts (server?); get-prompt (server,prompt,args?); read-result (ref,path?,fields?,offset?,limit?,readAll?); auth-start/auth-complete (server,args?); ui-messages.",
-    "Use call when a discovered direct tool is unavailable in this host. read-result reads a retained response without repeating the remote operation.",
-    'In codemode, set format: "structured" on call and read-result for provider data, retained refs, and readback pages without display notices (add readAll: true on read-result to return the full selection in one call).',
-  ].join("\n");
 }
 
 type DirectToolExecute = ToolDefinition<

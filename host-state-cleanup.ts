@@ -1,4 +1,8 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  SessionShutdownEvent,
+} from "@earendil-works/pi-coding-agent";
 import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
 import type { MetadataCache } from "./metadata-cache.ts";
 import type { McpExtensionState, McpInitializationOptions } from "./state.ts";
@@ -6,6 +10,7 @@ import type { McpAdapterOptions, McpConfig } from "./types.ts";
 import { publishMcpStatusShutdown } from "./mcp-status.ts";
 import { shutdownOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { ReloadedServerSkills } from "./mcp-skills.ts";
+import type * as SkillsReloadMod from "./mcp-skills-reload.ts";
 import { cleanupRuntimeSkills } from "./mcp-skills-store.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import { writeTerminalError } from "./logger.ts";
@@ -175,6 +180,29 @@ export async function finalizeHostShutdown(input: {
   if (failures.length > 0) {
     throw new AggregateError(failures, "MCP session shutdown persistence/cleanup failed");
   }
+}
+
+export async function finalizeRuntimeShutdown(input: {
+  readonly events: ExtensionAPI["events"];
+  readonly event: SessionShutdownEvent | undefined;
+  readonly ctx: ExtensionContext | undefined;
+  readonly sessionManager: ExtensionContext["sessionManager"] | undefined;
+  readonly state: McpExtensionState | null;
+  readonly owner: McpRuntimeOwner | null;
+  readonly oauthRuntime: McpOAuthRuntime | null;
+  readonly skillsReload?: typeof SkillsReloadMod | undefined;
+  readonly flush: ((state: McpExtensionState) => void) | undefined;
+}): Promise<void> {
+  if (input.skillsReload || input.state !== null || input.event?.reason === "reload") {
+    const skillsReload = input.skillsReload ?? (await import("./mcp-skills-reload.ts"));
+    skillsReload.completeSessionShutdownReloadSkills(
+      input.event,
+      input.ctx,
+      input.sessionManager,
+      input.state,
+    );
+  }
+  await finalizeHostShutdown(input);
 }
 
 /** Hooks passed into `reconcileSessionState` without creating a static import cycle. */
