@@ -1,6 +1,7 @@
-import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { TUnsafe } from "typebox";
 import type { McpExtensionState } from "./state.ts";
+import type { McpAdapterHost } from "./host-contract.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { parseDirectToolSelectors } from "./metadata-cache.ts";
 export { getMissingConfiguredDirectToolServers } from "./metadata-cache.ts";
@@ -33,7 +34,7 @@ type DirectToolExecutorOptions =
   | McpAdapterOptions["beforeExecute"]
   | {
       readonly beforeExecute?: McpAdapterOptions["beforeExecute"] | undefined;
-      readonly syncWorkingDirectory?: ((ctx: ExtensionContext) => Promise<void>) | undefined;
+      readonly syncWorkingDirectory?: McpAdapterHost["syncWorkingDirectory"] | undefined;
     };
 
 async function resolveDirectToolState(
@@ -77,9 +78,9 @@ export function createDirectToolExecutor(
     // oxlint-disable-next-line eslint/max-params -- QX-025: Pi supplies context in the fifth callback position.
     async function execute(toolCallId, params, signal, onUpdate, ctx) {
       throwIfAborted(signal);
-      if (syncWorkingDirectory) {
-        await abortable(syncWorkingDirectory(ctx), signal);
-      }
+      const resolvedCtx = syncWorkingDirectory
+        ? await abortable(syncWorkingDirectory(ctx), signal)
+        : ctx;
       const ready = await resolveDirectToolState(getState, getInitPromise, signal);
       if ("content" in ready) {
         return ready;
@@ -95,7 +96,7 @@ export function createDirectToolExecutor(
         identity: { toolCallId },
         beforeDispatch: beforeExecute
           ? (callSignal, operation) =>
-              beforeExecute(toolCallId, { ...ctx, signal: callSignal }, operation)
+              beforeExecute(toolCallId, { ...resolvedCtx, signal: callSignal }, operation)
           : undefined,
         options: {
           exactOriginalName: true,

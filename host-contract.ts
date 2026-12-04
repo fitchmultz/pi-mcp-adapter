@@ -1,13 +1,17 @@
 import { isAbsolute } from "node:path";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  ToolDefinition,
+import {
+  getAgentDir,
+  ProjectTrustStore,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { TUnsafe } from "typebox";
 import type { McpExtensionState } from "./state.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpConfig } from "./types.ts";
+import { samePath } from "./config-paths.ts";
+import { asObjectRecord } from "./mcp-output-values.ts";
 
 export interface LiveServerToggleResult {
   readonly applied: boolean;
@@ -32,7 +36,7 @@ export interface McpAdapterHost {
     disabled: boolean,
     ctx: ExtensionContext,
   ) => Promise<LiveServerToggleResult>;
-  syncWorkingDirectory: (ctx: ExtensionContext) => Promise<void>;
+  syncWorkingDirectory: (ctx: ExtensionContext) => Promise<ExtensionContext>;
   ensureCommandState: (
     owner: McpRuntimeOwner | null,
     ctx: ExtensionContext,
@@ -57,43 +61,60 @@ export type HostToolArguments<Params> = Parameters<HostToolExecute<Params>>;
 const BUILTIN_MCP_EXTENSION_PATH = "builtin:mcp";
 const MCP_COMMAND_NAME_PATTERN = /^mcp(?::\d+)?$/;
 export const RESOLVE_EXECUTION_CWD_EVENT = "pi-change-working-dir:resolve-execution-cwd";
+const executionCwdSnapshot = Symbol("executionCwdSnapshot");
 
-function parseExecutionCwdResult(result: unknown, defaultCwd: string, fallbackCwd: string): string {
-  if (typeof result !== "object" || result === null || Array.isArray(result)) {
-    return defaultCwd;
+function parseExecutionCwdResult(result: unknown, defaultCwd: string): string {
+  const reply = asObjectRecord(result);
+  const error = reply?.error;
+  if (error instanceof Error) {
+    throw error;
   }
-  if ("error" in result && result.error !== undefined) {
-    return fallbackCwd;
+  if (error !== undefined) {
+    throw new Error(
+      typeof error === "string" ? error : "Could not resolve the execution directory",
+    );
   }
-  const cwd = "cwd" in result ? result.cwd : undefined;
-  return typeof cwd === "string" && isAbsolute(cwd) && !cwd.includes("\0") ? cwd : fallbackCwd;
+  const cwd = reply?.cwd;
+  return typeof cwd === "string" && isAbsolute(cwd) && !cwd.includes("\0") ? cwd : defaultCwd;
 }
 
-/**
- * Resolve the active session working directory through `pi-change-working-dir` when installed,
- * falling back to `ctx.cwd` (or `fallbackCwd` if the active virtual directory reported an error).
- */
-export function resolveExecutionCwd(
+function resolveExecutionCwd(
   pi: Partial<Pick<ExtensionAPI, "events">> | undefined,
   ctx: Pick<ExtensionContext, "cwd" | "sessionManager">,
-  fallbackCwd: string = ctx.cwd,
 ): string {
   const events = pi?.events;
   if (typeof events?.emit !== "function") {
-    return fallbackCwd;
+    return ctx.cwd;
   }
   const request: { sessionManager: unknown; result?: unknown } = {
     sessionManager: ctx.sessionManager,
   };
   events.emit(RESOLVE_EXECUTION_CWD_EVENT, request);
-  return parseExecutionCwdResult(request.result, ctx.cwd, fallbackCwd);
+  return parseExecutionCwdResult(request.result, ctx.cwd);
 }
 
-export function withResolvedExecutionCwd<
-  T extends Pick<ExtensionContext, "cwd" | "sessionManager">,
->(pi: Partial<Pick<ExtensionAPI, "events">> | undefined, ctx: T, fallbackCwd: string = ctx.cwd): T {
-  const cwd = resolveExecutionCwd(pi, ctx, fallbackCwd);
-  return cwd === ctx.cwd ? ctx : { ...ctx, cwd };
+/** Resolve directory and project trust once for this invocation, including during reconciliation. */
+export function withResolvedExecutionCwd<T extends ExtensionContext>(
+  pi: Partial<Pick<ExtensionAPI, "events">> | undefined,
+  ctx: T,
+): T {
+  if (executionCwdSnapshot in ctx) {
+    return ctx;
+  }
+  const cwd = resolveExecutionCwd(pi, ctx);
+  const projectTrusted = samePath(cwd, ctx.cwd)
+    ? ctx.isProjectTrusted()
+    : new ProjectTrustStore(getAgentDir()).get(cwd) === true;
+  // Retain Pi's live getters and non-enumerable tool methods.
+  return Object.defineProperties(
+    { ...ctx },
+    {
+      ...Object.getOwnPropertyDescriptors(ctx),
+      cwd: { value: cwd, enumerable: true },
+      isProjectTrusted: { value: () => projectTrusted, enumerable: true },
+      [executionCwdSnapshot]: { value: true, enumerable: true },
+    },
+  );
 }
 
 /**

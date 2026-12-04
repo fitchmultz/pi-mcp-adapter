@@ -234,23 +234,19 @@ function formatGatewayResult(params: GatewayArguments, result: GatewayResult): G
 }
 
 async function prepareGatewayState(
-  pi: ExtensionAPI,
   host: McpAdapterHost,
   options: McpAdapterOptions,
   input: {
     id: string;
     action: GatewayArguments["action"];
     signal: AbortSignal | undefined;
-    rawCtx: HostToolArguments<Record<string, unknown>>[4];
+    ctx: ExtensionContext;
   },
-): Promise<{
-  readonly ctx: HostToolArguments<Record<string, unknown>>[4];
-  readonly ready: Awaited<ReturnType<McpAdapterHost["getToolState"]>>;
-}> {
-  const ctx = withResolvedExecutionCwd(pi, input.rawCtx);
+): ReturnType<McpAdapterHost["getToolState"]> {
+  const { ctx } = input;
   await beforeGateway(host, options.beforeExecute, { id: input.id, ctx, action: input.action });
   await abortable(host.syncWorkingDirectory(ctx), input.signal);
-  return { ctx, ready: await host.getToolState(input.signal) };
+  return host.getToolState(input.signal);
 }
 
 export async function executeGateway(
@@ -259,12 +255,13 @@ export async function executeGateway(
   options: McpAdapterOptions,
   [toolCallId, rawParams, signal, onUpdate, rawCtx]: HostToolArguments<Record<string, unknown>>,
 ): Promise<GatewayResult> {
+  const ctx = withResolvedExecutionCwd(pi, rawCtx);
   const params = parseGatewayArguments(prepareGatewayArguments(rawParams));
-  const { ctx, ready } = await prepareGatewayState(pi, host, options, {
+  const ready = await prepareGatewayState(host, options, {
     id: toolCallId,
     action: params.action,
     signal,
-    rawCtx,
+    ctx,
   });
   if ("content" in ready) {
     return formatGatewayResult(params, ready);

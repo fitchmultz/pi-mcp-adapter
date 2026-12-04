@@ -7,7 +7,7 @@ import { fuzzyFilter, type AutocompleteItem } from "@earendil-works/pi-tui";
 import type * as CommandsMod from "./commands.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
-  resolveExecutionCwd,
+  withResolvedExecutionCwd,
   type McpAdapterHost,
   type nativePiConfigOptions as NativePiConfigOptionsType,
 } from "./host-contract.ts";
@@ -59,22 +59,17 @@ function fuzzyCompletions(items: AutocompleteItem[], query: string): Autocomplet
 }
 
 function snapshotContext(
-  pi: ExtensionAPI,
   ctx: ExtensionContext,
   owner: McpRuntimeOwner | null,
   createOwnedUi: typeof CreateOwnedUiType,
 ): ExtensionContext {
-  const trusted = ctx.isProjectTrusted();
-  const cwd = resolveExecutionCwd(pi, ctx);
   // A stopped runtime has nothing left to fence: its UI calls must not become undefined, or a
   // failed session could not even report why it failed.
   const live = owner?.isActive() === true ? owner : null;
   return {
     ...ctx,
-    cwd,
     ui: live !== null && ctx.hasUI ? createOwnedUi(ctx.ui, live) : ctx.ui,
     signal: live?.signal ?? ctx.signal,
-    isProjectTrusted: () => trusted,
   };
 }
 
@@ -174,13 +169,14 @@ export class McpHostCommands {
   }
 
   private async execute(args: string, original: ExtensionCommandContext): Promise<void> {
+    const resolvedCtx = withResolvedExecutionCwd(this.pi, original);
     const [{ createOwnedUi }, commands, { nativePiConfigOptions }] = await Promise.all([
       import("./runtime-owner.ts"),
       import("./commands.ts"),
       import("./host-contract.ts"),
     ]);
     const owner = this.host.owner;
-    const ctx = snapshotContext(this.pi, original, owner, createOwnedUi);
+    const ctx = snapshotContext(resolvedCtx, owner, createOwnedUi);
     await this.host.syncWorkingDirectory(ctx);
     const activeOwner = this.host.owner;
     const state = await this.host.ensureCommandState(activeOwner, ctx);
@@ -474,12 +470,13 @@ export class McpHostCommands {
     if (serverName.length === 0 && !original.hasUI) {
       return;
     }
+    const resolvedCtx = withResolvedExecutionCwd(this.pi, original);
     const [{ createOwnedUi }, commands, { nativePiConfigOptions }] = await Promise.all([
       import("./runtime-owner.ts"),
       import("./commands.ts"),
       import("./host-contract.ts"),
     ]);
-    const ctx = snapshotContext(this.pi, original, this.host.owner, createOwnedUi);
+    const ctx = snapshotContext(resolvedCtx, this.host.owner, createOwnedUi);
     if (serverName.length === 0 && !ctx.hasUI) {
       return;
     }

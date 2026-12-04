@@ -126,7 +126,7 @@ export function restoreCachedMetadata(
   recordServerCacheFreshness(state, name, definition, cachedEntry);
   state.toolMetadata.set(name, reconstructToolMetadata(name, cachedEntry, prefix, definition));
   restoreCachedResources(state, name, definition, cachedEntry);
-  if ((cachedEntry.prompts?.length ?? 0) > 0 && isServerCacheValid(cachedEntry, definition, 0)) {
+  if ((cachedEntry.prompts?.length ?? 0) > 0) {
     state.promptMetadata.set(
       name,
       reconstructPromptMetadata(name, cachedEntry.prompts ?? [], prefix, definition),

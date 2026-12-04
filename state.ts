@@ -65,7 +65,7 @@ export interface McpExtensionState {
   /** Discovered or cached MCP resource URI templates per server. */
   resourceTemplates: Map<string, McpResourceTemplate[]>;
   promptMetadata: Map<string, PromptMetadata[]>;
-  /** Servers whose `toolMetadata` came from an aged or hash-drifted cache entry awaiting live refresh. */
+  /** Servers whose `toolMetadata` came from an age-expired cache entry awaiting live refresh. */
   staleCachedServers?: Set<string> | undefined;
   /** Servers whose prompt inventory came from successful live discovery. */
   promptMetadataLive: Set<string>;

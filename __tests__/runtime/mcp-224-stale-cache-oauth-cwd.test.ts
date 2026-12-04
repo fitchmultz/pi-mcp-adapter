@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text as readStreamText } from "node:stream/consumers";
 import { setImmediate as nextTick } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -16,22 +17,29 @@ import {
 import {
   DefaultResourceLoader,
   ModelRuntime,
+  ProjectTrustStore,
   SessionManager,
   SettingsManager,
   createAgentSession,
   createCodemodeExtension,
   createToolSearchExtension,
+  type ExtensionAPI,
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
 import { z } from "zod";
+import { ConnectionCallbacks } from "../../connection-callbacks.ts";
+import { extractStdioCallbackPort } from "../../connection-stdio.ts";
 import { createMcpAdapter } from "../../index.ts";
 import { RESOLVE_EXECUTION_CWD_EVENT } from "../../host-contract.ts";
+import { createInitialState } from "../../init-state.ts";
 import { CACHE_MAX_AGE_MS } from "../../metadata-cache-constants.ts";
 import { computeServerHash, isServerCacheValid } from "../../metadata-cache.ts";
 import { showDoctor } from "../../mcp-doctor.ts";
 import { executeAuthStart } from "../../proxy-auth.ts";
+import { createMcpRuntimeOwner } from "../../runtime-owner.ts";
 import { McpServerManager } from "../../server-manager.ts";
+import type { McpAdapterOptions } from "../../types.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 import { createTestState } from "../test-state.ts";
 
@@ -176,14 +184,19 @@ async function startCountingMcpHttpServer(
       res.destroy();
     });
   });
+  const port = await listenLoopback(server);
+  cleanups.push(() => closeHttpServer(server));
+  return { url: `http://127.0.0.1:${port}/mcp`, connects: () => count };
+}
+
+async function listenLoopback(server: Server): Promise<number> {
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once("error", rejectListen);
     server.listen(0, "127.0.0.1", () => resolveListen());
   });
-  cleanups.push(() => closeHttpServer(server));
   const address = server.address();
   assert.ok(address !== null && typeof address === "object");
-  return { url: `http://127.0.0.1:${address.port}/mcp`, connects: () => count };
+  return address.port;
 }
 
 function closeHttpServer(server: Server): Promise<void> {
@@ -195,7 +208,11 @@ function closeHttpServer(server: Server): Promise<void> {
 async function createPiTestSession(
   root: string,
   agentDir: string,
-  options?: { readonly cwd?: string; readonly extraExtension?: ExtensionFactory },
+  options?: {
+    readonly cwd?: string;
+    readonly extraExtension?: ExtensionFactory;
+    readonly beforeExecute?: McpAdapterOptions["beforeExecute"];
+  },
 ) {
   const cwd = options?.cwd ?? root;
   const settingsManager = SettingsManager.inMemory();
@@ -221,7 +238,7 @@ async function createPiTestSession(
     noThemes: true,
     extensionFactories: [
       ...(options?.extraExtension ? [options.extraExtension] : []),
-      createMcpAdapter(),
+      createMcpAdapter(options?.beforeExecute ? { beforeExecute: options.beforeExecute } : {}),
       createCodemodeExtension({ models: false }),
       createToolSearchExtension(),
     ],
@@ -265,7 +282,7 @@ async function createPiTestSession(
   return { session, runTool };
 }
 
-function textBlocks(result: ToolResultMessage): string {
+function textBlocks(result: Pick<ToolResultMessage, "content">): string {
   return result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
 
@@ -325,6 +342,7 @@ import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 
 const port = Number(process.argv[4]);
+const progressUrl = process.argv[5];
 let callbackListener;
 const rl = createInterface({ input: process.stdin });
 
@@ -338,7 +356,11 @@ rl.on("line", async (line) => {
         callbackListener.once("error", reject);
         callbackListener.listen({ port, host: "127.0.0.1", exclusive: true }, resolve);
       });
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      if (progressUrl) {
+        await (await fetch(progressUrl + ":start")).text();
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
     } catch (err) {
       process.stderr.write(String(err && err.stack ? err.stack : err) + "\\n");
       process.exit(1);
@@ -359,6 +381,7 @@ rl.on("line", async (line) => {
       await new Promise((resolve) => callbackListener.close(resolve));
       callbackListener = undefined;
     }
+    if (progressUrl) await (await fetch(progressUrl + ":end")).text();
     process.stdout.write(JSON.stringify({
       jsonrpc: "2.0",
       id: msg.id,
@@ -371,7 +394,7 @@ rl.on("line", async (line) => {
 `;
 
 describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and active cwd", () => {
-  it("keeps >7-day and hash-drifted cached lazy server schemas searchable via tool_search and codemode with zero eager connects, then refreshes cache on connect", async () => {
+  it("keeps age-expired, same-config tools deferred without eager discovery and rejects metadata from a changed server", async () => {
     const root = await mkdtemp(join(tmpdir(), "mcp-224-stale-cache-"));
     cleanups.push(() => rm(root, { recursive: true, force: true }));
     const agentDir = join(root, "agent");
@@ -389,7 +412,12 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
       { name: "channels_list", description: "List Slack channels in dev workspace" },
     ]);
 
-    const tarsDef = { url: tarsServer.url, auth: false as const, lifecycle: "lazy" as const };
+    const tarsDef = {
+      url: tarsServer.url,
+      auth: false as const,
+      lifecycle: "lazy" as const,
+      directTools: true,
+    };
     const slackDevDef = {
       url: slackDevServer.url,
       auth: false as const,
@@ -414,8 +442,9 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
         version: 2,
         servers: {
           tars: {
-            configHash: "drifted-ssh-args-hash",
+            configHash: computeServerHash(tarsDef),
             cachedAt: tenDaysAgo,
+            instructions: "Search TARS knowledge.",
             tools: [
               {
                 name: "tars_query",
@@ -426,12 +455,13 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
             resources: [],
           },
           "slack-workos-dev": {
-            configHash: computeServerHash(slackDevDef),
+            configHash: computeServerHash({ ...slackDevDef, url: tarsServer.url }),
             cachedAt: tenDaysAgo,
+            instructions: "Use the old Slack workspace.",
             tools: [
               {
-                name: "channels_list",
-                description: "List Slack channels in dev workspace",
+                name: "old_channels_list",
+                description: "List channels in the old Slack workspace",
                 inputSchema: { type: "object" },
               },
             ],
@@ -444,18 +474,21 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     const { session, runTool } = await createPiTestSession(root, agentDir);
     await nextTick();
 
-    // PIF-311 invariant: zero eager startup connections for lazy servers, even with >7d/drifted cache.
-    expect(tarsServer.connects()).toBe(0);
+    expect.soft(tarsServer.connects()).toBe(0);
     expect(slackDevServer.connects()).toBe(0);
     expect(session.getActiveToolNames()).not.toContain("mcp__tars__tars_query");
     expect(session.getActiveToolNames()).not.toContain("mcp__slack_workos_dev__channels_list");
     expect(session.getCallableToolNames()).toContain("mcp__tars__tars_query");
-    expect(session.getCallableToolNames()).toContain("mcp__slack_workos_dev__channels_list");
+    expect(session.getCallableToolNames()).not.toContain(
+      "mcp__slack_workos_dev__old_channels_list",
+    );
 
-    // Both >7d same-config and >7d hash-drifted tools are searchable in tool_search without connecting.
-    const foundSlack = await runTool("tool_search", { query: "slack_workos_dev channels_list" });
-    expect(foundSlack.isError, textBlocks(foundSlack)).toBe(false);
-    expect(textBlocks(foundSlack)).toContain("mcp__slack_workos_dev__channels_list");
+    const foundTars = await runTool("tool_search", { query: "tars_query" });
+    expect(foundTars.isError, textBlocks(foundTars)).toBe(false);
+    expect(textBlocks(foundTars)).toContain("mcp__tars__tars_query");
+    const section = session.agent.state.systemPrompt;
+    expect(section).toContain("Search TARS knowledge.");
+    expect(section).not.toContain("Use the old Slack workspace.");
     expect(tarsServer.connects()).toBe(0);
     expect(slackDevServer.connects()).toBe(0);
 
@@ -492,8 +525,113 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     assert.ok(refreshedTars);
     expect(isServerCacheValid(refreshedTars, tarsDef)).toBe(true);
     expect(refreshedTars.tools.map((tool) => tool.name)).toEqual(["tars_query", "tars_live_only"]);
-    expect(session.getCallableToolNames()).toContain("mcp__tars__tars_live_only");
+    expect(session.getActiveToolNames()).toContain("mcp__tars__tars_live_only");
   }, 20_000);
+
+  it.each([
+    ["--connect-timeout", "30"],
+    ["--auth-timeout", "60"],
+    ["--headers-timeout", "300"],
+    ["--body-timeout", "120"],
+    ["--ping-interval", "60"],
+  ])("does not treat %s %s as a callback port", (flag, value) => {
+    expect(
+      extractStdioCallbackPort("npx", ["mcp-remote", "https://server/mcp", flag, value]),
+    ).toBeUndefined();
+  });
+
+  it.each(
+    [
+      ["https://server/mcp", "8787", "--header", "Authorization: Bearer token"],
+      ["--header", "Authorization: Bearer token", "https://server/mcp", "8787"],
+      ["https://server/mcp", "--header-file", "9876", "8787"],
+    ].map((args) => ({ args })),
+  )("finds a positional port with headers in $args", ({ args }) => {
+    expect(extractStdioCallbackPort("npx", ["mcp-remote@0.17.4", ...args])).toBe(8787);
+  });
+
+  it("finds the port in the mcp-remote arguments forwarded by npm exec", () => {
+    expect(
+      extractStdioCallbackPort("npm", [
+        "exec",
+        "--package",
+        "mcp-remote",
+        "--",
+        "mcp-remote",
+        "https://server/mcp",
+        "8787",
+      ]),
+    ).toBe(8787);
+  });
+
+  it.each(["same manager", "different manager"] as const)(
+    "keeps an active stdio callback port gated after a waiter aborts (%s)",
+    async (scope) => {
+      const root = await mkdtemp(join(tmpdir(), "mcp-224-port-queue-"));
+      cleanups.push(() => rm(root, { recursive: true, force: true }));
+      const fixtureScript = join(root, "mcp-remote-fixture.mjs");
+      await writeFile(fixtureScript, MCP_REMOTE_CALLBACK_FIXTURE_SOURCE);
+      const probe = createServer();
+      const sharedPort = await listenLoopback(probe);
+      await closeHttpServer(probe);
+
+      const held = Promise.withResolvers<ServerResponse>();
+      const order: string[] = [];
+      const holdServer = createServer((req, res) => {
+        const event = req.url?.slice(1) ?? "";
+        order.push(event);
+        if (event === "A:start") {
+          held.resolve(res);
+        } else {
+          res.end();
+        }
+      });
+      const holdPort = await listenLoopback(holdServer);
+      cleanups.push(() => closeHttpServer(holdServer));
+      const manager = new McpServerManager(root);
+      cleanups.push(() => manager.closeAll());
+      const laterManager = scope === "same manager" ? manager : new McpServerManager(root);
+      if (laterManager !== manager) {
+        cleanups.push(() => laterManager.closeAll());
+      }
+      const createClient = vi.spyOn(ConnectionCallbacks.prototype, "createClient");
+      cleanups.push(async () => {
+        createClient.mockRestore();
+      });
+      const args = [fixtureScript, "mcp-remote", "https://server/mcp", String(sharedPort)];
+      const definition = { command: process.execPath, args };
+      const first = manager.connect("a", {
+        ...definition,
+        args: [...args, `http://127.0.0.1:${holdPort}/A`],
+      });
+      const response = await Promise.race([
+        held.promise,
+        first.then(() => {
+          throw new Error("A completed before taking the callback port");
+        }),
+      ]);
+      try {
+        const controller = new AbortController();
+        const queued = manager.connect("b", definition, controller.signal);
+        controller.abort(new Error("queued connection cancelled"));
+        await expect(queued).rejects.toThrow("queued connection cancelled");
+        const later = laterManager.connect("d", {
+          ...definition,
+          args: [...args, `http://127.0.0.1:${holdPort}/D`],
+        });
+        void later.catch(() => undefined);
+        // The SDK is already loaded. An ungated attempt claims a client before the next I/O turn.
+        await nextTick();
+        expect.soft(createClient.mock.calls.map(([name]) => name)).toEqual(["a"]);
+        response.end();
+        expect((await first).status).toBe("connected");
+        expect((await later).status).toBe("connected");
+        expect(order).toEqual(["A:start", "A:end", "D:start", "D:end"]);
+      } finally {
+        response.end();
+      }
+    },
+  );
 
   it("serializes concurrent mcp-remote stdio handshakes sharing callbackPort 8787 and reports shared-port diagnostics", async () => {
     const root = await mkdtemp(join(tmpdir(), "mcp-224-oauth-port-"));
@@ -599,7 +737,7 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     );
   });
 
-  it("honors pi-change-working-dir:resolve-execution-cwd across before_agent_start, mid-turn tool calls, and /mcp doctor", async () => {
+  it("honors the directory owner's errors, the target project's trust, and one cwd snapshot per MCP invocation", async () => {
     const rawRoot = await mkdtemp(join(tmpdir(), "mcp-224-exec-cwd-"));
     const root = await realpath(rawRoot);
     cleanups.push(() => rm(root, { recursive: true, force: true }));
@@ -614,6 +752,9 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     process.env.HOME = root;
     process.env.PI_CODING_AGENT_DIR = agentDir;
     delete process.env.MCP_DIRECT_TOOLS;
+    const trust = new ProjectTrustStore(agentDir);
+    trust.set(launchDir, true);
+    trust.set(projectA, true);
 
     const cwdFixture = join(root, "cwd-stdio-server.mjs");
     await writeFile(cwdFixture, CWD_STDIO_FIXTURE_SOURCE);
@@ -629,20 +770,35 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
       join(projectB, ".mcp.json"),
       JSON.stringify({
         mcpServers: {
-          "proj-b": { command: process.execPath, args: [cwdFixture, "proj-b"] },
+          "proj-b": { command: process.execPath, args: [cwdFixture, "proj-b"], directTools: true },
         },
       }),
     );
 
     let activeExecutionCwd = launchDir;
+    let resolutions = 0;
+    let cwdAtHook: string | undefined;
+    let ownerApi: ExtensionAPI | undefined;
+    const missingCwdMessage = `Execution directory no longer exists: ${projectB}`;
     const { session, runTool } = await createPiTestSession(root, agentDir, {
       cwd: launchDir,
       extraExtension: (pi) => {
+        ownerApi = pi;
         pi.events.on(RESOLVE_EXECUTION_CWD_EVENT, (payload: unknown) => {
           if (typeof payload === "object" && payload !== null) {
-            Reflect.set(payload, "result", { cwd: activeExecutionCwd });
+            resolutions += 1;
+            Reflect.set(payload, "result", {
+              cwd: activeExecutionCwd,
+              ...(existsSync(activeExecutionCwd) ? {} : { error: missingCwdMessage }),
+            });
           }
         });
+      },
+      beforeExecute: async (id, ctx) => {
+        if (id === "cwd-snapshot") {
+          cwdAtHook = ctx.cwd;
+          activeExecutionCwd = projectB;
+        }
       },
     });
     activeExecutionCwd = projectA;
@@ -657,22 +813,53 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     expect(callA.isError, textBlocks(callA)).toBe(false);
     expect(textBlocks(callA)).toContain(`proj-a:${projectA}`);
 
-    // Mid-turn change_dir simulation: activeExecutionCwd switches to projectB BEFORE any new before_agent_start,
-    // and executeGateway reconciles immediately during the tool call.
-    activeExecutionCwd = projectB;
     const mcpTool = session.agent.state.tools.find((candidate) => candidate.name === "mcp");
     assert.ok(mcpTool);
+    const beforeSnapshot = resolutions;
+    const snapshotStatus = await mcpTool.execute("cwd-snapshot", { action: "status" });
+    expect(cwdAtHook).toBe(projectA);
+    expect.soft(resolutions - beforeSnapshot).toBe(1);
+    expect.soft(textBlocks(snapshotStatus)).toContain("proj-a");
+
+    const untrustedStatus = await mcpTool.execute("untrusted-project", { action: "status" });
+    expect.soft(textBlocks(untrustedStatus)).not.toContain("proj-b");
+    expect.soft(session.getCallableToolNames()).not.toContain("mcp__proj_b__pwd");
+
+    // Trust can change while the current selection stays the same.
+    trust.set(projectB, true);
     const midTurnCallB = await mcpTool.execute("mid-turn-call-b", {
       action: "call",
       server: "proj-b",
       tool: "pwd",
       args: {},
     });
-    const midTurnText = midTurnCallB.content
-      .flatMap((block) => (block.type === "text" ? [block.text] : []))
-      .join("\n");
+    const midTurnText = textBlocks(midTurnCallB);
     expect(midTurnCallB.isError, midTurnText).not.toBe(true);
     expect(midTurnText).toContain(`proj-b:${projectB}`);
     expect(session.getCallableToolNames()).not.toContain("mcp__proj_a__pwd");
+
+    const directTool = session.agent.state.tools.find(
+      (candidate) => candidate.name === "mcp__proj_b__pwd",
+    );
+    assert.ok(directTool);
+    await rm(projectB, { recursive: true });
+    await expect
+      .soft(directTool.execute("missing-cwd-direct", {}))
+      .rejects.toThrow(missingCwdMessage);
+    await expect
+      .soft(mcpTool.execute("missing-cwd-gateway", { action: "status" }))
+      .rejects.toThrow(missingCwdMessage);
+    await expect.soft(session.prompt("/mcp doctor")).rejects.toThrow(missingCwdMessage);
+    await expect.soft(session.prompt("/mcp-auth proj-b")).rejects.toThrow(missingCwdMessage);
+
+    assert.ok(ownerApi);
+    const initialApi = ownerApi;
+    const initOwner = createMcpRuntimeOwner();
+    cleanups.push(() => initOwner.stop());
+    expect
+      .soft(() =>
+        createInitialState(initialApi, session.extensionRunner.createContext(), initOwner, {}),
+      )
+      .toThrow(missingCwdMessage);
   }, 20_000);
 });

@@ -1,4 +1,4 @@
-import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createDirectToolExecutor, directToolSelection } from "./direct-tools.ts";
 import {
@@ -8,6 +8,7 @@ import {
   type MetadataCache,
 } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
+import type { McpAdapterHost } from "./host-contract.ts";
 import { createMcpDirectToolCallRenderer, renderMcpToolResult } from "./tool-result-renderer.ts";
 import { nativeMcpOutputSchema } from "./mcp-script-output.ts";
 import { logger } from "./logger.ts";
@@ -38,19 +39,10 @@ export type LoaderDependencies = {
   getState: () => McpExtensionState | null;
   getInitPromise: () => Promise<McpExtensionState> | null;
   beforeExecute?: McpAdapterOptions["beforeExecute"];
-  syncWorkingDirectory?: ((ctx: ExtensionContext) => Promise<void>) | undefined;
+  syncWorkingDirectory?: McpAdapterHost["syncWorkingDirectory"] | undefined;
   /** Whether the current branch's recorded tool loadout ends with this tool removed. */
   removedOnBranch?: ((name: string) => boolean) | undefined;
 };
-
-function hasSameConfigCache(
-  definition: ServerEntry | undefined,
-  entry: MetadataCache["servers"][string] | undefined,
-): boolean {
-  return (
-    definition !== undefined && entry !== undefined && isServerCacheValid(entry, definition, 0)
-  );
-}
 
 function cachedServerMetadata(
   server: string,
@@ -63,7 +55,7 @@ function cachedServerMetadata(
   }
   return {
     tools: reconstructToolMetadata(server, entry, config.settings?.toolPrefix, definition),
-    allowPins: isServerCacheValid(entry, definition, 0),
+    allowPins: isServerCacheValid(entry, definition),
   };
 }
 
@@ -79,8 +71,7 @@ function serverMetadata(
   if (live === undefined) {
     return cachedServerMetadata(server, config, definition, entry);
   }
-  const allowPins =
-    state?.staleCachedServers?.has(server) !== true || hasSameConfigCache(definition, entry);
+  const allowPins = state?.staleCachedServers?.has(server) !== true;
   return { tools: live, allowPins };
 }
 

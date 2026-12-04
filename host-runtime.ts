@@ -199,10 +199,17 @@ export class McpHostRuntime implements McpAdapterHost {
       prepareArguments: prepareGatewayArguments,
       renderResult: renderMcpToolResult,
       execute: async (...args) => {
-        const [, , signal] = args;
+        const [id, params, signal, onUpdate, rawCtx] = args;
         throwIfAborted(signal);
+        const ctx = withResolvedExecutionCwd(this.pi, rawCtx);
         const { executeGateway } = await abortable(import("./host-gateway.ts"), signal);
-        const result = await executeGateway(this.pi, this, this.options, args);
+        const result = await executeGateway(this.pi, this, this.options, [
+          id,
+          params,
+          signal,
+          onUpdate,
+          ctx,
+        ]);
         return { ...result, ...toolErrorOverride(result.details) };
       },
     };
@@ -320,28 +327,19 @@ export class McpHostRuntime implements McpAdapterHost {
     return started;
   }
 
-  private resolveContextCwd(
-    ctx: ExtensionContext,
-    fallbackCwd: string = this.runtimeCwd ?? ctx.cwd,
-  ): ExtensionContext {
-    return withResolvedExecutionCwd(this.pi, ctx, fallbackCwd);
+  private resolveContextCwd(ctx: ExtensionContext): ExtensionContext {
+    return withResolvedExecutionCwd(this.pi, ctx);
   }
 
   private async ensureBeforeAgentSession(ctx: ExtensionContext): Promise<void> {
+    const resolvedCtx = this.resolveContextCwd(ctx);
     if (this.startSessionPromise) {
       await this.awaitInFlightSessionStart();
     }
     if (!this.isSessionStarted()) {
-      const initialCtx = this.resolveContextCwd(ctx, ctx.cwd);
-      await this.trackSessionStart(this.startSession(initialCtx, this.directToolsFrozen));
+      await this.trackSessionStart(this.startSession(resolvedCtx, this.directToolsFrozen));
     }
-    const resolvedCtx = this.resolveContextCwd(ctx);
-    if (
-      this.isSessionStarted() &&
-      (resolvedCtx.cwd !== this.runtimeCwd || (this.services?.reconcile.retryPending ?? false))
-    ) {
-      await this.syncWorkingDirectory(resolvedCtx);
-    }
+    await this.syncWorkingDirectory(resolvedCtx);
   }
 
   private registerEvents(): void {
@@ -352,7 +350,7 @@ export class McpHostRuntime implements McpAdapterHost {
       this.services?.serversPrompt.clearSurfaced();
       this.services?.skillsTracker.reset();
       this.settlePinsOrDefer();
-      const resolvedCtx = this.resolveContextCwd(ctx, ctx.cwd);
+      const resolvedCtx = this.resolveContextCwd(ctx);
       return this.trackSessionStart(this.startSession(resolvedCtx, false, event));
     });
     this.pi.on("resources_discover", async (_event, ctx) => {
@@ -543,31 +541,34 @@ export class McpHostRuntime implements McpAdapterHost {
     }
   }
 
-  async syncWorkingDirectory(ctx: ExtensionContext): Promise<void> {
+  private needsWorkingDirectoryReconcile(ctx: ExtensionContext): boolean {
+    const currentTrust = this.state?.projectTrusted;
+    return (
+      this.runtimeCwd !== undefined &&
+      (ctx.cwd !== this.runtimeCwd ||
+        (currentTrust !== undefined && currentTrust !== ctx.isProjectTrusted()) ||
+        this.services?.reconcile.retryPending === true)
+    );
+  }
+
+  async syncWorkingDirectory(ctx: ExtensionContext): Promise<ExtensionContext> {
+    const resolvedCtx = this.resolveContextCwd(ctx);
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
     }
-    const resolvedCtx = this.resolveContextCwd(ctx);
-    if (
-      this.runtimeCwd === undefined ||
-      (resolvedCtx.cwd === this.runtimeCwd && !(this.services?.reconcile.retryPending ?? false))
-    ) {
-      return;
+    if (this.needsWorkingDirectoryReconcile(resolvedCtx)) {
+      const { services } = await this.ensureModulesAndServices();
+      await services.reconcile.enqueue(async () => {
+        if (this.needsWorkingDirectoryReconcile(resolvedCtx)) {
+          await this.reconcileLiveSession(resolvedCtx, resolvedCtx.cwd !== this.runtimeCwd);
+        }
+      });
     }
-    const { services } = await this.ensureModulesAndServices();
-    await services.reconcile.enqueue(async () => {
-      const currentCtx = this.resolveContextCwd(ctx);
-      if (
-        this.runtimeCwd === undefined ||
-        (currentCtx.cwd === this.runtimeCwd && !services.reconcile.retryPending)
-      ) {
-        return;
-      }
-      await this.reconcileLiveSession(currentCtx, currentCtx.cwd !== this.runtimeCwd);
-    });
+    return resolvedCtx;
   }
 
   private async handleMcpServersChange(ctx: ExtensionContext): Promise<void> {
+    const resolvedCtx = this.resolveContextCwd(ctx);
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
     }
@@ -578,10 +579,9 @@ export class McpHostRuntime implements McpAdapterHost {
     if (!reconcile) {
       return;
     }
-    await reconcile.enqueue(() => {
-      const resolvedCtx = this.resolveContextCwd(ctx);
-      return this.reconcileLiveSession(resolvedCtx, resolvedCtx.cwd !== this.runtimeCwd);
-    });
+    await reconcile.enqueue(() =>
+      this.reconcileLiveSession(resolvedCtx, resolvedCtx.cwd !== this.runtimeCwd),
+    );
   }
 
   private snapshotRuntime() {
@@ -624,10 +624,10 @@ export class McpHostRuntime implements McpAdapterHost {
     if (this.programmaticConfig) {
       return { applied: false };
     }
+    const resolvedCtx = this.resolveContextCwd(ctx);
     const { services } = await this.ensureModulesAndServices();
     let result: LiveServerToggleResult = { applied: false };
     await services.reconcile.enqueue(async () => {
-      const resolvedCtx = this.resolveContextCwd(ctx);
       result = await services.toggleServer({
         serverName,
         disabled,
@@ -755,6 +755,7 @@ export class McpHostRuntime implements McpAdapterHost {
     owner: McpRuntimeOwner | null,
     ctx: ExtensionContext,
   ): Promise<McpExtensionState | null> {
+    const resolvedCtx = this.resolveContextCwd(ctx);
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
     }
@@ -764,10 +765,7 @@ export class McpHostRuntime implements McpAdapterHost {
       }
       return null;
     }
-    return this.services.session.ensureCommandState(
-      owner ?? this.owner,
-      this.resolveContextCwd(ctx),
-    );
+    return this.services.session.ensureCommandState(owner ?? this.owner, resolvedCtx);
   }
 
   consumePendingSkillReload(): boolean {

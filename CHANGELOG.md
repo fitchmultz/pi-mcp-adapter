@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Keep cached tool schemas for lazy servers older than 7 days (or whose server config hash drifted) registered with `deferred` exposure for `tool_search` and `codemode` without eager startup connections, and refresh their cached metadata automatically when the server next connects (MCP-224).
-- Avoid self-inflicted OAuth callback rebind collisions on shared ports (such as `callbackPort: 8787`), serialize concurrent `mcp-remote` stdio handshakes sharing the same callback port, and surface shared-port diagnostics in `/mcp doctor` and OAuth startup errors (MCP-224).
-- Honor active working-directory changes reported through `pi-change-working-dir:resolve-execution-cwd` across session startup, `before_agent_start`, mid-turn MCP tool execution, and `/mcp` slash commands (MCP-224).
+- Keep age-expired tool schemas for unchanged lazy servers discoverable without an eager connection; refresh them on the next connection. Discard cached metadata when the server configuration changes (MCP-224).
+- Serialize `mcp-remote` stdio handshakes sharing a positional OAuth callback port across in-process sessions, including when a queued connection is cancelled. `/mcp doctor` and OAuth startup errors report shared-port conflicts (MCP-224).
+- Use one execution directory per MCP invocation. Surface directory-owner errors and require Pi project trust for project config in a newly selected directory (MCP-224).
 
 ## 8.0.75 - 2026-12-04
 

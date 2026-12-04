@@ -236,6 +236,8 @@ For Pi's managed restarts (`/restart` and `restartWhenStale`), the adapter liste
 
 When the session working directory changes (`before_agent_start`, mid-turn MCP tool execution, or `/mcp` / `/mcp-auth` slash commands observing a new `ctx.cwd` or an active `pi-change-working-dir:resolve-execution-cwd` override), the adapter reconciles configuration differentially per server rather than tearing down the session. Unaffected global servers keep their live connections, metadata, session approvals, and open UI sessions, and `settings.freezeDirectTools` stays frozen to preserve the prompt-cache prefix. Only servers whose resolved definition or effective stdio working directory changed (or that were added/removed) reconnect or disconnect, and stale project prompt slash commands stop resolving immediately.
 
+Each MCP invocation uses the same execution directory from start to finish. A directory-owner error stops the invocation and reports the error. A selected directory other than the launch directory loads project MCP configuration only if Pi's trust store marks the selected directory trusted.
+
 The retired fork `session_checkpoint`/`acquireCheckpoint` APIs are no longer used. Host-supplied `beforeExecute` and raw `onToolCall` capture remain supported; the host still owns durable effect receipts and coherent workspace/session capture. No callback/process-memory recovery or automatic operation replay is promised.
 
 ### Runtime status snapshots
@@ -672,7 +674,9 @@ URL mode is advertised in both TUI and RPC UI hosts. The adapter displays the re
 
 ### Typed Discovery and Pinned Tools
 
-Every eligible cached or live tool registers as a Pi tool under its flat prefixed name, with `mcp_<server>` namespace metadata, the raw `<server>` name as an alias, optional configured server `description`, and the server's instructions. Cached tool schemas for lazy servers older than 7 days or whose config hash changed still register as `deferred` tools without starting the server eagerly, then refresh `mcp-cache.json` automatically when the server next connects. Pinned tools (`directTools`) are direct tools, active from startup. A pin that the branch recorded removing stays off after resume and tree navigation, as Pi keeps any recorded removal; a `tools` allowlist or `+name` selection that names the pin still activates it. Every other catalog tool registers with Pi's native `deferred` exposure: it is not declared to the model until `tool_search` loads it, but `codemode` scripts and nested tool execution can call it at any time. Loading does not execute a tool.
+Every eligible cached or live tool registers as a Pi tool under its flat prefixed name, with `mcp_<server>` namespace metadata, the raw `<server>` name as an alias, optional configured server `description`, and the server's instructions. Cached tool schemas older than 7 days remain discoverable if the server configuration is unchanged. Age-expired schemas do not activate startup pins. The next connection refreshes `mcp-cache.json`. If the configuration changes, the adapter ignores the old server metadata.
+
+Pinned tools (`directTools`) are direct tools, active from startup. A pin that the branch recorded removing stays off after resume and tree navigation, as Pi keeps any recorded removal; a `tools` allowlist or `+name` selection that names the pin still activates it. Every other catalog tool registers with Pi's native `deferred` exposure: it is not declared to the model until `tool_search` loads it, but `codemode` scripts and nested tool execution can call it at any time. Loading does not execute a tool.
 
 Pi's transcript records which loaded tools a branch declares and restores them across resume, reload, and branch navigation in default-tool sessions; SDK sessions that pass a plain `tools` allowlist or `noTools` own their initial selection, and tree navigation restores the branch loadout in every session. Host tool allowlists remain binding. Loaded schemas remain available rather than unloading each turn; activation changes declarations and can invalidate the prompt-cache prefix.
 
@@ -762,7 +766,7 @@ To hide specific tools while still using `directTools: true`, add `excludeTools`
 
 Active schemas consume context; inactive cached schemas do not. Pin the tools you routinely need and discover the rest as the task requires.
 
-Valid cached descriptors avoid startup connections. Missing or stale metadata for configured `directTools` pins is awaited at startup before initial tool activation concurrently with eager and keep-alive startup connections (so slow startup servers do not stall lazy `directTools` discovery). An empty cache does not trigger discovery of every lazy server. Search coverage and `call`/`describe` misses report which configured servers are still unknown.
+The adapter discovers missing metadata for configured `directTools` pins at startup, in parallel with eager and keep-alive connections. Age-expired metadata for an unchanged lazy server does not trigger startup discovery. An empty cache does not trigger discovery of every lazy server. Search coverage and `call`/`describe` misses report which configured servers are still unknown.
 
 MCP catalog notifications and reconnects refresh eligible metadata. Removed tools leave the active set. `settings.freezeDirectTools: true` keeps pinned/active direct tools and `<mcp_servers>` stable after initial sync while still refreshing non-active deferred catalog tools; deliberate `mcp({ action: "connect", server: "name" })` or `/mcp reconnect <server>` refreshes remain available.
 

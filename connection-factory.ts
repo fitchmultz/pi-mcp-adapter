@@ -64,6 +64,10 @@ import {
   ConnectionHandshake,
   loadConnectionRuntime,
 } from "./connection-handshake.ts";
+
+// In-process sessions and runtimes share the same TCP ports.
+const stdioCallbackPortQueues = new Map<number, Promise<void>>();
+
 export class ConnectionFactory {
   authStorageOptions: AuthStorageOptions = {};
   oauthRuntime: McpOAuthRuntime | undefined;
@@ -74,7 +78,6 @@ export class ConnectionFactory {
   private traceWriter: McpTraceWriter | undefined;
   private readonly needsAuthTokens = new WeakMap<ServerConnection, TokenSnapshot | undefined>();
   private readonly retiredTraceWriters: McpTraceWriter[] = [];
-  private readonly stdioCallbackPortQueues = new Map<number, Promise<void>>();
 
   readonly lifecycle: ConnectionLifecycle;
   readonly callbacks: ConnectionCallbacks;
@@ -176,13 +179,15 @@ export class ConnectionFactory {
     if (port === undefined) {
       return run();
     }
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
+    const { promise: gate, resolve: release } = Promise.withResolvers<undefined>();
+    const previous = stdioCallbackPortQueues.get(port);
+    // A cancelled waiter can release its gate before its predecessor finishes.
+    const tail = (previous ? previous.then(() => gate) : gate).finally(() => {
+      if (stdioCallbackPortQueues.get(port) === tail) {
+        stdioCallbackPortQueues.delete(port);
+      }
     });
-    const previous = this.stdioCallbackPortQueues.get(port);
-    const tail = (previous ?? Promise.resolve()).then(() => gate);
-    this.stdioCallbackPortQueues.set(port, tail);
+    stdioCallbackPortQueues.set(port, tail);
     try {
       if (previous) {
         await abortable(previous, signal);
@@ -190,10 +195,7 @@ export class ConnectionFactory {
       throwIfAborted(signal);
       return await run();
     } finally {
-      release?.();
-      if (this.stdioCallbackPortQueues.get(port) === tail) {
-        this.stdioCallbackPortQueues.delete(port);
-      }
+      release(undefined);
     }
   }
 

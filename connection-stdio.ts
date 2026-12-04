@@ -2,6 +2,7 @@ import type { Stream } from "node:stream";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ServerConnection } from "./server-connection.ts";
 import type { ServerDefinition } from "./types.ts";
+import { parseInvocation } from "./npx-invocation.ts";
 import { resolveNpxBinary } from "./npx-resolver.ts";
 import { resolveConfigPath, resolveCommandSecretsRecord, sanitizeTerminalText } from "./utils.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
@@ -93,12 +94,6 @@ function boundStderrLines(lines: readonly string[], maxBytes: number): string {
 }
 
 const MCP_REMOTE_TOKEN_PATTERN = /(?:^|[\\/])mcp-remote(?:@[^\\/]+)?(?:[\\/]|$)/;
-const MCP_REMOTE_VALUE_FLAGS = new Set([
-  "--header",
-  "--transport",
-  "--static-oauth-client-info",
-  "--static-oauth-client-metadata",
-]);
 
 function parsePortNumber(value: string): number | undefined {
   if (!/^\d{1,5}$/.test(value)) {
@@ -112,26 +107,34 @@ export function extractStdioCallbackPort(
   command: string,
   args: readonly string[],
 ): number | undefined {
-  if (![command, ...args].some((token) => MCP_REMOTE_TOKEN_PATTERN.test(token))) {
-    return undefined;
+  const invocation = parseInvocation(command, [...args]);
+  if (invocation) {
+    return MCP_REMOTE_TOKEN_PATTERN.test(invocation.binName ?? invocation.packageSpec)
+      ? parseMcpRemoteCallbackPort(invocation.extraArgs)
+      : undefined;
   }
-  const urlIndex = args.findIndex((arg) => /^https?:\/\//i.test(arg));
-  if (urlIndex === -1) {
-    return undefined;
-  }
-  for (let index = urlIndex + 1; index < args.length; index++) {
+  const launcherIndex = [command, ...args].findIndex((token) =>
+    MCP_REMOTE_TOKEN_PATTERN.test(token),
+  );
+  return launcherIndex === -1 ? undefined : parseMcpRemoteCallbackPort(args.slice(launcherIndex));
+}
+
+function parseMcpRemoteCallbackPort(args: readonly string[]): number | undefined {
+  // mcp-remote removes header options before reading args[0] (URL) and args[1] (port).
+  let hasUrl = false;
+  for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? "";
-    if (MCP_REMOTE_VALUE_FLAGS.has(arg)) {
+    if (arg === "--header" || arg === "--header-file") {
       index += 1;
       continue;
     }
-    if (arg.startsWith("-")) {
-      continue;
+    if (hasUrl) {
+      return parsePortNumber(arg);
     }
-    const port = parsePortNumber(arg);
-    if (port !== undefined) {
-      return port;
+    if (!/^https?:\/\//i.test(arg)) {
+      return undefined;
     }
+    hasUrl = true;
   }
   return undefined;
 }

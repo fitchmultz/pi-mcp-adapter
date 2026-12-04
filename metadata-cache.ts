@@ -260,38 +260,25 @@ export function isServerCacheValid(
   definition: ServerEntry,
   maxAgeMs: number = CACHE_MAX_AGE_MS,
 ): boolean {
-  let configHash: string;
+  if (!isCacheEntry(entry)) {
+    return false;
+  }
+  const age = Date.now() - entry.cachedAt;
+  if (age < 0 || (maxAgeMs > 0 && age > maxAgeMs)) {
+    return false;
+  }
   try {
-    configHash = computeServerHash(definition);
+    return entry.configHash === computeServerHash(definition);
   } catch {
     return false;
   }
-  if (!isCacheEntry(entry) || entry.configHash !== configHash) {
-    return false;
-  }
-  if (entry.cachedAt > Date.now()) {
-    return false;
-  }
-  if (maxAgeMs > 0 && Date.now() - entry.cachedAt > maxAgeMs) {
-    return false;
-  }
-  return true;
 }
 
 /**
- * Whether a cached entry can seed deferred tool discovery before a lazy server connects,
- * including entries older than `CACHE_MAX_AGE_MS` or whose `configHash` drifted.
+ * Age-expired metadata can seed deferred discovery only for the same server configuration.
  */
 export function isServerCacheUsable(entry: unknown, definition: ServerEntry): boolean {
-  if (isServerDisabled(definition) || !isCacheEntry(entry) || entry.cachedAt > Date.now()) {
-    return false;
-  }
-  try {
-    computeServerHash(definition);
-    return true;
-  } catch {
-    return false;
-  }
+  return !isServerDisabled(definition) && isServerCacheValid(entry, definition, 0);
 }
 
 function readCacheForSave(
@@ -361,7 +348,7 @@ export function getMissingConfiguredDirectToolServers(
     }
 
     const serverCache = cache?.servers[serverName];
-    if (!serverCache || !isServerCacheValid(serverCache, definition)) {
+    if (!isServerCacheUsable(serverCache, definition)) {
       missing.push(serverName);
     }
   }
