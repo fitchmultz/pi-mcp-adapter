@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.75 - 2026-12-04
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- perf: read session branch metadata without hydrating archived images (#322) ([0bf427e](https://github.com/fitchmultz/pi-mcp-adapter/commit/0bf427e467cbe86047ad2c40a29b3b00967938f0))
+
+### What's Changed
+
+- perf: read session branch metadata without hydrating archived images by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/322
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.74...v8.0.75
+
 ## 8.0.74 - 2026-12-04
 
 <!-- npm-release:unreleased:start -->
