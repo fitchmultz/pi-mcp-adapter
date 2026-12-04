@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import type { ConnectOptions, RequestOptions, Transport } from "@modelcontextprotocol/client";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ManagedClient } from "./connection-runtime.ts";
@@ -27,7 +28,7 @@ import {
   resolveConfigPath,
   resolveServerUrl,
 } from "./utils.ts";
-import { abortable, throwIfAborted } from "./abort.ts";
+import { getAbortError, throwIfAborted } from "./abort.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import {
   createMcpTraceWriter,
@@ -65,8 +66,26 @@ import {
   loadConnectionRuntime,
 } from "./connection-handshake.ts";
 
-// In-process sessions and runtimes share the same TCP ports.
-const stdioCallbackPortQueues = new Map<number, Promise<void>>();
+// In-process sessions share TCP ports. Each entry represents one holder and its FIFO waiters.
+const stdioCallbackPortQueues = new Map<number, Set<() => void>>();
+
+async function waitForStdioCallbackPort(waiters: Set<() => void>, signal?: AbortSignal) {
+  const { promise, resolve, reject } = Promise.withResolvers<undefined>();
+  const wake = () => resolve(undefined);
+  waiters.add(wake);
+  const listener = signal
+    ? addAbortListener(signal, () => {
+        if (waiters.delete(wake)) {
+          reject(getAbortError(signal));
+        }
+      })
+    : undefined;
+  try {
+    await promise;
+  } finally {
+    listener?.[Symbol.dispose]();
+  }
+}
 
 export class ConnectionFactory {
   authStorageOptions: AuthStorageOptions = {};
@@ -179,23 +198,25 @@ export class ConnectionFactory {
     if (port === undefined) {
       return run();
     }
-    const { promise: gate, resolve: release } = Promise.withResolvers<undefined>();
-    const previous = stdioCallbackPortQueues.get(port);
-    // A cancelled waiter can release its gate before its predecessor finishes.
-    const tail = (previous ? previous.then(() => gate) : gate).finally(() => {
-      if (stdioCallbackPortQueues.get(port) === tail) {
-        stdioCallbackPortQueues.delete(port);
-      }
-    });
-    stdioCallbackPortQueues.set(port, tail);
+    throwIfAborted(signal);
+    const existing = stdioCallbackPortQueues.get(port);
+    const waiters = existing ?? new Set<() => void>();
+    if (existing) {
+      await waitForStdioCallbackPort(waiters, signal);
+    } else {
+      stdioCallbackPortQueues.set(port, waiters);
+    }
     try {
-      if (previous) {
-        await abortable(previous, signal);
-      }
       throwIfAborted(signal);
       return await run();
     } finally {
-      release(undefined);
+      const next = waiters.values().next().value;
+      if (next) {
+        waiters.delete(next);
+        next();
+      } else {
+        stdioCallbackPortQueues.delete(port);
+      }
     }
   }
 

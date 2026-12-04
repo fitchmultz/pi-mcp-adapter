@@ -1,10 +1,13 @@
-export function throwIfAborted(signal?: AbortSignal): void {
-  if (signal?.aborted !== true) {
-    return;
-  }
-  throw signal.reason instanceof Error
+export function getAbortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
     ? signal.reason
     : new Error(String(signal.reason ?? "MCP request aborted"));
+}
+
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted === true) {
+    throw getAbortError(signal);
+  }
 }
 
 export async function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -20,11 +23,7 @@ export async function abortable<T>(promise: Promise<T>, signal?: AbortSignal): P
       }
       settled = true;
       cleanup();
-      reject(
-        signal.reason instanceof Error
-          ? signal.reason
-          : new Error(String(signal.reason ?? "MCP request aborted")),
-      );
+      reject(getAbortError(signal));
     };
     signal.addEventListener("abort", onAbort, { once: true });
     promise
