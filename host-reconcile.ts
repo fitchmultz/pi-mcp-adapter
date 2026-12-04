@@ -111,6 +111,7 @@ export interface ReconcileSessionInput {
   readonly interruptedServers?: ReadonlyMap<string, boolean>;
   readonly onReconcileInterrupted?: (name: string, wasConnected: boolean) => void;
   readonly onSurfaceChanged: () => void;
+  readonly onConfigApplied?: () => void;
 }
 
 type ServerTransition =
@@ -152,9 +153,6 @@ class SessionReconciler {
   }
 
   async run(): Promise<void> {
-    this.state.projectTrusted = this.input.ctx.isProjectTrusted();
-    this.state.cwd = this.input.cwd;
-    this.state.manager.setExposeSkills(this.input.nextConfig.settings?.exposeSkills !== false);
     const { previousConfig, nextConfig } = this.input;
     const prefixChanged =
       resolveToolPrefix(undefined, previousConfig.settings?.toolPrefix) !==
@@ -293,7 +291,10 @@ class SessionReconciler {
   private applyGlobalSettings(): void {
     const { nextConfig, ctx, cwd, cacheEnabled } = this.input;
     const authStorageOptions = getAuthStorageOptions(nextConfig.settings?.oauthDir, cwd);
+    this.state.projectTrusted = ctx.isProjectTrusted();
+    this.state.cwd = cwd;
     this.state.config = nextConfig;
+    this.input.onConfigApplied?.();
     this.state.metadataCacheEnabled = cacheEnabled;
     this.state.authStorageOptions = authStorageOptions;
     this.state.manager.setDefaultCwd(cwd);
@@ -380,6 +381,7 @@ class SessionReconciler {
   }
 
   private clearCachedMetadata(name: string): void {
+    this.state.staleCachedServers?.delete(name);
     this.state.toolMetadata.delete(name);
     this.state.resourceCounts.delete(name);
     this.state.promptMetadata.delete(name);

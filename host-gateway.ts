@@ -1,6 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type * as Proxy from "./proxy-modes.ts";
-import type { McpAdapterHost, HostToolArguments } from "./host-contract.ts";
+import { abortable } from "./abort.ts";
+import {
+  withResolvedExecutionCwd,
+  type McpAdapterHost,
+  type HostToolArguments,
+} from "./host-contract.ts";
 import type { ProxyToolUpdateCallback } from "./proxy-result.ts";
 import type { McpAdapterOptions, McpOperationContext } from "./types.ts";
 import type { McpExtensionState } from "./state.ts";
@@ -228,15 +233,36 @@ function formatGatewayResult(params: GatewayArguments, result: GatewayResult): G
     : result;
 }
 
+async function prepareGatewayState(
+  host: McpAdapterHost,
+  options: McpAdapterOptions,
+  input: {
+    id: string;
+    action: GatewayArguments["action"];
+    signal: AbortSignal | undefined;
+    ctx: ExtensionContext;
+  },
+): ReturnType<McpAdapterHost["getToolState"]> {
+  const { ctx } = input;
+  await beforeGateway(host, options.beforeExecute, { id: input.id, ctx, action: input.action });
+  await abortable(host.syncWorkingDirectory(ctx), input.signal);
+  return host.getToolState(input.signal);
+}
+
 export async function executeGateway(
   pi: ExtensionAPI,
   host: McpAdapterHost,
   options: McpAdapterOptions,
-  [toolCallId, rawParams, signal, onUpdate, ctx]: HostToolArguments<Record<string, unknown>>,
+  [toolCallId, rawParams, signal, onUpdate, rawCtx]: HostToolArguments<Record<string, unknown>>,
 ): Promise<GatewayResult> {
+  const ctx = withResolvedExecutionCwd(pi, rawCtx);
   const params = parseGatewayArguments(prepareGatewayArguments(rawParams));
-  await beforeGateway(host, options.beforeExecute, { id: toolCallId, ctx, action: params.action });
-  const ready = await host.getToolState(signal);
+  const ready = await prepareGatewayState(host, options, {
+    id: toolCallId,
+    action: params.action,
+    signal,
+    ctx,
+  });
   if ("content" in ready) {
     return formatGatewayResult(params, ready);
   }

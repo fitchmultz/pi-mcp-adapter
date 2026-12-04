@@ -66,7 +66,7 @@ describe("cached lazy MCP startup through native Pi", () => {
       };
       config.mcpServers[name] = definition;
       servers[name] = {
-        configHash: computeServerHash(definition),
+        configHash: computeServerHash(definition, projectDir),
         cachedAt: Date.now(),
         tools: [
           {

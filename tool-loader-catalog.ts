@@ -2,11 +2,13 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createDirectToolExecutor, directToolSelection } from "./direct-tools.ts";
 import {
+  isServerCacheUsable,
   isServerCacheValid,
   reconstructToolMetadata,
   type MetadataCache,
 } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
+import type { McpAdapterHost } from "./host-contract.ts";
 import { createMcpDirectToolCallRenderer, renderMcpToolResult } from "./tool-result-renderer.ts";
 import { nativeMcpOutputSchema } from "./mcp-script-output.ts";
 import { logger } from "./logger.ts";
@@ -37,26 +39,40 @@ export type LoaderDependencies = {
   getState: () => McpExtensionState | null;
   getInitPromise: () => Promise<McpExtensionState> | null;
   beforeExecute?: McpAdapterOptions["beforeExecute"];
+  syncWorkingDirectory?: McpAdapterHost["syncWorkingDirectory"] | undefined;
   /** Whether the current branch's recorded tool loadout ends with this tool removed. */
   removedOnBranch?: ((name: string) => boolean) | undefined;
 };
+
+function cachedServerMetadata(
+  server: string,
+  config: McpConfig,
+  definition: ServerEntry | undefined,
+  entry: MetadataCache["servers"][string] | undefined,
+): { readonly tools: readonly ToolMetadata[]; readonly allowPins: boolean } {
+  if (!definition || !entry || !isServerCacheUsable(entry, definition)) {
+    return { tools: [], allowPins: false };
+  }
+  return {
+    tools: reconstructToolMetadata(server, entry, config.settings?.toolPrefix, definition),
+    allowPins: isServerCacheValid(entry, definition),
+  };
+}
 
 function serverMetadata(
   server: string,
   config: McpConfig,
   cache: MetadataCache | null,
   state: McpExtensionState | null,
-): ToolMetadata[] {
-  const live = state?.toolMetadata.get(server);
-  if (live !== undefined) {
-    return live;
-  }
+): { readonly tools: readonly ToolMetadata[]; readonly allowPins: boolean } {
   const definition = config.mcpServers[server];
   const entry = cache?.servers[server];
-  if (!definition || !entry || !isServerCacheValid(entry, definition)) {
-    return [];
+  const live = state?.toolMetadata.get(server);
+  if (live === undefined) {
+    return cachedServerMetadata(server, config, definition, entry);
   }
-  return reconstructToolMetadata(server, entry, config.settings?.toolPrefix, definition);
+  const allowPins = state?.staleCachedServers?.has(server) !== true;
+  return { tools: live, allowPins };
 }
 
 function resolveCatalogToolExposure(
@@ -91,11 +107,12 @@ function collectServerCatalog(input: {
   server: string;
   definition: ServerEntry;
   tools: readonly ToolMetadata[];
+  allowPins: boolean;
   selection: ReturnType<typeof directToolSelection>;
   envActive: boolean;
   description: string | undefined;
 }): CatalogTool[] {
-  const { server, definition, tools, selection, envActive, description } = input;
+  const { server, definition, tools, allowPins, selection, envActive, description } = input;
   const specs: CatalogTool[] = [];
   for (const source of tools) {
     const { name, ...tool } = source;
@@ -113,7 +130,8 @@ function collectServerCatalog(input: {
       source,
       selection: { server, tool: tool.originalName },
       name,
-      ...exposure,
+      pinned: allowPins && exposure.pinned,
+      unpinnedExposure: exposure.unpinnedExposure,
       ...(description !== undefined ? { description } : {}),
     });
   }
@@ -129,16 +147,19 @@ export function collectCatalog(
   if (env === null) {
     return [];
   }
+  const state = getState();
   const specs: CatalogTool[] = [];
   for (const [server, definition] of Object.entries(config.mcpServers)) {
     if (isServerDisabled(definition)) {
       continue;
     }
+    const { tools, allowPins } = serverMetadata(server, config, cache, state);
     specs.push(
       ...collectServerCatalog({
         server,
         definition,
-        tools: serverMetadata(server, config, cache, getState()),
+        tools,
+        allowPins,
         selection: directToolSelection(config, server, env),
         envActive: env !== undefined,
         description: trimmedDescription(definition.description),
@@ -216,12 +237,10 @@ export function catalogDefinition(
     parameters: Type.Unsafe<Record<string, unknown>>(
       normalizeDirectToolInputSchema(spec.inputSchema),
     ),
-    execute: createDirectToolExecutor(
-      dependencies.getState,
-      dependencies.getInitPromise,
-      spec,
-      dependencies.beforeExecute,
-    ),
+    execute: createDirectToolExecutor(dependencies.getState, dependencies.getInitPromise, spec, {
+      beforeExecute: dependencies.beforeExecute,
+      syncWorkingDirectory: dependencies.syncWorkingDirectory,
+    }),
     renderCall: createMcpDirectToolCallRenderer(spec.prefixedName),
     renderResult: renderMcpToolResult,
   };

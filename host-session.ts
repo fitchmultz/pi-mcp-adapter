@@ -5,6 +5,7 @@ import type { McpAdapterHost } from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
 import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpConfig } from "./types.ts";
+import { getServerDefaultCwd } from "./metadata-cache.ts";
 
 const INIT_WAIT_TIMEOUT_MS = 30_000;
 const INIT_WAIT_TIMED_OUT = Symbol("init-wait-timed-out");
@@ -59,7 +60,11 @@ export function canPreserveFrozenTools(
     next.config.settings?.freezeDirectTools === true &&
     next.cacheEnabled === previous.cacheEnabled &&
     next.configPath === previous.configPath &&
-    isDeepStrictEqual(next.config, previous.config)
+    isDeepStrictEqual(next.config, previous.config) &&
+    Object.entries(next.config.mcpServers).every(([name, definition]) => {
+      const prev = previous.config.mcpServers[name];
+      return prev !== undefined && getServerDefaultCwd(definition) === getServerDefaultCwd(prev);
+    })
   );
 }
 

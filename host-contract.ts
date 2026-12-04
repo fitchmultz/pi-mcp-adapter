@@ -1,12 +1,17 @@
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  ToolDefinition,
+import { basename, dirname, isAbsolute } from "node:path";
+import {
+  getAgentDir,
+  ProjectTrustStore,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { TUnsafe } from "typebox";
 import type { McpExtensionState } from "./state.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpConfig } from "./types.ts";
+import { samePath } from "./config-paths.ts";
+import { asObjectRecord } from "./mcp-output-values.ts";
 
 export interface LiveServerToggleResult {
   readonly applied: boolean;
@@ -31,7 +36,7 @@ export interface McpAdapterHost {
     disabled: boolean,
     ctx: ExtensionContext,
   ) => Promise<LiveServerToggleResult>;
-  syncWorkingDirectory: (ctx: ExtensionContext) => Promise<void>;
+  syncWorkingDirectory: (ctx: ExtensionContext) => Promise<ExtensionContext>;
   ensureCommandState: (
     owner: McpRuntimeOwner | null,
     ctx: ExtensionContext,
@@ -55,6 +60,77 @@ export type HostToolArguments<Params> = Parameters<HostToolExecute<Params>>;
 
 const BUILTIN_MCP_EXTENSION_PATH = "builtin:mcp";
 const MCP_COMMAND_NAME_PATTERN = /^mcp(?::\d+)?$/;
+export const RESOLVE_EXECUTION_CWD_EVENT = "pi-change-working-dir:resolve-execution-cwd";
+const executionCwdSnapshot = Symbol("executionCwdSnapshot");
+
+function parseExecutionCwdResult(result: unknown, defaultCwd: string): string {
+  const reply = asObjectRecord(result);
+  const error = reply?.error;
+  if (error instanceof Error) {
+    throw error;
+  }
+  if (error !== undefined) {
+    throw new Error(
+      typeof error === "string" ? error : "Could not resolve the execution directory",
+    );
+  }
+  const cwd = reply?.cwd;
+  return typeof cwd === "string" && isAbsolute(cwd) && !cwd.includes("\0") ? cwd : defaultCwd;
+}
+
+function resolveExecutionCwd(
+  pi: Partial<Pick<ExtensionAPI, "events">> | undefined,
+  ctx: Pick<ExtensionContext, "cwd" | "sessionManager">,
+): string {
+  const events = pi?.events;
+  if (typeof events?.emit !== "function") {
+    return ctx.cwd;
+  }
+  const request: { sessionManager: unknown; result?: unknown } = {
+    sessionManager: ctx.sessionManager,
+  };
+  events.emit(RESOLVE_EXECUTION_CWD_EVENT, request);
+  return parseExecutionCwdResult(request.result, ctx.cwd);
+}
+
+function sessionAgentDir(ctx: ExtensionContext): string {
+  // createAgentSession uses <agentDir>/sessions/--encoded-cwd-- unless storage is overridden.
+  const dir = ctx.sessionManager.getSessionDir();
+  if (isAbsolute(dir) && basename(dirname(dir)) === "sessions") {
+    const encoded = ctx.sessionManager
+      .getCwd()
+      .replace(/^[/\\]/, "")
+      .replace(/[/\\:]/g, "-");
+    if (basename(dir) === `--${encoded}--`) {
+      return dirname(dirname(dir));
+    }
+  }
+  return getAgentDir();
+}
+
+/** Resolve directory and project trust once for this invocation, including during reconciliation. */
+export function withResolvedExecutionCwd<T extends ExtensionContext>(
+  pi: Partial<Pick<ExtensionAPI, "events">> | undefined,
+  ctx: T,
+): T {
+  if (executionCwdSnapshot in ctx) {
+    return ctx;
+  }
+  const cwd = resolveExecutionCwd(pi, ctx);
+  const projectTrusted = samePath(cwd, ctx.cwd)
+    ? ctx.isProjectTrusted()
+    : new ProjectTrustStore(sessionAgentDir(ctx)).get(cwd) === true;
+  // Retain Pi's live getters and non-enumerable tool methods.
+  return Object.defineProperties(
+    { ...ctx },
+    {
+      ...Object.getOwnPropertyDescriptors(ctx),
+      cwd: { value: cwd, enumerable: true },
+      isProjectTrusted: { value: () => projectTrusted, enumerable: true },
+      [executionCwdSnapshot]: { value: true, enumerable: true },
+    },
+  );
+}
 
 /**
  * Detect whether another Pi MCP extension (either `builtin:mcp` or an inline

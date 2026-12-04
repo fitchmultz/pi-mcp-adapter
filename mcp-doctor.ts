@@ -16,6 +16,7 @@ import {
 } from "./server-status.ts";
 import { isServerDisabled, type McpConfigValidationError, type ServerEntry } from "./types.ts";
 import { resolveServerUrl, sanitizeTerminalText } from "./utils.ts";
+import { resolveConfiguredCallbackPort } from "./connection-stdio.ts";
 
 export interface DoctorOptions {
   readonly configOverridePath?: string | undefined;
@@ -267,6 +268,33 @@ function appendServerAndStderrSections(
   appendRecentStderrSection(lines, state, configuredNames);
 }
 
+function appendSharedCallbackPortLines(
+  lines: string[],
+  state: McpExtensionState,
+  targetServer: string | undefined,
+): void {
+  const byPort = new Map<number, string[]>();
+  for (const [name, entry] of Object.entries(state.config.mcpServers)) {
+    if (isServerDisabled(entry)) {
+      continue;
+    }
+    const port = resolveConfiguredCallbackPort(entry);
+    if (port !== undefined) {
+      const list = byPort.get(port) ?? [];
+      list.push(name);
+      byPort.set(port, list);
+    }
+  }
+  for (const [port, servers] of byPort) {
+    if (servers.length < 2 || !servers.some((name) => matchesTargetServer(name, targetServer))) {
+      continue;
+    }
+    lines.push(
+      `  • shared callback port ${port}: ${servers.map(sanitizeTerminalText).join(", ")} (authenticate one server at a time or configure distinct callback ports if EADDRINUSE occurs)`,
+    );
+  }
+}
+
 async function appendCredentialHealthSection(
   lines: string[],
   state: McpExtensionState,
@@ -287,6 +315,7 @@ async function appendCredentialHealthSection(
     urlServers.map(([name, entry]) => formatCredentialHealthLine(state, name, entry)),
   );
   lines.push(...healthLines);
+  appendSharedCallbackPortLines(lines, state, targetServer);
 }
 
 function hasDoctorFailures(

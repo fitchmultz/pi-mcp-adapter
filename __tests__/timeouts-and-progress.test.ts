@@ -796,7 +796,7 @@ describe("MCP request timeouts and progress streaming (MCP-205)", () => {
       applyDirectToolConfigChanges: vi.fn<() => void>(),
       ensureCommandState: vi.fn<() => Promise<typeof state>>(async () => state),
       getToolState: vi.fn<() => Promise<typeof state>>(async () => state),
-      syncWorkingDirectory: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+      syncWorkingDirectory: () => Promise.resolve(host.context),
       setServerDisabled: vi.fn<() => Promise<{ applied: boolean }>>(() =>
         Promise.resolve({ applied: false }),
       ),

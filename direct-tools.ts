@@ -1,6 +1,7 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { TUnsafe } from "typebox";
 import type { McpExtensionState } from "./state.ts";
+import type { McpAdapterHost } from "./host-contract.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { parseDirectToolSelectors } from "./metadata-cache.ts";
 export { getMissingConfiguredDirectToolServers } from "./metadata-cache.ts";
@@ -29,40 +30,64 @@ type DirectToolExecute = ToolDefinition<
   Record<string, unknown>
 >["execute"];
 
+type DirectToolExecutorOptions =
+  | McpAdapterOptions["beforeExecute"]
+  | {
+      readonly beforeExecute?: McpAdapterOptions["beforeExecute"] | undefined;
+      readonly syncWorkingDirectory?: McpAdapterHost["syncWorkingDirectory"] | undefined;
+    };
+
+async function resolveDirectToolState(
+  getState: () => McpExtensionState | null,
+  getInitPromise: () => Promise<McpExtensionState> | null,
+  signal: AbortSignal | undefined,
+): Promise<McpExtensionState | ReturnType<typeof nativeMcpResult>> {
+  let state = getState();
+  const initPromise = getInitPromise();
+  if (!state && initPromise) {
+    try {
+      state = await abortable(initPromise, signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      const message = error instanceof Error ? error.message : String(error);
+      return nativeMcpResult({
+        content: [{ type: "text" as const, text: `MCP initialization failed: ${message}` }],
+        details: { error: "init_failed", message },
+      });
+    }
+  }
+  if (!state) {
+    return nativeMcpResult({
+      content: [{ type: "text" as const, text: "MCP not initialized" }],
+      details: { error: "not_initialized" },
+    });
+  }
+  return state;
+}
+
 export function createDirectToolExecutor(
   getState: () => McpExtensionState | null,
   getInitPromise: () => Promise<McpExtensionState> | null,
   spec: DirectToolSpec,
-  beforeExecute?: McpAdapterOptions["beforeExecute"],
+  options?: DirectToolExecutorOptions,
 ): DirectToolExecute {
+  const beforeExecute = typeof options === "function" ? options : options?.beforeExecute;
+  const syncWorkingDirectory =
+    typeof options === "function" ? undefined : options?.syncWorkingDirectory;
   return (
     // oxlint-disable-next-line eslint/max-params -- QX-025: Pi supplies context in the fifth callback position.
     async function execute(toolCallId, params, signal, onUpdate, ctx) {
       throwIfAborted(signal);
-      let state = getState();
-      const initPromise = getInitPromise();
-
-      if (!state && initPromise) {
-        try {
-          state = await abortable(initPromise, signal);
-        } catch (error) {
-          throwIfAborted(signal);
-          const message = error instanceof Error ? error.message : String(error);
-          return nativeMcpResult({
-            content: [{ type: "text" as const, text: `MCP initialization failed: ${message}` }],
-            details: { error: "init_failed", message },
-          });
-        }
-      }
-      if (!state) {
-        return nativeMcpResult({
-          content: [{ type: "text" as const, text: "MCP not initialized" }],
-          details: { error: "not_initialized" },
-        });
+      const resolvedCtx = syncWorkingDirectory
+        ? await abortable(syncWorkingDirectory(ctx), signal)
+        : ctx;
+      const ready = await resolveDirectToolState(getState, getInitPromise, signal);
+      if ("content" in ready) {
+        return ready;
       }
 
       const { executeCall } = await import("./proxy-modes.ts");
-      const result = await executeCall(state, {
+      const result = await executeCall(ready, {
         toolName: spec.originalName,
         args: params,
         serverOverride: spec.serverName,
@@ -71,7 +96,7 @@ export function createDirectToolExecutor(
         identity: { toolCallId },
         beforeDispatch: beforeExecute
           ? (callSignal, operation) =>
-              beforeExecute(toolCallId, { ...ctx, signal: callSignal }, operation)
+              beforeExecute(toolCallId, { ...resolvedCtx, signal: callSignal }, operation)
           : undefined,
         options: {
           exactOriginalName: true,

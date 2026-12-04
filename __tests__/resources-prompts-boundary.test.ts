@@ -741,9 +741,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       syncToolSurface: () => {
         // Not used by gateway prompt dispatch.
       },
-      syncWorkingDirectory: async () => {
-        // Not used by gateway prompt dispatch.
-      },
+      syncWorkingDirectory: () => Promise.resolve(host.context),
       setServerDisabled: () => Promise.resolve({ applied: false }),
     };
     const gatewayPrompts = await executeGateway(host.api, fakeHost, {}, [

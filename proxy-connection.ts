@@ -329,6 +329,28 @@ export async function executeConnect(
   }
 }
 
+async function ensureConnectedOrRefreshed(
+  state: McpExtensionState,
+  serverName: string,
+  ownedSignal: AbortSignal | undefined,
+  onUpdate: ProxyToolUpdateCallback | undefined,
+): Promise<ServerConnection | undefined> {
+  const current = state.manager.getConnection(serverName);
+  if (current?.status === "connected") {
+    if (state.staleCachedServers?.has(serverName) === true) {
+      await lazyConnect(state, serverName, ownedSignal);
+    } else {
+      markKeepAliveAfterConnect(state, serverName);
+    }
+    return current;
+  }
+  if (current?.status !== "needs-auth" && getFailureAgeSeconds(state, serverName) === null) {
+    emitProxyUpdate(onUpdate, `Connecting to ${serverName}…`, { server: serverName });
+  }
+  await lazyConnect(state, serverName, ownedSignal);
+  return state.manager.getConnection(serverName);
+}
+
 async function callConnection(
   state: McpExtensionState,
   serverName: string,
@@ -336,16 +358,7 @@ async function callConnection(
   auth: ConnectionAuthRecovery,
 ): Promise<ServerConnection | undefined> {
   // Connected metadata is read below, so it does not require another connection attempt.
-  let connection = state.manager.getConnection(serverName);
-  if (connection?.status !== "connected") {
-    if (connection?.status !== "needs-auth" && getFailureAgeSeconds(state, serverName) === null) {
-      emitProxyUpdate(auth.onUpdate, `Connecting to ${serverName}…`, { server: serverName });
-    }
-    await lazyConnect(state, serverName, ownedSignal);
-    connection = state.manager.getConnection(serverName);
-  } else {
-    markKeepAliveAfterConnect(state, serverName);
-  }
+  let connection = await ensureConnectedOrRefreshed(state, serverName, ownedSignal, auth.onUpdate);
   if (connection?.status === "needs-auth") {
     connection = await auth.recover(serverName, ownedSignal);
   }

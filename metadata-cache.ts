@@ -176,7 +176,7 @@ function mergeCacheServers(options: {
     if (protectedServers.has(name) || !isCacheEntry(entry)) {
       continue;
     }
-    if (entry.cachedAt > now || now - entry.cachedAt > CACHE_MAX_AGE_MS) {
+    if (entry.cachedAt > now) {
       delete servers[name];
       pruned = true;
     }
@@ -227,7 +227,30 @@ function normalizeHashValue(value: unknown): unknown {
   return value;
 }
 
-export function computeServerHash(definition: ServerEntry): string {
+const defaultStdioDirectories = new WeakMap<ServerEntry, string>();
+
+export function getServerDefaultCwd(definition: ServerEntry): string {
+  return defaultStdioDirectories.get(definition) ?? process.cwd();
+}
+
+/** Record the transport's default cwd without turning it into an explicit config override. */
+export function bindServerWorkingDirectories(config: McpConfig, cwd: string): McpConfig {
+  for (const definition of Object.values(config.mcpServers)) {
+    if (
+      typeof definition.command === "string" &&
+      definition.command !== "" &&
+      definition.cwd === undefined
+    ) {
+      defaultStdioDirectories.set(definition, cwd);
+    }
+  }
+  return config;
+}
+
+export function computeServerHash(
+  definition: ServerEntry,
+  defaultCwd = getServerDefaultCwd(definition),
+): string {
   // Hash only fields that affect server identity and tool/resource output.
   // Exclude lifecycle, idleTimeout, requestTimeoutMs, debug — those are runtime behavior settings
   // that don't change which tools a server exposes.
@@ -236,7 +259,12 @@ export function computeServerHash(definition: ServerEntry): string {
     args: definition.args,
     socket: resolveConfigPath(definition.socket),
     env: interpolateEnvRecord(definition.env),
-    cwd: resolveConfigPath(definition.cwd),
+    cwd:
+      resolveConfigPath(definition.cwd) ??
+      (typeof definition.command === "string" && definition.command !== ""
+        ? defaultCwd
+        : undefined),
+    protocolVersion: definition.protocolVersion,
     url: resolveServerUrl(definition),
     headers: interpolateEnvRecord(definition.headers),
     auth: definition.auth,
@@ -260,22 +288,25 @@ export function isServerCacheValid(
   definition: ServerEntry,
   maxAgeMs: number = CACHE_MAX_AGE_MS,
 ): boolean {
-  let configHash: string;
+  if (!isCacheEntry(entry)) {
+    return false;
+  }
+  const age = Date.now() - entry.cachedAt;
+  if (age < 0 || (maxAgeMs > 0 && age > maxAgeMs)) {
+    return false;
+  }
   try {
-    configHash = computeServerHash(definition);
+    return entry.configHash === computeServerHash(definition);
   } catch {
     return false;
   }
-  if (!isCacheEntry(entry) || entry.configHash !== configHash) {
-    return false;
-  }
-  if (entry.cachedAt > Date.now()) {
-    return false;
-  }
-  if (maxAgeMs > 0 && Date.now() - entry.cachedAt > maxAgeMs) {
-    return false;
-  }
-  return true;
+}
+
+/**
+ * Age-expired metadata can seed deferred discovery only for the same server configuration.
+ */
+export function isServerCacheUsable(entry: unknown, definition: ServerEntry): boolean {
+  return !isServerDisabled(definition) && isServerCacheValid(entry, definition, 0);
 }
 
 function readCacheForSave(
@@ -345,7 +376,7 @@ export function getMissingConfiguredDirectToolServers(
     }
 
     const serverCache = cache?.servers[serverName];
-    if (!serverCache || !isServerCacheValid(serverCache, definition)) {
+    if (!isServerCacheUsable(serverCache, definition)) {
       missing.push(serverName);
     }
   }

@@ -1,6 +1,10 @@
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
-import type { McpAdapterHost, HostToolExecute } from "./host-contract.ts";
+import {
+  withResolvedExecutionCwd,
+  type McpAdapterHost,
+  type HostToolExecute,
+} from "./host-contract.ts";
 import {
   parseEnvDirectToolOverride,
   type DirectToolSpec,
@@ -13,7 +17,7 @@ import {
   getMissingConfiguredDirectToolServers,
 } from "./direct-tools.ts";
 import {
-  isServerCacheValid,
+  isServerCacheUsable,
   reconstructToolMetadata,
   type MetadataCache,
 } from "./metadata-cache.ts";
@@ -29,10 +33,11 @@ async function executeGateway(
   options: McpAdapterOptions,
   args: Parameters<HostToolExecute<Record<string, unknown>>>,
 ) {
-  const [, , signal] = args;
+  const [id, params, signal, onUpdate, rawCtx] = args;
   throwIfAborted(signal);
+  const ctx = withResolvedExecutionCwd(pi, rawCtx);
   const gateway = await abortable(import("./host-gateway.ts"), signal);
-  return gateway.executeGateway(pi, host, options, args);
+  return gateway.executeGateway(pi, host, options, [id, params, signal, onUpdate, ctx]);
 }
 
 export class McpHostTools {
@@ -174,7 +179,7 @@ export class McpHostTools {
     const entry = cache?.servers[server];
     return (
       this.host.state?.toolMetadata.get(server) ??
-      (entry && isServerCacheValid(entry, definition)
+      (entry && isServerCacheUsable(entry, definition)
         ? reconstructToolMetadata(server, entry, config.settings?.toolPrefix, definition)
         : [])
     );

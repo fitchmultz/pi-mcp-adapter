@@ -41,7 +41,7 @@ export function resolveCachedPrompts(config: McpConfig, cacheEnabled = true): Pr
     if (!definition || isServerDisabled(definition)) {
       continue;
     }
-    if (entry.prompts === undefined || !isServerCacheValid(entry, definition)) {
+    if (entry.prompts === undefined || !isServerCacheValid(entry, definition, 0)) {
       continue;
     }
     specs.push(...reconstructPromptMetadata(serverName, entry.prompts, prefix, definition));

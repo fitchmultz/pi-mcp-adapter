@@ -2,11 +2,11 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { McpExtensionState, McpInitializationOptions } from "./state.ts";
 export type { McpInitializationOptions } from "./state.ts";
 import type { McpConfig } from "./types.ts";
-import { nativePiConfigOptions } from "./host-contract.ts";
+import { nativePiConfigOptions, withResolvedExecutionCwd } from "./host-contract.ts";
 import { cloneMcpConfig, isPathInsideProject, loadMcpConfig } from "./config.ts";
 import { ConsentManager } from "./consent-manager.ts";
 import { McpLifecycleManager } from "./lifecycle.ts";
-import { getMetadataCachePath } from "./metadata-cache.ts";
+import { bindServerWorkingDirectories, getMetadataCachePath } from "./metadata-cache.ts";
 import { McpServerManager } from "./server-manager.ts";
 import { UiResourceHandler } from "./ui-resource-handler.ts";
 import { openUrl } from "./utils.ts";
@@ -218,13 +218,14 @@ function initialSkillStateFields(
 
 export function createInitialState(
   pi: ExtensionAPI,
-  ctx: ExtensionContext,
+  rawCtx: ExtensionContext,
   owner: McpRuntimeOwner,
   options: McpInitializationOptions,
 ): McpExtensionState {
+  const ctx = withResolvedExecutionCwd(pi, rawCtx);
   const cwd = ctx.cwd;
   const ui = ctx.hasUI ? createOwnedUi(ctx.ui, owner) : undefined;
-  const config = resolveConfig(pi, cwd, options);
+  const config = bindServerWorkingDirectories(resolveConfig(pi, cwd, options), cwd);
   const authStorageOptions = getAuthStorageOptions(config.settings?.oauthDir, cwd);
   const oauthRuntime = options.oauthRuntime ?? createOAuthRuntime(owner.signal);
   const manager = createConfiguredManager({ cwd, owner, oauthRuntime, authStorageOptions, config });
@@ -244,6 +245,7 @@ export function createInitialState(
     resourceTemplates: new Map(),
     promptMetadata: new Map(),
     promptMetadataLive: new Set(),
+    staleCachedServers: new Set(),
     ...initialSkillStateFields(pi, ctx, options),
     serverInstructions: new Map(),
     failureTracker: new Map(),

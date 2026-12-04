@@ -195,6 +195,40 @@ nodeDescribe("mcp-callback-server", () => {
         }
       },
     );
+
+    nodeIt(
+      "should rebind across loopback hosts on the same strict port after prior callbacks complete",
+      async () => {
+        const port = await getFreePort();
+
+        await ensureCallbackServer({
+          strictPort: true,
+          port,
+          callbackHost: "localhost",
+          callbackPath: "/callback",
+        });
+        const firstCallback = waitForCallback("first-host-state");
+        const firstResponse = await fetch(
+          `http://localhost:${port}/callback?code=first&state=first-host-state`,
+        );
+        assert.strictEqual(firstResponse.status, 200);
+        assert.strictEqual((await firstCallback).code, "first");
+
+        await ensureCallbackServer({
+          strictPort: true,
+          port,
+          callbackHost: "127.0.0.1",
+          callbackPath: "/callback",
+        });
+        assert.strictEqual(getOAuthCallbackPort(), port);
+        const secondCallback = waitForCallback("second-host-state");
+        const secondResponse = await fetch(
+          `http://127.0.0.1:${port}/callback?code=second&state=second-host-state`,
+        );
+        assert.strictEqual(secondResponse.status, 200);
+        assert.strictEqual((await secondCallback).code, "second");
+      },
+    );
   });
 
   nodeDescribe("manual callbacks", () => {

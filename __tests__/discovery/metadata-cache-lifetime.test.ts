@@ -18,10 +18,13 @@ import assert from "node:assert/strict";
 import { z } from "zod";
 import { PromptSchema, ResourceSchema, ToolSchema } from "@modelcontextprotocol/core";
 import { projectMetadataCache } from "../../metadata-cache-format.ts";
+import { resolveHostConfig } from "../../host-registered-servers.ts";
+import { createTestExtensionContext } from "../test-extension-context.ts";
 import {
   computeServerHash,
   getMetadataCachePath,
   isServerCacheValid,
+  isServerCacheUsable,
   loadMetadataCache,
   saveMetadataCache,
 } from "../../metadata-cache.ts";
@@ -51,6 +54,33 @@ afterEach(() => {
 });
 
 describe("metadata cache lifetime", () => {
+  it("rejects cached tools for relative stdio commands after the workspace or protocol changes", async () => {
+    const host = await createTestExtensionContext();
+    try {
+      const command = { command: "node", args: ["./server.mjs"] };
+      const resolveServer = (cwd: string) => {
+        const { config } = resolveHostConfig({
+          pi: host.api,
+          ctx: { ...host.context, cwd },
+          options: {},
+          sessionConfig: { mcpServers: { demo: command } },
+        });
+        const server = config.mcpServers.demo;
+        assert.ok(server);
+        return server;
+      };
+      const a = resolveServer(join(root, "a"));
+      const cached = { ...entry(), configHash: computeServerHash(a) };
+      expect(isServerCacheUsable(cached, a)).toBe(true);
+      expect(isServerCacheUsable(cached, resolveServer(join(root, "b")))).toBe(false);
+      expect(isServerCacheUsable(cached, { ...a, cwd: join(root, "a") })).toBe(true);
+      expect(
+        isServerCacheUsable(cached, { ...a, cwd: join(root, "a"), protocolVersion: "auto" }),
+      ).toBe(false);
+    } finally {
+      await host.dispose();
+    }
+  });
   it.each(["", " \t", null])("reuses a command-only cache entry with inactive URL %j", (url) => {
     const cached = entry();
     const stdio = { ...definition, url };
@@ -58,7 +88,7 @@ describe("metadata cache lifetime", () => {
     expect(computeServerHash(stdio)).toBe(cached.configHash);
   });
 
-  it("prunes expired and future-dated records while protecting current servers and unknown data", () => {
+  it("preserves other projects' expired lazy metadata and prunes unusable future records", () => {
     const stale = entry(Date.now() - week - 1000);
     const future = entry(Date.now() + week);
     const unknown = { futureFormat: true, cachedAt: future.cachedAt };
@@ -88,7 +118,9 @@ describe("metadata cache lifetime", () => {
     expect(Object.keys(stored.servers).sort()).toEqual([
       "current",
       "incoming-future",
+      "old",
       "recent",
+      "recovery-old",
       "selected",
       "selected-future",
       "unknown",
@@ -96,6 +128,7 @@ describe("metadata cache lifetime", () => {
     expect(stored.servers["incoming-future"]).toEqual(future);
     expect(stored.servers["selected-future"]).toEqual(future);
     expect(stored.servers.selected).toEqual(stale);
+    expect(isServerCacheUsable(loadMetadataCache()?.servers.old, definition)).toBe(true);
     expect(stored.servers.unknown).toEqual(unknown);
     expect(isServerCacheValid(stored.servers.selected, definition)).toBe(false);
   });
@@ -287,7 +320,7 @@ describe("metadata cache lifetime", () => {
   ])("uses canonical resource annotation constraints on disk: %j", ({ valid, ...annotations }) => {
     const resource = { name: "guide", uri: "docs://guide", annotations };
     expect(ResourceSchema.safeParse(resource).success).toBe(valid);
-    const raw = { ...entry(Date.now() - week - 1000), resources: [resource] };
+    const raw = { ...entry(Date.now() + week), resources: [resource] };
     writeFileSync(getMetadataCachePath(), JSON.stringify({ version: 2, servers: { raw } }));
     expect(loadMetadataCache()?.servers.raw).toEqual(valid ? raw : undefined);
     saveMetadataCache({ version: 2, servers: { current: entry() } });

@@ -27,6 +27,7 @@ import {
 import { McpHostCommands } from "./host-commands.ts";
 import {
   isBuiltinMcpActive,
+  withResolvedExecutionCwd,
   type LiveServerToggleResult,
   type McpAdapterHost,
 } from "./host-contract.ts";
@@ -198,10 +199,17 @@ export class McpHostRuntime implements McpAdapterHost {
       prepareArguments: prepareGatewayArguments,
       renderResult: renderMcpToolResult,
       execute: async (...args) => {
-        const [, , signal] = args;
+        const [id, params, signal, onUpdate, rawCtx] = args;
         throwIfAborted(signal);
+        const ctx = withResolvedExecutionCwd(this.pi, rawCtx);
         const { executeGateway } = await abortable(import("./host-gateway.ts"), signal);
-        const result = await executeGateway(this.pi, this, this.options, args);
+        const result = await executeGateway(this.pi, this, this.options, [
+          id,
+          params,
+          signal,
+          onUpdate,
+          ctx,
+        ]);
         return { ...result, ...toolErrorOverride(result.details) };
       },
     };
@@ -319,19 +327,19 @@ export class McpHostRuntime implements McpAdapterHost {
     return started;
   }
 
+  private resolveContextCwd(ctx: ExtensionContext): ExtensionContext {
+    return withResolvedExecutionCwd(this.pi, ctx);
+  }
+
   private async ensureBeforeAgentSession(ctx: ExtensionContext): Promise<void> {
+    const resolvedCtx = this.resolveContextCwd(ctx);
     if (this.startSessionPromise) {
       await this.awaitInFlightSessionStart();
     }
     if (!this.isSessionStarted()) {
-      await this.trackSessionStart(this.startSession(ctx, this.directToolsFrozen));
+      await this.trackSessionStart(this.startSession(resolvedCtx, this.directToolsFrozen));
     }
-    if (
-      this.isSessionStarted() &&
-      (ctx.cwd !== this.runtimeCwd || (this.services?.reconcile.retryPending ?? false))
-    ) {
-      await this.syncWorkingDirectory(ctx);
-    }
+    await this.syncWorkingDirectory(resolvedCtx);
   }
 
   private registerEvents(): void {
@@ -342,9 +350,11 @@ export class McpHostRuntime implements McpAdapterHost {
       this.services?.serversPrompt.clearSurfaced();
       this.services?.skillsTracker.reset();
       this.settlePinsOrDefer();
-      return this.trackSessionStart(this.startSession(ctx, false, event));
+      const resolvedCtx = this.resolveContextCwd(ctx);
+      return this.trackSessionStart(this.startSession(resolvedCtx, false, event));
     });
     this.pi.on("resources_discover", async (_event, ctx) => {
+      const resolvedCtx = this.resolveContextCwd(ctx);
       const { services } = await this.ensureModulesAndServices();
       return services.skillsTracker.discover({
         readHostState: () => ({
@@ -354,7 +364,7 @@ export class McpHostRuntime implements McpAdapterHost {
           config: this.config,
           hasReloadSkills: this.hasReloadSkills,
         }),
-        ctx,
+        ctx: resolvedCtx,
       });
     });
     // Pi restores the target branch's recorded loadout before session_tree.
@@ -410,8 +420,9 @@ export class McpHostRuntime implements McpAdapterHost {
       return;
     }
     const { withDirectToolOverrides } = this.modules.registeredServers;
-    this.state.config = withDirectToolOverrides(this.state.config, changes);
-    this.config = withDirectToolOverrides(this.config, changes);
+    const cwd = this.runtimeCwd ?? process.cwd();
+    this.state.config = withDirectToolOverrides(this.state.config, changes, cwd);
+    this.config = withDirectToolOverrides(this.config, changes, cwd);
   }
 
   private isWorkingSessionSaving(): boolean {
@@ -531,29 +542,33 @@ export class McpHostRuntime implements McpAdapterHost {
     }
   }
 
-  async syncWorkingDirectory(ctx: ExtensionContext): Promise<void> {
+  private needsWorkingDirectoryReconcile(ctx: ExtensionContext): boolean {
+    const currentTrust = this.state?.projectTrusted;
+    return (
+      this.runtimeCwd !== undefined &&
+      (ctx.cwd !== this.runtimeCwd ||
+        (currentTrust !== undefined && currentTrust !== ctx.isProjectTrusted()) ||
+        this.services?.reconcile.retryPending === true)
+    );
+  }
+
+  async syncWorkingDirectory(ctx: ExtensionContext): Promise<ExtensionContext> {
+    const resolvedCtx = this.resolveContextCwd(ctx);
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
     }
-    if (
-      this.runtimeCwd === undefined ||
-      (ctx.cwd === this.runtimeCwd && !(this.services?.reconcile.retryPending ?? false))
-    ) {
-      return;
+    if (this.runtimeCwd !== undefined && this.services) {
+      await this.services.reconcile.enqueue(async () => {
+        if (this.needsWorkingDirectoryReconcile(resolvedCtx)) {
+          await this.reconcileLiveSession(resolvedCtx, resolvedCtx.cwd !== this.runtimeCwd);
+        }
+      });
     }
-    const { services } = await this.ensureModulesAndServices();
-    await services.reconcile.enqueue(async () => {
-      if (
-        this.runtimeCwd === undefined ||
-        (ctx.cwd === this.runtimeCwd && !services.reconcile.retryPending)
-      ) {
-        return;
-      }
-      await this.reconcileLiveSession(ctx, ctx.cwd !== this.runtimeCwd);
-    });
+    return resolvedCtx;
   }
 
   private async handleMcpServersChange(ctx: ExtensionContext): Promise<void> {
+    const resolvedCtx = this.resolveContextCwd(ctx);
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
     }
@@ -564,7 +579,9 @@ export class McpHostRuntime implements McpAdapterHost {
     if (!reconcile) {
       return;
     }
-    await reconcile.enqueue(() => this.reconcileLiveSession(ctx, false));
+    await reconcile.enqueue(() =>
+      this.reconcileLiveSession(resolvedCtx, resolvedCtx.cwd !== this.runtimeCwd),
+    );
   }
 
   private snapshotRuntime() {
@@ -594,8 +611,8 @@ export class McpHostRuntime implements McpAdapterHost {
           runtimeCacheEnabled: next.runtimeCacheEnabled,
           directToolsFrozen: next.directToolsFrozen,
         });
-        this.onReconciledSurface();
       },
+      refreshSurface: () => this.onReconciledSurface(),
     });
   }
 
@@ -607,13 +624,14 @@ export class McpHostRuntime implements McpAdapterHost {
     if (this.programmaticConfig) {
       return { applied: false };
     }
+    const resolvedCtx = this.resolveContextCwd(ctx);
     const { services } = await this.ensureModulesAndServices();
     let result: LiveServerToggleResult = { applied: false };
     await services.reconcile.enqueue(async () => {
       result = await services.toggleServer({
         serverName,
         disabled,
-        ctx,
+        ctx: resolvedCtx,
         getConfig: () => this.config,
         getRuntimeCwd: () => this.runtimeCwd,
         applySurface: (nextConfig, state) => {
@@ -737,6 +755,7 @@ export class McpHostRuntime implements McpAdapterHost {
     owner: McpRuntimeOwner | null,
     ctx: ExtensionContext,
   ): Promise<McpExtensionState | null> {
+    const resolvedCtx = this.resolveContextCwd(ctx);
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
     }
@@ -746,7 +765,7 @@ export class McpHostRuntime implements McpAdapterHost {
       }
       return null;
     }
-    return this.services.session.ensureCommandState(owner ?? this.owner, ctx);
+    return this.services.session.ensureCommandState(owner ?? this.owner, resolvedCtx);
   }
 
   consumePendingSkillReload(): boolean {

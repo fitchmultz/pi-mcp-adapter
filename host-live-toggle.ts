@@ -57,6 +57,7 @@ export interface LiveSessionReconcileContext {
     runtimeCacheEnabled: boolean | undefined;
     directToolsFrozen: boolean;
   };
+  readonly refreshSurface: () => void;
   readonly commit: (next: {
     runtimeCwd: string;
     config: McpConfig;
@@ -106,22 +107,23 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
         envDirectToolOverride: input.envDirectToolOverride,
         owner,
         ...hooks,
+        onConfigApplied: () => {
+          state.configPath = staged.nextConfigPath;
+          state.configErrors = staged.nextConfig.configErrors
+            ? [...staged.nextConfig.configErrors]
+            : undefined;
+          input.commit({
+            runtimeCwd: staged.cwd,
+            config: staged.nextConfig,
+            configPath: staged.nextConfigPath,
+            runtimeCacheEnabled: staged.cacheEnabled,
+            directToolsFrozen: staged.directToolsFrozen,
+            state,
+          });
+        },
       });
     },
-    () => {
-      state.configPath = staged.nextConfigPath;
-      state.configErrors = staged.nextConfig.configErrors
-        ? [...staged.nextConfig.configErrors]
-        : undefined;
-      input.commit({
-        runtimeCwd: staged.cwd,
-        config: staged.nextConfig,
-        configPath: staged.nextConfigPath,
-        runtimeCacheEnabled: staged.cacheEnabled,
-        directToolsFrozen: staged.directToolsFrozen,
-        state,
-      });
-    },
+    input.refreshSurface,
     () => input.session.isLiveOwner(owner) && input.session.currentState === state,
   );
 }
@@ -149,6 +151,7 @@ async function applyDisabledReconcile(
   const { state, owner } = ready;
   const previousConfig = input.getConfig();
   const cwd = input.getRuntimeCwd() ?? input.ctx.cwd;
+  MetadataCacheMod.bindServerWorkingDirectories(nextConfig, cwd);
   let applied = false;
   await input.reconcile.execute(
     async (hooks) => {
@@ -535,12 +538,17 @@ export function createHostServices(input: {
     getState: () => session.currentState,
     getInitPromise: () => session.pendingInitialization,
     beforeExecute: options.beforeExecute,
+    syncWorkingDirectory: (ctx) => host.syncWorkingDirectory(ctx),
     removedOnBranch: (name) => {
       const manager = getSessionManager();
       return manager !== undefined && modules.toolLoader.removedOnBranch(manager, name);
     },
   });
-  const prompts = new modules.registeredServers.HostPromptRegistry(pi, () => session.currentState);
+  const prompts = new modules.registeredServers.HostPromptRegistry(
+    pi,
+    () => session.currentState,
+    (ctx) => host.syncWorkingDirectory(ctx),
+  );
   const workingSession = new modules.workingSession.WorkingSessionCoordinator();
   const skillsTracker = new modules.skillsStore.HostSkillsTracker();
   const serversPrompt = new modules.serversPrompt.McpServersPromptState();

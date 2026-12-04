@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import type { ConnectOptions, RequestOptions, Transport } from "@modelcontextprotocol/client";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ManagedClient } from "./connection-runtime.ts";
@@ -27,7 +28,7 @@ import {
   resolveConfigPath,
   resolveServerUrl,
 } from "./utils.ts";
-import { throwIfAborted } from "./abort.ts";
+import { getAbortError, throwIfAborted } from "./abort.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import {
   createMcpTraceWriter,
@@ -43,6 +44,7 @@ import { createHttpConnection } from "./connection-http.ts";
 import {
   attachStdioDiagnostics,
   createStdioConnection,
+  extractStdioCallbackPort,
   resolveStdioCommand,
   StdioDiagnostics,
 } from "./connection-stdio.ts";
@@ -63,6 +65,28 @@ import {
   ConnectionHandshake,
   loadConnectionRuntime,
 } from "./connection-handshake.ts";
+
+// In-process sessions share TCP ports. Each entry represents one holder and its FIFO waiters.
+const stdioCallbackPortQueues = new Map<number, Set<() => void>>();
+
+async function waitForStdioCallbackPort(waiters: Set<() => void>, signal?: AbortSignal) {
+  const { promise, resolve, reject } = Promise.withResolvers<undefined>();
+  const wake = () => resolve(undefined);
+  waiters.add(wake);
+  const listener = signal
+    ? addAbortListener(signal, () => {
+        if (waiters.delete(wake)) {
+          reject(getAbortError(signal));
+        }
+      })
+    : undefined;
+  try {
+    await promise;
+  } finally {
+    listener?.[Symbol.dispose]();
+  }
+}
+
 export class ConnectionFactory {
   authStorageOptions: AuthStorageOptions = {};
   oauthRuntime: McpOAuthRuntime | undefined;
@@ -162,7 +186,52 @@ export class ConnectionFactory {
     return { record: (event) => writer.write(event) };
   }
 
+  private async withStdioCallbackPortGate<T>(
+    definition: ServerDefinition,
+    signal: AbortSignal | undefined,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const port =
+      typeof definition.command === "string" && definition.command.length > 0
+        ? extractStdioCallbackPort(definition.command, definition.args ?? [])
+        : undefined;
+    if (port === undefined) {
+      return run();
+    }
+    throwIfAborted(signal);
+    const existing = stdioCallbackPortQueues.get(port);
+    const waiters = existing ?? new Set<() => void>();
+    if (existing) {
+      await waitForStdioCallbackPort(waiters, signal);
+    } else {
+      stdioCallbackPortQueues.set(port, waiters);
+    }
+    try {
+      throwIfAborted(signal);
+      return await run();
+    } finally {
+      const next = waiters.values().next().value;
+      if (next) {
+        waiters.delete(next);
+        next();
+      } else {
+        stdioCallbackPortQueues.delete(port);
+      }
+    }
+  }
+
   async create(
+    name: string,
+    definition: ServerDefinition,
+    signal?: AbortSignal,
+    requestSignal?: AbortSignal,
+  ): Promise<ServerConnection> {
+    return this.withStdioCallbackPortGate(definition, signal, () =>
+      this.createUngated(name, definition, signal, requestSignal),
+    );
+  }
+
+  private async createUngated(
     name: string,
     definition: ServerDefinition,
     signal?: AbortSignal,
@@ -248,7 +317,7 @@ class ConnectionSetup {
   private authError: Error | undefined;
   private usedPrior: CachedPriorDiscovery | undefined;
   private bypassPrior = false;
-  private readonly stderr = new StdioDiagnostics();
+  private readonly stderr: StdioDiagnostics;
 
   private readonly options: SetupOptions;
   private client: ManagedClient;
@@ -265,6 +334,9 @@ class ConnectionSetup {
       command: options.definition.command ?? "",
       args: options.definition.args ?? [],
     };
+    this.stderr = new StdioDiagnostics(
+      extractStdioCallbackPort(this.command.command, this.command.args),
+    );
   }
 
   resolveCommand(): Promise<StdioCommand> | undefined {

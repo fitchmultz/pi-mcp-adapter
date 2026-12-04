@@ -149,7 +149,7 @@ export function isProjectConfigSource(source: ConfigSourceSpec, cwd: string): bo
   return source.scope === "project" || isPathInsideProject(source.readPath, cwd);
 }
 
-function samePath(left: string, right: string): boolean {
+export function samePath(left: string, right: string): boolean {
   return resolve(left) === resolve(right) || canonicalPath(left) === canonicalPath(right);
 }
 

@@ -154,6 +154,29 @@ async function canReconnectNeedsAuth(
   return definition;
 }
 
+function refreshConnectedServer(
+  state: McpExtensionState,
+  serverName: string,
+  connection: ServerConnection,
+): void {
+  const definition = state.config.mcpServers[serverName];
+  if (
+    state.staleCachedServers?.has(serverName) === true &&
+    definition &&
+    !isServerDisabled(definition)
+  ) {
+    applyConnectionMetadata(state, {
+      serverName,
+      connection,
+      definition,
+      reason: "stale-cache-refresh",
+    });
+    return;
+  }
+  updateServerMetadata(state, serverName);
+  markKeepAliveAfterConnect(state, serverName);
+}
+
 export async function lazyConnect(
   state: McpExtensionState,
   serverName: string,
@@ -174,8 +197,7 @@ export async function lazyConnect(
       : false;
   }
   if (connection?.status === "connected") {
-    updateServerMetadata(state, serverName);
-    markKeepAliveAfterConnect(state, serverName);
+    refreshConnectedServer(state, serverName, connection);
     return true;
   }
 
