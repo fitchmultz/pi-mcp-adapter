@@ -7,9 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.76 - 2026-12-04
+
+<!-- npm-release:unreleased:start -->
+
 - Keep age-expired tool schemas for unchanged lazy servers discoverable without an eager connection; refresh them on the next connection. Discard cached metadata when the server configuration changes (MCP-224).
 - Serialize `mcp-remote` stdio handshakes sharing a positional OAuth callback port across in-process sessions, including when a queued connection is cancelled. `/mcp doctor` and OAuth startup errors report shared-port conflicts (MCP-224).
 - Use one execution directory per MCP invocation. Surface directory-owner errors and require Pi project trust for project config in a newly selected directory (MCP-224).
+
+<!-- npm-release:unreleased:end -->
+
+- fix: keep stale cached MCP schemas deferred, serialize shared callback ports, and honor active cwd (MCP-224) (#323) ([294e57c](https://github.com/fitchmultz/pi-mcp-adapter/commit/294e57c73bcdb1544d1360d837a9db1e2826e7dd))
+
+### What's Changed
+
+- fix: keep stale cached MCP schemas deferred, serialize shared callback ports, and honor active cwd (MCP-224) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/323
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.75...v8.0.76
 
 ## 8.0.75 - 2026-12-04
 
