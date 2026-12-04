@@ -1,7 +1,12 @@
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
 import type { McpAdapterHost, HostToolExecute } from "./host-contract.ts";
-import type { DirectToolSpec, McpAdapterOptions, McpConfig } from "./types.ts";
+import {
+  parseEnvDirectToolOverride,
+  type DirectToolSpec,
+  type McpAdapterOptions,
+  type McpConfig,
+} from "./types.ts";
 import {
   buildProxyDescription,
   directToolSelection,
@@ -35,10 +40,7 @@ export class McpHostTools {
   private readonly host: McpAdapterHost;
   private readonly options: McpAdapterOptions;
   private readonly envRaw = process.env.MCP_DIRECT_TOOLS;
-  private readonly envDirectToolOverride = this.envRaw
-    ?.split(",")
-    .map((value) => value.trim())
-    .filter(Boolean);
+  private readonly envDirectToolOverride = parseEnvDirectToolOverride(this.envRaw);
   private readonly withdrawals = new Map<string, () => void>();
   private readonly hidden = new Set<string>();
   private proxyToolDescription: string | null = null;

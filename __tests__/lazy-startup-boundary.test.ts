@@ -485,4 +485,54 @@ describe("lazy startup boundary (M4)", () => {
       await host.dispose();
     }
   });
+
+  it("handles transformConfig rejections during session_start without unhandledRejection or poisoning later turns", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    const { createMcpAdapter } = await import("../index.ts");
+    const host = await createLifecycleHost();
+    try {
+      const adapter = createMcpAdapter({
+        config: { mcpServers: { docs: { url: "https://docs.example.test/mcp" } } },
+        transformConfig: () => {
+          throw new Error("transform boom");
+        },
+      });
+      adapter(host.api);
+
+      await host.handlers.get("session_start")({}, { cwd: "/workspace" });
+      await nextTurn();
+      await nextTurn();
+      expect(unhandled).toEqual([]);
+      expect(host.errors).toHaveLength(1);
+      expect(host.errors[0]?.error).toContain("transform boom");
+
+      await host.handlers.emitBeforeAgentStart({ cwd: "/workspace" });
+      expect(host.errors).toHaveLength(1);
+
+      const notifications: Array<{ message: string; level: string }> = [];
+      await host.command("mcp").handler("", {
+        cwd: "/workspace",
+        hasUI: true,
+        isProjectTrusted: () => true,
+        ui: {
+          notify: (message, level = "info") => {
+            notifications.push({ message, level });
+          },
+        },
+      });
+      expect(notifications).toContainEqual({
+        message: "MCP initialization failed: transform boom",
+        level: "error",
+      });
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      await host.dispose();
+    }
+  });
 });

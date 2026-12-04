@@ -40,6 +40,7 @@ import {
 } from "./tool-result-renderer.ts";
 import {
   getServerPrefix,
+  parseEnvDirectToolOverride,
   resolveToolPrefix,
   type McpAdapterOptions,
   type McpConfig,
@@ -121,10 +122,7 @@ export class McpHostRuntime implements McpAdapterHost {
   private readonly activeSaveSignals = new Set<AbortSignal>();
   private readonly deferredSaveActions = new Set<DeferredSaveAction>();
   private readonly envRaw = process.env.MCP_DIRECT_TOOLS;
-  private readonly envDirectToolOverride = this.envRaw
-    ?.split(",")
-    .map((v) => v.trim())
-    .filter(Boolean);
+  private readonly envDirectToolOverride = parseEnvDirectToolOverride(this.envRaw);
   private startupGatewayTool: ToolDefinition<
     TUnsafe<Record<string, unknown>>,
     Record<string, unknown>
@@ -311,14 +309,22 @@ export class McpHostRuntime implements McpAdapterHost {
     }
   }
 
+  private trackSessionStart(started: Promise<void>): Promise<void> {
+    this.startSessionPromise = started;
+    void started.catch(() => {
+      if (this.startSessionPromise === started) {
+        this.startSessionPromise = null;
+      }
+    });
+    return started;
+  }
+
   private async ensureBeforeAgentSession(ctx: ExtensionContext): Promise<void> {
     if (this.startSessionPromise) {
       await this.awaitInFlightSessionStart();
     }
     if (!this.isSessionStarted()) {
-      const started = this.startSession(ctx, this.directToolsFrozen);
-      this.startSessionPromise = started;
-      await started;
+      await this.trackSessionStart(this.startSession(ctx, this.directToolsFrozen));
     }
     if (
       this.isSessionStarted() &&
@@ -336,9 +342,7 @@ export class McpHostRuntime implements McpAdapterHost {
       this.services?.serversPrompt.clearSurfaced();
       this.services?.skillsTracker.reset();
       this.settlePinsOrDefer();
-      const started = this.startSession(ctx, false, event);
-      this.startSessionPromise = started;
-      return started;
+      return this.trackSessionStart(this.startSession(ctx, false, event));
     });
     this.pi.on("resources_discover", async (_event, ctx) => {
       const { services } = await this.ensureModulesAndServices();
@@ -714,6 +718,7 @@ export class McpHostRuntime implements McpAdapterHost {
       sessionStartEvent,
     });
     const waitBootstrap = bootstrap.then(() => undefined);
+    void waitBootstrap.catch(() => undefined);
     this.bootstrapPromise = waitBootstrap;
     let initialization: Promise<void> | undefined;
     try {

@@ -5,21 +5,21 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { TUnsafe } from "typebox";
-import type * as ConfigMod from "./config.ts";
-import type * as HostRegisteredServersMod from "./host-registered-servers.ts";
-import type * as HostSessionMod from "./host-session.ts";
-import type * as HostStateCleanupMod from "./host-state-cleanup.ts";
-import type * as HostToolsMod from "./host-tools.ts";
-import type * as HostWorkingSessionMod from "./host-working-session.ts";
-import type * as Init from "./init.ts";
-import type * as OAuthRuntimeMod from "./mcp-oauth-runtime.ts";
-import type * as ServersPromptMod from "./mcp-servers-prompt.ts";
-import type * as SkillsReloadMod from "./mcp-skills-reload.ts";
-import type * as SkillsStoreMod from "./mcp-skills-store.ts";
-import type * as MetadataCacheMod from "./metadata-cache.ts";
-import type * as RuntimeOwnerMod from "./runtime-owner.ts";
-import type * as ToolLoaderMod from "./tool-loader.ts";
-import type * as UiSessionEventsMod from "./ui-session-events.ts";
+import * as ConfigMod from "./config.ts";
+import * as HostRegisteredServersMod from "./host-registered-servers.ts";
+import * as HostSessionMod from "./host-session.ts";
+import * as HostStateCleanupMod from "./host-state-cleanup.ts";
+import * as HostToolsMod from "./host-tools.ts";
+import * as HostWorkingSessionMod from "./host-working-session.ts";
+import * as Init from "./init.ts";
+import * as OAuthRuntimeMod from "./mcp-oauth-runtime.ts";
+import * as ServersPromptMod from "./mcp-servers-prompt.ts";
+import * as SkillsReloadMod from "./mcp-skills-reload.ts";
+import * as SkillsStoreMod from "./mcp-skills-store.ts";
+import * as MetadataCacheMod from "./metadata-cache.ts";
+import * as RuntimeOwnerMod from "./runtime-owner.ts";
+import * as ToolLoaderMod from "./tool-loader.ts";
+import * as UiSessionEventsMod from "./ui-session-events.ts";
 import type { LiveServerToggleResult, McpAdapterHost } from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type McpAdapterOptions, type McpConfig } from "./types.ts";
@@ -427,63 +427,30 @@ export interface LoadedHostModules {
   readonly init: typeof Init;
 }
 
-export async function loadHostModules(): Promise<LoadedHostModules> {
-  const [
-    config,
-    metadataCache,
-    runtimeOwner,
-    oauthRuntime,
-    registeredServers,
-    stateCleanup,
-    hostSession,
-    toolLoader,
-    hostTools,
-    serversPrompt,
-    skillsReload,
-    skillsStore,
-    workingSession,
-    uiSessionEvents,
-    init,
-  ] = await Promise.all([
-    import("./config.ts"),
-    import("./metadata-cache.ts"),
-    import("./runtime-owner.ts"),
-    import("./mcp-oauth-runtime.ts"),
-    import("./host-registered-servers.ts"),
-    import("./host-state-cleanup.ts"),
-    import("./host-session.ts"),
-    import("./tool-loader.ts"),
-    import("./host-tools.ts"),
-    import("./mcp-servers-prompt.ts"),
-    import("./mcp-skills-reload.ts"),
-    import("./mcp-skills-store.ts"),
-    import("./host-working-session.ts"),
-    import("./ui-session-events.ts"),
-    import("./init.ts"),
-  ]);
-  return {
-    config,
-    metadataCache,
-    runtimeOwner,
-    oauthRuntime,
-    registeredServers,
+export function loadHostModules(): Promise<LoadedHostModules> {
+  return Promise.resolve({
+    config: ConfigMod,
+    metadataCache: MetadataCacheMod,
+    runtimeOwner: RuntimeOwnerMod,
+    oauthRuntime: OAuthRuntimeMod,
+    registeredServers: HostRegisteredServersMod,
     liveToggle: {
       createHostServices,
       runLiveSessionReconcile,
       applyLiveServerDisabledToggle,
       launchHostInitialization,
     },
-    stateCleanup,
-    hostSession,
-    toolLoader,
-    hostTools,
-    serversPrompt,
-    skillsReload,
-    skillsStore,
-    workingSession,
-    uiSessionEvents,
-    init,
-  };
+    stateCleanup: HostStateCleanupMod,
+    hostSession: HostSessionMod,
+    toolLoader: ToolLoaderMod,
+    hostTools: HostToolsMod,
+    serversPrompt: ServersPromptMod,
+    skillsReload: SkillsReloadMod,
+    skillsStore: SkillsStoreMod,
+    workingSession: HostWorkingSessionMod,
+    uiSessionEvents: UiSessionEventsMod,
+    init: Init,
+  });
 }
 
 export interface HostRuntimeServices {
@@ -726,6 +693,95 @@ function resolveBootstrapConfig(input: {
   };
 }
 
+function recordBootstrapFailure(
+  session: HostSession,
+  owner: McpRuntimeOwner,
+  generation: number,
+  error: unknown,
+): void {
+  if (session.owns(owner, generation)) {
+    session.fail(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function runOwnedBootstrap(input: {
+  readonly host: HostBootstrapContext;
+  readonly owner: McpRuntimeOwner;
+  readonly oauthRuntime: McpOAuthRuntime;
+  readonly generation: number;
+  readonly reloadedSkills: ReloadedServerSkills | undefined;
+  readonly snap: ReturnType<HostBootstrapContext["getSnapshot"]>;
+}): Promise<{ readonly initialization: Promise<void> | undefined }> {
+  const { host, owner, oauthRuntime, generation, reloadedSkills, snap } = input;
+  const { ctx, wasFrozen, previousState, session, modules } = host;
+  await modules.stateCleanup.stopPreviousSessionForStart({
+    events: host.pi.events,
+    state: previousState,
+    owner: snap.owner,
+    oauthRuntime: snap.oauthRuntime,
+    flush: modules.init.flushMetadataCache,
+  });
+  if (!host.isCurrentStart() || !session.owns(owner, generation)) {
+    return { initialization: undefined };
+  }
+  const resolved = resolveBootstrapConfig({
+    modules,
+    pi: host.pi,
+    ctx,
+    options: host.options,
+    sessionConfig: host.sessionConfig,
+    wasFrozen,
+    previous: {
+      config: snap.config,
+      configPath: snap.configPath,
+      cacheEnabled: snap.cacheEnabled,
+    },
+  });
+  host.applyPatch({
+    config: resolved.config,
+    configPath: resolved.configPath,
+    runtimeCacheEnabled: resolved.cacheEnabled,
+    directToolsFrozen: resolved.directToolsFrozen,
+  });
+  host.syncCachedPrompts(resolved.config, resolved.cacheEnabled);
+  if (!resolved.directToolsFrozen) {
+    host.syncCatalog(resolved.config, resolved.loaded);
+  }
+  if (!host.isCurrentStart() || !session.owns(owner, generation)) {
+    return { initialization: undefined };
+  }
+  const initialization = launchHostInitialization({
+    init: modules.init,
+    ctx,
+    owner,
+    oauthRuntime,
+    runtimeConfig: resolved.config,
+    generation,
+    reloadedSkills,
+    pi: host.pi,
+    session,
+    configPath: resolved.configPath,
+    programmaticConfig: host.programmaticConfig,
+    options: host.options,
+    isFrozen: host.isFrozen,
+    markFrozen: () => host.applyPatch({ directToolsFrozen: true }),
+    syncPrompts: host.syncPrompts,
+    syncSkills: host.syncSkills,
+    syncTools: host.syncTools,
+    syncDeferred: host.syncDeferred,
+  });
+  return {
+    initialization: modules.stateCleanup.shouldAwaitDirectToolBootstrap({
+      envRaw: host.envRaw,
+      envDirectToolOverride: host.envDirectToolOverride,
+      config: resolved.config,
+      cache: resolved.loaded,
+    })
+      ? initialization
+      : undefined,
+  };
+}
+
 export async function bootstrapHostSession(
   input: HostBootstrapContext,
 ): Promise<{ readonly initialization: Promise<void> | undefined }> {
@@ -738,68 +794,18 @@ export async function bootstrapHostSession(
   const owner = modules.runtimeOwner.createMcpRuntimeOwner();
   const oauthRuntime = modules.oauthRuntime.createOAuthRuntime(owner.signal);
   const generation = session.begin(owner);
-  input.applyPatch({ directToolsFrozen: wasFrozen, oauthRuntime });
-  await modules.stateCleanup.stopPreviousSessionForStart({
-    events: input.pi.events,
-    state: previousState,
-    owner: snap.owner,
-    oauthRuntime: snap.oauthRuntime,
-    flush: modules.init.flushMetadataCache,
-  });
-  if (!input.isCurrentStart() || !session.owns(owner, generation)) {
-    return { initialization: undefined };
+  input.applyPatch({ runtimeCwd: ctx.cwd, directToolsFrozen: wasFrozen, oauthRuntime });
+  try {
+    return await runOwnedBootstrap({
+      host: input,
+      owner,
+      oauthRuntime,
+      generation,
+      reloadedSkills,
+      snap,
+    });
+  } catch (error) {
+    recordBootstrapFailure(session, owner, generation, error);
+    throw error;
   }
-  const resolved = resolveBootstrapConfig({
-    modules,
-    pi: input.pi,
-    ctx,
-    options: input.options,
-    sessionConfig: input.sessionConfig,
-    wasFrozen,
-    previous: { config: snap.config, configPath: snap.configPath, cacheEnabled: snap.cacheEnabled },
-  });
-  input.applyPatch({
-    config: resolved.config,
-    configPath: resolved.configPath,
-    runtimeCacheEnabled: resolved.cacheEnabled,
-    directToolsFrozen: resolved.directToolsFrozen,
-  });
-  input.syncCachedPrompts(resolved.config, resolved.cacheEnabled);
-  if (!resolved.directToolsFrozen) {
-    input.syncCatalog(resolved.config, resolved.loaded);
-  }
-  if (!input.isCurrentStart() || !session.owns(owner, generation)) {
-    return { initialization: undefined };
-  }
-  input.applyPatch({ runtimeCwd: ctx.cwd });
-  const initialization = launchHostInitialization({
-    init: modules.init,
-    ctx,
-    owner,
-    oauthRuntime,
-    runtimeConfig: resolved.config,
-    generation,
-    reloadedSkills,
-    pi: input.pi,
-    session,
-    configPath: resolved.configPath,
-    programmaticConfig: input.programmaticConfig,
-    options: input.options,
-    isFrozen: input.isFrozen,
-    markFrozen: () => input.applyPatch({ directToolsFrozen: true }),
-    syncPrompts: input.syncPrompts,
-    syncSkills: input.syncSkills,
-    syncTools: input.syncTools,
-    syncDeferred: input.syncDeferred,
-  });
-  return {
-    initialization: modules.stateCleanup.shouldAwaitDirectToolBootstrap({
-      envRaw: input.envRaw,
-      envDirectToolOverride: input.envDirectToolOverride,
-      config: resolved.config,
-      cache: resolved.loaded,
-    })
-      ? initialization
-      : undefined,
-  };
 }

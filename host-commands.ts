@@ -3,7 +3,7 @@ import type {
   ExtensionCommandContext,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import type { AutocompleteItem, fuzzyFilter as FuzzyFilterType } from "@earendil-works/pi-tui";
+import { fuzzyFilter, type AutocompleteItem } from "@earendil-works/pi-tui";
 import type * as CommandsMod from "./commands.ts";
 import type { McpExtensionState } from "./state.ts";
 import type {
@@ -52,13 +52,7 @@ type Command = {
   target: string | undefined;
 };
 
-type FuzzyFilterFn = typeof FuzzyFilterType;
-
-function fuzzyCompletions(
-  fuzzyFilter: FuzzyFilterFn,
-  items: AutocompleteItem[],
-  query: string,
-): AutocompleteItem[] | null {
+function fuzzyCompletions(items: AutocompleteItem[], query: string): AutocompleteItem[] | null {
   const matches = fuzzyFilter(items, query, (item) => item.label);
   return matches.length > 0 ? matches : null;
 }
@@ -121,8 +115,7 @@ export class McpHostCommands {
     const normalized = prefix.trimStart();
     const match = normalized.match(/^(\S+)\s+(.*)$/);
     if (!match) {
-      const { fuzzyFilter } = await import("@earendil-works/pi-tui");
-      return fuzzyCompletions(fuzzyFilter, MCP_SUBCOMMANDS, normalized);
+      return fuzzyCompletions(MCP_SUBCOMMANDS, normalized);
     }
     const [, subcommand, query] = match;
     const state = this.host.state;
@@ -134,8 +127,7 @@ export class McpHostCommands {
     ) {
       return null;
     }
-    const [{ fuzzyFilter }, { isServerDisabled }, { hasServerUrl }] = await Promise.all([
-      import("@earendil-works/pi-tui"),
+    const [{ isServerDisabled }, { hasServerUrl }] = await Promise.all([
       import("./types.ts"),
       import("./utils.ts"),
     ]);
@@ -150,7 +142,7 @@ export class McpHostCommands {
         return true;
       })
       .map(([name]) => ({ value: `${subcommand} ${name}`, label: name }));
-    return fuzzyCompletions(fuzzyFilter, servers, query.trimStart());
+    return fuzzyCompletions(servers, query.trimStart());
   }
 
   private async completeAuth(prefix: string): Promise<AutocompleteItem[] | null> {
@@ -158,8 +150,7 @@ export class McpHostCommands {
     if (!state) {
       return null;
     }
-    const [{ fuzzyFilter }, { authEligibility }, { resolveServerUrl }] = await Promise.all([
-      import("@earendil-works/pi-tui"),
+    const [{ authEligibility }, { resolveServerUrl }] = await Promise.all([
       import("./mcp-auth-commands.ts"),
       import("./utils.ts"),
     ]);
@@ -175,7 +166,7 @@ export class McpHostCommands {
         ...(host === undefined ? {} : { description: host }),
       });
     }
-    return fuzzyCompletions(fuzzyFilter, servers, prefix.trimStart());
+    return fuzzyCompletions(servers, prefix.trimStart());
   }
 
   private async execute(args: string, original: ExtensionCommandContext): Promise<void> {
