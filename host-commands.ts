@@ -3,15 +3,15 @@ import type {
   ExtensionCommandContext,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { fuzzyFilter, type AutocompleteItem } from "@earendil-works/pi-tui";
+import type { AutocompleteItem, fuzzyFilter as FuzzyFilterType } from "@earendil-works/pi-tui";
+import type * as CommandsMod from "./commands.ts";
 import type { McpExtensionState } from "./state.ts";
-import { isBuiltinMcpActive, nativePiConfigOptions, type McpAdapterHost } from "./host-contract.ts";
-import * as commands from "./commands.ts";
-import { createOwnedUi, type McpRuntimeOwner } from "./runtime-owner.ts";
-import { writeProjectServerDisabledOverride } from "./config.ts";
-import { authEligibility } from "./mcp-auth-commands.ts";
-import { isServerDisabled, type ServerEntry } from "./types.ts";
-import { hasServerUrl, resolveServerUrl } from "./utils.ts";
+import type {
+  McpAdapterHost,
+  nativePiConfigOptions as NativePiConfigOptionsType,
+} from "./host-contract.ts";
+import type { createOwnedUi as CreateOwnedUiType, McpRuntimeOwner } from "./runtime-owner.ts";
+import type { ServerEntry } from "./types.ts";
 
 const MCP_SUBCOMMANDS: AutocompleteItem[] = [
   { value: "reconnect", label: "reconnect", description: "Reconnect servers" },
@@ -52,12 +52,22 @@ type Command = {
   target: string | undefined;
 };
 
-function fuzzyCompletions(items: AutocompleteItem[], query: string): AutocompleteItem[] | null {
+type FuzzyFilterFn = typeof FuzzyFilterType;
+
+function fuzzyCompletions(
+  fuzzyFilter: FuzzyFilterFn,
+  items: AutocompleteItem[],
+  query: string,
+): AutocompleteItem[] | null {
   const matches = fuzzyFilter(items, query, (item) => item.label);
   return matches.length > 0 ? matches : null;
 }
 
-function snapshotContext(ctx: ExtensionContext, owner: McpRuntimeOwner | null): ExtensionContext {
+function snapshotContext(
+  ctx: ExtensionContext,
+  owner: McpRuntimeOwner | null,
+  createOwnedUi: typeof CreateOwnedUiType,
+): ExtensionContext {
   const trusted = ctx.isProjectTrusted();
   // A stopped runtime has nothing left to fence: its UI calls must not become undefined, or a
   // failed session could not even report why it failed.
@@ -70,7 +80,10 @@ function snapshotContext(ctx: ExtensionContext, owner: McpRuntimeOwner | null): 
   };
 }
 
-function configuredHost(definition: ServerEntry): string | undefined {
+function configuredHost(
+  resolveServerUrl: (definition: ServerEntry) => string | undefined,
+  definition: ServerEntry,
+): string | undefined {
   try {
     const url = resolveServerUrl(definition);
     if (url === undefined) {
@@ -104,11 +117,12 @@ export class McpHostCommands {
     });
   }
 
-  private complete(prefix: string): AutocompleteItem[] | null {
+  private async complete(prefix: string): Promise<AutocompleteItem[] | null> {
     const normalized = prefix.trimStart();
     const match = normalized.match(/^(\S+)\s+(.*)$/);
     if (!match) {
-      return fuzzyCompletions(MCP_SUBCOMMANDS, normalized);
+      const { fuzzyFilter } = await import("@earendil-works/pi-tui");
+      return fuzzyCompletions(fuzzyFilter, MCP_SUBCOMMANDS, normalized);
     }
     const [, subcommand, query] = match;
     const state = this.host.state;
@@ -120,6 +134,11 @@ export class McpHostCommands {
     ) {
       return null;
     }
+    const [{ fuzzyFilter }, { isServerDisabled }, { hasServerUrl }] = await Promise.all([
+      import("@earendil-works/pi-tui"),
+      import("./types.ts"),
+      import("./utils.ts"),
+    ]);
     const servers = Object.entries(state.config.mcpServers)
       .filter(([, definition]) => {
         if (subcommand === "reconnect" || subcommand === "tools") {
@@ -131,32 +150,42 @@ export class McpHostCommands {
         return true;
       })
       .map(([name]) => ({ value: `${subcommand} ${name}`, label: name }));
-    return fuzzyCompletions(servers, query.trimStart());
+    return fuzzyCompletions(fuzzyFilter, servers, query.trimStart());
   }
 
-  private completeAuth(prefix: string): AutocompleteItem[] | null {
+  private async completeAuth(prefix: string): Promise<AutocompleteItem[] | null> {
     const state = this.host.state;
     if (!state) {
       return null;
     }
+    const [{ fuzzyFilter }, { authEligibility }, { resolveServerUrl }] = await Promise.all([
+      import("@earendil-works/pi-tui"),
+      import("./mcp-auth-commands.ts"),
+      import("./utils.ts"),
+    ]);
     const servers: AutocompleteItem[] = [];
     for (const [name, definition] of Object.entries(state.config.mcpServers)) {
       if (authEligibility(definition) !== "eligible") {
         continue;
       }
-      const host = configuredHost(definition);
+      const host = configuredHost(resolveServerUrl, definition);
       servers.push({
         value: name,
         label: name,
         ...(host === undefined ? {} : { description: host }),
       });
     }
-    return fuzzyCompletions(servers, prefix.trimStart());
+    return fuzzyCompletions(fuzzyFilter, servers, prefix.trimStart());
   }
 
   private async execute(args: string, original: ExtensionCommandContext): Promise<void> {
+    const [{ createOwnedUi }, commands, { nativePiConfigOptions }] = await Promise.all([
+      import("./runtime-owner.ts"),
+      import("./commands.ts"),
+      import("./host-contract.ts"),
+    ]);
     const owner = this.host.owner;
-    const ctx = snapshotContext(original, owner);
+    const ctx = snapshotContext(original, owner, createOwnedUi);
     await this.host.syncWorkingDirectory(ctx);
     const activeOwner = this.host.owner;
     const state = await this.host.ensureCommandState(activeOwner, ctx);
@@ -176,7 +205,7 @@ export class McpHostCommands {
     };
     switch (subcommand) {
       case "":
-        await this.status(command);
+        await this.status(command, commands);
         break;
       case "status":
         await commands.showStatus(state, ctx);
@@ -199,10 +228,10 @@ export class McpHostCommands {
         await commands.showPrompts(state, ctx);
         break;
       case "setup":
-        await this.setup(command);
+        await this.setup(command, commands);
         break;
       case "logout":
-        await this.logout(command);
+        await this.logout(command, commands);
         break;
       case "disable":
       case "enable":
@@ -228,7 +257,10 @@ export class McpHostCommands {
     }
   }
 
-  private async setup({ state, ctx, owner, original }: Command): Promise<void> {
+  private async setup(
+    { state, ctx, owner, original }: Command,
+    commands: typeof CommandsMod,
+  ): Promise<void> {
     owner?.throwIfInactive();
     if (!ctx.hasUI) {
       return;
@@ -254,7 +286,10 @@ export class McpHostCommands {
     }
   }
 
-  private async logout({ state, ctx, owner, rest }: Command): Promise<void> {
+  private async logout(
+    { state, ctx, owner, rest }: Command,
+    commands: typeof CommandsMod,
+  ): Promise<void> {
     if (rest.length === 0) {
       this.notify(ctx, "Usage: /mcp logout <server>", "error");
       return;
@@ -273,10 +308,10 @@ export class McpHostCommands {
     }
   }
 
-  private disabledOverrideTarget():
-    | string
-    | { readonly path?: string | undefined; readonly includeNativePi?: boolean }
-    | undefined {
+  private async disabledOverrideTarget(): Promise<
+    string | { readonly path?: string | undefined; readonly includeNativePi?: boolean } | undefined
+  > {
+    const { isBuiltinMcpActive } = await import("./host-contract.ts");
     return isBuiltinMcpActive(this.pi)
       ? { path: this.host.configPath, includeNativePi: false }
       : this.host.configPath;
@@ -312,12 +347,11 @@ export class McpHostCommands {
       return;
     }
     owner?.throwIfInactive();
-    const result = writeProjectServerDisabledOverride(
+    const [{ writeProjectServerDisabledOverride }, target] = await Promise.all([
+      import("./config.ts"),
       this.disabledOverrideTarget(),
-      ctx.cwd,
-      rest,
-      disabled,
-    );
+    ]);
+    const result = writeProjectServerDisabledOverride(target, ctx.cwd, rest, disabled);
     const live = await this.host.setServerDisabled(rest, disabled, ctx);
     owner?.throwIfInactive();
     this.notifyDisabledOutcome(ctx, { server: rest, disabled, persisted: result, live });
@@ -386,7 +420,10 @@ export class McpHostCommands {
     this.notify(ctx, "MCP reload is unavailable in this host context.", "warning");
   }
 
-  private async status({ state, ctx, owner, original }: Command): Promise<void> {
+  private async status(
+    { state, ctx, owner, original }: Command,
+    commands: typeof CommandsMod,
+  ): Promise<void> {
     if (!ctx.hasUI) {
       await commands.showStatus(state, ctx);
       return;
@@ -416,10 +453,38 @@ export class McpHostCommands {
     }
   }
 
+  private async openAuthPanel(
+    state: McpExtensionState,
+    ctx: ExtensionContext,
+    commands: typeof CommandsMod,
+    nativePiConfigOptions: typeof NativePiConfigOptionsType,
+  ): Promise<void> {
+    if (this.host.programmaticConfig) {
+      ctx.ui.notify(
+        "Use /mcp-auth <server> to authenticate a server from the in-memory SDK config.",
+        "info",
+      );
+      return;
+    }
+    const authPanelOptions = nativePiConfigOptions(this.pi);
+    if (authPanelOptions) {
+      await commands.openMcpAuthPanel(state, ctx, this.host.configPath, authPanelOptions);
+      return;
+    }
+    await commands.openMcpAuthPanel(state, ctx, this.host.configPath);
+  }
+
   private async authenticate(args: string, original: ExtensionCommandContext): Promise<void> {
-    const owner = this.host.owner;
-    const ctx = snapshotContext(original, owner);
     const serverName = args.trim();
+    if (serverName.length === 0 && !original.hasUI) {
+      return;
+    }
+    const [{ createOwnedUi }, commands, { nativePiConfigOptions }] = await Promise.all([
+      import("./runtime-owner.ts"),
+      import("./commands.ts"),
+      import("./host-contract.ts"),
+    ]);
+    const ctx = snapshotContext(original, this.host.owner, createOwnedUi);
     if (serverName.length === 0 && !ctx.hasUI) {
       return;
     }
@@ -430,19 +495,7 @@ export class McpHostCommands {
       return;
     }
     if (serverName.length === 0) {
-      if (this.host.programmaticConfig) {
-        ctx.ui.notify(
-          "Use /mcp-auth <server> to authenticate a server from the in-memory SDK config.",
-          "info",
-        );
-        return;
-      }
-      const authPanelOptions = nativePiConfigOptions(this.pi);
-      if (authPanelOptions) {
-        await commands.openMcpAuthPanel(state, ctx, this.host.configPath, authPanelOptions);
-      } else {
-        await commands.openMcpAuthPanel(state, ctx, this.host.configPath);
-      }
+      await this.openAuthPanel(state, ctx, commands, nativePiConfigOptions);
       return;
     }
     const result = await commands.authenticateServer({

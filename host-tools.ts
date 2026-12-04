@@ -12,11 +12,23 @@ import {
   reconstructToolMetadata,
   type MetadataCache,
 } from "./metadata-cache.ts";
+import { abortable, throwIfAborted } from "./abort.ts";
 import { toolErrorOverride } from "./error-signal.ts";
 import { mcpReadPageSchema, mcpScriptOutputSchema } from "./mcp-script-output.ts";
 import { renderMcpToolResult, renderMcpProxyToolCall } from "./tool-result-renderer.ts";
 import { gatewayParameters, prepareGatewayArguments } from "./gateway-arguments.ts";
-import { executeGateway } from "./host-gateway.ts";
+
+async function executeGateway(
+  pi: ExtensionAPI,
+  host: McpAdapterHost,
+  options: McpAdapterOptions,
+  args: Parameters<HostToolExecute<Record<string, unknown>>>,
+) {
+  const [, , signal] = args;
+  throwIfAborted(signal);
+  const gateway = await abortable(import("./host-gateway.ts"), signal);
+  return gateway.executeGateway(pi, host, options, args);
+}
 
 export class McpHostTools {
   private readonly pi: ExtensionAPI;
@@ -35,6 +47,17 @@ export class McpHostTools {
     this.pi = pi;
     this.host = host;
     this.options = options;
+  }
+
+  adoptStartupGateway(
+    startupDefinition: ToolDefinition<TSchema, Record<string, unknown>>,
+    description: string,
+  ): void {
+    this.withdrawals.set(startupDefinition.name, () =>
+      this.pi.registerTool({ ...startupDefinition, exposure: "hidden" }),
+    );
+    this.hidden.delete(startupDefinition.name);
+    this.proxyToolDescription = description;
   }
 
   private registerHostTool<TParams extends TSchema, TDetails>(

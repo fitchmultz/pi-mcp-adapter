@@ -1,7 +1,21 @@
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { asObjectRecord } from "./mcp-output-values.ts";
-import { MAX_PAGE_SIZE, MAX_TOOL_NAME_LENGTH } from "./search-ranking.ts";
+import { MAX_PAGE_SIZE, MAX_TOOL_NAME_LENGTH, isServerDisabled, type McpConfig } from "./types.ts";
+
+export function buildProxyDescription(config: McpConfig): string {
+  const servers = Object.entries(config.mcpServers)
+    .filter(([, definition]) => !isServerDisabled(definition))
+    .map(([name]) => name)
+    .sort();
+  return [
+    "MCP gateway. Typed MCP tools are separate Pi tools: tool_search loads them and codemode can call them directly.",
+    `Configured servers: ${servers.length > 0 ? servers.join(", ") : "none"}. Catalog discovery is lazy.`,
+    "Actions: status; list/search/describe; call (tool,args,server?); connect (server); instructions (server); resources (server); read-resource (server,uri); prompts (server?); get-prompt (server,prompt,args?); read-result (ref,path?,fields?,offset?,limit?,readAll?); auth-start/auth-complete (server,args?); ui-messages.",
+    "Use call when a discovered direct tool is unavailable in this host. read-result reads a retained response without repeating the remote operation.",
+    'In codemode, set format: "structured" on call and read-result for provider data, retained refs, and readback pages without display notices (add readAll: true on read-result to return the full selection in one call).',
+  ].join("\n");
+}
 
 const actions = [
   "status",
