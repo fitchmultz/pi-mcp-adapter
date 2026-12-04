@@ -7,10 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.74 - 2026-12-04
+
+<!-- npm-release:unreleased:start -->
+
 - Match Pi 1.8.0's native MCP protocol choices. Native stdio `auto` starts with `initialize` in one process instead of spawning a probe.
 - Use Shift+Backspace to delete a character in MCP panel name and description searches.
 
 - Require Pi 1.8.0 or later, and record MCP `sampling/createMessage` model usage on the active session through `pi.appendUsage()` (`kind: "mcp_sampling"`, `note: serverName`) (PEA-241).
+
+<!-- npm-release:unreleased:end -->
+
+- fix: anchor keep-alive and idle deadlines across unrelated connection changes (#311) ([3520947](https://github.com/fitchmultz/pi-mcp-adapter/commit/35209477985cda3474e02d4fc5a9031d63373853))
+
+### What's Changed
+
+- fix: anchor keep-alive and idle deadlines across unrelated connection changes by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/311
+- Render non-duplicate structuredContent inline and spill via output guard (MCP-220) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/312
+- Simplify structuredContent JSON deduplication (MCP-220) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/313
+- Adopt Pi 1.8.0 keys and MCP protocol selection (PEA-241) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/314
+- fix: preserve outputSchema boundaries and RFC 6749-encode OAuth basic credentials (MCP-221) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/315
+- fix: unwrap JSON-in-text for read-result fields/pointers and preserve escaped \= in prompt args (MCP-222) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/316
+- fix: keep wildcard pi-tui peer, call appendUsage directly, and delete full graphemes (PEA-241) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/317
+- refactor: use pi-tui Input and Focusable in McpPanel (PEA-241) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/318
+- refactor: use URLSearchParams in OAuth basic auth and align result schema relocation (MCP-221) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/319
+- ci: standardize fleet automation refs and Node tooling by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/320
+- perf: defer heavy MCP SDK, OAuth, search, and runtime modules past cold startup (MCP-223) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/321
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.73...v8.0.74
 
 ## 8.0.73 - 2026-12-02
 
