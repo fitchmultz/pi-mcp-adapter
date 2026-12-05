@@ -1,125 +1,21 @@
-import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { abortable } from "./abort.ts";
 import { isStringArray } from "./config-validation.ts";
 import type { HostSession } from "./host-session.ts";
 import { lazyConnect } from "./init-status.ts";
 import { hasAnyPendingAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
-import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
 import { computeSafeServerHash } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
-import { getDeferredBranch } from "./tool-loader.ts";
-import type { CatalogBinding, CatalogReservations, Selection } from "./tool-loader-catalog.ts";
+import {
+  branchToolOwners,
+  SAVED_TOOL_OWNERS_ENTRY,
+  type OwnerEvidence,
+  type SavedToolOwner,
+} from "./saved-mcp-tool-owners.ts";
+import type { CatalogBinding, CatalogReservations } from "./tool-loader-catalog.ts";
 import { getBaseToolName } from "./tool-metadata.ts";
 import { disambiguateToolName } from "./tool-names.ts";
 import { isServerDisabled, type McpConfig } from "./types.ts";
-
-const SAVED_TOOL_OWNERS_ENTRY = "mcp-adapter:saved-tool-owners/v1";
-type SavedToolOwner = Selection & { name: string; configHash: string };
-type OwnerEvidence =
-  | ({ kind: "saved" } & SavedToolOwner)
-  | ({ kind: "legacy" } & Selection)
-  | { kind: "conflict" };
-type BranchMessage = Extract<SessionEntry, { type: "message" }>["message"];
-type LegacyResult = Extract<BranchMessage, { role: "toolResult" }>;
-type OwnerScan = {
-  readonly names: ReadonlySet<string>;
-  readonly owners: Map<string, OwnerEvidence>;
-  readonly calls: Map<string, string>;
-};
-
-function parseSavedToolOwner(value: unknown): SavedToolOwner | undefined {
-  const record = asObjectRecord(value);
-  if (!record) {
-    return;
-  }
-  const { name, server, tool, configHash } = record;
-  return typeof name === "string" &&
-    typeof server === "string" &&
-    typeof tool === "string" &&
-    typeof configHash === "string"
-    ? { name, server, tool, configHash }
-    : undefined;
-}
-
-function recordSavedOwners(scan: OwnerScan, data: unknown): void {
-  if (!isUnknownArray(data)) {
-    return;
-  }
-  const saved = Array.from(data, parseSavedToolOwner);
-  if (!saved.every((owner) => owner !== undefined)) {
-    return;
-  }
-  for (const owner of saved) {
-    if (scan.names.has(owner.name)) {
-      scan.owners.set(owner.name, { kind: "saved", ...owner });
-    }
-  }
-}
-
-function resultToolSelection(details: unknown): Selection | undefined {
-  const record = asObjectRecord(details);
-  // Direct adapter results author `server`/`tool` themselves; remote data sits under mcpResult.
-  return record &&
-    typeof record.server === "string" &&
-    typeof record.tool === "string" &&
-    record.mode === undefined &&
-    asObjectRecord(record.mcpResult)
-    ? { server: record.server, tool: record.tool }
-    : undefined;
-}
-
-function recordLegacyResult(scan: OwnerScan, message: LegacyResult): void {
-  const name = scan.calls.get(message.toolCallId);
-  scan.calls.delete(message.toolCallId);
-  if (name === undefined || name !== message.toolName || message.isError) {
-    return;
-  }
-  const selection = resultToolSelection(message.details);
-  if (selection === undefined) {
-    return;
-  }
-  const previous = scan.owners.get(name);
-  if (!previous) {
-    scan.owners.set(name, { kind: "legacy", ...selection });
-  } else if (
-    previous.kind !== "conflict" &&
-    (previous.server !== selection.server || previous.tool !== selection.tool)
-  ) {
-    scan.owners.set(name, { kind: "conflict" });
-  }
-}
-
-function replayOwnerEvidence(scan: OwnerScan, message: BranchMessage): void {
-  if (message.role === "system") {
-    // A prior binding cannot attest to a later selection of the same name.
-    for (const tool of [...(message.toolsAdded ?? []), ...(message.toolsRemoved ?? [])]) {
-      scan.owners.delete(tool.name);
-    }
-  } else if (message.role === "assistant") {
-    for (const block of message.content) {
-      if (block.type === "toolCall" && scan.names.has(block.name)) {
-        scan.calls.set(block.id, block.name);
-      }
-    }
-  } else if (message.role === "toolResult") {
-    recordLegacyResult(scan, message);
-  }
-}
-
-function branchToolOwners(
-  manager: ExtensionContext["sessionManager"],
-  names: ReadonlySet<string>,
-): ReadonlyMap<string, OwnerEvidence> {
-  const scan: OwnerScan = { names, owners: new Map(), calls: new Map() };
-  for (const entry of getDeferredBranch(manager)) {
-    if (entry.type === "custom" && entry.customType === SAVED_TOOL_OWNERS_ENTRY) {
-      recordSavedOwners(scan, entry.data);
-    } else if (entry.type === "message") {
-      replayOwnerEvidence(scan, entry.message);
-    }
-  }
-  return scan.owners;
-}
 
 export function captureSavedMcpToolOwners(
   event: WorkingSessionSaveEvent,
@@ -224,6 +120,7 @@ export interface WorkingSessionReadiness {
 export interface DeferredToolSurfaceActions {
   readonly settlePins: boolean;
   readonly toolSync: boolean;
+  readonly catalogSync: boolean;
   readonly activateToolSearch: boolean;
   readonly promptSync: boolean;
 }
@@ -236,6 +133,7 @@ export class WorkingSessionCoordinator {
   private readonly activeSignals = new Set<AbortSignal>();
   private deferredSettlePins = false;
   private deferredToolSync = false;
+  private deferredCatalogSync = false;
   private deferredActivateToolSearch = false;
   private deferredPromptSync = false;
   private restoreContext: ExtensionContext | undefined;
@@ -243,12 +141,14 @@ export class WorkingSessionCoordinator {
   private savedOwners: ReadonlyMap<string, OwnerEvidence> = new Map();
   private readonly adoptedOwners = new Map<string, CatalogBinding>();
 
-  prepareRestore(ctx: ExtensionContext): void {
-    const pending = pendingMcpTools(ctx);
-    this.restoreContext = pending.length > 0 ? ctx : undefined;
-    this.restoreNames = new Set(pending);
+  prepareRestore(ctx: ExtensionContext, owners?: ReadonlyMap<string, OwnerEvidence>): void {
+    this.restoreNames = new Set([...pendingMcpTools(ctx), ...(owners?.keys() ?? [])]);
+    this.restoreContext = this.restoreNames.size > 0 ? ctx : undefined;
     this.savedOwners =
-      pending.length > 0 ? branchToolOwners(ctx.sessionManager, this.restoreNames) : new Map();
+      owners ??
+      (this.restoreNames.size > 0
+        ? branchToolOwners(ctx.sessionManager, this.restoreNames)
+        : new Map());
     this.adoptedOwners.clear();
   }
 
@@ -320,6 +220,10 @@ export class WorkingSessionCoordinator {
     this.deferredToolSync = true;
   }
 
+  deferCatalogSync(): void {
+    this.deferredCatalogSync = true;
+  }
+
   deferActivateToolSearch(): void {
     this.deferredActivateToolSearch = true;
   }
@@ -336,6 +240,7 @@ export class WorkingSessionCoordinator {
     this.adoptedOwners.clear();
     this.deferredSettlePins = false;
     this.deferredToolSync = false;
+    this.deferredCatalogSync = false;
     this.deferredActivateToolSearch = false;
     this.deferredPromptSync = false;
   }
@@ -383,16 +288,19 @@ export class WorkingSessionCoordinator {
     const actions: DeferredToolSurfaceActions = {
       settlePins: this.deferredSettlePins,
       toolSync: this.deferredToolSync,
+      catalogSync: this.deferredCatalogSync,
       activateToolSearch: this.deferredActivateToolSearch,
       promptSync: this.deferredPromptSync,
     };
     this.deferredSettlePins = false;
     this.deferredToolSync = false;
+    this.deferredCatalogSync = false;
     this.deferredActivateToolSearch = false;
     this.deferredPromptSync = false;
     if (
       actions.settlePins ||
       actions.toolSync ||
+      actions.catalogSync ||
       actions.activateToolSearch ||
       actions.promptSync
     ) {

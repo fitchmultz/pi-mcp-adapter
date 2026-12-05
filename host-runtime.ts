@@ -12,7 +12,11 @@ import type {
   HostRuntimeServices,
   LoadedHostModules,
 } from "./host-live-toggle.ts";
-import type { WorkingSessionReadiness, WorkingSessionSaveEvent } from "./host-working-session.ts";
+import type {
+  DeferredToolSurfaceActions,
+  WorkingSessionReadiness,
+  WorkingSessionSaveEvent,
+} from "./host-working-session.ts";
 import type { McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { MetadataCache } from "./metadata-cache.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
@@ -35,6 +39,7 @@ import {
 import { logger } from "./logger.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { mcpReadPageSchema, mcpScriptOutputSchema } from "./mcp-script-output.ts";
+import { registerSavedMcpToolVerifier, type OwnerEvidence } from "./saved-mcp-tool-owners.ts";
 import {
   createMcpDirectToolCallRenderer,
   renderMcpProxyToolCall,
@@ -98,7 +103,7 @@ function resolvePreSessionToolRenderers(
   return undefined;
 }
 
-type DeferredSaveAction = "settlePins" | "toolSync" | "activateToolSearch" | "promptSync";
+type DeferredSaveAction = keyof DeferredToolSurfaceActions;
 
 /**
  * Owns registrations for the host's lifetime. Pi registrations survive session
@@ -131,6 +136,7 @@ export class McpHostRuntime implements McpAdapterHost {
     Record<string, unknown>
   > | null = null;
   private sessionManager: ExtensionContext["sessionManager"] | undefined;
+  private verifiedSavedOwners: ReadonlyMap<string, OwnerEvidence> | undefined;
   /** Whether tool_search activation was decided since the last session start or tree navigation. */
   private toolSearchSettled = false;
   private hasReloadSkills = false;
@@ -157,6 +163,13 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   install(): void {
+    registerSavedMcpToolVerifier(
+      this.pi,
+      (owners) => {
+        this.verifiedSavedOwners = owners;
+      },
+      (name) => this.services?.toolLoader.ownerForTool(name),
+    );
     this.registerFallbackRenderer();
     this.pi.registerFlag("mcp-config", { description: "Path to MCP config file", type: "string" });
     this.registerEvents();
@@ -262,6 +275,7 @@ export class McpHostRuntime implements McpAdapterHost {
     const methods = {
       settlePins: () => ws.deferSettlePins(),
       toolSync: () => ws.deferToolSync(),
+      catalogSync: () => ws.deferCatalogSync(),
       activateToolSearch: () => ws.deferActivateToolSearch(),
       promptSync: () => ws.deferPromptSync(),
     };
@@ -298,6 +312,7 @@ export class McpHostRuntime implements McpAdapterHost {
               const actions = {
                 settlePins: this.deferredSaveActions.has("settlePins"),
                 toolSync: this.deferredSaveActions.has("toolSync"),
+                catalogSync: this.deferredSaveActions.has("catalogSync"),
                 activateToolSearch: this.deferredSaveActions.has("activateToolSearch"),
                 promptSync: this.deferredSaveActions.has("promptSync"),
               };
@@ -379,11 +394,16 @@ export class McpHostRuntime implements McpAdapterHost {
     // Pi restores the target branch's recorded loadout before session_tree.
     this.pi.on("session_tree", (_event, ctx) => {
       this.sessionManager = ctx.sessionManager;
-      this.services?.workingSession.prepareRestore(ctx);
+      this.services?.workingSession.prepareRestore(ctx, this.verifiedSavedOwners);
       this.toolSearchSettled = false;
       this.services?.serversPrompt.clearSurfaced();
       this.settlePinsOrDefer();
-      this.activateToolSearch();
+      if (this.directToolsFrozen) {
+        this.syncDeferredCatalog();
+        this.activateToolSearch();
+      } else {
+        this.syncToolSurface();
+      }
     });
     this.pi.on("model_select", () => {
       if (this.state && !this.directToolsFrozen) {
@@ -477,6 +497,9 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private syncDeferredCatalog(): void {
+    if (this.deferIfSaving("catalogSync")) {
+      return;
+    }
     this.services?.syncDeferredCatalog(
       this.state?.config ?? this.config,
       this.state?.metadataCacheEnabled ?? false,
@@ -490,19 +513,19 @@ export class McpHostRuntime implements McpAdapterHost {
     }
   }
 
-  private flushDeferredToolSurface(actions: {
-    readonly settlePins: boolean;
-    readonly toolSync: boolean;
-    readonly activateToolSearch: boolean;
-    readonly promptSync: boolean;
-  }): void {
+  private flushDeferredToolSurface(actions: DeferredToolSurfaceActions): void {
     if (actions.settlePins) {
       this.services?.toolLoader.settlePins();
     }
     if (actions.toolSync) {
       this.syncToolSurface();
-    } else if (actions.activateToolSearch) {
-      this.activateToolSearch();
+    } else {
+      if (actions.catalogSync) {
+        this.syncDeferredCatalog();
+      }
+      if (actions.activateToolSearch) {
+        this.activateToolSearch();
+      }
     }
     if (actions.promptSync) {
       this.syncPromptCommands();
@@ -741,7 +764,7 @@ export class McpHostRuntime implements McpAdapterHost {
       return { initialization: undefined };
     }
     if (sessionStartEvent !== undefined || previousState === null) {
-      services.workingSession.prepareRestore(ctx);
+      services.workingSession.prepareRestore(ctx, this.verifiedSavedOwners);
     }
     return services.bootstrap({
       ctx,

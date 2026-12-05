@@ -1,10 +1,10 @@
 import type {
   ExtensionAPI,
   ExtensionContext,
-  SessionEntry,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { MetadataCache } from "./metadata-cache.ts";
+import { getDeferredBranch } from "./saved-mcp-tool-owners.ts";
 import { applyResolvedToolName, getBaseToolName } from "./tool-metadata.ts";
 import type { DirectToolSpec, McpConfig, ToolMetadata } from "./types.ts";
 import {
@@ -59,14 +59,6 @@ interface ToolLoader {
   /** Server name owning a registered MCP tool name, if known. */
   serverForTool: (name: string) => string | undefined;
   ownerForTool: (name: string) => CatalogBinding | undefined;
-}
-
-type DeferredBranchManager = {
-  getBranch: (fromId?: string, options?: { images: "defer" }) => SessionEntry[];
-};
-
-export function getDeferredBranch(manager: DeferredBranchManager): SessionEntry[] {
-  return manager.getBranch(undefined, { images: "defer" });
 }
 
 /** Replays the branch's recorded tool loadout (Pi docs/session-format.md) for one tool. */
@@ -173,10 +165,10 @@ class Loader implements ToolLoader {
       ReturnType<typeof catalogDefinition>["parameters"],
       Record<string, unknown>
     > = { ...registration.definition, exposure: "hidden" };
-    this.pi.registerTool(hidden);
     if (this.ownerByName.get(registration.name)?.server === registration.server) {
       this.ownerByName.delete(registration.name);
     }
+    this.pi.registerTool(hidden);
   }
 
   private retireRenamed(
@@ -217,7 +209,7 @@ class Loader implements ToolLoader {
     const id = key(selection);
     const existing = this.registered.get(id);
     if (existing?.fingerprint === fingerprint && existing.exposure.kind !== "withdrawn") {
-      this.updateCatalogBinding(item);
+      this.refreshCatalogBinding(item, existing);
       return {};
     }
     const retired =
@@ -229,7 +221,7 @@ class Loader implements ToolLoader {
       unpinnedExposure,
       description,
     });
-    this.pi.registerTool(definition);
+    this.registerCatalogTool(item, definition);
     this.ownedToolNames.add(name);
     this.registered.set(id, {
       server: selection.server,
@@ -238,7 +230,6 @@ class Loader implements ToolLoader {
       definition,
       exposure: pinned ? { kind: "pinned" } : { kind: unpinnedExposure },
     });
-    this.updateCatalogBinding(item);
     return this.pinTransition(existing, pinned, name, retired);
   }
 
@@ -264,6 +255,34 @@ class Loader implements ToolLoader {
 
   private updateCatalogBinding(item: CatalogTool): void {
     this.ownerByName.set(item.name, { ...item.selection, configHash: item.configHash });
+  }
+
+  private registerCatalogTool(item: CatalogTool, definition: Registration["definition"]): void {
+    // Pi rechecks restored selections synchronously during registration.
+    this.updateCatalogBinding(item);
+    try {
+      this.pi.registerTool(definition);
+    } catch (error: unknown) {
+      // The old definition may still own this public name if registration failed.
+      this.ownerByName.delete(item.name);
+      throw error;
+    }
+  }
+
+  private refreshCatalogBinding(item: CatalogTool, registration: Registration): void {
+    const previousHash = this.ownerByName.get(item.name)?.configHash;
+    if (item.configHash !== undefined && item.configHash !== previousHash) {
+      const reservation = this.dependencies.savedCatalogReservations?.().get(item.name);
+      if (
+        reservation?.configHash === item.configHash &&
+        reservation.server === item.selection.server &&
+        reservation.tool === item.selection.tool
+      ) {
+        this.registerCatalogTool(item, registration.definition);
+        return;
+      }
+    }
+    this.updateCatalogBinding(item);
   }
 
   /**
@@ -422,11 +441,14 @@ class Loader implements ToolLoader {
     for (const item of resolved) {
       if (this.isFrozenRegistration(item, active)) {
         const currentOwner = this.ownerByName.get(item.name);
+        const existing = this.registered.get(key(item.selection));
         if (
+          existing?.name === item.name &&
+          existing.exposure.kind !== "withdrawn" &&
           currentOwner?.server === item.selection.server &&
           currentOwner.tool === item.selection.tool
         ) {
-          this.updateCatalogBinding(item);
+          this.refreshCatalogBinding(item, existing);
         }
       } else {
         const change = this.register(item, cache, claimed, active);
