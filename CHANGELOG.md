@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.80 - 2026-12-05
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix: eliminate metadata cache cwd misses, frozen-pin stalls, trust/OAuth friction, and read-result envelope field drops (#329) ([b7f7f13](https://github.com/fitchmultz/pi-mcp-adapter/commit/b7f7f1382a2257d1df899c0f36231c491636cb42))
+
+### What's Changed
+
+- fix: portable global stdio cache, frozen pins, change_dir trust, mcp-remote gating, and read-result fields by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/329
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.79...v8.0.80
+
 ## 8.0.79 - 2026-12-05
 
 <!-- npm-release:unreleased:start -->
