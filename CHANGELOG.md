@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.83 - 2026-12-05
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix(stdio): fail fast when mcp-remote requires interactive OAuth sign-in (#331) ([c37e9d6](https://github.com/fitchmultz/pi-mcp-adapter/commit/c37e9d6ab88403d1611c2a5afb848c148c884c83))
+
+### What's Changed
+
+- fix(stdio): fail fast when mcp-remote requires interactive OAuth sign-in by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/331
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.82...v8.0.83
+
 ## 8.0.82 - 2026-12-05
 
 <!-- npm-release:unreleased:start -->
