@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.81 - 2026-12-05
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix: surface tool_search instructions, clarify uncached servers, and warm deferred modules (MCP-232) (#330) ([bd0b78c](https://github.com/fitchmultz/pi-mcp-adapter/commit/bd0b78c06c41d967b95f8bf28da9004cb472ab00))
+
+### What's Changed
+
+- fix: surface tool_search instructions, clarify uncached servers, and warm deferred modules (MCP-232) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/330
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.80...v8.0.81
+
 ## 8.0.80 - 2026-12-05
 
 <!-- npm-release:unreleased:start -->
