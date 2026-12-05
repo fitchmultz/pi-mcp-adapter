@@ -49,7 +49,7 @@ interface ToolLoader {
     env?: string[] | null,
     registerGateways?: (pins: DirectToolSpec[]) => boolean | undefined,
   ) => DirectToolSpec[];
-  /** Refresh non-active deferred catalog tools while keeping pinned and active tools frozen. */
+  /** Refresh deferred tools and settle pins that had no verified schema when the catalog froze. */
   syncDeferred: (config: McpConfig, cache: MetadataCache | null, env?: string[] | null) => void;
   /** Whether any catalog tool is registered with deferred exposure. */
   hasDeferred: () => boolean;
@@ -148,6 +148,7 @@ class Loader implements ToolLoader {
   private readonly toolToServer = new Map<string, string>();
   /** Pins decided since the last session boundary, so a later live deselection is not undone. */
   private readonly settled = new Set<string>();
+  private pendingPinServers = new Set<string>();
   private readonly fingerprints = new WeakMap<
     ToolMetadata,
     {
@@ -398,22 +399,35 @@ class Loader implements ToolLoader {
   }
 
   private isFrozenRegistration(item: CatalogTool, active: ReadonlySet<string>): boolean {
-    if (item.pinned || active.has(item.name)) {
-      return true;
-    }
     const existing = this.registered.get(key(item.selection));
     return (
-      existing?.exposure.kind === "pinned" || (existing !== undefined && active.has(existing.name))
+      active.has(item.name) ||
+      existing?.exposure.kind === "pinned" ||
+      (existing !== undefined && active.has(existing.name))
     );
   }
 
-  private syncDeferredOnly(resolved: readonly CatalogTool[], cache: MetadataCache | null): void {
+  private syncDeferredOnly(
+    resolved: readonly CatalogTool[],
+    cache: MetadataCache | null,
+    pendingPinServers: ReadonlySet<string>,
+  ): void {
     const active = new Set(this.pi.getActiveTools());
     const available = new Set(resolved.map((item) => key(item.selection)));
     const claimed = new Set(resolved.map((item) => item.name));
     const lost = new Set<string>();
+    const firstVerified = new Set<string>();
+    for (const server of this.pendingPinServers) {
+      if (!pendingPinServers.has(server)) {
+        this.pendingPinServers.delete(server);
+        firstVerified.add(server);
+      }
+    }
     for (const item of resolved) {
-      if (!this.isFrozenRegistration(item, active)) {
+      if (
+        (!item.pinned || firstVerified.has(item.selection.server)) &&
+        !this.isFrozenRegistration(item, active)
+      ) {
         const change = this.register(item, cache, claimed, active);
         if (change.lost !== undefined) {
           lost.add(change.lost);
@@ -422,16 +436,30 @@ class Loader implements ToolLoader {
     }
     this.withdraw(available, true);
     this.deactivate(lost);
+    if (firstVerified.size > 0) {
+      this.activatePins(new Set());
+    }
     this.syncMetadataNames();
   }
 
   syncDeferred: ToolLoader["syncDeferred"] = (config, cache, env) => {
-    const specs = collectCatalog(config, cache, env, this.dependencies.getState);
-    this.syncDeferredOnly(this.resolveNames(specs), cache);
+    const { specs, pendingPinServers } = collectCatalog(
+      config,
+      cache,
+      env,
+      this.dependencies.getState,
+    );
+    this.syncDeferredOnly(this.resolveNames(specs), cache, pendingPinServers);
   };
 
   sync: ToolLoader["sync"] = (config, cache, env, registerGateways) => {
-    const specs = collectCatalog(config, cache, env, this.dependencies.getState);
+    const { specs, pendingPinServers } = collectCatalog(
+      config,
+      cache,
+      env,
+      this.dependencies.getState,
+    );
+    this.pendingPinServers = pendingPinServers;
     const resolved = this.resolveNames(specs);
     const active = new Set(this.pi.getActiveTools());
     const available = new Set(resolved.map((item) => key(item.selection)));

@@ -10,7 +10,7 @@ import {
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getAdapterPath } from "./agent-dir.ts";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
@@ -278,10 +278,37 @@ function hashServerIdentity(identity: ReturnType<typeof serverHashIdentity>): st
   return hash("sha256", stableStringify(identity), "hex");
 }
 
+function isRelativeStdioPath(value: string): boolean {
+  return (
+    !isAbsolute(value) &&
+    !URL.canParse(value) &&
+    !/^@[^/]+\/[^/]+$/.test(value) &&
+    (value === "." || value === ".." || /[\\/]|\.(?:[cm]?[jt]s|py|sh)$/i.test(value))
+  );
+}
+
+function usesPortableStdioCache(definition: ServerEntry): boolean {
+  const { command, args, cwd } = definition;
+  return (
+    typeof command === "string" &&
+    command !== "" &&
+    cwd === undefined &&
+    isGlobalServerDefinition(definition) &&
+    !isRelativeStdioPath(command) &&
+    args?.some((arg) => {
+      if (!arg.startsWith("-")) {
+        return isRelativeStdioPath(arg);
+      }
+      const equals = arg.indexOf("=");
+      return equals !== -1 && isRelativeStdioPath(arg.slice(equals + 1));
+    }) !== true
+  );
+}
+
 function currentServerHash(
   identity: ReturnType<typeof serverHashIdentity>,
   definition: ServerEntry,
-  defaultCwd: string,
+  defaultCwd: string | undefined,
 ): string {
   const currentIdentity = {
     ...identity,
@@ -299,7 +326,34 @@ export function computeServerHash(
   definition: ServerEntry,
   defaultCwd = getServerDefaultCwd(definition),
 ): string {
-  return currentServerHash(serverHashIdentity(definition), definition, defaultCwd);
+  return currentServerHash(
+    serverHashIdentity(definition),
+    definition,
+    usesPortableStdioCache(definition) ? undefined : defaultCwd,
+  );
+}
+
+function matchesServerHash(
+  configHash: string,
+  definition: ServerEntry,
+  allowGlobalLegacy: boolean,
+): boolean {
+  try {
+    const identity = serverHashIdentity(definition);
+    const defaultCwd = getServerDefaultCwd(definition);
+    const portable = usesPortableStdioCache(definition);
+    return (
+      configHash === currentServerHash(identity, definition, portable ? undefined : defaultCwd) ||
+      // Accept the previous cwd-scoped identity in its original workspace until discovery rewrites it.
+      (portable && configHash === currentServerHash(identity, definition, defaultCwd)) ||
+      (allowGlobalLegacy &&
+        isGlobalServerDefinition(definition) &&
+        // Before 8.0.76 the writer omitted both the default cwd and the protocol key.
+        configHash === hashServerIdentity(identity))
+    );
+  } catch {
+    return false;
+  }
 }
 
 function matchesServerCache(
@@ -311,22 +365,11 @@ function matchesServerCache(
     return false;
   }
   const age = Date.now() - entry.cachedAt;
-  if (age < 0 || (maxAgeMs > 0 && age > maxAgeMs)) {
-    return false;
-  }
-  try {
-    const identity = serverHashIdentity(definition);
-    return (
-      entry.configHash ===
-        currentServerHash(identity, definition, getServerDefaultCwd(definition)) ||
-      (allowGlobalLegacy &&
-        isGlobalServerDefinition(definition) &&
-        // Before 8.0.76 the writer omitted both the default cwd and the protocol key.
-        entry.configHash === hashServerIdentity(identity))
-    );
-  } catch {
-    return false;
-  }
+  return (
+    age >= 0 &&
+    (maxAgeMs <= 0 || age <= maxAgeMs) &&
+    matchesServerHash(entry.configHash, definition, allowGlobalLegacy)
+  );
 }
 
 export function isServerCacheValid(
@@ -415,12 +458,22 @@ export function getMissingConfiguredDirectToolServers(
     }
 
     const serverCache = cache?.servers[serverName];
-    if (!isServerCacheUsable(serverCache, definition)) {
+    if (!canDeferDirectToolBootstrap(serverCache, definition)) {
       missing.push(serverName);
     }
   }
 
   return missing;
+}
+
+function canDeferDirectToolBootstrap(
+  entry: ServerCacheEntry | undefined,
+  definition: ServerEntry,
+): boolean {
+  // Age-expired catalogs stay lazy. Fresh legacy metadata needs discovery to verify pins.
+  return entry !== undefined && Date.now() - entry.cachedAt > CACHE_MAX_AGE_MS
+    ? isServerCacheUsable(entry, definition)
+    : isServerCacheValid(entry, definition);
 }
 
 function selectedDirectTools(

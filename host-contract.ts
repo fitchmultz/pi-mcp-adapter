@@ -110,7 +110,7 @@ function sessionAgentDir(ctx: ExtensionContext): string {
 
 /** Resolve directory and project trust once for this invocation, including during reconciliation. */
 export function withResolvedExecutionCwd<T extends ExtensionContext>(
-  pi: Partial<Pick<ExtensionAPI, "events">> | undefined,
+  pi: Partial<Pick<ExtensionAPI, "events" | "getSettings">> | undefined,
   ctx: T,
 ): T {
   if (executionCwdSnapshot in ctx) {
@@ -119,7 +119,8 @@ export function withResolvedExecutionCwd<T extends ExtensionContext>(
   const cwd = resolveExecutionCwd(pi, ctx);
   const projectTrusted = samePath(cwd, ctx.cwd)
     ? ctx.isProjectTrusted()
-    : new ProjectTrustStore(sessionAgentDir(ctx)).get(cwd) === true;
+    : (new ProjectTrustStore(sessionAgentDir(ctx)).get(cwd) ??
+      pi?.getSettings?.().defaultProjectTrust === "always");
   // Copy descriptors without reading getters. On Fitch Pi, reading executionCwd
   // would emit another request, so use this invocation's snapshot for it too.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-032: defineProperties preserves the native context's own descriptors, but its return type only describes the empty target.
