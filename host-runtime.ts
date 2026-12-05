@@ -118,6 +118,7 @@ export class McpHostRuntime implements McpAdapterHost {
   private runtimeCacheEnabled: boolean | undefined;
   private modules: LoadedHostModules | null = null;
   private modulesPromise: Promise<LoadedHostModules> | null = null;
+  private deferredModulesWarmed = false;
   private services: HostRuntimeServices | null = null;
   private startSessionPromise: Promise<void> | null = null;
   private bootstrapPromise: Promise<void> | null = null;
@@ -411,7 +412,13 @@ export class McpHostRuntime implements McpAdapterHost {
       }
       return services.serversPrompt.surfaceToolResult(event, {
         serverForTool: (name) => services.toolLoader.serverForTool(name),
+        hasRegisteredTools: (server) =>
+          this.pi
+            .getAllTools()
+            .some(({ name }) => services.toolLoader.serverForTool(name) === server),
         state: this.state,
+        fallbackConfig: this.config,
+        cacheEnabled: this.runtimeCacheEnabled === true,
       });
     });
     this.pi.on("session_shutdown", (event, ctx) => this.shutdown(event, ctx));
@@ -719,6 +726,28 @@ export class McpHostRuntime implements McpAdapterHost {
     const { services } = await this.ensureModulesAndServices();
     if (startGeneration !== this.startGeneration) {
       return { initialization: undefined };
+    }
+    if (sessionStartEvent && !this.deferredModulesWarmed) {
+      this.deferredModulesWarmed = true;
+      // Keep these modules in the same ESM graph if an update replaces the package in place.
+      void Promise.all([
+        import("./host-reconcile.ts"),
+        import("./commands.ts"),
+        import("./host-gateway.ts"),
+        import("./proxy-modes.ts"),
+        import("./resource-tools.ts"),
+        import("./prompt-tools.ts"),
+        import("./session-recovery.ts"),
+        import("./ui-session.ts"),
+        import("./mcp-auth-flow.ts"),
+        import("./mcp-auth-commands.ts"),
+        import("./mcp-connection-commands.ts"),
+        import("./connection-runtime.ts"),
+        import("./elicitation-handler.ts"),
+        import("./mcp-skills-reload.ts"),
+      ]).catch((error: unknown) => {
+        logger.debug(`MCP: Deferred module warmup failed: ${String(error)}`);
+      });
     }
     return services.bootstrap({
       ctx,

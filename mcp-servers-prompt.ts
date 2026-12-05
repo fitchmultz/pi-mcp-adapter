@@ -1,7 +1,9 @@
 import type { ToolResultEvent, ToolResultEventResult } from "@earendil-works/pi-coding-agent";
+import { isStringArray } from "./config-validation.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { isServerCacheUsable, loadMetadataCache, type MetadataCache } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
+import { getServerPrefix, resolveToolPrefix } from "./tool-names.ts";
 import { isServerDisabled, type McpConfig, type ServerEntry } from "./types.ts";
 import { truncateAtWord } from "./utils.ts";
 
@@ -33,6 +35,17 @@ function truncateLine(text: string, maxChars: number): string {
   return maxChars <= 1 ? "" : `${text.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
+function cachedServerInstructions(
+  server: string,
+  definition: ServerEntry | undefined,
+  cache: MetadataCache | null,
+): string | undefined {
+  const entry = cache?.servers[server];
+  return definition && entry && isServerCacheUsable(entry, definition)
+    ? entry.instructions
+    : undefined;
+}
+
 function serverSummary(
   serverName: string,
   definition: ServerEntry,
@@ -47,11 +60,7 @@ function serverSummary(
   if (liveInstructions !== "") {
     return liveInstructions;
   }
-  const cached = cache?.servers[serverName];
-  if (cached && isServerCacheUsable(cached, definition)) {
-    return firstLineSummary(cached.instructions);
-  }
-  return "";
+  return firstLineSummary(cachedServerInstructions(serverName, definition, cache));
 }
 
 function serversSectionIntro(disableProxyTool: boolean): string {
@@ -116,30 +125,6 @@ export function renderMcpServersSection(
 }
 
 /**
- * Format concise per-server instructions for servers whose tools were just loaded by `tool_search`.
- */
-export function formatLoadedServerInstructions(
-  servers: readonly string[],
-  instructions: ReadonlyMap<string, string>,
-  disableProxyTool: boolean,
-): string | undefined {
-  const blocks: string[] = [];
-  for (const server of servers) {
-    const text = instructions.get(server)?.trim();
-    if (text === undefined || text === "") {
-      continue;
-    }
-    const preview = truncateAtWord(text, MAX_SERVERS_SECTION_CHARS);
-    const more =
-      preview !== text && !disableProxyTool
-        ? `\nUse mcp({ action: "instructions", server: ${JSON.stringify(server)} }) for the full text.`
-        : "";
-    blocks.push(`Server instructions (${server}):\n${preview}${more}`);
-  }
-  return blocks.length > 0 ? blocks.join("\n\n") : undefined;
-}
-
-/**
  * Write or clear `sections.mcp_servers` on a `before_agent_start` event while preserving
  * any built-in Pi MCP section when both extensions coexist.
  */
@@ -167,54 +152,203 @@ export function applyMcpServersSection(
 
 interface SurfaceOptions {
   readonly serverForTool: (name: string) => string | undefined;
-  readonly instructions: ReadonlyMap<string, string>;
+  readonly instructionsFor: (server: string) => string | undefined;
   readonly surfaced: Set<string>;
   readonly disableProxyTool: boolean;
 }
 
-function collectFreshInstructionServers(loaded: unknown[], options: SurfaceOptions): string[] {
+/** Surface instructions once per server for direct loads and inline codemode declarations. */
+function surfaceLoadedServerInstructions(
+  tools: readonly string[],
+  options: SurfaceOptions,
+): string {
   const servers = new Set<string>();
-  for (const name of loaded) {
-    if (typeof name !== "string") {
-      continue;
-    }
+  for (const name of tools) {
     const server = options.serverForTool(name);
     if (server !== undefined && !options.surfaced.has(server)) {
       servers.add(server);
     }
   }
-  return [...servers]
-    .filter((server) => (options.instructions.get(server)?.trim() ?? "") !== "")
-    .sort((left, right) => left.localeCompare(right));
-}
-
-/**
- * Append concise server instructions once per server when `tool_search` loads MCP tools.
- */
-export function surfaceLoadedServerInstructions(
-  event: ToolResultEvent,
-  options: SurfaceOptions,
-): ToolResultEventResult | undefined {
-  const loaded = asObjectRecord(event.details)?.loaded;
-  if (!Array.isArray(loaded) || loaded.length === 0) {
-    return undefined;
-  }
-  const freshServers = collectFreshInstructionServers(loaded, options);
-  if (freshServers.length === 0) {
-    return undefined;
-  }
-  const text = formatLoadedServerInstructions(
-    freshServers,
-    options.instructions,
-    options.disableProxyTool,
-  );
-  if (text === undefined) {
-    return undefined;
-  }
-  for (const server of freshServers) {
+  const blocks: string[] = [];
+  for (const server of [...servers].sort((left, right) => left.localeCompare(right))) {
+    const text = options.instructionsFor(server)?.trim();
+    if (text === undefined || text === "") {
+      continue;
+    }
+    const preview = truncateAtWord(text, MAX_SERVERS_SECTION_CHARS);
+    const more =
+      preview !== text && !options.disableProxyTool
+        ? `\nUse mcp({ action: "instructions", server: ${JSON.stringify(server)} }) for the full text.`
+        : "";
+    blocks.push(`Server instructions (${server}):\n${preview}${more}`);
     options.surfaced.add(server);
   }
-  return { content: [...event.content, { type: "text", text }] };
+  return blocks.join("\n\n");
+}
+
+interface PromptContext {
+  readonly state: McpExtensionState | null;
+  readonly fallbackConfig: McpConfig;
+  readonly cacheEnabled: boolean;
+}
+
+interface SearchPromptContext extends PromptContext {
+  readonly serverForTool: (name: string) => string | undefined;
+  readonly hasRegisteredTools: (server: string) => boolean;
+}
+
+const UNKNOWN_SEARCH_PREFIX = "No tool or server in this session has ";
+const UNKNOWN_SEARCH_SUFFIX = " in its name.";
+
+function extractUnknownSearchTokens(content: ToolResultEvent["content"]): string[] {
+  const tokens: string[] = [];
+  for (const block of content) {
+    if (block.type !== "text") {
+      continue;
+    }
+    for (const line of block.text.split("\n")) {
+      if (!line.startsWith(UNKNOWN_SEARCH_PREFIX) || !line.endsWith(UNKNOWN_SEARCH_SUFFIX)) {
+        continue;
+      }
+      tokens.push(
+        ...line
+          .slice(UNKNOWN_SEARCH_PREFIX.length, -UNKNOWN_SEARCH_SUFFIX.length)
+          .split(" or ")
+          .filter((word) => word !== ""),
+      );
+    }
+  }
+  return tokens;
+}
+
+function extractQueryTokens(input: unknown): string[] {
+  const query = asObjectRecord(input)?.query;
+  if (typeof query !== "string" || query.trim() === "") {
+    return [];
+  }
+  return query.trim().split(/\s+/).filter(Boolean);
+}
+
+function resolveSearchCandidates(
+  event: ToolResultEvent,
+  details: Record<string, unknown>,
+): string[] {
+  const unknownTokens = extractUnknownSearchTokens(event.content);
+  if (unknownTokens.length > 0) {
+    return unknownTokens;
+  }
+  const hasLoadedOrInline =
+    (isStringArray(details.loaded) && details.loaded.length > 0) ||
+    (isStringArray(details.inline) && details.inline.length > 0);
+  // On Fitch Pi, match only tokens from the explicit unknown-name line (not inactive notOffered tools).
+  // On official Pi (which omits details.unavailable and unknown-name lines), inspect query tokens when nothing matched.
+  if (details.unavailable === undefined && !hasLoadedOrInline) {
+    return extractQueryTokens(event.input);
+  }
+  return [];
+}
+
+function matchUndiscoveredServer(
+  token: string,
+  undiscovered: readonly (readonly [string, ServerEntry])[],
+  toolPrefix: NonNullable<McpConfig["settings"]>["toolPrefix"],
+): string | undefined {
+  const name = token.replace(/^\+/, "");
+  if (name === "") {
+    return undefined;
+  }
+  const exact = undiscovered.find(([server]) => server === name);
+  if (exact) {
+    return exact[0];
+  }
+  const normalized = getServerPrefix(name, "server").toLowerCase();
+  // Avoid lossy punctuation/non-ASCII collisions (e.g. two distinct CJK names both becoming "__").
+  if (!/[a-z0-9]/i.test(normalized)) {
+    return undefined;
+  }
+  const fuzzy = undiscovered.find(([server, definition]) => {
+    const prefix = resolveToolPrefix(definition, toolPrefix);
+    const serverKey = getServerPrefix(server, "server").toLowerCase();
+    const prefixKey = getServerPrefix(server, prefix).toLowerCase();
+    return (
+      (/[a-z0-9]/i.test(serverKey) && serverKey === normalized) ||
+      (/[a-z0-9]/i.test(prefixKey) && prefixKey === normalized)
+    );
+  });
+  return fuzzy?.[0];
+}
+
+function clarifyUndiscoveredServers(
+  event: ToolResultEvent,
+  details: Record<string, unknown>,
+  config: McpConfig,
+  context: SearchPromptContext,
+): ToolResultEvent["content"] | undefined {
+  const candidates = resolveSearchCandidates(event, details);
+  if (candidates.length === 0) {
+    return undefined;
+  }
+  const { state } = context;
+  const cache = loadMetadataCache(state?.metadataCacheEnabled ?? context.cacheEnabled);
+  const isUndiscovered = (server: string, definition: ServerEntry) =>
+    !isServerDisabled(definition) &&
+    state?.toolMetadata.has(server) !== true &&
+    !isServerCacheUsable(cache?.servers[server], definition) &&
+    !context.hasRegisteredTools(server);
+  const undiscovered = Object.entries(config.mcpServers).filter(([server, definition]) =>
+    isUndiscovered(server, definition),
+  );
+  if (undiscovered.length === 0) {
+    return undefined;
+  }
+  const corrected = new Map<string, string>();
+  for (const token of candidates) {
+    const matched = matchUndiscoveredServer(token, undiscovered, config.settings?.toolPrefix);
+    if (matched !== undefined) {
+      corrected.set(token, matched);
+    }
+  }
+  if (corrected.size === 0) {
+    return undefined;
+  }
+
+  const updated = event.content.flatMap<ToolResultEvent["content"][number]>((block) => {
+    if (block.type !== "text") {
+      return [block];
+    }
+    // Pi puts both unknown query words and known-but-unavailable tools in details.unavailable.
+    // Rewrite only the line that names unknown words; leave the rest of the result intact.
+    const text = block.text
+      .split("\n")
+      .flatMap((line) => {
+        if (!line.startsWith(UNKNOWN_SEARCH_PREFIX) || !line.endsWith(UNKNOWN_SEARCH_SUFFIX)) {
+          return [line];
+        }
+        const remaining = line
+          .slice(UNKNOWN_SEARCH_PREFIX.length, -UNKNOWN_SEARCH_SUFFIX.length)
+          .split(" or ")
+          .filter((word) => !corrected.has(word));
+        return remaining.length > 0
+          ? [`${UNKNOWN_SEARCH_PREFIX}${remaining.join(" or ")}${UNKNOWN_SEARCH_SUFFIX}`]
+          : [];
+      })
+      .join("\n");
+    if (text === block.text) {
+      return [block];
+    }
+    return text === "" ? [] : [{ ...block, text }];
+  });
+  const text = [...new Set(corrected.values())]
+    .map((server) => {
+      const name = JSON.stringify(server);
+      const action =
+        config.settings?.disableProxyTool === true
+          ? ""
+          : ` Use mcp({ action: "connect", server: ${name} }) to load it.`;
+      return `${name} is configured in this session, but its tool catalog is not cached or loaded yet.${action}`;
+    })
+    .join("\n");
+  return [...updated, { type: "text", text }];
 }
 
 const EMPTY_INSTRUCTIONS: ReadonlyMap<string, string> = new Map();
@@ -247,10 +381,7 @@ export class McpServersPromptState {
 
   applyBeforeAgentStart(
     event: { readonly systemPromptOptions?: { readonly sections?: Record<string, string> } },
-    context: {
-      readonly state: McpExtensionState | null;
-      readonly fallbackConfig: McpConfig;
-      readonly cacheEnabled: boolean;
+    context: PromptContext & {
       readonly frozen: boolean;
       readonly builtinActive: boolean;
     },
@@ -259,12 +390,9 @@ export class McpServersPromptState {
     applyMcpServersSection(event, section, context.builtinActive);
   }
 
-  private resolveSection(context: {
-    readonly state: McpExtensionState | null;
-    readonly fallbackConfig: McpConfig;
-    readonly cacheEnabled: boolean;
-    readonly frozen: boolean;
-  }): string | undefined {
+  private resolveSection(
+    context: PromptContext & { readonly frozen: boolean },
+  ): string | undefined {
     if (context.frozen && this.frozenCaptured) {
       return this.frozenSection;
     }
@@ -282,19 +410,43 @@ export class McpServersPromptState {
 
   surfaceToolResult(
     event: ToolResultEvent,
-    context: {
-      readonly serverForTool: (name: string) => string | undefined;
-      readonly state: McpExtensionState | null;
-    },
+    context: SearchPromptContext,
   ): ToolResultEventResult | undefined {
-    if (event.toolName !== "tool_search" || event.isError || !context.state) {
+    if (event.toolName !== "tool_search" || event.isError) {
       return undefined;
     }
-    return surfaceLoadedServerInstructions(event, {
+    const details = asObjectRecord(event.details) ?? {};
+    const config = context.state?.config ?? context.fallbackConfig;
+    const instructions = this.surfaceSearchInstructions(details, config, context);
+    const clarified = clarifyUndiscoveredServers(event, details, config, context);
+    if (instructions !== "") {
+      return { content: [...(clarified ?? event.content), { type: "text", text: instructions }] };
+    }
+    return clarified && { content: clarified };
+  }
+
+  private surfaceSearchInstructions(
+    details: Record<string, unknown>,
+    config: McpConfig,
+    context: SearchPromptContext,
+  ): string {
+    const { loaded, inline } = details;
+    const tools = [
+      ...(isStringArray(loaded) ? loaded : []),
+      ...(isStringArray(inline) ? inline : []),
+    ];
+    if (tools.length === 0) {
+      return "";
+    }
+    const { state } = context;
+    const cache = state ? null : loadMetadataCache(context.cacheEnabled);
+    return surfaceLoadedServerInstructions(tools, {
       serverForTool: context.serverForTool,
-      instructions: context.state.serverInstructions,
+      instructionsFor: (server) =>
+        state?.serverInstructions.get(server) ??
+        cachedServerInstructions(server, config.mcpServers[server], cache),
       surfaced: this.surfaced,
-      disableProxyTool: context.state.config.settings?.disableProxyTool === true,
+      disableProxyTool: config.settings?.disableProxyTool === true,
     });
   }
 }
