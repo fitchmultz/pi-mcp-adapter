@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.85 - 2026-12-05
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- refactor(working-session): adopt ctx.getPendingTools and deduplicate prefix matching (#332) ([3a3175b](https://github.com/fitchmultz/pi-mcp-adapter/commit/3a3175bc6cf96ef43fa4632574e7994ce8d82fc5))
+
+### What's Changed
+
+- refactor(working-session): adopt ctx.getPendingTools and deduplicate prefix matching by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/332
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.84...v8.0.85
+
 ## 8.0.84 - 2026-12-05
 
 <!-- npm-release:unreleased:start -->
