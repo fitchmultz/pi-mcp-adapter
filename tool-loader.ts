@@ -354,7 +354,8 @@ class Loader implements ToolLoader {
     return { ...item, name: baseName, spec: { ...item.spec, prefixedName: baseName } };
   }
 
-  private resolveNames(rawSpecs: readonly CatalogTool[]): CatalogTool[] {
+  private resolveNames(rawSpecs: readonly CatalogTool[], config: McpConfig): CatalogTool[] {
+    this.dependencies.prepareSavedToolNames?.(config);
     const specs = rawSpecs.map((item) => this.baseCatalogItem(item));
     const foreign = new Set(
       this.pi
@@ -467,7 +468,7 @@ class Loader implements ToolLoader {
       env,
       this.dependencies.getState,
     );
-    this.syncDeferredOnly(this.resolveNames(specs), cache, pendingPinServers);
+    this.syncDeferredOnly(this.resolveNames(specs, config), cache, pendingPinServers);
   };
 
   sync: ToolLoader["sync"] = (config, cache, env, registerGateways) => {
@@ -478,7 +479,7 @@ class Loader implements ToolLoader {
       this.dependencies.getState,
     );
     this.pendingPinServers = pendingPinServers;
-    const resolved = this.resolveNames(specs);
+    const resolved = this.resolveNames(specs, config);
     const active = new Set(this.pi.getActiveTools());
     const available = new Set(resolved.map((item) => key(item.selection)));
     const claimed = new Set(resolved.map((item) => item.name));

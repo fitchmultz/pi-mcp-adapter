@@ -539,6 +539,7 @@ export function createHostServices(input: {
     getInitPromise: () => session.pendingInitialization,
     beforeExecute: options.beforeExecute,
     syncWorkingDirectory: (ctx) => host.syncWorkingDirectory(ctx),
+    prepareSavedToolNames: (config) => workingSession.reserveForConfig(config),
     savedToolNames: workingSession.savedToolNames,
     removedOnBranch: (name) => {
       const manager = getSessionManager();
@@ -554,23 +555,28 @@ export function createHostServices(input: {
   const serversPrompt = new modules.serversPrompt.McpServersPromptState();
   const directOverride = envRaw === "__none__" ? null : envDirectToolOverride;
   const syncToolsSurface = (config: McpConfig, cache: MetadataCache | null) => {
-    workingSession.reserveForConfig(config);
     toolLoader.sync(config, cache, directOverride, (specs) =>
       tools.syncGateways(config, cache, specs),
     );
   };
   return {
-    session, toolLoader, prompts, workingSession, reconcile, skillsTracker, serversPrompt, tools, syncToolsSurface,
+    session,
+    toolLoader,
+    prompts,
+    workingSession,
+    reconcile,
+    skillsTracker,
+    serversPrompt,
+    tools,
+    syncToolsSurface,
     syncToolsForState: (config, cacheEnabled) =>
       syncToolsSurface(config, modules.metadataCache.loadMetadataCache(cacheEnabled)),
-    syncDeferredCatalog: (config, cacheEnabled) => {
-      workingSession.reserveForConfig(config);
+    syncDeferredCatalog: (config, cacheEnabled) =>
       toolLoader.syncDeferred(
         config,
         modules.metadataCache.loadMetadataCache(cacheEnabled),
         directOverride,
-      );
-    },
+      ),
     tryActivateToolSearch: () =>
       toolLoader.hasDeferred()
         ? modules.toolLoader.activateToolSearch(pi, getSessionManager())

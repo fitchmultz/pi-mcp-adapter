@@ -301,7 +301,9 @@ export class WorkingSessionCoordinator {
       if (this.savedToolNames.has(name)) {
         continue;
       }
-      const matches = [...enabled].filter(([, prefix]) => matchesServerToolNamePrefix(name, prefix));
+      const matches = [...enabled].filter(([, prefix]) =>
+        matchesServerToolNamePrefix(name, prefix),
+      );
       const [match] = matches;
       if (match !== undefined && matches.length === 1) {
         this.savedToolNames.set(name, match[0]);
