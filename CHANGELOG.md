@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.77 - 2026-12-05
+
+<!-- npm-release:unreleased:start -->
+
 - Resolve the execution directory only once per MCP invocation on Fitch Pi. Tool hooks and project reconciliation use the same directory even if the session switches directories mid-call.
+
+<!-- npm-release:unreleased:end -->
+
+- fix: avoid invoking Fitch Pi executionCwd getter when snapshotting context (MCP-224) (#324) ([e60f63f](https://github.com/fitchmultz/pi-mcp-adapter/commit/e60f63f0b0df787730c9650e5de022264cc1d4b9))
+
+### What's Changed
+
+- fix: snapshot Fitch Pi executionCwd without extra resolver lookup (MCP-224) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/324
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.76...v8.0.77
 
 ## 8.0.76 - 2026-12-04
 
