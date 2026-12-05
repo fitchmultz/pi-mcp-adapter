@@ -794,6 +794,103 @@ describe("Pi host parity (MCP-212)", () => {
       },
     );
 
+    it("rescans branch reservations when a tool is declared after an unrelated pending prompt", async () => {
+      const { project } = createWorkspace();
+      const host = await createLifecycleHost();
+      const definition = {
+        command: process.execPath,
+        args: [resolve("__tests__/fixtures/tools-only-server.mjs")],
+        cwd: project,
+      };
+      const competingServer = `${server}_competing`;
+      const name = formatToolName("noop", server, "server");
+      const competingName = disambiguateToolName(name, `${competingServer}\0${name}`);
+      const competingDefinition = { ...definition, toolPrefix: "none" as const };
+      const runtime = new McpHostRuntime(host.api, {
+        config: {
+          settings: { toolPrefix: "server" },
+          mcpServers: {
+            [server]: definition,
+            [competingServer]: competingDefinition,
+          },
+        },
+      });
+      runtime.install();
+      const manager = SessionManager.inMemory(project);
+      expect(
+        saveMetadataCache({
+          version: 2,
+          servers: {
+            [server]: {
+              configHash: computeServerHash(definition),
+              cachedAt: Date.now(),
+              tools: serializeTools([
+                { name: "noop", inputSchema: { type: "object", properties: {} } },
+              ]),
+              resources: [],
+              prompts: [],
+            },
+          },
+        }),
+      ).toBe("saved");
+      const context = {
+        cwd: project,
+        sessionManager: manager,
+        getPendingTools: () => ["third_party_tool"],
+      };
+      try {
+        await host.handlers.get("session_start")({}, context);
+        const branch = vi.spyOn(manager, "getBranch");
+        await host.handlers.emitBeforeAgentStart(context);
+        expect(branch).toHaveBeenCalledTimes(1);
+
+        // Ordinary turns do not force a full branch rescan for an unrelated pending tool.
+        manager.appendMessage({ role: "user", content: "hi", timestamp: 1 });
+        await host.handlers.emitBeforeAgentStart(context);
+        expect(branch).toHaveBeenCalledTimes(1);
+
+        // A later tool declaration invalidates the cached branch so colliding catalogs keep its owner.
+        manager.appendMessage({
+          role: "system",
+          content: "",
+          timestamp: 2,
+          toolsAdded: [{ name, description: "Declared later", parameters: { type: "object" } }],
+        });
+        await host.handlers.emitBeforeAgentStart(context);
+        expect(branch).toHaveBeenCalledTimes(2);
+
+        expect(
+          saveMetadataCache({
+            version: 2,
+            servers: {
+              [server]: {
+                configHash: computeServerHash(definition),
+                cachedAt: Date.now(),
+                tools: serializeTools([
+                  { name: "noop", inputSchema: { type: "object", properties: {} } },
+                ]),
+                resources: [],
+                prompts: [],
+              },
+              [competingServer]: {
+                configHash: computeServerHash(competingDefinition),
+                cachedAt: Date.now(),
+                tools: serializeTools([{ name, inputSchema: { type: "object", properties: {} } }]),
+                resources: [],
+                prompts: [],
+              },
+            },
+          }),
+        ).toBe("saved");
+        runtime.syncToolSurface();
+        const exposures = new Map(host.api.getAllTools().map((tool) => [tool.name, tool.exposure]));
+        expect(exposures.get(name)).toBe("deferred");
+        expect(exposures.get(competingName)).toBe("deferred");
+      } finally {
+        await host.dispose();
+      }
+    });
+
     it.runIf("acquireWorkingSession" in AgentSession.prototype).each([
       { scenario: "restores a server-prefixed tool without its cache", navigate: false },
       {

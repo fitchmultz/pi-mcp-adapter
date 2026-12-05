@@ -103,6 +103,44 @@ function changedToolNames(entry: SessionEntry): string[] {
   return [...(toolsAdded ?? []), ...(toolsRemoved ?? [])].map(({ name }) => name);
 }
 
+function entryAffectsSavedOwners(entry: SessionEntry): boolean {
+  if (readSavedOwners(entry)) {
+    return true;
+  }
+  if (entry.type !== "message") {
+    return false;
+  }
+  const { message } = entry;
+  if (message.role === "system") {
+    return changedToolNames(entry).length > 0;
+  }
+  return (
+    message.role === "toolResult" && !message.isError && legacyToolResult.Check(message.details)
+  );
+}
+
+function branchAffectsSavedOwnersSince(
+  manager: ExtensionContext["sessionManager"],
+  previousLeafId: string | null,
+  currentLeafId: string | null,
+): boolean {
+  if (previousLeafId === currentLeafId) {
+    return false;
+  }
+  let id = currentLeafId;
+  while (id !== null && id !== previousLeafId) {
+    const entry = manager.getEntry(id);
+    if (!entry) {
+      return true;
+    }
+    if (entryAffectsSavedOwners(entry)) {
+      return true;
+    }
+    id = entry.parentId;
+  }
+  return id !== previousLeafId;
+}
+
 function readBranchOwners(branch: readonly SessionEntry[], pending: ReadonlySet<string>) {
   const saved = new Map<string, string | null>();
   const legacy = new Map<string, string | null>();
@@ -253,6 +291,8 @@ export class WorkingSessionCoordinator {
   private pendingBranch: {
     readonly branch: ReturnType<typeof readBranchOwners>;
     readonly pending: ReadonlySet<string>;
+    leafId: string | null;
+    readonly sessionManager: ExtensionContext["sessionManager"];
   } | null = null;
   private checkSavedTools = true;
   private deferredSettlePins = false;
@@ -286,8 +326,14 @@ export class WorkingSessionCoordinator {
   ): void {
     this.checkSavedTools = true;
     const pending = readPendingTools(ctx);
+    const leafId = ctx.sessionManager.getLeafId();
     const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
-    this.pendingBranch = { branch, pending };
+    this.pendingBranch = {
+      branch,
+      pending,
+      leafId,
+      sessionManager: ctx.sessionManager,
+    };
     this.refreshSavedToolNames(branch, pending);
     this.restoredActiveOwners.clear();
     // Pi clears a selected name from its pending list if a lookalike is already registered.
@@ -301,10 +347,23 @@ export class WorkingSessionCoordinator {
   }
 
   reserveForConfig(config: McpExtensionState["config"]): void {
-    if (this.pendingBranch === null) {
+    const inspected = this.pendingBranch;
+    if (inspected === null) {
       return;
     }
-    this.refreshSavedToolNames(this.pendingBranch.branch, this.pendingBranch.pending, config);
+    let current = inspected;
+    const leafId = inspected.sessionManager.getLeafId();
+    if (branchAffectsSavedOwnersSince(inspected.sessionManager, inspected.leafId, leafId)) {
+      const branch = readBranchOwners(
+        getDeferredBranch(inspected.sessionManager),
+        inspected.pending,
+      );
+      current = { ...inspected, branch, leafId };
+      this.pendingBranch = current;
+    } else {
+      inspected.leafId = leafId;
+    }
+    this.refreshSavedToolNames(current.branch, current.pending, config);
   }
 
   private refreshSavedToolNames(
@@ -423,16 +482,26 @@ export class WorkingSessionCoordinator {
 
   private inspectPendingBranch(ctx: SavedToolContext, pending: ReadonlySet<string>) {
     const inspected = this.pendingBranch;
-    // A still-pending name can retry recovery without scanning its branch again.
+    const leafId = ctx.sessionManager.getLeafId();
+    // A still-pending name can retry recovery without scanning its branch again unless
+    // new tool declarations, owner snapshots, or legacy MCP results landed since.
     if (
       !this.checkSavedTools &&
       inspected !== null &&
-      [...pending].every((name) => inspected.pending.has(name))
+      inspected.sessionManager === ctx.sessionManager &&
+      [...pending].every((name) => inspected.pending.has(name)) &&
+      !branchAffectsSavedOwnersSince(ctx.sessionManager, inspected.leafId, leafId)
     ) {
+      inspected.leafId = leafId;
       return inspected.branch;
     }
     const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
-    this.pendingBranch = { branch, pending: new Set(pending) };
+    this.pendingBranch = {
+      branch,
+      pending: new Set(pending),
+      leafId,
+      sessionManager: ctx.sessionManager,
+    };
     return branch;
   }
 
