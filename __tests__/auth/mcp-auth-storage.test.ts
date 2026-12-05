@@ -485,6 +485,7 @@ describe("OAuth credential-store diagnostics", () => {
         "config-opencode.ts",
         "config-paths.ts",
         "config-protocol.ts",
+        "config-server-scope.ts",
         "config-snapshot.ts",
         "config-types.ts",
         "config-validation.ts",

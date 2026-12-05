@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAuthStorageOptions } from "./mcp-auth.ts";
 import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
@@ -70,6 +71,7 @@ function connectionFingerprint(definition: ServerEntry): Record<string, unknown>
 
 function metadataFingerprint(definition: ServerEntry): Record<string, unknown> {
   return {
+    global: isGlobalServerDefinition(definition),
     exposeResources: definition.exposeResources,
     exposeSkills: definition.exposeSkills,
     includeTools: definition.includeTools,

@@ -7,7 +7,7 @@ import type { GetPromptResult } from "@modelcontextprotocol/client";
 import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type McpConfig, type PromptMetadata } from "./types.ts";
 import {
-  isServerCacheValid,
+  isServerCacheUsable,
   loadMetadataCache,
   reconstructPromptMetadata,
 } from "./metadata-cache.ts";
@@ -38,10 +38,7 @@ export function resolveCachedPrompts(config: McpConfig, cacheEnabled = true): Pr
 
   for (const [serverName, entry] of Object.entries(cache.servers)) {
     const definition = config.mcpServers[serverName];
-    if (!definition || isServerDisabled(definition)) {
-      continue;
-    }
-    if (entry.prompts === undefined || !isServerCacheValid(entry, definition, 0)) {
+    if (!definition || entry.prompts === undefined || !isServerCacheUsable(entry, definition)) {
       continue;
     }
     specs.push(...reconstructPromptMetadata(serverName, entry.prompts, prefix, definition));

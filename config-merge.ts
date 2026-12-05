@@ -5,7 +5,12 @@ import type {
   McpConfigValidationError,
   ServerEntry,
 } from "./config-types.ts";
-import { loadImportedConfig, extractServers } from "./config-imports.ts";
+import {
+  loadImportedConfig,
+  extractImportedServers,
+  type ImportedConfig,
+} from "./config-imports.ts";
+import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { hasServerUrl } from "./utils.ts";
 
 function mergeConfigErrors(
@@ -96,7 +101,11 @@ function mergeServerMaps(
       continue;
     }
     const existing = merged[name];
-    merged[name] = { ...inheritableServerFields(existing, definition), ...definition };
+    merged[name] = setGlobalServerDefinition(
+      { ...inheritableServerFields(existing, definition), ...definition },
+      isGlobalServerDefinition(definition) &&
+        (existing === undefined || isGlobalServerDefinition(existing)),
+    );
   }
   return merged;
 }
@@ -183,7 +192,7 @@ export function expandImports(
   config: McpConfig,
   cwd: string,
   includeProject: boolean,
-  readImport?: (importKind: ImportKind) => { path: string; value: unknown } | null,
+  readImport?: (importKind: ImportKind) => ImportedConfig | null,
 ): McpConfig {
   if (config.imports === undefined || config.imports.length === 0) {
     return config;
@@ -204,7 +213,7 @@ export function expandImports(
       continue;
     }
 
-    const servers = extractServers(imported.value, importKind, imported.path, importErrors);
+    const servers = extractImportedServers(imported, importKind, importErrors);
     for (const [name, definition] of Object.entries(servers)) {
       if (!importedServers[name]) {
         importedServers[name] = definition;

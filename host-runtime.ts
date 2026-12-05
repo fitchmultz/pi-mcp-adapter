@@ -18,6 +18,7 @@ import type { MetadataCache } from "./metadata-cache.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpExtensionState } from "./state.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
+import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import { toolErrorOverride } from "./error-signal.ts";
 import {
   buildProxyDescription,
@@ -41,6 +42,7 @@ import {
 } from "./tool-result-renderer.ts";
 import {
   getServerPrefix,
+  isServerDisabled,
   parseEnvDirectToolOverride,
   resolveToolPrefix,
   type McpAdapterOptions,
@@ -625,15 +627,31 @@ export class McpHostRuntime implements McpAdapterHost {
       return { applied: false };
     }
     const resolvedCtx = this.resolveContextCwd(ctx);
-    const { services } = await this.ensureModulesAndServices();
+    const { modules, services } = await this.ensureModulesAndServices();
     let result: LiveServerToggleResult = { applied: false };
     await services.reconcile.enqueue(async () => {
       result = await services.toggleServer({
         serverName,
-        disabled,
         ctx: resolvedCtx,
         getConfig: () => this.config,
-        getRuntimeCwd: () => this.runtimeCwd,
+        resolveDefinition: () => {
+          const { config } = modules.registeredServers.resolveHostConfig({
+            pi: this.pi,
+            ctx: resolvedCtx,
+            options: this.options,
+            sessionConfig: undefined,
+          });
+          const definition = config.mcpServers[serverName];
+          if (!definition || isServerDisabled(definition) !== disabled) {
+            return;
+          }
+          const current = this.state?.config.mcpServers[serverName];
+          return current &&
+            isServerDisabled(current) === disabled &&
+            isGlobalServerDefinition(current) === isGlobalServerDefinition(definition)
+            ? undefined
+            : definition;
+        },
         applySurface: (nextConfig, state) => {
           this.config = nextConfig;
           services.serversPrompt.resetFrozen(false);

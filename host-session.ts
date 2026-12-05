@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { abortable } from "./abort.ts";
+import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import type { McpAdapterHost } from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
 import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
@@ -63,7 +64,11 @@ export function canPreserveFrozenTools(
     isDeepStrictEqual(next.config, previous.config) &&
     Object.entries(next.config.mcpServers).every(([name, definition]) => {
       const prev = previous.config.mcpServers[name];
-      return prev !== undefined && getServerDefaultCwd(definition) === getServerDefaultCwd(prev);
+      return (
+        prev !== undefined &&
+        getServerDefaultCwd(definition) === getServerDefaultCwd(prev) &&
+        isGlobalServerDefinition(definition) === isGlobalServerDefinition(prev)
+      );
     })
   );
 }

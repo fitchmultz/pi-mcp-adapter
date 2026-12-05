@@ -13,6 +13,7 @@ import {
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getAdapterPath } from "./agent-dir.ts";
+import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import { StorageLockBusyError, withStorageLock } from "./storage-lock.ts";
 import { hash } from "node:crypto";
 import {
@@ -247,24 +248,16 @@ export function bindServerWorkingDirectories(config: McpConfig, cwd: string): Mc
   return config;
 }
 
-export function computeServerHash(
-  definition: ServerEntry,
-  defaultCwd = getServerDefaultCwd(definition),
-): string {
+function serverHashIdentity(definition: ServerEntry) {
   // Hash only fields that affect server identity and tool/resource output.
   // Exclude lifecycle, idleTimeout, requestTimeoutMs, debug — those are runtime behavior settings
   // that don't change which tools a server exposes.
-  const identity: Record<string, unknown> = {
+  return {
     command: definition.command,
     args: definition.args,
     socket: resolveConfigPath(definition.socket),
     env: interpolateEnvRecord(definition.env),
-    cwd:
-      resolveConfigPath(definition.cwd) ??
-      (typeof definition.command === "string" && definition.command !== ""
-        ? defaultCwd
-        : undefined),
-    protocolVersion: definition.protocolVersion,
+    cwd: resolveConfigPath(definition.cwd),
     url: resolveServerUrl(definition),
     headers: interpolateEnvRecord(definition.headers),
     auth: definition.auth,
@@ -279,14 +272,40 @@ export function computeServerHash(
       ? { toolExposure: Object.entries(definition.toolExposure) }
       : {}),
   };
-  const normalized = stableStringify(identity);
-  return hash("sha256", normalized, "hex");
 }
 
-export function isServerCacheValid(
+function hashServerIdentity(identity: ReturnType<typeof serverHashIdentity>): string {
+  return hash("sha256", stableStringify(identity), "hex");
+}
+
+function currentServerHash(
+  identity: ReturnType<typeof serverHashIdentity>,
+  definition: ServerEntry,
+  defaultCwd: string,
+): string {
+  const currentIdentity = {
+    ...identity,
+    cwd:
+      identity.cwd ??
+      (typeof definition.command === "string" && definition.command !== ""
+        ? defaultCwd
+        : undefined),
+    protocolVersion: definition.protocolVersion,
+  };
+  return hashServerIdentity(currentIdentity);
+}
+
+export function computeServerHash(
+  definition: ServerEntry,
+  defaultCwd = getServerDefaultCwd(definition),
+): string {
+  return currentServerHash(serverHashIdentity(definition), definition, defaultCwd);
+}
+
+function matchesServerCache(
   entry: unknown,
   definition: ServerEntry,
-  maxAgeMs: number = CACHE_MAX_AGE_MS,
+  { maxAgeMs, allowGlobalLegacy = false }: { maxAgeMs: number; allowGlobalLegacy?: boolean },
 ): boolean {
   if (!isCacheEntry(entry)) {
     return false;
@@ -296,17 +315,37 @@ export function isServerCacheValid(
     return false;
   }
   try {
-    return entry.configHash === computeServerHash(definition);
+    const identity = serverHashIdentity(definition);
+    return (
+      entry.configHash ===
+        currentServerHash(identity, definition, getServerDefaultCwd(definition)) ||
+      (allowGlobalLegacy &&
+        isGlobalServerDefinition(definition) &&
+        // Before 8.0.76 the writer omitted both the default cwd and the protocol key.
+        entry.configHash === hashServerIdentity(identity))
+    );
   } catch {
     return false;
   }
 }
 
+export function isServerCacheValid(
+  entry: unknown,
+  definition: ServerEntry,
+  maxAgeMs: number = CACHE_MAX_AGE_MS,
+): boolean {
+  return matchesServerCache(entry, definition, { maxAgeMs });
+}
+
 /**
- * Age-expired metadata can seed deferred discovery only for the same server configuration.
+ * Age-expired metadata and pre-8.0.76 global metadata can seed deferred discovery.
+ * Pins and prior protocol negotiation require a fresh, exact current identity.
  */
 export function isServerCacheUsable(entry: unknown, definition: ServerEntry): boolean {
-  return !isServerDisabled(definition) && isServerCacheValid(entry, definition, 0);
+  return (
+    !isServerDisabled(definition) &&
+    matchesServerCache(entry, definition, { maxAgeMs: 0, allowGlobalLegacy: true })
+  );
 }
 
 function readCacheForSave(

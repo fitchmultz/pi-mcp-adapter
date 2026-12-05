@@ -6,7 +6,9 @@ import type {
   LoadMcpConfigOptions,
 } from "./config-contracts.ts";
 import { inspectMcpConfigSnapshot, mergeConfigLayers } from "./config-snapshot.ts";
+import { copyServerDefinitionScope } from "./config-server-scope.ts";
 export type * from "./config-contracts.ts";
+export { copyServerDefinitionScope } from "./config-server-scope.ts";
 export { inspectMcpConfigSnapshot } from "./config-snapshot.ts";
 export {
   getGlobalNativePiConfigPath,
@@ -63,7 +65,14 @@ export function getMcpDiscoverySummary(
 }
 
 export function cloneMcpConfig(config: McpConfig): McpConfig {
-  return structuredClone(config);
+  const clone = structuredClone(config);
+  for (const [name, definition] of Object.entries(clone.mcpServers)) {
+    const source = config.mcpServers[name];
+    if (source !== undefined) {
+      copyServerDefinitionScope(definition, source);
+    }
+  }
+  return clone;
 }
 
 export function loadMcpConfig(
