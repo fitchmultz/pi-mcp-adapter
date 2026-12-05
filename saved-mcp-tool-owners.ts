@@ -1,5 +1,7 @@
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
+import { Type, type Static } from "typebox";
+import { Compile } from "typebox/compile";
+import { asObjectRecord } from "./mcp-output-values.ts";
 import type { CatalogBinding, Selection } from "./tool-loader-catalog.ts";
 
 type DeferredBranchManager = {
@@ -11,7 +13,14 @@ export function getDeferredBranch(manager: DeferredBranchManager): SessionEntry[
 }
 
 export const SAVED_TOOL_OWNERS_ENTRY = "mcp-adapter:saved-tool-owners/v1";
-export type SavedToolOwner = Selection & { name: string; configHash: string };
+const savedOwnerSchema = Type.Object({
+  name: Type.String(),
+  server: Type.String(),
+  tool: Type.String(),
+  configHash: Type.String(),
+});
+const savedOwnersValidator = Compile(Type.Array(savedOwnerSchema));
+export type SavedToolOwner = Static<typeof savedOwnerSchema>;
 export type OwnerEvidence =
   | ({ kind: "saved" } & SavedToolOwner)
   | ({ kind: "legacy" } & Selection)
@@ -24,31 +33,13 @@ type OwnerScan = {
   readonly calls: Map<string, string>;
 };
 
-function parseSavedToolOwner(value: unknown): SavedToolOwner | undefined {
-  const record = asObjectRecord(value);
-  if (!record) {
-    return;
-  }
-  const { name, server, tool, configHash } = record;
-  return typeof name === "string" &&
-    typeof server === "string" &&
-    typeof tool === "string" &&
-    typeof configHash === "string"
-    ? { name, server, tool, configHash }
-    : undefined;
-}
-
 function recordSavedOwners(scan: OwnerScan, data: unknown): void {
-  if (!isUnknownArray(data)) {
+  if (!savedOwnersValidator.Check(data)) {
     return;
   }
-  const saved = Array.from(data, parseSavedToolOwner);
-  if (!saved.every((owner) => owner !== undefined)) {
-    return;
-  }
-  for (const owner of saved) {
-    if (scan.names.has(owner.name)) {
-      scan.owners.set(owner.name, { kind: "saved", ...owner });
+  for (const { name, server, tool, configHash } of data) {
+    if (scan.names.has(name)) {
+      scan.owners.set(name, { kind: "saved", name, server, tool, configHash });
     }
   }
 }
