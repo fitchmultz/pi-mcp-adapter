@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.79 - 2026-12-05
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Let MCP tools run while skills verify (MCP-227) (#326) ([8fbd004](https://github.com/fitchmultz/pi-mcp-adapter/commit/8fbd004032d5205442c50a8210451059d00ca623))
+
+### What's Changed
+
+- Let MCP tools run while skills verify (MCP-227) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/326
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.78...v8.0.79
+
 ## 8.0.78 - 2026-12-05
 
 <!-- npm-release:unreleased:start -->
