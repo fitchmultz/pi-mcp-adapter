@@ -556,13 +556,19 @@ export async function createStdioConnection(
     name: string;
     defaultCwd: string | undefined;
     signal: AbortSignal | undefined;
+    watchBrowserOAuth: boolean;
     command: string;
     args: string[];
   },
 ): Promise<ConnectionRuntime.StdioClientTransport> {
   throwIfAborted(options.signal);
   const cwd = stdioWorkingDirectory(definition, options.defaultCwd);
-  const transport = new runtime.StdioClientTransport({
+  // The SDK probes stdio subclasses in place; its disposable sibling discards the OAuth prompt.
+  const transport = new (
+    options.watchBrowserOAuth
+      ? class extends runtime.StdioClientTransport {}
+      : runtime.StdioClientTransport
+  )({
     command: options.command,
     args: options.args,
     env: await resolveEnv(definition.env, options.name, options.signal),
