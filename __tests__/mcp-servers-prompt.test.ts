@@ -362,6 +362,20 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
         isError: false,
       });
       expect(inactiveTool).toBeUndefined();
+
+      // Fitch Pi already-active hits omit details.unavailable and must not fall into the official-Pi miss path.
+      const alreadyActive = await host.runner.emitToolResult({
+        type: "tool_result",
+        toolCallId: "already-active",
+        toolName: "tool_search",
+        input: { query: "audit_logs" },
+        content: [
+          { type: "text", text: "mcp__github__audit_logs is already active; call it directly." },
+        ],
+        details: { loaded: [], active: ["mcp__github__audit_logs"] },
+        isError: false,
+      });
+      expect(alreadyActive).toBeUndefined();
     } finally {
       await host.runner.emit({ type: "session_shutdown", reason: "quit" });
       await host.dispose();

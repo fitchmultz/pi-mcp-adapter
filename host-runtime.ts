@@ -729,21 +729,16 @@ export class McpHostRuntime implements McpAdapterHost {
     }
     if (sessionStartEvent && !this.deferredModulesWarmed) {
       this.deferredModulesWarmed = true;
-      // Keep these modules in the same ESM graph if an update replaces the package in place.
+      // Warm SDK- and Zod-free internal modules in the background so live sessions stay on the
+      // same ESM graph across in-place package updates without pulling @modelcontextprotocol/client
+      // or zod into lazy startup.
       void Promise.all([
         import("./host-reconcile.ts"),
         import("./commands.ts"),
         import("./host-gateway.ts"),
-        import("./proxy-modes.ts"),
-        import("./resource-tools.ts"),
         import("./prompt-tools.ts"),
-        import("./session-recovery.ts"),
-        import("./ui-session.ts"),
-        import("./mcp-auth-flow.ts"),
         import("./mcp-auth-commands.ts"),
         import("./mcp-connection-commands.ts"),
-        import("./connection-runtime.ts"),
-        import("./elicitation-handler.ts"),
         import("./mcp-skills-reload.ts"),
       ]).catch((error: unknown) => {
         logger.debug(`MCP: Deferred module warmup failed: ${String(error)}`);
