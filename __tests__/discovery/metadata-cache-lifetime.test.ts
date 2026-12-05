@@ -125,24 +125,31 @@ describe("metadata cache lifetime", () => {
     expect(await resolveServer("http://127.0.0.1:2/mcp", true)).toBe(true);
   });
 
-  it("rejects fallback from an explicit project config alias when running in HOME", () => {
-    vi.stubEnv("HOME", root);
-    try {
-      writeFileSync(getMetadataCachePath(), readFileSync(legacyCacheFixture));
-      const previous = loadMetadataCache()?.servers.demo;
-      assert.ok(previous);
-      const projectPath = join(root, ".mcp.json");
-      writeFileSync(
-        projectPath,
-        JSON.stringify({ mcpServers: { demo: { command: "synthetic-never-started" } } }),
-      );
-      const alias = loadMcpConfig(projectPath, root).mcpServers.demo;
-      assert.ok(alias);
-      expect(isServerCacheUsable(previous, alias)).toBe(false);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
+  it.each([".mcp.json", ".pi/mcp.json", ".pi/fitch-mcp-adapter/mcp.json"])(
+    "rejects fallback from explicit project config alias %s when running in HOME",
+    (path) => {
+      vi.stubEnv("HOME", root);
+      try {
+        writeFileSync(getMetadataCachePath(), readFileSync(legacyCacheFixture));
+        const previous = loadMetadataCache()?.servers.demo;
+        assert.ok(previous);
+        const projectPath = join(root, path);
+        mkdirSync(dirname(projectPath), { recursive: true });
+        writeFileSync(
+          projectPath,
+          JSON.stringify({ mcpServers: { demo: { command: "synthetic-never-started" } } }),
+        );
+        const alias = loadMcpConfig(projectPath, root).mcpServers.demo;
+        assert.ok(alias);
+        expect.soft(isServerCacheUsable(previous, alias)).toBe(false);
+        expect(
+          loadMcpConfig(projectPath, root, { includeProject: false }).mcpServers.demo,
+        ).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it.each(["", " \t", null])("reuses a command-only cache entry with inactive URL %j", (url) => {
     const cached = entry();
