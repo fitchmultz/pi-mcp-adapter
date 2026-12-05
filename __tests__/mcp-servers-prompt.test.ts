@@ -149,14 +149,14 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       );
       expect(second.systemPromptOptions.sections[MCP_SERVERS_SECTION]).toBe(firstSection);
 
-      // tool_search surfaces serverInstructions once per server, not on repeated loads.
+      // Inline codemode declarations surface instructions once, even across a later direct load.
       const firstLoad = await host.runner.emitToolResult({
         type: "tool_result",
         toolCallId: "ts-1",
         toolName: "tool_search",
         input: { query: "issues" },
-        content: [{ type: "text", text: "Loaded 1 tool." }],
-        details: { loaded: ["mcp__issues__list"] },
+        content: [{ type: "text", text: "Found 1 tool." }],
+        details: { loaded: [], inline: ["mcp__issues__list"] },
         isError: false,
       });
       assert.ok(firstLoad?.content !== undefined);
@@ -179,6 +179,205 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
 
       await host.runner.emit({ type: "session_shutdown", reason: "quit" });
     } finally {
+      await host.dispose();
+    }
+  });
+
+  it("surfaces cached tool instructions on the first turn before initialization finishes", async () => {
+    const issues = { url: "https://issues.example.test/mcp" };
+    const config: McpConfig = { mcpServers: { issues }, settings: { disableProxyTool: true } };
+    const state = createTestState({ config });
+    const init = Promise.withResolvers<typeof state>();
+    mocks.initializeMcp.mockReturnValue(init.promise);
+    mocks.loadMetadataCache.mockReturnValue({
+      version: 2,
+      servers: {
+        issues: {
+          configHash: computeServerHash(issues),
+          cachedAt: Date.now(),
+          resources: [],
+          tools: [{ name: "list" }],
+          instructions: "Always pass team_id.",
+        },
+      },
+    });
+
+    const host = await createTestExtensionContext("builtin", createMcpAdapter({ config }));
+    try {
+      await host.runner.emit({ type: "session_start", reason: "startup" });
+      await host.runner.emitBeforeAgentStart(
+        { messageType: "user", prompt: "List my issues" },
+        { cwd: host.context.cwd },
+      );
+      expect(host.runner.getToolDefinition("mcp__issues__list")?.exposure).toBe("deferred");
+      const event = {
+        type: "tool_result",
+        toolCallId: "cached-search",
+        toolName: "tool_search",
+        input: { query: "issues" },
+        content: [{ type: "text", text: "Loaded 1 tool." }],
+        details: { loaded: ["mcp__issues__list"] },
+        isError: false,
+      } as const;
+      const result = await host.runner.emitToolResult({ ...event, content: [...event.content] });
+      expect(result?.content).toEqual([
+        ...event.content,
+        { type: "text", text: "Server instructions (issues):\nAlways pass team_id." },
+      ]);
+      expect(
+        await host.runner.emitToolResult({
+          ...event,
+          toolCallId: "cached-search-again",
+          content: [...event.content],
+        }),
+      ).toBeUndefined();
+    } finally {
+      init.resolve(state);
+      await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+      await host.dispose();
+    }
+  });
+
+  it.each([
+    {
+      unavailable: ["audit-logs"],
+      remaining: [],
+      disableProxyTool: false,
+    },
+    {
+      unavailable: ["+audit_logs", "missing", "disabled", "discovered"],
+      remaining: ["missing", "disabled", "discovered"],
+      disableProxyTool: true,
+    },
+  ])(
+    "clarifies search misses for configured undiscovered servers: $unavailable",
+    async ({ unavailable, remaining, disableProxyTool }) => {
+      const config: McpConfig = {
+        mcpServers: {
+          "audit-logs": { command: "audit" },
+          disabled: { command: "disabled", disabled: true },
+          discovered: { command: "discovered" },
+        },
+        settings: { disableProxyTool },
+      };
+      const state = createTestState({ config });
+      // Discovery can succeed and return an empty catalog.
+      state.toolMetadata.set("discovered", []);
+      mocks.loadMetadataCache.mockReturnValue(null);
+      mocks.initializeMcp.mockResolvedValue(state);
+      const host = await createTestExtensionContext("builtin", createMcpAdapter({ config }));
+      try {
+        await host.runner.emit({ type: "session_start", reason: "startup" });
+        const result = await host.runner.emitToolResult({
+          type: "tool_result",
+          toolCallId: "search-miss",
+          toolName: "tool_search",
+          input: { query: unavailable.join(" ") },
+          content: [
+            {
+              type: "text",
+              text: `No tool or server in this session has ${unavailable.join(" or ")} in its name.\nOther search output.`,
+            },
+          ],
+          details: { loaded: [], unavailable },
+          isError: false,
+        });
+        const unknown =
+          remaining.length > 0
+            ? `No tool or server in this session has ${remaining.join(" or ")} in its name.\n`
+            : "";
+        const nextAction = disableProxyTool
+          ? ""
+          : ' Use mcp({ action: "connect", server: "audit-logs" }) to load it.';
+        expect(result?.content).toEqual([
+          { type: "text", text: `${unknown}Other search output.` },
+          {
+            type: "text",
+            text: `"audit-logs" is configured in this session, but its tool catalog is not cached or loaded yet.${nextAction}`,
+          },
+        ]);
+      } finally {
+        await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+        await host.dispose();
+      }
+    },
+  );
+
+  it("clarifies configured undiscovered servers on official Pi (no details.unavailable) and avoids alias/CJK/notOffered false positives", async () => {
+    const config: McpConfig = {
+      mcpServers: {
+        "audit-logs": { command: "disabled-audit", disabled: true },
+        audit_logs: { command: "enabled-audit" },
+        生产: { command: "prod" },
+        git__status: { command: "git-status" },
+      },
+    };
+    const state = createTestState({ config });
+    mocks.loadMetadataCache.mockReturnValue(null);
+    mocks.initializeMcp.mockResolvedValue(state);
+    const host = await createTestExtensionContext("builtin", createMcpAdapter({ config }));
+    try {
+      await host.runner.emit({ type: "session_start", reason: "startup" });
+
+      // Official Pi omits details.unavailable; disabled alias before enabled server must still match enabled server.
+      const official = await host.runner.emitToolResult({
+        type: "tool_result",
+        toolCallId: "official-miss",
+        toolName: "tool_search",
+        input: { query: "+AUDIT-LOGS" },
+        content: [{ type: "text", text: "No matching tools found." }],
+        details: { loaded: [] },
+        isError: false,
+      });
+      expect(official?.content).toEqual([
+        { type: "text", text: "No matching tools found." },
+        {
+          type: "text",
+          text: '"audit_logs" is configured in this session, but its tool catalog is not cached or loaded yet. Use mcp({ action: "connect", server: "audit_logs" }) to load it.',
+        },
+      ]);
+
+      // Unrelated CJK names must not collide through lossy underscore normalization.
+      const cjkMiss = await host.runner.emitToolResult({
+        type: "tool_result",
+        toolCallId: "cjk-miss",
+        toolName: "tool_search",
+        input: { query: "开发" },
+        content: [
+          { type: "text", text: "No tool or server in this session has 开发 in its name." },
+        ],
+        details: { loaded: [], unavailable: ["开发"] },
+        isError: false,
+      });
+      expect(cjkMiss).toBeUndefined();
+
+      // Inactive notOffered tools in details.unavailable without an unknown-name line must not suggest an unrelated server.
+      const inactiveTool = await host.runner.emitToolResult({
+        type: "tool_result",
+        toolCallId: "inactive-tool",
+        toolName: "tool_search",
+        input: { query: "status" },
+        content: [{ type: "text", text: "git__status is not offered in this session." }],
+        details: { loaded: [], unavailable: ["git__status"] },
+        isError: false,
+      });
+      expect(inactiveTool).toBeUndefined();
+
+      // Fitch Pi already-active hits omit details.unavailable and must not fall into the official-Pi miss path.
+      const alreadyActive = await host.runner.emitToolResult({
+        type: "tool_result",
+        toolCallId: "already-active",
+        toolName: "tool_search",
+        input: { query: "audit_logs" },
+        content: [
+          { type: "text", text: "mcp__github__audit_logs is already active; call it directly." },
+        ],
+        details: { loaded: [], active: ["mcp__github__audit_logs"] },
+        isError: false,
+      });
+      expect(alreadyActive).toBeUndefined();
+    } finally {
+      await host.runner.emit({ type: "session_shutdown", reason: "quit" });
       await host.dispose();
     }
   });

@@ -71,6 +71,7 @@ describe("lazy startup boundary (M4)", () => {
   });
 
   afterEach(() => {
+    vi.doUnmock("../host-gateway.ts");
     vi.doUnmock("../host-live-toggle.ts");
     vi.doUnmock("../init.ts");
     vi.doUnmock("../config.ts");
@@ -169,6 +170,36 @@ describe("lazy startup boundary (M4)", () => {
       ]),
     );
   }, 15_000);
+
+  it("warms the gateway after session_start without waiting for it", async () => {
+    const gatewayGate = Promise.withResolvers<undefined>();
+    const gatewayStarted = vi.fn<() => void>();
+    const commandsStarted = vi.fn<() => void>();
+    vi.doMock("../host-gateway.ts", async (importOriginal) => {
+      gatewayStarted();
+      await gatewayGate.promise;
+      return importOriginal();
+    });
+    vi.doMock("../commands.ts", async (importOriginal) => {
+      commandsStarted();
+      return importOriginal();
+    });
+
+    const { createMcpAdapter } = await import("../index.ts");
+    const host = await createLifecycleHost();
+    try {
+      createMcpAdapter({ config: { mcpServers: {} } })(host.api);
+      await host.handlers.get("session_start")({}, { cwd: "/workspace" });
+      await expect.poll(() => gatewayStarted.mock.calls.length).toBe(1);
+      await expect.poll(() => commandsStarted.mock.calls.length).toBe(1);
+    } finally {
+      gatewayGate.resolve(undefined);
+      if (gatewayStarted.mock.calls.length > 0) {
+        await import("../host-gateway.ts");
+      }
+      await host.dispose();
+    }
+  });
 
   it("blocks before_agent_start on an in-flight session_start dynamic-import initialization without duplicate startup", async () => {
     const importGate = Promise.withResolvers<undefined>();
