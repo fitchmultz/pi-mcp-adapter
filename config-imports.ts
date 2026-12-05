@@ -23,6 +23,12 @@ import { isConfigObject, isServerEntry, isImportKind } from "./config-validation
 import { mergeOpenCodeConfigs, mapOpenCodeEntry } from "./config-opencode.ts";
 import { writeTerminalWarn } from "./logger.ts";
 
+export interface ImportedConfig {
+  readonly path: string;
+  readonly value: unknown;
+  readonly projectServers?: ReadonlySet<string> | "all";
+}
+
 function openCodeProjectPath(cwd: string): string {
   const start = resolve(cwd);
   let current = start;
@@ -74,28 +80,41 @@ function readImportedConfig(path: string): unknown {
   return path.endsWith(".toml") ? parseToml(raw) : parseJsonConfig(raw);
 }
 
+function isProjectImport(kind: ImportKind, path: string, cwd: string): boolean {
+  return !IMPORT_PATHS[kind].includes(path) || isPathInsideProject(path, cwd);
+}
+
 function loadOpenCodeConfig(
   paths: string[],
+  cwd: string,
   warningPrefix: string,
-): { path: string; value: unknown } | null {
+): ImportedConfig | null {
   let merged: Record<string, unknown> = {};
   let highestPrecedencePath: string | undefined;
+  const projectServers = new Set<string>();
   for (const path of paths) {
     if (!existsSync(path)) {
       continue;
     }
     try {
       const value = readImportedConfig(path);
-      if (isConfigObject(value)) {
-        merged = mergeOpenCodeConfigs(merged, value);
-        highestPrecedencePath = path;
+      if (!isConfigObject(value)) {
+        continue;
+      }
+      merged = mergeOpenCodeConfigs(merged, value);
+      highestPrecedencePath = path;
+      if (!isProjectImport("opencode", path, cwd) || !isConfigObject(value.mcp)) {
+        continue;
+      }
+      for (const name of Object.keys(value.mcp)) {
+        projectServers.add(name);
       }
     } catch (error) {
       writeTerminalWarn(warningPrefix, error);
     }
   }
   return highestPrecedencePath !== undefined
-    ? { path: highestPrecedencePath, value: merged }
+    ? { path: highestPrecedencePath, value: merged, projectServers }
     : null;
 }
 
@@ -104,17 +123,22 @@ export function loadImportedConfig(
   cwd: string,
   warningPrefix: string,
   includeProject = true,
-): { path: string; value: unknown } | null {
+): ImportedConfig | null {
   const paths = resolveImportCandidates(importKind, cwd, includeProject);
   if (importKind === "opencode") {
-    return loadOpenCodeConfig(paths, warningPrefix);
+    return loadOpenCodeConfig(paths, cwd, warningPrefix);
   }
   for (const path of paths) {
     if (!existsSync(path)) {
       continue;
     }
     try {
-      return { path, value: readImportedConfig(path) };
+      const value = readImportedConfig(path);
+      return {
+        path,
+        value,
+        ...(isProjectImport(importKind, path, cwd) && { projectServers: "all" }),
+      };
     } catch (error) {
       writeTerminalWarn(warningPrefix, error);
     }
@@ -339,17 +363,17 @@ export function extractServers(
 }
 
 export function extractImportedServers(
-  imported: { path: string; value: unknown },
+  imported: ImportedConfig,
   kind: ImportKind,
-  cwd: string,
   errors: McpConfigValidationError[],
 ): Record<string, ServerEntry> {
   const servers = extractServers(imported.value, kind, imported.path, errors);
-  // Relative import candidates follow the working directory, even if it is the user's home.
-  const global =
-    IMPORT_PATHS[kind].includes(imported.path) && !isPathInsideProject(imported.path, cwd);
-  for (const definition of Object.values(servers)) {
-    setGlobalServerDefinition(definition, global);
+  const { projectServers } = imported;
+  for (const [name, definition] of Object.entries(servers)) {
+    setGlobalServerDefinition(
+      definition,
+      projectServers !== "all" && projectServers?.has(name) !== true,
+    );
   }
   return servers;
 }
@@ -391,7 +415,7 @@ export function addSourceServerProvenance(
 export function* importedServerSources(
   importKinds: ImportKind[],
   cwd: string,
-  readImport?: (importKind: ImportKind) => { path: string; value: unknown } | null,
+  readImport?: (importKind: ImportKind) => ImportedConfig | null,
 ): Generator<{ importKind: ImportKind; path: string; names: string[] }> {
   for (const importKind of importKinds) {
     const imported = readImport
@@ -417,7 +441,7 @@ export function addInheritedProvenance(
   target: {
     userPath: string;
     cwd: string;
-    readImport?: (importKind: ImportKind) => { path: string; value: unknown } | null;
+    readImport?: (importKind: ImportKind) => ImportedConfig | null;
   },
 ): void {
   const { userPath, cwd, readImport } = target;

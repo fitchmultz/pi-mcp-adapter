@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -47,6 +48,21 @@ export function readRegisteredMcpServers(
   return typeof pi.getMcpServers === "function" ? pi.getMcpServers() : [];
 }
 
+function transformHostConfig(
+  config: McpConfig,
+  ctx: ExtensionContext,
+  transform: NonNullable<McpAdapterOptions["transformConfig"]>,
+): McpConfig {
+  const transformed = structuredClone(transform(structuredClone(config), ctx));
+  for (const [name, definition] of Object.entries(transformed.mcpServers)) {
+    const original = config.mcpServers[name];
+    if (original !== undefined && isDeepStrictEqual(original, definition)) {
+      copyServerDefinitionScope(definition, original);
+    }
+  }
+  return transformed;
+}
+
 export function resolveHostConfig(input: {
   readonly pi: ExtensionAPI;
   readonly ctx: ExtensionContext;
@@ -83,9 +99,7 @@ export function resolveHostConfig(input: {
   }
   return {
     config: bindServerWorkingDirectories(
-      options.transformConfig
-        ? cloneMcpConfig(options.transformConfig(cloneMcpConfig(config), ctx))
-        : config,
+      options.transformConfig ? transformHostConfig(config, ctx, options.transformConfig) : config,
       ctx.cwd,
     ),
     configPath,

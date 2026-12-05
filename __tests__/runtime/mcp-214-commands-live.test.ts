@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
@@ -304,6 +304,36 @@ describe("MCP-214 commands routing, live enable/disable, and doctor observabilit
       .execute("res-2", { action: "resources", server: "alpha" });
     expect(resourcesAfter.details).toMatchObject({ server: "alpha", total: 1 });
   });
+
+  it.each([true, false])(
+    "uses the persisted scope when enabling a server with inherited disabled=%s",
+    async (inheritedDisabled) => {
+      const { home, project, host } = await bootWorkspaceHost("pi-mcp-214-enable-cache-");
+      const adapter = join(home, ".pi", "agent", "fitch-mcp-adapter");
+      const projectConfig = join(project, ".pi", "fitch-mcp-adapter", "mcp.json");
+      writeJson(join(adapter, "mcp.json"), {
+        mcpServers: { demo: { command: "synthetic-never-started", disabled: inheritedDisabled } },
+      });
+      if (!inheritedDisabled) {
+        writeJson(projectConfig, { mcpServers: { demo: { disabled: true } } });
+      }
+      copyFileSync(
+        new URL("../fixtures/metadata-cache-v8.0.75.json.fixture", import.meta.url),
+        join(adapter, "mcp-cache.json"),
+      );
+      const ctx = { cwd: project, isProjectTrusted: () => true };
+      await host.handlers.get("session_start")({}, ctx);
+      await host.command("mcp").handler("enable demo", ctx);
+      const expected = inheritedDisabled ? undefined : "deferred";
+      const exposure = () => host.runner.getToolDefinition("mcp__demo__pinned")?.exposure;
+      expect(exposure()).toBe(expected);
+      expect(JSON.parse(readFileSync(projectConfig, "utf8"))).toEqual({
+        mcpServers: inheritedDisabled ? { demo: { disabled: false } } : {},
+      });
+      await host.handlers.get("session_start")({ reason: "resume" }, ctx);
+      expect(exposure()).toBe(expected);
+    },
+  );
 
   it("surfaces config validation notices at startup and reports full /mcp doctor diagnostics including stderr", async () => {
     const { project, host, ui } = await bootWorkspaceHost("pi-mcp-214-doctor-");

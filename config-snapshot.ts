@@ -19,6 +19,7 @@ import {
   loadImportedConfig,
   readConfigSourceWithDiagnostics,
   readValidatedConfigWithDiagnostics,
+  type ImportedConfig,
   type LoadedSourceConfig,
 } from "./config-imports.ts";
 import {
@@ -48,11 +49,6 @@ import type {
 import { isImportKind } from "./config-validation.ts";
 import type { ServerProvenance } from "./types.ts";
 
-interface CachedImportEntry {
-  readonly path: string;
-  readonly value: unknown;
-}
-
 export class ConfigReadCache implements ImportReader {
   private readonly cwd: string;
   private readonly includeProject: boolean;
@@ -60,7 +56,7 @@ export class ConfigReadCache implements ImportReader {
     string,
     { config: McpConfig | null; errors: McpConfigValidationError[] }
   >();
-  private readonly importsByKind = new Map<ImportKind, CachedImportEntry | null>();
+  private readonly importsByKind = new Map<ImportKind, ImportedConfig | null>();
 
   constructor(cwd: string, includeProject: boolean) {
     this.cwd = cwd;
@@ -80,7 +76,7 @@ export class ConfigReadCache implements ImportReader {
     return result;
   }
 
-  readImport(kind: ImportKind, warningPrefix?: string): CachedImportEntry | null {
+  readImport(kind: ImportKind, warningPrefix?: string): ImportedConfig | null {
     if (this.importsByKind.has(kind)) {
       return this.importsByKind.get(kind) ?? null;
     }
@@ -212,7 +208,6 @@ function loadDiscoveredHostLayer(
   cache: ConfigReadCache,
   provenance: Map<string, ServerProvenance> | undefined,
   writePath: string,
-  cwd: string,
 ): McpConfig {
   let config: McpConfig = { mcpServers: {} };
   for (const importKind of Object.keys(IMPORT_PATHS).filter(isImportKind)) {
@@ -224,7 +219,7 @@ function loadDiscoveredHostLayer(
       continue;
     }
     const importErrors: McpConfigValidationError[] = [];
-    const servers = extractImportedServers(imported, importKind, cwd, importErrors);
+    const servers = extractImportedServers(imported, importKind, importErrors);
     if (provenance !== undefined) {
       for (const name of Object.keys(servers)) {
         provenance.set(name, { path: writePath, kind: "import", importKind });
@@ -306,7 +301,7 @@ interface LayerAccumulationState {
   readonly pruneOrphans: boolean;
   readonly collectProvenance: boolean;
   readonly cache: ConfigReadCache;
-  readonly readImport: (kind: ImportKind) => CachedImportEntry | null;
+  readonly readImport: (kind: ImportKind) => ImportedConfig | null;
 }
 
 function expandSourceImports(
@@ -435,7 +430,6 @@ function applyDiscoveredHostLayerIfEnabled(
     acc.cache,
     acc.collectProvenance ? acc.provenance : undefined,
     acc.writePath,
-    acc.cwd,
   );
   acc.allErrors.push(...(discovered.configErrors ?? []));
   return mergeLayerWithBase(acc.config, discovered, undefined, acc.remainingBaseServers);

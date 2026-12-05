@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { z } from "zod";
 import { PromptSchema, ResourceSchema, ToolSchema } from "@modelcontextprotocol/core";
 import { projectMetadataCache } from "../../metadata-cache-format.ts";
+import { loadMcpConfig } from "../../config.ts";
 import { resolveHostConfig } from "../../host-registered-servers.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 import {
@@ -37,6 +38,10 @@ const entry = (cachedAt = Date.now()) => ({
   tools: [{ name: "search" }],
   resources: [],
 });
+const legacyCacheFixture = new URL(
+  "../fixtures/metadata-cache-v8.0.75.json.fixture",
+  import.meta.url,
+);
 let root: string;
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
 beforeEach(() => {
@@ -81,6 +86,64 @@ describe("metadata cache lifetime", () => {
       await host.dispose();
     }
   });
+  it("retains legacy eligibility only for unchanged same-name definitions after a config transform", async () => {
+    const path = join(root, "test-mcp.json");
+    const project = join(root, "project");
+    mkdirSync(project);
+    writeFileSync(getMetadataCachePath(), readFileSync(legacyCacheFixture));
+    const previous = loadMetadataCache()?.servers["remote-default"];
+    assert.ok(previous);
+    const resolveServer = async (url: string, replace: boolean) => {
+      writeFileSync(path, JSON.stringify({ mcpServers: { "remote-default": { url } } }));
+      const host = await createTestExtensionContext();
+      try {
+        const { config } = resolveHostConfig({
+          pi: host.api,
+          ctx: { ...host.context, cwd: project },
+          sessionConfig: undefined,
+          options: {
+            configPath: path,
+            transformConfig(draft) {
+              const server = draft.mcpServers["remote-default"];
+              assert.ok(server);
+              if (replace) {
+                return { ...draft, mcpServers: { "remote-default": { ...server } } };
+              }
+              server.url = "http://127.0.0.1:2/mcp";
+              return draft;
+            },
+          },
+        });
+        const server = config.mcpServers["remote-default"];
+        assert.ok(server);
+        return isServerCacheUsable(previous, server);
+      } finally {
+        await host.dispose();
+      }
+    };
+    expect.soft(await resolveServer("http://127.0.0.1:1/mcp", false)).toBe(false);
+    expect(await resolveServer("http://127.0.0.1:2/mcp", true)).toBe(true);
+  });
+
+  it("rejects fallback from an explicit project config alias when running in HOME", () => {
+    vi.stubEnv("HOME", root);
+    try {
+      writeFileSync(getMetadataCachePath(), readFileSync(legacyCacheFixture));
+      const previous = loadMetadataCache()?.servers.demo;
+      assert.ok(previous);
+      const projectPath = join(root, ".mcp.json");
+      writeFileSync(
+        projectPath,
+        JSON.stringify({ mcpServers: { demo: { command: "synthetic-never-started" } } }),
+      );
+      const alias = loadMcpConfig(projectPath, root).mcpServers.demo;
+      assert.ok(alias);
+      expect(isServerCacheUsable(previous, alias)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(["", " \t", null])("reuses a command-only cache entry with inactive URL %j", (url) => {
     const cached = entry();
     const stdio = { ...definition, url };

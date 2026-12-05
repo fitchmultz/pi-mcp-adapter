@@ -291,21 +291,38 @@ describe("cached tool surface through Pi SessionManager", () => {
         const project = join(paths.root, "project");
         const globalConfig = join(paths.root, "shared-mcp.json");
         const cursorConfig = join(paths.root, ".cursor", "mcp.json");
+        const openCodeConfig = join(paths.root, ".config", "opencode", "opencode.json");
         await mkdir(join(project, ".vscode"), { recursive: true });
         await mkdir(join(paths.root, ".cursor"));
+        await mkdir(join(paths.root, ".config", "opencode"), { recursive: true });
         await writeFile(
           globalConfig,
           JSON.stringify({ mcpServers: { "imported-global": { url: "http://127.0.0.1:1/mcp" } } }),
         );
         await symlink(globalConfig, cursorConfig);
         await writeFile(
+          openCodeConfig,
+          JSON.stringify({
+            mcp: {
+              "remote-default": { type: "remote", ...remoteDefinition },
+              "opencode-project": { type: "remote", ...remoteDefinition },
+            },
+          }),
+        );
+        await writeFile(
+          join(project, "opencode.json"),
+          JSON.stringify({
+            model: "unrelated/configuration",
+            mcp: { "opencode-project": { enabled: true } },
+          }),
+        );
+        await writeFile(
           paths.configPath,
           JSON.stringify({
-            imports: ["cursor", "vscode"],
+            imports: ["cursor", "vscode", "opencode"],
             mcpServers: {
               demo: { ...projectDefinition, directTools: true, protocolVersion: "auto" },
               "imported-global": { directTools: true, protocolVersion: "legacy" },
-              "remote-default": remoteDefinition,
             },
           }),
         );
@@ -336,6 +353,7 @@ describe("cached tool surface through Pi SessionManager", () => {
         assert.ok(gateway);
         const status = await gateway.execute("status", { action: "status" });
         expect(resultText(status)).toContain("project-only");
+        expect(resultText(status)).toContain("opencode-project");
         const projectConfig = join(h.root, "project", ".mcp.json");
         await writeFile(
           projectConfig,

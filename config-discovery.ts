@@ -9,7 +9,12 @@ import type {
   McpDiscoverySummary,
   RepoPromptDiscovery,
 } from "./config-contracts.ts";
-import { extractServers, parseJsonConfig, type LoadedSourceConfig } from "./config-imports.ts";
+import {
+  extractServers,
+  parseJsonConfig,
+  type ImportedConfig,
+  type LoadedSourceConfig,
+} from "./config-imports.ts";
 import {
   getGenericGlobalConfigPath,
   IMPORT_PATHS,
@@ -32,10 +37,7 @@ export interface LoadedConfigSource {
 }
 
 export interface ImportReader {
-  readonly readImport: (
-    kind: ImportKind,
-    warningPrefix?: string,
-  ) => { path: string; value: unknown } | null;
+  readonly readImport: (kind: ImportKind, warningPrefix?: string) => ImportedConfig | null;
 }
 
 type ConflictSource = { kind: "shared" | "pi" | "host"; path: string };

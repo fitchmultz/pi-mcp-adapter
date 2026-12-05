@@ -5,7 +5,11 @@ import type {
   McpConfigValidationError,
   ServerEntry,
 } from "./config-types.ts";
-import { loadImportedConfig, extractImportedServers } from "./config-imports.ts";
+import {
+  loadImportedConfig,
+  extractImportedServers,
+  type ImportedConfig,
+} from "./config-imports.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { hasServerUrl } from "./utils.ts";
 
@@ -188,7 +192,7 @@ export function expandImports(
   config: McpConfig,
   cwd: string,
   includeProject: boolean,
-  readImport?: (importKind: ImportKind) => { path: string; value: unknown } | null,
+  readImport?: (importKind: ImportKind) => ImportedConfig | null,
 ): McpConfig {
   if (config.imports === undefined || config.imports.length === 0) {
     return config;
@@ -209,7 +213,7 @@ export function expandImports(
       continue;
     }
 
-    const servers = extractImportedServers(imported, importKind, cwd, importErrors);
+    const servers = extractImportedServers(imported, importKind, importErrors);
     for (const [name, definition] of Object.entries(servers)) {
       if (!importedServers[name]) {
         importedServers[name] = definition;

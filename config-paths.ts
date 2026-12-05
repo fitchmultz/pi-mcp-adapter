@@ -156,7 +156,7 @@ export function samePath(left: string, right: string): boolean {
 function getGlobalConfigSources(
   userPath: string,
   globalNativePiPath: string,
-  userWritePath: string,
+  { writePath: userWritePath, aliasesSharedProject }: ReturnType<typeof getPiGlobalWriteTarget>,
 ): ConfigSourceSpec[] {
   const genericGlobalPath = getGenericGlobalConfigPath();
   const agentsGlobalPaths = getAgentsGlobalConfigPaths();
@@ -189,7 +189,6 @@ function getGlobalConfigSources(
       scope: "global",
     });
   }
-  const aliasesSharedProject = !samePath(userWritePath, userPath);
   sources.push({
     id: "pi-global",
     label: "Pi global override",
@@ -197,7 +196,7 @@ function getGlobalConfigSources(
     writePath: userWritePath,
     kind: aliasesSharedProject ? "project" : "user",
     shared: aliasesSharedProject,
-    scope: "global",
+    scope: aliasesSharedProject ? "project" : "global",
   });
   return sources;
 }
@@ -273,9 +272,12 @@ export function getConfigSources(overridePath?: string, cwd = process.cwd()): Co
   const projectPath = getProjectConfigPath(cwd);
   const projectNativePiPath = getProjectNativePiConfigPath(cwd);
   const projectPiPath = getProjectPiConfigPath(cwd);
-  const { writePath: userWritePath } = getPiGlobalWriteTarget(overridePath, cwd);
   return [
-    ...getGlobalConfigSources(userPath, globalNativePiPath, userWritePath),
+    ...getGlobalConfigSources(
+      userPath,
+      globalNativePiPath,
+      getPiGlobalWriteTarget(overridePath, cwd),
+    ),
     ...getProjectConfigSources({
       userPath,
       globalNativePiPath,

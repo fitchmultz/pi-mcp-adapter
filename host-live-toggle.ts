@@ -23,7 +23,7 @@ import * as UiSessionEventsMod from "./ui-session-events.ts";
 import type { LiveServerToggleResult, McpAdapterHost } from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type McpAdapterOptions, type McpConfig } from "./types.ts";
-import { cloneMcpConfig } from "./config.ts";
+import type { ServerEntry } from "./config-types.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import type { HostSession } from "./host-session.ts";
 import type { MetadataCache } from "./metadata-cache.ts";
@@ -130,12 +130,11 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
 
 export interface LiveDisableToggleContext {
   readonly serverName: string;
-  readonly disabled: boolean;
   readonly ctx: ExtensionContext;
   readonly session: HostSession;
   readonly reconcile: HostReconcileCoordinator;
   readonly getConfig: () => McpConfig;
-  readonly getRuntimeCwd: () => string | undefined;
+  readonly resolveDefinition: () => ServerEntry | undefined;
   readonly envRaw: string | undefined;
   readonly envDirectToolOverride: string[] | undefined;
   readonly initModule: typeof Init | undefined;
@@ -150,7 +149,7 @@ async function applyDisabledReconcile(
 ): Promise<boolean> {
   const { state, owner } = ready;
   const previousConfig = input.getConfig();
-  const cwd = input.getRuntimeCwd() ?? input.ctx.cwd;
+  const cwd = state.cwd ?? input.ctx.cwd;
   MetadataCacheMod.bindServerWorkingDirectories(nextConfig, cwd);
   let applied = false;
   await input.reconcile.execute(
@@ -192,20 +191,19 @@ export async function applyLiveServerDisabledToggle(
   }
   const { state, owner } = ready;
   const baseConfig = input.getConfig();
-  const current =
-    baseConfig.mcpServers[input.serverName] ?? state.config.mcpServers[input.serverName];
-  if (!current || isServerDisabled(current) === input.disabled) {
+  const nextEntry = input.resolveDefinition();
+  if (!nextEntry) {
     return { applied: false };
   }
-  const nextConfig = cloneMcpConfig(baseConfig);
-  const nextEntry = { ...current, disabled: input.disabled };
-  ConfigMod.copyServerDefinitionScope(nextEntry, current);
-  nextConfig.mcpServers[input.serverName] = nextEntry;
+  const nextConfig = {
+    ...baseConfig,
+    mcpServers: { ...baseConfig.mcpServers, [input.serverName]: nextEntry },
+  };
   const applied = await applyDisabledReconcile(input, ready, nextConfig);
   if (!applied) {
     return { applied: false };
   }
-  if (input.disabled) {
+  if (isServerDisabled(nextEntry)) {
     input.initModule?.updateStatusBar(state);
     return { applied: true, outcome: "disabled" };
   }
