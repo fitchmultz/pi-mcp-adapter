@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.78 - 2026-12-05
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Restore deferred MCP tools after a cache upgrade (MCP-226) (#325) ([dbde6dd](https://github.com/fitchmultz/pi-mcp-adapter/commit/dbde6dde237163b7e226407507355d03466052a2))
+
+### What's Changed
+
+- Restore deferred MCP tools after a cache upgrade (MCP-226) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/325
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.77...v8.0.78
+
 ## 8.0.77 - 2026-12-05
 
 <!-- npm-release:unreleased:start -->
