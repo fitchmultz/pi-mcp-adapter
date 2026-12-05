@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { json } from "node:stream/consumers";
 import { OAuthClientMetadataSchema } from "@modelcontextprotocol/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   enableMcpRemoteAuthPrompt,
   parseStdioMcpRemote,
@@ -315,7 +315,9 @@ describe("mcp-remote OAuth during stdio connection", () => {
       env: { ...definition.env, FIXTURE_LOG: JSON.stringify([prompt]), FIXTURE_LOG_ON: method },
     });
     expect(connection.tools.map((tool) => tool.name)).toEqual(["ping"]);
-    expect(connection.getStderrTail?.()).toContain(prompt.trim());
+    await vi.waitFor(() => {
+      expect(connection.getStderrTail?.()).toContain(prompt.trim());
+    });
   });
 
   it("leaves --silent in place when the adapter inherits stderr in debug mode", async () => {
