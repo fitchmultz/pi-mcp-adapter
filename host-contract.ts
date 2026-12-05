@@ -120,16 +120,19 @@ export function withResolvedExecutionCwd<T extends ExtensionContext>(
   const projectTrusted = samePath(cwd, ctx.cwd)
     ? ctx.isProjectTrusted()
     : new ProjectTrustStore(sessionAgentDir(ctx)).get(cwd) === true;
-  // Retain Pi's live getters and non-enumerable tool methods.
+  // Copy descriptors without reading getters. On Fitch Pi, reading executionCwd
+  // would emit another request, so use this invocation's snapshot for it too.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-032: defineProperties preserves the native context's own descriptors, but its return type only describes the empty target.
   return Object.defineProperties(
-    { ...ctx },
+    {},
     {
       ...Object.getOwnPropertyDescriptors(ctx),
       cwd: { value: cwd, enumerable: true },
+      ...("executionCwd" in ctx ? { executionCwd: { value: cwd, enumerable: true } } : {}),
       isProjectTrusted: { value: () => projectTrusted, enumerable: true },
       [executionCwdSnapshot]: { value: true, enumerable: true },
     },
-  );
+  ) as T;
 }
 
 /**

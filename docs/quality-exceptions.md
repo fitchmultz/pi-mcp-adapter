@@ -4,6 +4,12 @@ This record accompanies the [v5.8 adoption audit](quality-audit.md). Finding ver
 
 `quality-exceptions.json` binds each site-based exception to its file, native rule, named AST scope, child path, node kind, operation text and enclosing conditions. An `ExportNamedDeclaration` scope without `source` selects the exported function declaration with that name; with `source`, it selects the re-export from exactly that module that exports the named identifier. Function-signature sites compare the exact function header before its AST body. A changed selector requires review with the affected implementation. The inventory verifies scope, not the quality argument. `check:directives` checks attachment and rejects copied, replaced, duplicated and stale directives. Native Oxlint still checks every unaffected operation and reports unused directives.
 
+## QX-032: Copy Pi's native context without reading its getters
+
+- **Finding:** Oxlint 1.96.0 reports `typescript/no-unsafe-type-assertion` on the return in `host-contract.ts`. The standard `Object.defineProperties` declaration returns the type of its target (`{}` here); it does not infer added properties from the descriptor map.
+- **Contract and comparison:** Pi's context carries live getters and non-enumerable tool methods. Using `{ ...ctx }` as the typed target passes lint, but it invokes the `executionCwd` getter on Fitch Pi `90761f1f4` and fails the native SDK test with two lookups. Copying the native descriptors directly does not call the getters or omit tool methods. The adapter replaces only the working-directory and trust values with the invocation snapshot.
+- **Adjustment and protection:** One directive covers the exact descriptor copy. The other assertions in the file stay checked. The MCP-224 SDK test checks that reading the hook's working directory after a directory switch still uses the snapshot, and that the adapter issues only one lookup. Remove the assertion if the standard library can infer the descriptor-created type.
+
 ## QX-026: Validate URL bytes with the native constructor
 
 - **Finding:** Oxlint 1.90.0 reports `eslint/no-new`, with no options, on the standalone `new URL(resolved)` in `utils.ts`'s `resolveServerUrl`. The installed rule's upstream implementation (`crates/oxc_linter/src/rules/eslint/no_new.rs`, tag `oxlint_v1.90.0`, lines 48–60) reports constructor expressions whose parent is an expression statement.
