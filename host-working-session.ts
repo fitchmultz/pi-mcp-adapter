@@ -1,11 +1,10 @@
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { z } from "zod";
 import { abortable } from "./abort.ts";
 import { isStringArray } from "./config-validation.ts";
 import type { HostSession } from "./host-session.ts";
 import { lazyConnect } from "./init-status.ts";
 import { hasAnyPendingAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
-import { asObjectRecord } from "./mcp-output-values.ts";
+import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
 import { computeSafeServerHash } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
 import { getDeferredBranch } from "./tool-loader.ts";
@@ -15,10 +14,7 @@ import { disambiguateToolName } from "./tool-names.ts";
 import { isServerDisabled, type McpConfig } from "./types.ts";
 
 const SAVED_TOOL_OWNERS_ENTRY = "mcp-adapter:saved-tool-owners/v1";
-const savedOwnersSchema = z.array(
-  z.object({ name: z.string(), server: z.string(), tool: z.string(), configHash: z.string() }),
-);
-type SavedToolOwner = z.infer<typeof savedOwnersSchema>[number];
+type SavedToolOwner = Selection & { name: string; configHash: string };
 type OwnerEvidence =
   | ({ kind: "saved" } & SavedToolOwner)
   | ({ kind: "legacy" } & Selection)
@@ -31,12 +27,29 @@ type OwnerScan = {
   readonly calls: Map<string, string>;
 };
 
-function recordSavedOwners(scan: OwnerScan, data: unknown): void {
-  const saved = savedOwnersSchema.safeParse(data);
-  if (!saved.success) {
+function parseSavedToolOwner(value: unknown): SavedToolOwner | undefined {
+  const record = asObjectRecord(value);
+  if (!record) {
     return;
   }
-  for (const owner of saved.data) {
+  const { name, server, tool, configHash } = record;
+  return typeof name === "string" &&
+    typeof server === "string" &&
+    typeof tool === "string" &&
+    typeof configHash === "string"
+    ? { name, server, tool, configHash }
+    : undefined;
+}
+
+function recordSavedOwners(scan: OwnerScan, data: unknown): void {
+  if (!isUnknownArray(data)) {
+    return;
+  }
+  const saved = Array.from(data, parseSavedToolOwner);
+  if (!saved.every((owner) => owner !== undefined)) {
+    return;
+  }
+  for (const owner of saved) {
     if (scan.names.has(owner.name)) {
       scan.owners.set(owner.name, { kind: "saved", ...owner });
     }

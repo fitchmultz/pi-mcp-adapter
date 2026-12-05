@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => {
   return {
     state,
     cachePath: "",
+    configHash: "hash",
     getMissingConfiguredDirectToolServers: vi.fn<
       typeof Metadata.getMissingConfiguredDirectToolServers
     >(() => []),
@@ -48,7 +49,7 @@ vi.mock("../../config.ts", async (importOriginal) => ({
 
 vi.mock("../../metadata-cache.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof Metadata>()),
-  computeServerHash: vi.fn<typeof Metadata.computeServerHash>(() => "hash"),
+  computeServerHash: vi.fn<typeof Metadata.computeServerHash>(() => mocks.configHash),
   getMetadataCachePath: vi.fn<typeof Metadata.getMetadataCachePath>(() => mocks.cachePath),
   getMissingConfiguredDirectToolServers: mocks.getMissingConfiguredDirectToolServers,
   isServerCacheUsable: vi.fn<typeof Metadata.isServerCacheUsable>(() => false),
@@ -124,6 +125,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
       client: new Client({ name: "init-test", version: "1" }),
       transport: new InMemoryTransport(),
       definition,
+      configHash: mocks.configHash,
       status: "connected",
       tools: [],
       resources: [],
@@ -293,19 +295,21 @@ describe("lazy-keep-alive initializeMcp integration", () => {
     definition.lifecycle = "eager";
     const state = await initialize();
     const { updateMetadataCache } = await import("../../init.ts");
-    mocks.state.cache = {
+    const originalCache: Metadata.MetadataCache = {
       version: 1,
       servers: {
         srv: {
-          configHash: "hash",
+          configHash: mocks.configHash,
           tools: [],
           resources: [{ uri: "ui://old", name: "Old resource" }],
           cachedAt: Date.now(),
         },
       },
     };
+    mocks.state.cache = originalCache;
 
     updateMetadataCache(state, "srv");
+    expect(mocks.state.cache).not.toBe(originalCache);
     expect(mocks.state.cache.servers.srv?.resources).toEqual([
       { uri: "ui://old", name: "Old resource" },
     ]);

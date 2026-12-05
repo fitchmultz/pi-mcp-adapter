@@ -30,6 +30,7 @@ import { reconnectServer } from "../mcp-connection-commands.ts";
 import { flushMetadataCache, updateMetadataCache, updateServerMetadata } from "../init.ts";
 import { createInitialState } from "../init-state.ts";
 import { registerServers } from "../init-startup.ts";
+import { loadMetadataCache } from "../metadata-cache.ts";
 import { createMcpRuntimeOwner } from "../runtime-owner.ts";
 import { formatPromptCommandName, type PromptMetadata, type ServerDefinition } from "../types.ts";
 
@@ -360,7 +361,21 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       templateServer,
       def,
     );
+    expect(connection.configHash).toBeTypeOf("string");
     updateMetadataCache(state, "docs");
+
+    // An ordinary cache write from an initialized peer without resources support
+    // leaves this configuration's last discovered resources and templates intact.
+    const noResources = new Server({ name: "without-resources", version: "1.0.0" });
+    noResources.server.registerCapabilities({ tools: {} });
+    noResources.server.setRequestHandler("tools/list", () => ({
+      tools: [{ name: "status", inputSchema: { type: "object", properties: {} } }],
+    }));
+    const unsupported = await connectWithProductionRuntime(host, "docs", noResources, def);
+    expect(unsupported.connection.configHash).toBe(connection.configHash);
+    expect(unsupported.connection.resources).toEqual([]);
+    updateMetadataCache(unsupported.state, "docs");
+    expect(loadMetadataCache()?.servers.docs?.tools.map(({ name }) => name)).toEqual(["status"]);
 
     // Fresh cold state restores cached templates without connecting.
     const cold = createTestState({
@@ -401,10 +416,12 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       resourceTemplates: [{ name: "doc_v2", uriTemplate: "docs://v2/{slug}" }],
     });
 
-    // Clearing all templates after list_changed also clears them from memory and disk cache.
+    // An authoritative empty list clears resources and templates from memory and disk.
+    resources = [];
     templates = [];
     await templateServer.server.sendResourceListChanged();
     await expect.poll(() => state.resourceTemplates.get("docs")).toEqual([]);
+    expect(connection.resources).toEqual([]);
     expect(connection.resourceTemplatesStale).toBe(false);
     const coldAfterClear = createTestState({
       config: { settings: {}, mcpServers: { docs: def } },
@@ -415,7 +432,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     const coldClearSpy = vi.spyOn(coldAfterClear.manager, "connect");
     const cachedAfterClear = await executeResourceList(coldAfterClear, { server: "docs" });
     expect(coldClearSpy).not.toHaveBeenCalled();
-    expect(cachedAfterClear.details).toMatchObject({ resourceTemplates: [] });
+    expect(cachedAfterClear.details).toMatchObject({ items: [], resourceTemplates: [] });
 
     // Switching resources/templates/list to MethodNotFound (-32601) clears previously advertised
     // templates both in memory and in the metadata cache.
