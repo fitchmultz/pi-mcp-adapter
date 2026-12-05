@@ -78,7 +78,8 @@ export class ConnectionLifecycle {
   private readonly flushTrace: () => Promise<void> | undefined;
   private readonly callbacks: {
     publish: (connection: ServerConnection) => void;
-    activateSubscription: (name: string, connection: ServerConnection) => void;
+    activate: (name: string, connection: ServerConnection) => void;
+    cancelSkillDiscovery: (connection: ServerConnection) => void;
     close: (name: string) => void;
     closeAll: () => void;
     invalidatePrior: (name: string) => void;
@@ -185,7 +186,7 @@ export class ConnectionLifecycle {
     }
     this.callbacks.publish(connection);
     this.connections.set(name, connection);
-    this.callbacks.activateSubscription(name, connection);
+    this.callbacks.activate(name, connection);
     this.onConnectionChange?.();
     return connection;
   }
@@ -266,18 +267,23 @@ export class ConnectionLifecycle {
       return;
     }
     current.status = "closed";
+    this.callbacks.cancelSkillDiscovery(current);
     this.disposal.retire(name, current);
     this.onConnectionChange?.();
   }
 
   notifyTransportClosed(name: string, connection: ServerConnection): void {
     if (this.connections.get(name) === connection) {
+      this.callbacks.cancelSkillDiscovery(connection);
       this.onConnectionChange?.();
     }
   }
 
   private unpublish(name: string): void {
-    if (this.connections.delete(name)) {
+    const connection = this.connections.get(name);
+    if (connection) {
+      this.connections.delete(name);
+      this.callbacks.cancelSkillDiscovery(connection);
       this.onConnectionChange?.();
     }
     this.callbacks.close(name);

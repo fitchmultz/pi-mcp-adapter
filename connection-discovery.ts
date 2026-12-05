@@ -4,7 +4,6 @@ import type { ServerConnection } from "./server-connection.ts";
 import type { McpPrompt, McpResource, McpResourceTemplate, McpTool } from "./types.ts";
 import { throwIfAborted } from "./abort.ts";
 import { logger } from "./logger.ts";
-import { discoverServerSkills } from "./mcp-skills.ts";
 
 export async function fetchAllTools(
   client: Client,
@@ -81,31 +80,19 @@ export async function fetchAllResourceTemplates(
 }
 
 export async function populateConnectionCatalogs(input: {
-  readonly serverName: string;
   readonly client: ManagedClient;
   readonly connection: ServerConnection;
   readonly requestOptions: RequestOptions | undefined;
-  readonly exposeSkills: boolean;
   readonly signal: AbortSignal | undefined;
   readonly isOAuthChallenge: (error: unknown) => boolean;
   readonly getAuthError: () => Error | undefined;
 }): Promise<void> {
-  const {
-    serverName,
-    client,
-    connection,
-    requestOptions,
-    exposeSkills,
-    signal,
-    isOAuthChallenge,
-    getAuthError,
-  } = input;
+  const { client, connection, requestOptions, signal, isOAuthChallenge, getAuthError } = input;
   const catalogs = [
     fetchAllTools(client, requestOptions),
     fetchAllResources(client, requestOptions),
     fetchAllResourceTemplates(client, requestOptions),
     fetchAllPrompts(client, requestOptions),
-    discoverServerSkills({ serverName, client, exposeSkills, signal }),
   ] as const;
   const [toolResult] = await Promise.allSettled(catalogs);
   throwIfAborted(signal);
@@ -117,16 +104,10 @@ export async function populateConnectionCatalogs(input: {
   if (authError) {
     throw authError;
   }
-  const [tools, resources, resourceTemplates, promptResult, skillResult] =
-    await Promise.all(catalogs);
+  const [tools, resources, resourceTemplates, promptResult] = await Promise.all(catalogs);
   connection.tools = tools;
   connection.resources = resources;
   connection.resourceTemplates = resourceTemplates;
   connection.prompts = promptResult.prompts;
   connection.promptDiscoveryFailed = promptResult.failed;
-  connection.skillDiscoveryFailed = skillResult.failed === true;
-  if (skillResult.skills.length > 0) {
-    connection.skills = skillResult.skills.map((bundle) => bundle.metadata);
-    connection.verifiedSkillBundles = skillResult.skills;
-  }
 }

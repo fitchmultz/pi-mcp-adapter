@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionContext, ResourcesDiscoverResult } from "@earendil-works/pi-coding-agent";
 import { logger } from "./logger.ts";
-import { discoverServerSkills, type VerifiedSkillBundle } from "./mcp-skills.ts";
+import type { VerifiedSkillBundle } from "./mcp-skills.ts";
 import {
   createSkillsRuntimeId,
   getRuntimeSkillsDir,
@@ -189,7 +189,6 @@ export function syncConnectedServerSkills(
 ): void {
   const bundles = connection.verifiedSkillBundles ?? [];
   const maps = getSkillMaps(state);
-  maps.reloadedHashes.delete(serverName);
   if (bundles.length === 0 && !hasSyncedSkillState(maps, serverName)) {
     return;
   }
@@ -197,6 +196,14 @@ export function syncConnectedServerSkills(
     cleanupServerSkills(state, serverName);
     return;
   }
+  if (
+    connection.verifiedSkillBundles === undefined &&
+    connection.skillDiscoveryFailed === undefined
+  ) {
+    // Keep matching verified bundles carried across /reload while the new connection checks them.
+    return;
+  }
+  maps.reloadedHashes.delete(serverName);
   if (bundles.length === 0) {
     cleanupServerSkills(state, serverName);
     return;
@@ -269,62 +276,12 @@ export function getActiveSkillPaths(
   return [...paths].sort();
 }
 
-async function refreshServerSkillsForConnection(
-  state: McpExtensionState,
-  name: string,
-  connection: ServerConnection,
-): Promise<boolean> {
-  const result = await discoverServerSkills({
-    serverName: name,
-    client: connection.client,
-    exposeSkills: true,
-    signal: state.owner.signal,
-  });
-  if (state.owner.signal.aborted || state.manager.getConnection(name) !== connection) {
-    return false;
-  }
-  if (result.failed === true) {
-    Object.assign(connection, { skillDiscoveryFailed: true });
-    return false;
-  }
-  if (result.supported) {
-    Object.assign(connection, {
-      skillDiscoveryFailed: false,
-      skills: result.skills.map((bundle) => bundle.metadata),
-      verifiedSkillBundles: result.skills,
-    });
-    syncConnectedServerSkills(state, name, connection);
-    return true;
-  }
-  Object.assign(connection, { skillDiscoveryFailed: false });
-  return false;
-}
-
-export async function refreshLiveSkillsForEnabledServers(
-  state: McpExtensionState,
-): Promise<string[]> {
-  const tasks: Array<Promise<string | undefined>> = [];
-  for (const [name, definition] of Object.entries(state.config.mcpServers)) {
-    if (isServerDisabled(definition) || !canExposeServerSkills(state, name)) {
-      continue;
+export function reconcileLiveSkillDiscovery(state: McpExtensionState): void {
+  for (const [name, connection] of state.manager.getAllConnections()) {
+    if (connection.status === "connected") {
+      state.manager.reconcileSkillDiscovery(name, canExposeServerSkills(state, name));
     }
-    const connection = state.manager.getConnection(name);
-    if (!connection || connection.status !== "connected" || connection.skills !== undefined) {
-      continue;
-    }
-    tasks.push(
-      refreshServerSkillsForConnection(state, name, connection).then((updated) =>
-        updated ? name : undefined,
-      ),
-    );
   }
-  if (tasks.length === 0) {
-    return [];
-  }
-  const results = await Promise.allSettled(tasks);
-  return results.flatMap((entry) =>
-    entry.status === "fulfilled" && entry.value !== undefined ? [entry.value] : [],
-  );
 }
 
 async function awaitPromiseWithGrace(promise: Promise<unknown> | null): Promise<void> {
@@ -371,6 +328,17 @@ export interface HostSkillsStateSnapshot {
   readonly hasReloadSkills?: boolean;
 }
 
+async function waitForStartupSkills(readHostState: () => HostSkillsStateSnapshot): Promise<void> {
+  await readHostState().initPromise;
+  const { state } = readHostState();
+  if (state) {
+    const names = Object.entries(state.config.mcpServers)
+      .filter(([, definition]) => !isServerDisabled(definition) && startsAtBoot(definition))
+      .map(([name]) => name);
+    await state.manager.waitForSkills(names);
+  }
+}
+
 function syncTrustContextFromState(
   state: McpExtensionState,
   current: SkillTrustContext | undefined,
@@ -406,7 +374,7 @@ export class HostSkillsTracker {
     await awaitPromiseWithGrace(input.readHostState().startPromise);
     const startup = input.readHostState();
     if (canAnyStartupServerExposeSkills(startup.state, startup.config, startup.hasReloadSkills)) {
-      await awaitPromiseWithGrace(startup.initPromise);
+      await awaitPromiseWithGrace(waitForStartupSkills(input.readHostState));
     }
     this.activeContext = { projectTrusted: input.ctx.isProjectTrusted(), cwd: input.ctx.cwd };
     const state = input.readHostState().state;

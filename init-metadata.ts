@@ -251,7 +251,7 @@ function cacheSkills(
   if (!exposeSkillsGlobal || definition.exposeSkills === false) {
     return undefined;
   }
-  if (connection.skillDiscoveryFailed === true) {
+  if (connection.skillDiscoveryFailed !== false) {
     return matchingEntry?.skills !== undefined && matchingEntry.skills.length > 0
       ? matchingEntry.skills
       : undefined;

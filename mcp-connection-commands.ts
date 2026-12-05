@@ -145,6 +145,8 @@ export async function reconnectServers(
   await parallelLimit(names, MAX_CONCURRENT_SERVER_CONNECTS, (name) =>
     reconnectServer(state, ctx, name),
   );
+  // The explicit reconnect command may reload Pi to show the newly verified skills.
+  await state.manager.waitForSkills(names);
 
   updateStatusBar(state);
 }

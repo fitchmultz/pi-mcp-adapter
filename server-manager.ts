@@ -44,8 +44,8 @@ export class McpServerManager {
       () => this.factory.flushTrace(),
       {
         publish: (connection) => this.callbacks.publish(connection),
-        activateSubscription: (name, connection) =>
-          this.callbacks.activateSubscription(name, connection),
+        activate: (name, connection) => this.callbacks.activate(name, connection),
+        cancelSkillDiscovery: (connection) => this.callbacks.cancelSkillDiscovery(connection),
         close: (name) => {
           this.callbacks.clearServer(name);
           this.notifyServerClosed(name);
@@ -88,8 +88,27 @@ export class McpServerManager {
   }
 
   setExposeSkills(enabled: boolean): void {
-    this.factory.exposeSkills = enabled;
     this.callbacks.exposeSkills = enabled;
+  }
+
+  reconcileSkillDiscovery(name: string, enabled: boolean): void {
+    const connection = this.lifecycle.getConnection(name);
+    if (connection) {
+      this.callbacks.reconcileSkillDiscovery(name, connection, enabled);
+    }
+  }
+
+  /** Wait for skill work already started on current connections, without connecting any servers. */
+  async waitForSkills(names: Iterable<string>): Promise<void> {
+    const pending: Promise<void>[] = [];
+    for (const name of names) {
+      const connection = this.lifecycle.getConnection(name);
+      const discovery = connection && this.callbacks.pendingSkillDiscovery(connection);
+      if (discovery) {
+        pending.push(discovery);
+      }
+    }
+    await Promise.all(pending);
   }
 
   setElicitationConfig(config: ServerElicitationConfig | undefined): void {

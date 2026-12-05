@@ -28,7 +28,7 @@ export interface ServerConnection {
   prompts: McpPrompt[];
   /** True when prompts were advertised but prompts/list failed. */
   promptDiscoveryFailed?: boolean;
-  /** True when skills discovery or verification failed transiently. */
+  /** Undefined before the first discovery finishes; true on a transient discovery failure. */
   skillDiscoveryFailed?: boolean;
   /** Verified MCP skill metadata discovered from SEP-2640 skills extension. */
   skills?: SkillMetadata[];

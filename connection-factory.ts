@@ -92,7 +92,6 @@ export class ConnectionFactory {
   oauthRuntime: McpOAuthRuntime | undefined;
   defaultRequestTimeoutMs: number | undefined;
   traceSettings: McpTraceSettings | undefined;
-  exposeSkills = true;
   readonly priorDiscovery = new PriorDiscoveryCache();
   private traceWriter: McpTraceWriter | undefined;
   private readonly needsAuthTokens = new WeakMap<ServerConnection, TokenSnapshot | undefined>();
@@ -552,11 +551,9 @@ class ConnectionSetup {
     };
     const requestOptions = factory.requestOptions(definition, signal);
     await populateConnectionCatalogs({
-      serverName: name,
       client: this.client,
       connection,
       requestOptions,
-      exposeSkills: factory.exposeSkills && definition.exposeSkills !== false,
       signal,
       isOAuthChallenge: runtime.isOAuthChallenge,
       getAuthError: () => this.authError,

@@ -109,7 +109,6 @@ function runTracked<T>(client: Client | ManagedClient, run: () => Promise<T>): P
 
 async function readVerifiedResourceFile(input: {
   skillsClient: SkillsClient;
-  client: Client;
   skill: Skill;
   uri: string;
   rootPrefix: string;
@@ -119,12 +118,11 @@ async function readVerifiedResourceFile(input: {
   if (segments === null) {
     throw new Error(`Unsafe skill resource path: ${input.uri}`);
   }
-  const resourceFile = await runTracked(input.client, () =>
-    input.skillsClient.read(
-      input.skill,
-      input.uri,
-      input.signal ? { signal: input.signal } : undefined,
-    ),
+  input.signal?.throwIfAborted();
+  const resourceFile = await input.skillsClient.read(
+    input.skill,
+    input.uri,
+    input.signal ? { signal: input.signal } : undefined,
   );
   if (!resourceFile.verified) {
     throw new Error(`Unverified skill resource: ${input.uri}`);
@@ -139,14 +137,13 @@ async function readVerifiedResourceFile(input: {
 async function appendVerifiedResources(input: {
   sdk: SkillsSdkModule;
   skillsClient: SkillsClient;
-  client: Client;
   skill: Skill;
   mainUri: string;
   rootPrefix: string;
   files: VerifiedSkillFile[];
   signal: AbortSignal | undefined;
 }): Promise<void> {
-  const { sdk, skillsClient, client, skill, mainUri, rootPrefix, files, signal } = input;
+  const { sdk, skillsClient, skill, mainUri, rootPrefix, files, signal } = input;
   if (!Array.isArray(skill.resources)) {
     throw new Error("Dynamic skill resources cannot be cryptographically verified");
   }
@@ -162,7 +159,6 @@ async function appendVerifiedResources(input: {
     }
     const verified = await readVerifiedResourceFile({
       skillsClient,
-      client,
       skill,
       uri: resource.uri,
       rootPrefix,
@@ -184,20 +180,18 @@ async function appendVerifiedResources(input: {
 async function collectSkillFiles(input: {
   sdk: SkillsSdkModule;
   skillsClient: SkillsClient;
-  client: Client;
   skill: Skill;
   signal: AbortSignal | undefined;
 }): Promise<readonly VerifiedSkillFile[]> {
-  const { sdk, skillsClient, client, skill, signal } = input;
+  const { sdk, skillsClient, skill, signal } = input;
   if (!Array.isArray(skill.resources)) {
     throw new Error("Dynamic skill resources cannot be cryptographically verified");
   }
   if (skill.resources.length > sdk.SKILL_LIMITS.files) {
     throw new Error(`Skill exceeds maximum file count (${sdk.SKILL_LIMITS.files})`);
   }
-  const mainFile = await runTracked(client, () =>
-    skillsClient.read(skill, undefined, signal ? { signal } : undefined),
-  );
+  signal?.throwIfAborted();
+  const mainFile = await skillsClient.read(skill, undefined, signal ? { signal } : undefined);
   if (!mainFile.verified || typeof mainFile.text !== "string") {
     throw new Error(`Unverified SKILL.md for skill "${skill.frontmatter.name}"`);
   }
@@ -211,7 +205,6 @@ async function collectSkillFiles(input: {
   await appendVerifiedResources({
     sdk,
     skillsClient,
-    client,
     skill,
     mainUri: mainFile.uri,
     rootPrefix,
@@ -232,11 +225,10 @@ async function readAndVerifySkillBundle(input: {
   sdk: SkillsSdkModule;
   serverName: string;
   skillsClient: SkillsClient;
-  client: Client;
   skill: Skill;
   signal: AbortSignal | undefined;
 }): Promise<VerifiedSkillBundle | null> {
-  const { sdk, serverName, skillsClient, client, skill, signal } = input;
+  const { sdk, serverName, skillsClient, skill, signal } = input;
   const dirName = validateSkillName(skill.frontmatter.name);
   if (dirName === null) {
     logger.warn(
@@ -245,7 +237,7 @@ async function readAndVerifySkillBundle(input: {
     return null;
   }
   try {
-    const files = await collectSkillFiles({ sdk, skillsClient, client, skill, signal });
+    const files = await collectSkillFiles({ sdk, skillsClient, skill, signal });
     return {
       metadata: {
         name: dirName,
@@ -269,11 +261,10 @@ async function verifyListedSkills(input: {
   sdk: SkillsSdkModule;
   serverName: string;
   skillsClient: SkillsClient;
-  client: Client;
   listed: SkillListing;
   signal: AbortSignal | undefined;
 }): Promise<{ bundles: VerifiedSkillBundle[]; rejectedCount: number }> {
-  const { sdk, serverName, skillsClient, client, listed, signal } = input;
+  const { sdk, serverName, skillsClient, listed, signal } = input;
   let rejectedCount = listed.invalid.length;
   for (const invalid of listed.invalid) {
     logger.warn(
@@ -287,7 +278,6 @@ async function verifyListedSkills(input: {
       sdk,
       serverName,
       skillsClient,
-      client,
       skill,
       signal,
     });
@@ -306,7 +296,7 @@ async function verifyListedSkills(input: {
   return { bundles, rejectedCount };
 }
 
-function hasAdvertisedSkillsExtension(client: Client): boolean {
+export function hasAdvertisedSkillsExtension(client: Client): boolean {
   if (typeof client.getServerCapabilities !== "function") {
     return false;
   }
@@ -333,35 +323,36 @@ export async function discoverServerSkills(input: {
   if (exposeSkills === false || !hasAdvertisedSkillsExtension(client)) {
     return { supported: false, skills: [], rejectedCount: 0 };
   }
-  const sdk = await import("@modelcontextprotocol/client/ext/skills");
-  const skillsClient = new sdk.SkillsClient(client, { skipInvalid: true });
-  if (!skillsClient.supported) {
-    return { supported: false, skills: [], rejectedCount: 0 };
-  }
-  try {
-    const listed = await runTracked(client, () =>
-      skillsClient.list(undefined, signal ? { signal } : undefined),
-    );
-    const verified = await verifyListedSkills({
-      sdk,
-      serverName,
-      skillsClient,
-      client,
-      listed,
-      signal,
-    });
-    return { supported: true, skills: verified.bundles, rejectedCount: verified.rejectedCount };
-  } catch (error) {
-    if (signal?.aborted === true) {
-      throw error;
-    }
-    const { isMethodNotFoundError } = await import("./connection-runtime.ts");
-    const message = error instanceof Error ? error.message : String(error);
-    if (isMethodNotFoundError(error)) {
-      logger.debug(`MCP: skills/list unsupported for ${serverName}: ${message}`);
+  // Keep the existing idle/drain accounting through the whole scan, including between reads.
+  return runTracked(client, async () => {
+    const sdk = await import("@modelcontextprotocol/client/ext/skills");
+    const skillsClient = new sdk.SkillsClient(client, { skipInvalid: true });
+    if (!skillsClient.supported) {
       return { supported: false, skills: [], rejectedCount: 0 };
     }
-    logger.debug(`MCP: skills/list failed for ${serverName}: ${message}`);
-    return { supported: true, failed: true, skills: [], rejectedCount: 1 };
-  }
+    try {
+      signal?.throwIfAborted();
+      const listed = await skillsClient.list(undefined, signal ? { signal } : undefined);
+      const verified = await verifyListedSkills({
+        sdk,
+        serverName,
+        skillsClient,
+        listed,
+        signal,
+      });
+      return { supported: true, skills: verified.bundles, rejectedCount: verified.rejectedCount };
+    } catch (error) {
+      if (signal?.aborted === true) {
+        throw error;
+      }
+      const { isMethodNotFoundError } = await import("./connection-runtime.ts");
+      const message = error instanceof Error ? error.message : String(error);
+      if (isMethodNotFoundError(error)) {
+        logger.debug(`MCP: skills/list unsupported for ${serverName}: ${message}`);
+        return { supported: false, skills: [], rejectedCount: 0 };
+      }
+      logger.debug(`MCP: skills/list failed for ${serverName}: ${message}`);
+      return { supported: true, failed: true, skills: [], rejectedCount: 1 };
+    }
+  });
 }
