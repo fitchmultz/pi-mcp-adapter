@@ -63,7 +63,7 @@ type DeferredBranchManager = {
   getBranch: (fromId?: string, options?: { images: "defer" }) => SessionEntry[];
 };
 
-function getDeferredBranch(manager: DeferredBranchManager): SessionEntry[] {
+export function getDeferredBranch(manager: DeferredBranchManager): SessionEntry[] {
   return manager.getBranch(undefined, { images: "defer" });
 }
 
@@ -168,14 +168,15 @@ class Loader implements ToolLoader {
   }
 
   private hideRegistration(registration: Registration): void {
+    if (this.toolToServer.get(registration.name) !== registration.server) {
+      return;
+    }
     const hidden: ToolDefinition<
       ReturnType<typeof catalogDefinition>["parameters"],
       Record<string, unknown>
     > = { ...registration.definition, exposure: "hidden" };
     this.pi.registerTool(hidden);
-    if (this.toolToServer.get(registration.name) === registration.server) {
-      this.toolToServer.delete(registration.name);
-    }
+    this.toolToServer.delete(registration.name);
   }
 
   private retireRenamed(
@@ -305,7 +306,8 @@ class Loader implements ToolLoader {
       }
       if (
         freezePins &&
-        (registration.exposure.kind === "pinned" || active.has(registration.name))
+        (registration.exposure.kind === "pinned" || active.has(registration.name)) &&
+        !this.hasWrongSavedOwner(registration.name, registration.server)
       ) {
         continue;
       }
@@ -352,7 +354,8 @@ class Loader implements ToolLoader {
     return { ...item, name: baseName, spec: { ...item.spec, prefixedName: baseName } };
   }
 
-  private resolveNames(rawSpecs: readonly CatalogTool[]): CatalogTool[] {
+  private resolveNames(rawSpecs: readonly CatalogTool[], config: McpConfig): CatalogTool[] {
+    this.dependencies.prepareSavedToolNames?.(config);
     const specs = rawSpecs.map((item) => this.baseCatalogItem(item));
     const foreign = new Set(
       this.pi
@@ -360,7 +363,7 @@ class Loader implements ToolLoader {
         .map((tool) => tool.name)
         .filter((name) => !this.ownedToolNames.has(name)),
     );
-    return resolveCatalogNames(specs, foreign);
+    return resolveCatalogNames(specs, foreign, this.dependencies.savedToolNames);
   }
 
   /**
@@ -407,6 +410,21 @@ class Loader implements ToolLoader {
     );
   }
 
+  private hasWrongSavedOwner(name: string, server: string): boolean {
+    const saved = this.dependencies.savedToolNames;
+    return saved?.has(name) === true && saved.get(name) !== server;
+  }
+
+  /** Freezing catalog updates must not preserve the previous branch's owner of a saved name. */
+  private repairsSavedOwnership(item: CatalogTool): boolean {
+    const existing = this.registered.get(key(item.selection));
+    const currentOwner = this.toolToServer.get(item.name);
+    return (
+      (existing !== undefined && this.hasWrongSavedOwner(existing.name, existing.server)) ||
+      (currentOwner !== undefined && this.hasWrongSavedOwner(item.name, currentOwner))
+    );
+  }
+
   private syncDeferredOnly(
     resolved: readonly CatalogTool[],
     cache: MetadataCache | null,
@@ -425,8 +443,9 @@ class Loader implements ToolLoader {
     }
     for (const item of resolved) {
       if (
-        (!item.pinned || firstVerified.has(item.selection.server)) &&
-        !this.isFrozenRegistration(item, active)
+        this.repairsSavedOwnership(item) ||
+        ((!item.pinned || firstVerified.has(item.selection.server)) &&
+          !this.isFrozenRegistration(item, active))
       ) {
         const change = this.register(item, cache, claimed, active);
         if (change.lost !== undefined) {
@@ -449,7 +468,7 @@ class Loader implements ToolLoader {
       env,
       this.dependencies.getState,
     );
-    this.syncDeferredOnly(this.resolveNames(specs), cache, pendingPinServers);
+    this.syncDeferredOnly(this.resolveNames(specs, config), cache, pendingPinServers);
   };
 
   sync: ToolLoader["sync"] = (config, cache, env, registerGateways) => {
@@ -460,7 +479,7 @@ class Loader implements ToolLoader {
       this.dependencies.getState,
     );
     this.pendingPinServers = pendingPinServers;
-    const resolved = this.resolveNames(specs);
+    const resolved = this.resolveNames(specs, config);
     const active = new Set(this.pi.getActiveTools());
     const available = new Set(resolved.map((item) => key(item.selection)));
     const claimed = new Set(resolved.map((item) => item.name));

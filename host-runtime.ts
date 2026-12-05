@@ -275,9 +275,11 @@ export class McpHostRuntime implements McpAdapterHost {
     if (!supportsWorkingSessionSave(pi)) {
       return;
     }
-    pi.on("working_session_save", (event) => {
-      const ws = this.services?.workingSession;
-      if (ws) {
+    pi.on("working_session_save", (event, ctx) => {
+      const services = this.services;
+      if (services) {
+        const ws = services.workingSession;
+        ws.saveToolOwners(event, ctx.sessionManager, this.pi, services.toolLoader);
         return ws.handleSave(event, ws.collectBlockers(this.state, this.oauthRuntime), (actions) =>
           this.flushDeferredToolSurface(actions),
         );
@@ -374,6 +376,7 @@ export class McpHostRuntime implements McpAdapterHost {
     this.pi.on("session_tree", (_event, ctx) => {
       this.sessionManager = ctx.sessionManager;
       this.toolSearchSettled = false;
+      this.services?.workingSession.restoreBranch(ctx);
       this.services?.serversPrompt.clearSurfaced();
       this.settlePinsOrDefer();
       this.activateToolSearch();
@@ -388,6 +391,15 @@ export class McpHostRuntime implements McpAdapterHost {
     this.pi.on("before_agent_start", async (event, ctx) => {
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       await this.ensureBeforeAgentSession(ctx);
+      const services = this.services;
+      if (this.envRaw !== "__none__" && services) {
+        await services.workingSession.recoverSavedMcpTools(this.state, ctx, {
+          pi: this.pi,
+          serverForTool: services.toolLoader.serverForTool,
+          syncToolSurface: () =>
+            this.directToolsFrozen ? this.syncDeferredCatalog() : this.syncToolSurface(),
+        });
+      }
       this.services?.serversPrompt.applyBeforeAgentStart(event, {
         state: this.state,
         fallbackConfig: this.config,
@@ -464,7 +476,10 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private syncDeferredCatalog(): void {
-    this.services?.syncDeferredCatalog(
+    if (this.deferIfSaving("toolSync") || !this.services) {
+      return;
+    }
+    this.services.syncDeferredCatalog(
       this.state?.config ?? this.config,
       this.state?.metadataCacheEnabled ?? false,
     );
@@ -727,6 +742,7 @@ export class McpHostRuntime implements McpAdapterHost {
     if (startGeneration !== this.startGeneration) {
       return { initialization: undefined };
     }
+    services.workingSession.restoreBranch(ctx);
     if (sessionStartEvent && !this.deferredModulesWarmed) {
       this.deferredModulesWarmed = true;
       // Warm SDK- and Zod-free internal modules in the background so live sessions stay on the

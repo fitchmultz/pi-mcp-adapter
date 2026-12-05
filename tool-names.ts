@@ -73,6 +73,21 @@ export function getServerToolPrefix(serverName: string, mode: ToolPrefix): strin
   return prefix !== "" ? `${prefix}${getToolPrefixDelimiter(mode)}` : "";
 }
 
+export function matchesServerToolNamePrefix(name: string, prefix: string): boolean {
+  if (prefix === "") {
+    return false;
+  }
+  const stemLength = MAX_PROVIDER_TOOL_NAME_LENGTH - TOOL_NAME_HASH_LENGTH - 1;
+  return (
+    (name.length > prefix.length && name.startsWith(prefix)) ||
+    (prefix.length > stemLength &&
+      name.length === MAX_PROVIDER_TOOL_NAME_LENGTH &&
+      name.startsWith(prefix.slice(0, stemLength)) &&
+      name[stemLength] === "_" &&
+      /^[0-9a-f]+$/.test(name.slice(stemLength + 1)))
+  );
+}
+
 /**
  * Format a provider-safe tool name (`[A-Za-z0-9_-]`, max 64 chars) with server prefix.
  */
