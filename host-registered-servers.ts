@@ -6,6 +6,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import {
   cloneMcpConfig,
+  copyServerDefinitionScope,
   isPathInsideProject,
   loadMcpConfig,
   loadMcpConfigWithBase,
@@ -144,7 +145,10 @@ export function withDirectToolOverrides(
   for (const [name, value] of changes) {
     const definition = mcpServers[name];
     if (definition) {
-      mcpServers[name] = { ...definition, directTools: value };
+      mcpServers[name] = copyServerDefinitionScope(
+        { ...definition, directTools: value },
+        definition,
+      );
     }
   }
   return bindServerWorkingDirectories({ ...config, mcpServers }, cwd);

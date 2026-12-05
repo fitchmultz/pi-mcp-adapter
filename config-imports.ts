@@ -10,6 +10,7 @@ import {
   resolveNativeCwd,
 } from "./config-native-pi.ts";
 import { isPathInsideProject, IMPORT_PATHS } from "./config-paths.ts";
+import { setGlobalServerDefinition } from "./config-server-scope.ts";
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
 import type {
   McpConfig,
@@ -335,6 +336,22 @@ export function extractServers(
     collectExtractedServer({ mapped, name, raw, kind, filePath, errors });
   }
   return mapped;
+}
+
+export function extractImportedServers(
+  imported: { path: string; value: unknown },
+  kind: ImportKind,
+  cwd: string,
+  errors: McpConfigValidationError[],
+): Record<string, ServerEntry> {
+  const servers = extractServers(imported.value, kind, imported.path, errors);
+  // Relative import candidates follow the working directory, even if it is the user's home.
+  const global =
+    IMPORT_PATHS[kind].includes(imported.path) && !isPathInsideProject(imported.path, cwd);
+  for (const definition of Object.values(servers)) {
+    setGlobalServerDefinition(definition, global);
+  }
+  return servers;
 }
 
 function mapImportedEntry(raw: unknown, kind: ImportKind): ServerEntry | undefined {

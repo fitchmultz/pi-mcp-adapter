@@ -199,6 +199,7 @@ export async function applyLiveServerDisabledToggle(
   }
   const nextConfig = cloneMcpConfig(baseConfig);
   const nextEntry = { ...current, disabled: input.disabled };
+  ConfigMod.copyServerDefinitionScope(nextEntry, current);
   nextConfig.mcpServers[input.serverName] = nextEntry;
   const applied = await applyDisabledReconcile(input, ready, nextConfig);
   if (!applied) {

@@ -15,7 +15,7 @@ import {
   addInheritedProvenance,
   addSourceServerProvenance,
   applySourceConfigTransforms,
-  extractServers,
+  extractImportedServers,
   loadImportedConfig,
   readConfigSourceWithDiagnostics,
   readValidatedConfigWithDiagnostics,
@@ -37,6 +37,7 @@ import {
   getPiGlobalWriteTarget,
   isProjectConfigSource,
 } from "./config-paths.ts";
+import { setGlobalServerDefinition } from "./config-server-scope.ts";
 import type {
   HostConfigDiscovery,
   ImportKind,
@@ -211,6 +212,7 @@ function loadDiscoveredHostLayer(
   cache: ConfigReadCache,
   provenance: Map<string, ServerProvenance> | undefined,
   writePath: string,
+  cwd: string,
 ): McpConfig {
   let config: McpConfig = { mcpServers: {} };
   for (const importKind of Object.keys(IMPORT_PATHS).filter(isImportKind)) {
@@ -222,7 +224,7 @@ function loadDiscoveredHostLayer(
       continue;
     }
     const importErrors: McpConfigValidationError[] = [];
-    const servers = extractServers(imported.value, importKind, imported.path, importErrors);
+    const servers = extractImportedServers(imported, importKind, cwd, importErrors);
     if (provenance !== undefined) {
       for (const name of Object.keys(servers)) {
         provenance.set(name, { path: writePath, kind: "import", importKind });
@@ -307,6 +309,28 @@ interface LayerAccumulationState {
   readonly readImport: (kind: ImportKind) => CachedImportEntry | null;
 }
 
+function expandSourceImports(
+  source: ConfigSourceSpec,
+  config: McpConfig,
+  {
+    cwd,
+    includeProject,
+    readImport,
+  }: Pick<LayerAccumulationState, "cwd" | "includeProject" | "readImport">,
+): McpConfig {
+  const global = !isProjectConfigSource(source, cwd);
+  for (const definition of Object.values(config.mcpServers)) {
+    setGlobalServerDefinition(definition, global);
+  }
+  const expanded = expandImports(config, cwd, includeProject, readImport);
+  if (!global) {
+    for (const definition of Object.values(expanded.mcpServers)) {
+      setGlobalServerDefinition(definition, false);
+    }
+  }
+  return expanded;
+}
+
 function applySingleSourceLayer(source: ConfigSourceSpec, acc: LayerAccumulationState): McpConfig {
   const { loaded, errors } = readCachedSource(source, {
     cwd: acc.cwd,
@@ -319,7 +343,7 @@ function applySingleSourceLayer(source: ConfigSourceSpec, acc: LayerAccumulation
   if (!loaded) {
     return acc.config;
   }
-  const expanded = expandImports(loaded.config, acc.cwd, acc.includeProject, acc.readImport);
+  const expanded = expandSourceImports(source, loaded.config, acc);
   acc.allErrors.push(...(expanded.configErrors ?? []));
   updateNativePolicyTracking(acc.nativePolicies, source.id, {
     ...(loaded.nativePolicies ? { loadedPolicies: loaded.nativePolicies } : {}),
@@ -411,6 +435,7 @@ function applyDiscoveredHostLayerIfEnabled(
     acc.cache,
     acc.collectProvenance ? acc.provenance : undefined,
     acc.writePath,
+    acc.cwd,
   );
   acc.allErrors.push(...(discovered.configErrors ?? []));
   return mergeLayerWithBase(acc.config, discovered, undefined, acc.remainingBaseServers);
