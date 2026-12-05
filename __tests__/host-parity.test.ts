@@ -415,6 +415,14 @@ describe("Pi host parity (MCP-212)", () => {
       manager.appendCustomEntry(ownerType, [{ name: uncalled, server }]);
     }
 
+    function withoutNativePendingTools<T extends object>(overrides: T): T {
+      // The fixture overlays these fields on the host context, which may already have the method.
+      return Object.defineProperty(overrides, "getPendingTools", {
+        value: undefined,
+        enumerable: true,
+      });
+    }
+
     it.each<{
       scenario: string;
       pending: string[];
@@ -423,11 +431,14 @@ describe("Pi host parity (MCP-212)", () => {
       disabledOwner?: boolean;
       branch?: (manager: SessionManager) => void;
       oldCache?: boolean;
+      legacyContext?: boolean;
       skipConnect?: boolean;
+      repeatPrompt?: boolean;
     }>([
       {
         scenario: "cold legacy tools, called and uncalled",
         pending: [called, uncalled],
+        legacyContext: true,
         branch: recordDirectResult,
       },
       { scenario: "a disabled colliding server", pending: [uncalled], other: "disabled" },
@@ -485,6 +496,18 @@ describe("Pi host parity (MCP-212)", () => {
             ],
           });
         },
+      },
+      {
+        scenario: "a saved tool omitted from the host's pending loadout",
+        pending: [],
+        branch: recordSavedOwner,
+        skipConnect: true,
+      },
+      {
+        scenario: "a third-party tool that stays pending across prompts",
+        pending: ["third_party_tool"],
+        skipConnect: true,
+        repeatPrompt: true,
       },
       { scenario: "a provider-truncated name", pending: [truncated], target: longServer },
       {
@@ -549,12 +572,15 @@ describe("Pi host parity (MCP-212)", () => {
       );
 
       try {
-        // Official Pi runs the same event; supply the extra context field from Fitch Pi.
-        const context = {
-          cwd: project,
-          sessionManager: manager,
-          getPendingMcpTools: () => test.pending,
-        };
+        // Official Pi runs the same event; supply the Fitch Pi context method here.
+        const branchContext = { cwd: project, sessionManager: manager };
+        const context =
+          test.legacyContext === true
+            ? withoutNativePendingTools({
+                ...branchContext,
+                getPendingMcpTools: () => test.pending,
+              })
+            : { ...branchContext, getPendingTools: () => test.pending };
         await host.handlers.get("session_start")({}, context);
         const state = requireValue(runtime.state);
         expect([...state.manager.getAllConnections().keys()]).toEqual([]);
@@ -572,7 +598,7 @@ describe("Pi host parity (MCP-212)", () => {
           test.skipConnect === true ? [] : [target],
         );
         expect(select().sort()).toEqual(test.skipConnect === true ? [] : [...test.pending].sort());
-        if (test.pending.length === 0) {
+        if (test.pending.length === 0 || test.repeatPrompt === true) {
           await host.handlers.emitBeforeAgentStart(context);
         }
         expect(branch).toHaveBeenCalledTimes(1);
@@ -584,6 +610,11 @@ describe("Pi host parity (MCP-212)", () => {
     it.each([
       { scenario: "a cold owner at startup", disabled: false, navigate: false },
       { scenario: "a disabled owner at startup", disabled: true, navigate: false },
+      {
+        scenario: "a cold owner after tree navigation with frozen direct tools",
+        disabled: false,
+        navigate: true,
+      },
       {
         scenario: "a disabled owner after tree navigation with frozen direct tools",
         disabled: true,
@@ -630,8 +661,12 @@ describe("Pi host parity (MCP-212)", () => {
             },
           }),
         ).toBe("saved");
-        // Pi does not report a saved name as pending if any tool registered it.
-        const context = { cwd: project, sessionManager: manager, getPendingMcpTools: () => [] };
+        // On navigation Pi sees the registered lookalike without knowing its MCP server.
+        const context = {
+          cwd: project,
+          sessionManager: manager,
+          getPendingTools: () => (navigate || disabled ? [] : [name]),
+        };
         const visibleNames = () =>
           host.api
             .getAllTools()
@@ -730,7 +765,7 @@ describe("Pi host parity (MCP-212)", () => {
             },
           }),
         ).toBe("saved");
-        const context = { cwd: project, sessionManager: manager, getPendingMcpTools: () => [] };
+        const context = withoutNativePendingTools({ cwd: project, sessionManager: manager });
         const visibleNames = () =>
           host.api
             .getAllTools()
@@ -767,11 +802,22 @@ describe("Pi host parity (MCP-212)", () => {
         preJournal: true,
       },
       { scenario: "restores a collision-resolved name on tree navigation", navigate: true },
-    ])("$scenario", async ({ navigate, preJournal }) => {
+      {
+        scenario: "restores a branch tool while its cached lookalike is active",
+        navigate: true,
+        lookalike: "active",
+      },
+      {
+        scenario: "restores a branch tool after a model change hides its cached lookalike",
+        navigate: true,
+        lookalike: "hidden",
+      },
+    ])("$scenario", async ({ navigate, preJournal, lookalike }) => {
       const { root, agentDir, project } = createWorkspace();
       const definition = {
         command: process.execPath,
         args: [resolve("__tests__/fixtures/tools-only-server.mjs")],
+        cwd: project,
       };
       const cachePath = join(agentDir, "fitch-mcp-adapter", "mcp-cache.json");
       const snapshotPath = join(root, "working-session.json");
@@ -787,6 +833,7 @@ describe("Pi host parity (MCP-212)", () => {
         contextWindow: 100_000,
         maxTokens: 1_000,
       };
+      const otherModel = { ...model, id: "fixture-other" };
       const modelRuntime = await ModelRuntime.create({
         authPath: join(agentDir, "auth.json"),
         modelsPath: null,
@@ -796,11 +843,12 @@ describe("Pi host parity (MCP-212)", () => {
         baseUrl: model.baseUrl,
         api: model.api,
         apiKey: "fixture",
-        models: [model],
+        models: [model, otherModel],
       });
       async function open(workingSession?: string) {
+        let api: ExtensionAPI | undefined;
         let runtime: McpHostRuntime | undefined;
-        const pending: string[][] = [];
+        const pending: { names: readonly string[]; native: boolean }[] = [];
         const settingsManager = SettingsManager.inMemory();
         const resourceLoader = new DefaultResourceLoader({
           cwd: project,
@@ -808,15 +856,20 @@ describe("Pi host parity (MCP-212)", () => {
           settingsManager,
           extensionFactories: [
             (pi) => {
+              api = pi;
               pi.on(
                 "before_agent_start",
                 (
                   _event,
                   ctx: ExtensionContext & {
+                    getPendingTools?: () => readonly string[];
                     getPendingMcpTools?: () => readonly string[];
                   },
                 ) => {
-                  pending.push([...(ctx.getPendingMcpTools?.() ?? [])]);
+                  pending.push({
+                    names: [...(ctx.getPendingTools?.() ?? ctx.getPendingMcpTools?.() ?? [])],
+                    native: ctx.getPendingTools !== undefined,
+                  });
                 },
               );
               runtime = new McpHostRuntime(pi, {
@@ -872,6 +925,7 @@ describe("Pi host parity (MCP-212)", () => {
           return stream;
         };
         return {
+          api: requireValue(api),
           session,
           state: requireValue(requireValue(runtime).state),
           pending,
@@ -946,10 +1000,51 @@ describe("Pi host parity (MCP-212)", () => {
         await initial.dispose();
       }
 
-      rmSync(cachePath, { force: true });
-      const restored = await open(snapshotPath);
-      try {
+      function cacheLookalike(): void {
+        expect(
+          saveMetadataCache({
+            version: 2,
+            servers: {
+              [collision]: {
+                configHash: computeServerHash(definition),
+                cachedAt: Date.now(),
+                tools: serializeTools([
+                  { name: "noop", inputSchema: { type: "object", properties: {} } },
+                ]),
+                resources: [],
+                prompts: [],
+              },
+            },
+          }),
+        ).toBe("saved");
+      }
+      async function expectLookalikeRecovery(
+        restored: Awaited<ReturnType<typeof open>>,
+        changeModel: boolean,
+      ): Promise<void> {
+        const exposure = () =>
+          restored.session.getAllTools().find((tool) => tool.name === base)?.exposure;
+        expect(exposure()).toBe("deferred");
+        await restored.session.navigateTree(requireValue(baseLeaf));
+        expect(restored.session.getActiveToolNames()).toContain(base);
         expect(restored.state.manager.getConnection(server)).toBeUndefined();
+        if (changeModel) {
+          await restored.session.setModel(otherModel);
+        }
+        expect(exposure()).toBe(changeModel ? "hidden" : "deferred");
+        expect(restored.session.getActiveToolNames().includes(base)).toBe(!changeModel);
+        await restored.session.prompt("Restore the selected tool.");
+        expect(restored.pending.map(({ names }) => names)).toEqual([[]]);
+        expect(restored.errors).toEqual([]);
+        expect(restored.state.manager.getConnection(server)?.status).toBe("connected");
+        expect(restored.state.manager.getConnection(collision)).toBeUndefined();
+        expect(restored.session.getActiveToolNames()).toContain(base);
+      }
+
+      async function expectPendingRecovery(
+        restored: Awaited<ReturnType<typeof open>>,
+      ): Promise<void> {
+        const setActiveTools = vi.spyOn(restored.api, "setActiveTools");
         if (navigate) {
           await lazyConnect(restored.state, server);
           await restored.session.navigateTree(savedLeaf);
@@ -970,7 +1065,9 @@ describe("Pi host parity (MCP-212)", () => {
         expect(registered.includes(base)).toBe(navigate);
         expect(registered).not.toContain(name);
         await restored.session.prompt("Restore the selected tool.");
-        expect(restored.pending).toEqual([navigate ? [name] : []]);
+        const native = requireValue(restored.pending[0]).native;
+        const initialPending = native || navigate ? [name] : [];
+        expect(restored.pending.map(({ names }) => names)).toEqual([initialPending]);
         expect(restored.errors).toEqual([]);
         expect(restored.state.manager.getConnection(server)?.status).toBe("connected");
         expect(restored.state.manager.getConnection(collision)).toBeUndefined();
@@ -978,14 +1075,42 @@ describe("Pi host parity (MCP-212)", () => {
         expect(restored.session.getAllTools().find((tool) => tool.name === base)?.exposure).toBe(
           navigate ? "hidden" : "deferred",
         );
+        let earlierBranchTool: { exposure: string | undefined; active: boolean } | undefined;
         if (baseLeaf !== undefined) {
           await restored.session.navigateTree(baseLeaf);
+          earlierBranchTool = {
+            exposure: restored.session.getAllTools().find((tool) => tool.name === base)?.exposure,
+            active: restored.session.getActiveToolNames().includes(base),
+          };
           await restored.session.prompt("Restore the natural name on the earlier branch.");
         }
+        expect(earlierBranchTool).toEqual(
+          navigate ? { exposure: "hidden", active: false } : undefined,
+        );
+        expect(restored.pending.map(({ names }) => names)).toEqual(
+          navigate ? [initialPending, native ? [base] : []] : [initialPending],
+        );
+        const manuallySelected = setActiveTools.mock.calls.flatMap(([tools]) => tools);
+        expect(manuallySelected).not.toContain(name);
+        expect(manuallySelected.includes(base)).toBe(navigate && !native);
         expect(
           restored.session.getActiveToolNames().filter((tool) => tool === base || tool === name),
         ).toEqual([base]);
         expect(restored.errors).toEqual([]);
+      }
+
+      rmSync(cachePath, { force: true });
+      if (lookalike !== undefined) {
+        cacheLookalike();
+      }
+      const restored = await open(snapshotPath);
+      try {
+        expect(restored.state.manager.getConnection(server)).toBeUndefined();
+        if (lookalike !== undefined) {
+          await expectLookalikeRecovery(restored, lookalike === "hidden");
+        } else {
+          await expectPendingRecovery(restored);
+        }
       } finally {
         await restored.dispose();
       }
