@@ -59,12 +59,24 @@ async function attachSkillsExtension(server: McpServer, selectedMode: string): P
 
 async function attachControlledSkills(server: McpServer): Promise<void> {
   const entries = new Map<string, { skill: Skill; text: string }>();
+  const reference = "Verified reference for the controlled skill.\n";
   for (const name of ["v1-skill", "v2-skill", "v3-skill"]) {
     const text = `---\nname: ${name}\ndescription: ${name} desc.\n---\nBody for ${name}.\n`;
-    entries.set(name, { skill: await skillEntry(name, { "SKILL.md": text }), text });
+    const skill = await skillEntry(name, {
+      "SKILL.md": text,
+      "references/guide.md": reference,
+    });
+    entries.set(name, { skill, text });
   }
+  let readGate = Promise.withResolvers<undefined>();
+  if (process.env.PI_MCP_TEST_PAUSE_SKILL_READ !== "1") {
+    readGate.resolve(undefined);
+  }
+  let waitingReads = 0;
+  let tamperReference = false;
   let currentName = "v1-skill";
   let failList = process.env.PI_MCP_TEST_FAIL_SKILLS_LIST === "1";
+  let failTemplates = false;
   let listDelayMs = 0;
   let started = 0;
   let completed = 0;
@@ -88,12 +100,27 @@ async function attachControlledSkills(server: McpServer): Promise<void> {
       },
       get: async (uri) => [...entries.values()].find((item) => item.skill.uri === uri)?.skill,
       read: async (uri) => {
+        if (uri.endsWith("/references/guide.md")) {
+          waitingReads += 1;
+          await readGate.promise;
+          waitingReads -= 1;
+          return {
+            text: tamperReference ? reference.replace("Verified", "Tampered") : reference,
+            mimeType: "text/markdown",
+          };
+        }
         const hit = [...entries.values()].find((item) => item.skill.uri === uri);
         return hit ? { text: hit.text, mimeType: "text/markdown" } : undefined;
       },
     },
   }).attach(server);
   server.server.registerCapabilities({ resources: { listChanged: true } });
+  server.server.setRequestHandler("resources/templates/list", () => {
+    if (failTemplates) {
+      throw new Error("transient resources/templates/list outage");
+    }
+    return { resourceTemplates: [] };
+  });
 
   server.registerTool(
     "set_refresh_mode",
@@ -101,19 +128,31 @@ async function attachControlledSkills(server: McpServer): Promise<void> {
       description: "Configure skills refresh test state",
       inputSchema: z.object({
         failList: z.boolean().optional(),
+        failTemplates: z.boolean().optional(),
         skillName: z.string().optional(),
         delayMs: z.number().optional(),
+        pauseRead: z.boolean().optional(),
+        tamperReference: z.boolean().optional(),
       }),
     },
     async (args) => {
       if (args.failList !== undefined) {
         failList = args.failList;
       }
+      if (args.failTemplates !== undefined) {
+        failTemplates = args.failTemplates;
+      }
       if (args.skillName !== undefined) {
         currentName = args.skillName;
       }
       if (args.delayMs !== undefined) {
         listDelayMs = args.delayMs;
+      }
+      if (args.pauseRead === true) {
+        readGate = Promise.withResolvers<undefined>();
+      }
+      if (args.tamperReference !== undefined) {
+        tamperReference = args.tamperReference;
       }
       return { content: [{ type: "text" as const, text: "ok" }] };
     },
@@ -130,8 +169,21 @@ async function attachControlledSkills(server: McpServer): Promise<void> {
     "get_refresh_stats",
     { description: "Read list_changed stats" },
     async () => ({
-      content: [{ type: "text" as const, text: JSON.stringify({ started, completed }) }],
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify({ started, completed, waitingOnRead: waitingReads > 0 }),
+        },
+      ],
     }),
+  );
+  server.registerTool(
+    "release_skill_read",
+    { description: "Release the paused skill resource read" },
+    async () => {
+      readGate.resolve(undefined);
+      return { content: [{ type: "text" as const, text: "released" }] };
+    },
   );
 }
 

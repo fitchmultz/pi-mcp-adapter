@@ -28,7 +28,7 @@ export interface ServerConnection {
   prompts: McpPrompt[];
   /** True when prompts were advertised but prompts/list failed. */
   promptDiscoveryFailed?: boolean;
-  /** True when skills discovery or verification failed transiently. */
+  /** Undefined while skill discovery is incomplete or invalidated; true on transient failure. */
   skillDiscoveryFailed?: boolean;
   /** Verified MCP skill metadata discovered from SEP-2640 skills extension. */
   skills?: SkillMetadata[];
@@ -50,4 +50,5 @@ export type UiStreamListener = (
   notification: ServerStreamResultPatchNotification["params"],
 ) => void;
 export type MetadataListChangedListener = (serverName: string, reason: string) => void;
-export type ServerClosedListener = (serverName?: string) => void;
+export type ServerCloseReason = "disconnect" | "reconnect";
+export type ServerClosedListener = (serverName?: string, reason?: ServerCloseReason) => void;

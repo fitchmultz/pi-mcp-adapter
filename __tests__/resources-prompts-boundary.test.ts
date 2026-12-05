@@ -9,6 +9,7 @@ import {
   ProtocolErrorCode,
 } from "@modelcontextprotocol/client";
 import { McpServer as Server } from "@modelcontextprotocol/server";
+import { SkillsExtension, skillEntry } from "@modelcontextprotocol/server/ext/skills";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestExtensionContext } from "./test-extension-context.ts";
@@ -1008,7 +1009,35 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     let failTemplateList = false;
     let listChangedNotifications = 0;
     let templateAttempts = 0;
+    let skillListAttempts = 0;
     const retryServer = new Server({ name: "template-retry", version: "1.0.0" });
+    const oldSkillText = "---\nname: old-skill\ndescription: Original skill.\n---\nOld.\n";
+    const currentSkillText =
+      "---\nname: current-skill\ndescription: Current skill.\n---\nCurrent.\n";
+    const oldSkill = await skillEntry("old-skill", { "SKILL.md": oldSkillText });
+    const currentSkill = await skillEntry("current-skill", { "SKILL.md": currentSkillText });
+    const initialSkillRead = Promise.withResolvers<AbortSignal>();
+    const releaseOldSkill = Promise.withResolvers<undefined>();
+    onTestFinished(() => {
+      releaseOldSkill.resolve(undefined);
+    });
+    new SkillsExtension({
+      source: {
+        list: async () => {
+          skillListAttempts += 1;
+          return { skills: [version === 1 ? oldSkill : currentSkill] };
+        },
+        get: async (uri) => [oldSkill, currentSkill].find((skill) => skill.uri === uri),
+        read: async (uri, ctx) => {
+          if (uri === oldSkill.uri) {
+            initialSkillRead.resolve(ctx.mcpReq.signal);
+            await releaseOldSkill.promise;
+            return { text: oldSkillText };
+          }
+          return uri === currentSkill.uri ? { text: currentSkillText } : undefined;
+        },
+      },
+    }).attach(retryServer);
     retryServer.server.registerCapabilities({ tools: {}, resources: { listChanged: true } });
     retryServer.server.setRequestHandler("tools/list", () => ({ tools: [] }));
     retryServer.server.setRequestHandler("resources/list", () => ({
@@ -1031,9 +1060,12 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       retryDef,
     );
     updateMetadataCache(retryState, "docs");
-    retryState.onToolMetadataUpdated = () => {
-      listChangedNotifications += 1;
+    retryState.onToolMetadataUpdated = (_server, reason) => {
+      if (reason === "resources-list-changed") {
+        listChangedNotifications += 1;
+      }
     };
+    const initialSkillSignal = await initialSkillRead.promise;
 
     version = 2;
     failTemplateList = true;
@@ -1042,6 +1074,13 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     await expect.poll(() => templateAttempts).toBeGreaterThan(attemptsBefore);
     expect(retryState.manager.getConnection("docs")?.resourceTemplatesStale).toBe(true);
     expect(listChangedNotifications).toBe(0);
+    await expect.poll(() => initialSkillSignal.aborted).toBe(true);
+    releaseOldSkill.resolve(undefined);
+    await expect
+      .poll(() => retryState.skillMetadata?.get("docs")?.map((skill) => skill.name))
+      .toEqual(["current-skill"]);
+    expect(retryState.manager.getConnection("docs")?.resourceTemplatesStale).toBe(true);
+    expect(skillListAttempts).toBe(2);
 
     // Flushing cache or starting cold before retry never mixes index-v2 with v1 templates.
     flushMetadataCache(retryState);
@@ -1072,6 +1111,11 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       resourceTemplates: [{ name: "doc", uriTemplate: "docs://v2/{slug}" }],
     });
     expect(retryState.manager.getConnection("docs")?.resourceTemplatesStale).toBe(false);
+    await retryState.manager.waitForSkills(["docs"]);
+    expect(skillListAttempts).toBe(2);
+    expect(retryState.skillMetadata?.get("docs")?.map((skill) => skill.name)).toEqual([
+      "current-skill",
+    ]);
 
     const coldAfterRetry = createTestState({
       config: { settings: {}, mcpServers: { docs: retryDef } },

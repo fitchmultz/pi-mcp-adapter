@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionContext, ResourcesDiscoverResult } from "@earendil-works/pi-coding-agent";
 import { logger } from "./logger.ts";
-import { discoverServerSkills, type VerifiedSkillBundle } from "./mcp-skills.ts";
+import type { VerifiedServerSkillEntry, VerifiedSkillBundle } from "./mcp-skills.ts";
 import {
   createSkillsRuntimeId,
   getRuntimeSkillsDir,
@@ -32,14 +32,12 @@ interface StateSkillMaps {
   readonly runtimeId: string;
   readonly metadata: Map<string, SkillMetadata[]>;
   readonly paths: Map<string, string[]>;
-  readonly syncedBundles: Map<string, readonly VerifiedSkillBundle[]>;
-  readonly reloadedHashes: Map<string, string>;
+  readonly synced: Map<string, VerifiedServerSkillEntry>;
   prunedStaleRuntimes: boolean;
 }
 
 interface SessionSkillTrackers {
-  readonly syncedBundles: Map<string, readonly VerifiedSkillBundle[]>;
-  readonly reloadedHashes: Map<string, string>;
+  readonly synced: Map<string, VerifiedServerSkillEntry>;
   readonly fallbackMetadata: Map<string, SkillMetadata[]>;
   readonly fallbackPaths: Map<string, string[]>;
   readonly fallbackRuntimeId: string;
@@ -52,8 +50,7 @@ function getSkillMaps(state: McpExtensionState): StateSkillMaps {
   let tracker = sessionTrackers.get(state);
   if (!tracker) {
     tracker = {
-      syncedBundles: new Map(),
-      reloadedHashes: new Map(),
+      synced: new Map(),
       fallbackMetadata: new Map(),
       fallbackPaths: new Map(),
       fallbackRuntimeId: state.skillsRuntimeId ?? createSkillsRuntimeId(),
@@ -64,8 +61,7 @@ function getSkillMaps(state: McpExtensionState): StateSkillMaps {
     runtimeId: state.skillsRuntimeId ?? tracker.fallbackRuntimeId,
     metadata: state.skillMetadata ?? tracker.fallbackMetadata,
     paths: state.skillPaths ?? tracker.fallbackPaths,
-    syncedBundles: tracker.syncedBundles,
-    reloadedHashes: tracker.reloadedHashes,
+    synced: tracker.synced,
     prunedStaleRuntimes: prunedStates.has(state),
   };
 }
@@ -74,8 +70,7 @@ export function cleanupServerSkills(state: McpExtensionState, serverName: string
   const maps = getSkillMaps(state);
   maps.metadata.delete(serverName);
   maps.paths.delete(serverName);
-  maps.syncedBundles.delete(serverName);
-  maps.reloadedHashes.delete(serverName);
+  maps.synced.delete(serverName);
   try {
     safeRemovePath(getServerSkillsDir(maps.runtimeId, serverName), serverName);
   } catch (error: unknown) {
@@ -88,8 +83,7 @@ export function cleanupRuntimeSkills(state: McpExtensionState): void {
   const maps = getSkillMaps(state);
   maps.metadata.clear();
   maps.paths.clear();
-  maps.syncedBundles.clear();
-  maps.reloadedHashes.clear();
+  maps.synced.clear();
   try {
     safeRemovePath(getRuntimeSkillsDir(maps.runtimeId), maps.runtimeId);
   } catch (error: unknown) {
@@ -103,7 +97,7 @@ function isSyncedBundlesUnchanged(
   serverName: string,
   bundles: readonly VerifiedSkillBundle[],
 ): boolean {
-  const previous = maps.syncedBundles.get(serverName);
+  const previous = maps.synced.get(serverName)?.bundles;
   return previous !== undefined && (previous === bundles || isDeepStrictEqual(previous, bundles));
 }
 
@@ -111,7 +105,7 @@ function materializeAndStoreServerSkills(
   state: McpExtensionState,
   maps: StateSkillMaps,
   serverName: string,
-  bundles: readonly VerifiedSkillBundle[],
+  entry: VerifiedServerSkillEntry,
 ): void {
   if (!maps.prunedStaleRuntimes) {
     prunedStates.add(state);
@@ -120,7 +114,7 @@ function materializeAndStoreServerSkills(
   const materialized = materializeVerifiedSkills({
     runtimeId: maps.runtimeId,
     serverName,
-    bundles,
+    bundles: entry.bundles,
   });
   if (materialized.metadata.length === 0) {
     cleanupServerSkills(state, serverName);
@@ -128,14 +122,21 @@ function materializeAndStoreServerSkills(
   }
   maps.metadata.set(serverName, materialized.metadata);
   maps.paths.set(serverName, materialized.paths);
-  maps.syncedBundles.set(serverName, bundles);
+  maps.synced.set(serverName, entry);
 }
 
-function hasSyncedSkillState(maps: StateSkillMaps, serverName: string): boolean {
+function hasSkillStateToSync(
+  maps: StateSkillMaps,
+  serverName: string,
+  connection: ServerConnection,
+): boolean {
   return (
     maps.metadata.has(serverName) ||
     maps.paths.has(serverName) ||
-    maps.syncedBundles.has(serverName)
+    maps.synced.has(serverName) ||
+    // A refresh may keep already exposed files, but cannot republish them after disable.
+    (connection.skillDiscoveryFailed === false &&
+      (connection.verifiedSkillBundles?.length ?? 0) > 0)
   );
 }
 
@@ -143,43 +144,45 @@ function tryMaterializeServerSkills(
   state: McpExtensionState,
   maps: StateSkillMaps,
   serverName: string,
-  bundles: readonly VerifiedSkillBundle[],
-): boolean {
+  entry: VerifiedServerSkillEntry,
+): void {
   try {
-    materializeAndStoreServerSkills(state, maps, serverName, bundles);
-    return maps.paths.has(serverName);
+    materializeAndStoreServerSkills(state, maps, serverName, entry);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`MCP: failed to materialize skills for ${serverName}: ${message}`);
     cleanupServerSkills(state, serverName);
-    return false;
   }
 }
 
-export function getSyncedSkillBundles(
+export function getSyncedServerSkills(
   state: McpExtensionState,
-): ReadonlyMap<string, readonly VerifiedSkillBundle[]> {
-  return getSkillMaps(state).syncedBundles;
+): ReadonlyMap<string, VerifiedServerSkillEntry> {
+  return getSkillMaps(state).synced;
 }
 
 export function applyReloadedServerSkills(
   state: McpExtensionState,
   serverName: string,
-  configHash: string,
-  bundles: readonly VerifiedSkillBundle[],
+  entry: VerifiedServerSkillEntry,
 ): void {
-  const maps = getSkillMaps(state);
-  if (tryMaterializeServerSkills(state, maps, serverName, bundles)) {
-    maps.reloadedHashes.set(serverName, configHash);
+  tryMaterializeServerSkills(state, getSkillMaps(state), serverName, entry);
+}
+
+function computeSafeServerHash(definition: ServerEntry): string | undefined {
+  try {
+    return computeServerHash(definition);
+  } catch {
+    return undefined;
   }
 }
 
-function matchesReloadedConfigHash(definition: ServerEntry, expectedHash: string): boolean {
-  try {
-    return computeServerHash(definition) === expectedHash;
-  } catch {
-    return false;
-  }
+export function matchesServerSkillConfig(
+  definition: ServerEntry,
+  entry: VerifiedServerSkillEntry | undefined,
+): boolean {
+  const configHash = entry?.configHash;
+  return configHash !== undefined && computeSafeServerHash(definition) === configHash;
 }
 
 export function syncConnectedServerSkills(
@@ -189,31 +192,33 @@ export function syncConnectedServerSkills(
 ): void {
   const bundles = connection.verifiedSkillBundles ?? [];
   const maps = getSkillMaps(state);
-  maps.reloadedHashes.delete(serverName);
-  if (bundles.length === 0 && !hasSyncedSkillState(maps, serverName)) {
+  if (!hasSkillStateToSync(maps, serverName, connection)) {
     return;
   }
   if (!canExposeServerSkills(state, serverName)) {
     cleanupServerSkills(state, serverName);
     return;
   }
+  if (
+    connection.verifiedSkillBundles === undefined &&
+    connection.skillDiscoveryFailed === undefined
+  ) {
+    // Keep matching verified bundles while a replacement connection checks them.
+    if (!matchesServerSkillConfig(connection.definition, maps.synced.get(serverName))) {
+      cleanupServerSkills(state, serverName);
+    }
+    return;
+  }
   if (bundles.length === 0) {
     cleanupServerSkills(state, serverName);
     return;
   }
+  const entry = { configHash: computeSafeServerHash(connection.definition), bundles };
   if (isSyncedBundlesUnchanged(maps, serverName, bundles)) {
+    maps.synced.set(serverName, entry);
     return;
   }
-  tryMaterializeServerSkills(state, maps, serverName, bundles);
-}
-
-function shouldKeepCarriedSkills(
-  maps: StateSkillMaps,
-  name: string,
-  definition: ServerEntry,
-): boolean {
-  const carriedHash = maps.reloadedHashes.get(name);
-  return carriedHash !== undefined && matchesReloadedConfigHash(definition, carriedHash);
+  tryMaterializeServerSkills(state, maps, serverName, entry);
 }
 
 function syncSingleServerSkillState(input: {
@@ -235,7 +240,7 @@ function syncSingleServerSkillState(input: {
     }
     return;
   }
-  if (!shouldKeepCarriedSkills(maps, name, definition)) {
+  if (!matchesServerSkillConfig(definition, maps.synced.get(name))) {
     cleanupServerSkills(state, name);
   }
 }
@@ -269,62 +274,12 @@ export function getActiveSkillPaths(
   return [...paths].sort();
 }
 
-async function refreshServerSkillsForConnection(
-  state: McpExtensionState,
-  name: string,
-  connection: ServerConnection,
-): Promise<boolean> {
-  const result = await discoverServerSkills({
-    serverName: name,
-    client: connection.client,
-    exposeSkills: true,
-    signal: state.owner.signal,
-  });
-  if (state.owner.signal.aborted || state.manager.getConnection(name) !== connection) {
-    return false;
-  }
-  if (result.failed === true) {
-    Object.assign(connection, { skillDiscoveryFailed: true });
-    return false;
-  }
-  if (result.supported) {
-    Object.assign(connection, {
-      skillDiscoveryFailed: false,
-      skills: result.skills.map((bundle) => bundle.metadata),
-      verifiedSkillBundles: result.skills,
-    });
-    syncConnectedServerSkills(state, name, connection);
-    return true;
-  }
-  Object.assign(connection, { skillDiscoveryFailed: false });
-  return false;
-}
-
-export async function refreshLiveSkillsForEnabledServers(
-  state: McpExtensionState,
-): Promise<string[]> {
-  const tasks: Array<Promise<string | undefined>> = [];
-  for (const [name, definition] of Object.entries(state.config.mcpServers)) {
-    if (isServerDisabled(definition) || !canExposeServerSkills(state, name)) {
-      continue;
+export function reconcileLiveSkillDiscovery(state: McpExtensionState): void {
+  for (const [name, connection] of state.manager.getAllConnections()) {
+    if (connection.status === "connected") {
+      state.manager.reconcileSkillDiscovery(name, canExposeServerSkills(state, name));
     }
-    const connection = state.manager.getConnection(name);
-    if (!connection || connection.status !== "connected" || connection.skills !== undefined) {
-      continue;
-    }
-    tasks.push(
-      refreshServerSkillsForConnection(state, name, connection).then((updated) =>
-        updated ? name : undefined,
-      ),
-    );
   }
-  if (tasks.length === 0) {
-    return [];
-  }
-  const results = await Promise.allSettled(tasks);
-  return results.flatMap((entry) =>
-    entry.status === "fulfilled" && entry.value !== undefined ? [entry.value] : [],
-  );
 }
 
 async function awaitPromiseWithGrace(promise: Promise<unknown> | null): Promise<void> {
@@ -371,6 +326,17 @@ export interface HostSkillsStateSnapshot {
   readonly hasReloadSkills?: boolean;
 }
 
+async function waitForStartupSkills(readHostState: () => HostSkillsStateSnapshot): Promise<void> {
+  await readHostState().initPromise;
+  const { state } = readHostState();
+  if (state) {
+    const names = Object.entries(state.config.mcpServers)
+      .filter(([, definition]) => !isServerDisabled(definition) && startsAtBoot(definition))
+      .map(([name]) => name);
+    await state.manager.waitForSkills(names);
+  }
+}
+
 function syncTrustContextFromState(
   state: McpExtensionState,
   current: SkillTrustContext | undefined,
@@ -406,7 +372,7 @@ export class HostSkillsTracker {
     await awaitPromiseWithGrace(input.readHostState().startPromise);
     const startup = input.readHostState();
     if (canAnyStartupServerExposeSkills(startup.state, startup.config, startup.hasReloadSkills)) {
-      await awaitPromiseWithGrace(startup.initPromise);
+      await awaitPromiseWithGrace(waitForStartupSkills(input.readHostState));
     }
     this.activeContext = { projectTrusted: input.ctx.isProjectTrusted(), cwd: input.ctx.cwd };
     const state = input.readHostState().state;

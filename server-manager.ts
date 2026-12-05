@@ -23,6 +23,7 @@ import type {
   UiStreamListener,
   MetadataListChangedListener,
   ServerClosedListener,
+  ServerCloseReason,
 } from "./server-connection.ts";
 import { ConnectionLifecycle } from "./connection-lifecycle.ts";
 import { ConnectionFactory } from "./connection-factory.ts";
@@ -44,11 +45,11 @@ export class McpServerManager {
       () => this.factory.flushTrace(),
       {
         publish: (connection) => this.callbacks.publish(connection),
-        activateSubscription: (name, connection) =>
-          this.callbacks.activateSubscription(name, connection),
-        close: (name) => {
+        activate: (name, connection) => this.callbacks.activate(name, connection),
+        cancelSkillDiscovery: (connection) => this.callbacks.cancelSkillDiscovery(connection),
+        close: (name, reason) => {
           this.callbacks.clearServer(name);
-          this.notifyServerClosed(name);
+          this.notifyServerClosed(name, reason);
         },
         closeAll: () => {
           this.callbacks.clear();
@@ -77,9 +78,9 @@ export class McpServerManager {
     this.lifecycle.onConnectionChange = listener;
   }
 
-  private notifyServerClosed(name?: string): void {
+  private notifyServerClosed(name?: string, reason?: ServerCloseReason): void {
     try {
-      this.serverClosedListener?.(name);
+      this.serverClosedListener?.(name, reason);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       const scope = name !== undefined && name !== "" ? ` for ${name}` : "";
@@ -88,8 +89,33 @@ export class McpServerManager {
   }
 
   setExposeSkills(enabled: boolean): void {
-    this.factory.exposeSkills = enabled;
     this.callbacks.exposeSkills = enabled;
+  }
+
+  reconcileSkillDiscovery(name: string, enabled: boolean): void {
+    const connection = this.lifecycle.getConnection(name);
+    if (connection) {
+      this.callbacks.reconcileSkillDiscovery(name, connection, enabled);
+    }
+  }
+
+  commitRefreshedResourceTemplates(
+    input: Parameters<ConnectionCallbacks["commitRefreshedResourceTemplates"]>[0],
+  ): void {
+    this.callbacks.commitRefreshedResourceTemplates(input);
+  }
+
+  /** Wait for skill work already started on current connections, without connecting any servers. */
+  async waitForSkills(names: Iterable<string>): Promise<void> {
+    const pending: Promise<void>[] = [];
+    for (const name of names) {
+      const connection = this.lifecycle.getConnection(name);
+      const discovery = connection && this.callbacks.pendingSkillDiscovery(connection);
+      if (discovery) {
+        pending.push(discovery);
+      }
+    }
+    await Promise.all(pending);
   }
 
   setElicitationConfig(config: ServerElicitationConfig | undefined): void {
@@ -264,8 +290,8 @@ export class McpServerManager {
     }
   }
 
-  async close(name: string): Promise<void> {
-    return this.lifecycle.close(name);
+  async close(name: string, reason?: ServerCloseReason): Promise<void> {
+    return this.lifecycle.close(name, reason);
   }
 
   async closeAll(): Promise<void> {

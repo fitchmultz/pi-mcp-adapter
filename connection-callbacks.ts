@@ -21,7 +21,8 @@ import { logger } from "./logger.ts";
 import { McpServerLog, getDefaultMcpLogPath } from "./mcp-log.ts";
 import type { ConnectionCatalogs } from "./connection-catalogs.ts";
 import { ConnectionSubscriptions } from "./connection-subscriptions.ts";
-import { discoverServerSkills } from "./mcp-skills.ts";
+import { discoverServerSkills, hasAdvertisedSkillsExtension } from "./mcp-skills.ts";
+import { combineAbortSignals } from "./runtime-owner.ts";
 
 // Coalesce burst list_changed notifications into one catalog refresh without noticeable UI/agent lag.
 const LIST_CHANGED_DEBOUNCE_MS = 250;
@@ -43,6 +44,10 @@ export class ConnectionCallbacks {
   private readonly uiStreamListeners = new Map<string, UiStreamListener>();
   private readonly catalogs = new WeakMap<Client, ConnectionCatalogs>();
   private readonly subscriptions: ConnectionSubscriptions;
+  private readonly skillDiscoveries = new WeakMap<
+    ServerConnection,
+    { readonly controller: AbortController; readonly pending: Promise<void> }
+  >();
   private readonly lastStderrByServer = new Map<string, string>();
   private serverLog: McpServerLog | undefined;
 
@@ -101,8 +106,88 @@ export class ConnectionCallbacks {
     await this.subscriptions.prepare(serverName, connection, options);
   }
 
-  activateSubscription(serverName: string, connection: ServerConnection): void {
+  activate(serverName: string, connection: ServerConnection): void {
     this.subscriptions.activate(serverName, connection);
+    this.refreshSkills(serverName, connection);
+  }
+
+  reconcileSkillDiscovery(name: string, connection: ServerConnection, enabled: boolean): void {
+    if (!enabled) {
+      this.cancelSkillDiscovery(connection);
+    } else if (connection.skillDiscoveryFailed !== false) {
+      this.refreshSkills(name, connection);
+    }
+  }
+
+  pendingSkillDiscovery(connection: ServerConnection): Promise<void> | undefined {
+    return this.skillDiscoveries.get(connection)?.pending;
+  }
+
+  cancelSkillDiscovery(connection: ServerConnection): void {
+    const discovery = this.skillDiscoveries.get(connection);
+    this.skillDiscoveries.delete(connection);
+    discovery?.controller.abort();
+  }
+
+  private canDiscoverSkills(connection: ServerConnection): boolean {
+    return this.exposeSkills && connection.definition.exposeSkills !== false;
+  }
+
+  private refreshSkills(serverName: string, connection: ServerConnection): void {
+    const { client } = connection;
+    if (
+      !this.isActiveConnection(serverName, client, connection) ||
+      !this.canDiscoverSkills(connection) ||
+      this.skillDiscoveries.has(connection)
+    ) {
+      return;
+    }
+    if (!hasAdvertisedSkillsExtension(client)) {
+      Object.assign(connection, { skillDiscoveryFailed: false });
+      return;
+    }
+    // This work belongs to the published connection, not the caller that opened it.
+    const controller = new AbortController();
+    const signal = combineAbortSignals(this.lifecycle.runtimeSignal, controller.signal);
+    const pending = this.discoverAndPublishSkills(serverName, connection, signal)
+      .catch((error: unknown) => {
+        if (signal?.aborted !== true) {
+          const message = error instanceof Error ? error.message : String(error);
+          logger.debug(`MCP: skill discovery failed for ${serverName}: ${message}`);
+        }
+      })
+      .finally(() => {
+        if (this.skillDiscoveries.get(connection)?.controller === controller) {
+          this.skillDiscoveries.delete(connection);
+        }
+      });
+    this.skillDiscoveries.set(connection, { controller, pending });
+  }
+
+  private async discoverAndPublishSkills(
+    serverName: string,
+    connection: ServerConnection,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const { client } = connection;
+    const result = await discoverServerSkills({ serverName, client, signal });
+    if (
+      signal?.aborted === true ||
+      !this.isActiveConnection(serverName, client, connection) ||
+      !this.canDiscoverSkills(connection)
+    ) {
+      return;
+    }
+    Object.assign(connection, {
+      skillDiscoveryFailed: result.failed === true,
+      ...(result.supported && result.failed !== true
+        ? {
+            skills: result.skills.map((bundle) => bundle.metadata),
+            verifiedSkillBundles: result.skills,
+          }
+        : {}),
+    });
+    this.metadataListChangedListener?.(serverName, "skills-refresh");
   }
 
   private buildClientCapabilities(definition: ServerDefinition) {
@@ -290,11 +375,12 @@ export class ConnectionCallbacks {
     connection.resourceTemplatesStale = true;
     const generation = (connection.resourceTemplatesGeneration ?? 0) + 1;
     connection.resourceTemplatesGeneration = generation;
+    delete connection.skillDiscoveryFailed;
+    this.cancelSkillDiscovery(connection);
     this.refreshTemplatesOnResourcesChanged({
       serverName,
       client,
       connection,
-      resources,
       generation,
       isMethodNotFound,
     }).catch((refreshError: unknown) => {
@@ -328,72 +414,57 @@ export class ConnectionCallbacks {
     }
   }
 
-  private isCurrentResourceGeneration(
-    serverName: string,
-    client: Client,
-    connection: ServerConnection,
-    generation: number,
-  ): boolean {
-    return (
-      (connection.resourceTemplatesGeneration ?? 0) === generation &&
-      this.isActiveConnection(serverName, client, connection)
-    );
-  }
-
-  private isCurrentTemplateRefresh(
-    serverName: string,
-    client: Client,
-    connection: ServerConnection,
-    generation: number,
-  ): boolean {
-    return (
-      connection.resourceTemplatesStale === true &&
-      this.isCurrentResourceGeneration(serverName, client, connection, generation)
-    );
+  commitRefreshedResourceTemplates(input: {
+    readonly serverName: string;
+    readonly connection: ServerConnection;
+    readonly generation: number;
+    readonly templates: NonNullable<ServerConnection["resourceTemplates"]>;
+  }): void {
+    const { serverName, connection, generation, templates } = input;
+    if (
+      !this.isActiveConnection(serverName, connection.client, connection) ||
+      connection.resourceTemplatesStale !== true ||
+      (connection.resourceTemplatesGeneration ?? 0) !== generation
+    ) {
+      return;
+    }
+    if (connection.pendingResources !== undefined) {
+      connection.resources = connection.pendingResources;
+      connection.pendingResources = undefined;
+    }
+    connection.resourceTemplates = templates;
+    connection.resourceTemplatesStale = false;
+    this.metadataListChangedListener?.(serverName, "resources-list-changed");
   }
 
   private async refreshTemplatesOnResourcesChanged(input: {
     readonly serverName: string;
     readonly client: Client;
     readonly connection: ServerConnection;
-    readonly resources: ServerConnection["resources"];
     readonly generation: number;
     readonly isMethodNotFound: (error: unknown) => boolean;
   }): Promise<void> {
-    const { serverName, client, connection, resources, generation, isMethodNotFound } = input;
+    const { serverName, client, connection, generation, isMethodNotFound } = input;
     const refreshed = await this.fetchTemplatesForListChanged(
       serverName,
       client,
       this.lifecycle.runtimeSignal,
       isMethodNotFound,
     );
+    if (refreshed !== undefined) {
+      this.commitRefreshedResourceTemplates({
+        serverName,
+        connection,
+        generation,
+        templates: refreshed,
+      });
+    }
+    // A failed template request leaves the resource pair staged, but does not block skills.
     if (
-      refreshed === undefined ||
-      !this.isCurrentTemplateRefresh(serverName, client, connection, generation)
+      connection.resourceTemplatesGeneration === generation &&
+      connection.skillDiscoveryFailed === undefined
     ) {
-      return;
-    }
-    connection.resources = resources;
-    connection.pendingResources = undefined;
-    connection.resourceTemplates = refreshed;
-    connection.resourceTemplatesStale = false;
-    this.metadataListChangedListener?.(serverName, "resources-list-changed");
-    const skillResult = await discoverServerSkills({
-      serverName,
-      client,
-      exposeSkills: this.exposeSkills && connection.definition.exposeSkills !== false,
-      signal: this.lifecycle.runtimeSignal,
-    });
-    if (!this.isCurrentResourceGeneration(serverName, client, connection, generation)) {
-      return;
-    }
-    if (skillResult.supported) {
-      connection.skillDiscoveryFailed = skillResult.failed === true;
-      if (skillResult.failed !== true) {
-        connection.skills = skillResult.skills.map((bundle) => bundle.metadata);
-        connection.verifiedSkillBundles = skillResult.skills;
-      }
-      this.metadataListChangedListener?.(serverName, "resources-list-changed");
+      this.refreshSkills(serverName, connection);
     }
   }
 

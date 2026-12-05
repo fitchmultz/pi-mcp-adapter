@@ -7,9 +7,7 @@ import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
 import {
   applyConnectionMetadata,
   markKeepAliveAfterConnect,
-  notifyToolMetadataUpdated,
   recordFailure,
-  updateMetadataCache,
   updateServerMetadata,
   updateStatusBar,
 } from "./init.ts";
@@ -18,7 +16,7 @@ import { registerLifecycle, restoreCachedMetadata } from "./init-startup.ts";
 import { logger } from "./logger.ts";
 import {
   cleanupServerSkills,
-  refreshLiveSkillsForEnabledServers,
+  reconcileLiveSkillDiscovery,
   syncAllStateSkills,
 } from "./mcp-skills-store.ts";
 import { publishMcpStatusSnapshot } from "./mcp-status.ts";
@@ -480,15 +478,6 @@ class SessionReconciler {
 
 export async function reconcileSessionState(input: ReconcileSessionInput): Promise<void> {
   await new SessionReconciler(input).run();
-  const refreshedServers = await refreshLiveSkillsForEnabledServers(input.state);
+  reconcileLiveSkillDiscovery(input.state);
   syncAllStateSkills(input.state);
-  if (refreshedServers.length === 0) {
-    return;
-  }
-  for (const name of refreshedServers) {
-    updateMetadataCache(input.state, name);
-    notifyToolMetadataUpdated(input.state, name, "skills-refresh");
-  }
-  publishMcpStatusSnapshot(input.state);
-  input.onSurfaceChanged();
 }

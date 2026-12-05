@@ -471,7 +471,7 @@ describe("commands onboarding", () => {
     await openMcpPanel({ state, pi: host.api, ctx: { ...host.context, cwd: process.cwd() } });
     const callbacks = requireValue(mocks.createMcpPanel.mock.calls[0])[0].callbacks;
     await expect(callbacks.reconnect("notion")).resolves.toBe(true);
-    expect(close).toHaveBeenCalledWith("notion");
+    expect(close).toHaveBeenCalledWith("notion", "reconnect");
     const signal: unknown = expect.any(AbortSignal);
     expect(connect).toHaveBeenCalledWith("notion", state.config.mcpServers.notion, signal);
     expect(state.failureTracker.has("notion")).toBe(false);

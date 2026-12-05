@@ -104,14 +104,14 @@ function bindRuntime(state: McpExtensionState, ownsOAuthRuntime: boolean): void 
       return;
     }
     updateServerMetadata(state, serverName);
-    updateMetadataCache(state, serverName, { preserveEmptyResources: false });
+    updateMetadataCache(state, serverName, { preserveEmptyResources: reason === "skills-refresh" });
     notifyToolMetadataUpdated(state, serverName, reason);
     updateStatusBar(state);
   });
-  manager.setServerClosedListener((serverName) => {
+  manager.setServerClosedListener((serverName, reason) => {
     if (serverName === undefined) {
       cleanupRuntimeSkills(state);
-    } else {
+    } else if (reason !== "reconnect") {
       cleanupServerSkills(state, serverName);
     }
   });
