@@ -376,7 +376,11 @@ export class McpHostRuntime implements McpAdapterHost {
     this.pi.on("session_tree", (_event, ctx) => {
       this.sessionManager = ctx.sessionManager;
       this.toolSearchSettled = false;
-      this.services?.workingSession.restoreBranch(ctx);
+      const services = this.services;
+      services?.workingSession.restoreBranch(ctx, {
+        pi: this.pi,
+        serverForTool: services.toolLoader.serverForTool,
+      });
       this.services?.serversPrompt.clearSurfaced();
       this.settlePinsOrDefer();
       this.activateToolSearch();
@@ -742,7 +746,10 @@ export class McpHostRuntime implements McpAdapterHost {
     if (startGeneration !== this.startGeneration) {
       return { initialization: undefined };
     }
-    services.workingSession.restoreBranch(ctx);
+    services.workingSession.restoreBranch(ctx, {
+      pi: this.pi,
+      serverForTool: services.toolLoader.serverForTool,
+    });
     if (sessionStartEvent && !this.deferredModulesWarmed) {
       this.deferredModulesWarmed = true;
       // Warm SDK- and Zod-free internal modules in the background so live sessions stay on the

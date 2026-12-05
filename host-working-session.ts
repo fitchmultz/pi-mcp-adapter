@@ -51,8 +51,13 @@ type SavedToolRecoverySurface = {
 };
 
 type SavedToolContext = ExtensionContext & {
+  readonly getPendingTools?: () => readonly string[];
   readonly getPendingMcpTools?: () => readonly string[];
 };
+
+function readPendingTools(ctx: SavedToolContext): Set<string> {
+  return new Set(ctx.getPendingTools?.() ?? ctx.getPendingMcpTools?.() ?? []);
+}
 
 function readLegacyOwner(
   message: Extract<SessionEntry, { type: "message" }>["message"],
@@ -96,6 +101,44 @@ function changedToolNames(entry: SessionEntry): string[] {
   }
   const { toolsAdded, toolsRemoved } = entry.message;
   return [...(toolsAdded ?? []), ...(toolsRemoved ?? [])].map(({ name }) => name);
+}
+
+function entryAffectsSavedOwners(entry: SessionEntry): boolean {
+  if (readSavedOwners(entry)) {
+    return true;
+  }
+  if (entry.type !== "message") {
+    return false;
+  }
+  const { message } = entry;
+  if (message.role === "system") {
+    return changedToolNames(entry).length > 0;
+  }
+  return (
+    message.role === "toolResult" && !message.isError && legacyToolResult.Check(message.details)
+  );
+}
+
+function branchAffectsSavedOwnersSince(
+  manager: ExtensionContext["sessionManager"],
+  previousLeafId: string | null,
+  currentLeafId: string | null,
+): boolean {
+  if (previousLeafId === currentLeafId) {
+    return false;
+  }
+  let id = currentLeafId;
+  while (id !== null && id !== previousLeafId) {
+    const entry = manager.getEntry(id);
+    if (!entry) {
+      return true;
+    }
+    if (entryAffectsSavedOwners(entry)) {
+      return true;
+    }
+    id = entry.parentId;
+  }
+  return id !== previousLeafId;
 }
 
 function readBranchOwners(branch: readonly SessionEntry[], pending: ReadonlySet<string>) {
@@ -147,22 +190,15 @@ function enabledServerPrefixes(config: McpExtensionState["config"]): Map<string,
 }
 
 function includeMissingSavedTools(
-  { pi, serverForTool }: SavedToolRecoverySurface,
+  ctx: SavedToolContext,
+  pi: SavedToolRecoverySurface["pi"],
   { saved, declared }: ReturnType<typeof readBranchOwners>,
-  savedToolNames: ReadonlyMap<string, string | null>,
   pending: Set<string>,
-) {
-  const registered = new Map(pi.getAllTools().map(({ name, exposure }) => [name, exposure]));
-  let hasWrongOwner = false;
-  for (const [name, owner] of savedToolNames) {
-    const registeredServer = serverForTool(name);
-    if (registeredServer !== undefined && registeredServer !== owner) {
-      if (typeof owner === "string") {
-        pending.add(name);
-      }
-      hasWrongOwner = true;
-    }
+): string[] {
+  if (ctx.getPendingTools !== undefined) {
+    return [];
   }
+  const registered = new Map(pi.getAllTools().map(({ name, exposure }) => [name, exposure]));
   const hidden: string[] = [];
   for (const name of new Set([...saved.keys(), ...declared])) {
     if (!registered.has(name)) {
@@ -172,7 +208,24 @@ function includeMissingSavedTools(
       hidden.push(name);
     }
   }
-  return { hidden, hasWrongOwner };
+  return ctx.getPendingMcpTools === undefined ? [] : hidden;
+}
+
+/** Null reserves an ambiguous name without assigning it to any server. */
+function guessOwnerByPrefix(
+  name: string,
+  enabled: ReadonlyMap<string, string>,
+): string | null | undefined {
+  let owner: string | undefined;
+  for (const [server, prefix] of enabled) {
+    if (matchesServerToolNamePrefix(name, prefix)) {
+      if (owner !== undefined) {
+        return null;
+      }
+      owner = server;
+    }
+  }
+  return owner;
 }
 
 function resolveRecoveryOwners(
@@ -193,24 +246,19 @@ function resolveRecoveryOwners(
       }
       continue;
     }
-    const matches = [...enabled].filter(([, prefix]) => matchesServerToolNamePrefix(name, prefix));
-    const [match] = matches;
-    if (match !== undefined && matches.length === 1) {
-      recovery.set(name, match[0]);
+    const owner = guessOwnerByPrefix(name, enabled);
+    if (typeof owner === "string") {
+      recovery.set(name, owner);
     }
   }
   return recovery;
 }
 
-function activateRestoredHiddenTools(
+function activateRestoredTools(
   { pi, serverForTool }: SavedToolRecoverySurface,
-  hidden: readonly string[],
+  names: readonly string[],
   recovery: ReadonlyMap<string, string>,
 ): void {
-  if (hidden.length === 0) {
-    return;
-  }
-  // Pi considers a hidden registration present, so it doesn't keep the name pending.
   const registered = new Set(
     pi
       .getAllTools()
@@ -218,7 +266,7 @@ function activateRestoredHiddenTools(
       .map(({ name }) => name),
   );
   const active = new Set(pi.getActiveTools());
-  const restored = hidden.filter((name) => {
+  const restored = names.filter((name) => {
     const owner = recovery.get(name);
     return (
       owner !== undefined &&
@@ -239,9 +287,12 @@ function activateRestoredHiddenTools(
 export class WorkingSessionCoordinator {
   private readonly activeSignals = new Set<AbortSignal>();
   readonly savedToolNames = new Map<string, string | null>();
+  private readonly restoredActiveOwners = new Map<string, string>();
   private pendingBranch: {
     readonly branch: ReturnType<typeof readBranchOwners>;
     readonly pending: ReadonlySet<string>;
+    leafId: string | null;
+    readonly sessionManager: ExtensionContext["sessionManager"];
   } | null = null;
   private checkSavedTools = true;
   private deferredSettlePins = false;
@@ -269,19 +320,50 @@ export class WorkingSessionCoordinator {
     this.deferredPromptSync = true;
   }
 
-  restoreBranch(ctx: SavedToolContext): void {
+  restoreBranch(
+    ctx: SavedToolContext,
+    { pi, serverForTool }: Pick<SavedToolRecoverySurface, "pi" | "serverForTool">,
+  ): void {
     this.checkSavedTools = true;
-    const pending = new Set(ctx.getPendingMcpTools?.() ?? []);
+    const pending = readPendingTools(ctx);
+    const leafId = ctx.sessionManager.getLeafId();
     const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
-    this.pendingBranch = { branch, pending };
+    this.pendingBranch = {
+      branch,
+      pending,
+      leafId,
+      sessionManager: ctx.sessionManager,
+    };
     this.refreshSavedToolNames(branch, pending);
+    this.restoredActiveOwners.clear();
+    // Pi clears a selected name from its pending list if a lookalike is already registered.
+    // Remember its owner before a catalog refresh can hide it.
+    for (const name of pi.getActiveTools()) {
+      const server = serverForTool(name);
+      if (server !== undefined) {
+        this.restoredActiveOwners.set(name, server);
+      }
+    }
   }
 
   reserveForConfig(config: McpExtensionState["config"]): void {
-    if (this.pendingBranch === null) {
+    const inspected = this.pendingBranch;
+    if (inspected === null) {
       return;
     }
-    this.refreshSavedToolNames(this.pendingBranch.branch, this.pendingBranch.pending, config);
+    let current = inspected;
+    const leafId = inspected.sessionManager.getLeafId();
+    if (branchAffectsSavedOwnersSince(inspected.sessionManager, inspected.leafId, leafId)) {
+      const branch = readBranchOwners(
+        getDeferredBranch(inspected.sessionManager),
+        inspected.pending,
+      );
+      current = { ...inspected, branch, leafId };
+      this.pendingBranch = current;
+    } else {
+      inspected.leafId = leafId;
+    }
+    this.refreshSavedToolNames(current.branch, current.pending, config);
   }
 
   private refreshSavedToolNames(
@@ -301,14 +383,9 @@ export class WorkingSessionCoordinator {
       if (this.savedToolNames.has(name)) {
         continue;
       }
-      const matches = [...enabled].filter(([, prefix]) =>
-        matchesServerToolNamePrefix(name, prefix),
-      );
-      const [match] = matches;
-      if (match !== undefined && matches.length === 1) {
-        this.savedToolNames.set(name, match[0]);
-      } else if (matches.length > 1) {
-        this.savedToolNames.set(name, null);
+      const owner = guessOwnerByPrefix(name, enabled);
+      if (owner !== undefined) {
+        this.savedToolNames.set(name, owner);
       }
     }
   }
@@ -317,6 +394,7 @@ export class WorkingSessionCoordinator {
     this.checkSavedTools = true;
     this.pendingBranch = null;
     this.savedToolNames.clear();
+    this.restoredActiveOwners.clear();
     this.activeSignals.clear();
     this.deferredSettlePins = false;
     this.deferredToolSync = false;
@@ -374,23 +452,77 @@ export class WorkingSessionCoordinator {
     }
   }
 
+  private includeWrongOwnerTools(
+    { pi, serverForTool }: SavedToolRecoverySurface,
+    pending: Set<string>,
+    activate: string[],
+  ): boolean {
+    const active = new Set(pi.getActiveTools());
+    let hasWrongOwner = false;
+    for (const [name, owner] of this.savedToolNames) {
+      const registered = serverForTool(name);
+      const wrongOwner = registered !== undefined && registered !== owner;
+      hasWrongOwner ||= wrongOwner;
+      if (typeof owner !== "string") {
+        continue;
+      }
+      const restored = this.restoredActiveOwners.get(name);
+      const selectedLookalike = wrongOwner
+        ? active.has(name)
+        : restored !== undefined && restored !== owner;
+      if (selectedLookalike && !pending.has(name)) {
+        activate.push(name);
+        pending.add(name);
+      } else if (wrongOwner) {
+        pending.add(name);
+      }
+    }
+    return hasWrongOwner;
+  }
+
+  private inspectPendingBranch(ctx: SavedToolContext, pending: ReadonlySet<string>) {
+    const inspected = this.pendingBranch;
+    const leafId = ctx.sessionManager.getLeafId();
+    // A still-pending name can retry recovery without scanning its branch again unless
+    // new tool declarations, owner snapshots, or legacy MCP results landed since.
+    if (
+      !this.checkSavedTools &&
+      inspected !== null &&
+      inspected.sessionManager === ctx.sessionManager &&
+      [...pending].every((name) => inspected.pending.has(name)) &&
+      !branchAffectsSavedOwnersSince(ctx.sessionManager, inspected.leafId, leafId)
+    ) {
+      inspected.leafId = leafId;
+      return inspected.branch;
+    }
+    const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
+    this.pendingBranch = {
+      branch,
+      pending: new Set(pending),
+      leafId,
+      sessionManager: ctx.sessionManager,
+    };
+    return branch;
+  }
+
   async recoverSavedMcpTools(
     state: McpExtensionState | null,
     ctx: SavedToolContext,
     surface: SavedToolRecoverySurface,
   ): Promise<void> {
-    const pending = new Set(ctx.getPendingMcpTools?.() ?? []);
+    const pending = readPendingTools(ctx);
     const checkSavedTools = this.checkSavedTools;
     if (!state || (!checkSavedTools && pending.size === 0)) {
       return;
     }
+    const branch = this.inspectPendingBranch(ctx, pending);
     this.checkSavedTools = false;
-    const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
-    this.pendingBranch = { branch, pending: new Set(pending) };
     this.refreshSavedToolNames(branch, pending, state.config);
-    const { hidden, hasWrongOwner } = checkSavedTools
-      ? includeMissingSavedTools(surface, branch, this.savedToolNames, pending)
-      : { hidden: [], hasWrongOwner: false };
+    const activate = checkSavedTools
+      ? includeMissingSavedTools(ctx, surface.pi, branch, pending)
+      : [];
+    const hasWrongOwner =
+      checkSavedTools && this.includeWrongOwnerTools(surface, pending, activate);
     const recovery = resolveRecoveryOwners(state.config, pending, branch.owners);
     for (const [name, owner] of recovery) {
       this.savedToolNames.set(name, owner);
@@ -403,7 +535,9 @@ export class WorkingSessionCoordinator {
     if (alreadyConnected || hasWrongOwner) {
       surface.syncToolSurface();
     }
-    activateRestoredHiddenTools(surface, hidden, recovery);
+    if (activate.length > 0) {
+      activateRestoredTools(surface, activate, recovery);
+    }
   }
 
   handleSave(
