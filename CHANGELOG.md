@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.84 - 2026-12-05
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix(stdio): probe browser-OAuth mcp-remote in place under protocolVersion auto (#333) ([7fb5be8](https://github.com/fitchmultz/pi-mcp-adapter/commit/7fb5be8b064422bc34c834dda3baf31b4926221b))
+
+### What's Changed
+
+- fix(stdio): probe browser-OAuth mcp-remote in place under protocolVersion auto by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/333
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.83...v8.0.84
+
 ## 8.0.83 - 2026-12-05
 
 <!-- npm-release:unreleased:start -->
