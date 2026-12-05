@@ -351,7 +351,6 @@ export class McpHostRuntime implements McpAdapterHost {
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       this.sessionManager = ctx.sessionManager;
       this.toolSearchSettled = false;
-      this.services?.workingSession.restoreBranch();
       this.services?.serversPrompt.clearSurfaced();
       this.services?.skillsTracker.reset();
       this.settlePinsOrDefer();
@@ -376,7 +375,7 @@ export class McpHostRuntime implements McpAdapterHost {
     this.pi.on("session_tree", (_event, ctx) => {
       this.sessionManager = ctx.sessionManager;
       this.toolSearchSettled = false;
-      this.services?.workingSession.restoreBranch();
+      this.services?.workingSession.restoreBranch(ctx);
       this.services?.serversPrompt.clearSurfaced();
       this.settlePinsOrDefer();
       this.activateToolSearch();
@@ -736,6 +735,7 @@ export class McpHostRuntime implements McpAdapterHost {
     if (startGeneration !== this.startGeneration) {
       return { initialization: undefined };
     }
+    services.workingSession.restoreBranch(ctx);
     return services.bootstrap({
       ctx,
       wasFrozen,

@@ -112,7 +112,6 @@ describe("MCP Skills (SEP-2640) integration", () => {
   }) {
     let currentCwd = input.cwd;
     let projectTrusted = input.trusted ?? true;
-    const sessionId = input.sessionId;
     const notifications: Array<{ message: string; level: string }> = [];
     const reloadSpy = vi.fn<() => Promise<void>>(async () => Promise.resolve());
     const statuses: StatusSnapshotSummary[] = [];
@@ -121,6 +120,9 @@ describe("MCP Skills (SEP-2640) integration", () => {
       "builtin",
       createMcpAdapter(input.config ? { config: input.config } : {}),
     );
+    if (input.sessionId !== undefined) {
+      vi.spyOn(fixture.context.sessionManager, "getSessionId").mockReturnValue(input.sessionId);
+    }
     fixture.api.events.on(MCP_STATUS_EVENT, (payload) => {
       if (isStatusSnapshotSummary(payload)) {
         statuses.push(payload);
@@ -135,9 +137,6 @@ describe("MCP Skills (SEP-2640) integration", () => {
       const base = baseCreate();
       return {
         ...base,
-        ...(sessionId !== undefined
-          ? { sessionManager: { ...base.sessionManager, getSessionId: () => sessionId } }
-          : {}),
         cwd: currentCwd,
         isProjectTrusted: () => projectTrusted,
         ui: { ...fixture.runner.getUIContext(), notify: uiNotify },

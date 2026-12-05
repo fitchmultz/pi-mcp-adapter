@@ -50,14 +50,18 @@ type SavedToolRecoverySurface = {
   syncToolSurface: () => void;
 };
 
+type SavedToolContext = ExtensionContext & {
+  readonly getPendingMcpTools?: () => readonly string[];
+};
+
 function readLegacyOwner(
   message: Extract<SessionEntry, { type: "message" }>["message"],
   calls: Map<string, string>,
-  names: ReadonlySet<string>,
+  isRestoredName: (name: string) => boolean,
 ): { name: string; server: string } | undefined {
   if (message.role === "assistant") {
     for (const part of message.content) {
-      if (part.type === "toolCall" && names.has(part.name)) {
+      if (part.type === "toolCall" && isRestoredName(part.name)) {
         calls.set(part.id, part.name);
       }
     }
@@ -72,12 +76,12 @@ function readLegacyOwner(
   return;
 }
 
+/** Distinguish an unreadable owner snapshot from an unrelated journal entry. */
 function readSavedOwners(entry: SessionEntry) {
-  return entry.type === "custom" &&
-    entry.customType === SAVED_TOOL_OWNERS &&
-    savedToolOwners.Check(entry.data)
-    ? entry.data
-    : undefined;
+  if (entry.type !== "custom" || entry.customType !== SAVED_TOOL_OWNERS) {
+    return;
+  }
+  return savedToolOwners.Check(entry.data) ? entry.data : null;
 }
 
 /** Null means the recorded evidence names conflicting owners since the tool was last declared. */
@@ -98,9 +102,13 @@ function readBranchOwners(branch: readonly SessionEntry[], pending: ReadonlySet<
   const saved = new Map<string, string | null>();
   const legacy = new Map<string, string | null>();
   const calls = new Map<string, string>();
+  const declared = new Set<string>();
+  const isRestoredName = (name: string) => pending.has(name) || declared.has(name);
+  let hasSavedSnapshot = false;
   for (const entry of branch) {
     const snapshot = readSavedOwners(entry);
-    if (snapshot !== undefined) {
+    hasSavedSnapshot ||= snapshot !== undefined;
+    if (snapshot) {
       saved.clear();
       for (const { name, server } of snapshot) {
         recordOwner(saved, name, server);
@@ -112,30 +120,39 @@ function readBranchOwners(branch: readonly SessionEntry[], pending: ReadonlySet<
     const message = entry.message;
     if (message.role === "system") {
       for (const name of changedToolNames(entry)) {
+        declared.delete(name);
         saved.delete(name);
         legacy.delete(name);
       }
+      message.toolsAdded?.forEach(({ name }) => {
+        declared.add(name);
+      });
     } else {
-      const owner = readLegacyOwner(message, calls, pending);
+      const owner = readLegacyOwner(message, calls, isRestoredName);
       if (owner) {
         recordOwner(legacy, owner.name, owner.server);
       }
     }
   }
-  return { saved, owners: new Map([...legacy, ...saved]) };
+  return { saved, declared, hasSavedSnapshot, owners: new Map([...legacy, ...saved]) };
 }
 
 function includeMissingSavedTools(
-  pi: SavedToolRecoverySurface["pi"],
-  saved: ReadonlyMap<string, string | null>,
+  { pi, serverForTool }: SavedToolRecoverySurface,
+  { saved, declared, hasSavedSnapshot, owners }: ReturnType<typeof readBranchOwners>,
   pending: Set<string>,
-): string[] {
-  if (saved.size === 0) {
-    return [];
-  }
+) {
   const registered = new Map(pi.getAllTools().map(({ name, exposure }) => [name, exposure]));
+  let hasWrongOwner = false;
+  for (const [name, owner] of owners) {
+    if (typeof owner === "string" && registered.has(name) && serverForTool(name) !== owner) {
+      pending.add(name);
+      hasWrongOwner = true;
+    }
+  }
   const hidden: string[] = [];
-  for (const name of saved.keys()) {
+  const requested = hasSavedSnapshot ? saved.keys() : declared;
+  for (const name of requested) {
     if (!registered.has(name)) {
       pending.add(name);
     } else if (registered.get(name) === "hidden") {
@@ -143,7 +160,7 @@ function includeMissingSavedTools(
       hidden.push(name);
     }
   }
-  return hidden;
+  return { hidden, hasWrongOwner };
 }
 
 function resolveRecoveryOwners(
@@ -185,6 +202,9 @@ function activateRestoredHiddenTools(
   hidden: readonly string[],
   recovery: ReadonlyMap<string, string>,
 ): void {
+  if (hidden.length === 0) {
+    return;
+  }
   // Pi considers a hidden registration present, so it doesn't keep the name pending.
   const registered = new Set(
     pi
@@ -240,13 +260,27 @@ export class WorkingSessionCoordinator {
     this.deferredPromptSync = true;
   }
 
-  restoreBranch(): void {
+  restoreBranch(ctx: SavedToolContext): void {
     this.checkSavedTools = true;
+    const { owners } = readBranchOwners(
+      getDeferredBranch(ctx.sessionManager),
+      new Set(ctx.getPendingMcpTools?.() ?? []),
+    );
+    this.refreshSavedToolNames(owners);
+  }
+
+  private refreshSavedToolNames(owners: ReadonlyMap<string, string | null>): void {
     this.savedToolNames.clear();
+    for (const [name, owner] of owners) {
+      if (typeof owner === "string") {
+        this.savedToolNames.set(name, owner);
+      }
+    }
   }
 
   reset(): void {
-    this.restoreBranch();
+    this.checkSavedTools = true;
+    this.savedToolNames.clear();
     this.activeSignals.clear();
     this.deferredSettlePins = false;
     this.deferredToolSync = false;
@@ -286,7 +320,7 @@ export class WorkingSessionCoordinator {
       return server === undefined ? [] : [{ name, server }];
     });
     const branch = getDeferredBranch(manager);
-    const latest = branch.findLastIndex((entry) => readSavedOwners(entry) !== undefined);
+    const latest = branch.findLastIndex((entry) => Boolean(readSavedOwners(entry)));
     const latestEntry = branch[latest];
     const previous = new Map(
       (latestEntry === undefined ? [] : (readSavedOwners(latestEntry) ?? [])).map(
@@ -306,7 +340,7 @@ export class WorkingSessionCoordinator {
 
   async recoverSavedMcpTools(
     state: McpExtensionState | null,
-    ctx: ExtensionContext & { readonly getPendingMcpTools?: () => readonly string[] },
+    ctx: SavedToolContext,
     surface: SavedToolRecoverySurface,
   ): Promise<void> {
     const pending = new Set(ctx.getPendingMcpTools?.() ?? []);
@@ -315,9 +349,12 @@ export class WorkingSessionCoordinator {
       return;
     }
     this.checkSavedTools = false;
-    const { saved, owners } = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
-    const hidden = checkSavedTools ? includeMissingSavedTools(surface.pi, saved, pending) : [];
-    const recovery = resolveRecoveryOwners(state.config, pending, owners);
+    const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
+    this.refreshSavedToolNames(branch.owners);
+    const { hidden, hasWrongOwner } = checkSavedTools
+      ? includeMissingSavedTools(surface, branch, pending)
+      : { hidden: [], hasWrongOwner: false };
+    const recovery = resolveRecoveryOwners(state.config, pending, branch.owners);
     for (const [name, owner] of recovery) {
       this.savedToolNames.set(name, owner);
     }
@@ -326,12 +363,10 @@ export class WorkingSessionCoordinator {
       (server) => state.manager.getConnection(server)?.status === "connected",
     );
     await Promise.all(servers.map((server) => lazyConnect(state, server, ctx.signal)));
-    if (alreadyConnected) {
+    if (alreadyConnected || hasWrongOwner) {
       surface.syncToolSurface();
     }
-    if (hidden.length > 0) {
-      activateRestoredHiddenTools(surface, hidden, recovery);
-    }
+    activateRestoredHiddenTools(surface, hidden, recovery);
   }
 
   handleSave(

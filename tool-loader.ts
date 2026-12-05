@@ -168,14 +168,15 @@ class Loader implements ToolLoader {
   }
 
   private hideRegistration(registration: Registration): void {
+    if (this.toolToServer.get(registration.name) !== registration.server) {
+      return;
+    }
     const hidden: ToolDefinition<
       ReturnType<typeof catalogDefinition>["parameters"],
       Record<string, unknown>
     > = { ...registration.definition, exposure: "hidden" };
     this.pi.registerTool(hidden);
-    if (this.toolToServer.get(registration.name) === registration.server) {
-      this.toolToServer.delete(registration.name);
-    }
+    this.toolToServer.delete(registration.name);
   }
 
   private retireRenamed(
@@ -305,7 +306,8 @@ class Loader implements ToolLoader {
       }
       if (
         freezePins &&
-        (registration.exposure.kind === "pinned" || active.has(registration.name))
+        (registration.exposure.kind === "pinned" || active.has(registration.name)) &&
+        !this.hasWrongSavedOwner(registration.name, registration.server)
       ) {
         continue;
       }
@@ -407,6 +409,21 @@ class Loader implements ToolLoader {
     );
   }
 
+  private hasWrongSavedOwner(name: string, server: string): boolean {
+    const owner = this.dependencies.savedToolNames?.get(name);
+    return owner !== undefined && owner !== server;
+  }
+
+  /** Freezing catalog updates must not preserve the previous branch's owner of a saved name. */
+  private repairsSavedOwnership(item: CatalogTool): boolean {
+    const existing = this.registered.get(key(item.selection));
+    const currentOwner = this.toolToServer.get(item.name);
+    return (
+      (existing !== undefined && this.hasWrongSavedOwner(existing.name, existing.server)) ||
+      (currentOwner !== undefined && this.hasWrongSavedOwner(item.name, currentOwner))
+    );
+  }
+
   private syncDeferredOnly(
     resolved: readonly CatalogTool[],
     cache: MetadataCache | null,
@@ -425,8 +442,9 @@ class Loader implements ToolLoader {
     }
     for (const item of resolved) {
       if (
-        (!item.pinned || firstVerified.has(item.selection.server)) &&
-        !this.isFrozenRegistration(item, active)
+        this.repairsSavedOwnership(item) ||
+        ((!item.pinned || firstVerified.has(item.selection.server)) &&
+          !this.isFrozenRegistration(item, active))
       ) {
         const change = this.register(item, cache, claimed, active);
         if (change.lost !== undefined) {

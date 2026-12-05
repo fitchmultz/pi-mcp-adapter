@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import {
   existsSync,
   mkdtempSync,
@@ -24,6 +25,7 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   type ExtensionError,
+  type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { ProcessTerminal, Text, TuiMainScreen } from "@earendil-works/pi-tui";
 import { KeybindingsManager } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/keybindings.js";
@@ -579,10 +581,106 @@ describe("Pi host parity (MCP-212)", () => {
       }
     });
 
+    it.each([
+      { scenario: "a cold owner at startup", disabled: false, navigate: false },
+      { scenario: "a disabled owner at startup", disabled: true, navigate: false },
+      {
+        scenario: "a disabled owner after tree navigation with frozen direct tools",
+        disabled: true,
+        navigate: true,
+      },
+    ])(
+      "keeps a cached lookalike off the saved name for $scenario",
+      async ({ disabled, navigate }) => {
+        const { project } = createWorkspace();
+        const host = await createLifecycleHost();
+        const definition = {
+          command: process.execPath,
+          args: [resolve("__tests__/fixtures/tools-only-server.mjs")],
+          cwd: project,
+        };
+        const name = formatToolName("noop", server, "mcp");
+        const otherName = disambiguateToolName(name, `${collision}\0noop`);
+        const runtime = new McpHostRuntime(host.api, {
+          config: {
+            settings: { freezeDirectTools: navigate },
+            mcpServers: { [server]: { ...definition, disabled }, [collision]: definition },
+          },
+        });
+        runtime.install();
+        const manager = SessionManager.inMemory(project);
+        const forkPoint = manager.appendCustomEntry("fork-point");
+        const savedLeaf = manager.appendCustomEntry(ownerType, [{ name, server }]);
+        if (navigate) {
+          manager.branch(forkPoint);
+        }
+        expect(
+          saveMetadataCache({
+            version: 2,
+            servers: {
+              [collision]: {
+                configHash: computeServerHash(definition),
+                cachedAt: Date.now(),
+                tools: serializeTools([
+                  { name: "noop", inputSchema: { type: "object", properties: {} } },
+                ]),
+                resources: [],
+                prompts: [],
+              },
+            },
+          }),
+        ).toBe("saved");
+        // Pi does not report a saved name as pending if any tool registered it.
+        const context = { cwd: project, sessionManager: manager, getPendingMcpTools: () => [] };
+        const visibleNames = () =>
+          host.api
+            .getAllTools()
+            .filter(({ exposure }) => exposure !== "hidden")
+            .map((tool) => tool.name);
+        try {
+          await host.handlers.get("session_start")({}, context);
+          expect(visibleNames().filter((tool) => tool === name || tool === otherName)).toEqual([
+            navigate ? name : otherName,
+          ]);
+          if (navigate) {
+            host.api.setActiveTools([...host.api.getActiveTools(), name]);
+            manager.branch(savedLeaf);
+            await host.runner.emit({
+              type: "session_tree",
+              oldLeafId: forkPoint,
+              newLeafId: savedLeaf,
+            });
+          }
+          await host.handlers.emitBeforeAgentStart(context);
+          const state = requireValue(runtime.state);
+          expect(host.errors).toEqual([]);
+          expect([...state.manager.getAllConnections().keys()]).toEqual(disabled ? [] : [server]);
+          expect(visibleNames().includes(name)).toBe(!disabled);
+          expect(visibleNames()).toContain(otherName);
+          const calls = new Map([[otherName, collision]]);
+          if (!disabled) {
+            calls.set(name, server);
+          }
+          for (const [tool, owner] of calls) {
+            expect((await host.tool(tool).execute("owner-check", {})).details).toMatchObject({
+              server: owner,
+            });
+          }
+        } finally {
+          await host.dispose();
+        }
+      },
+    );
+
     it.runIf("acquireWorkingSession" in AgentSession.prototype).each([
       { scenario: "restores a server-prefixed tool without its cache", navigate: false },
+      {
+        scenario: "restores a pre-journal server-prefixed tool without its cache",
+        navigate: false,
+        preJournal: true,
+      },
       { scenario: "restores a collision-resolved name on tree navigation", navigate: true },
-    ])("$scenario", async ({ navigate }) => {
+    ])("$scenario", async ({ navigate, preJournal }) => {
       const { root, agentDir, project } = createWorkspace();
       const definition = {
         command: process.execPath,
@@ -699,11 +797,30 @@ describe("Pi host parity (MCP-212)", () => {
       }
       async function capture(host: AgentSession): Promise<void> {
         const native: Pick<AgentSession, "sessionManager"> & {
-          acquireWorkingSession?: () => Promise<{ state: unknown; release: () => Promise<void> }>;
+          acquireWorkingSession?: () => Promise<{
+            state: { entries: SessionEntry[]; leafId: string | null };
+            release: () => Promise<void>;
+          }>;
         } = host;
         const hold = requireValue(await native.acquireWorkingSession?.());
         try {
-          writeJson(snapshotPath, hold.state);
+          if (preJournal === true) {
+            // Remove the final owner snapshot to recreate the journal produced by the old adapter.
+            const entries = hold.state.entries.slice(0, -1);
+            const snapshot = requireValue(hold.state.entries.at(-1));
+            assert(
+              snapshot.id === hold.state.leafId &&
+                snapshot.type === "custom" &&
+                snapshot.customType === ownerType,
+            );
+            writeJson(snapshotPath, {
+              ...hold.state,
+              entries,
+              leafId: snapshot.parentId,
+            });
+          } else {
+            writeJson(snapshotPath, hold.state);
+          }
         } finally {
           await hold.release();
         }
@@ -725,7 +842,7 @@ describe("Pi host parity (MCP-212)", () => {
           await lazyConnect(initial.state, collision);
         }
         initial.session.setActiveToolsByName([name]);
-        if (!navigate) {
+        if (!navigate && preJournal !== true) {
           await capture(initial.session);
         }
         await initial.session.prompt("Record the selected tool.");
@@ -750,6 +867,18 @@ describe("Pi host parity (MCP-212)", () => {
           await lazyConnect(restored.state, server);
           await restored.session.navigateTree(savedLeaf);
         }
+        const branch = restored.session.sessionManager.getBranch();
+        expect(
+          branch.some((entry) => entry.type === "custom" && entry.customType === ownerType),
+        ).toBe(preJournal !== true);
+        expect(
+          branch.some(
+            (entry) =>
+              entry.type === "message" &&
+              entry.message.role === "system" &&
+              entry.message.toolsAdded?.some((tool) => tool.name === name) === true,
+          ),
+        ).toBe(true);
         const registered = restored.session.getAllTools().map((tool) => tool.name);
         expect(registered.includes(base)).toBe(navigate);
         expect(registered).not.toContain(name);

@@ -305,6 +305,10 @@ function reserveCatalogNames(
       }
     }
   }
+  // An absent owner still keeps its reserved name out of other servers' catalogs.
+  for (const name of savedToolNames.keys()) {
+    blocked.add(name);
+  }
   return reserved;
 }
 
