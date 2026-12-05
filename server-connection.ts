@@ -16,6 +16,8 @@ export interface ServerConnection {
   client: Client;
   transport: Transport;
   definition: ServerDefinition;
+  /** Configuration fingerprint captured from this transport's inputs before opening it. */
+  configHash?: string | undefined;
   tools: McpTool[];
   resources: McpResource[];
   /** Refreshed resources held until resourceTemplates refresh completes atomically. */

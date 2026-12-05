@@ -16,12 +16,8 @@ import {
 } from "./mcp-oauth-refresh.ts";
 import { isAbortError } from "./runtime-owner.ts";
 import { isServerDisabled, isNonInteractiveOAuth, type ServerDefinition } from "./types.ts";
-import {
-  resolveServerUrl,
-  resolveCommandSecretsRecord,
-  resolveCommandSecret,
-  resolveBearerToken,
-} from "./utils.ts";
+import { isCommandSecret, resolveCommandSecretsRecord, resolveCommandSecret } from "./utils.ts";
+import type { ServerIdentity } from "./server-identity.ts";
 import type { ConnectionLifecycle } from "./connection-lifecycle.ts";
 import { ownOAuthProvider } from "./connection-oauth-ownership.ts";
 
@@ -42,32 +38,27 @@ type HttpConnectionOptions = {
 type InteractiveAuthProvider = AuthProvider &
   Pick<McpOAuthProvider, "redirectUrl" | "clientMetadata">;
 
-function isCommandSecret(value: unknown): value is string {
-  return typeof value === "string" && value.startsWith("!") && !value.startsWith("!!");
-}
-
 async function resolveHttpRequestInit(
   definition: ServerDefinition,
+  identity: ServerIdentity,
   serverName: string,
   signal?: AbortSignal,
 ): Promise<Pick<RequestInit, "headers"> | undefined> {
   const hasCommandHeader = Object.values(definition.headers ?? {}).some(isCommandSecret);
-  const commandBearer = isCommandSecret(definition.bearerToken)
-    ? definition.bearerToken
-    : undefined;
   const [resolvedHeaders, authorization] = await Promise.all([
     resolveCommandSecretsRecord(
       definition.headers,
       (key) => `MCP server "${serverName}" HTTP header "${key}"`,
       signal,
+      identity.headers,
     ),
-    resolveHttpAuthorization(definition, serverName, commandBearer, signal),
+    resolveHttpAuthorization(definition, identity.bearerToken, serverName, signal),
   ]);
   const headers = resolvedHeaders ?? {};
   if (authorization !== undefined) {
     headers.Authorization = authorization;
   }
-  if (hasCommandHeader || commandBearer !== undefined) {
+  if (hasCommandHeader || isCommandSecret(definition.bearerToken)) {
     try {
       // Native Headers validates command output without exposing its contents.
       const validated = new Headers(headers);
@@ -83,21 +74,20 @@ async function resolveHttpRequestInit(
 
 async function resolveHttpAuthorization(
   definition: ServerDefinition,
+  interpolated: string | undefined,
   serverName: string,
-  commandBearer: string | undefined,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   if (definition.auth !== "bearer") {
     return undefined;
   }
-  const token =
-    commandBearer !== undefined
-      ? await resolveCommandSecret(
-          commandBearer,
-          `MCP server "${serverName}" HTTP bearer token`,
-          signal,
-        )
-      : resolveBearerToken(definition);
+  const token = isCommandSecret(definition.bearerToken)
+    ? await resolveCommandSecret(
+        definition.bearerToken,
+        `MCP server "${serverName}" HTTP bearer token`,
+        signal,
+      )
+    : interpolated;
   return token !== undefined && token.length > 0 ? `Bearer ${token}` : undefined;
 }
 
@@ -132,12 +122,12 @@ class HttpConnection {
 
   constructor(
     options: HttpConnectionOptions,
+    serverUrl: string,
     initialRequestInit: Pick<RequestInit, "headers"> | undefined,
   ) {
     this.options = options;
     this.generation = options.lifecycle.closeGenerations.get(options.serverName) ?? 0;
-    // The caller's validated HTTP branch establishes the URL.
-    this.serverUrl = resolveServerUrl(options.definition) ?? "";
+    this.serverUrl = serverUrl;
     this.storageBase = getAuthBaseDir(options.authStorageOptions);
     const { runtime, definition, client, legacySse } = this.options;
     const requestInit = initialRequestInit;
@@ -475,14 +465,18 @@ class HttpConnection {
   }
 }
 
-export async function createHttpConnection(options: HttpConnectionOptions): Promise<{
+export async function createHttpConnection(
+  options: HttpConnectionOptions,
+  identity: ServerIdentity & { url: string },
+): Promise<{
   transport: Transport;
   oauthProvider: boolean;
 }> {
   const requestInit = await resolveHttpRequestInit(
     options.definition,
+    identity,
     options.serverName,
     options.signal,
   );
-  return new HttpConnection(options, requestInit).create();
+  return new HttpConnection(options, identity.url, requestInit).create();
 }

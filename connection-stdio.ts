@@ -4,7 +4,7 @@ import type { ServerConnection } from "./server-connection.ts";
 import type { ServerDefinition } from "./types.ts";
 import { parseInvocation } from "./npx-invocation.ts";
 import { resolveNpxBinary } from "./npx-resolver.ts";
-import { resolveConfigPath, resolveCommandSecretsRecord, sanitizeTerminalText } from "./utils.ts";
+import { resolveCommandSecretsRecord, sanitizeTerminalText } from "./utils.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { logger } from "./logger.ts";
 
@@ -300,19 +300,19 @@ export async function createStdioConnection(
   diagnostics: StdioDiagnostics,
   options: {
     name: string;
-    defaultCwd: string | undefined;
+    cwd: string;
+    env: Record<string, string> | undefined;
     signal: AbortSignal | undefined;
     command: string;
     args: string[];
   },
 ): Promise<ConnectionRuntime.StdioClientTransport> {
   throwIfAborted(options.signal);
-  const cwd = resolveConfigPath(definition.cwd) ?? options.defaultCwd;
   const transport = new runtime.StdioClientTransport({
     command: options.command,
     args: options.args,
-    env: await resolveEnv(definition.env, options.name, options.signal),
-    ...(cwd !== undefined ? { cwd } : {}),
+    env: await resolveEnv(definition.env, options.env, options.name, options.signal),
+    cwd: options.cwd,
     stderr: definition.debug === true ? "inherit" : "pipe",
   });
   diagnostics.attach(transport.stderr);
@@ -352,6 +352,7 @@ export async function resolveStdioCommand(
 
 async function resolveEnv(
   env: Record<string, string> | undefined,
+  interpolated: Record<string, string> | undefined,
   serverName: string,
   signal?: AbortSignal,
 ): Promise<Record<string, string>> {
@@ -365,6 +366,7 @@ async function resolveEnv(
     env,
     (key) => `MCP server "${serverName}" stdio env "${key}"`,
     signal,
+    interpolated,
   );
   throwIfAborted(signal);
   return overrides ? { ...resolved, ...overrides } : resolved;

@@ -4,7 +4,6 @@ import { isServerDisabled, type ServerDefinition } from "./types.ts";
 import type { ServerConnection } from "./server-manager.ts";
 import { buildToolMetadata, isUiResourceUri, preserveResolvedToolNames } from "./tool-metadata.ts";
 import {
-  computeServerHash,
   loadMetadataCache,
   saveMetadataCache,
   reconstructPromptMetadata,
@@ -54,6 +53,7 @@ export function updateServerMetadata(state: McpExtensionState, serverName: strin
   if (isServerDisabled(definition)) {
     state.staleCachedServers?.delete(serverName);
     state.toolMetadata.delete(serverName);
+    state.toolCatalogHashes?.delete(serverName);
     state.resourceCounts.delete(serverName);
     state.resourceTemplates.delete(serverName);
     state.promptMetadata.delete(serverName);
@@ -113,6 +113,7 @@ export function applyServerMetadata(
 ): number {
   const { serverName, connection, definition } = input;
   state.staleCachedServers?.delete(serverName);
+  state.toolCatalogHashes?.set(serverName, connection.configHash);
   const prefix = state.config.settings?.toolPrefix;
 
   const { metadata, failedTools } = buildToolMetadata({
@@ -224,7 +225,10 @@ export function collectMetadataCacheUpdate(
     return;
   }
 
-  const configHash = computeServerHash(definition);
+  const configHash = connection.configHash;
+  if (configHash === undefined) {
+    return;
+  }
   const existingEntry = updates.getExisting(state)?.servers[serverName];
 
   updates.entries.set(

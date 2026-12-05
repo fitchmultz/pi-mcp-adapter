@@ -241,6 +241,7 @@ export function createInitialState(
     ...(configErrors !== undefined ? { configErrors } : {}),
     recentStderr: new Map(),
     toolMetadata: new Map(),
+    toolCatalogHashes: new Map(),
     resourceCounts: new Map(),
     resourceTemplates: new Map(),
     promptMetadata: new Map(),

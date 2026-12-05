@@ -25,10 +25,13 @@ import { resolveToolExposure } from "./tool-names.ts";
 import { normalizeDirectToolInputSchema } from "./utils.ts";
 
 export type Selection = { server: string; tool: string };
+export type CatalogBinding = Readonly<Selection> & { readonly configHash?: string | undefined };
+export type CatalogReservations = ReadonlyMap<string, CatalogBinding | null>;
 export type UnpinnedToolExposure = "deferred" | "codemode";
 export type CatalogTool = {
   spec: DirectToolSpec;
   source: ToolMetadata;
+  configHash: string | undefined;
   selection: Selection;
   name: string;
   pinned: boolean;
@@ -42,6 +45,13 @@ export type LoaderDependencies = {
   syncWorkingDirectory?: McpAdapterHost["syncWorkingDirectory"] | undefined;
   /** Whether the current branch's recorded tool loadout ends with this tool removed. */
   removedOnBranch?: ((name: string) => boolean) | undefined;
+  savedCatalogReservations?: () => CatalogReservations;
+};
+
+type ServerCatalogMetadata = {
+  readonly tools: readonly ToolMetadata[];
+  readonly allowPins: boolean;
+  readonly configHash?: string | undefined;
 };
 
 function cachedServerMetadata(
@@ -49,13 +59,14 @@ function cachedServerMetadata(
   config: McpConfig,
   definition: ServerEntry | undefined,
   entry: MetadataCache["servers"][string] | undefined,
-): { readonly tools: readonly ToolMetadata[]; readonly allowPins: boolean } {
+): ServerCatalogMetadata {
   if (!definition || !entry || !isServerCacheUsable(entry, definition)) {
     return { tools: [], allowPins: false };
   }
   return {
     tools: reconstructToolMetadata(server, entry, config.settings?.toolPrefix, definition),
     allowPins: isServerCacheValid(entry, definition),
+    configHash: entry.configHash,
   };
 }
 
@@ -64,7 +75,7 @@ function serverMetadata(
   config: McpConfig,
   cache: MetadataCache | null,
   state: McpExtensionState | null,
-): { readonly tools: readonly ToolMetadata[]; readonly allowPins: boolean } {
+): ServerCatalogMetadata {
   const definition = config.mcpServers[server];
   const entry = cache?.servers[server];
   const live = state?.toolMetadata.get(server);
@@ -72,7 +83,7 @@ function serverMetadata(
     return cachedServerMetadata(server, config, definition, entry);
   }
   const allowPins = state?.staleCachedServers?.has(server) !== true;
-  return { tools: live, allowPins };
+  return { tools: live, allowPins, configHash: state?.toolCatalogHashes?.get(server) };
 }
 
 function resolveCatalogToolExposure(
@@ -107,12 +118,14 @@ function collectServerCatalog(input: {
   server: string;
   definition: ServerEntry;
   tools: readonly ToolMetadata[];
+  configHash: string | undefined;
   allowPins: boolean;
   selection: ReturnType<typeof directToolSelection>;
   envActive: boolean;
   description: string | undefined;
 }): CatalogTool[] {
-  const { server, definition, tools, allowPins, selection, envActive, description } = input;
+  const { server, definition, tools, configHash, allowPins, selection, envActive, description } =
+    input;
   const specs: CatalogTool[] = [];
   for (const source of tools) {
     const { name, ...tool } = source;
@@ -128,6 +141,7 @@ function collectServerCatalog(input: {
     specs.push({
       spec: { ...tool, prefixedName: name, serverName: server },
       source,
+      configHash,
       selection: { server, tool: tool.originalName },
       name,
       pinned: allowPins && exposure.pinned,
@@ -153,12 +167,13 @@ export function collectCatalog(
     if (isServerDisabled(definition)) {
       continue;
     }
-    const { tools, allowPins } = serverMetadata(server, config, cache, state);
+    const { tools, allowPins, configHash } = serverMetadata(server, config, cache, state);
     specs.push(
       ...collectServerCatalog({
         server,
         definition,
         tools,
+        configHash,
         allowPins,
         selection: directToolSelection(config, server, env),
         envActive: env !== undefined,
@@ -273,6 +288,33 @@ function uniqueCatalogName(
   return candidate;
 }
 
+function reservedCatalogNames(
+  specs: readonly CatalogTool[],
+  reservations: CatalogReservations,
+  blocked: ReadonlySet<string>,
+): ReadonlyMap<CatalogTool, string> {
+  const assigned = new Map<CatalogTool, string>();
+  for (const [name, binding] of reservations) {
+    if (!binding || blocked.has(name)) {
+      continue;
+    }
+    const item = specs.find(
+      (row) =>
+        row.selection.server === binding.server &&
+        row.selection.tool === binding.tool &&
+        (binding.configHash === undefined || row.configHash === binding.configHash),
+    );
+    if (item !== undefined && !assigned.has(item)) {
+      assigned.set(item, name);
+    }
+  }
+  return assigned;
+}
+
+function renameCatalogTool(item: CatalogTool, name: string): CatalogTool {
+  return item.name === name ? item : { ...item, name, spec: { ...item.spec, prefixedName: name } };
+}
+
 /**
  * Resolve unique, provider-safe catalog names without overwriting reserved or foreign tools.
  * Colliding tools receive deterministic hash suffixes instead of being dropped.
@@ -280,19 +322,38 @@ function uniqueCatalogName(
 export function resolveCatalogNames(
   specs: readonly CatalogTool[],
   foreignNames: ReadonlySet<string>,
+  reservations: CatalogReservations = new Map(),
 ): CatalogTool[] {
   const blocked = new Set<string>([...RESERVED_TOOL_NAMES, ...foreignNames]);
+  const reserved = reservedCatalogNames(specs, reservations, blocked);
+  for (const name of reservations.keys()) {
+    blocked.add(name);
+  }
+  return resolveUnboundCatalogNames(specs, blocked, reserved);
+}
+
+function resolveUnboundCatalogNames(
+  specs: readonly CatalogTool[],
+  blocked: ReadonlySet<string>,
+  reserved: ReadonlyMap<CatalogTool, string>,
+): CatalogTool[] {
+  const unbound = specs.filter((item) => !reserved.has(item));
   const counts = new Map<string, number>();
-  for (const { name } of specs) {
+  for (const { name } of unbound) {
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
   const assigned = new Set<string>(
-    specs
+    unbound
       .filter(({ name }) => !blocked.has(name) && counts.get(name) === 1)
       .map(({ name }) => name),
   );
   const resolved: CatalogTool[] = [];
   for (const item of specs) {
+    const savedName = reserved.get(item);
+    if (savedName !== undefined) {
+      resolved.push(renameCatalogTool(item, savedName));
+      continue;
+    }
     const collides = blocked.has(item.name) || (counts.get(item.name) ?? 0) > 1;
     if (!collides) {
       resolved.push(item);
@@ -303,7 +364,7 @@ export function resolveCatalogNames(
     logger.debug(
       `MCP: disambiguated catalog tool "${item.selection.tool}" on ${item.selection.server} (${item.name} -> ${renamed})`,
     );
-    resolved.push({ ...item, name: renamed, spec: { ...item.spec, prefixedName: renamed } });
+    resolved.push(renameCatalogTool(item, renamed));
   }
   return resolved;
 }

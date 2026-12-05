@@ -13,7 +13,7 @@ import {
   safeRemovePath,
 } from "./mcp-skills-fs.ts";
 import { canExposeServerSkills, type SkillTrustContext } from "./mcp-skills-trust.ts";
-import { computeServerHash } from "./metadata-cache.ts";
+import { computeSafeServerHash } from "./metadata-cache.ts";
 import type { ServerConnection } from "./server-connection.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
@@ -167,14 +167,6 @@ export function applyReloadedServerSkills(
   entry: VerifiedServerSkillEntry,
 ): void {
   tryMaterializeServerSkills(state, getSkillMaps(state), serverName, entry);
-}
-
-function computeSafeServerHash(definition: ServerEntry): string | undefined {
-  try {
-    return computeServerHash(definition);
-  } catch {
-    return undefined;
-  }
 }
 
 export function matchesServerSkillConfig(

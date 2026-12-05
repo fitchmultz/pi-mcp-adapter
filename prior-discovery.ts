@@ -2,6 +2,7 @@ import { hash } from "node:crypto";
 import type { Client, PriorDiscovery } from "@modelcontextprotocol/client";
 import type { CachedPriorDiscovery, ServerDefinition } from "./types.ts";
 import { CACHE_MAX_AGE_MS } from "./metadata-cache-constants.ts";
+import type { ServerIdentity } from "./server-identity.ts";
 import {
   hasServerUrl,
   interpolateEnvRecord,
@@ -35,15 +36,18 @@ export function supportsPriorDiscovery(definition: ServerDefinition): boolean {
  * Scope cached era verdicts to exact server URL and auth/header context.
  * Uses unexecuted secret expressions so reading/caching never runs `!command` markers.
  */
-export function computePriorDiscoveryKey(definition: ServerDefinition): string | undefined {
+export function computePriorDiscoveryKey(
+  definition: ServerDefinition,
+  identity?: Pick<ServerIdentity, "url" | "headers" | "bearerToken">,
+): string | undefined {
   if (!supportsPriorDiscovery(definition)) {
     return undefined;
   }
-  const url = safeResolveServerUrl(definition);
+  const url = identity ? identity.url : safeResolveServerUrl(definition);
   if (url === undefined) {
     return undefined;
   }
-  const headers = interpolateEnvRecord(definition.headers);
+  const headers = identity ? identity.headers : interpolateEnvRecord(definition.headers);
   const sortedHeaders = headers
     ? Object.entries(headers).sort(([left], [right]) => left.localeCompare(right))
     : undefined;
@@ -53,7 +57,7 @@ export function computePriorDiscoveryKey(definition: ServerDefinition): string |
       url,
       definition.auth,
       sortedHeaders,
-      resolveBearerToken(definition),
+      identity ? identity.bearerToken : resolveBearerToken(definition),
       definition.bearerTokenEnv,
       definition.oauth,
       definition.protocolVersion,
@@ -118,8 +122,7 @@ export class PriorDiscoveryCache {
     this.entries.set(name, { key, entry });
   }
 
-  get(name: string, definition: ServerDefinition): CachedPriorDiscovery | undefined {
-    const key = computePriorDiscoveryKey(definition);
+  get(name: string, key: string | undefined): CachedPriorDiscovery | undefined {
     if (key === undefined) {
       return undefined;
     }
@@ -134,8 +137,7 @@ export class PriorDiscoveryCache {
     return stored.entry;
   }
 
-  record(name: string, definition: ServerDefinition, entry: CachedPriorDiscovery): void {
-    const key = computePriorDiscoveryKey(definition);
+  record(name: string, key: string | undefined, entry: CachedPriorDiscovery): void {
     if (key === undefined) {
       return;
     }

@@ -106,6 +106,36 @@ describe("MCP catalog registration", () => {
     expect(definition(guardedHost, "mcp__demo__search").executionMode).toBe("sequential");
   });
 
+  it("keeps a restored collision name bound to its original catalog even when discovered alone", async () => {
+    const h = await host();
+    const first = { url: "http://127.0.0.1:11234/mcp" };
+    const second = { url: "http://127.0.0.1:11235/mcp" };
+    const savedName = "mcp__foo_bar__search_389f514d";
+    const owner = { server: "foo-bar", tool: "search", configHash: computeServerHash(first) };
+    const loader = createToolLoader(h.api, {
+      getState: () => null,
+      getInitPromise: () => null,
+      savedCatalogReservations: () => new Map([[savedName, owner]]),
+    });
+    const settings: McpConfig = { mcpServers: { "foo-bar": first, foo_bar: second } };
+    const entries = {
+      version: 2,
+      servers: {
+        "foo-bar": {
+          configHash: owner.configHash,
+          cachedAt: Date.now(),
+          tools: [tool("search")],
+          resources: [],
+        },
+      },
+    };
+
+    loader.sync(settings, entries);
+    expect(loader.ownerForTool(savedName)).toEqual(owner);
+    expect(definition(h, savedName).namespace?.aliases).toEqual(["foo-bar"]);
+    expect(h.definitions.has("mcp__foo_bar__search")).toBe(false);
+  });
+
   it("attaches CallToolResult outputSchema without codemode description boilerplate and forwards server description", async () => {
     const h = await host();
     const loader = createToolLoader(h.api, { getState: () => null, getInitPromise: () => null });

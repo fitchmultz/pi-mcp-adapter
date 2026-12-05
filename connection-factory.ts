@@ -22,12 +22,7 @@ import {
   type McpTraceSettings,
   validateServerProtocolConfig,
 } from "./types.ts";
-import {
-  hasServerUrl,
-  normalizeRequestTimeoutMs,
-  resolveConfigPath,
-  resolveServerUrl,
-} from "./utils.ts";
+import { hasServerUrl, normalizeRequestTimeoutMs, resolveServerUrl } from "./utils.ts";
 import { getAbortError, throwIfAborted } from "./abort.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import {
@@ -52,12 +47,18 @@ import { isResolvableNpxCommand } from "./npx-invocation.ts";
 import {
   PriorDiscoveryCache,
   capturePriorDiscovery,
+  computePriorDiscoveryKey,
   safeResolveServerUrl,
   supportsPriorDiscovery,
   toSdkPriorDiscovery,
 } from "./prior-discovery.ts";
 import { cleanupFailures } from "./connection-disposal.ts";
 import { populateConnectionCatalogs } from "./connection-discovery.ts";
+import {
+  computeServerHash,
+  resolveServerIdentity,
+  type ServerIdentity,
+} from "./server-identity.ts";
 
 import {
   assertSingleServerTransport,
@@ -321,6 +322,9 @@ class ConnectionSetup {
   private readonly options: SetupOptions;
   private client: ManagedClient;
   private readonly command: StdioCommand;
+  private identity: ServerIdentity | undefined;
+  private configHash: string | undefined;
+  private priorKey: string | undefined;
 
   constructor(options: SetupOptions, client: ManagedClient, implicitOAuth: boolean) {
     this.options = options;
@@ -349,18 +353,24 @@ class ConnectionSetup {
 
   async prepare(command: StdioCommand = this.command): Promise<Transport> {
     const { runtime, definition, signal, factory, name } = this.options;
+    const identity = resolveServerIdentity(definition);
+    const defaultCwd = factory.defaultCwd ?? process.cwd();
+    this.identity = identity;
+    this.configHash = computeServerHash(definition, defaultCwd, identity);
+    this.priorKey = computePriorDiscoveryKey(definition, identity);
     let transport: Transport;
     if (typeof definition.command === "string" && definition.command.length > 0) {
       transport = await createStdioConnection(runtime, definition, this.stderr, {
         name,
-        defaultCwd: factory.defaultCwd,
+        cwd: identity.cwd ?? defaultCwd,
+        env: identity.env,
         signal,
         ...command,
       });
     } else if (hasServerUrl(definition)) {
       transport = await this.createHttp();
     } else {
-      transport = new runtime.UnixSocketClientTransport(resolveConfigPath(definition.socket) ?? "");
+      transport = new runtime.UnixSocketClientTransport(identity.socket ?? "");
     }
     if (!hasServerUrl(definition)) {
       runtime.trackToolTransport(transport);
@@ -372,21 +382,29 @@ class ConnectionSetup {
 
   private async createHttp(): Promise<Transport> {
     const { factory, runtime, definition, name, signal } = this.options;
-    const result = await createHttpConnection({
-      runtime,
-      definition,
-      serverName: name,
-      client: this.client,
-      legacySse: this.attempt.transport === "legacy-sse",
-      implicitOAuth: this.attempt.auth === "implicit-oauth",
-      onAuthChallenge: (error) => {
-        this.authError = error;
+    const identity = this.identity;
+    if (identity?.url === undefined) {
+      throw new Error(`MCP server "${name}" has no HTTP URL`);
+    }
+    const { url } = identity;
+    const result = await createHttpConnection(
+      {
+        runtime,
+        definition,
+        serverName: name,
+        client: this.client,
+        legacySse: this.attempt.transport === "legacy-sse",
+        implicitOAuth: this.attempt.auth === "implicit-oauth",
+        onAuthChallenge: (error) => {
+          this.authError = error;
+        },
+        authStorageOptions: factory.authStorageOptions,
+        oauthRuntime: factory.oauthRuntime,
+        lifecycle: factory.lifecycle,
+        signal,
       },
-      authStorageOptions: factory.authStorageOptions,
-      oauthRuntime: factory.oauthRuntime,
-      lifecycle: factory.lifecycle,
-      signal,
-    });
+      { ...identity, url },
+    );
     this.oauthProvider = result.oauthProvider;
     return result.transport;
   }
@@ -416,7 +434,7 @@ class ConnectionSetup {
     if (this.bypassPrior || this.attempt.transport !== "streamable-http") {
       return undefined;
     }
-    return this.options.factory.priorDiscovery.get(this.options.name, this.options.definition);
+    return this.options.factory.priorDiscovery.get(this.options.name, this.priorKey);
   }
 
   private async handshake(transport: Transport): Promise<Transport | undefined> {
@@ -515,6 +533,7 @@ class ConnectionSetup {
       client: this.client,
       transport,
       definition: this.options.definition,
+      configHash: this.configHash,
       tools: [],
       resources: [],
       resourceTemplates: [],
@@ -577,7 +596,7 @@ class ConnectionSetup {
     }
     const captured = capturePriorDiscovery(this.client, this.usedPrior);
     if (captured !== undefined) {
-      factory.priorDiscovery.record(name, definition, captured);
+      factory.priorDiscovery.record(name, this.priorKey, captured);
     }
     return captured;
   }

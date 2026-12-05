@@ -274,9 +274,16 @@ export class McpHostRuntime implements McpAdapterHost {
     if (!supportsWorkingSessionSave(pi)) {
       return;
     }
-    pi.on("working_session_save", (event) => {
-      const ws = this.services?.workingSession;
-      if (ws) {
+    pi.on("working_session_save", (event, ctx) => {
+      const services = this.services;
+      if (services) {
+        const ws = services.workingSession;
+        this.modules?.workingSession.captureSavedMcpToolOwners(
+          event,
+          ctx.sessionManager,
+          this.pi.getActiveTools(),
+          services.toolLoader.ownerForTool,
+        );
         return ws.handleSave(event, ws.collectBlockers(this.state, this.oauthRuntime), (actions) =>
           this.flushDeferredToolSurface(actions),
         );
@@ -372,6 +379,7 @@ export class McpHostRuntime implements McpAdapterHost {
     // Pi restores the target branch's recorded loadout before session_tree.
     this.pi.on("session_tree", (_event, ctx) => {
       this.sessionManager = ctx.sessionManager;
+      this.services?.workingSession.prepareRestore(ctx);
       this.toolSearchSettled = false;
       this.services?.serversPrompt.clearSurfaced();
       this.settlePinsOrDefer();
@@ -388,7 +396,7 @@ export class McpHostRuntime implements McpAdapterHost {
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       await this.ensureBeforeAgentSession(ctx);
       if (this.services && this.envRaw !== "__none__") {
-        await this.modules?.workingSession.recoverSavedMcpTools(event, ctx, this.services.session);
+        await this.services.workingSession.recover(ctx, this.services.session);
       }
       this.services?.serversPrompt.applyBeforeAgentStart(event, {
         state: this.state,
@@ -443,6 +451,15 @@ export class McpHostRuntime implements McpAdapterHost {
       this.state?.metadataCacheEnabled ?? false,
     );
     this.activateToolSearch();
+  }
+
+  adoptReconnectedTools(state: McpExtensionState, server: string): void {
+    if (
+      state === this.state &&
+      this.services?.workingSession.adoptReconnectedTools(state, server) === true
+    ) {
+      this.syncToolSurface();
+    }
   }
 
   private syncCatalog(config: McpConfig, cache: MetadataCache | null): void {
@@ -722,6 +739,9 @@ export class McpHostRuntime implements McpAdapterHost {
     const { services } = await this.ensureModulesAndServices();
     if (startGeneration !== this.startGeneration) {
       return { initialization: undefined };
+    }
+    if (sessionStartEvent !== undefined || previousState === null) {
+      services.workingSession.prepareRestore(ctx);
     }
     return services.bootstrap({
       ctx,

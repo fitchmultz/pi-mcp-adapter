@@ -203,7 +203,9 @@ export class McpHostCommands {
         break;
       case "reconnect":
         owner?.throwIfInactive();
-        await commands.reconnectServers(state, ctx, command.target);
+        await commands.reconnectServers(state, ctx, command.target, (name) =>
+          this.host.adoptReconnectedTools?.(state, name),
+        );
         if (this.host.directToolsFrozen) {
           this.host.syncToolSurface();
         }

@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { loadMcpConfig } from "../../config.ts";
 import { McpServerManager } from "../../server-manager.ts";
+import { computeServerHash } from "../../server-identity.ts";
 
 const servers: http.Server[] = [];
 const temporaryDirectories: string[] = [];
@@ -59,6 +60,7 @@ async function withAuthStore(value: string, run: () => Promise<void>): Promise<v
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(
     servers.map(
       (server) =>
@@ -114,6 +116,9 @@ describe("McpServerManager StreamableHTTP transport", () => {
               serverInfo: { name: "unauthenticated", version: "1.0.0" },
             };
           } else if (message.method === "tools/list") {
+            // The actual transport has already sent its request to the first URL.
+            assert.ok(req.headers.host !== undefined);
+            vi.stubEnv("PI_TEST_DISCOVERY_URL", `http://${req.headers.host}/other-mcp`);
             result = { tools: [] };
           } else if (message.method === "resources/list") {
             result = { resources: [] };
@@ -148,12 +153,13 @@ describe("McpServerManager StreamableHTTP transport", () => {
 
       const directory = await mkdtemp(join(tmpdir(), "pi-mcp-unauthenticated-"));
       temporaryDirectories.push(directory);
+      vi.stubEnv("PI_TEST_DISCOVERY_URL", `http://127.0.0.1:${address.port}/mcp`);
       const configPath = join(directory, "mcp.json");
       await writeFile(
         configPath,
         JSON.stringify({
           mcpServers: {
-            unauthenticated: { url: `http://127.0.0.1:${address.port}/mcp`, oauth },
+            unauthenticated: { url: "${PI_TEST_DISCOVERY_URL}", oauth },
           },
         }),
       );
@@ -163,9 +169,12 @@ describe("McpServerManager StreamableHTTP transport", () => {
         throw new Error("configured server not loaded");
       }
       const manager = new McpServerManager();
+      const openedHash = computeServerHash(definition);
       const connection = await manager.connect("unauthenticated", definition);
 
       expect(connection.status).toBe("connected");
+      expect(computeServerHash(definition)).not.toBe(openedHash);
+      expect(connection.configHash).toBe(openedHash);
       await manager.close("unauthenticated");
     });
   });

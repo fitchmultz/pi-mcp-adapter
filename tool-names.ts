@@ -24,10 +24,6 @@ function shortIdentityHash(identity: string): string {
   return hash("sha256", identity, "hex").slice(0, TOOL_NAME_HASH_LENGTH);
 }
 
-function hashedToolNameStemLength(maxLength: number): number {
-  return Math.max(1, maxLength - TOOL_NAME_HASH_LENGTH - 1);
-}
-
 /**
  * Append a deterministic hash suffix while enforcing the 64-character provider tool-name limit.
  */
@@ -38,7 +34,7 @@ export function disambiguateToolName(
 ): string {
   const safeBase = formattedName.replace(/[^A-Za-z0-9_-]/g, "_");
   const digest = shortIdentityHash(identity);
-  const headLength = hashedToolNameStemLength(maxLength);
+  const headLength = Math.max(1, maxLength - digest.length - 1);
   return `${safeBase.slice(0, headLength)}_${digest}`;
 }
 
@@ -75,23 +71,6 @@ export function getToolPrefixDelimiter(mode: ToolPrefix): string {
 export function getServerToolPrefix(serverName: string, mode: ToolPrefix): string {
   const prefix = getServerPrefix(serverName, mode);
   return prefix !== "" ? `${prefix}${getToolPrefixDelimiter(mode)}` : "";
-}
-
-/** Whether a saved name can contain the given server prefix, including a truncated hash stem. */
-export function matchesServerToolNamePrefix(name: string, prefix: string): boolean {
-  if (prefix === "") {
-    return false;
-  }
-  if (name.length > prefix.length && name.startsWith(prefix)) {
-    return true;
-  }
-  const stemLength = hashedToolNameStemLength(MAX_PROVIDER_TOOL_NAME_LENGTH);
-  return (
-    prefix.length > stemLength &&
-    name.length === MAX_PROVIDER_TOOL_NAME_LENGTH &&
-    name.startsWith(`${prefix.slice(0, stemLength)}_`) &&
-    /^[0-9a-f]+$/.test(name.slice(stemLength + 1))
-  );
 }
 
 /**

@@ -60,6 +60,8 @@ export interface McpExtensionState {
   manager: McpServerManager;
   lifecycle: McpLifecycleManager;
   toolMetadata: Map<string, ToolMetadata[]>;
+  /** Configuration fingerprint of each accepted tool catalog, frozen across metadata refreshes. */
+  toolCatalogHashes?: Map<string, string | undefined>;
   /** Native resource counts, separate from callable tools. */
   resourceCounts: Map<string, number>;
   /** Discovered or cached MCP resource URI templates per server. */

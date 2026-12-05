@@ -124,6 +124,7 @@ export async function reconnectServers(
   state: McpExtensionState,
   ctx: ExtensionContext,
   targetServer?: string,
+  onTargetReconnected?: (server: string) => void,
 ): Promise<void> {
   if (
     targetServer !== undefined &&
@@ -142,9 +143,11 @@ export async function reconnectServers(
       : Object.entries(state.config.mcpServers)
           .filter(([, entry]) => !isServerDisabled(entry))
           .map(([name]) => name);
-  await parallelLimit(names, MAX_CONCURRENT_SERVER_CONNECTS, (name) =>
-    reconnectServer(state, ctx, name),
-  );
+  await parallelLimit(names, MAX_CONCURRENT_SERVER_CONNECTS, async (name) => {
+    if ((await reconnectServer(state, ctx, name)) && name === targetServer) {
+      onTargetReconnected?.(name);
+    }
+  });
   // The explicit reconnect command may reload Pi to show the newly verified skills.
   await state.manager.waitForSkills(names);
 

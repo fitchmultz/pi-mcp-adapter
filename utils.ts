@@ -311,6 +311,7 @@ export async function resolveCommandSecretsRecord(
   values: Record<string, string> | undefined,
   context: (key: string) => string,
   signal?: AbortSignal,
+  interpolated = interpolateEnvRecord(values),
 ): Promise<Record<string, string> | undefined> {
   if (!values) {
     return undefined;
@@ -321,7 +322,12 @@ export async function resolveCommandSecretsRecord(
     const entries = await Promise.all(
       Object.entries(values).map(
         async ([key, value]) =>
-          [key, await resolveCommandSecret(value, context(key), effectiveSignal)] as const,
+          [
+            key,
+            isCommandSecret(value)
+              ? await resolveCommandSecret(value, context(key), effectiveSignal)
+              : (interpolated?.[key] ?? ""),
+          ] as const,
       ),
     );
     return Object.fromEntries(entries);
@@ -329,6 +335,10 @@ export async function resolveCommandSecretsRecord(
     controller.abort();
     throw error;
   }
+}
+
+export function isCommandSecret(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith("!") && !value.startsWith("!!");
 }
 
 export function hasServerUrl(definition: Pick<ServerEntry, "url">): boolean {

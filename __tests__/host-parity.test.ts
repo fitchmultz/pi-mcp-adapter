@@ -471,54 +471,156 @@ describe("Pi host parity (MCP-212)", () => {
   });
 
   it.each([
-    { savedServer: "saved-demo", other: "untouched", recovers: true },
-    { savedServer: `ops__billing_${"x".repeat(55)}`, other: "untouched", recovers: true },
-    { savedServer: `ops__billing_${"x".repeat(55)}`, other: "ops", recovers: false },
-  ])(
-    "discovers only an unambiguous cold lazy server for a saved selection: $savedServer / $other",
-    async ({ savedServer, other, recovers }) => {
-      const { project } = createWorkspace();
-      const fixture = await createTestExtensionContext("builtin");
+    "same",
+    "renamed",
+    "replaced",
+    "no provenance",
+    "disabled lookalike",
+    "disabled owner",
+  ] as const)(
+    "recovers a selected cold tool by its recorded server, never by its name (%s)",
+    async (change) => {
+      const { project, agentDir } = createWorkspace();
+      const history = SessionManager.inMemory(project);
+      const original = `ops__billing_${"x".repeat(55)}`;
+      const name = formatToolName("noop", original, "mcp");
       const server = {
         command: process.execPath,
         args: [resolve("__tests__/fixtures/tools-only-server.mjs")],
         lifecycle: "lazy" as const,
+        disabled: false,
       };
-      const runtime = new McpHostRuntime(fixture.api, {
-        config: {
-          mcpServers: { [savedServer]: server, [other]: server },
-          settings: { freezeDirectTools: true },
-        },
-      });
-      runtime.install();
-      try {
+      const mount = async (
+        mcpServers: Record<string, typeof server>,
+        getPendingMcpTools: () => readonly string[] = () => [],
+      ) => {
+        const fixture = await createTestExtensionContext("builtin");
+        const runtime = new McpHostRuntime(fixture.api, {
+          config: { mcpServers, settings: { freezeDirectTools: true } },
+        });
+        runtime.install();
         const handlers = requireValue(
           fixture.resourceLoader.getExtensions().extensions[0],
         ).handlers;
-        const ctx = { ...fixture.context, cwd: project };
+        const ctx = {
+          ...fixture.context,
+          cwd: project,
+          sessionManager: history,
+          getPendingMcpTools,
+        };
+        const close = async () => {
+          await fixture.runner.emit({ type: "session_shutdown", reason: "quit" });
+          await fixture.dispose();
+        };
         await requireValue(handlers.get("session_start")?.[0])(
           { type: "session_start", reason: "resume" },
           ctx,
         );
         await waitFor(() => runtime.directToolsFrozen);
-        const state = requireValue(runtime.state);
-        const beforeRun = requireValue(handlers.get("before_agent_start")?.[0]);
-        const event = { type: "before_agent_start", messageType: "user", prompt: "Continue" };
-        await beforeRun(event, ctx);
-        expect(state.manager.getAllConnections().size).toBe(0);
-
-        const name = formatToolName("noop", savedServer, "mcp");
-        await beforeRun({ ...event, pendingMcpTools: [name] }, ctx);
-        expect([...state.manager.getAllConnections().keys()]).toEqual(
-          recovers ? [savedServer] : [],
+        return { fixture, runtime, ctx, handlers, close };
+      };
+      async function approveExplicitly(after: Awaited<ReturnType<typeof mount>>) {
+        const gateway = requireValue(after.fixture.runner.getToolDefinition("mcp"));
+        await gateway.execute(
+          "automatic-catalog-does-not-approve-owner",
+          { action: "connect", server: original },
+          undefined,
+          undefined,
+          {
+            ...after.fixture.runner.createToolContext("unproven-owner", undefined),
+            ...after.ctx,
+          },
         );
-        expect(fixture.runner.getToolDefinition(name)?.exposure).toBe(
+        const state = requireValue(after.runtime.state);
+        expect(state.manager.getConnection(original)?.status).toBe("connected");
+        expect(after.fixture.runner.getToolDefinition(name)).toBeUndefined();
+
+        const reconnect = requireValue(after.fixture.runner.getCommand("mcp"));
+        await reconnect.handler(`reconnect ${original}`, {
+          ...after.fixture.commandContext,
+          ...after.ctx,
+        });
+        expect(after.fixture.runner.getToolDefinition(name)?.exposure).toBe("deferred");
+        expect(history.getBranch()).toHaveLength(0);
+      }
+      let initialExposure: string | undefined;
+      let entriesDuringDiscovery = 0;
+      const hasSavedOwner = change !== "no provenance";
+      if (hasSavedOwner) {
+        const before = await mount({ [original]: server });
+        try {
+          const gateway = requireValue(before.fixture.runner.getToolDefinition("mcp"));
+          await gateway.execute(
+            "discover-owner",
+            { action: "connect", server: original },
+            undefined,
+            undefined,
+            {
+              ...before.fixture.runner.createToolContext("discover-owner", undefined),
+              ...before.ctx,
+            },
+          );
+          initialExposure = before.fixture.runner.getToolDefinition(name)?.exposure;
+          entriesDuringDiscovery = history.getBranch().length;
+          before.fixture.api.setActiveTools([name]);
+          const save = requireValue(before.handlers.get("working_session_save")?.[0]);
+          for (let index = 0; index < 2; index += 1) {
+            const hold = new AbortController();
+            await save(
+              {
+                type: "working_session_save",
+                boundary: "settled",
+                signal: hold.signal,
+                appendEntry: (type: string, data: unknown) => history.appendCustomEntry(type, data),
+              },
+              before.ctx,
+            );
+            hold.abort();
+          }
+        } finally {
+          await before.close();
+        }
+        rmSync(join(agentDir, "fitch-mcp-adapter", "mcp-cache.json"), { force: true });
+      }
+      expect(initialExposure).toBe(hasSavedOwner ? "deferred" : undefined);
+      expect(entriesDuringDiscovery).toBe(0);
+      expect(history.getBranch()).toMatchObject(
+        hasSavedOwner ? [{ type: "custom", data: [{ name, server: original, tool: "noop" }] }] : [],
+      );
+
+      const keepsOwner = change !== "renamed";
+      const recovers = change === "same" || change === "disabled lookalike";
+      const after = await mount(
+        {
+          ops: { ...server, disabled: change === "disabled lookalike" },
+          ...(keepsOwner
+            ? {
+                [original]:
+                  change === "replaced"
+                    ? { ...server, args: [...server.args, "--replacement"] }
+                    : { ...server, disabled: change === "disabled owner" },
+              }
+            : {}),
+        },
+        () => [name],
+      );
+      try {
+        const state = requireValue(after.runtime.state);
+        const beforeRun = requireValue(after.handlers.get("before_agent_start")?.[0]);
+        const event = { type: "before_agent_start", messageType: "user", prompt: "Continue" };
+        await beforeRun(event, { ...after.ctx, getPendingMcpTools: () => [] });
+        expect(state.manager.getAllConnections().size).toBe(0);
+        await beforeRun(event, after.ctx);
+        expect([...state.manager.getAllConnections().keys()]).toEqual(recovers ? [original] : []);
+        expect(after.fixture.runner.getToolDefinition(name)?.exposure).toBe(
           recovers ? "deferred" : undefined,
         );
-        expect(fixture.api.getActiveTools()).not.toContain(name);
+        expect(after.fixture.api.getActiveTools()).not.toContain(name);
+        if (change === "no provenance") {
+          await approveExplicitly(after);
+        }
       } finally {
-        await fixture.runner.emit({ type: "session_shutdown", reason: "quit" });
-        await fixture.dispose();
+        await after.close();
       }
     },
   );

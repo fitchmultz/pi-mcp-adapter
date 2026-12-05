@@ -11,6 +11,7 @@ import {
   catalogDefinition,
   collectCatalog,
   resolveCatalogNames,
+  type CatalogBinding,
   type CatalogTool,
   type LoaderDependencies,
   type Selection,
@@ -57,13 +58,14 @@ interface ToolLoader {
   settlePins: () => void;
   /** Server name owning a registered MCP tool name, if known. */
   serverForTool: (name: string) => string | undefined;
+  ownerForTool: (name: string) => CatalogBinding | undefined;
 }
 
 type DeferredBranchManager = {
   getBranch: (fromId?: string, options?: { images: "defer" }) => SessionEntry[];
 };
 
-function getDeferredBranch(manager: DeferredBranchManager): SessionEntry[] {
+export function getDeferredBranch(manager: DeferredBranchManager): SessionEntry[] {
   return manager.getBranch(undefined, { images: "defer" });
 }
 
@@ -145,7 +147,7 @@ class Loader implements ToolLoader {
   private readonly dependencies: LoaderDependencies;
   private readonly registered = new Map<string, Registration>();
   private readonly ownedToolNames = new Set<string>();
-  private readonly toolToServer = new Map<string, string>();
+  private readonly ownerByName = new Map<string, CatalogBinding>();
   /** Pins decided since the last session boundary, so a later live deselection is not undone. */
   private readonly settled = new Set<string>();
   private readonly fingerprints = new WeakMap<
@@ -172,8 +174,8 @@ class Loader implements ToolLoader {
       Record<string, unknown>
     > = { ...registration.definition, exposure: "hidden" };
     this.pi.registerTool(hidden);
-    if (this.toolToServer.get(registration.name) === registration.server) {
-      this.toolToServer.delete(registration.name);
+    if (this.ownerByName.get(registration.name)?.server === registration.server) {
+      this.ownerByName.delete(registration.name);
     }
   }
 
@@ -215,6 +217,7 @@ class Loader implements ToolLoader {
     const id = key(selection);
     const existing = this.registered.get(id);
     if (existing?.fingerprint === fingerprint && existing.exposure.kind !== "withdrawn") {
+      this.updateCatalogBinding(item);
       return {};
     }
     const retired =
@@ -235,7 +238,7 @@ class Loader implements ToolLoader {
       definition,
       exposure: pinned ? { kind: "pinned" } : { kind: unpinnedExposure },
     });
-    this.toolToServer.set(name, selection.server);
+    this.updateCatalogBinding(item);
     return this.pinTransition(existing, pinned, name, retired);
   }
 
@@ -257,6 +260,10 @@ class Loader implements ToolLoader {
       return { lost: name };
     }
     return change === "gained" ? { gained: name } : {};
+  }
+
+  private updateCatalogBinding(item: CatalogTool): void {
+    this.ownerByName.set(item.name, { ...item.selection, configHash: item.configHash });
   }
 
   /**
@@ -359,7 +366,7 @@ class Loader implements ToolLoader {
         .map((tool) => tool.name)
         .filter((name) => !this.ownedToolNames.has(name)),
     );
-    return resolveCatalogNames(specs, foreign);
+    return resolveCatalogNames(specs, foreign, this.dependencies.savedCatalogReservations?.());
   }
 
   /**
@@ -413,7 +420,15 @@ class Loader implements ToolLoader {
     const claimed = new Set(resolved.map((item) => item.name));
     const lost = new Set<string>();
     for (const item of resolved) {
-      if (!this.isFrozenRegistration(item, active)) {
+      if (this.isFrozenRegistration(item, active)) {
+        const currentOwner = this.ownerByName.get(item.name);
+        if (
+          currentOwner?.server === item.selection.server &&
+          currentOwner.tool === item.selection.tool
+        ) {
+          this.updateCatalogBinding(item);
+        }
+      } else {
         const change = this.register(item, cache, claimed, active);
         if (change.lost !== undefined) {
           lost.add(change.lost);
@@ -479,7 +494,8 @@ class Loader implements ToolLoader {
     this.activatePins(new Set());
   };
 
-  serverForTool: ToolLoader["serverForTool"] = (name) => this.toolToServer.get(name);
+  serverForTool: ToolLoader["serverForTool"] = (name) => this.ownerForTool(name)?.server;
+  ownerForTool: ToolLoader["ownerForTool"] = (name) => this.ownerByName.get(name);
 }
 
 export function createToolLoader(pi: ExtensionAPI, dependencies: LoaderDependencies): ToolLoader {
@@ -490,5 +506,6 @@ export function createToolLoader(pi: ExtensionAPI, dependencies: LoaderDependenc
     hasDeferred: loader.hasDeferred,
     settlePins: loader.settlePins,
     serverForTool: loader.serverForTool,
+    ownerForTool: loader.ownerForTool,
   };
 }

@@ -29,6 +29,7 @@ export interface McpAdapterHost {
   readonly programmaticConfig: boolean;
   readonly directToolsFrozen: boolean;
   syncToolSurface: () => void;
+  adoptReconnectedTools?: (state: McpExtensionState, server: string) => void;
   consumePendingSkillReload?: () => boolean;
   applyDirectToolConfigChanges: (changes: Map<string, true | string[] | false>) => void;
   setServerDisabled: (

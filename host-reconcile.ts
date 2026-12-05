@@ -383,6 +383,7 @@ class SessionReconciler {
   private clearCachedMetadata(name: string): void {
     this.state.staleCachedServers?.delete(name);
     this.state.toolMetadata.delete(name);
+    this.state.toolCatalogHashes?.delete(name);
     this.state.resourceCounts.delete(name);
     this.state.promptMetadata.delete(name);
     this.state.promptMetadataLive.delete(name);

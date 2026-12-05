@@ -6,7 +6,7 @@ import type { McpAdapterHost } from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
 import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpConfig } from "./types.ts";
-import { getServerDefaultCwd } from "./metadata-cache.ts";
+import { getServerDefaultCwd } from "./server-identity.ts";
 
 const INIT_WAIT_TIMEOUT_MS = 30_000;
 const INIT_WAIT_TIMED_OUT = Symbol("init-wait-timed-out");
