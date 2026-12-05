@@ -10,7 +10,7 @@ import {
   type McpOutputGuardOptions,
 } from "./mcp-output-contracts.ts";
 import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
-import { resolveArtifactPointer, unwrapFieldSelectionTarget } from "./mcp-output-pointer.ts";
+import { resolveArtifactPointer, resolveFieldSelectionTarget } from "./mcp-output-pointer.ts";
 import type { McpReadPage } from "./mcp-script-output.ts";
 
 export interface ReadMcpResultInput {
@@ -314,13 +314,13 @@ async function selectRenderedValue(ref: string, input: Record<string, unknown>):
     value = resolveArtifactPointer(value, input.path);
   }
   if (input.fields !== undefined) {
-    value = applyFieldSelection(unwrapFieldSelectionTarget(value, hasPath), input.fields);
+    value = applyFieldSelection(value, input.fields, hasPath);
   }
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
 /** Project the selected keys off an object or array of objects. */
-function applyFieldSelection(value: unknown, fields: unknown): unknown {
+function applyFieldSelection(value: unknown, fields: unknown, hasPath: boolean): unknown {
   if (!isUnknownArray(fields) || !fields.every((field) => typeof field === "string")) {
     throw new Error("fields must be an array of keys");
   }
@@ -333,7 +333,8 @@ function applyFieldSelection(value: unknown, fields: unknown): unknown {
       fields.filter((key) => Object.hasOwn(record, key)).map((key) => [key, record[key]]),
     );
   };
-  return isUnknownArray(value) ? value.map(select) : select(value);
+  const target = resolveFieldSelectionTarget(value, fields, hasPath);
+  return isUnknownArray(target) ? target.map(select) : select(target);
 }
 
 /** Validate the ref as an MCP output artifact inside this host's output root. */

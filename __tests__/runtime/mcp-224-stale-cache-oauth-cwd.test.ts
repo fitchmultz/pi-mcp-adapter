@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { hash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -215,7 +216,7 @@ async function createPiTestSession(
   },
 ) {
   const cwd = options?.cwd ?? root;
-  const settingsManager = SettingsManager.inMemory();
+  const settingsManager = SettingsManager.create(cwd, agentDir);
   const modelRuntime = await ModelRuntime.create({
     authPath: join(agentDir, "auth.json"),
     modelsPath: null,
@@ -281,7 +282,7 @@ async function createPiTestSession(
     assert.ok(found, `expected toolResult for ${name}`);
     return found;
   };
-  return { session, runTool };
+  return { session, runTool, settingsManager };
 }
 
 function textBlocks(result: Pick<ToolResultMessage, "content">): string {
@@ -357,12 +358,14 @@ rl.on("line", async (line) => {
   const msg = JSON.parse(line);
   if (!("id" in msg)) return;
   if (msg.method === "initialize") {
-    callbackListener = createServer();
     try {
-      await new Promise((resolve, reject) => {
-        callbackListener.once("error", reject);
-        callbackListener.listen({ port, host: "127.0.0.1", exclusive: true }, resolve);
-      });
+      if (!process.env.MCP_REMOTE_FIXTURE_ALREADY_AUTHENTICATED) {
+        callbackListener = createServer();
+        await new Promise((resolve, reject) => {
+          callbackListener.once("error", reject);
+          callbackListener.listen({ port, host: "127.0.0.1", exclusive: true }, resolve);
+        });
+      }
       if (progressUrl) {
         await (await fetch(progressUrl + ":start")).text();
       } else {
@@ -401,7 +404,7 @@ rl.on("line", async (line) => {
 `;
 
 describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and active cwd", () => {
-  it("keeps age-expired, same-config tools deferred without eager discovery and rejects metadata from a changed server", async () => {
+  it("keeps stale tools deferred until discovery, then activates configured pins even with freezing enabled", async () => {
     const root = await mkdtemp(join(tmpdir(), "mcp-224-stale-cache-"));
     cleanups.push(() => rm(root, { recursive: true, force: true }));
     const agentDir = join(root, "agent");
@@ -414,6 +417,7 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     const tarsServer = await startCountingMcpHttpServer("tars", [
       { name: "tars_query", description: "Query TARS knowledge" },
       { name: "tars_live_only", description: "Added after cache went stale" },
+      { name: "tars_unpinned", description: "Stays deferred after discovery" },
     ]);
     const slackDevServer = await startCountingMcpHttpServer("slack-workos-dev", [
       { name: "channels_list", description: "List Slack channels in dev workspace" },
@@ -423,7 +427,7 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
       url: tarsServer.url,
       auth: false as const,
       lifecycle: "lazy" as const,
-      directTools: true,
+      directTools: ["tars_live_only"],
     };
     const slackDevDef = {
       url: slackDevServer.url,
@@ -440,7 +444,7 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
           tars: tarsDef,
           "slack-workos-dev": slackDevDef,
         },
-        settings: { sampling: false, elicitation: false },
+        settings: { sampling: false, elicitation: false, freezeDirectTools: true },
       }),
     );
     await writeFile(
@@ -531,8 +535,14 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     const refreshedTars = refreshedCache.servers.tars;
     assert.ok(refreshedTars);
     expect(isServerCacheValid(refreshedTars, tarsDef)).toBe(true);
-    expect(refreshedTars.tools.map((tool) => tool.name)).toEqual(["tars_query", "tars_live_only"]);
+    expect(refreshedTars.tools.map((tool) => tool.name)).toEqual([
+      "tars_query",
+      "tars_live_only",
+      "tars_unpinned",
+    ]);
     expect(session.getActiveToolNames()).toContain("mcp__tars__tars_live_only");
+    expect(session.getActiveToolNames()).not.toContain("mcp__tars__tars_unpinned");
+    expect(session.getCallableToolNames()).toContain("mcp__tars__tars_unpinned");
   }, 20_000);
 
   it.each([
@@ -572,12 +582,25 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
   });
 
   it.each(["same manager", "different manager"] as const)(
-    "keeps an active stdio callback port gated after a waiter aborts (%s)",
+    "bypasses the held port with stored tokens but keeps unauthenticated waiters gated (%s)",
     async (scope) => {
       const root = await mkdtemp(join(tmpdir(), "mcp-224-port-queue-"));
       cleanups.push(() => rm(root, { recursive: true, force: true }));
       const fixtureScript = join(root, "mcp-remote-fixture.mjs");
       await writeFile(fixtureScript, MCP_REMOTE_CALLBACK_FIXTURE_SOURCE);
+      const configDir = join(root, "auth");
+      const tokenDir = join(configDir, "mcp-remote-v1");
+      const authedUrl = "https://server/authed";
+      const expiredUrl = "https://server/expired";
+      await mkdir(tokenDir, { recursive: true });
+      await writeFile(
+        join(tokenDir, `${hash("md5", authedUrl)}_tokens.json`),
+        JSON.stringify({ access_token: "fixture-access-token", token_type: "Bearer" }),
+      );
+      await writeFile(
+        join(tokenDir, `${hash("md5", expiredUrl)}_tokens.json`),
+        JSON.stringify({ access_token: "expired", token_type: "Bearer", expires_at: 1 }),
+      );
       const probe = createServer();
       const sharedPort = await listenLoopback(probe);
       await closeHttpServer(probe);
@@ -624,12 +647,33 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
         await expect(queued).rejects.toThrow("queued connection cancelled");
         const later = laterManager.connect("d", {
           ...definition,
-          args: [...args, `http://127.0.0.1:${holdPort}/D`],
+          args: [
+            fixtureScript,
+            "mcp-remote",
+            expiredUrl,
+            String(sharedPort),
+            `http://127.0.0.1:${holdPort}/D`,
+          ],
+          env: { MCP_REMOTE_CONFIG_DIR: configDir },
         });
         void later.catch(() => undefined);
         // The SDK is already loaded. An ungated attempt claims a client before the next I/O turn.
         await nextTick();
         expect.soft(createClient.mock.calls.map(([name]) => name)).toEqual(["a"]);
+        const authed = await laterManager.connect(
+          "authenticated",
+          {
+            ...definition,
+            args: [fixtureScript, "mcp-remote", authedUrl, String(sharedPort)],
+            env: {
+              MCP_REMOTE_CONFIG_DIR: configDir,
+              MCP_REMOTE_FIXTURE_ALREADY_AUTHENTICATED: "1",
+            },
+          },
+          AbortSignal.timeout(2_000),
+        );
+        expect(authed.status).toBe("connected");
+        expect(order).toEqual(["A:start"]);
         response.end();
         expect((await first).status).toBe("connected");
         expect((await later).status).toBe("connected");
@@ -722,6 +766,8 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
       .flatMap((item) => (item.type === "text" ? [item.text] : []))
       .join("\n");
     expect(startText).toContain(`OAuth callback port ${sharedPort} is already in use`);
+    expect(startText).toContain("oauth.redirectUri");
+    expect(startText).not.toContain("oauth.callbackPort");
     expect(startText).toContain("slack-workos-prod");
 
     const extHost = await createTestExtensionContext();
@@ -807,7 +853,7 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     let executionCwdAtHook: unknown;
     let ownerApi: ExtensionAPI | undefined;
     const missingCwdMessage = `Execution directory no longer exists: ${projectB}`;
-    const { session, runTool } = await createPiTestSession(root, sdkDir, {
+    const { session, runTool, settingsManager } = await createPiTestSession(root, sdkDir, {
       cwd: launchDir,
       transformConfig: (config) => config,
       extraExtension: (pi) => {
@@ -874,10 +920,15 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
 
     activeExecutionCwd = projectA;
     await mcpTool.execute("back-to-a", { action: "status" });
-    trust.set(projectB, true);
+    settingsManager.setDefaultProjectTrust("always");
     activeExecutionCwd = projectB;
     const switching = mcpTool.execute("switch-to-b", { action: "status" });
-    const response = await held.promise;
+    const response = await Promise.race([
+      held.promise,
+      switching.then(() => {
+        throw new Error("Default trust did not allow project B to start");
+      }),
+    ]);
     activeExecutionCwd = projectA;
     const returning = mcpTool.execute("return-to-a", { action: "status" });
     await nextTick();

@@ -304,7 +304,7 @@ describe("MCP-209: read-result raw text and JSON-in-text traversal", () => {
     );
   });
 
-  it("projects fields on root structuredContent, single JSON-in-text payloads, and JSON-encoded text paths", async () => {
+  it("projects envelope fields, payload fields, and JSON-encoded text paths", async () => {
     const outputDirectory = await createTempDir("mcp-222-fields-");
 
     const jsonInText = await retainMcpResult(
@@ -327,6 +327,19 @@ describe("MCP-209: read-result raw text and JSON-in-text traversal", () => {
     );
     expect(rootFields.details.error).toBeUndefined();
     expect(rootFields.content[0]?.text).toBe(JSON.stringify({ id: "r1", title: "Alpha" }));
+
+    const envelopeFields = await readMcpResult(
+      { ref: jsonInText.resultRef, fields: ["content"] },
+      { outputDirectory },
+    );
+    expect(envelopeFields.content[0]?.text).toBe(
+      JSON.stringify({
+        content: [
+          { type: "text", text: "1 row returned:" },
+          { type: "text", text: '{"id":"r1","title":"Alpha","dropped":"secret"}' },
+        ],
+      }),
+    );
 
     const emptyPathFields = await readMcpResult(
       { ref: jsonInText.resultRef, path: "", fields: ["title"] },
@@ -353,6 +366,18 @@ describe("MCP-209: read-result raw text and JSON-in-text traversal", () => {
       { outputDirectory, detailsMaxBytes: 1 },
     );
     assert.ok(typeof structured.resultRef === "string");
+    const envelopeStructuredFields = await readMcpResult(
+      { ref: structured.resultRef, fields: ["structuredContent"] },
+      { outputDirectory },
+    );
+    expect(envelopeStructuredFields.content[0]?.text).toBe(
+      JSON.stringify({
+        structuredContent: [
+          { id: 1, name: "one", extra: true },
+          { id: 2, name: "two", extra: false },
+        ],
+      }),
+    );
     const rootStructuredFields = await readMcpResult(
       { ref: structured.resultRef, fields: ["id", "name"] },
       { outputDirectory },

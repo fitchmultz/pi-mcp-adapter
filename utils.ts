@@ -131,11 +131,14 @@ export function toStringRecord(value: unknown): Record<string, string> | undefin
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
+export function isCommandSecret(value: unknown): value is `!${string}` {
+  return typeof value === "string" && value.startsWith("!") && !value.startsWith("!!");
+}
+
 export function interpolateSecretExpression(value: string): string {
-  if (value.startsWith("!!")) {
-    return interpolateEnvVars(value.slice(1));
-  }
-  return value.startsWith("!") ? value : interpolateEnvVars(value);
+  return isCommandSecret(value)
+    ? value
+    : interpolateEnvVars(value.startsWith("!!") ? value.slice(1) : value);
 }
 
 export function interpolateEnvRecord(
@@ -297,13 +300,9 @@ export async function resolveCommandSecret(
   if (value === undefined) {
     return undefined;
   }
-  if (value.startsWith("!!")) {
-    return interpolateEnvVars(value.slice(1));
-  }
-  if (!value.startsWith("!")) {
-    return interpolateEnvVars(value);
-  }
-  return await runCommandSecret(value.slice(1), context, signal);
+  return isCommandSecret(value)
+    ? await runCommandSecret(value.slice(1), context, signal)
+    : interpolateSecretExpression(value);
 }
 
 /** Resolve command markers in a configured record concurrently without mutating the input. */
