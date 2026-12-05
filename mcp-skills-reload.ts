@@ -8,7 +8,7 @@ import { applyReloadedServerSkills, getSyncedSkillBundles } from "./mcp-skills-s
 import { canExposeServerSkills } from "./mcp-skills-trust.ts";
 import { computeServerHash } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
-import { isServerDisabled, startsAtBoot, type ServerEntry } from "./types.ts";
+import { isServerDisabled, type ServerEntry } from "./types.ts";
 
 export type { ReloadedServerSkillEntry, ReloadedServerSkills };
 
@@ -108,7 +108,6 @@ export function snapshotSessionReloadSkills(
       bundles.length === 0 ||
       !definition ||
       isServerDisabled(definition) ||
-      startsAtBoot(definition) ||
       !canExposeServerSkills(state, name)
     ) {
       continue;
@@ -130,7 +129,6 @@ export function restoreReloadedServerSkills(
     if (
       !definition ||
       isServerDisabled(definition) ||
-      startsAtBoot(definition) ||
       !canExposeServerSkills(state, name) ||
       !matchesServerConfigHash(definition, entry.configHash)
     ) {

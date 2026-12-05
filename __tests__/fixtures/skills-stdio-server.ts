@@ -68,13 +68,15 @@ async function attachControlledSkills(server: McpServer): Promise<void> {
     });
     entries.set(name, { skill, text });
   }
-  const readGate = Promise.withResolvers<undefined>();
+  let readGate = Promise.withResolvers<undefined>();
   if (process.env.PI_MCP_TEST_PAUSE_SKILL_READ !== "1") {
     readGate.resolve(undefined);
   }
-  let waitingOnRead = false;
+  let waitingReads = 0;
+  let tamperReference = false;
   let currentName = "v1-skill";
   let failList = process.env.PI_MCP_TEST_FAIL_SKILLS_LIST === "1";
+  let failTemplates = false;
   let listDelayMs = 0;
   let started = 0;
   let completed = 0;
@@ -99,10 +101,13 @@ async function attachControlledSkills(server: McpServer): Promise<void> {
       get: async (uri) => [...entries.values()].find((item) => item.skill.uri === uri)?.skill,
       read: async (uri) => {
         if (uri.endsWith("/references/guide.md")) {
-          waitingOnRead = true;
+          waitingReads += 1;
           await readGate.promise;
-          waitingOnRead = false;
-          return { text: reference, mimeType: "text/markdown" };
+          waitingReads -= 1;
+          return {
+            text: tamperReference ? reference.replace("Verified", "Tampered") : reference,
+            mimeType: "text/markdown",
+          };
         }
         const hit = [...entries.values()].find((item) => item.skill.uri === uri);
         return hit ? { text: hit.text, mimeType: "text/markdown" } : undefined;
@@ -110,6 +115,12 @@ async function attachControlledSkills(server: McpServer): Promise<void> {
     },
   }).attach(server);
   server.server.registerCapabilities({ resources: { listChanged: true } });
+  server.server.setRequestHandler("resources/templates/list", () => {
+    if (failTemplates) {
+      throw new Error("transient resources/templates/list outage");
+    }
+    return { resourceTemplates: [] };
+  });
 
   server.registerTool(
     "set_refresh_mode",
@@ -117,19 +128,31 @@ async function attachControlledSkills(server: McpServer): Promise<void> {
       description: "Configure skills refresh test state",
       inputSchema: z.object({
         failList: z.boolean().optional(),
+        failTemplates: z.boolean().optional(),
         skillName: z.string().optional(),
         delayMs: z.number().optional(),
+        pauseRead: z.boolean().optional(),
+        tamperReference: z.boolean().optional(),
       }),
     },
     async (args) => {
       if (args.failList !== undefined) {
         failList = args.failList;
       }
+      if (args.failTemplates !== undefined) {
+        failTemplates = args.failTemplates;
+      }
       if (args.skillName !== undefined) {
         currentName = args.skillName;
       }
       if (args.delayMs !== undefined) {
         listDelayMs = args.delayMs;
+      }
+      if (args.pauseRead === true) {
+        readGate = Promise.withResolvers<undefined>();
+      }
+      if (args.tamperReference !== undefined) {
+        tamperReference = args.tamperReference;
       }
       return { content: [{ type: "text" as const, text: "ok" }] };
     },
@@ -147,7 +170,10 @@ async function attachControlledSkills(server: McpServer): Promise<void> {
     { description: "Read list_changed stats" },
     async () => ({
       content: [
-        { type: "text" as const, text: JSON.stringify({ started, completed, waitingOnRead }) },
+        {
+          type: "text" as const,
+          text: JSON.stringify({ started, completed, waitingOnRead: waitingReads > 0 }),
+        },
       ],
     }),
   );

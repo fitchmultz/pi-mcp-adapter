@@ -98,6 +98,12 @@ export class McpServerManager {
     }
   }
 
+  commitRefreshedResourceTemplates(
+    input: Parameters<ConnectionCallbacks["commitRefreshedResourceTemplates"]>[0],
+  ): void {
+    this.callbacks.commitRefreshedResourceTemplates(input);
+  }
+
   /** Wait for skill work already started on current connections, without connecting any servers. */
   async waitForSkills(names: Iterable<string>): Promise<void> {
     const pending: Promise<void>[] = [];

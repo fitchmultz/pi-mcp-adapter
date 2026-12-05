@@ -14,12 +14,6 @@ import { paginate } from "./search-ranking.ts";
 import { throwIfAborted } from "./abort.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import { isUiResourceUri } from "./tool-metadata.ts";
-import {
-  applyServerMetadata,
-  notifyToolMetadataUpdated,
-  updateMetadataCache,
-} from "./init-metadata.ts";
-import type { ServerConnection } from "./server-manager.ts";
 
 export async function executeResourceList(
   state: McpExtensionState,
@@ -81,48 +75,6 @@ function isMethodNotFoundError(error: unknown): boolean {
   return error instanceof ProtocolError && error.code === METHOD_NOT_FOUND_CODE;
 }
 
-function applyRefreshedResourceTemplates(
-  state: McpExtensionState,
-  input: {
-    readonly server: string;
-    readonly connection: ServerConnection;
-    readonly generation: number;
-    readonly pendingResources: ServerConnection["resources"] | undefined;
-    readonly templates: McpResourceTemplate[];
-  },
-): void {
-  const { server, connection, generation, pendingResources, templates } = input;
-  const current = state.manager.getConnection(server);
-  if (
-    current !== connection ||
-    current.status !== "connected" ||
-    current.resourceTemplatesStale !== true ||
-    (current.resourceTemplatesGeneration ?? 0) !== generation
-  ) {
-    return;
-  }
-  const hadPendingResources = pendingResources !== undefined;
-  if (pendingResources !== undefined) {
-    current.resources = pendingResources;
-    current.pendingResources = undefined;
-  }
-  current.resourceTemplates = templates;
-  current.resourceTemplatesStale = false;
-  const definition = state.config.mcpServers[server];
-  if (definition) {
-    applyServerMetadata(state, { serverName: server, connection: current, definition });
-  } else {
-    state.resourceTemplates.set(
-      server,
-      templates.filter((template) => !isUiResourceUri(template.uriTemplate)),
-    );
-  }
-  updateMetadataCache(state, server, { preserveEmptyResources: false });
-  if (hadPendingResources) {
-    notifyToolMetadataUpdated(state, server, "resources-list-changed");
-  }
-}
-
 async function refreshStaleResourceTemplates(
   state: McpExtensionState,
   server: string,
@@ -132,8 +84,11 @@ async function refreshStaleResourceTemplates(
   if (connection?.status !== "connected" || connection.resourceTemplatesStale !== true) {
     return;
   }
-  const generation = connection.resourceTemplatesGeneration ?? 0;
-  const pendingResources = connection.pendingResources;
+  const refresh = {
+    serverName: server,
+    connection,
+    generation: connection.resourceTemplatesGeneration ?? 0,
+  };
   const ownedSignal = combineAbortSignals(state.owner.signal, signal);
   const options = state.manager.getRequestOptions(server, ownedSignal);
   try {
@@ -141,11 +96,8 @@ async function refreshStaleResourceTemplates(
       ...options,
       cacheMode: "refresh",
     });
-    applyRefreshedResourceTemplates(state, {
-      server,
-      connection,
-      generation,
-      pendingResources,
+    state.manager.commitRefreshedResourceTemplates({
+      ...refresh,
       templates: result.resourceTemplates,
     });
   } catch (error) {
@@ -155,13 +107,7 @@ async function refreshStaleResourceTemplates(
     // Keep resourceTemplatesStale=true on transient errors so the next list retries;
     // on MethodNotFound clear any previously advertised templates and update the cache.
     if (isMethodNotFoundError(error)) {
-      applyRefreshedResourceTemplates(state, {
-        server,
-        connection,
-        generation,
-        pendingResources,
-        templates: [],
-      });
+      state.manager.commitRefreshedResourceTemplates({ ...refresh, templates: [] });
     }
   }
 }

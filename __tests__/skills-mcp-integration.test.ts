@@ -493,6 +493,43 @@ describe("MCP Skills (SEP-2640) integration", () => {
     expect((await newSessionHost.discover()).skillPaths).toEqual([]);
   });
 
+  it("carries late eager skills across /reload while the new connection verifies them again", async () => {
+    const ws = createWorkspace();
+    const config = {
+      mcpServers: {
+        eager: skillsServer("controlled", {
+          lifecycle: "eager",
+          env: { PI_MCP_TEST_PAUSE_SKILL_READ: "1" },
+        }),
+      },
+    } satisfies McpConfig;
+    const options = { cwd: ws.project, config, sessionId: "late-eager-reload" };
+    const firstHost = await mountAdapter(options);
+    await firstHost.start();
+    expect((await firstHost.discover()).skillPaths).toEqual([]);
+    await firstHost.callMcp({ action: "call", server: "eager", tool: "release_skill_read" });
+    await expect.poll(() => listSkillDirNames(ws.agentDir)).toEqual(["v1-skill"]);
+    expect(firstHost.notifications.some((n) => n.message.includes("/reload"))).toBe(true);
+    await firstHost.fixture.runner.emit({ type: "session_shutdown", reason: "reload" });
+
+    const reloaded = await mountAdapter(options);
+    await reloaded.start("reload");
+    await expect.poll(() => listSkillDirNames(ws.agentDir)).toEqual(["v1-skill"]);
+    const discovered = await reloaded.discover("reload");
+    expect(discovered.skillPaths.map(({ path }) => path)).toEqual([
+      expect.stringMatching(/\/v1-skill$/),
+    ]);
+    // The reconnection's bundle no longer matches its digest. It must invalidate the carried copy.
+    await reloaded.callMcp({
+      action: "call",
+      server: "eager",
+      tool: "set_refresh_mode",
+      args: { tamperReference: true },
+    });
+    await reloaded.callMcp({ action: "call", server: "eager", tool: "release_skill_read" });
+    await expect.poll(() => listSkillDirNames(ws.agentDir)).toEqual([]);
+  }, 15_000);
+
   it("cleans up materialized skill directories on cwd change and session shutdown", async () => {
     const ws = createWorkspace();
     const projectB = join(ws.root, "project-b");
@@ -665,6 +702,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
       prompts: [],
       lastUsedAt: Date.now(),
       status: "connected",
+      skillDiscoveryFailed: false,
       verifiedSkillBundles: [
         {
           dirName: "blocked-skill",
@@ -811,7 +849,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
     }
   });
 
-  it("publishes committed resources and templates, but drops skill reads after a newer refresh or retirement", async () => {
+  it("verifies current skills after a template failure and drops skill reads after replacement or retirement", async () => {
     const { InMemoryTransport } = await import("@modelcontextprotocol/client");
     const { McpServer } = await import("@modelcontextprotocol/server");
     const { SkillsExtension, skillEntry } = await import("@modelcontextprotocol/server/ext/skills");
@@ -820,10 +858,10 @@ describe("MCP Skills (SEP-2640) integration", () => {
     const { ConnectionLifecycle } = await import("../connection-lifecycle.ts");
 
     const v1Main = "---\nname: v1-skill\ndescription: Version 1 skill.\n---\nBody.\n";
+    const v2Main = "---\nname: v2-skill\ndescription: Version 2 skill.\n---\nBody.\n";
     const v1Skill = await skillEntry("v1-skill", { "SKILL.md": v1Main });
-    const skillFiles = new Map<string, { text: string; mimeType: string }>([
-      [v1Skill.uri, { text: v1Main, mimeType: "text/markdown" }],
-    ]);
+    const v2Skill = await skillEntry("v2-skill", { "SKILL.md": v2Main });
+    let currentSkill = v1Skill;
     const pauseRead = () => ({
       started: Promise.withResolvers<AbortSignal>(),
       release: Promise.withResolvers<undefined>(),
@@ -838,14 +876,20 @@ describe("MCP Skills (SEP-2640) integration", () => {
     const server = new McpServer({ name: "skills-list-changed-race", version: "1.0.0" });
     new SkillsExtension({
       source: {
-        list: async () => ({ skills: [v1Skill] }),
-        get: async (uri) => (uri === v1Skill.uri ? v1Skill : undefined),
+        list: async () => ({ skills: [currentSkill] }),
+        get: async (uri) => (uri === currentSkill.uri ? currentSkill : undefined),
         read: async (uri, ctx) => {
+          if (uri === v2Skill.uri) {
+            return { text: v2Main };
+          }
+          if (uri !== v1Skill.uri) {
+            return;
+          }
           const read = pausedRead;
           read.started.resolve(ctx.mcpReq.signal);
           await read.release.promise;
           read.finished.resolve(undefined);
-          return skillFiles.get(uri);
+          return { text: v1Main };
         },
       },
     }).attach(server);
@@ -930,6 +974,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
       ]);
 
       failTemplates = true;
+      currentSkill = v2Skill;
       resources = [{ name: "r2", uri: "docs://v2" }];
       templates = [{ name: "t2", uriTemplate: "docs://v2/{id}" }];
       await server.server.sendResourceListChanged();
@@ -938,25 +983,31 @@ describe("MCP Skills (SEP-2640) integration", () => {
       pausedRead.release.resolve(undefined);
       await pausedRead.finished.promise;
 
-      expect(published).toHaveLength(1);
-      expect(connection.skills).toBeUndefined();
-      expect(connection.resources.map((entry) => entry.uri)).toEqual(["docs://v1"]);
-      expect((connection.resourceTemplates ?? []).map((entry) => entry.uriTemplate)).toEqual([
-        "docs://v1/{id}",
-      ]);
+      await expect
+        .poll(() => published[1])
+        .toEqual({
+          serverName: "ctrl",
+          reason: "skills-refresh",
+          resources: ["docs://v1"],
+          templates: ["docs://v1/{id}"],
+          skills: ["v2-skill"],
+        });
+      expect(connection.resourceTemplatesStale).toBe(true);
+      expect(connection.pendingResources).toEqual(resources);
 
       failTemplates = false;
+      currentSkill = v1Skill;
       pausedRead = pauseRead();
       await server.server.sendResourceListChanged();
       const retiringRead = await pausedRead.started.promise;
-      expect(published).toHaveLength(2);
+      expect(published).toHaveLength(3);
       lifecycle.retire("ctrl", connection);
       await expect.poll(() => retiringRead.aborted).toBe(true);
       pausedRead.release.resolve(undefined);
       await pausedRead.finished.promise;
       await lifecycle.closeAll();
-      expect(published).toHaveLength(2);
-      expect(connection.skills).toBeUndefined();
+      expect(published).toHaveLength(3);
+      expect(connection.skills?.map((skill) => skill.name)).toEqual(["v2-skill"]);
     } finally {
       pausedRead.release.resolve(undefined);
       await Promise.allSettled([lifecycle.closeAll(), server.close()]);
@@ -1056,7 +1107,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
     }
   });
 
-  it("announces live skills enabled in place via reconcile and preserves updated exposeSkills for list_changed", async () => {
+  it("re-enables skills and resumes an interrupted list_changed scan while templates remain stale", async () => {
     const ws = createWorkspace();
     const projectB = join(ws.root, "project-b");
     mkdirSync(projectB, { recursive: true });
@@ -1085,7 +1136,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
     expect(initial.skillPaths).toEqual([]);
     expect(listSkillDirNames(ws.agentDir)).toEqual([]);
 
-    const statsSchema = z.object({ started: z.number(), completed: z.number() });
+    const statsSchema = z.object({ started: z.number(), waitingOnRead: z.boolean() });
     const readStats = async () => {
       const res = await host.callMcp({
         action: "call",
@@ -1115,9 +1166,26 @@ describe("MCP Skills (SEP-2640) integration", () => {
       action: "call",
       server: "ctrl",
       tool: "set_refresh_mode",
-      args: { skillName: "v2-skill" },
+      args: { skillName: "v2-skill", pauseRead: true, failTemplates: true },
     });
     await host.callMcp({ action: "call", server: "ctrl", tool: "emit_list_changed", args: {} });
+    await expect.poll(readStats).toEqual({ started: 2, waitingOnRead: true });
+
+    host.setCwd(ws.project);
+    await host.fixture.runner.emitBeforeAgentStart(
+      { messageType: "user", prompt: "disable skills in place" },
+      { cwd: ws.project },
+    );
+    expect(listSkillDirNames(ws.agentDir)).toEqual([]);
+
+    host.setCwd(projectB);
+    await host.fixture.runner.emitBeforeAgentStart(
+      { messageType: "user", prompt: "re-enable skills in place" },
+      { cwd: projectB },
+    );
+    expect(listSkillDirNames(ws.agentDir)).toEqual([]);
+    await expect.poll(readStats).toEqual({ started: 3, waitingOnRead: true });
+    await host.callMcp({ action: "call", server: "ctrl", tool: "release_skill_read" });
     await expect.poll(() => listSkillDirNames(ws.agentDir)).toEqual(["v2-skill"]);
   });
 

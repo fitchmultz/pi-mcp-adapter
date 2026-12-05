@@ -131,11 +131,18 @@ function materializeAndStoreServerSkills(
   maps.syncedBundles.set(serverName, bundles);
 }
 
-function hasSyncedSkillState(maps: StateSkillMaps, serverName: string): boolean {
+function hasSkillStateToSync(
+  maps: StateSkillMaps,
+  serverName: string,
+  connection: ServerConnection,
+): boolean {
   return (
     maps.metadata.has(serverName) ||
     maps.paths.has(serverName) ||
-    maps.syncedBundles.has(serverName)
+    maps.syncedBundles.has(serverName) ||
+    // A refresh may keep already exposed files, but cannot republish them after disable.
+    (connection.skillDiscoveryFailed === false &&
+      (connection.verifiedSkillBundles?.length ?? 0) > 0)
   );
 }
 
@@ -189,7 +196,7 @@ export function syncConnectedServerSkills(
 ): void {
   const bundles = connection.verifiedSkillBundles ?? [];
   const maps = getSkillMaps(state);
-  if (bundles.length === 0 && !hasSyncedSkillState(maps, serverName)) {
+  if (!hasSkillStateToSync(maps, serverName, connection)) {
     return;
   }
   if (!canExposeServerSkills(state, serverName)) {
@@ -201,6 +208,9 @@ export function syncConnectedServerSkills(
     connection.skillDiscoveryFailed === undefined
   ) {
     // Keep matching verified bundles carried across /reload while the new connection checks them.
+    if (!shouldKeepCarriedSkills(maps, serverName, connection.definition)) {
+      cleanupServerSkills(state, serverName);
+    }
     return;
   }
   maps.reloadedHashes.delete(serverName);

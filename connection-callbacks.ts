@@ -114,7 +114,7 @@ export class ConnectionCallbacks {
   reconcileSkillDiscovery(name: string, connection: ServerConnection, enabled: boolean): void {
     if (!enabled) {
       this.cancelSkillDiscovery(connection);
-    } else if (connection.skills === undefined && connection.resourceTemplatesStale !== true) {
+    } else if (connection.skillDiscoveryFailed !== false) {
       this.refreshSkills(name, connection);
     }
   }
@@ -375,12 +375,12 @@ export class ConnectionCallbacks {
     connection.resourceTemplatesStale = true;
     const generation = (connection.resourceTemplatesGeneration ?? 0) + 1;
     connection.resourceTemplatesGeneration = generation;
+    delete connection.skillDiscoveryFailed;
     this.cancelSkillDiscovery(connection);
     this.refreshTemplatesOnResourcesChanged({
       serverName,
       client,
       connection,
-      resources,
       generation,
       isMethodNotFound,
     }).catch((refreshError: unknown) => {
@@ -414,57 +414,58 @@ export class ConnectionCallbacks {
     }
   }
 
-  private isCurrentResourceGeneration(
-    serverName: string,
-    client: Client,
-    connection: ServerConnection,
-    generation: number,
-  ): boolean {
-    return (
-      (connection.resourceTemplatesGeneration ?? 0) === generation &&
-      this.isActiveConnection(serverName, client, connection)
-    );
-  }
-
-  private isCurrentTemplateRefresh(
-    serverName: string,
-    client: Client,
-    connection: ServerConnection,
-    generation: number,
-  ): boolean {
-    return (
-      connection.resourceTemplatesStale === true &&
-      this.isCurrentResourceGeneration(serverName, client, connection, generation)
-    );
+  commitRefreshedResourceTemplates(input: {
+    readonly serverName: string;
+    readonly connection: ServerConnection;
+    readonly generation: number;
+    readonly templates: NonNullable<ServerConnection["resourceTemplates"]>;
+  }): void {
+    const { serverName, connection, generation, templates } = input;
+    if (
+      !this.isActiveConnection(serverName, connection.client, connection) ||
+      connection.resourceTemplatesStale !== true ||
+      (connection.resourceTemplatesGeneration ?? 0) !== generation
+    ) {
+      return;
+    }
+    if (connection.pendingResources !== undefined) {
+      connection.resources = connection.pendingResources;
+      connection.pendingResources = undefined;
+    }
+    connection.resourceTemplates = templates;
+    connection.resourceTemplatesStale = false;
+    this.metadataListChangedListener?.(serverName, "resources-list-changed");
   }
 
   private async refreshTemplatesOnResourcesChanged(input: {
     readonly serverName: string;
     readonly client: Client;
     readonly connection: ServerConnection;
-    readonly resources: ServerConnection["resources"];
     readonly generation: number;
     readonly isMethodNotFound: (error: unknown) => boolean;
   }): Promise<void> {
-    const { serverName, client, connection, resources, generation, isMethodNotFound } = input;
+    const { serverName, client, connection, generation, isMethodNotFound } = input;
     const refreshed = await this.fetchTemplatesForListChanged(
       serverName,
       client,
       this.lifecycle.runtimeSignal,
       isMethodNotFound,
     );
-    if (
-      refreshed === undefined ||
-      !this.isCurrentTemplateRefresh(serverName, client, connection, generation)
-    ) {
-      return;
+    if (refreshed !== undefined) {
+      this.commitRefreshedResourceTemplates({
+        serverName,
+        connection,
+        generation,
+        templates: refreshed,
+      });
     }
-    connection.resources = resources;
-    connection.pendingResources = undefined;
-    connection.resourceTemplates = refreshed;
-    connection.resourceTemplatesStale = false;
-    this.metadataListChangedListener?.(serverName, "resources-list-changed");
-    this.refreshSkills(serverName, connection);
+    // A failed template request leaves the resource pair staged, but does not block skills.
+    if (
+      connection.resourceTemplatesGeneration === generation &&
+      connection.skillDiscoveryFailed === undefined
+    ) {
+      this.refreshSkills(serverName, connection);
+    }
   }
 
   private isActiveConnection(
