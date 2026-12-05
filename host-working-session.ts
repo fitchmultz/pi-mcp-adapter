@@ -104,10 +104,8 @@ function readBranchOwners(branch: readonly SessionEntry[], pending: ReadonlySet<
   const calls = new Map<string, string>();
   const declared = new Set<string>();
   const isRestoredName = (name: string) => pending.has(name) || declared.has(name);
-  let hasSavedSnapshot = false;
   for (const entry of branch) {
     const snapshot = readSavedOwners(entry);
-    hasSavedSnapshot ||= snapshot !== undefined;
     if (snapshot) {
       saved.clear();
       for (const { name, server } of snapshot) {
@@ -134,25 +132,39 @@ function readBranchOwners(branch: readonly SessionEntry[], pending: ReadonlySet<
       }
     }
   }
-  return { saved, declared, hasSavedSnapshot, owners: new Map([...legacy, ...saved]) };
+  return { saved, declared, owners: new Map([...legacy, ...saved]) };
+}
+
+function enabledServerPrefixes(config: McpExtensionState["config"]): Map<string, string> {
+  return new Map(
+    Object.entries(config.mcpServers)
+      .filter(([, definition]) => !isServerDisabled(definition))
+      .map(([server, definition]) => [
+        server,
+        getServerToolPrefix(server, resolveToolPrefix(definition, config.settings?.toolPrefix)),
+      ]),
+  );
 }
 
 function includeMissingSavedTools(
   { pi, serverForTool }: SavedToolRecoverySurface,
-  { saved, declared, hasSavedSnapshot, owners }: ReturnType<typeof readBranchOwners>,
+  { saved, declared }: ReturnType<typeof readBranchOwners>,
+  savedToolNames: ReadonlyMap<string, string | null>,
   pending: Set<string>,
 ) {
   const registered = new Map(pi.getAllTools().map(({ name, exposure }) => [name, exposure]));
   let hasWrongOwner = false;
-  for (const [name, owner] of owners) {
-    if (typeof owner === "string" && registered.has(name) && serverForTool(name) !== owner) {
-      pending.add(name);
+  for (const [name, owner] of savedToolNames) {
+    const registeredServer = serverForTool(name);
+    if (registeredServer !== undefined && registeredServer !== owner) {
+      if (typeof owner === "string") {
+        pending.add(name);
+      }
       hasWrongOwner = true;
     }
   }
   const hidden: string[] = [];
-  const requested = hasSavedSnapshot ? saved.keys() : declared;
-  for (const name of requested) {
+  for (const name of new Set([...saved.keys(), ...declared])) {
     if (!registered.has(name)) {
       pending.add(name);
     } else if (registered.get(name) === "hidden") {
@@ -171,14 +183,7 @@ function resolveRecoveryOwners(
   if (pending.size === 0) {
     return new Map();
   }
-  const enabled = new Map(
-    Object.entries(config.mcpServers)
-      .filter(([, definition]) => !isServerDisabled(definition))
-      .map(([server, definition]) => [
-        server,
-        getServerToolPrefix(server, resolveToolPrefix(definition, config.settings?.toolPrefix)),
-      ]),
-  );
+  const enabled = enabledServerPrefixes(config);
   const recovery = new Map<string, string>();
   for (const name of pending) {
     if (owners.has(name)) {
@@ -233,7 +238,11 @@ function activateRestoredHiddenTools(
  */
 export class WorkingSessionCoordinator {
   private readonly activeSignals = new Set<AbortSignal>();
-  readonly savedToolNames = new Map<string, string>();
+  readonly savedToolNames = new Map<string, string | null>();
+  private pendingBranch: {
+    readonly branch: ReturnType<typeof readBranchOwners>;
+    readonly pending: ReadonlySet<string>;
+  } | null = null;
   private checkSavedTools = true;
   private deferredSettlePins = false;
   private deferredToolSync = false;
@@ -262,24 +271,49 @@ export class WorkingSessionCoordinator {
 
   restoreBranch(ctx: SavedToolContext): void {
     this.checkSavedTools = true;
-    const { owners } = readBranchOwners(
-      getDeferredBranch(ctx.sessionManager),
-      new Set(ctx.getPendingMcpTools?.() ?? []),
-    );
-    this.refreshSavedToolNames(owners);
+    const pending = new Set(ctx.getPendingMcpTools?.() ?? []);
+    const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
+    this.pendingBranch = { branch, pending };
+    this.refreshSavedToolNames(branch, pending);
   }
 
-  private refreshSavedToolNames(owners: ReadonlyMap<string, string | null>): void {
+  reserveForConfig(config: McpExtensionState["config"]): void {
+    if (this.pendingBranch === null) {
+      return;
+    }
+    this.refreshSavedToolNames(this.pendingBranch.branch, this.pendingBranch.pending, config);
+  }
+
+  private refreshSavedToolNames(
+    branch: ReturnType<typeof readBranchOwners>,
+    pending: ReadonlySet<string>,
+    config?: McpExtensionState["config"],
+  ): void {
     this.savedToolNames.clear();
-    for (const [name, owner] of owners) {
-      if (typeof owner === "string") {
-        this.savedToolNames.set(name, owner);
+    for (const [name, owner] of branch.owners) {
+      this.savedToolNames.set(name, owner);
+    }
+    if (config === undefined) {
+      return;
+    }
+    const enabled = enabledServerPrefixes(config);
+    for (const name of new Set([...pending, ...branch.declared])) {
+      if (this.savedToolNames.has(name)) {
+        continue;
+      }
+      const matches = [...enabled].filter(([, prefix]) => matchesServerToolNamePrefix(name, prefix));
+      const [match] = matches;
+      if (match !== undefined && matches.length === 1) {
+        this.savedToolNames.set(name, match[0]);
+      } else if (matches.length > 1) {
+        this.savedToolNames.set(name, null);
       }
     }
   }
 
   reset(): void {
     this.checkSavedTools = true;
+    this.pendingBranch = null;
     this.savedToolNames.clear();
     this.activeSignals.clear();
     this.deferredSettlePins = false;
@@ -350,9 +384,10 @@ export class WorkingSessionCoordinator {
     }
     this.checkSavedTools = false;
     const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
-    this.refreshSavedToolNames(branch.owners);
+    this.pendingBranch = { branch, pending: new Set(pending) };
+    this.refreshSavedToolNames(branch, pending, state.config);
     const { hidden, hasWrongOwner } = checkSavedTools
-      ? includeMissingSavedTools(surface, branch, pending)
+      ? includeMissingSavedTools(surface, branch, this.savedToolNames, pending)
       : { hidden: [], hasWrongOwner: false };
     const recovery = resolveRecoveryOwners(state.config, pending, branch.owners);
     for (const [name, owner] of recovery) {

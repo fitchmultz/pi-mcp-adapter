@@ -410,8 +410,8 @@ class Loader implements ToolLoader {
   }
 
   private hasWrongSavedOwner(name: string, server: string): boolean {
-    const owner = this.dependencies.savedToolNames?.get(name);
-    return owner !== undefined && owner !== server;
+    const saved = this.dependencies.savedToolNames;
+    return saved?.has(name) === true && saved.get(name) !== server;
   }
 
   /** Freezing catalog updates must not preserve the previous branch's owner of a saved name. */

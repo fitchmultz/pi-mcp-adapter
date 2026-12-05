@@ -672,6 +672,93 @@ describe("Pi host parity (MCP-212)", () => {
       },
     );
 
+    it.each([
+      {
+        scenario: "a pre-journal server-prefixed tool with a cached lookalike",
+        ambiguous: false,
+      },
+      {
+        scenario: "a pre-journal ambiguous tool with a cached lookalike",
+        ambiguous: true,
+      },
+    ])(
+      "keeps a cached lookalike off a declared-only saved name for $scenario",
+      async ({ ambiguous }) => {
+        const { project } = createWorkspace();
+        const host = await createLifecycleHost();
+        const definition = {
+          command: process.execPath,
+          args: [resolve("__tests__/fixtures/tools-only-server.mjs")],
+          cwd: project,
+        };
+        const competingServer = ambiguous ? collision : "other";
+        const name = formatToolName("noop", server, ambiguous ? "mcp" : "server");
+        const cachedToolName = ambiguous ? "noop" : name;
+        const otherName = disambiguateToolName(name, `${competingServer}\0${cachedToolName}`);
+        const runtime = new McpHostRuntime(host.api, {
+          config: {
+            settings: { toolPrefix: ambiguous ? "mcp" : "server" },
+            mcpServers: {
+              [server]: definition,
+              [competingServer]: ambiguous ? definition : { ...definition, toolPrefix: "none" },
+            },
+          },
+        });
+        runtime.install();
+        const manager = SessionManager.inMemory(project);
+        manager.appendMessage({
+          role: "system",
+          content: "",
+          timestamp: 1,
+          toolsAdded: [{ name, description: "Saved tool", parameters: { type: "object" } }],
+        });
+        expect(
+          saveMetadataCache({
+            version: 2,
+            servers: {
+              [competingServer]: {
+                configHash: computeServerHash(
+                  ambiguous ? definition : { ...definition, toolPrefix: "none" },
+                ),
+                cachedAt: Date.now(),
+                tools: serializeTools([
+                  { name: cachedToolName, inputSchema: { type: "object", properties: {} } },
+                ]),
+                resources: [],
+                prompts: [],
+              },
+            },
+          }),
+        ).toBe("saved");
+        const context = { cwd: project, sessionManager: manager, getPendingMcpTools: () => [] };
+        const visibleNames = () =>
+          host.api
+            .getAllTools()
+            .filter(({ exposure }) => exposure !== "hidden")
+            .map((tool) => tool.name);
+        try {
+          await host.handlers.get("session_start")({}, context);
+          expect(visibleNames().filter((tool) => tool === name || tool === otherName)).toEqual([
+            otherName,
+          ]);
+          await host.handlers.emitBeforeAgentStart(context);
+          const state = requireValue(runtime.state);
+          expect(host.errors).toEqual([]);
+          expect([...state.manager.getAllConnections().keys()]).toEqual(ambiguous ? [] : [server]);
+          expect(visibleNames().includes(name)).toBe(!ambiguous);
+          expect(visibleNames()).toContain(otherName);
+          const calls = ambiguous ? [] : [[name, server] as const];
+          for (const [tool, owner] of calls) {
+            expect((await host.tool(tool).execute("owner-check", {})).details).toMatchObject({
+              server: owner,
+            });
+          }
+        } finally {
+          await host.dispose();
+        }
+      },
+    );
+
     it.runIf("acquireWorkingSession" in AgentSession.prototype).each([
       { scenario: "restores a server-prefixed tool without its cache", navigate: false },
       {

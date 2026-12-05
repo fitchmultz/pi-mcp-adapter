@@ -42,7 +42,7 @@ export type LoaderDependencies = {
   syncWorkingDirectory?: McpAdapterHost["syncWorkingDirectory"] | undefined;
   /** Whether the current branch's recorded tool loadout ends with this tool removed. */
   removedOnBranch?: ((name: string) => boolean) | undefined;
-  readonly savedToolNames?: ReadonlyMap<string, string> | undefined;
+  readonly savedToolNames?: ReadonlyMap<string, string | null> | undefined;
 };
 
 function cachedServerMetadata(
@@ -285,7 +285,7 @@ function uniqueCatalogName(
 function reserveCatalogNames(
   specs: readonly CatalogTool[],
   blocked: Set<string>,
-  savedToolNames: ReadonlyMap<string, string> | undefined,
+  savedToolNames: ReadonlyMap<string, string | null> | undefined,
 ): Map<CatalogTool, string> {
   const reserved = new Map<CatalogTool, string>();
   if (savedToolNames === undefined || savedToolNames.size === 0) {
@@ -319,7 +319,7 @@ function reserveCatalogNames(
 export function resolveCatalogNames(
   specs: readonly CatalogTool[],
   foreignNames: ReadonlySet<string>,
-  savedToolNames?: ReadonlyMap<string, string>,
+  savedToolNames?: ReadonlyMap<string, string | null>,
 ): CatalogTool[] {
   const blocked = new Set<string>([...RESERVED_TOOL_NAMES, ...foreignNames]);
   const reserved = reserveCatalogNames(specs, blocked, savedToolNames);
