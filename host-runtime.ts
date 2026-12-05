@@ -274,9 +274,11 @@ export class McpHostRuntime implements McpAdapterHost {
     if (!supportsWorkingSessionSave(pi)) {
       return;
     }
-    pi.on("working_session_save", (event) => {
-      const ws = this.services?.workingSession;
-      if (ws) {
+    pi.on("working_session_save", (event, ctx) => {
+      const services = this.services;
+      if (services) {
+        const ws = services.workingSession;
+        ws.saveToolOwners(event, ctx.sessionManager, this.pi, services.toolLoader);
         return ws.handleSave(event, ws.collectBlockers(this.state, this.oauthRuntime), (actions) =>
           this.flushDeferredToolSurface(actions),
         );
@@ -387,6 +389,9 @@ export class McpHostRuntime implements McpAdapterHost {
     this.pi.on("before_agent_start", async (event, ctx) => {
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       await this.ensureBeforeAgentSession(ctx);
+      if (this.envRaw !== "__none__") {
+        await this.services?.workingSession.recoverSavedMcpTools(this.state, ctx);
+      }
       this.services?.serversPrompt.applyBeforeAgentStart(event, {
         state: this.state,
         fallbackConfig: this.config,

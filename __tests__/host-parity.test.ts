@@ -33,6 +33,7 @@ import {
   writeDirectToolsConfig,
 } from "../config.ts";
 import { computeServerHash, saveMetadataCache, serializeTools } from "../metadata-cache.ts";
+import { formatToolName } from "../tool-names.ts";
 import type { UiServerHandle } from "../ui-server-contracts.ts";
 import { createLifecycleHost, requireValue } from "./fixtures/extension-lifecycle.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
@@ -366,6 +367,192 @@ describe("Pi host parity (MCP-212)", () => {
     }
   });
 
+  describe("saved MCP tool recovery", () => {
+    const ownerType = "mcp-adapter:saved-tool-owners/v1";
+    const server = "saved-tools";
+    const collision = "saved_tools";
+    const called = "mcp__saved_tools__probe";
+    const uncalled = "mcp__saved_tools__advance";
+    const longServer = "saved-" + "long".repeat(14);
+    const truncated = formatToolName("probe", longServer, "mcp");
+
+    function recordDirectResult(manager: SessionManager): void {
+      manager.appendMessage({
+        role: "assistant",
+        content: [{ type: "toolCall", name: called, id: "direct-call", arguments: {} }],
+        api: "openai-completions",
+        provider: "fixture",
+        model: "fixture",
+        stopReason: "toolUse",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        timestamp: 1,
+      });
+      manager.appendMessage({
+        role: "toolResult",
+        toolCallId: "direct-call",
+        toolName: called,
+        isError: false,
+        content: [{ type: "text", text: "probe 0" }],
+        details: { server, tool: "probe", mcpResult: { content: [] } },
+        timestamp: 2,
+      });
+    }
+
+    function recordSavedOwner(manager: SessionManager): void {
+      manager.appendCustomEntry(ownerType, [{ name: uncalled, server }]);
+    }
+
+    it.each<{
+      scenario: string;
+      pending: string[];
+      target?: string;
+      other?: "enabled" | "disabled";
+      branch?: (manager: SessionManager) => void;
+      oldCache?: boolean;
+      skipConnect?: boolean;
+    }>([
+      {
+        scenario: "cold legacy tools, called and uncalled",
+        pending: [called, uncalled],
+        branch: recordDirectResult,
+      },
+      { scenario: "a disabled colliding server", pending: [uncalled], other: "disabled" },
+      {
+        scenario: "a saved owner with a colliding prefix and changed args",
+        pending: [uncalled],
+        other: "enabled",
+        branch: recordSavedOwner,
+        oldCache: true,
+      },
+      {
+        scenario: "a matching legacy result with a colliding prefix",
+        pending: [called],
+        other: "enabled",
+        branch: recordDirectResult,
+      },
+      {
+        scenario: "an ambiguous prefix with no owner",
+        pending: [uncalled],
+        other: "enabled",
+        skipConnect: true,
+      },
+      {
+        scenario: "a later tool declaration invalidating the old owner",
+        pending: [uncalled],
+        other: "enabled",
+        skipConnect: true,
+        branch: (manager) => {
+          recordSavedOwner(manager);
+          manager.appendMessage({
+            role: "system",
+            content: "",
+            timestamp: 3,
+            toolsAdded: [
+              { name: uncalled, description: "Advance", parameters: { type: "object" } },
+            ],
+          });
+        },
+      },
+      { scenario: "a provider-truncated name", pending: [truncated], target: longServer },
+      {
+        scenario: "explicitly deselected tools",
+        pending: [],
+        skipConnect: true,
+        branch: (manager) => {
+          recordSavedOwner(manager);
+          manager.appendMessage({
+            role: "system",
+            content: "",
+            timestamp: 3,
+            toolsRemoved: [{ name: uncalled }],
+          });
+        },
+      },
+    ])("handles $scenario before the prompt", async (test) => {
+      const { root, agentDir, project } = createWorkspace();
+      const host = await createLifecycleHost();
+      const definition = {
+        command: process.execPath,
+        args: [
+          resolve("__tests__/fixtures/search-catalog-server.mjs"),
+          join(root, "phase"),
+          join(root, "calls"),
+        ],
+      };
+      const target = test.target ?? server;
+      const runtime = new McpHostRuntime(host.api, {
+        config: {
+          mcpServers: {
+            [target]: definition,
+            unrelated: definition,
+            ...(test.other !== undefined
+              ? { [collision]: { ...definition, disabled: test.other === "disabled" } }
+              : {}),
+          },
+        },
+      });
+      runtime.install();
+
+      const manager = SessionManager.inMemory(project);
+      test.branch?.(manager);
+      if (test.oldCache === true) {
+        saveMetadataCache(
+          {
+            version: 1,
+            servers: {
+              [server]: {
+                configHash: computeServerHash({ ...definition, args: ["old-args"] }),
+                cachedAt: Date.now(),
+                tools: [{ name: "advance", inputSchema: { type: "object" } }],
+                resources: [],
+              },
+            },
+          },
+          true,
+        );
+      }
+      expect(existsSync(join(agentDir, "fitch-mcp-adapter", "mcp-cache.json"))).toBe(
+        test.oldCache === true,
+      );
+
+      try {
+        // Official Pi runs the same event; supply the extra context field from Fitch Pi.
+        const context = {
+          cwd: project,
+          sessionManager: manager,
+          getPendingMcpTools: () => test.pending,
+        };
+        await host.handlers.get("session_start")({}, context);
+        const state = requireValue(runtime.state);
+        expect([...state.manager.getAllConnections().keys()]).toEqual([]);
+        const select = () =>
+          host.api
+            .getAllTools()
+            .map(({ name }) => name)
+            .filter((name) => test.pending.includes(name));
+        expect(select()).toEqual([]);
+        const branch = vi.spyOn(manager, "getBranch");
+
+        await host.handlers.emitBeforeAgentStart(context);
+        expect(host.errors).toEqual([]);
+        expect([...state.manager.getAllConnections().keys()]).toEqual(
+          test.skipConnect === true ? [] : [target],
+        );
+        expect(select().sort()).toEqual(test.skipConnect === true ? [] : [...test.pending].sort());
+        expect(branch).toHaveBeenCalledTimes(test.pending.length === 0 ? 0 : 1);
+      } finally {
+        await host.dispose();
+      }
+    });
+  });
+
   it("defers tool-surface mutations during working_session_save and reports active blockers truthfully", async () => {
     const { project } = createWorkspace();
     const fixtureServer = resolve("__tests__/fixtures/tools-only-server.mjs");
@@ -405,15 +592,33 @@ describe("Pi host parity (MCP-212)", () => {
       );
       const state = requireValue(runtime.state);
       const connection = requireValue(state.manager.getConnection("demo"));
+      const manager = SessionManager.inMemory(project);
+      const saveContext = { ...fixture.context, sessionManager: manager };
+      const ownerEntries = () =>
+        manager
+          .getBranch()
+          .flatMap((entry) =>
+            entry.type === "custom" && entry.customType === "mcp-adapter:saved-tool-owners/v1"
+              ? [entry.data]
+              : [],
+          );
+      const appendEntry = (type: string, data: unknown) => manager.appendCustomEntry(type, data);
 
       // Idle save reports no blockers.
       const idleHold = new AbortController();
       expect(
         await onSave(
-          { type: "working_session_save", boundary: "settled", signal: idleHold.signal },
-          fixture.context,
+          {
+            type: "working_session_save",
+            boundary: "settled",
+            signal: idleHold.signal,
+            appendEntry,
+          },
+          saveContext,
         ),
       ).toEqual({ blockers: [] });
+      const savedNoop = [{ name: "mcp__demo__noop", server: "demo" }];
+      expect(ownerEntries()).toEqual([savedNoop]);
 
       // Tool-surface and prompt-command updates while saving are deferred until the hold signal aborts.
       registerToolSpy.mockClear();
@@ -445,6 +650,27 @@ describe("Pi host parity (MCP-212)", () => {
       );
       expect(addedPromptCall?.[1].description).toContain("Added prompt during save");
       expect(fixture.api.getActiveTools()).toContain("mcp__demo__added");
+
+      for (let save = 0; save < 2; save++) {
+        const nextHold = new AbortController();
+        try {
+          await onSave(
+            {
+              type: "working_session_save",
+              boundary: "settled",
+              signal: nextHold.signal,
+              appendEntry,
+            },
+            saveContext,
+          );
+          expect(ownerEntries()).toEqual([
+            savedNoop,
+            [{ name: "mcp__demo__added", server: "demo" }],
+          ]);
+        } finally {
+          nextHold.abort();
+        }
+      }
 
       // Active in-flight requests and scripts are reported as blockers.
       state.manager.incrementInFlight(connection);

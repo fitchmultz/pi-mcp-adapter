@@ -63,7 +63,7 @@ type DeferredBranchManager = {
   getBranch: (fromId?: string, options?: { images: "defer" }) => SessionEntry[];
 };
 
-function getDeferredBranch(manager: DeferredBranchManager): SessionEntry[] {
+export function getDeferredBranch(manager: DeferredBranchManager): SessionEntry[] {
   return manager.getBranch(undefined, { images: "defer" });
 }
 
