@@ -11,7 +11,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
 import {
+  AgentSession,
   createAgentSession,
   createMcpExtension,
   DefaultResourceLoader,
@@ -20,6 +22,7 @@ import {
   SessionManager,
   SettingsManager,
   type ExtensionAPI,
+  type ExtensionContext,
   type ExtensionError,
 } from "@earendil-works/pi-coding-agent";
 import { ProcessTerminal, Text, TuiMainScreen } from "@earendil-works/pi-tui";
@@ -32,8 +35,9 @@ import {
   getProjectPiConfigPath,
   writeDirectToolsConfig,
 } from "../config.ts";
+import { lazyConnect } from "../init-status.ts";
 import { computeServerHash, saveMetadataCache, serializeTools } from "../metadata-cache.ts";
-import { formatToolName } from "../tool-names.ts";
+import { disambiguateToolName, formatToolName } from "../tool-names.ts";
 import type { UiServerHandle } from "../ui-server-contracts.ts";
 import { createLifecycleHost, requireValue } from "./fixtures/extension-lifecycle.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
@@ -376,7 +380,7 @@ describe("Pi host parity (MCP-212)", () => {
     const longServer = "saved-" + "long".repeat(14);
     const truncated = formatToolName("probe", longServer, "mcp");
 
-    function recordDirectResult(manager: SessionManager): void {
+    function recordDirectResult(manager: SessionManager, owner = server): void {
       manager.appendMessage({
         role: "assistant",
         content: [{ type: "toolCall", name: called, id: "direct-call", arguments: {} }],
@@ -400,7 +404,7 @@ describe("Pi host parity (MCP-212)", () => {
         toolName: called,
         isError: false,
         content: [{ type: "text", text: "probe 0" }],
-        details: { server, tool: "probe", mcpResult: { content: [] } },
+        details: { server: owner, tool: "probe", mcpResult: { content: [] } },
         timestamp: 2,
       });
     }
@@ -414,6 +418,7 @@ describe("Pi host parity (MCP-212)", () => {
       pending: string[];
       target?: string;
       other?: "enabled" | "disabled";
+      disabledOwner?: boolean;
       branch?: (manager: SessionManager) => void;
       oldCache?: boolean;
       skipConnect?: boolean;
@@ -424,6 +429,25 @@ describe("Pi host parity (MCP-212)", () => {
         branch: recordDirectResult,
       },
       { scenario: "a disabled colliding server", pending: [uncalled], other: "disabled" },
+      {
+        scenario: "a disabled saved owner with an enabled colliding server",
+        pending: [uncalled],
+        other: "enabled",
+        disabledOwner: true,
+        branch: recordSavedOwner,
+        skipConnect: true,
+      },
+      {
+        scenario: "conflicting recorded owners with one enabled colliding server",
+        pending: [called],
+        other: "enabled",
+        disabledOwner: true,
+        branch: (manager) => {
+          recordDirectResult(manager);
+          recordDirectResult(manager, collision);
+        },
+        skipConnect: true,
+      },
       {
         scenario: "a saved owner with a colliding prefix and changed args",
         pending: [uncalled],
@@ -490,7 +514,7 @@ describe("Pi host parity (MCP-212)", () => {
       const runtime = new McpHostRuntime(host.api, {
         config: {
           mcpServers: {
-            [target]: definition,
+            [target]: test.disabledOwner === true ? { ...definition, disabled: true } : definition,
             unrelated: definition,
             ...(test.other !== undefined
               ? { [collision]: { ...definition, disabled: test.other === "disabled" } }
@@ -546,9 +570,208 @@ describe("Pi host parity (MCP-212)", () => {
           test.skipConnect === true ? [] : [target],
         );
         expect(select().sort()).toEqual(test.skipConnect === true ? [] : [...test.pending].sort());
-        expect(branch).toHaveBeenCalledTimes(test.pending.length === 0 ? 0 : 1);
+        if (test.pending.length === 0) {
+          await host.handlers.emitBeforeAgentStart(context);
+        }
+        expect(branch).toHaveBeenCalledTimes(1);
       } finally {
         await host.dispose();
+      }
+    });
+
+    it.runIf("acquireWorkingSession" in AgentSession.prototype).each([
+      { scenario: "restores a server-prefixed tool without its cache", navigate: false },
+      { scenario: "restores a collision-resolved name on tree navigation", navigate: true },
+    ])("$scenario", async ({ navigate }) => {
+      const { root, agentDir, project } = createWorkspace();
+      const definition = {
+        command: process.execPath,
+        args: [resolve("__tests__/fixtures/tools-only-server.mjs")],
+      };
+      const cachePath = join(agentDir, "fitch-mcp-adapter", "mcp-cache.json");
+      const snapshotPath = join(root, "working-session.json");
+      const model: Model<"openai-completions"> = {
+        id: "fixture",
+        name: "fixture",
+        api: "openai-completions",
+        provider: "fixture",
+        baseUrl: "http://127.0.0.1:1",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 100_000,
+        maxTokens: 1_000,
+      };
+      const modelRuntime = await ModelRuntime.create({
+        authPath: join(agentDir, "auth.json"),
+        modelsPath: null,
+        allowModelNetwork: false,
+      });
+      modelRuntime.registerProvider(model.provider, {
+        baseUrl: model.baseUrl,
+        api: model.api,
+        apiKey: "fixture",
+        models: [model],
+      });
+      async function open(workingSession?: string) {
+        let runtime: McpHostRuntime | undefined;
+        const pending: string[][] = [];
+        const settingsManager = SettingsManager.inMemory();
+        const resourceLoader = new DefaultResourceLoader({
+          cwd: project,
+          agentDir,
+          settingsManager,
+          extensionFactories: [
+            (pi) => {
+              pi.on(
+                "before_agent_start",
+                (
+                  _event,
+                  ctx: ExtensionContext & {
+                    getPendingMcpTools?: () => readonly string[];
+                  },
+                ) => {
+                  pending.push([...(ctx.getPendingMcpTools?.() ?? [])]);
+                },
+              );
+              runtime = new McpHostRuntime(pi, {
+                config: {
+                  mcpServers: navigate
+                    ? { [server]: definition, [collision]: definition }
+                    : { [server]: { ...definition, toolPrefix: "server" } },
+                },
+              });
+              runtime.install();
+            },
+          ],
+        });
+        await resourceLoader.reload();
+        const options = {
+          cwd: project,
+          agentDir,
+          settingsManager,
+          resourceLoader,
+          modelRuntime,
+          model,
+          noTools: "builtin" as const,
+          ...(workingSession === undefined
+            ? { sessionManager: SessionManager.inMemory(project) }
+            : { workingSession }),
+        };
+        const { session } = await createAgentSession(options);
+        const errors: ExtensionError[] = [];
+        await session.bindExtensions({ mode: "print", onError: (error) => errors.push(error) });
+        session.agent.streamFunction = () => {
+          const stream = createAssistantMessageEventStream();
+          stream.push({
+            type: "done",
+            reason: "stop",
+            message: {
+              role: "assistant",
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              timestamp: Date.now(),
+              content: [{ type: "text", text: "done" }],
+              stopReason: "stop",
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { ...model.cost, total: 0 },
+              },
+            },
+          });
+          return stream;
+        };
+        return {
+          session,
+          state: requireValue(requireValue(runtime).state),
+          pending,
+          errors,
+          dispose: async () => {
+            await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+            session.dispose();
+          },
+        };
+      }
+      async function capture(host: AgentSession): Promise<void> {
+        const native: Pick<AgentSession, "sessionManager"> & {
+          acquireWorkingSession?: () => Promise<{ state: unknown; release: () => Promise<void> }>;
+        } = host;
+        const hold = requireValue(await native.acquireWorkingSession?.());
+        try {
+          writeJson(snapshotPath, hold.state);
+        } finally {
+          await hold.release();
+        }
+      }
+      const base = formatToolName("noop", server, navigate ? "mcp" : "server");
+      const name = navigate ? disambiguateToolName(base, `${server}\0noop`) : base;
+      const initial = await open();
+      let savedLeaf: string;
+      let baseLeaf: string | undefined;
+      try {
+        const forkPoint = initial.session.sessionManager.appendCustomEntry("fork-point");
+        expect(await lazyConnect(initial.state, server)).toBe(true);
+        if (navigate) {
+          initial.session.setActiveToolsByName([base]);
+          await initial.session.prompt("Record the natural name before the collision.");
+          await capture(initial.session);
+          baseLeaf = requireValue(initial.session.sessionManager.getLeafId());
+          await initial.session.navigateTree(forkPoint);
+          await lazyConnect(initial.state, collision);
+        }
+        initial.session.setActiveToolsByName([name]);
+        if (!navigate) {
+          await capture(initial.session);
+        }
+        await initial.session.prompt("Record the selected tool.");
+        expect(initial.session.getActiveToolNames()).toContain(name);
+        await capture(initial.session);
+        savedLeaf = requireValue(initial.session.sessionManager.getLeafId());
+        if (navigate) {
+          await initial.session.navigateTree(forkPoint);
+          initial.session.setActiveToolsByName([]);
+          await capture(initial.session);
+        }
+        expect(initial.errors).toEqual([]);
+      } finally {
+        await initial.dispose();
+      }
+
+      rmSync(cachePath, { force: true });
+      const restored = await open(snapshotPath);
+      try {
+        expect(restored.state.manager.getConnection(server)).toBeUndefined();
+        if (navigate) {
+          await lazyConnect(restored.state, server);
+          await restored.session.navigateTree(savedLeaf);
+        }
+        const registered = restored.session.getAllTools().map((tool) => tool.name);
+        expect(registered.includes(base)).toBe(navigate);
+        expect(registered).not.toContain(name);
+        await restored.session.prompt("Restore the selected tool.");
+        expect(restored.pending).toEqual([navigate ? [name] : []]);
+        expect(restored.errors).toEqual([]);
+        expect(restored.state.manager.getConnection(server)?.status).toBe("connected");
+        expect(restored.state.manager.getConnection(collision)).toBeUndefined();
+        expect(restored.session.getActiveToolNames()).toContain(name);
+        expect(restored.session.getAllTools().find((tool) => tool.name === base)?.exposure).toBe(
+          navigate ? "hidden" : "deferred",
+        );
+        if (baseLeaf !== undefined) {
+          await restored.session.navigateTree(baseLeaf);
+          await restored.session.prompt("Restore the natural name on the earlier branch.");
+        }
+        expect(
+          restored.session.getActiveToolNames().filter((tool) => tool === base || tool === name),
+        ).toEqual([base]);
+        expect(restored.errors).toEqual([]);
+      } finally {
+        await restored.dispose();
       }
     });
   });
@@ -665,11 +888,28 @@ describe("Pi host parity (MCP-212)", () => {
           );
           expect(ownerEntries()).toEqual([
             savedNoop,
-            [{ name: "mcp__demo__added", server: "demo" }],
+            [...savedNoop, { name: "mcp__demo__added", server: "demo" }],
           ]);
         } finally {
           nextHold.abort();
         }
+      }
+
+      fixture.api.setActiveTools([]);
+      const emptyHold = new AbortController();
+      try {
+        await onSave(
+          {
+            type: "working_session_save",
+            boundary: "settled",
+            signal: emptyHold.signal,
+            appendEntry,
+          },
+          saveContext,
+        );
+        expect(ownerEntries().at(-1)).toEqual([]);
+      } finally {
+        emptyHold.abort();
       }
 
       // Active in-flight requests and scripts are reported as blockers.

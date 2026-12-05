@@ -533,11 +533,13 @@ export function createHostServices(input: {
   if (startupGatewayTool) {
     tools.adoptStartupGateway(startupGatewayTool, startupGatewayTool.description);
   }
+  const workingSession = new modules.workingSession.WorkingSessionCoordinator();
   const toolLoader = modules.toolLoader.createToolLoader(pi, {
     getState: () => session.currentState,
     getInitPromise: () => session.pendingInitialization,
     beforeExecute: options.beforeExecute,
     syncWorkingDirectory: (ctx) => host.syncWorkingDirectory(ctx),
+    savedToolNames: workingSession.savedToolNames,
     removedOnBranch: (name) => {
       const manager = getSessionManager();
       return manager !== undefined && modules.toolLoader.removedOnBranch(manager, name);
@@ -548,7 +550,6 @@ export function createHostServices(input: {
     () => session.currentState,
     (ctx) => host.syncWorkingDirectory(ctx),
   );
-  const workingSession = new modules.workingSession.WorkingSessionCoordinator();
   const skillsTracker = new modules.skillsStore.HostSkillsTracker();
   const serversPrompt = new modules.serversPrompt.McpServersPromptState();
   const directOverride = envRaw === "__none__" ? null : envDirectToolOverride;

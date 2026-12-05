@@ -351,6 +351,7 @@ export class McpHostRuntime implements McpAdapterHost {
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       this.sessionManager = ctx.sessionManager;
       this.toolSearchSettled = false;
+      this.services?.workingSession.restoreBranch();
       this.services?.serversPrompt.clearSurfaced();
       this.services?.skillsTracker.reset();
       this.settlePinsOrDefer();
@@ -375,6 +376,7 @@ export class McpHostRuntime implements McpAdapterHost {
     this.pi.on("session_tree", (_event, ctx) => {
       this.sessionManager = ctx.sessionManager;
       this.toolSearchSettled = false;
+      this.services?.workingSession.restoreBranch();
       this.services?.serversPrompt.clearSurfaced();
       this.settlePinsOrDefer();
       this.activateToolSearch();
@@ -389,8 +391,14 @@ export class McpHostRuntime implements McpAdapterHost {
     this.pi.on("before_agent_start", async (event, ctx) => {
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       await this.ensureBeforeAgentSession(ctx);
-      if (this.envRaw !== "__none__") {
-        await this.services?.workingSession.recoverSavedMcpTools(this.state, ctx);
+      const services = this.services;
+      if (this.envRaw !== "__none__" && services) {
+        await services.workingSession.recoverSavedMcpTools(this.state, ctx, {
+          pi: this.pi,
+          serverForTool: services.toolLoader.serverForTool,
+          syncToolSurface: () =>
+            this.directToolsFrozen ? this.syncDeferredCatalog() : this.syncToolSurface(),
+        });
       }
       this.services?.serversPrompt.applyBeforeAgentStart(event, {
         state: this.state,
@@ -462,7 +470,10 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private syncDeferredCatalog(): void {
-    this.services?.syncDeferredCatalog(
+    if (this.deferIfSaving("toolSync") || !this.services) {
+      return;
+    }
+    this.services.syncDeferredCatalog(
       this.state?.config ?? this.config,
       this.state?.metadataCacheEnabled ?? false,
     );

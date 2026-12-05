@@ -42,6 +42,7 @@ export type LoaderDependencies = {
   syncWorkingDirectory?: McpAdapterHost["syncWorkingDirectory"] | undefined;
   /** Whether the current branch's recorded tool loadout ends with this tool removed. */
   removedOnBranch?: ((name: string) => boolean) | undefined;
+  readonly savedToolNames?: ReadonlyMap<string, string> | undefined;
 };
 
 function cachedServerMetadata(
@@ -262,19 +263,49 @@ const RESERVED_TOOL_NAMES = new Set([
   "mcp",
 ]);
 
+function collisionName(item: CatalogTool, attempt = 0): string {
+  const identity = `${item.selection.server}\0${item.selection.tool}`;
+  return disambiguateToolName(item.name, attempt === 0 ? identity : `${identity}\0${attempt}`);
+}
+
 function uniqueCatalogName(
   item: CatalogTool,
   blocked: ReadonlySet<string>,
   assigned: ReadonlySet<string>,
 ): string {
-  const identity = `${item.selection.server}\0${item.selection.tool}`;
-  let candidate = disambiguateToolName(item.name, identity);
+  let candidate = collisionName(item);
   let attempt = 1;
   while (blocked.has(candidate) || assigned.has(candidate)) {
-    candidate = disambiguateToolName(item.name, `${identity}\0${attempt}`);
+    candidate = collisionName(item, attempt);
     attempt += 1;
   }
   return candidate;
+}
+
+function reserveCatalogNames(
+  specs: readonly CatalogTool[],
+  blocked: Set<string>,
+  savedToolNames: ReadonlyMap<string, string> | undefined,
+): Map<CatalogTool, string> {
+  const reserved = new Map<CatalogTool, string>();
+  if (savedToolNames === undefined || savedToolNames.size === 0) {
+    return reserved;
+  }
+  // Keep the branch's spelling when a colliding catalog is now missing or newly present.
+  for (const candidate of [(item: CatalogTool) => item.name, collisionName]) {
+    for (const item of specs) {
+      const name = candidate(item);
+      if (
+        !reserved.has(item) &&
+        !blocked.has(name) &&
+        savedToolNames.get(name) === item.selection.server
+      ) {
+        reserved.set(item, name);
+        blocked.add(name);
+      }
+    }
+  }
+  return reserved;
 }
 
 /**
@@ -284,11 +315,15 @@ function uniqueCatalogName(
 export function resolveCatalogNames(
   specs: readonly CatalogTool[],
   foreignNames: ReadonlySet<string>,
+  savedToolNames?: ReadonlyMap<string, string>,
 ): CatalogTool[] {
   const blocked = new Set<string>([...RESERVED_TOOL_NAMES, ...foreignNames]);
+  const reserved = reserveCatalogNames(specs, blocked, savedToolNames);
   const counts = new Map<string, number>();
-  for (const { name } of specs) {
-    counts.set(name, (counts.get(name) ?? 0) + 1);
+  for (const item of specs) {
+    if (!reserved.has(item)) {
+      counts.set(item.name, (counts.get(item.name) ?? 0) + 1);
+    }
   }
   const assigned = new Set<string>(
     specs
@@ -298,11 +333,12 @@ export function resolveCatalogNames(
   const resolved: CatalogTool[] = [];
   for (const item of specs) {
     const collides = blocked.has(item.name) || (counts.get(item.name) ?? 0) > 1;
-    if (!collides) {
+    const renamed =
+      reserved.get(item) ?? (collides ? uniqueCatalogName(item, blocked, assigned) : item.name);
+    if (renamed === item.name) {
       resolved.push(item);
       continue;
     }
-    const renamed = uniqueCatalogName(item, blocked, assigned);
     assigned.add(renamed);
     logger.debug(
       `MCP: disambiguated catalog tool "${item.selection.tool}" on ${item.selection.server} (${item.name} -> ${renamed})`,

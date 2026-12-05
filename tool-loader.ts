@@ -360,7 +360,7 @@ class Loader implements ToolLoader {
         .map((tool) => tool.name)
         .filter((name) => !this.ownedToolNames.has(name)),
     );
-    return resolveCatalogNames(specs, foreign);
+    return resolveCatalogNames(specs, foreign, this.dependencies.savedToolNames);
   }
 
   /**
