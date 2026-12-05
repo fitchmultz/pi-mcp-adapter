@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.82 - 2026-12-05
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix: auto-reconnect missing saved MCP tools on restored working sessions (MCP-231) (#327) ([7a6cb8d](https://github.com/fitchmultz/pi-mcp-adapter/commit/7a6cb8d58a9aacf5d9c3e09c96f6fce45fbc14d8))
+
+### What's Changed
+
+- fix: auto-reconnect missing saved MCP tools on restored working sessions (MCP-231) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/327
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.81...v8.0.82
+
 ## 8.0.81 - 2026-12-05
 
 <!-- npm-release:unreleased:start -->
