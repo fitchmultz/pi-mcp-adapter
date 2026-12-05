@@ -370,6 +370,7 @@ class ConnectionSetup {
         name,
         defaultCwd: factory.defaultCwd,
         signal,
+        watchBrowserOAuth: this.watchBrowserOAuth,
         ...command,
         // stderr is piped: removing --silent exposes the sign-in prompt only to diagnostics.
         args: this.watchBrowserOAuth

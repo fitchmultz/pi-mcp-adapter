@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -13,7 +14,12 @@ import {
   StdioDiagnostics,
 } from "../../connection-stdio.ts";
 import { McpServerManager } from "../../server-manager.ts";
-import { MachineHttpServer, machineJson } from "../fixtures/oauth-machine-wire.ts";
+import {
+  MachineHttpServer,
+  machineJson,
+  machineMessageSchema,
+  machineResult,
+} from "../fixtures/oauth-machine-wire.ts";
 
 const serverUrl = "https://mcp.example.test/mcp";
 const serverName = "remote-test";
@@ -26,11 +32,11 @@ const installedProxy = join(
   ".local/share/shared-mcp/node_modules/mcp-remote/dist/proxy.js",
 );
 const fixtureSource = `
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { setTimeout } from "node:timers/promises";
 
-writeFileSync(process.env.FIXTURE_PID, String(process.pid));
+appendFileSync(process.env.FIXTURE_PID, process.pid + "\\n");
 const args = process.argv.slice(2);
 writeFileSync(process.env.FIXTURE_ARGS, JSON.stringify(args));
 const remoteArgs = args.slice(args.indexOf("mcp-remote") + 1);
@@ -95,7 +101,9 @@ function signInError(reason: string): string {
 }
 
 async function expectReaped(pidFile: string): Promise<void> {
-  const pid = Number(await readFile(pidFile, "utf8"));
+  const pids = (await readFile(pidFile, "utf8")).trim().split("\n");
+  expect(pids).toHaveLength(1);
+  const pid = Number(pids[0]);
   expect(pid).toBeGreaterThan(0);
   expect(() => process.kill(pid, 0)).toThrow("ESRCH");
 }
@@ -106,10 +114,13 @@ async function expectAuthAbort(
   reason: string,
 ): Promise<number> {
   const started = performance.now();
-  await expect(manager.connect(serverName, definition, AbortSignal.timeout(2500))).rejects.toThrow(
-    signInError(reason),
-  );
+  const failure: unknown = await manager
+    .connect(serverName, definition, AbortSignal.timeout(2500))
+    .catch((error: unknown) => error);
   const elapsed = performance.now() - started;
+  assert(failure instanceof Error);
+  expect(failure.constructor.name).toBe("McpRemoteReauthenticationError");
+  expect(failure.message).toBe(signInError(reason));
   await expectReaped(pidFile);
   return elapsed;
 }
@@ -157,6 +168,23 @@ async function listenForOAuth() {
   const origin = await server.listen();
   cleanups.push(() => server.close());
   return { url: `${origin}/mcp`, requests };
+}
+
+async function installedProxyArgs(root: string, url: string): Promise<string[]> {
+  const preload = join(root, "no-browser.mjs");
+  // Keep the real proxy and OAuth stack, but never open the developer's browser.
+  await writeFile(
+    preload,
+    `
+import childProcess from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+appendFileSync(process.env.FIXTURE_PID, process.pid + "\\n");
+childProcess.spawn = () => { throw new Error("Browser helpers disabled in this test"); };
+syncBuiltinESMExports();
+`,
+  );
+  return ["--import", preload, installedProxy, url, "--silent", "--transport", "http-only"];
 }
 
 describe("mcp-remote OAuth during stdio connection", () => {
@@ -249,15 +277,17 @@ describe("mcp-remote OAuth during stdio connection", () => {
     expect(elapsed).toBeLessThan(2000);
   });
 
-  it("uses the OAuth warning and reaps the child when both the warning and prompt arrive in pieces", async () => {
+  it("aborts and reaps the auto probe when the OAuth warning and prompt arrive in pieces", async () => {
     const setupResult = await setup();
     const { definition } = setupResult;
     const elapsed = await expectAuthAbort(
       setupResult,
       {
         ...definition,
+        protocolVersion: "auto",
         env: {
           ...definition.env,
+          FIXTURE_LOG_ON: "server/discover",
           FIXTURE_LOG: JSON.stringify([
             invalidGrant.slice(0, 21),
             `${invalidGrant.slice(21)}\n${prompt.slice(0, 20)}`,
@@ -335,7 +365,7 @@ describe("mcp-remote OAuth during stdio connection", () => {
     { refresh: false, reason: "interactive sign-in requested" },
     { refresh: true, reason: "OAuth invalid_grant" },
   ])(
-    "fails fast with real mcp-remote and --silent (refresh token: $refresh)",
+    "fails fast with real mcp-remote and auto negotiation (refresh token: $refresh)",
     async ({ refresh, reason }) => {
       const { url, requests } = await listenForOAuth();
       const setupResult = await setup();
@@ -348,41 +378,67 @@ describe("mcp-remote OAuth during stdio connection", () => {
           ...(refresh ? { refresh_token: "rejected" } : { expires_at: 1 }),
         }),
       );
-      const preload = join(root, "no-browser.mjs");
-      // Keep the real proxy and OAuth stack, but never open the developer's browser.
-      await writeFile(
-        preload,
-        `
-import childProcess from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-writeFileSync(process.env.FIXTURE_PID, String(process.pid));
-childProcess.spawn = () => { throw new Error("Browser helpers disabled in this test"); };
-syncBuiltinESMExports();
-`,
-      );
       const elapsed = await expectAuthAbort(
         setupResult,
         {
           ...definition,
-          args: [
-            "--import",
-            preload,
-            installedProxy,
-            url,
-            "--silent",
-            "--auth-timeout",
-            "300",
-            "--transport",
-            "http-only",
-          ],
+          protocolVersion: "auto",
+          args: [...(await installedProxyArgs(root, url)), "--auth-timeout", "300"],
         },
         reason,
       );
       // The native stdio transport allows two seconds for EOF before sending SIGTERM.
-      expect(elapsed).toBeLessThan(4000);
+      expect(elapsed).toBeLessThan(3000);
       expect(requests).toContain("challenge");
       expect(requests.includes("refresh")).toBe(refresh);
+    },
+  );
+
+  it.skipIf(!existsSync(installedProxy)).each(["legacy", "modern"])(
+    "connects a healthy %s server through one real mcp-remote process with auto negotiation",
+    async (era) => {
+      const methods: string[] = [];
+      const server = new MachineHttpServer(async (req, res) => {
+        if (req.method !== "POST") {
+          res.writeHead(405).end();
+          return;
+        }
+        const message = machineMessageSchema.parse(await json(req));
+        methods.push(message.method);
+        if (!("id" in message)) {
+          res.writeHead(202).end();
+        } else if (message.method === "server/discover" && era === "legacy") {
+          machineJson(res, {
+            jsonrpc: "2.0",
+            id: message.id,
+            error: { code: -32601, message: "Method not found" },
+          });
+        } else {
+          machineJson(res, {
+            jsonrpc: "2.0",
+            id: message.id,
+            result: machineResult(message.method, "loopback", "ok"),
+          });
+        }
+      });
+      const origin = await server.listen();
+      cleanups.push(() => server.close());
+      const { definition, manager, pidFile, root } = await setup();
+      const args = await installedProxyArgs(root, `${origin}/mcp`);
+      const connection = await manager.connect(
+        serverName,
+        {
+          ...definition,
+          protocolVersion: "auto",
+          args: era === "modern" ? [...args, "--protocol", "auto"] : args,
+        },
+        AbortSignal.timeout(2500),
+      );
+      expect(connection.tools.map((tool) => tool.name)).toEqual(["echo"]);
+      expect(methods).toContain("server/discover");
+      expect(methods.includes("initialize")).toBe(era === "legacy");
+      await manager.closeAll();
+      await expectReaped(pidFile);
     },
   );
 });
