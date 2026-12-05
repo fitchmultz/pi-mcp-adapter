@@ -1,5 +1,53 @@
+import type { BeforeAgentStartEvent, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { abortable } from "./abort.ts";
+import { isStringArray } from "./config-validation.ts";
+import type { HostSession } from "./host-session.ts";
+import { lazyConnect } from "./init-status.ts";
 import { hasAnyPendingAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { McpExtensionState } from "./state.ts";
+import {
+  getServerToolPrefix,
+  matchesServerToolNamePrefix,
+  resolveToolPrefix,
+} from "./tool-names.ts";
+import { isServerDisabled } from "./types.ts";
+
+export async function recoverSavedMcpTools(
+  event: BeforeAgentStartEvent,
+  ctx: ExtensionContext,
+  session: HostSession,
+): Promise<void> {
+  if (!("pendingMcpTools" in event) || !isStringArray(event.pendingMcpTools)) {
+    return;
+  }
+  const pending = event.pendingMcpTools;
+  if (pending.length === 0) {
+    return;
+  }
+  const ready = await abortable(session.awaitReadyState(), ctx.signal);
+  if (!ready) {
+    return;
+  }
+  const { state } = ready;
+  const definitions = Object.entries(state.config.mcpServers).map(([server, definition]) => ({
+    server,
+    definition,
+    prefix: getServerToolPrefix(
+      server,
+      resolveToolPrefix(definition, state.config.settings?.toolPrefix),
+    ),
+  }));
+  const servers = new Set<string>();
+  for (const name of pending) {
+    const matches = definitions.filter(({ prefix }) => matchesServerToolNamePrefix(name, prefix));
+    const [match] = matches;
+    // A saved name alone cannot distinguish colliding server prefixes.
+    if (matches.length === 1 && match && !isServerDisabled(match.definition)) {
+      servers.add(match.server);
+    }
+  }
+  await Promise.all([...servers].map((server) => lazyConnect(state, server, ctx.signal)));
+}
 
 export interface WorkingSessionSaveEvent {
   readonly type: "working_session_save";

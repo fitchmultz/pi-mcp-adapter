@@ -33,6 +33,7 @@ import {
   writeDirectToolsConfig,
 } from "../config.ts";
 import { computeServerHash, saveMetadataCache, serializeTools } from "../metadata-cache.ts";
+import { formatToolName } from "../tool-names.ts";
 import type { UiServerHandle } from "../ui-server-contracts.ts";
 import { createLifecycleHost, requireValue } from "./fixtures/extension-lifecycle.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
@@ -468,6 +469,59 @@ describe("Pi host parity (MCP-212)", () => {
       await fixture.dispose();
     }
   });
+
+  it.each([
+    { savedServer: "saved-demo", other: "untouched", recovers: true },
+    { savedServer: `ops__billing_${"x".repeat(55)}`, other: "untouched", recovers: true },
+    { savedServer: `ops__billing_${"x".repeat(55)}`, other: "ops", recovers: false },
+  ])(
+    "discovers only an unambiguous cold lazy server for a saved selection: $savedServer / $other",
+    async ({ savedServer, other, recovers }) => {
+      const { project } = createWorkspace();
+      const fixture = await createTestExtensionContext("builtin");
+      const server = {
+        command: process.execPath,
+        args: [resolve("__tests__/fixtures/tools-only-server.mjs")],
+        lifecycle: "lazy" as const,
+      };
+      const runtime = new McpHostRuntime(fixture.api, {
+        config: {
+          mcpServers: { [savedServer]: server, [other]: server },
+          settings: { freezeDirectTools: true },
+        },
+      });
+      runtime.install();
+      try {
+        const handlers = requireValue(
+          fixture.resourceLoader.getExtensions().extensions[0],
+        ).handlers;
+        const ctx = { ...fixture.context, cwd: project };
+        await requireValue(handlers.get("session_start")?.[0])(
+          { type: "session_start", reason: "resume" },
+          ctx,
+        );
+        await waitFor(() => runtime.directToolsFrozen);
+        const state = requireValue(runtime.state);
+        const beforeRun = requireValue(handlers.get("before_agent_start")?.[0]);
+        const event = { type: "before_agent_start", messageType: "user", prompt: "Continue" };
+        await beforeRun(event, ctx);
+        expect(state.manager.getAllConnections().size).toBe(0);
+
+        const name = formatToolName("noop", savedServer, "mcp");
+        await beforeRun({ ...event, pendingMcpTools: [name] }, ctx);
+        expect([...state.manager.getAllConnections().keys()]).toEqual(
+          recovers ? [savedServer] : [],
+        );
+        expect(fixture.runner.getToolDefinition(name)?.exposure).toBe(
+          recovers ? "deferred" : undefined,
+        );
+        expect(fixture.api.getActiveTools()).not.toContain(name);
+      } finally {
+        await fixture.runner.emit({ type: "session_shutdown", reason: "quit" });
+        await fixture.dispose();
+      }
+    },
+  );
 
   it("walks up to the nearest project/git root, prefers explicit cwd files, and stops at .git and home boundaries", () => {
     const { root, home } = createWorkspace();

@@ -387,6 +387,9 @@ export class McpHostRuntime implements McpAdapterHost {
     this.pi.on("before_agent_start", async (event, ctx) => {
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       await this.ensureBeforeAgentSession(ctx);
+      if (this.services && this.envRaw !== "__none__") {
+        await this.modules?.workingSession.recoverSavedMcpTools(event, ctx, this.services.session);
+      }
       this.services?.serversPrompt.applyBeforeAgentStart(event, {
         state: this.state,
         fallbackConfig: this.config,
