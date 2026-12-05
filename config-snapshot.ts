@@ -15,10 +15,11 @@ import {
   addInheritedProvenance,
   addSourceServerProvenance,
   applySourceConfigTransforms,
-  extractServers,
+  extractImportedServers,
   loadImportedConfig,
   readConfigSourceWithDiagnostics,
   readValidatedConfigWithDiagnostics,
+  type ImportedConfig,
   type LoadedSourceConfig,
 } from "./config-imports.ts";
 import {
@@ -37,6 +38,7 @@ import {
   getPiGlobalWriteTarget,
   isProjectConfigSource,
 } from "./config-paths.ts";
+import { setGlobalServerDefinition } from "./config-server-scope.ts";
 import type {
   HostConfigDiscovery,
   ImportKind,
@@ -47,11 +49,6 @@ import type {
 import { isImportKind } from "./config-validation.ts";
 import type { ServerProvenance } from "./types.ts";
 
-interface CachedImportEntry {
-  readonly path: string;
-  readonly value: unknown;
-}
-
 export class ConfigReadCache implements ImportReader {
   private readonly cwd: string;
   private readonly includeProject: boolean;
@@ -59,7 +56,7 @@ export class ConfigReadCache implements ImportReader {
     string,
     { config: McpConfig | null; errors: McpConfigValidationError[] }
   >();
-  private readonly importsByKind = new Map<ImportKind, CachedImportEntry | null>();
+  private readonly importsByKind = new Map<ImportKind, ImportedConfig | null>();
 
   constructor(cwd: string, includeProject: boolean) {
     this.cwd = cwd;
@@ -79,7 +76,7 @@ export class ConfigReadCache implements ImportReader {
     return result;
   }
 
-  readImport(kind: ImportKind, warningPrefix?: string): CachedImportEntry | null {
+  readImport(kind: ImportKind, warningPrefix?: string): ImportedConfig | null {
     if (this.importsByKind.has(kind)) {
       return this.importsByKind.get(kind) ?? null;
     }
@@ -222,7 +219,7 @@ function loadDiscoveredHostLayer(
       continue;
     }
     const importErrors: McpConfigValidationError[] = [];
-    const servers = extractServers(imported.value, importKind, imported.path, importErrors);
+    const servers = extractImportedServers(imported, importKind, importErrors);
     if (provenance !== undefined) {
       for (const name of Object.keys(servers)) {
         provenance.set(name, { path: writePath, kind: "import", importKind });
@@ -304,7 +301,29 @@ interface LayerAccumulationState {
   readonly pruneOrphans: boolean;
   readonly collectProvenance: boolean;
   readonly cache: ConfigReadCache;
-  readonly readImport: (kind: ImportKind) => CachedImportEntry | null;
+  readonly readImport: (kind: ImportKind) => ImportedConfig | null;
+}
+
+function expandSourceImports(
+  source: ConfigSourceSpec,
+  config: McpConfig,
+  {
+    cwd,
+    includeProject,
+    readImport,
+  }: Pick<LayerAccumulationState, "cwd" | "includeProject" | "readImport">,
+): McpConfig {
+  const global = !isProjectConfigSource(source, cwd);
+  for (const definition of Object.values(config.mcpServers)) {
+    setGlobalServerDefinition(definition, global);
+  }
+  const expanded = expandImports(config, cwd, includeProject, readImport);
+  if (!global) {
+    for (const definition of Object.values(expanded.mcpServers)) {
+      setGlobalServerDefinition(definition, false);
+    }
+  }
+  return expanded;
 }
 
 function applySingleSourceLayer(source: ConfigSourceSpec, acc: LayerAccumulationState): McpConfig {
@@ -319,7 +338,7 @@ function applySingleSourceLayer(source: ConfigSourceSpec, acc: LayerAccumulation
   if (!loaded) {
     return acc.config;
   }
-  const expanded = expandImports(loaded.config, acc.cwd, acc.includeProject, acc.readImport);
+  const expanded = expandSourceImports(source, loaded.config, acc);
   acc.allErrors.push(...(expanded.configErrors ?? []));
   updateNativePolicyTracking(acc.nativePolicies, source.id, {
     ...(loaded.nativePolicies ? { loadedPolicies: loaded.nativePolicies } : {}),
