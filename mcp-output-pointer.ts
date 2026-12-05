@@ -146,10 +146,12 @@ function parseJsonContainer(text: string): unknown {
   }
 }
 
-/**
- * Unwraps MCP protocol envelopes or JSON-encoded text strings before `fields` projection.
- */
-export function unwrapFieldSelectionTarget(value: unknown, hasPath: boolean): unknown {
+/** Prefer the payload unless a requested field is only on the root MCP envelope. */
+export function resolveFieldSelectionTarget(
+  value: unknown,
+  fields: readonly string[],
+  hasPath: boolean,
+): unknown {
   if (typeof value === "string") {
     return parseJsonContainer(value) ?? value;
   }
@@ -157,7 +159,21 @@ export function unwrapFieldSelectionTarget(value: unknown, hasPath: boolean): un
     return value;
   }
   const record = asObjectRecord(value);
-  return record === undefined ? value : unwrapRootEnvelopePayload(record);
+  if (record === undefined) {
+    return value;
+  }
+  const payload = unwrapRootEnvelopePayload(record);
+  const rows = isUnknownArray(payload) ? payload : [payload];
+  return fields.some(
+    (key) =>
+      Object.hasOwn(record, key) &&
+      !rows.some((row) => {
+        const body = asObjectRecord(row);
+        return body !== undefined && Object.hasOwn(body, key);
+      }),
+  )
+    ? record
+    : payload;
 }
 
 function unwrapRootEnvelopePayload(record: Record<string, unknown>): unknown {

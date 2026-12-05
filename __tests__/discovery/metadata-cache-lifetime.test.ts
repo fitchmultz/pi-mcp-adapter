@@ -23,6 +23,7 @@ import { resolveHostConfig } from "../../host-registered-servers.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 import {
   computeServerHash,
+  getMissingConfiguredDirectToolServers,
   getMetadataCachePath,
   isServerCacheValid,
   isServerCacheUsable,
@@ -59,28 +60,51 @@ afterEach(() => {
 });
 
 describe("metadata cache lifetime", () => {
-  it("rejects cached tools for relative stdio commands after the workspace or protocol changes", async () => {
+  it("reuses global stdio metadata across workspaces but isolates cwd-dependent and project servers", async () => {
     const host = await createTestExtensionContext();
     try {
-      const command = { command: "node", args: ["./server.mjs"] };
+      const configPath = join(root, "mcp.json");
+      const portable = { command: "npx", args: ["mcp-remote", "https://example.test/mcp", "8787"] };
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          mcpServers: { portable, relative: { command: "node", args: ["./server.mjs"] } },
+        }),
+      );
       const resolveServer = (cwd: string) => {
+        mkdirSync(cwd);
+        writeFileSync(
+          join(cwd, ".mcp.json"),
+          JSON.stringify({ mcpServers: { project: portable } }),
+        );
         const { config } = resolveHostConfig({
           pi: host.api,
-          ctx: { ...host.context, cwd },
-          options: {},
-          sessionConfig: { mcpServers: { demo: command } },
+          ctx: { ...host.context, cwd, isProjectTrusted: () => true },
+          options: { configPath },
+          sessionConfig: undefined,
         });
-        const server = config.mcpServers.demo;
-        assert.ok(server);
-        return server;
+        return config.mcpServers;
       };
       const a = resolveServer(join(root, "a"));
-      const cached = { ...entry(), configHash: computeServerHash(a) };
-      expect(isServerCacheUsable(cached, a)).toBe(true);
-      expect(isServerCacheUsable(cached, resolveServer(join(root, "b")))).toBe(false);
-      expect(isServerCacheUsable(cached, { ...a, cwd: join(root, "a") })).toBe(true);
+      const b = resolveServer(join(root, "b"));
+      for (const name of ["portable", "relative", "project"]) {
+        const original = a[name];
+        const other = b[name];
+        assert.ok(original && other);
+        const cached = { ...entry(), configHash: computeServerHash(original) };
+        expect(isServerCacheValid(cached, original)).toBe(true);
+        expect(isServerCacheUsable(cached, other)).toBe(name === "portable");
+        expect(isServerCacheValid(cached, other)).toBe(name === "portable");
+      }
+      assert.ok(a.relative);
+      const cached = { ...entry(), configHash: computeServerHash(a.relative) };
+      expect(isServerCacheUsable(cached, { ...a.relative, cwd: join(root, "a") })).toBe(true);
       expect(
-        isServerCacheUsable(cached, { ...a, cwd: join(root, "a"), protocolVersion: "auto" }),
+        isServerCacheUsable(cached, {
+          ...a.relative,
+          cwd: join(root, "a"),
+          protocolVersion: "auto",
+        }),
       ).toBe(false);
     } finally {
       await host.dispose();
@@ -123,6 +147,33 @@ describe("metadata cache lifetime", () => {
     };
     expect.soft(await resolveServer("http://127.0.0.1:1/mcp", false)).toBe(false);
     expect(await resolveServer("http://127.0.0.1:2/mcp", true)).toBe(true);
+  });
+
+  it("refreshes fresh legacy catalogs for configured pins while expired catalogs stay lazy", () => {
+    const configPath = join(root, "legacy-config.json");
+    const project = join(root, "project");
+    mkdirSync(project);
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        mcpServers: {
+          "remote-default": { url: "http://127.0.0.1:2/mcp", directTools: ["pinned"] },
+        },
+      }),
+    );
+    writeFileSync(getMetadataCachePath(), readFileSync(legacyCacheFixture));
+    const config = loadMcpConfig(configPath, project);
+    const remote = config.mcpServers["remote-default"];
+    const cache = loadMetadataCache();
+    const previous = cache?.servers["remote-default"];
+    assert.ok(cache && previous && remote);
+    expect(isServerCacheUsable(previous, remote)).toBe(true);
+    const freshLegacy = {
+      ...cache,
+      servers: { "remote-default": { ...previous, cachedAt: Date.now() } },
+    };
+    expect(getMissingConfiguredDirectToolServers(config, freshLegacy)).toEqual(["remote-default"]);
+    expect(getMissingConfiguredDirectToolServers(config, cache)).toEqual([]);
   });
 
   it.each([".mcp.json", ".pi/mcp.json", ".pi/fitch-mcp-adapter/mcp.json"])(

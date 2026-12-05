@@ -17,6 +17,7 @@ import {
 import { isAbortError } from "./runtime-owner.ts";
 import { isServerDisabled, isNonInteractiveOAuth, type ServerDefinition } from "./types.ts";
 import {
+  isCommandSecret,
   resolveServerUrl,
   resolveCommandSecretsRecord,
   resolveCommandSecret,
@@ -41,10 +42,6 @@ type HttpConnectionOptions = {
 
 type InteractiveAuthProvider = AuthProvider &
   Pick<McpOAuthProvider, "redirectUrl" | "clientMetadata">;
-
-function isCommandSecret(value: unknown): value is string {
-  return typeof value === "string" && value.startsWith("!") && !value.startsWith("!!");
-}
 
 async function resolveHttpRequestInit(
   definition: ServerDefinition,

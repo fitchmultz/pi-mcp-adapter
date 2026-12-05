@@ -1,12 +1,24 @@
+import { hash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import type { Stream } from "node:stream";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ServerConnection } from "./server-connection.ts";
 import type { ServerDefinition } from "./types.ts";
 import { parseInvocation } from "./npx-invocation.ts";
 import { resolveNpxBinary } from "./npx-resolver.ts";
-import { resolveConfigPath, resolveCommandSecretsRecord, sanitizeTerminalText } from "./utils.ts";
+import {
+  interpolateSecretExpression,
+  isCommandSecret,
+  resolveConfigPath,
+  resolveCommandSecretsRecord,
+  sanitizeTerminalText,
+} from "./utils.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
+import { isTokenExpired } from "./auth-record-types.ts";
 import { logger } from "./logger.ts";
+import { asObjectRecord } from "./mcp-output-values.ts";
 
 const MAX_CAPTURED_STDERR_BYTES = 8 * 1024;
 const MAX_CAPTURED_STDERR_LINES = 3;
@@ -94,6 +106,19 @@ function boundStderrLines(lines: readonly string[], maxBytes: number): string {
 }
 
 const MCP_REMOTE_TOKEN_PATTERN = /(?:^|[\\/])mcp-remote(?:@[^\\/]+)?(?:[\\/]|$)/;
+// Other flags may change the stored credential identity or start a new authorization flow.
+const MCP_REMOTE_AUTH_NEUTRAL_FLAGS = new Set([
+  "--allow-http",
+  "--debug",
+  "--silent",
+  "--ipv4",
+  "--transport",
+  "--protocol",
+  "--host",
+  "--bind-host",
+  "--callback-path",
+  "--auth-timeout",
+]);
 
 function parsePortNumber(value: string): number | undefined {
   if (!/^\d{1,5}$/.test(value)) {
@@ -107,10 +132,19 @@ export function extractStdioCallbackPort(
   command: string,
   args: readonly string[],
 ): number | undefined {
+  return parseStdioMcpRemoteCallback(command, args)?.port;
+}
+
+type McpRemoteCallback = { port: number; tokenUrl: string | undefined };
+
+export function parseStdioMcpRemoteCallback(
+  command: string,
+  args: readonly string[],
+): McpRemoteCallback | undefined {
   const invocation = parseInvocation(command, [...args]);
   if (invocation) {
     return MCP_REMOTE_TOKEN_PATTERN.test(invocation.binName ?? invocation.packageSpec)
-      ? parseMcpRemoteCallbackPort(invocation.extraArgs)
+      ? parseMcpRemoteCallback(invocation.extraArgs)
       : undefined;
   }
   const separatorIndex = args.indexOf("--");
@@ -118,27 +152,108 @@ export function extractStdioCallbackPort(
   const launcherIndex = searchTokens.findIndex((token) => MCP_REMOTE_TOKEN_PATTERN.test(token));
   return launcherIndex === -1
     ? undefined
-    : parseMcpRemoteCallbackPort(searchTokens.slice(launcherIndex + 1));
+    : parseMcpRemoteCallback(searchTokens.slice(launcherIndex + 1));
 }
 
-function parseMcpRemoteCallbackPort(args: readonly string[]): number | undefined {
+function parseMcpRemoteCallback(args: readonly string[]): McpRemoteCallback | undefined {
   // mcp-remote removes header options before reading args[0] (URL) and args[1] (port).
-  let hasUrl = false;
+  let url: string | undefined;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? "";
     if (arg === "--header" || arg === "--header-file") {
       index += 1;
       continue;
     }
-    if (hasUrl) {
-      return parsePortNumber(arg);
+    if (url !== undefined) {
+      const port = parsePortNumber(arg);
+      if (port === undefined) {
+        return undefined;
+      }
+      const defaultTokenKey = args.every(
+        (token) => !token.startsWith("-") || MCP_REMOTE_AUTH_NEUTRAL_FLAGS.has(token),
+      );
+      return { port, tokenUrl: defaultTokenKey ? url : undefined };
     }
     if (!/^https?:\/\//i.test(arg)) {
       return undefined;
     }
-    hasUrl = true;
+    url = arg;
   }
   return undefined;
+}
+
+function mcpRemoteConfigDir(env: ServerDefinition["env"]): string | undefined {
+  const override = env?.MCP_REMOTE_CONFIG_DIR;
+  if (isCommandSecret(override)) {
+    // A command secret is resolved by the transport, not executed twice to check the gate.
+    return undefined;
+  }
+  const dir =
+    override === undefined
+      ? process.env.MCP_REMOTE_CONFIG_DIR
+      : interpolateSecretExpression(override);
+  if (dir !== undefined && dir !== "") {
+    return dir;
+  }
+  return env?.HOME === undefined && env?.USERPROFILE === undefined
+    ? join(homedir(), ".mcp-auth")
+    : undefined;
+}
+
+function stdioWorkingDirectory(
+  definition: ServerDefinition,
+  defaultCwd: string | undefined,
+): string | undefined {
+  return resolveConfigPath(definition.cwd) ?? defaultCwd;
+}
+
+function isFreshMcpRemoteAccessToken(raw: unknown): boolean {
+  const tokens = asObjectRecord(raw);
+  if (
+    typeof tokens?.access_token !== "string" ||
+    tokens.access_token === "" ||
+    typeof tokens.token_type !== "string"
+  ) {
+    return false;
+  }
+  // mcp-remote's expires_at is in milliseconds, and it starts refreshing 60 seconds early.
+  // A failed refresh can start a browser login, so leave those attempts gated.
+  const expiry = tokens.expires_at;
+  if (expiry === undefined) {
+    return true;
+  }
+  if (typeof expiry !== "number" && typeof expiry !== "string") {
+    return false;
+  }
+  const expiresAt = Number(expiry);
+  return (
+    Number.isFinite(expiresAt) &&
+    !isTokenExpired({ expiresAt: expiresAt / 1000 }, Date.now() / 1000 + 60)
+  );
+}
+
+export async function hasMcpRemoteAccessToken(
+  url: string,
+  options: {
+    definition: ServerDefinition;
+    defaultCwd: string | undefined;
+    signal: AbortSignal | undefined;
+  },
+): Promise<boolean> {
+  const { definition, defaultCwd, signal } = options;
+  const dir = mcpRemoteConfigDir(definition.env);
+  if (dir === undefined) {
+    return false;
+  }
+  const cwd = stdioWorkingDirectory(definition, defaultCwd) ?? process.cwd();
+  // mcp-remote's v1 config store uses the MD5 of the exact URL for an uncustomized OAuth identity.
+  const path = resolve(cwd, dir, "mcp-remote-v1", `${hash("md5", url)}_tokens.json`);
+  try {
+    const raw: unknown = JSON.parse(await readFile(path, { encoding: "utf8", signal }));
+    return isFreshMcpRemoteAccessToken(raw);
+  } catch {
+    return false;
+  }
 }
 
 export function resolveConfiguredCallbackPort(definition: ServerDefinition): number | undefined {
@@ -307,7 +422,7 @@ export async function createStdioConnection(
   },
 ): Promise<ConnectionRuntime.StdioClientTransport> {
   throwIfAborted(options.signal);
-  const cwd = resolveConfigPath(definition.cwd) ?? options.defaultCwd;
+  const cwd = stdioWorkingDirectory(definition, options.defaultCwd);
   const transport = new runtime.StdioClientTransport({
     command: options.command,
     args: options.args,

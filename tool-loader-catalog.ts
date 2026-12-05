@@ -143,17 +143,21 @@ export function collectCatalog(
   cache: MetadataCache | null,
   env: string[] | null | undefined,
   getState: LoaderDependencies["getState"],
-): CatalogTool[] {
+): { specs: CatalogTool[]; pendingPinServers: Set<string> } {
+  const specs: CatalogTool[] = [];
+  const pendingPinServers = new Set<string>();
   if (env === null) {
-    return [];
+    return { specs, pendingPinServers };
   }
   const state = getState();
-  const specs: CatalogTool[] = [];
   for (const [server, definition] of Object.entries(config.mcpServers)) {
     if (isServerDisabled(definition)) {
       continue;
     }
     const { tools, allowPins } = serverMetadata(server, config, cache, state);
+    if (!allowPins) {
+      pendingPinServers.add(server);
+    }
     specs.push(
       ...collectServerCatalog({
         server,
@@ -166,7 +170,7 @@ export function collectCatalog(
       }),
     );
   }
-  return specs;
+  return { specs, pendingPinServers };
 }
 
 function nativeAnnotations(

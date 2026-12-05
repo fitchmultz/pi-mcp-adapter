@@ -457,7 +457,7 @@ async function rollbackCandidateBind(input: {
 function throwIfStrictAddressInUse(endpoint: CallbackEndpoint, error: unknown): void {
   if (endpoint.strictPort && isAddressInUse(error)) {
     throw new Error(
-      `OAuth callback port ${endpoint.requiredPort} is already in use (for example by another MCP OAuth sign-in or mcp-remote process sharing callbackPort ${endpoint.requiredPort}). Finish or stop the active process using port ${endpoint.requiredPort}, set MCP_OAUTH_CALLBACK_PORT / a distinct oauth.callbackPort when the OAuth client allows it, or free port ${endpoint.requiredPort}`,
+      `OAuth callback port ${endpoint.requiredPort} is already in use (for example by another MCP OAuth sign-in or mcp-remote process). Finish or stop the active process using port ${endpoint.requiredPort}, or use a different localhost port in oauth.redirectUri or MCP_OAUTH_CALLBACK_PORT when the OAuth client allows it.`,
       { cause: error },
     );
   }

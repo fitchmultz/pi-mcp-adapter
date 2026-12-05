@@ -45,6 +45,8 @@ import {
   attachStdioDiagnostics,
   createStdioConnection,
   extractStdioCallbackPort,
+  hasMcpRemoteAccessToken,
+  parseStdioMcpRemoteCallback,
   resolveStdioCommand,
   StdioDiagnostics,
 } from "./connection-stdio.ts";
@@ -186,14 +188,10 @@ export class ConnectionFactory {
   }
 
   private async withStdioCallbackPortGate<T>(
-    definition: ServerDefinition,
+    port: number | undefined,
     signal: AbortSignal | undefined,
     run: () => Promise<T>,
   ): Promise<T> {
-    const port =
-      typeof definition.command === "string" && definition.command.length > 0
-        ? extractStdioCallbackPort(definition.command, definition.args ?? [])
-        : undefined;
     if (port === undefined) {
       return run();
     }
@@ -225,9 +223,23 @@ export class ConnectionFactory {
     signal?: AbortSignal,
     requestSignal?: AbortSignal,
   ): Promise<ServerConnection> {
-    return this.withStdioCallbackPortGate(definition, signal, () =>
-      this.createUngated(name, definition, signal, requestSignal),
-    );
+    throwIfAborted(signal);
+    const callback =
+      typeof definition.command === "string"
+        ? parseStdioMcpRemoteCallback(definition.command, definition.args ?? [])
+        : undefined;
+    const run = () => this.createUngated(name, definition, signal, requestSignal);
+    if (
+      callback?.tokenUrl !== undefined &&
+      (await hasMcpRemoteAccessToken(callback.tokenUrl, {
+        definition,
+        defaultCwd: this.defaultCwd,
+        signal,
+      }))
+    ) {
+      return run();
+    }
+    return this.withStdioCallbackPortGate(callback?.port, signal, run);
   }
 
   private async createUngated(
