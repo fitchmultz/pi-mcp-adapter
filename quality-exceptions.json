@@ -262,7 +262,7 @@
       "type": "FunctionDeclaration",
       "name": "createStdioConnection"
     },
-    "path": ["body", "body", 6, "expression", "left"],
+    "path": ["body", "body", 5, "expression", "left"],
     "nodeType": "MemberExpression",
     "operation": "transport.onclose",
     "guards": []
