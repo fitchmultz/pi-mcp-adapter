@@ -105,7 +105,8 @@ function boundStderrLines(lines: readonly string[], maxBytes: number): string {
   return kept.reverse().join("\n");
 }
 
-const MCP_REMOTE_TOKEN_PATTERN = /(?:^|[\\/])mcp-remote(?:@[^\\/]+)?(?:[\\/]|$)/;
+const MCP_REMOTE_TOKEN_PATTERN = /(?:^|[\\/])mcp-remote(?:@[^\\/]+|\.(?:cmd|exe))?(?:[\\/]|$)/;
+const HTTP_URL_PREFIX = /^https?:\/\//i;
 // Other flags may change the stored credential identity or start a new authorization flow.
 const MCP_REMOTE_AUTH_NEUTRAL_FLAGS = new Set([
   "--allow-http",
@@ -118,6 +119,12 @@ const MCP_REMOTE_AUTH_NEUTRAL_FLAGS = new Set([
   "--bind-host",
   "--callback-path",
   "--auth-timeout",
+  "--connect-timeout",
+  "--body-timeout",
+  "--headers-timeout",
+  "--enable-proxy",
+  "--ping-interval",
+  "--keep-alive",
 ]);
 
 function parsePortNumber(value: string): number | undefined {
@@ -132,54 +139,97 @@ export function extractStdioCallbackPort(
   command: string,
   args: readonly string[],
 ): number | undefined {
-  return parseStdioMcpRemoteCallback(command, args)?.port;
+  return parseStdioMcpRemote(command, args)?.port;
 }
 
-type McpRemoteCallback = { port: number; tokenUrl: string | undefined };
+function isMcpRemoteLauncher(token: string): boolean {
+  return !HTTP_URL_PREFIX.test(token) && MCP_REMOTE_TOKEN_PATTERN.test(token);
+}
 
-export function parseStdioMcpRemoteCallback(
-  command: string,
-  args: readonly string[],
-): McpRemoteCallback | undefined {
+function mcpRemoteArgsStart(command: string, args: readonly string[]): number | undefined {
   const invocation = parseInvocation(command, [...args]);
   if (invocation) {
-    return MCP_REMOTE_TOKEN_PATTERN.test(invocation.binName ?? invocation.packageSpec)
-      ? parseMcpRemoteCallback(invocation.extraArgs)
-      : undefined;
-  }
-  const separatorIndex = args.indexOf("--");
-  const searchTokens = separatorIndex === -1 ? [command, ...args] : args.slice(separatorIndex + 1);
-  const launcherIndex = searchTokens.findIndex((token) => MCP_REMOTE_TOKEN_PATTERN.test(token));
-  return launcherIndex === -1
-    ? undefined
-    : parseMcpRemoteCallback(searchTokens.slice(launcherIndex + 1));
-}
-
-function parseMcpRemoteCallback(args: readonly string[]): McpRemoteCallback | undefined {
-  // mcp-remote removes header options before reading args[0] (URL) and args[1] (port).
-  let url: string | undefined;
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index] ?? "";
-    if (arg === "--header" || arg === "--header-file") {
-      index += 1;
-      continue;
-    }
-    if (url !== undefined) {
-      const port = parsePortNumber(arg);
-      if (port === undefined) {
-        return undefined;
-      }
-      const defaultTokenKey = args.every(
-        (token) => !token.startsWith("-") || MCP_REMOTE_AUTH_NEUTRAL_FLAGS.has(token),
-      );
-      return { port, tokenUrl: defaultTokenKey ? url : undefined };
-    }
-    if (!/^https?:\/\//i.test(arg)) {
+    const launcher = invocation.binName ?? invocation.packageSpec;
+    if (!isMcpRemoteLauncher(launcher)) {
       return undefined;
     }
-    url = arg;
+    // Search before the forwarded args so --package or a repeated token is not mistaken for the bin.
+    return args.lastIndexOf(launcher, args.length - invocation.extraArgs.length - 1) + 1;
   }
-  return undefined;
+  if (isMcpRemoteLauncher(command)) {
+    return 0;
+  }
+  const separator = args.indexOf("--");
+  const forwarded = args.findIndex((arg, index) => index > separator && isMcpRemoteLauncher(arg));
+  const launcher = forwarded === -1 ? args.findIndex(isMcpRemoteLauncher) : forwarded;
+  return launcher === -1 ? undefined : launcher + 1;
+}
+
+function isMcpRemoteHeaderFlag(arg: string): boolean {
+  return arg === "--header" || arg === "--header-file";
+}
+
+function withoutMcpRemoteHeaderArgs(args: readonly string[], start: number): string[] {
+  const remaining: string[] = [];
+  for (let index = start; index < args.length; index++) {
+    const arg = args[index] ?? "";
+    if (isMcpRemoteHeaderFlag(arg) && index + 1 < args.length) {
+      index += 1;
+    } else {
+      remaining.push(arg);
+    }
+  }
+  return remaining;
+}
+
+export type StdioMcpRemote = {
+  port: number | undefined;
+  tokenUrl: string | undefined;
+  browserOAuth: boolean;
+};
+
+export function parseStdioMcpRemote(
+  command: string,
+  args: readonly string[],
+): StdioMcpRemote | undefined {
+  const start = mcpRemoteArgsStart(command, args);
+  if (start === undefined) {
+    return undefined;
+  }
+  // mcp-remote removes header options before reading the URL, port and other flags.
+  const remoteArgs = withoutMcpRemoteHeaderArgs(args, start);
+  const [url, port] = remoteArgs;
+  if (url === undefined || !HTTP_URL_PREFIX.test(url) || !URL.canParse(url)) {
+    return undefined;
+  }
+  const defaultTokenKey =
+    remoteArgs.length === args.length - start &&
+    remoteArgs.every((arg) => !arg.startsWith("-") || MCP_REMOTE_AUTH_NEUTRAL_FLAGS.has(arg));
+  return {
+    port: parsePortNumber(port ?? ""),
+    tokenUrl: defaultTokenKey ? url : undefined,
+    browserOAuth:
+      !remoteArgs.includes("--device-code") && !remoteArgs.includes("--client-credentials"),
+  };
+}
+
+export function enableMcpRemoteAuthPrompt(command: string, args: string[]): string[] {
+  const start = mcpRemoteArgsStart(command, args);
+  if (start === undefined || !args.includes("--silent", start)) {
+    return args;
+  }
+  const result = args.slice(0, start);
+  for (let index = start; index < args.length; index++) {
+    const arg = args[index] ?? "";
+    if (arg !== "--silent") {
+      result.push(arg);
+      if (isMcpRemoteHeaderFlag(arg) && index + 1 < args.length) {
+        index += 1;
+        result.push(args[index] ?? "");
+      }
+    }
+  }
+  return result;
 }
 
 function mcpRemoteConfigDir(env: ServerDefinition["env"]): string | undefined {
@@ -273,13 +323,47 @@ export function resolveConfiguredCallbackPort(definition: ServerDefinition): num
     : undefined;
 }
 
+class McpRemoteReauthenticationError extends Error {
+  constructor(serverName: string, reason: string) {
+    super(
+      `MCP server "${serverName}" requires interactive OAuth sign-in via mcp-remote (${reason}); authenticate it interactively and reconnect.`,
+    );
+  }
+}
+
+const MCP_REMOTE_BROWSER_PROMPT = /^(?:\[\d+\] )?Please authorize this client by visiting:/;
+// Only the start of each line is needed; SDK warnings may end with an arbitrarily long response body.
+const MAX_AUTH_LINE_PREFIX = 256;
+
+function mcpRemoteAuthWarning(line: string): string | undefined {
+  const code =
+    /^\[mcp-sdk\] OAuth "(invalid_client|unauthorized_client|invalid_grant|invalid_dpop_proof)"/.exec(
+      line,
+    )?.[1];
+  if (code !== undefined) {
+    return `OAuth ${code}`;
+  }
+  return line.startsWith("[mcp-sdk] Could not refresh OAuth tokens;")
+    ? "could not refresh OAuth tokens"
+    : undefined;
+}
+
 export class StdioDiagnostics {
   private tail: Buffer = Buffer.alloc(0);
   private detachStream: (() => void) | undefined;
+  private mcpRemoteAuth:
+    | {
+        linePrefix: string;
+        warning?: string;
+        promptReason?: string;
+        onPrompt?: (reason: string) => void;
+      }
+    | undefined;
   readonly callbackPort: number | undefined;
 
-  constructor(callbackPort?: number) {
+  constructor(callbackPort?: number, scanForMcpRemoteAuth = false) {
     this.callbackPort = callbackPort;
+    this.mcpRemoteAuth = scanForMcpRemoteAuth ? { linePrefix: "" } : undefined;
   }
 
   attach(stream: Stream | null | undefined): void {
@@ -305,7 +389,59 @@ export class StdioDiagnostics {
   }
 
   append(chunk: Buffer | string): void {
+    this.scanAuthLines(chunk);
     this.tail = appendStderrTail(this.tail, chunk);
+  }
+
+  private scanAuthLines(chunk: Buffer | string): void {
+    const auth = this.mcpRemoteAuth;
+    if (!auth || auth.promptReason !== undefined) {
+      return;
+    }
+    const text = chunk.toString();
+    for (let start = 0; start < text.length;) {
+      const newline = text.indexOf("\n", start);
+      const end = newline === -1 ? text.length : newline;
+      auth.linePrefix += text.slice(
+        start,
+        Math.min(end, start + MAX_AUTH_LINE_PREFIX - auth.linePrefix.length),
+      );
+      if (newline === -1) {
+        break;
+      }
+      if (MCP_REMOTE_BROWSER_PROMPT.test(auth.linePrefix)) {
+        auth.promptReason = auth.warning ?? "interactive sign-in requested";
+        auth.onPrompt?.(auth.promptReason);
+        break;
+      }
+      // A sibling process may still provide a fresh token after this warning.
+      const warning = mcpRemoteAuthWarning(auth.linePrefix);
+      if (warning !== undefined) {
+        auth.warning = warning;
+      }
+      auth.linePrefix = "";
+      start = end + 1;
+    }
+  }
+
+  watchMcpRemoteAuth(serverName: string): AbortSignal | undefined {
+    const auth = this.mcpRemoteAuth;
+    if (!auth) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    const abort = (reason: string) =>
+      controller.abort(new McpRemoteReauthenticationError(serverName, reason));
+    if (auth.promptReason === undefined) {
+      auth.onPrompt = abort;
+    } else {
+      abort(auth.promptReason);
+    }
+    return controller.signal;
+  }
+
+  stopWatchingMcpRemoteAuth(): void {
+    this.mcpRemoteAuth = undefined;
   }
 
   getTail(): string {
@@ -325,6 +461,9 @@ export class StdioDiagnostics {
   }
 
   report(error: unknown): unknown {
+    if (error instanceof McpRemoteReauthenticationError) {
+      return error;
+    }
     const lines = this.tail
       .toString("utf8")
       .trim()

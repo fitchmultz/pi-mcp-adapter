@@ -44,11 +44,12 @@ import { createHttpConnection } from "./connection-http.ts";
 import {
   attachStdioDiagnostics,
   createStdioConnection,
-  extractStdioCallbackPort,
+  enableMcpRemoteAuthPrompt,
   hasMcpRemoteAccessToken,
-  parseStdioMcpRemoteCallback,
+  parseStdioMcpRemote,
   resolveStdioCommand,
   StdioDiagnostics,
+  type StdioMcpRemote,
 } from "./connection-stdio.ts";
 import { isResolvableNpxCommand } from "./npx-invocation.ts";
 import {
@@ -224,14 +225,15 @@ export class ConnectionFactory {
     requestSignal?: AbortSignal,
   ): Promise<ServerConnection> {
     throwIfAborted(signal);
-    const callback =
+    const mcpRemote =
       typeof definition.command === "string"
-        ? parseStdioMcpRemoteCallback(definition.command, definition.args ?? [])
+        ? parseStdioMcpRemote(definition.command, definition.args ?? [])
         : undefined;
-    const run = () => this.createUngated(name, definition, signal, requestSignal);
+    const run = () => this.createUngated({ name, definition, signal, requestSignal, mcpRemote });
     if (
-      callback?.tokenUrl !== undefined &&
-      (await hasMcpRemoteAccessToken(callback.tokenUrl, {
+      mcpRemote?.port !== undefined &&
+      mcpRemote.tokenUrl !== undefined &&
+      (await hasMcpRemoteAccessToken(mcpRemote.tokenUrl, {
         definition,
         defaultCwd: this.defaultCwd,
         signal,
@@ -239,15 +241,11 @@ export class ConnectionFactory {
     ) {
       return run();
     }
-    return this.withStdioCallbackPortGate(callback?.port, signal, run);
+    return this.withStdioCallbackPortGate(mcpRemote?.port, signal, run);
   }
 
-  private async createUngated(
-    name: string,
-    definition: ServerDefinition,
-    signal?: AbortSignal,
-    requestSignal?: AbortSignal,
-  ): Promise<ServerConnection> {
+  private async createUngated(options: ConnectionOptions): Promise<ServerConnection> {
+    const { name, definition, signal } = options;
     throwIfAborted(signal);
     validateServerProtocolConfig(definition);
     const runtime = await loadConnectionRuntime();
@@ -270,7 +268,7 @@ export class ConnectionFactory {
         ) !== undefined;
       assertSingleServerTransport(name, definition);
       const setup = new ConnectionSetup(
-        { factory: this, runtime, name, definition, signal, requestSignal, trace },
+        { ...options, factory: this, runtime, trace },
         client,
         implicitOAuth,
       );
@@ -298,13 +296,17 @@ export class ConnectionFactory {
   }
 }
 
-type SetupOptions = {
-  factory: ConnectionFactory;
-  runtime: typeof ConnectionRuntime;
+type ConnectionOptions = {
   name: string;
   definition: ServerDefinition;
   signal: AbortSignal | undefined;
   requestSignal: AbortSignal | undefined;
+  mcpRemote: StdioMcpRemote | undefined;
+};
+
+type SetupOptions = ConnectionOptions & {
+  factory: ConnectionFactory;
+  runtime: typeof ConnectionRuntime;
   trace: McpTraceObserver | undefined;
 };
 
@@ -329,6 +331,7 @@ class ConnectionSetup {
   private usedPrior: CachedPriorDiscovery | undefined;
   private bypassPrior = false;
   private readonly stderr: StdioDiagnostics;
+  private readonly watchBrowserOAuth: boolean;
 
   private readonly options: SetupOptions;
   private client: ManagedClient;
@@ -345,9 +348,9 @@ class ConnectionSetup {
       command: options.definition.command ?? "",
       args: options.definition.args ?? [],
     };
-    this.stderr = new StdioDiagnostics(
-      extractStdioCallbackPort(this.command.command, this.command.args),
-    );
+    this.watchBrowserOAuth =
+      options.mcpRemote?.browserOAuth === true && options.definition.debug !== true;
+    this.stderr = new StdioDiagnostics(options.mcpRemote?.port, this.watchBrowserOAuth);
   }
 
   resolveCommand(): Promise<StdioCommand> | undefined {
@@ -368,6 +371,10 @@ class ConnectionSetup {
         defaultCwd: factory.defaultCwd,
         signal,
         ...command,
+        // stderr is piped: removing --silent exposes the sign-in prompt only to diagnostics.
+        args: this.watchBrowserOAuth
+          ? enableMcpRemoteAuthPrompt(command.command, command.args)
+          : command.args,
       });
     } else if (hasServerUrl(definition)) {
       transport = await this.createHttp();
@@ -438,8 +445,9 @@ class ConnectionSetup {
     const baseOptions = factory.requestOptions(definition, requestSignal);
     const connectOptions: ConnectOptions | undefined =
       prior !== undefined ? { ...baseOptions, prior: toSdkPriorDiscovery(prior) } : baseOptions;
+    const handshakeSignal = combineAbortSignals(signal, this.stderr.watchMcpRemoteAuth(name));
     try {
-      await new ConnectionHandshake(this.client, transport, connectOptions, signal).run();
+      await new ConnectionHandshake(this.client, transport, connectOptions, handshakeSignal).run();
       return;
     } catch (error) {
       // Only handshake failures establish that HTTP is unsupported.
@@ -456,6 +464,8 @@ class ConnectionSetup {
       factory.priorDiscovery.invalidate(name);
       this.attempt = { ...this.attempt, transport: "legacy-sse" };
       return await this.replaceClient();
+    } finally {
+      this.stderr.stopWatchingMcpRemoteAuth();
     }
   }
 
