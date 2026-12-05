@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Resolve the execution directory only once per MCP invocation on Fitch Pi. Tool hooks and project reconciliation use the same directory even if the session switches directories mid-call.
+
 ## 8.0.76 - 2026-12-04
 
 <!-- npm-release:unreleased:start -->

@@ -442,6 +442,19 @@
     "guards": []
   },
   {
+    "id": "QX-032",
+    "file": "host-contract.ts",
+    "rule": "typescript/no-unsafe-type-assertion",
+    "scope": {
+      "type": "ExportNamedDeclaration",
+      "name": "withResolvedExecutionCwd"
+    },
+    "path": ["declaration", "body", "body", 3],
+    "nodeType": "ReturnStatement",
+    "operation": "return Object.defineProperties(\n    {},\n    {\n      ...Object.getOwnPropertyDescriptors(ctx),\n      cwd: { value: cwd, enumerable: true },\n      ...(\"executionCwd\" in ctx ? { executionCwd: { value: cwd, enumerable: true } } : {}),\n      isProjectTrusted: { value: () => projectTrusted, enumerable: true },\n      [executionCwdSnapshot]: { value: true, enumerable: true },\n    },\n  ) as T;",
+    "guards": []
+  },
+  {
     "id": "QX-7001",
     "file": "__tests__/catalog-metadata.test.ts",
     "rule": "unicorn/no-thenable",

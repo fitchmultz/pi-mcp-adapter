@@ -804,6 +804,7 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     let activeExecutionCwd = launchDir;
     let resolutions = 0;
     let cwdAtHook: string | undefined;
+    let executionCwdAtHook: unknown;
     let ownerApi: ExtensionAPI | undefined;
     const missingCwdMessage = `Execution directory no longer exists: ${projectB}`;
     const { session, runTool } = await createPiTestSession(root, sdkDir, {
@@ -823,8 +824,11 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
       },
       beforeExecute: async (id, ctx) => {
         if (id === "cwd-snapshot") {
-          cwdAtHook = ctx.cwd;
           activeExecutionCwd = projectB;
+          cwdAtHook = ctx.cwd;
+          if ("executionCwd" in ctx) {
+            executionCwdAtHook = ctx.executionCwd;
+          }
         }
       },
     });
@@ -842,19 +846,19 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
 
     const mcpTool = session.agent.state.tools.find((candidate) => candidate.name === "mcp");
     assert.ok(mcpTool);
-    const beforeSnapshot = resolutions;
     const gateway = session.extensionRunner.getToolDefinition("mcp");
     assert.ok(gateway);
-    const pending = gateway.execute(
+    const toolContext = session.extensionRunner.createToolContext("cwd-snapshot", undefined);
+    const beforeSnapshot = resolutions;
+    const snapshotStatus = await gateway.execute(
       "cwd-snapshot",
       { action: "status" },
       undefined,
       undefined,
-      session.extensionRunner.createToolContext("cwd-snapshot", undefined),
+      toolContext,
     );
-    activeExecutionCwd = projectB;
-    const snapshotStatus = await pending;
     expect(cwdAtHook).toBe(projectA);
+    expect(executionCwdAtHook).toBe("executionCwd" in toolContext ? projectA : undefined);
     expect.soft(resolutions - beforeSnapshot).toBe(1);
     expect.soft(textBlocks(snapshotStatus)).toContain("proj-a");
 
