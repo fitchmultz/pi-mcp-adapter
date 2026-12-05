@@ -23,6 +23,7 @@ import type {
   UiStreamListener,
   MetadataListChangedListener,
   ServerClosedListener,
+  ServerCloseReason,
 } from "./server-connection.ts";
 import { ConnectionLifecycle } from "./connection-lifecycle.ts";
 import { ConnectionFactory } from "./connection-factory.ts";
@@ -46,9 +47,9 @@ export class McpServerManager {
         publish: (connection) => this.callbacks.publish(connection),
         activate: (name, connection) => this.callbacks.activate(name, connection),
         cancelSkillDiscovery: (connection) => this.callbacks.cancelSkillDiscovery(connection),
-        close: (name) => {
+        close: (name, reason) => {
           this.callbacks.clearServer(name);
-          this.notifyServerClosed(name);
+          this.notifyServerClosed(name, reason);
         },
         closeAll: () => {
           this.callbacks.clear();
@@ -77,9 +78,9 @@ export class McpServerManager {
     this.lifecycle.onConnectionChange = listener;
   }
 
-  private notifyServerClosed(name?: string): void {
+  private notifyServerClosed(name?: string, reason?: ServerCloseReason): void {
     try {
-      this.serverClosedListener?.(name);
+      this.serverClosedListener?.(name, reason);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       const scope = name !== undefined && name !== "" ? ` for ${name}` : "";
@@ -289,8 +290,8 @@ export class McpServerManager {
     }
   }
 
-  async close(name: string): Promise<void> {
-    return this.lifecycle.close(name);
+  async close(name: string, reason?: ServerCloseReason): Promise<void> {
+    return this.lifecycle.close(name, reason);
   }
 
   async closeAll(): Promise<void> {

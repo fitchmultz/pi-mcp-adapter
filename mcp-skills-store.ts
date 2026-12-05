@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionContext, ResourcesDiscoverResult } from "@earendil-works/pi-coding-agent";
 import { logger } from "./logger.ts";
-import type { VerifiedSkillBundle } from "./mcp-skills.ts";
+import type { VerifiedServerSkillEntry, VerifiedSkillBundle } from "./mcp-skills.ts";
 import {
   createSkillsRuntimeId,
   getRuntimeSkillsDir,
@@ -32,14 +32,12 @@ interface StateSkillMaps {
   readonly runtimeId: string;
   readonly metadata: Map<string, SkillMetadata[]>;
   readonly paths: Map<string, string[]>;
-  readonly syncedBundles: Map<string, readonly VerifiedSkillBundle[]>;
-  readonly reloadedHashes: Map<string, string>;
+  readonly synced: Map<string, VerifiedServerSkillEntry>;
   prunedStaleRuntimes: boolean;
 }
 
 interface SessionSkillTrackers {
-  readonly syncedBundles: Map<string, readonly VerifiedSkillBundle[]>;
-  readonly reloadedHashes: Map<string, string>;
+  readonly synced: Map<string, VerifiedServerSkillEntry>;
   readonly fallbackMetadata: Map<string, SkillMetadata[]>;
   readonly fallbackPaths: Map<string, string[]>;
   readonly fallbackRuntimeId: string;
@@ -52,8 +50,7 @@ function getSkillMaps(state: McpExtensionState): StateSkillMaps {
   let tracker = sessionTrackers.get(state);
   if (!tracker) {
     tracker = {
-      syncedBundles: new Map(),
-      reloadedHashes: new Map(),
+      synced: new Map(),
       fallbackMetadata: new Map(),
       fallbackPaths: new Map(),
       fallbackRuntimeId: state.skillsRuntimeId ?? createSkillsRuntimeId(),
@@ -64,8 +61,7 @@ function getSkillMaps(state: McpExtensionState): StateSkillMaps {
     runtimeId: state.skillsRuntimeId ?? tracker.fallbackRuntimeId,
     metadata: state.skillMetadata ?? tracker.fallbackMetadata,
     paths: state.skillPaths ?? tracker.fallbackPaths,
-    syncedBundles: tracker.syncedBundles,
-    reloadedHashes: tracker.reloadedHashes,
+    synced: tracker.synced,
     prunedStaleRuntimes: prunedStates.has(state),
   };
 }
@@ -74,8 +70,7 @@ export function cleanupServerSkills(state: McpExtensionState, serverName: string
   const maps = getSkillMaps(state);
   maps.metadata.delete(serverName);
   maps.paths.delete(serverName);
-  maps.syncedBundles.delete(serverName);
-  maps.reloadedHashes.delete(serverName);
+  maps.synced.delete(serverName);
   try {
     safeRemovePath(getServerSkillsDir(maps.runtimeId, serverName), serverName);
   } catch (error: unknown) {
@@ -88,8 +83,7 @@ export function cleanupRuntimeSkills(state: McpExtensionState): void {
   const maps = getSkillMaps(state);
   maps.metadata.clear();
   maps.paths.clear();
-  maps.syncedBundles.clear();
-  maps.reloadedHashes.clear();
+  maps.synced.clear();
   try {
     safeRemovePath(getRuntimeSkillsDir(maps.runtimeId), maps.runtimeId);
   } catch (error: unknown) {
@@ -103,7 +97,7 @@ function isSyncedBundlesUnchanged(
   serverName: string,
   bundles: readonly VerifiedSkillBundle[],
 ): boolean {
-  const previous = maps.syncedBundles.get(serverName);
+  const previous = maps.synced.get(serverName)?.bundles;
   return previous !== undefined && (previous === bundles || isDeepStrictEqual(previous, bundles));
 }
 
@@ -111,7 +105,7 @@ function materializeAndStoreServerSkills(
   state: McpExtensionState,
   maps: StateSkillMaps,
   serverName: string,
-  bundles: readonly VerifiedSkillBundle[],
+  entry: VerifiedServerSkillEntry,
 ): void {
   if (!maps.prunedStaleRuntimes) {
     prunedStates.add(state);
@@ -120,7 +114,7 @@ function materializeAndStoreServerSkills(
   const materialized = materializeVerifiedSkills({
     runtimeId: maps.runtimeId,
     serverName,
-    bundles,
+    bundles: entry.bundles,
   });
   if (materialized.metadata.length === 0) {
     cleanupServerSkills(state, serverName);
@@ -128,7 +122,7 @@ function materializeAndStoreServerSkills(
   }
   maps.metadata.set(serverName, materialized.metadata);
   maps.paths.set(serverName, materialized.paths);
-  maps.syncedBundles.set(serverName, bundles);
+  maps.synced.set(serverName, entry);
 }
 
 function hasSkillStateToSync(
@@ -139,7 +133,7 @@ function hasSkillStateToSync(
   return (
     maps.metadata.has(serverName) ||
     maps.paths.has(serverName) ||
-    maps.syncedBundles.has(serverName) ||
+    maps.synced.has(serverName) ||
     // A refresh may keep already exposed files, but cannot republish them after disable.
     (connection.skillDiscoveryFailed === false &&
       (connection.verifiedSkillBundles?.length ?? 0) > 0)
@@ -150,43 +144,45 @@ function tryMaterializeServerSkills(
   state: McpExtensionState,
   maps: StateSkillMaps,
   serverName: string,
-  bundles: readonly VerifiedSkillBundle[],
-): boolean {
+  entry: VerifiedServerSkillEntry,
+): void {
   try {
-    materializeAndStoreServerSkills(state, maps, serverName, bundles);
-    return maps.paths.has(serverName);
+    materializeAndStoreServerSkills(state, maps, serverName, entry);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`MCP: failed to materialize skills for ${serverName}: ${message}`);
     cleanupServerSkills(state, serverName);
-    return false;
   }
 }
 
-export function getSyncedSkillBundles(
+export function getSyncedServerSkills(
   state: McpExtensionState,
-): ReadonlyMap<string, readonly VerifiedSkillBundle[]> {
-  return getSkillMaps(state).syncedBundles;
+): ReadonlyMap<string, VerifiedServerSkillEntry> {
+  return getSkillMaps(state).synced;
 }
 
 export function applyReloadedServerSkills(
   state: McpExtensionState,
   serverName: string,
-  configHash: string,
-  bundles: readonly VerifiedSkillBundle[],
+  entry: VerifiedServerSkillEntry,
 ): void {
-  const maps = getSkillMaps(state);
-  if (tryMaterializeServerSkills(state, maps, serverName, bundles)) {
-    maps.reloadedHashes.set(serverName, configHash);
+  tryMaterializeServerSkills(state, getSkillMaps(state), serverName, entry);
+}
+
+function computeSafeServerHash(definition: ServerEntry): string | undefined {
+  try {
+    return computeServerHash(definition);
+  } catch {
+    return undefined;
   }
 }
 
-function matchesReloadedConfigHash(definition: ServerEntry, expectedHash: string): boolean {
-  try {
-    return computeServerHash(definition) === expectedHash;
-  } catch {
-    return false;
-  }
+export function matchesServerSkillConfig(
+  definition: ServerEntry,
+  entry: VerifiedServerSkillEntry | undefined,
+): boolean {
+  const configHash = entry?.configHash;
+  return configHash !== undefined && computeSafeServerHash(definition) === configHash;
 }
 
 export function syncConnectedServerSkills(
@@ -207,30 +203,22 @@ export function syncConnectedServerSkills(
     connection.verifiedSkillBundles === undefined &&
     connection.skillDiscoveryFailed === undefined
   ) {
-    // Keep matching verified bundles carried across /reload while the new connection checks them.
-    if (!shouldKeepCarriedSkills(maps, serverName, connection.definition)) {
+    // Keep matching verified bundles while a replacement connection checks them.
+    if (!matchesServerSkillConfig(connection.definition, maps.synced.get(serverName))) {
       cleanupServerSkills(state, serverName);
     }
     return;
   }
-  maps.reloadedHashes.delete(serverName);
   if (bundles.length === 0) {
     cleanupServerSkills(state, serverName);
     return;
   }
+  const entry = { configHash: computeSafeServerHash(connection.definition), bundles };
   if (isSyncedBundlesUnchanged(maps, serverName, bundles)) {
+    maps.synced.set(serverName, entry);
     return;
   }
-  tryMaterializeServerSkills(state, maps, serverName, bundles);
-}
-
-function shouldKeepCarriedSkills(
-  maps: StateSkillMaps,
-  name: string,
-  definition: ServerEntry,
-): boolean {
-  const carriedHash = maps.reloadedHashes.get(name);
-  return carriedHash !== undefined && matchesReloadedConfigHash(definition, carriedHash);
+  tryMaterializeServerSkills(state, maps, serverName, entry);
 }
 
 function syncSingleServerSkillState(input: {
@@ -252,7 +240,7 @@ function syncSingleServerSkillState(input: {
     }
     return;
   }
-  if (!shouldKeepCarriedSkills(maps, name, definition)) {
+  if (!matchesServerSkillConfig(definition, maps.synced.get(name))) {
     cleanupServerSkills(state, name);
   }
 }

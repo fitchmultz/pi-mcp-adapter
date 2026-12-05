@@ -19,12 +19,12 @@ export interface VerifiedSkillBundle {
   readonly files: readonly VerifiedSkillFile[];
 }
 
-export interface ReloadedServerSkillEntry {
-  readonly configHash: string;
+export interface VerifiedServerSkillEntry {
+  readonly configHash: string | undefined;
   readonly bundles: readonly VerifiedSkillBundle[];
 }
 
-export type ReloadedServerSkills = ReadonlyMap<string, ReloadedServerSkillEntry>;
+export type ReloadedServerSkills = ReadonlyMap<string, VerifiedServerSkillEntry>;
 
 export interface SkillDiscoveryResult {
   readonly supported: boolean;

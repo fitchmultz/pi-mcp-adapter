@@ -50,4 +50,5 @@ export type UiStreamListener = (
   notification: ServerStreamResultPatchNotification["params"],
 ) => void;
 export type MetadataListChangedListener = (serverName: string, reason: string) => void;
-export type ServerClosedListener = (serverName?: string) => void;
+export type ServerCloseReason = "disconnect" | "reconnect";
+export type ServerClosedListener = (serverName?: string, reason?: ServerCloseReason) => void;

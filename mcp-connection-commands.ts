@@ -20,7 +20,7 @@ async function connectServer(
   const previous = afterAuth ? state.manager.getConnection(name) : undefined;
   state.manager.invalidatePriorDiscovery(name);
   if (!afterAuth) {
-    await state.manager.close(name);
+    await state.manager.close(name, "reconnect");
   }
   state.owner.throwIfInactive();
   const connection = previous

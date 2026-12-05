@@ -1,5 +1,5 @@
 import { isServerDisabled, type ServerDefinition } from "./types.ts";
-import type { ServerConnection } from "./server-connection.ts";
+import type { ServerCloseReason, ServerConnection } from "./server-connection.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import { clientOperations } from "./client-operations.ts";
@@ -45,6 +45,7 @@ class ConnectionAttempt {
 }
 
 type PendingConnection = { promise: Promise<ServerConnection>; attempt: ConnectionAttempt };
+type PendingClose = { promise: Promise<void>; reason: ServerCloseReason };
 
 /**
  * Owns the live ServerConnection per server name and the bookkeeping for replacing it.
@@ -61,7 +62,7 @@ export class ConnectionLifecycle {
   private readonly connections = new Map<string, ServerConnection>();
   private readonly pendingConnections = new Map<string, PendingConnection>();
   private readonly pendingReconnects = new Map<string, PendingConnection>();
-  private readonly closePromises = new Map<string, Promise<void>>();
+  private readonly closePromises = new Map<string, PendingClose>();
   // Bumped by every close(name); establish() discards an attempt whose generation no longer
   // matches, fencing work that raced a close.
   readonly closeGenerations = new Map<string, number>();
@@ -80,7 +81,7 @@ export class ConnectionLifecycle {
     publish: (connection: ServerConnection) => void;
     activate: (name: string, connection: ServerConnection) => void;
     cancelSkillDiscovery: (connection: ServerConnection) => void;
-    close: (name: string) => void;
+    close: (name: string, reason: ServerCloseReason) => void;
     closeAll: () => void;
     invalidatePrior: (name: string) => void;
   };
@@ -120,7 +121,7 @@ export class ConnectionLifecycle {
     throwIfAborted(ownedSignal);
     const closing = this.closePromises.get(name);
     if (closing) {
-      await abortable(closing, ownedSignal);
+      await abortable(closing.promise, ownedSignal);
     }
     throwIfAborted(ownedSignal);
     this.assertRunning();
@@ -279,14 +280,14 @@ export class ConnectionLifecycle {
     }
   }
 
-  private unpublish(name: string): void {
+  private unpublish(name: string, reason: ServerCloseReason): void {
     const connection = this.connections.get(name);
     if (connection) {
       this.connections.delete(name);
       this.callbacks.cancelSkillDiscovery(connection);
       this.onConnectionChange?.();
     }
-    this.callbacks.close(name);
+    this.callbacks.close(name, reason);
   }
 
   private ignoreNonCleanupFailure(
@@ -299,14 +300,23 @@ export class ConnectionLifecycle {
     });
   }
 
-  async close(name: string): Promise<void> {
+  private cancelPendingConnectionAttempts(name: string): void {
     this.closeGenerations.set(name, (this.closeGenerations.get(name) ?? 0) + 1);
     const closeReason = new Error(`MCP connection ${name} was closed`);
     this.pendingReconnects.get(name)?.attempt.controller.abort(closeReason);
     this.pendingConnections.get(name)?.attempt.controller.abort(closeReason);
+  }
+
+  async close(name: string, reason: ServerCloseReason = "disconnect"): Promise<void> {
+    this.cancelPendingConnectionAttempts(name);
     const pendingClose = this.closePromises.get(name);
     if (pendingClose) {
-      return pendingClose;
+      // A definitive disconnect can share teardown without keeping replacement metadata.
+      if (pendingClose.reason === "reconnect" && reason === "disconnect") {
+        pendingClose.reason = reason;
+        this.callbacks.close(name, reason);
+      }
+      return pendingClose.promise;
     }
 
     const owned = new Set(this.disposal.retired.get(name));
@@ -319,7 +329,7 @@ export class ConnectionLifecycle {
       this.disposal.retired.set(name, owned);
     }
     // Remove the placeholder before awaiting cleanup; stale callers cannot resurrect it.
-    this.unpublish(name);
+    this.unpublish(name, reason);
     for (const item of owned) {
       item.status = "closed";
     }
@@ -337,11 +347,11 @@ export class ConnectionLifecycle {
       }
       this.disposal.retired.delete(name);
     })().finally(() => {
-      if (this.closePromises.get(name) === closing) {
+      if (this.closePromises.get(name)?.promise === closing) {
         this.closePromises.delete(name);
       }
     });
-    this.closePromises.set(name, closing);
+    this.closePromises.set(name, { promise: closing, reason });
     return closing;
   }
 

@@ -1,16 +1,15 @@
 import { getAgentDir } from "./agent-dir.ts";
-import type {
-  ReloadedServerSkillEntry,
-  ReloadedServerSkills,
-  VerifiedSkillBundle,
-} from "./mcp-skills.ts";
-import { applyReloadedServerSkills, getSyncedSkillBundles } from "./mcp-skills-store.ts";
+import type { ReloadedServerSkills, VerifiedServerSkillEntry } from "./mcp-skills.ts";
+import {
+  applyReloadedServerSkills,
+  getSyncedServerSkills,
+  matchesServerSkillConfig,
+} from "./mcp-skills-store.ts";
 import { canExposeServerSkills } from "./mcp-skills-trust.ts";
-import { computeServerHash } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
-import { isServerDisabled, type ServerEntry } from "./types.ts";
+import { isServerDisabled } from "./types.ts";
 
-export type { ReloadedServerSkillEntry, ReloadedServerSkills };
+export type { ReloadedServerSkills };
 
 const RELOAD_SKILLS_KEY = Symbol.for("fitch-mcp-adapter/reload-skills/v1");
 const RELOAD_SKILLS_TTL_MS = 60_000;
@@ -22,7 +21,7 @@ export interface ReloadSessionContextLike {
 interface ReloadSkillsSnapshot {
   readonly agentDir: string;
   readonly stashedAt: number;
-  readonly servers: Map<string, ReloadedServerSkillEntry>;
+  readonly servers: Map<string, VerifiedServerSkillEntry>;
 }
 
 interface ReloadSkillsStoreHost {
@@ -46,19 +45,6 @@ function getReloadSkillsStore(): Map<string, ReloadSkillsSnapshot> {
   return store;
 }
 
-export function computeSafeServerHash(definition: ServerEntry): string | undefined {
-  try {
-    return computeServerHash(definition);
-  } catch {
-    return undefined;
-  }
-}
-
-export function matchesServerConfigHash(definition: ServerEntry, expectedHash: string): boolean {
-  const currentHash = computeSafeServerHash(definition);
-  return currentHash !== undefined && currentHash === expectedHash;
-}
-
 export function readReloadSessionId(
   ctx?: ReloadSessionContextLike,
   fallbackSessionManager?: ReloadSessionContextLike["sessionManager"],
@@ -69,7 +55,7 @@ export function readReloadSessionId(
 
 export function stashReloadSkillsMap(
   sessionId: string,
-  servers: Map<string, ReloadedServerSkillEntry>,
+  servers: Map<string, VerifiedServerSkillEntry>,
 ): void {
   const store = getReloadSkillsStore();
   if (servers.size === 0) {
@@ -99,23 +85,19 @@ export function clearReloadSkillsMap(sessionId: string): void {
 
 export function snapshotSessionReloadSkills(
   state: McpExtensionState,
-): Map<string, ReloadedServerSkillEntry> {
-  const snapshot = new Map<string, ReloadedServerSkillEntry>();
-  const entries: ReadonlyMap<string, readonly VerifiedSkillBundle[]> = getSyncedSkillBundles(state);
-  for (const [name, bundles] of entries.entries()) {
+): Map<string, VerifiedServerSkillEntry> {
+  const snapshot = new Map<string, VerifiedServerSkillEntry>();
+  for (const [name, entry] of getSyncedServerSkills(state)) {
     const definition = state.config.mcpServers[name];
     if (
-      bundles.length === 0 ||
       !definition ||
       isServerDisabled(definition) ||
-      !canExposeServerSkills(state, name)
+      !canExposeServerSkills(state, name) ||
+      !matchesServerSkillConfig(definition, entry)
     ) {
       continue;
     }
-    const configHash = computeSafeServerHash(definition);
-    if (configHash !== undefined) {
-      snapshot.set(name, { configHash, bundles });
-    }
+    snapshot.set(name, entry);
   }
   return snapshot;
 }
@@ -130,11 +112,11 @@ export function restoreReloadedServerSkills(
       !definition ||
       isServerDisabled(definition) ||
       !canExposeServerSkills(state, name) ||
-      !matchesServerConfigHash(definition, entry.configHash)
+      !matchesServerSkillConfig(definition, entry)
     ) {
       continue;
     }
-    applyReloadedServerSkills(state, name, entry.configHash, entry.bundles);
+    applyReloadedServerSkills(state, name, entry);
   }
 }
 

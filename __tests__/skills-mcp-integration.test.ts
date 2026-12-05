@@ -355,6 +355,26 @@ describe("MCP Skills (SEP-2640) integration", () => {
     expect(readFileSync(join(skillPath, "references", "guide.md"), "utf8")).toBe(
       "Verified reference for the controlled skill.\n",
     );
+
+    const sentinel = join(dirname(skillPath), ".reconnect-sentinel");
+    writeFileSync(sentinel, "keep", "utf8");
+    const notificationsBeforeReconnect = host.notifications.length;
+    const reconnect = host.runMcpCommand("reconnect live");
+    try {
+      await expect.poll(readStats).toEqual({ started: 1, waitingOnRead: true });
+      expect(existsSync(join(skillPath, "SKILL.md"))).toBe(true);
+      expect(existsSync(sentinel)).toBe(true);
+    } finally {
+      await host.callMcp({ action: "call", server: "live", tool: "release_skill_read" });
+      await reconnect;
+    }
+    expect(existsSync(sentinel)).toBe(true);
+    expect(host.reloadSpy).not.toHaveBeenCalled();
+    expect(
+      host.notifications
+        .slice(notificationsBeforeReconnect)
+        .some((n) => n.message.includes("/reload")),
+    ).toBe(false);
   });
 
   it("keeps lazy servers disconnected despite cached skills, notifies on lazy discovery, and waits on eager startup during resources_discover", async () => {

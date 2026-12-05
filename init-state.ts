@@ -108,10 +108,10 @@ function bindRuntime(state: McpExtensionState, ownsOAuthRuntime: boolean): void 
     notifyToolMetadataUpdated(state, serverName, reason);
     updateStatusBar(state);
   });
-  manager.setServerClosedListener((serverName) => {
+  manager.setServerClosedListener((serverName, reason) => {
     if (serverName === undefined) {
       cleanupRuntimeSkills(state);
-    } else {
+    } else if (reason !== "reconnect") {
       cleanupServerSkills(state, serverName);
     }
   });
