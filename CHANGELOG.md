@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.87 - 2026-12-07
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- chore(deps): upgrade cross-spawn to 8.0.0 and drop @types/cross-spawn (#336) ([1b62c24](https://github.com/fitchmultz/pi-mcp-adapter/commit/1b62c24b730912e35b36665c3719d8948383adbe))
+
+### What's Changed
+
+- chore(deps): upgrade cross-spawn to 8.0.0 and drop @types/cross-spawn by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/336
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.86...v8.0.87
+
 ## 8.0.86 - 2026-12-07
 
 <!-- npm-release:unreleased:start -->
