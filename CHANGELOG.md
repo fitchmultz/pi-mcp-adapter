@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.88 - 2026-12-07
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix(sampling): accept non-false supportsTemperature values including effort-none (#337) ([35341f5](https://github.com/fitchmultz/pi-mcp-adapter/commit/35341f55aae636ed86f456ff3fc52ebf4b0f4e0a))
+
+### What's Changed
+
+- fix(sampling): accept non-false supportsTemperature values including effort-none by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/337
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.87...v8.0.88
+
 ## 8.0.87 - 2026-12-07
 
 <!-- npm-release:unreleased:start -->
