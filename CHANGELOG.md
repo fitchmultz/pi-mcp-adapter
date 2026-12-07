@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.89 - 2026-12-07
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix(gateway): omit top-level null args before validation (#338) ([319e075](https://github.com/fitchmultz/pi-mcp-adapter/commit/319e07528cb5db90f37c133a8002a7fb15f9e846))
+
+### What's Changed
+
+- fix(gateway): omit top-level null args before validation by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/338
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.88...v8.0.89
+
 ## 8.0.88 - 2026-12-07
 
 <!-- npm-release:unreleased:start -->
