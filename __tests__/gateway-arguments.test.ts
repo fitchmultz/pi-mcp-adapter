@@ -141,6 +141,24 @@ it("prepares stored v5 calls without advertising the old precedence schema", () 
     args: { topic: "mcp" },
   });
   expect(() => prepareGatewayArguments({ tool: "demo", args: "[]" })).toThrow("JSON object");
+  expect(() => prepareGatewayArguments({ tool: "demo", args: "null" })).toThrow("JSON object");
+  expect(prepareGatewayArguments({ action: "search", query: "issues", args: null })).toEqual({
+    action: "search",
+    query: "issues",
+  });
+  expect(
+    parseGatewayArguments(prepareGatewayArguments({ action: "list", server: "demo", args: null })),
+  ).toEqual({
+    action: "list",
+    server: "demo",
+  });
+  expect(prepareGatewayArguments({ action: "call", tool: "demo", args: { filter: null } })).toEqual(
+    {
+      action: "call",
+      tool: "demo",
+      args: { filter: null },
+    },
+  );
   expect(() => prepareGatewayArguments({ action: 5 })).toThrow("Unknown MCP action: 5");
   expect(() => prepareGatewayArguments({ action: "missing" })).toThrow(
     "Unknown MCP action: missing",
@@ -156,6 +174,7 @@ it("preserves native schema coercion after gateway preparation", () => {
     includeSchemas: "true",
     fields: "id",
     path: null,
+    args: null,
   });
   const validated: unknown = validateToolArguments(tool, {
     type: "toolCall",

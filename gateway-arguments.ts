@@ -223,8 +223,15 @@ export function prepareGatewayArguments(input: unknown): Record<string, unknown>
     throw new Error(`Unknown MCP action: ${String(action)}`);
   }
   const result = migrateLegacy(value, action);
-  if (result.args !== undefined) {
-    result.args = parseArgs(result.args);
+  if (result.args === null) {
+    delete result.args;
+  } else if (result.args !== undefined) {
+    const parsedArgs = parseArgs(result.args);
+    if (parsedArgs === undefined) {
+      delete result.args;
+    } else {
+      result.args = parsedArgs;
+    }
   }
   validateGatewayConstraints(result, action);
   return result;
