@@ -1,4 +1,4 @@
-import spawn from "cross-spawn";
+import { spawnSync } from "cross-spawn";
 import {
   copyFileSync,
   mkdirSync,
@@ -56,7 +56,7 @@ it.each(["vitest", "node", "neither"])(
   "propagates %s results through npm test without hiding independent Node assertions",
   (failing) => {
     const root = repository(failing);
-    const result = spawn.sync("npm", ["test"], { cwd: root, encoding: "utf8" });
+    const result = spawnSync("npm", ["test"], { cwd: root, encoding: "utf8" });
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(failing === "neither" ? 0 : 1);
     expect(result.stdout).toContain("[check] test:vitest: exit");
     expect(result.stdout).toContain("[check] test:oauth: exit");

@@ -15,7 +15,7 @@ import { asObjectRecord } from "./mcp-output-values.ts";
 import { classifyNpxCommand, parseInvocation, parsePackageSpec } from "./npx-invocation.ts";
 import { loadCacheEntry, saveCacheEntry, type NpxCacheEntry } from "./npx-resolution-cache.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
-import crossSpawn from "cross-spawn";
+import { spawn } from "cross-spawn";
 import { logger } from "./logger.ts";
 import { terminateChildProcess } from "./utils.ts";
 
@@ -215,7 +215,7 @@ async function forceNpxCache(
   throwIfAborted(signal);
   try {
     await new Promise<void>((complete, reject) => {
-      const proc = crossSpawn(
+      const proc = spawn(
         npmCommand,
         ["exec", "--yes", "--package", packageSpec, "--", "node", "-e", "1"],
         { stdio: "ignore" },
@@ -374,7 +374,7 @@ function readNpmCacheDir(npmCommand: string): Promise<string | null> {
     };
     let proc: ChildProcess;
     try {
-      proc = crossSpawn(npmCommand, ["config", "get", "cache"], {
+      proc = spawn(npmCommand, ["config", "get", "cache"], {
         stdio: ["ignore", "pipe", "ignore"],
         windowsHide: true,
       });
