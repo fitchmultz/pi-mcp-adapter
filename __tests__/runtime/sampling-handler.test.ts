@@ -272,6 +272,26 @@ describe("sampling handler", () => {
       }),
     );
     expect(requireValue(mocks.complete.mock.calls[1])[2]).toHaveProperty("temperature", 0.4);
+
+    // Pi's effort-gated OpenAI compat value ("effort-none") lets the host adapter decide on the wire.
+    const effortNoneCompat: NonNullable<Model<"openai-responses">["compat"]> = {};
+    Reflect.set(effortNoneCompat, "supportsTemperature", "effort-none");
+    const effortNoneModel: Model<"openai-responses"> = {
+      ...model,
+      provider: "openai",
+      id: "gpt-6-luna",
+      api: "openai-responses",
+      compat: effortNoneCompat,
+    };
+    await handleSamplingRequest(
+      createOptions({ getCurrentModel: () => effortNoneModel }),
+      createSamplingRequest({
+        messages: [{ role: "user", content: { type: "text", text: "Hello" } }],
+        maxTokens: 50,
+        temperature: 0.3,
+      }),
+    );
+    expect(requireValue(mocks.complete.mock.calls[2])[2]).toHaveProperty("temperature", 0.3);
   });
 
   it("requires UI approval unless auto-approve is enabled", async () => {
