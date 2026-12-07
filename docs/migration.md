@@ -2,7 +2,7 @@
 
 [Install the current package](../README.md#install). For pre-v5 state, follow the migration steps below **before restarting Pi**.
 
-## Upgrading to v9
+## Current 8.0.x defaults and behavior changes
 
 - Default `toolPrefix` changes from `"server"` (`<server>_<tool>`) to `"mcp"` (`mcp__<server>__<tool>`), matching Pi's built-in MCP naming and fixing the previous single-underscore `mcp__<server>_<tool>` separator. Set `settings.toolPrefix: "server"` (or `"short"` / `"none"`) to retain v8 names. Existing `includeTools`, `excludeTools`, `approveTools`, and gateway `call`/`describe` calls continue resolving legacy `<server>_<tool>`, `mcp__<server>_<tool>`, and unambiguous bare `<tool>` names. Direct tool names and `codemode` `tools.<flat_name>` references now use `mcp__<server>__<tool>` by default, are sanitized to `[A-Za-z0-9_-]`, and cap at 64 characters with a deterministic hash suffix.
 - Gateway `mcp({ action: "search" })` now defaults `includeSchemas` to `false` and returns compact single-line summaries (~140 characters). Pass `includeSchemas: true` when you want full JSON Schema objects in search results, or use `mcp({ action: "describe", tool: "..." })` for a single tool.
