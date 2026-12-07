@@ -14,7 +14,7 @@ assert.ok(
   "Usage: node scripts/check-consumer-types.mjs <production-install>",
 );
 const installed = resolve(installPath);
-for (const name of ["typescript", "@types/cross-spawn", "typebox"]) {
+for (const name of ["typescript", "typebox"]) {
   assert.ok(!existsSync(join(installed, "node_modules", name)), `${name} must be pruned`);
 }
 const consumer = mkdtempSync(join(tmpdir(), "adapter-type-consumer-"));

@@ -68,16 +68,15 @@ describe("npx-resolver", () => {
     delete process.env.NPM_CONFIG_CACHE;
 
     const binPath = writeCachedPackage(npmCache, "demo-pkg");
-    const crossSpawn = vi.fn<() => ChildProcess>(() => fakeStdoutChild(`${npmCache}\n`));
-    const sync = vi.fn<() => void>();
-    Object.assign(crossSpawn, { sync });
-    vi.doMock("cross-spawn", () => ({ default: crossSpawn }));
+    const spawn = vi.fn<() => ChildProcess>(() => fakeStdoutChild(`${npmCache}\n`));
+    const spawnSync = vi.fn<() => void>();
+    vi.doMock("cross-spawn", () => ({ spawn, spawnSync }));
 
     const { resolveNpxBinary } = await import("../npx-resolver.ts");
     const result = await resolveNpxBinary("npx", ["-y", "demo-pkg"]);
 
-    expect(sync).not.toHaveBeenCalled();
-    expect(crossSpawn).toHaveBeenCalledWith("npm", ["config", "get", "cache"], {
+    expect(spawnSync).not.toHaveBeenCalled();
+    expect(spawn).toHaveBeenCalledWith("npm", ["config", "get", "cache"], {
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
     });
@@ -93,7 +92,7 @@ describe("npx-resolver", () => {
     process.env.PI_CODING_AGENT_DIR = agentDir;
     delete process.env.NPM_CONFIG_CACHE;
 
-    const crossSpawn = vi.fn<(cmd: string, args: string[]) => ChildProcess>((_cmd, args) => {
+    const spawn = vi.fn<(cmd: string, args: string[]) => ChildProcess>((_cmd, args) => {
       if (args[0] === "config") {
         return fakeStdoutChild(`${npmCache}\n`);
       }
@@ -102,15 +101,14 @@ describe("npx-resolver", () => {
       queueMicrotask(() => proc.emit("close", 0, null));
       return proc;
     });
-    const sync = vi.fn<() => void>();
-    Object.assign(crossSpawn, { sync });
-    vi.doMock("cross-spawn", () => ({ default: crossSpawn }));
+    const spawnSync = vi.fn<() => void>();
+    vi.doMock("cross-spawn", () => ({ spawn, spawnSync }));
 
     const { resolveNpxBinary } = await import("../npx-resolver.ts");
     const result = await resolveNpxBinary("npx", ["-y", "demo-pkg"]);
 
-    expect(sync).not.toHaveBeenCalled();
-    expect(crossSpawn).toHaveBeenCalledWith(
+    expect(spawnSync).not.toHaveBeenCalled();
+    expect(spawn).toHaveBeenCalledWith(
       "npm",
       ["exec", "--yes", "--package", "demo-pkg", "--", "node", "-e", "1"],
       { stdio: "ignore" },
@@ -243,9 +241,9 @@ describe("npx-resolver", () => {
 
       try {
         const wrongBin = writeCachedPackage(npmCache, packageName, "1.0.0");
-        const crossSpawn = vi.fn<() => void>();
-        Object.assign(crossSpawn, { sync: vi.fn<() => void>() });
-        vi.doMock("cross-spawn", () => ({ default: crossSpawn }));
+        const spawn = vi.fn<() => void>();
+        const spawnSync = vi.fn<() => void>();
+        vi.doMock("cross-spawn", () => ({ spawn, spawnSync }));
         const { resolveNpxBinary } = await import("../npx-resolver.ts");
 
         expect(await resolveNpxBinary(command, args)).toBeNull();
@@ -267,7 +265,8 @@ describe("npx-resolver", () => {
           }),
         );
         expect(await resolveNpxBinary(command, args)).toBeNull();
-        expect(crossSpawn).not.toHaveBeenCalled();
+        expect(spawn).not.toHaveBeenCalled();
+        expect(spawnSync).not.toHaveBeenCalled();
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -314,7 +313,7 @@ describe("npx-resolver", () => {
     });
   });
 
-  it("deduplicates concurrent npm config get cache lookups without calling crossSpawn.sync", async () => {
+  it("deduplicates concurrent npm config get cache lookups without calling spawnSync", async () => {
     const home = mkdtempSync(join(tmpdir(), "pi-mcp-npx-home-"));
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
     const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
@@ -329,7 +328,7 @@ describe("npx-resolver", () => {
     const configGate = new Promise<void>((resolve) => {
       releaseConfig = resolve;
     });
-    const crossSpawn = vi.fn<() => ChildProcess>(() => {
+    const spawn = vi.fn<() => ChildProcess>(() => {
       const proc = new ChildProcess();
       const stdout = new PassThrough();
       proc.stdout = stdout;
@@ -343,9 +342,8 @@ describe("npx-resolver", () => {
         });
       return proc;
     });
-    const sync = vi.fn<() => void>();
-    Object.assign(crossSpawn, { sync });
-    vi.doMock("cross-spawn", () => ({ default: crossSpawn }));
+    const spawnSync = vi.fn<() => void>();
+    vi.doMock("cross-spawn", () => ({ spawn, spawnSync }));
 
     const { resolveNpxBinary } = await import("../npx-resolver.ts");
     const first = resolveNpxBinary("npx", ["-y", "pkg-alpha"]);
@@ -353,8 +351,8 @@ describe("npx-resolver", () => {
     releaseConfig();
     const [resultA, resultB] = await Promise.all([first, second]);
 
-    expect(sync).not.toHaveBeenCalled();
-    expect(crossSpawn).toHaveBeenCalledTimes(1);
+    expect(spawnSync).not.toHaveBeenCalled();
+    expect(spawn).toHaveBeenCalledTimes(1);
     expect(resultA?.binPath).toBe(binA);
     expect(resultB?.binPath).toBe(binB);
   });
@@ -390,15 +388,14 @@ describe("npx-resolver", () => {
       process.env.NPM_CONFIG_CACHE = npmCache;
 
       writeCachedPackage(npmCache, "demo-pkg");
-      const crossSpawn = vi.fn<() => void>();
-      const sync = vi.fn<() => void>();
-      Object.assign(crossSpawn, { sync });
-      vi.doMock("cross-spawn", () => ({ default: crossSpawn }));
+      const spawn = vi.fn<() => void>();
+      const spawnSync = vi.fn<() => void>();
+      vi.doMock("cross-spawn", () => ({ spawn, spawnSync }));
 
       const { resolveNpxBinary } = await import("../npx-resolver.ts");
       expect(await resolveNpxBinary(command, ["-y", "demo-pkg"])).toBeNull();
-      expect(crossSpawn).not.toHaveBeenCalled();
-      expect(sync).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+      expect(spawnSync).not.toHaveBeenCalled();
     },
   );
 
@@ -417,8 +414,8 @@ describe("npx-resolver", () => {
       signals.push(sig);
       return true;
     });
-    const crossSpawn = vi.fn<() => ChildProcess>(() => proc);
-    vi.doMock("cross-spawn", () => ({ default: crossSpawn }));
+    const spawn = vi.fn<() => ChildProcess>(() => proc);
+    vi.doMock("cross-spawn", () => ({ spawn }));
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -426,7 +423,7 @@ describe("npx-resolver", () => {
       const controller = new AbortController();
       const pending = resolveNpxBinary("npx", ["-y", "missing-pkg"], controller.signal);
       const settled = pending.catch((error: unknown) => error);
-      await expect.poll(() => crossSpawn.mock.calls.length).toBe(1);
+      await expect.poll(() => spawn.mock.calls.length).toBe(1);
 
       controller.abort(new Error("cancel npx"));
       expect(await settled).toMatchObject({ message: "cancel npx" });

@@ -1,4 +1,4 @@
-import spawn from "cross-spawn";
+import { spawnSync } from "cross-spawn";
 
 /**
  * Run independent native commands, retaining failures and honoring actual build prerequisites.
@@ -16,7 +16,7 @@ export function runChecks(checks) {
       continue;
     }
     console.log(`[check] ${check.name}: ${check.command} ${check.args.join(" ")}`);
-    const result = spawn.sync(check.command, [...check.args], { stdio: "inherit" });
+    const result = spawnSync(check.command, [...check.args], { stdio: "inherit" });
     if (result.error) {
       console.error(result.error.message);
     }
