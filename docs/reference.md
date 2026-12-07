@@ -238,8 +238,6 @@ When the session working directory changes (`before_agent_start`, mid-turn MCP t
 
 Each MCP invocation uses the same execution directory from start to finish. A directory-owner error stops the invocation and reports the error. A selected directory other than the launch directory loads project MCP configuration only if Pi's trust store marks the selected directory trusted.
 
-The retired fork `session_checkpoint`/`acquireCheckpoint` APIs are no longer used. Host-supplied `beforeExecute` and raw `onToolCall` capture remain supported; the host still owns durable effect receipts and coherent workspace/session capture. No callback/process-memory recovery or automatic operation replay is promised.
-
 ### Runtime status snapshots
 
 Extensions can subscribe to the adapter's versioned shared event-bus channel instead of parsing `/mcp` or `mcp({ action: "status" })` output:
@@ -781,8 +779,6 @@ Run `/mcp` to see known tools, per-tool and per-server token estimates, pinned c
 In Pi's fullscreen terminal mode, use the mouse wheel to move the selection in `/mcp`, `/mcp-auth`, and `/mcp setup`, or click a row to select it. Use the keyboard to run the selected action.
 
 Scaffolding creates a new file only. If `.mcp.json` already exists when the write runs, setup reports the error and leaves its contents unchanged.
-
-**Subagent integration:** If you use the subagent extension, agents can request direct MCP tools in their frontmatter with `mcp:server-name` syntax. See the subagent README for details.
 
 ### MCP UI Integration
 

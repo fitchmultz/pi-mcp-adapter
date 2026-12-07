@@ -257,6 +257,14 @@ describe("quality policy", () => {
       "Missing quality exception record: QX-017",
     ],
     [
+      "shadowed instruction file",
+      (root: string) => {
+        write(root, "AGENTS.md", "# Agent instructions\n");
+        write(root, "CLAUDE.md", "@AGENTS.md\n");
+      },
+      "Shadowed instruction file alongside AGENTS.md: CLAUDE.md",
+    ],
+    [
       "nested config",
       (root: string) => write(root, "scripts/.oxlintrc.json", "{}\n"),
       "Unclassified nested quality configuration",

@@ -203,7 +203,14 @@ function repositoryFiles() {
 
 /** @param {string[]} files */
 function verifyNestedConfigs(files) {
+  const fileSet = new Set(files);
   for (const file of files) {
+    if (file === "CLAUDE.md" || file.endsWith("/CLAUDE.md")) {
+      const sibling = `${file.slice(0, -"CLAUDE.md".length)}AGENTS.md`;
+      if (fileSet.has(sibling)) {
+        throw new Error(`Shadowed instruction file alongside ${sibling}: ${file}`);
+      }
+    }
     if (
       /\/(?:\.oxlintrc|\.oxfmtrc)(?:\.|$)/u.test(file) ||
       /(?:^|\/)(?:oxlint|oxfmt)\.config\.[cm]?[jt]s$/u.test(file) ||
