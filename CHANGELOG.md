@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.86 - 2026-12-07
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- chore(docs): audit, enforce, and ablate unstructured agent docs (#334) ([303ccdb](https://github.com/fitchmultz/pi-mcp-adapter/commit/303ccdbe830c5ee7a244b9aebc1bed15781f5e27))
+
+### What's Changed
+
+- chore(docs): audit, enforce, and ablate unstructured agent docs by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/334
+- chore(deps): bump cross-spawn to 7.1.2 and override minimatch to 11.0.10 by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/335
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.85...v8.0.86
+
 ## 8.0.85 - 2026-12-05
 
 <!-- npm-release:unreleased:start -->
