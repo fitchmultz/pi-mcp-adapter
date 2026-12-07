@@ -1,4 +1,5 @@
-import { spawnSync } from "cross-spawn";
+import { spawnSync as nodeSpawnSync } from "node:child_process";
+import { spawnSync as crossSpawnSync } from "cross-spawn";
 
 /**
  * Run independent native commands, retaining failures and honoring actual build prerequisites.
@@ -16,7 +17,8 @@ export function runChecks(checks) {
       continue;
     }
     console.log(`[check] ${check.name}: ${check.command} ${check.args.join(" ")}`);
-    const result = spawnSync(check.command, [...check.args], { stdio: "inherit" });
+    const runner = check.command === process.execPath ? nodeSpawnSync : crossSpawnSync;
+    const result = runner(check.command, [...check.args], { stdio: "inherit" });
     if (result.error) {
       console.error(result.error.message);
     }
