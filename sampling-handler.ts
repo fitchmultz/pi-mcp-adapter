@@ -135,13 +135,19 @@ const TEMPERATURE_REJECTING_MODEL_IDS = new Set([
   "gpt-6.2-sol",
 ]);
 
+function isTemperatureCompatEnabled(value: boolean | string): boolean {
+  // Pi >=1.9 widens supportsTemperature to boolean | "effort-none"; treat any non-false value as
+  // host-gated so the model's wire adapter enforces effort-specific rules without duplicating them.
+  return value !== false;
+}
+
 function modelSupportsTemperature(model: Model<Api>): boolean {
   if (
     model.compat &&
     "supportsTemperature" in model.compat &&
     model.compat.supportsTemperature !== undefined
   ) {
-    return model.compat.supportsTemperature;
+    return isTemperatureCompatEnabled(model.compat.supportsTemperature);
   }
   return !(
     TEMPERATURE_REJECTING_MODEL_IDS.has(model.id) &&
