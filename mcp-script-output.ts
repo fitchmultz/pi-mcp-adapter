@@ -9,6 +9,7 @@ import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
  * matching Pi's built-in MCP CallToolResult schema.
  */
 const CONTENT_BLOCK_SCHEMA = {
+  title: "McpContent",
   type: "object",
   properties: {
     type: { enum: ["text", "image", "audio", "resource_link", "resource"] },
@@ -185,7 +186,7 @@ function relocateRootSchema(schema: Record<string, unknown>): {
  * CallToolResult output schema for every direct and deferred MCP tool, matching
  * `@earendil-works/pi-mcp`'s `createMcpResultSchema` on `fitchmultz/pi`. Kept inline because
  * `@earendil-works/pi-mcp` is not a host-provided extension module (`VIRTUAL_MODULES`) and
- * published `@earendil-works/pi-mcp@1.8.0` does not yet hoist root `$id` or preserve nested `$id`
+ * published `@earendil-works/pi-mcp@1.9.0` does not yet hoist root `$id` or preserve nested `$id`
  * resource boundaries.
  */
 export function nativeMcpOutputSchema(

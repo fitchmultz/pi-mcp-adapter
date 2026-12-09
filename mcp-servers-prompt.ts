@@ -1,4 +1,9 @@
-import type { ToolResultEvent, ToolResultEventResult } from "@earendil-works/pi-coding-agent";
+import type {
+  BeforeAgentStartEvent,
+  ExtensionAPI,
+  ToolResultEvent,
+  ToolResultEventResult,
+} from "@earendil-works/pi-coding-agent";
 import { isStringArray } from "./config-validation.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { isServerCacheUsable, loadMetadataCache, type MetadataCache } from "./metadata-cache.ts";
@@ -16,16 +21,15 @@ const MAX_SERVER_DESCRIPTION_CHARS = 250;
 /** Total character cap for `<mcp_servers>` (and per-server loaded instructions), matching Pi's built-in MCP extension. */
 export const MAX_SERVERS_SECTION_CHARS = 4096;
 
-function firstLineSummary(text: string | undefined): string {
-  if (text === undefined) {
-    return "";
-  }
-  const trimmed = text.trim();
-  if (trimmed === "") {
-    return "";
-  }
-  const line = trimmed.split(/\r?\n/, 1)[0] ?? "";
-  return line.replace(/\s+/g, " ").trim();
+export function mcpServerSummary(
+  description: string | undefined,
+  instructions: string | undefined,
+): string {
+  const configured = description?.trim() ?? "";
+  const source = configured === "" ? (instructions?.trim() ?? "") : configured;
+  const lines = source.split("\n").map((line) => line.trim());
+  const summary = lines.find((line) => line !== "" && !line.endsWith(":")) ?? lines[0] ?? "";
+  return truncateLine(summary, MAX_SERVER_DESCRIPTION_CHARS);
 }
 
 function truncateLine(text: string, maxChars: number): string {
@@ -52,15 +56,11 @@ function serverSummary(
   instructions: ReadonlyMap<string, string>,
   cache: MetadataCache | null,
 ): string {
-  const configured = firstLineSummary(definition.description);
-  if (configured !== "") {
-    return configured;
-  }
-  const liveInstructions = firstLineSummary(instructions.get(serverName));
-  if (liveInstructions !== "") {
-    return liveInstructions;
-  }
-  return firstLineSummary(cachedServerInstructions(serverName, definition, cache));
+  const live = instructions.get(serverName)?.trim() ?? "";
+  return mcpServerSummary(
+    definition.description,
+    live === "" ? cachedServerInstructions(serverName, definition, cache) : live,
+  );
 }
 
 function serversSectionIntro(disableProxyTool: boolean): string {
@@ -85,9 +85,13 @@ export function renderMcpServersSection(
   config: McpConfig,
   instructions: ReadonlyMap<string, string>,
   cache: MetadataCache | null,
+  represented?: ReadonlySet<string>,
 ): string | undefined {
   const listed = Object.entries(config.mcpServers)
-    .filter(([, definition]) => !isServerDisabled(definition))
+    .filter(
+      ([name, definition]) =>
+        !isServerDisabled(definition) && represented?.has(`mcp_${name}`) !== true,
+    )
     .sort(([left], [right]) => left.localeCompare(right));
   if (listed.length === 0) {
     return undefined;
@@ -359,14 +363,28 @@ function clarifyUndiscoveredServers(
 
 const EMPTY_INSTRUCTIONS: ReadonlyMap<string, string> = new Map();
 
+function codemodeNamespaces(
+  event: BeforeAgentStartEvent,
+  pi: Pick<ExtensionAPI, "getAllTools">,
+): Set<string> {
+  const namespaces = new Set<string>();
+  if (event.systemPromptOptions.sections["codemode"] !== undefined) {
+    for (const { exposure, namespace } of pi.getAllTools()) {
+      if ((exposure === "codemode" || exposure === "deferred") && namespace !== undefined) {
+        namespaces.add(namespace.name);
+      }
+    }
+  }
+  return namespaces;
+}
+
 /**
  * Tracks cache-stable `<mcp_servers>` rendering and one-shot `tool_search` server instructions
  * across turns, session resets, and `freezeDirectTools` snapshots.
  */
 export class McpServersPromptState {
   private readonly surfaced = new Set<string>();
-  private frozenSection: string | undefined;
-  private frozenCaptured = false;
+  private frozenSnapshot: { namespaces: string; section: string | undefined } | undefined;
 
   clearSurfaced(): void {
     this.surfaced.clear();
@@ -374,42 +392,43 @@ export class McpServersPromptState {
 
   resetFrozen(keepFrozen: boolean): void {
     if (!keepFrozen) {
-      this.frozenSection = undefined;
-      this.frozenCaptured = false;
+      this.frozenSnapshot = undefined;
     }
   }
 
   resetAll(): void {
     this.surfaced.clear();
-    this.frozenSection = undefined;
-    this.frozenCaptured = false;
+    this.frozenSnapshot = undefined;
   }
 
   applyBeforeAgentStart(
-    event: { readonly systemPromptOptions?: { readonly sections?: Record<string, string> } },
+    event: BeforeAgentStartEvent,
     context: PromptContext & {
       readonly frozen: boolean;
       readonly builtinActive: boolean;
+      readonly pi: Pick<ExtensionAPI, "getAllTools">;
     },
   ): void {
-    const section = this.resolveSection(context);
+    const section = this.resolveSection(context, codemodeNamespaces(event, context.pi));
     applyMcpServersSection(event, section, context.builtinActive);
   }
 
   private resolveSection(
     context: PromptContext & { readonly frozen: boolean },
+    represented: ReadonlySet<string>,
   ): string | undefined {
-    if (context.frozen && this.frozenCaptured) {
-      return this.frozenSection;
+    const namespaces = JSON.stringify([...represented].toSorted());
+    if (context.frozen && this.frozenSnapshot?.namespaces === namespaces) {
+      return this.frozenSnapshot.section;
     }
     const section = renderMcpServersSection(
       context.state?.config ?? context.fallbackConfig,
       context.state?.serverInstructions ?? EMPTY_INSTRUCTIONS,
       context.state ? null : loadMetadataCache(context.cacheEnabled),
+      represented,
     );
     if (context.frozen) {
-      this.frozenSection = section;
-      this.frozenCaptured = true;
+      this.frozenSnapshot = { namespaces, section };
     }
     return section;
   }

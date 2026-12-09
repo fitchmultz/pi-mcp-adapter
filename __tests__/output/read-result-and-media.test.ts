@@ -509,9 +509,7 @@ describe("MCP-209: single-artifact spilling and unified truncation notice", () =
     expect(toolBlock.text).toContain(toolDetails.resultRef);
     expect(toolBlock.text).toContain('mcp action "read-result"');
     expect(toolBlock.text).not.toContain("Full text saved to:");
-    expect(
-      process.platform === "win32" || ((await stat(toolDetails.resultRef)).mode & 0o777) === 0o600,
-    ).toBe(true);
+    expect((await stat(toolDetails.resultRef)).mode & 0o777).toBe(0o600);
 
     // Only 1 artifact file on disk after the tool call.
     const filesAfterTool = (await readdir(directory, { recursive: true })).filter((name) =>
@@ -806,9 +804,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
     ]);
     for (const file of files) {
       expect(await readFile(file.path)).toEqual(rawBytes);
-      expect(process.platform === "win32" || ((await stat(file.path)).mode & 0o777) === 0o600).toBe(
-        true,
-      );
+      expect((await stat(file.path)).mode & 0o777).toBe(0o600);
     }
   });
 

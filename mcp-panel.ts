@@ -198,12 +198,12 @@ class McpPanel implements Component, Focusable {
     if ((this.connections.inFlight ?? "").length === 0) {
       this.connections.notice = null;
     }
-    if (this.mode.kind === "confirm-discard") {
-      this.handleDiscardInput(data);
+    if (this.keys.quit(data)) {
+      this.closeCancelled();
       return;
     }
-    if (matchesKey(data, "ctrl+c")) {
-      this.closeCancelled();
+    if (this.mode.kind === "confirm-discard") {
+      this.handleDiscardInput(data);
       return;
     }
     if (matchesKey(data, "ctrl+s")) {
@@ -302,7 +302,7 @@ class McpPanel implements Component, Focusable {
     }
   }
   private handleDescriptionInput(data: string): void {
-    if (matchesKey(data, "escape") || this.keys.selectConfirm(data)) {
+    if (this.keys.back(data) || this.keys.selectConfirm(data)) {
       this.descInput.setValue("");
       this.setMode({ kind: "browse" });
       this.refreshSelection();
@@ -322,8 +322,8 @@ class McpPanel implements Component, Focusable {
     this.forwardInput(this.descInput, data);
   }
   private handleBrowseInput(data: string): void {
-    if (matchesKey(data, "escape")) {
-      this.handleEscape();
+    if (this.keys.back(data)) {
+      this.handleBack();
       return;
     }
     if (this.handleNavigation(data)) {
@@ -345,7 +345,7 @@ class McpPanel implements Component, Focusable {
     }
     this.forwardInput(this.nameInput, data);
   }
-  private handleEscape(): void {
+  private handleBack(): void {
     if (this.nameInput.getValue().length > 0) {
       this.nameInput.setValue("");
       this.refreshSelection();
@@ -470,11 +470,7 @@ class McpPanel implements Component, Focusable {
     if (this.mode.kind !== "confirm-discard") {
       return;
     }
-    if (matchesKey(data, "ctrl+c")) {
-      this.closeCancelled();
-      return;
-    }
-    if (matchesKey(data, "escape") || data.toLowerCase() === "n") {
+    if (this.keys.back(data) || data.toLowerCase() === "n") {
       this.setMode({ kind: "browse" });
       return;
     }
@@ -522,6 +518,7 @@ class McpPanel implements Component, Focusable {
     const activeInput = this.mode.kind === "description-search" ? this.descInput : this.nameInput;
     const [searchLine = ""] = activeInput.render(Math.max(1, width - 4));
     const { lines, itemRows } = new PanelView({
+      keyLabels: this.keys.labels(),
       servers: this.servers.map((server) => server.data),
       visibleItems: this.visibleItems,
       cursorIndex: this.cursorIndex,

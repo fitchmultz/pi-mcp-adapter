@@ -14,6 +14,7 @@ import {
 } from "./metadata-cache.ts";
 import { estimateToolTokens } from "./tool-metadata.ts";
 import { matchesFuzzy } from "./mcp-panel-text.ts";
+import { isMcpToolDemoted } from "./tool-names.ts";
 
 /** The panel adds its local reconnect transition to the reported connection status. */
 type ConnectionStatus = McpPanelConnectionStatus | "connecting";
@@ -34,6 +35,7 @@ export interface ServerState {
   definition: ServerEntry;
   toolFilter: true | string[] | false;
   resourceCount: number;
+  demotedToolCount: number;
   connectionStatus: ConnectionStatus;
   failureMessage?: string | null;
   tools: ToolState[];
@@ -69,6 +71,9 @@ export class PanelServer {
       this.data.definition,
     );
     this.data.resourceCount = metadata.filter((tool) => tool.resourceUri !== undefined).length;
+    this.data.demotedToolCount = metadata.filter((tool) =>
+      isMcpToolDemoted(tool, this.data.definition),
+    ).length;
     this.data.tools = metadata
       .filter((tool) => tool.resourceUri === undefined)
       .map((tool) => {
@@ -122,6 +127,7 @@ function createPanelServer(
       definition,
       toolFilter: defaults.toolFilter,
       resourceCount: 0,
+      demotedToolCount: 0,
       connectionStatus: input.callbacks.getConnectionStatus(name),
       failureMessage: input.callbacks.getFailureMessage?.(name) ?? null,
       tools: [],

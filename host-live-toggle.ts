@@ -467,7 +467,6 @@ export interface HostRuntimeServices {
   readonly syncToolsSurface: (config: McpConfig, cache: MetadataCache | null) => void;
   readonly syncToolsForState: (config: McpConfig, cacheEnabled: boolean) => void;
   readonly syncDeferredCatalog: (config: McpConfig, cacheEnabled: boolean) => void;
-  readonly tryActivateToolSearch: () => boolean;
   readonly reset: () => void;
   readonly reconcileSession: (
     input: Omit<
@@ -577,10 +576,6 @@ export function createHostServices(input: {
         modules.metadataCache.loadMetadataCache(cacheEnabled),
         directOverride,
       ),
-    tryActivateToolSearch: () =>
-      toolLoader.hasDeferred()
-        ? modules.toolLoader.activateToolSearch(pi, getSessionManager())
-        : false,
     reset: () => {
       session.end();
       reconcile.reset();

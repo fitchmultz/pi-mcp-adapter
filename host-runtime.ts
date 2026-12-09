@@ -133,7 +133,6 @@ export class McpHostRuntime implements McpAdapterHost {
   > | null = null;
   private sessionManager: ExtensionContext["sessionManager"] | undefined;
   /** Whether tool_search activation was decided since the last session start or tree navigation. */
-  private toolSearchSettled = false;
   private hasReloadSkills = false;
 
   get state(): McpExtensionState | null {
@@ -168,9 +167,6 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private registerFallbackRenderer(): void {
-    if (typeof this.pi.registerToolRenderer !== "function") {
-      return;
-    }
     this.pi.registerToolRenderer((toolName, next) => {
       const resolved = next();
       if (resolved !== undefined) {
@@ -351,7 +347,6 @@ export class McpHostRuntime implements McpAdapterHost {
     this.pi.on("session_start", (event, ctx) => {
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       this.sessionManager = ctx.sessionManager;
-      this.toolSearchSettled = false;
       this.services?.serversPrompt.clearSurfaced();
       this.services?.skillsTracker.reset();
       this.settlePinsOrDefer();
@@ -375,7 +370,6 @@ export class McpHostRuntime implements McpAdapterHost {
     // Pi restores the target branch's recorded loadout before session_tree.
     this.pi.on("session_tree", (_event, ctx) => {
       this.sessionManager = ctx.sessionManager;
-      this.toolSearchSettled = false;
       const services = this.services;
       services?.workingSession.restoreBranch(ctx, {
         pi: this.pi,
@@ -383,7 +377,7 @@ export class McpHostRuntime implements McpAdapterHost {
       });
       this.services?.serversPrompt.clearSurfaced();
       this.settlePinsOrDefer();
-      this.activateToolSearch();
+      this.activateCatalogDiscovery();
     });
     this.pi.on("model_select", () => {
       if (this.state && !this.directToolsFrozen) {
@@ -404,12 +398,14 @@ export class McpHostRuntime implements McpAdapterHost {
             this.directToolsFrozen ? this.syncDeferredCatalog() : this.syncToolSurface(),
         });
       }
-      this.services?.serversPrompt.applyBeforeAgentStart(event, {
+      services?.toolLoader.warnIfCodemodeUnavailable();
+      services?.serversPrompt.applyBeforeAgentStart(event, {
         state: this.state,
         fallbackConfig: this.config,
         cacheEnabled: this.runtimeCacheEnabled === true,
         frozen: this.directToolsFrozen,
         builtinActive: isBuiltinMcpActive(this.pi),
+        pi: this.pi,
       });
       if (event.messageType !== "user" || !this.state) {
         return;
@@ -462,7 +458,7 @@ export class McpHostRuntime implements McpAdapterHost {
       this.state?.config ?? this.config,
       this.state?.metadataCacheEnabled ?? false,
     );
-    this.activateToolSearch();
+    this.activateCatalogDiscovery();
   }
 
   private syncCatalog(config: McpConfig, cache: MetadataCache | null): void {
@@ -470,7 +466,7 @@ export class McpHostRuntime implements McpAdapterHost {
       return;
     }
     this.services.syncToolsSurface(config, cache);
-    this.activateToolSearch();
+    this.activateCatalogDiscovery();
   }
 
   private settlePinsOrDefer(): void {
@@ -487,12 +483,13 @@ export class McpHostRuntime implements McpAdapterHost {
       this.state?.config ?? this.config,
       this.state?.metadataCacheEnabled ?? false,
     );
+    this.activateCatalogDiscovery();
   }
 
   /** Once per session start or tree navigation, so a later live deselection is not undone. */
-  private activateToolSearch(): void {
-    if (!this.deferIfSaving("activateToolSearch") && !this.toolSearchSettled && this.services) {
-      this.toolSearchSettled = this.services.tryActivateToolSearch();
+  private activateCatalogDiscovery(): void {
+    if (!this.deferIfSaving("activateToolSearch")) {
+      this.services?.toolLoader.activateDiscoverers(this.sessionManager);
     }
   }
 
@@ -508,7 +505,7 @@ export class McpHostRuntime implements McpAdapterHost {
     if (actions.toolSync) {
       this.syncToolSurface();
     } else if (actions.activateToolSearch) {
-      this.activateToolSearch();
+      this.activateCatalogDiscovery();
     }
     if (actions.promptSync) {
       this.syncPromptCommands();

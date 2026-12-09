@@ -1,4 +1,5 @@
 import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
+import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { mouseEvent, noop } from "./helpers.ts";
 import { createMcpPanel } from "../../mcp-panel.ts";
@@ -14,6 +15,9 @@ const DOWN = "\x1b[B";
 const PAGE_UP = "\x1b[5~";
 const PAGE_DOWN = "\x1b[6~";
 const ENTER = "\r";
+const ESCAPE = "\x1b";
+const CTRL_B = "\x02";
+const CTRL_C = "\x03";
 
 function createEmacsKeybindings(): KeybindingsManager {
   return new KeybindingsManager(TUI_KEYBINDINGS, {
@@ -92,7 +96,7 @@ describe("panel-keys", () => {
     expect(keys.selectConfirm(ENTER)).toBe(true);
   });
 
-  it("falls back to hardcoded defaults without a manager", () => {
+  it("uses Pi's shared TUI defaults without a custom manager", () => {
     const keys = createPanelKeys();
     expect(keys.selectUp(UP)).toBe(true);
     expect(keys.selectUp(CTRL_P)).toBe(false);
@@ -115,6 +119,39 @@ describe("panel-keys", () => {
 });
 
 describe("mcp-panel custom keybindings", () => {
+  it("shows and uses the configured back key without treating quit as back", () => {
+    const keybindings = new KeybindingsManager(TUI_KEYBINDINGS, {
+      "tui.select.cancel": ["ctrl+b", "ctrl+c"],
+      "tui.select.confirm": "ctrl+n",
+    });
+    const done = vi.fn<() => void>();
+    const panel = createMcpPanel({
+      config: createTwoServerConfig(),
+      cache: null,
+      provenance: new Map(),
+      callbacks: createAuthCallbacks(),
+      tui: { requestRender: noop },
+      done,
+      options: { keybindings },
+    });
+    try {
+      panel.handleInput("z");
+      const rendered = stripVTControlCharacters(panel.render(120).join("\n"));
+      expect(rendered).toContain("ctrl+b clear/close");
+      expect(rendered).toContain("ctrl+n expand/auth");
+      panel.handleInput(ESCAPE);
+      expect(panel.render(120).join("\n")).not.toContain("alpha");
+      panel.handleInput(CTRL_B);
+      expect(panel.render(120).join("\n")).toContain("alpha");
+      expect(done).not.toHaveBeenCalled();
+      panel.handleInput("z");
+      panel.handleInput(CTRL_C);
+      expect(done).toHaveBeenCalledTimes(1);
+    } finally {
+      panel.dispose();
+    }
+  });
+
   it("navigates with ctrl+n/ctrl+p when bound to tui.select.down/up", async () => {
     const callbacks = createAuthCallbacks();
     const panel = createMcpPanel({
@@ -211,6 +248,39 @@ describe("mcp-panel custom keybindings", () => {
 });
 
 describe("mcp-setup-panel custom keybindings", () => {
+  it("backs out of an import preview with the displayed binding and quits directly with Ctrl+C", () => {
+    const done = vi.fn<() => void>();
+    const panel = createMcpSetupPanel({
+      discovery: {
+        ...createEmptyDiscovery(),
+        imports: [{ kind: "codex", path: "/tmp/codex/config.toml", serverCount: 1 }],
+      },
+      callbacks: createSetupCallbacks(),
+      options: {
+        mode: "setup",
+        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
+        keybindings: new KeybindingsManager(TUI_KEYBINDINGS, { "tui.select.cancel": "ctrl+b" }),
+      },
+      tui: { requestRender: noop },
+      done,
+    });
+    try {
+      panel.handleInput(ENTER);
+      expect(panel.render(100).join("\n")).toContain("ctrl+b back");
+      expect(panel.render(100).join("\n")).toContain("[x]");
+      panel.handleInput(ESCAPE);
+      expect(panel.render(100).join("\n")).toContain("[x]");
+      panel.handleInput(CTRL_B);
+      expect(panel.render(100).join("\n")).toContain("Adopt detected compatibility imports");
+      expect(done).not.toHaveBeenCalled();
+      panel.handleInput(ENTER);
+      panel.handleInput(CTRL_C);
+      expect(done).toHaveBeenCalledTimes(1);
+    } finally {
+      panel.dispose();
+    }
+  });
+
   it("navigates actions with ctrl+n and confirms with enter", async () => {
     const callbacks = createSetupCallbacks();
     const panel = createMcpSetupPanel({

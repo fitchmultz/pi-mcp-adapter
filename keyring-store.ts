@@ -216,15 +216,11 @@ function getKeyringNativeBindingTargets(
 const nativeSuffixes: Partial<
   Record<NodeJS.Platform, Partial<Record<NodeJS.Architecture, readonly string[]>>>
 > = {
-  darwin: { arm64: ["darwin-arm64"], x64: ["darwin-x64"] },
-  win32: { arm64: ["win32-arm64-msvc"], x64: ["win32-x64-msvc"], ia32: ["win32-ia32-msvc"] },
+  darwin: { arm64: ["darwin-arm64"] },
   linux: {
     arm64: ["linux-arm64-gnu", "linux-arm64-musl"],
-    arm: ["linux-arm-gnueabihf"],
-    riscv64: ["linux-riscv64-gnu"],
     x64: ["linux-x64-gnu", "linux-x64-musl"],
   },
-  freebsd: { x64: ["freebsd-x64"] },
 };
 
 function getKeyringNativeBindingSuffixes(

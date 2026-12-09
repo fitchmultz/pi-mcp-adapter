@@ -82,8 +82,7 @@ function resolveNpmExecutable(command: string): string {
   if (classifyNpxCommand(command) === "npm" && existsSync(command)) {
     return command;
   }
-  const siblingName = process.platform === "win32" ? "npm.cmd" : "npm";
-  const sibling = join(dirname(command), siblingName);
+  const sibling = join(dirname(command), "npm");
   return existsSync(sibling) ? sibling : "npm";
 }
 
@@ -376,7 +375,6 @@ function readNpmCacheDir(npmCommand: string): Promise<string | null> {
     try {
       proc = spawn(npmCommand, ["config", "get", "cache"], {
         stdio: ["ignore", "pipe", "ignore"],
-        windowsHide: true,
       });
     } catch {
       finish(null);

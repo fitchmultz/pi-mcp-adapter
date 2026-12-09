@@ -49,8 +49,14 @@ describe("package.json files", () => {
       "./types": { types: "./dist/public-types.d.ts", default: "./dist/public-types.js" },
       "./runtime": { types: "./dist/public-runtime.d.ts", default: "./dist/public-runtime.js" },
     });
-    expect(packageJson.files).toContain("dist");
-    expect((packageJson.files ?? []).filter((entry) => entry.endsWith(".ts"))).toEqual([]);
+    expect(packageJson.files).toEqual([
+      "dist",
+      "cli.js",
+      "README.md",
+      "OAUTH.md",
+      "CHANGELOG.md",
+      "LICENSE",
+    ]);
     const runtimeExports: Record<string, unknown> = await import("../../dist/public-runtime.js");
     expect(Object.keys(runtimeExports).toSorted()).toEqual([
       "McpServerManager",
@@ -70,10 +76,9 @@ describe("package.json files", () => {
 });
 
 describe("public OAuth client metadata", () => {
-  it("defines and publishes the shared native public-client identity for source consumers", () => {
-    expect(packageJson.files).toContain("docs/client-metadata.json");
+  it("ships the shared native public-client identity with the compiled runtime", () => {
     const metadata: unknown = JSON.parse(
-      readFileSync(join(repoRoot, "docs/client-metadata.json"), "utf-8"),
+      readFileSync(join(repoRoot, "dist/docs/client-metadata.json"), "utf-8"),
     );
 
     expect(metadata).toEqual({
@@ -101,6 +106,7 @@ describe("package.json dependency policy", () => {
       expect(packageJson.dependencies?.[name]).toBeUndefined();
       expect(packageJson.devDependencies?.[name]).toMatch(/^\d+\.\d+\.\d+$/);
     }
+    expect(packageJson.devDependencies?.["@earendil-works/pi-coding-agent"]).toBe("1.9.0");
     for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-tui"]) {
       expect(packageJson.devDependencies?.[name]).toBe(
         packageJson.devDependencies?.["@earendil-works/pi-coding-agent"],

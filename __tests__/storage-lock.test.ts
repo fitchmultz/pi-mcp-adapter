@@ -195,7 +195,7 @@ describe("synchronous storage locking", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32")("creates a private persistent sidecar", () => {
+  it("creates a private persistent sidecar", () => {
     const path = join(root, "private", "lock.sqlite");
     withStorageLock(path, () => 42);
     expect(statSync(path).mode & 0o777).toBe(0o600);

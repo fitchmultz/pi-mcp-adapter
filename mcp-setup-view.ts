@@ -9,6 +9,7 @@ import type {
 } from "./mcp-setup-contract.ts";
 import { getSetupActions, getDetectedPaths } from "./mcp-setup-actions.ts";
 import { SetupPreview, wrapSetupText as wrapText } from "./mcp-setup-preview.ts";
+import type { PanelKeys } from "./panel-keys.ts";
 interface SetupTheme {
   border: string;
   title: string;
@@ -39,6 +40,7 @@ function fg(code: string, text: string): string {
 }
 
 export interface SetupViewState {
+  keyLabels: ReturnType<PanelKeys["labels"]>;
   discovery: McpDiscoverySummary;
   callbacks: SetupPanelCallbacks;
   options: SetupPanelOptions;
@@ -122,10 +124,17 @@ export class SetupView {
       lines.push(this.padLine(line, innerW));
     }
     lines.push(this.padLine("", innerW));
-    const hint = compact
-      ? "Enter select · Esc back"
-      : "Enter selects, Esc goes back, Ctrl+C closes.";
+    const hint = this.shortcutHint("select");
     lines.push(this.padLine(fg(this.t.muted, hint), innerW));
+  }
+
+  private shortcutHint(action: string): string {
+    const { confirm, back, quit } = this.state.keyLabels;
+    return [
+      ...(confirm === "" ? [] : [`${confirm} ${action}`]),
+      ...(back === "" ? [] : [`${back} back`]),
+      `${quit} quit`,
+    ].join(" · ");
   }
 
   private renderActionRows(input: {
@@ -160,12 +169,7 @@ export class SetupView {
   }
 
   private renderImports(innerW: number, lines: string[]): void {
-    lines.push(
-      this.padLine(
-        "Select compatibility imports. Space toggles, Enter saves, Esc goes back.",
-        innerW,
-      ),
-    );
+    lines.push(this.padLine(`Space toggle imports · ${this.shortcutHint("save")}`, innerW));
     lines.push(this.padLine("", innerW));
     for (let index = 0; index < this.state.discovery.imports.length; index++) {
       const entry = this.state.discovery.imports[index];
@@ -196,9 +200,7 @@ export class SetupView {
   }
 
   private renderPaths(innerW: number, lines: string[]): void {
-    lines.push(
-      this.padLine("Select a detected config path to open. Enter opens it, Esc goes back.", innerW),
-    );
+    lines.push(this.padLine(this.shortcutHint("open path"), innerW));
     lines.push(this.padLine("", innerW));
     const paths = getDetectedPaths(this.state.discovery);
     for (let index = 0; index < paths.length; index++) {

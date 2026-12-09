@@ -256,7 +256,7 @@ describe("cross-process credential locking", () => {
   );
 
   it(
-    "protects a chunked read from field updates, other-URL logout and migration, then permits updates after release",
+    "protects a chunked read from field updates, and other-URL logout, then permits updates after release",
     { timeout: 15_000 },
     async () => {
       expect(successful("seed")).toEqual({ entry: original, other });
@@ -292,7 +292,6 @@ describe("cross-process credential locking", () => {
           { action: "clear", url: firstUrl, operation: "write" },
           { action: "client", url: secondUrl, operation: "write" },
           { action: "logout", url: secondUrl, operation: "remove" },
-          { action: "migrate", url: firstUrl, operation: "write" },
         ];
         const results = await Promise.all(
           attempts.map(async (attempt) => ({

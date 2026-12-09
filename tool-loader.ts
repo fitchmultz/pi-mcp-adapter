@@ -16,6 +16,7 @@ import {
   type Selection,
   type UnpinnedToolExposure,
 } from "./tool-loader-catalog.ts";
+import { logger } from "./logger.ts";
 
 const key = (value: Selection): string => JSON.stringify([value.server, value.tool]);
 /**
@@ -51,8 +52,8 @@ interface ToolLoader {
   ) => DirectToolSpec[];
   /** Refresh deferred tools and settle pins that had no verified schema when the catalog froze. */
   syncDeferred: (config: McpConfig, cache: MetadataCache | null, env?: string[] | null) => void;
-  /** Whether any catalog tool is registered with deferred exposure. */
-  hasDeferred: () => boolean;
+  activateDiscoverers: (manager: ExtensionContext["sessionManager"] | undefined) => void;
+  warnIfCodemodeUnavailable: () => void;
   /** Decides every registered pin again after a session start or tree navigation. */
   settlePins: () => void;
   /** Server name owning a registered MCP tool name, if known. */
@@ -115,21 +116,17 @@ function pinChange(
  * and a branch that recorded removing it keeps it off, as Pi keeps any recorded removal.
  * Returns whether the decision is made: false only while no such tool_search is registered.
  */
-export function activateToolSearch(
+function activateDiscoveryTool(
   pi: ExtensionAPI,
   manager: ExtensionContext["sessionManager"] | undefined,
+  name: "tool_search" | "codemode",
 ): boolean {
-  if (
-    !pi.getAllTools().some((tool) => tool.name === "tool_search" && tool.reachesTools !== undefined)
-  ) {
+  if (!pi.getAllTools().some((tool) => tool.name === name && tool.reachesTools !== undefined)) {
     return false;
   }
   const active = pi.getActiveTools();
-  if (
-    !active.includes("tool_search") &&
-    (manager === undefined || !removedOnBranch(manager, "tool_search"))
-  ) {
-    pi.setActiveTools([...active, "tool_search"]);
+  if (!active.includes(name) && (manager === undefined || !removedOnBranch(manager, name))) {
+    pi.setActiveTools([...active, name]);
   }
   return true;
 }
@@ -148,6 +145,8 @@ class Loader implements ToolLoader {
   private readonly toolToServer = new Map<string, string>();
   /** Pins decided since the last session boundary, so a later live deselection is not undone. */
   private readonly settled = new Set<string>();
+  private readonly settledDiscoverers = new Set<string>();
+  private warnedCodemodeUnavailable = false;
   private pendingPinServers = new Set<string>();
   private readonly fingerprints = new WeakMap<
     ToolMetadata,
@@ -425,6 +424,19 @@ class Loader implements ToolLoader {
     );
   }
 
+  private updatesFrozenCatalog(
+    item: CatalogTool,
+    firstVerified: ReadonlySet<string>,
+    active: ReadonlySet<string>,
+  ): boolean {
+    return (
+      item.demoted ||
+      this.repairsSavedOwnership(item) ||
+      ((!item.pinned || firstVerified.has(item.selection.server)) &&
+        !this.isFrozenRegistration(item, active))
+    );
+  }
+
   private syncDeferredOnly(
     resolved: readonly CatalogTool[],
     cache: MetadataCache | null,
@@ -442,11 +454,7 @@ class Loader implements ToolLoader {
       }
     }
     for (const item of resolved) {
-      if (
-        this.repairsSavedOwnership(item) ||
-        ((!item.pinned || firstVerified.has(item.selection.server)) &&
-          !this.isFrozenRegistration(item, active))
-      ) {
+      if (this.updatesFrozenCatalog(item, firstVerified, active)) {
         const change = this.register(item, cache, claimed, active);
         if (change.lost !== undefined) {
           lost.add(change.lost);
@@ -511,11 +519,45 @@ class Loader implements ToolLoader {
     return pins;
   };
 
-  hasDeferred: ToolLoader["hasDeferred"] = () =>
-    [...this.registered.values()].some((item) => item.exposure.kind === "deferred");
+  private hasExposure(exposure: UnpinnedToolExposure): boolean {
+    for (const item of this.registered.values()) {
+      if (item.exposure.kind === exposure) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  activateDiscoverers: ToolLoader["activateDiscoverers"] = (manager) => {
+    for (const [tool, exposure] of [
+      ["tool_search", "deferred"],
+      ["codemode", "codemode"],
+    ] as const) {
+      if (
+        !this.settledDiscoverers.has(tool) &&
+        this.hasExposure(exposure) &&
+        activateDiscoveryTool(this.pi, manager, tool)
+      ) {
+        this.settledDiscoverers.add(tool);
+      }
+    }
+  };
+
+  warnIfCodemodeUnavailable: ToolLoader["warnIfCodemodeUnavailable"] = () => {
+    if (
+      this.hasExposure("codemode") &&
+      !this.settledDiscoverers.has("codemode") &&
+      !this.warnedCodemodeUnavailable
+    ) {
+      this.warnedCodemodeUnavailable = true;
+      logger.warn("Some MCP tools require codemode, which is unavailable in this session.");
+    }
+  };
 
   settlePins: ToolLoader["settlePins"] = () => {
     this.settled.clear();
+    this.settledDiscoverers.clear();
+    this.warnedCodemodeUnavailable = false;
     for (const registration of this.registered.values()) {
       const exposure = registration.exposure;
       if (exposure.kind === "withdrawn" && exposure.pinned) {
@@ -534,7 +576,8 @@ export function createToolLoader(pi: ExtensionAPI, dependencies: LoaderDependenc
   return {
     sync: loader.sync,
     syncDeferred: loader.syncDeferred,
-    hasDeferred: loader.hasDeferred,
+    activateDiscoverers: loader.activateDiscoverers,
+    warnIfCodemodeUnavailable: loader.warnIfCodemodeUnavailable,
     settlePins: loader.settlePins,
     serverForTool: loader.serverForTool,
   };

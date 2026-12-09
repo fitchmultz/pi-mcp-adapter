@@ -78,7 +78,6 @@ describe("npx-resolver", () => {
     expect(spawnSync).not.toHaveBeenCalled();
     expect(spawn).toHaveBeenCalledWith("npm", ["config", "get", "cache"], {
       stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
     });
     expect(result?.binPath).toBe(binPath);
   });

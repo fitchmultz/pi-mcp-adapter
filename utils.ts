@@ -40,13 +40,6 @@ async function execOpen(pi: ExtensionAPI, target: string, browser?: string, sign
   if (os === "darwin") {
     return pi.exec("open", hasBrowser ? ["-a", browser, target] : [target], options);
   }
-  if (os === "win32") {
-    return pi.exec(
-      "cmd",
-      hasBrowser ? ["/c", "start", "", browser, target] : ["/c", "start", "", target],
-      options,
-    );
-  }
   return pi.exec(hasBrowser ? browser : "xdg-open", [target], options);
 }
 
@@ -165,16 +158,16 @@ function signalChildProcess(
   signal: NodeJS.Signals,
   processGroup: boolean,
 ): void {
-  if (proc.exitCode !== null || proc.signalCode !== null) {
-    return;
-  }
-  if (processGroup && process.platform !== "win32" && proc.pid !== undefined) {
+  if (processGroup && proc.pid !== undefined) {
     try {
       process.kill(-proc.pid, signal);
       return;
     } catch {
       // Fall back to signaling the direct child when no process group exists.
     }
+  }
+  if (proc.exitCode !== null || proc.signalCode !== null) {
+    return;
   }
   try {
     proc.kill(signal);
@@ -209,8 +202,7 @@ function runCommandSecret(command: string, context: string, signal?: AbortSignal
       proc = spawn(command, {
         shell: true,
         stdio: ["ignore", "pipe", "ignore"],
-        windowsHide: true,
-        detached: process.platform !== "win32",
+        detached: true,
       });
     } catch {
       reject(new Error(`Failed to resolve ${context}: command failed to start`));
@@ -256,6 +248,11 @@ function runCommandSecret(command: string, context: string, signal?: AbortSignal
     });
     proc.on("error", () => {
       finish({ error: new Error(`Failed to resolve ${context}: command failed to start`) });
+    });
+    proc.once("exit", () => {
+      if (!settled) {
+        signalChildProcess(proc, "SIGTERM", true);
+      }
     });
     proc.on("close", (code) => {
       if (code !== 0) {
