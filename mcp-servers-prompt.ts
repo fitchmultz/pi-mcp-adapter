@@ -363,16 +363,21 @@ function clarifyUndiscoveredServers(
 
 const EMPTY_INSTRUCTIONS: ReadonlyMap<string, string> = new Map();
 
-function codemodeNamespaces(
-  event: BeforeAgentStartEvent,
-  pi: Pick<ExtensionAPI, "getAllTools">,
-): Set<string> {
+type PromptTools = Pick<ExtensionAPI, "getActiveTools" | "getAllTools">;
+
+function codemodeNamespaces(pi: PromptTools): Set<string> {
   const namespaces = new Set<string>();
-  if (event.systemPromptOptions.sections["codemode"] !== undefined) {
-    for (const { exposure, namespace } of pi.getAllTools()) {
-      if ((exposure === "codemode" || exposure === "deferred") && namespace !== undefined) {
-        namespaces.add(namespace.name);
-      }
+  // Pi writes the section in its own before_agent_start handler, which may run after ours.
+  if (!pi.getActiveTools().includes("codemode")) {
+    return namespaces;
+  }
+  const tools = pi.getAllTools();
+  if (!tools.some((tool) => tool.name === "codemode" && tool.reachesTools !== undefined)) {
+    return namespaces;
+  }
+  for (const { exposure, namespace } of tools) {
+    if ((exposure === "codemode" || exposure === "deferred") && namespace !== undefined) {
+      namespaces.add(namespace.name);
     }
   }
   return namespaces;
@@ -406,10 +411,10 @@ export class McpServersPromptState {
     context: PromptContext & {
       readonly frozen: boolean;
       readonly builtinActive: boolean;
-      readonly pi: Pick<ExtensionAPI, "getAllTools">;
+      readonly pi: PromptTools;
     },
   ): void {
-    const section = this.resolveSection(context, codemodeNamespaces(event, context.pi));
+    const section = this.resolveSection(context, codemodeNamespaces(context.pi));
     applyMcpServersSection(event, section, context.builtinActive);
   }
 
