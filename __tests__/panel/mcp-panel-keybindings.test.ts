@@ -326,7 +326,7 @@ describe("mcp-setup-panel custom keybindings", () => {
     expect(Math.max(...lines.map((line) => visibleWidth(line)))).toBeLessThanOrEqual(37);
     expect(output).toContain("DeepWiki");
     expect(output).toContain("write preview");
-    expect(output).toContain("Enter select");
+    expect(output).toContain("enter select");
     panel.dispose();
   });
 

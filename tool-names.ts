@@ -1,7 +1,7 @@
+import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { hash } from "node:crypto";
 import { isUnknownArray } from "./config-validation.ts";
 import type { NativeToolExposure, ServerEntry, ToolPrefix } from "./config-types.ts";
-import { isMcpInputSchemaDeclarable } from "./mcp-input-schema.ts";
 
 /** Default tool prefix aligned with Pi's built-in MCP naming (`mcp__<server>__<tool>`). */
 export const DEFAULT_TOOL_PREFIX: ToolPrefix = "mcp";

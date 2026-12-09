@@ -1,5 +1,5 @@
+import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { describe, expect, it } from "vitest";
-import { isMcpInputSchemaDeclarable } from "../mcp-input-schema.ts";
 
 describe("MCP input schema declarability", () => {
   it.each(["", "x".repeat(65), "$vectorSearch", "StartTime<"])(

@@ -28,13 +28,6 @@ export interface PanelKeys {
 }
 
 const QUIT_KEY = "ctrl+c";
-const KEY_LABELS: Readonly<Record<string, string>> = {
-  up: "↑",
-  down: "↓",
-  enter: "Enter",
-  escape: "Esc",
-};
-const keyLabel = (key: string) => KEY_LABELS[key] ?? key;
 
 export function createPanelKeys(active: PanelKeybindings = getKeybindings()): PanelKeys {
   return {
@@ -46,14 +39,11 @@ export function createPanelKeys(active: PanelKeybindings = getKeybindings()): Pa
     labels: () => ({
       navigate: [
         ...new Set([...active.getKeys("tui.select.up"), ...active.getKeys("tui.select.down")]),
-      ]
-        .map(keyLabel)
-        .join("/"),
-      confirm: active.getKeys("tui.select.confirm").map(keyLabel).join("/"),
+      ].join("/"),
+      confirm: active.getKeys("tui.select.confirm").join("/"),
       back: active
         .getKeys("tui.select.cancel")
         .filter((key) => key !== QUIT_KEY)
-        .map(keyLabel)
         .join("/"),
       quit: QUIT_KEY,
     }),

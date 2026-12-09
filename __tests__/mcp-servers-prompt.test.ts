@@ -104,6 +104,16 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
     expect(bounded).toContain("more server");
   });
 
+  it("caps an individual server summary at 250 characters", () => {
+    const description = "x".repeat(300);
+    const section = renderMcpServersSection(
+      { mcpServers: { docs: { command: "docs", description } } },
+      new Map(),
+      null,
+    );
+    expect(section?.split("\n").at(-1)).toBe(`- docs: ${"x".repeat(249)}…`);
+  });
+
   it("renders cache-stable <mcp_servers> in Pi system prompt even with disableProxyTool and surfaces tool_search instructions once", async () => {
     const config: McpConfig = {
       mcpServers: {

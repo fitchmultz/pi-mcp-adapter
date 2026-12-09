@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- MCP panels show key names such as `up`, `down`, and `enter` in their shortcut hints (PEA-243).
+
 ## 8.0.90 - 2026-12-09
 
 <!-- npm-release:unreleased:start -->
