@@ -7,9 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.90 - 2026-12-09
+
+<!-- npm-release:unreleased:start -->
+
 - Pi 1.9.0 is now required. Codemode lists MCP servers with concise summaries and can call tools whose parameter names providers reject (PEA-243).
 - Malformed OAuth callback URLs return a 400 response (PEA-243).
 - The helper no longer copies pre-v5 files or credentials. Re-add servers and sign in again if you still use pre-v5 state (PEA-243).
+
+<!-- npm-release:unreleased:end -->
+
+- Adopt Pi 1.9.0 floor, codemode namespace summaries, and MCP schema declarability (PEA-243) (#339) ([741084f](https://github.com/fitchmultz/pi-mcp-adapter/commit/741084f6594ed8fe082dbfd132ff5dafb81dcbf0))
+
+### What's Changed
+
+- Adopt Pi 1.9.0 floor, codemode namespace summaries, and MCP schema declarability (PEA-243) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/339
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.89...v8.0.90
 
 ## 8.0.89 - 2026-12-07
 
