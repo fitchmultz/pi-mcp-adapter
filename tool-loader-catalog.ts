@@ -21,8 +21,9 @@ import {
   type ServerEntry,
   type ToolMetadata,
 } from "./types.ts";
-import { resolveToolExposure } from "./tool-names.ts";
+import { isMcpToolDemoted, resolveToolExposure } from "./tool-names.ts";
 import { normalizeDirectToolInputSchema } from "./utils.ts";
+import { mcpServerSummary } from "./mcp-servers-prompt.ts";
 
 export type Selection = { server: string; tool: string };
 export type UnpinnedToolExposure = "deferred" | "codemode";
@@ -33,6 +34,7 @@ export type CatalogTool = {
   name: string;
   pinned: boolean;
   unpinnedExposure: UnpinnedToolExposure;
+  demoted: boolean;
   description?: string | undefined;
 };
 export type LoaderDependencies = {
@@ -127,13 +129,15 @@ function collectServerCatalog(input: {
       definition,
       envActive,
     );
+    const demoted = isMcpToolDemoted(tool, envActive ? undefined : definition);
     specs.push({
       spec: { ...tool, prefixedName: name, serverName: server },
       source,
       selection: { server, tool: tool.originalName },
       name,
-      pinned: allowPins && exposure.pinned,
-      unpinnedExposure: exposure.unpinnedExposure,
+      pinned: !demoted && allowPins && exposure.pinned,
+      unpinnedExposure: demoted ? "codemode" : exposure.unpinnedExposure,
+      demoted,
       ...(description !== undefined ? { description } : {}),
     });
   }
@@ -203,11 +207,11 @@ function catalogNamespace(
   description: string | undefined,
   instructions: string | undefined,
 ): NonNullable<ToolDefinition["namespace"]> {
-  const summary = trimmedDescription(description);
+  const summary = mcpServerSummary(description, instructions);
   return {
     name: `mcp_${serverName}`,
     aliases: [serverName],
-    ...(summary !== undefined ? { description: summary } : {}),
+    ...(summary !== "" ? { description: summary } : {}),
     ...(instructions !== undefined ? { instructions } : {}),
   };
 }

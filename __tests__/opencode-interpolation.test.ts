@@ -135,6 +135,38 @@ describe("OpenCode environment interpolation", () => {
     }
   });
 
+  it("reaps a helper holding stdout after a detached secret command exits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-mcp-secret-exit-"));
+    const marker = join(dir, "terminated");
+    const helper = `
+      require('node:fs').writeFileSync('${marker}', '');
+      process.once('SIGTERM', () => {
+        require('node:fs').writeFileSync('${marker}', 'SIGTERM');
+        process.exit(0);
+      });
+      setTimeout(() => {}, 2500);
+    `;
+    // Have the parent exit only after its helper has inherited stdout and installed the handler.
+    const parent = `
+      const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(helper)}], { stdio: 'inherit' });
+      const timer = setInterval(() => {
+        if (require('node:fs').existsSync('${marker}')) {
+          clearInterval(timer);
+          console.log('resolved');
+          process.exit(0);
+        }
+      }, 5);
+    `;
+    try {
+      // Single-quote the Node program; unlike JSON quoting, this cannot expand shell syntax.
+      const command = `!exec ${JSON.stringify(process.execPath)} -e '${parent.replaceAll("'", "'\\''")}'`;
+      await expect(resolveCommandSecret(command, "self-exit test")).resolves.toBe("resolved");
+      expect(readFileSync(marker, "utf8")).toBe("SIGTERM");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("aborts an in-flight !command secret and terminates its child process", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-mcp-secret-abort-"));
     const pidFile = join(dir, "child.pid");

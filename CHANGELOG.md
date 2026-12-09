@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Pi 1.9.0 is now required. Codemode lists MCP servers with concise summaries and can call tools whose parameter names providers reject (PEA-243).
+- Malformed OAuth callback URLs return a 400 response (PEA-243).
+- The helper no longer copies pre-v5 files or credentials. Re-add servers and sign in again if you still use pre-v5 state (PEA-243).
+
 ## 8.0.89 - 2026-12-07
 
 <!-- npm-release:unreleased:start -->

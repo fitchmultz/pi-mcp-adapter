@@ -106,8 +106,6 @@ try {
     await auth.updateClientInfo(identity, { clientId: "updated-client" });
   } else if (action === "logout") {
     await auth.clearAllCredentials(identity);
-  } else if (action === "migrate") {
-    await auth.migrateLegacyAuthEntry(identity);
   } else if (action === "inspect") {
     writeSync(1, JSON.stringify(await auth.inspectAuthForUrl(identity)));
     process.exit(0);

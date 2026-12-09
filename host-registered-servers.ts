@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import type {
   ExtensionAPI,
   ExtensionContext,
-  RegisteredMcpServer,
   ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -42,12 +41,6 @@ import {
 
 const NATIVE_MCP_TOOL_PATTERN = /^mcp__(.+?)__(.+)$/;
 
-export function readRegisteredMcpServers(
-  pi: Partial<Pick<ExtensionAPI, "getMcpServers">>,
-): readonly RegisteredMcpServer[] {
-  return typeof pi.getMcpServers === "function" ? pi.getMcpServers() : [];
-}
-
 function transformHostConfig(
   config: McpConfig,
   ctx: ExtensionContext,
@@ -85,7 +78,7 @@ export function resolveHostConfig(input: {
     if (builtinActive) {
       config = loadMcpConfig(configPath, ctx.cwd, loadOptions);
     } else {
-      const registered = readRegisteredMcpServers(pi);
+      const registered = pi.getMcpServers();
       config =
         registered.length > 0
           ? loadMcpConfigWithBase(
@@ -229,23 +222,6 @@ export function resolveFallbackMcpToolRenderers(
     };
   }
   return undefined;
-}
-
-export function registerFallbackMcpToolRenderer(
-  pi: Partial<Pick<ExtensionAPI, "registerToolRenderer">>,
-  getConfig: () => McpConfig,
-  getCacheEnabled: () => boolean,
-): void {
-  if (typeof pi.registerToolRenderer !== "function") {
-    return;
-  }
-  pi.registerToolRenderer((toolName, next) => {
-    const resolved = next();
-    if (resolved !== undefined) {
-      return resolved;
-    }
-    return resolveFallbackMcpToolRenderers(toolName, getConfig(), getCacheEnabled());
-  });
 }
 
 function collectLiveServerPrompts(

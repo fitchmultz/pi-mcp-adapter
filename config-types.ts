@@ -207,8 +207,7 @@ export interface McpSettings {
   authRequiredMessage?: string;
   /**
    * Parent of the fitch-mcp-adapter/ legacy OAuth import directory.
-   * Relative paths resolve from the project root (cwd). Explicit v4 migration
-   * reads the original directory; runtime never consumes those source files.
+   * Relative paths resolve from the project root (cwd).
    * FITCH_MCP_OAUTH_DIR overrides the final runtime import path.
    * Persistent credentials live in the OS credential store. Plaintext files
    * in the runtime import directory are imported once and removed.

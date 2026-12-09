@@ -90,13 +90,13 @@ export class McpSetupPanel implements Component {
       this.notice = null;
     }
 
-    if (matchesKey(data, "ctrl+c")) {
+    if (this.keys.quit(data)) {
       this.cleanup();
       this.done();
       return;
     }
 
-    if (matchesKey(data, "escape")) {
+    if (this.keys.back(data)) {
       if (this.screen === "imports" || this.screen === "paths") {
         this.screen = this.discovery.hasAnyConfig ? "setup" : "empty";
         this.tui.requestRender();
@@ -322,7 +322,7 @@ export class McpSetupPanel implements Component {
     }
 
     this.notice = {
-      text: "Review the details below. Press Enter on an action with a side effect to apply it.",
+      text: "Review the details below before applying a change.",
       tone: "muted",
     };
     this.tui.requestRender();
@@ -377,6 +377,7 @@ export class McpSetupPanel implements Component {
 
   render(width: number): string[] {
     const { lines, itemRows } = new SetupView({
+      keyLabels: this.keys.labels(),
       discovery: this.discovery,
       callbacks: this.callbacks,
       options: this.options,

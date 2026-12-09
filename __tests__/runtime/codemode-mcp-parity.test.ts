@@ -35,7 +35,8 @@ import {
 const ONE_PIXEL_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
-const SERVER_INSTRUCTIONS = "Use kb tools to inspect project records.";
+const SERVER_SUMMARY = "Use kb tools to inspect project records.";
+const SERVER_INSTRUCTIONS = `Knowledge base usage:\n\n${SERVER_SUMMARY}`;
 const SERVER_DESCRIPTION = "Knowledge base documents";
 
 const TYPED_OUTPUT_SCHEMA = {
@@ -97,10 +98,13 @@ function handleToolCall(message: unknown): unknown {
       content: [{ type: "image", data: ONE_PIXEL_PNG, mimeType: "image/png" }],
     };
   }
+  if (params.name.startsWith("unsafe_")) {
+    return { resultType: "complete", content: [{ type: "text", text: JSON.stringify(args) }] };
+  }
   return { resultType: "complete", content: [{ type: "text", text: "gated-ran" }] };
 }
 
-function handleRpcMethod(method: string): unknown {
+function handleRpcMethod(method: string, unsafeTools: boolean): unknown {
   switch (method) {
     case "server/discover":
       return {
@@ -149,6 +153,18 @@ function handleRpcMethod(method: string): unknown {
             description: "Approval-gated action",
             inputSchema: { type: "object", properties: {} },
           },
+          ...(unsafeTools
+            ? ["direct", "deferred", "hidden"].map((exposure) => ({
+                name: `unsafe_${exposure}`,
+                description: "Search using a provider-incompatible parameter",
+                inputSchema: {
+                  type: "object",
+                  properties: {
+                    query: { type: "object", properties: { $vectorSearch: { type: "string" } } },
+                  },
+                },
+              }))
+            : []),
         ],
       };
     case "resources/list":
@@ -161,6 +177,7 @@ function handleRpcMethod(method: string): unknown {
 async function serveFixtureRequest(
   request: IncomingMessage,
   response: ServerResponse,
+  unsafeTools: boolean,
 ): Promise<void> {
   if (request.method !== "POST") {
     response.writeHead(405).end();
@@ -173,15 +190,17 @@ async function serveFixtureRequest(
   }
   assert.ok("id" in message);
   const result =
-    message.method === "tools/call" ? handleToolCall(message) : handleRpcMethod(message.method);
+    message.method === "tools/call"
+      ? handleToolCall(message)
+      : handleRpcMethod(message.method, unsafeTools);
   response
     .writeHead(200, { "content-type": "application/json" })
     .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
 }
 
-async function startFixtureServer(): Promise<string> {
+async function startFixtureServer(unsafeTools: boolean): Promise<string> {
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
-    serveFixtureRequest(request, response).catch((error: unknown) => {
+    serveFixtureRequest(request, response, unsafeTools).catch((error: unknown) => {
       response.destroy(error instanceof Error ? error : new Error(String(error)));
     });
   });
@@ -249,8 +268,12 @@ function createFixtureStream(
   return stream;
 }
 
-async function createCodemodeSession(options?: { readonly enableCodemode?: boolean }) {
-  const url = await startFixtureServer();
+async function createCodemodeSession(options?: {
+  readonly enableCodemode?: boolean;
+  readonly unsafeTools?: boolean;
+}) {
+  const unsafeTools = options?.unsafeTools === true;
+  const url = await startFixtureServer(unsafeTools);
   const root = await mkdtemp(join(tmpdir(), "mcp-208-codemode-"));
   const agentDir = join(root, "agent");
   await mkdir(agentDir);
@@ -285,8 +308,17 @@ async function createCodemodeSession(options?: { readonly enableCodemode?: boole
           url,
           auth: false,
           lifecycle: "eager",
-          description: SERVER_DESCRIPTION,
+          ...(unsafeTools
+            ? {
+                toolExposure: {
+                  unsafe_direct: "direct",
+                  unsafe_deferred: "deferred",
+                  unsafe_hidden: "hidden",
+                },
+              }
+            : { description: SERVER_DESCRIPTION }),
         },
+        ...(unsafeTools ? { cold: { command: "unused", description: "Uncached server" } } : {}),
       },
       settings: {
         sampling: false,
@@ -306,9 +338,9 @@ async function createCodemodeSession(options?: { readonly enableCodemode?: boole
     noPromptTemplates: true,
     noThemes: true,
     extensionFactories: [
-      adapter,
       createCodemodeExtension({ models: false }),
       createToolSearchExtension(),
+      adapter,
     ],
   });
   await resourceLoader.reload();
@@ -354,7 +386,7 @@ async function createCodemodeSession(options?: { readonly enableCodemode?: boole
   if (options?.enableCodemode !== false) {
     session.setActiveToolsByName([...session.getActiveToolNames(), "codemode"]);
   }
-  return { session, run };
+  return { session, run, root };
 }
 
 function textBlocks(result: ToolResultMessage): string[] {
@@ -362,8 +394,64 @@ function textBlocks(result: ToolResultMessage): string[] {
 }
 
 describe("Pi codemode MCP CallToolResult parity", () => {
+  it("keeps provider-incompatible inputs out of declarations and uses the live instruction summary", async () => {
+    const { session, run, root } = await createCodemodeSession({
+      unsafeTools: true,
+      enableCodemode: false,
+    });
+    expect(session.getActiveToolNames()).toContain("codemode");
+    const start = () =>
+      session.extensionRunner.emitBeforeAgentStart(
+        { messageType: "user", prompt: "hello" },
+        { cwd: root },
+      );
+    const active = (await start()).systemPromptOptions.sections;
+    expect(active.codemode).toContain("- mcp_kb: " + SERVER_SUMMARY);
+    expect(active.mcp_servers).toContain("- cold: Uncached server");
+    expect(active.mcp_servers).not.toContain("- kb:");
+
+    const payload = { query: { $vectorSearch: "vector" } };
+    const gateway = await run("mcp", {
+      action: "call",
+      server: "kb",
+      tool: "unsafe_direct",
+      args: payload,
+    });
+    expect(textBlocks(gateway)).toContain(JSON.stringify(payload));
+    const script = await run("codemode", {
+      code: `
+        text(await api("mcp_kb"));
+        for (const name of ["unsafe_direct", "unsafe_deferred"]) {
+          text((await tools["mcp__kb__" + name]({ query: { "$vectorSearch": "vector" } })).content[0].text);
+        }
+      `,
+    });
+    expect(script.isError, textBlocks(script).join("\n")).toBe(false);
+    const printed = textBlocks(script).join("\n");
+    expect(printed.match(/type McpContent\b/g)).toHaveLength(1);
+    expect(printed).toContain("unsafe_deferred");
+    expect(printed).not.toContain("unsafe_hidden");
+    expect(printed.match(/\$vectorSearch":"vector"/g)).toHaveLength(2);
+
+    session.setActiveToolsByName(
+      session.getActiveToolNames().filter((name) => name !== "codemode"),
+    );
+    const inactive = (await start()).systemPromptOptions.sections;
+    expect(inactive.codemode).toBeUndefined();
+    expect(inactive.mcp_servers).toContain("- kb: " + SERVER_SUMMARY);
+    await run("tool_search", { query: "unsafe_deferred" });
+    expect(session.getActiveToolNames()).not.toContain("mcp__kb__unsafe_direct");
+    expect(session.getActiveToolNames()).not.toContain("mcp__kb__unsafe_deferred");
+  }, 20_000);
+
   it("delivers untruncated >50 KiB CallToolResult payloads, image blocks, $ref declarations, and namespace aliases", async () => {
-    const { run } = await createCodemodeSession();
+    const { session, run, root } = await createCodemodeSession();
+    const { systemPromptOptions } = await session.extensionRunner.emitBeforeAgentStart(
+      { messageType: "user", prompt: "hello" },
+      { cwd: root },
+    );
+    expect(systemPromptOptions.sections.codemode).toContain(`- mcp_kb: ${SERVER_DESCRIPTION}`);
+    expect(systemPromptOptions.sections.mcp_servers).toBeUndefined();
 
     const coded = await run("codemode", {
       code: `

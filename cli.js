@@ -139,7 +139,6 @@ function printHelp(log = console.log) {
   log("  fitch-mcp-adapter init       Detect host configs and scaffold Pi imports");
   log("  fitch-mcp-adapter init --dry-run");
   log("  fitch-mcp-adapter init --discover-host-configs  Opt in to host config fallback discovery");
-  log("  fitch-mcp-adapter migrate [--dry-run]  Copy pre-v5 state without changing its sources");
 }
 
 // Init edits only imports and the discovery setting. Keep other config values
@@ -309,29 +308,6 @@ async function runInit(argv, log = console.log) {
   return 0;
 }
 
-/** @param {string[]} argv @param {(line: string) => void} log */
-async function runMigration(argv, log) {
-  const { migrateLegacyState } = await import("./dist/legacy-migration.js");
-  const dryRun = argv.includes("--dry-run");
-  const result = await migrateLegacyState({ dryRun });
-  for (const file of result.files) {
-    log(`${file.status}: ${file.source} -> ${file.destination}`);
-  }
-  for (const credential of result.credentials) {
-    log(
-      credential.error !== undefined && credential.error !== ""
-        ? `OAuth ${credential.server}: ${credential.status} (${credential.error})`
-        : `OAuth ${credential.server}: ${credential.status}`,
-    );
-  }
-  log(
-    dryRun
-      ? "Dry run: no files changed and no credential store accessed."
-      : "Migration complete. Historical sources and existing destinations were preserved. Matching current OAuth sources are removed after verified promotion. Note: <agentDir>/mcp.json is now Pi's user-global native MCP config, so remove or rename a retired pre-v5 <agentDir>/mcp.json if you do not want Pi to keep loading it. Restart Pi to use the independent adapter.",
-  );
-  return 0;
-}
-
 /**
  * @param {string[]} [argv]
  * @param {(line: string) => void} [log]
@@ -356,8 +332,6 @@ export async function main(argv = process.argv.slice(2), log = console.log, erro
       return 1;
     case "init":
       return runInit(rest, log);
-    case "migrate":
-      return runMigration(rest, log);
     default:
       error(`Unknown command: ${command}`);
       printHelp(log);

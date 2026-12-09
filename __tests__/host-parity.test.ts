@@ -16,6 +16,7 @@ import { createAssistantMessageEventStream, type Model } from "@earendil-works/p
 import {
   AgentSession,
   createAgentSession,
+  createCodemodeExtension,
   createMcpExtension,
   DefaultResourceLoader,
   initTheme,
@@ -30,6 +31,7 @@ import {
 import { ProcessTerminal, Text, TuiMainScreen } from "@earendil-works/pi-tui";
 import { KeybindingsManager } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/keybindings.js";
 import { McpHostRuntime } from "../host-runtime.ts";
+import { createMcpAdapter } from "../index.ts";
 import {
   loadMcpConfig,
   getProjectConfigPath,
@@ -113,6 +115,71 @@ describe("Pi host parity (MCP-212)", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it.each([true, false])(
+    "lists discovered MCP servers once with codemode first=%s and restores them when codemode is inactive",
+    async (codemodeFirst) => {
+      const { agentDir, project } = createWorkspace();
+      const adapter = createMcpAdapter({
+        config: {
+          mcpServers: {
+            docs: {
+              command: process.execPath,
+              args: [resolve("__tests__/fixtures/tools-only-server.mjs")],
+              lifecycle: "eager",
+            },
+            cold: { command: "unused" },
+          },
+        },
+      });
+      const codemode = createCodemodeExtension({ models: false });
+      const settingsManager = SettingsManager.inMemory();
+      const resourceLoader = new DefaultResourceLoader({
+        cwd: project,
+        agentDir,
+        settingsManager,
+        noExtensions: true,
+        extensionFactories: codemodeFirst ? [codemode, adapter] : [adapter, codemode],
+      });
+      await resourceLoader.reload();
+      const { session } = await createAgentSession({
+        cwd: project,
+        agentDir,
+        settingsManager,
+        resourceLoader,
+        sessionManager: SessionManager.inMemory(project),
+        noTools: "builtin",
+      });
+      try {
+        await session.bindExtensions({});
+        await waitFor(() =>
+          session
+            .getAllTools()
+            .some((tool) => tool.name === "mcp__docs__noop" && tool.exposure === "deferred"),
+        );
+        const start = () =>
+          session.extensionRunner.emitBeforeAgentStart(
+            { messageType: "user", prompt: "Find the docs" },
+            { cwd: project },
+          );
+        const activeTools = session.getActiveToolNames();
+        session.setActiveToolsByName([...activeTools, "codemode"]);
+        const active = (await start()).systemPromptOptions.sections;
+        expect(active.codemode).toContain("- mcp_docs");
+        expect(active.mcp_servers).toContain("- cold");
+        expect(active.mcp_servers).not.toContain("- docs");
+
+        session.setActiveToolsByName(activeTools);
+        const inactive = (await start()).systemPromptOptions.sections;
+        expect(inactive.codemode).toBeUndefined();
+        expect(inactive.mcp_servers).toContain("- docs");
+        expect(inactive.mcp_servers).toContain("- cold");
+      } finally {
+        await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+        session.dispose();
+      }
+    },
+  );
 
   it("consumes pi.getMcpServers() and reconciles mcp_servers_change add/update/remove without disrupting config servers", async () => {
     initTheme();

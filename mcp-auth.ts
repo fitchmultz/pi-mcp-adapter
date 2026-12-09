@@ -12,7 +12,7 @@
 
 import { readFileSync, existsSync, rmSync } from "fs";
 import { join } from "path";
-import { getAdapterPath, getAgentPath } from "./agent-dir.ts";
+import { getAdapterPath } from "./agent-dir.ts";
 import { resolveConfiguredOAuthDir } from "./config.ts";
 
 import { getAuthSecretStore, withAuthSecretLock, type AuthSecretStore } from "./keyring-store.ts";
@@ -55,7 +55,6 @@ export type {
 } from "./auth-record-types.ts";
 
 const AUTH_SECRET_SERVICE = "fitch-mcp-adapter.oauth";
-const LEGACY_AUTH_SECRET_SERVICE = "pi-mcp-adapter.oauth";
 const storageRevisions = new Map<string, number>();
 
 export interface TokenSnapshot {
@@ -236,13 +235,12 @@ async function writeSecureAuthEntry(identity: AuthIdentity, entry: AuthEntry): P
 
 async function readSecureAuthEntry(
   identity: AuthIdentity,
-  service = AUTH_SECRET_SERVICE,
   legacy = false,
 ): Promise<AuthEntry | undefined> {
   const account = legacy
     ? getLegacyAuthEntryAccount(identity.serverName)
     : getAuthEntryAccount(identity);
-  return await withLinuxRecovery(service, async (store) => {
+  return await withLinuxRecovery(AUTH_SECRET_SERVICE, async (store) => {
     const stored = await readSecureAuthPayloadFromStore(store, identity.serverName, account);
     return stored === undefined
       ? undefined
@@ -263,7 +261,7 @@ async function consumeMatchingLegacy(
   identity: AuthIdentity,
   options?: AuthStorageOptions,
 ): Promise<void> {
-  if (matchesIdentity(await readSecureAuthEntry(identity, AUTH_SECRET_SERVICE, true), identity)) {
+  if (matchesIdentity(await readSecureAuthEntry(identity, true), identity)) {
     await removeSecureAuthEntry(identity, true);
   }
   await removeMatchingLegacyPlaintext(identity, options);
@@ -291,7 +289,7 @@ async function readAuthEntry(
   if (scoped !== undefined) {
     return matchesIdentity(scoped, identity) ? scoped : undefined;
   }
-  const secure = await readSecureAuthEntry(identity, AUTH_SECRET_SERVICE, true);
+  const secure = await readSecureAuthEntry(identity, true);
   const legacy = matchesIdentity(secure, identity)
     ? secure
     : await readLegacyAuthEntry(identity.serverName, options);
@@ -308,55 +306,6 @@ async function readAuthEntry(
   return legacy;
 }
 
-function getLegacyAuthBaseDir(): string {
-  const override = process.env.MCP_OAUTH_DIR?.trim();
-  return override !== undefined && override.length > 0 ? override : getAgentPath("mcp-oauth");
-}
-
-/** Promote current credentials first; historical sources are copied only when absent. */
-export async function migrateLegacyAuthEntry(
-  identity: AuthIdentity,
-  legacyDirectory = getLegacyAuthBaseDir(),
-  options?: AuthStorageOptions,
-): Promise<"copied" | "existing" | "absent"> {
-  return await withCredentialLock(identity, "write", () =>
-    copyLegacyAuthEntry(identity, legacyDirectory, options),
-  );
-}
-
-async function copyLegacyAuthEntry(
-  identity: AuthIdentity,
-  legacyDirectory: string,
-  options?: AuthStorageOptions,
-): Promise<"copied" | "existing" | "absent"> {
-  if (
-    (await readSecureAuthEntry(identity)) !== undefined ||
-    (await readAuthEntry(identity, options)) !== undefined
-  ) {
-    return "existing";
-  }
-  let entry = await readSecureAuthEntry(identity, LEGACY_AUTH_SECRET_SERVICE, true);
-  if (!matchesIdentity(entry, identity)) {
-    const path = join(
-      legacyDirectory,
-      getLegacyAuthEntryAccount(identity.serverName),
-      "tokens.json",
-    );
-    if (!existsSync(path)) {
-      return "absent";
-    }
-    entry = await parseAuthEntryPayload(identity.serverName, readFileSync(path, "utf8"), path);
-  }
-  if (!matchesIdentity(entry, identity)) {
-    return "absent";
-  }
-  await writeSecureAuthEntry(identity, entry);
-  if (JSON.stringify(await readSecureAuthEntry(identity)) !== JSON.stringify(entry)) {
-    throw new Error(`Failed to verify migrated OAuth credentials for ${identity.serverName}`);
-  }
-  return "copied";
-}
-
 /** Read or import credentials for exactly this configured name and URL. */
 export async function getAuthEntry(
   identity: AuthIdentity,
@@ -370,7 +319,7 @@ export async function getAuthEntry(
         needsMigration: false,
       };
     }
-    const legacySecure = await readSecureAuthEntry(identity, AUTH_SECRET_SERVICE, true);
+    const legacySecure = await readSecureAuthEntry(identity, true);
     if (matchesIdentity(legacySecure, identity)) {
       return { entry: undefined, needsMigration: true };
     }

@@ -25,6 +25,35 @@ afterEach(async () => {
 });
 
 describe("MCP status failure reasons", () => {
+  it("explains that an otherwise declarable tool needs codemode", async () => {
+    const state = createTestState({
+      config: {
+        mcpServers: {
+          demo: { command: "node", toolExposure: { hidden: "hidden", script: "codemode" } },
+        },
+      },
+      toolMetadata: new Map([
+        [
+          "demo",
+          ["unsafe", "hidden", "script"].map((name) => ({
+            name,
+            originalName: name,
+            description: name,
+            inputSchema: { type: "object", properties: { "StartTime<": { type: "string" } } },
+          })),
+        ],
+      ]),
+    });
+    states.push(state);
+    await showStatus(state, host.context);
+    expect(host.context.ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "1 tool uses codemode because providers reject their parameter names.",
+      ),
+      "info",
+    );
+  });
+
   it("includes the bounded failure reason as a safe single-line status", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const state = createTestState({

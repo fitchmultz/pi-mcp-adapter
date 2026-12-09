@@ -24,8 +24,6 @@ import {
   getAuthEntryFilePath,
   inspectAuthForUrl,
   getAuthEntry,
-  getAuthForUrl,
-  migrateLegacyAuthEntry,
   saveAuthEntry,
 } from "../../mcp-auth.ts";
 
@@ -54,7 +52,7 @@ const legacyEntry = {
 
 // Exercise the real storage and Linux recovery path against a fake OS credential
 // backend. The fixture models the keyring's service/account boundary, not auth logic.
-describe.skipIf(process.platform === "win32")("independent OAuth storage", () => {
+describe("independent OAuth storage", () => {
   let root: string;
   let storePath: string;
 
@@ -120,7 +118,7 @@ describe.skipIf(process.platform === "win32")("independent OAuth storage", () =>
   });
 
   it.each(["secure", "plaintext"])(
-    "promotes a live current %s grant before the historical grant",
+    "promotes a current %s grant without changing the retired credential service",
     async (source) => {
       const current = {
         ...legacyEntry,
@@ -142,7 +140,6 @@ describe.skipIf(process.platform === "win32")("independent OAuth storage", () =>
         writeFileSync(path, JSON.stringify(current));
       }
 
-      expect(await migrateLegacyAuthEntry(identity)).toBe("existing");
       expect(await getAuthEntry(identity)).toEqual(current);
       expect(storedEntry(ownedKey)).toEqual(current);
       expect(storedEntries()[nameOnlyKey]).toBeUndefined();
@@ -156,113 +153,10 @@ describe.skipIf(process.platform === "win32")("independent OAuth storage", () =>
     },
   );
 
-  it("ignores another URL's current grant when explicitly copying a matching historical grant", async () => {
-    const other = {
-      ...legacyEntry,
-      serverUrl: identity.serverUrl + "/",
-      tokens: { accessToken: "OTHER-URL" },
-    };
-    writeFileSync(
-      storePath,
-      JSON.stringify({
-        [nameOnlyKey]: JSON.stringify(other),
-        [legacyKey]: JSON.stringify(legacyEntry),
-      }),
-    );
-    expect(await migrateLegacyAuthEntry(identity)).toBe("copied");
-    expect(await getAuthEntry(identity)).toEqual(legacyEntry);
-    await updateTokens(identity, { accessToken: "UPDATED" });
-    expect(storedEntry(nameOnlyKey)).toEqual(other);
-    expect(storedEntry(legacyKey)).toEqual(legacyEntry);
-  });
-
-  it("keeps a mismatched historical grant untouched when promoting a live current grant", async () => {
-    const other = { ...legacyEntry, serverUrl: identity.serverUrl + "/" };
-    const current = { ...legacyEntry, tokens: { accessToken: "CURRENT-GRANT" } };
-    writeFileSync(
-      storePath,
-      JSON.stringify({
-        [nameOnlyKey]: JSON.stringify(current),
-        [legacyKey]: JSON.stringify(other),
-      }),
-    );
-    expect(await migrateLegacyAuthEntry(identity)).toBe("existing");
-    expect(await getAuthEntry(identity)).toEqual(current);
-    await updateTokens(identity, { accessToken: "UPDATED" });
-    expect(storedEntry(legacyKey)).toEqual(other);
-  });
-
-  it("explicitly copies native credentials and bindings once, without modifying the source", async () => {
-    expect(
-      await migrateLegacyAuthEntry({ serverName: server, serverUrl: "https://example.com/mcp" }),
-    ).toBe("copied");
-    expect(await getAuthForUrl({ serverName: server, serverUrl: legacyEntry.serverUrl })).toEqual(
-      legacyEntry,
-    );
-    expect(
-      await getAuthForUrl({ serverName: server, serverUrl: "https://different.example/mcp" }),
-    ).toBeUndefined();
-    expect(storedEntries()).toEqual({
-      [legacyKey]: JSON.stringify(legacyEntry),
-      [ownedKey]: JSON.stringify(legacyEntry),
-    });
-
-    await saveAuthEntry(
-      { serverName: server, serverUrl: legacyEntry.serverUrl },
-      { tokens: { accessToken: "renewed-fitch-token" } },
-    );
-    expect(
-      await migrateLegacyAuthEntry({ serverName: server, serverUrl: "https://example.com/mcp" }),
-    ).toBe("existing");
-    expect(
-      (await getAuthEntry({ serverName: server, serverUrl: "https://example.com/mcp" }))?.tokens
-        ?.accessToken,
-    ).toBe("renewed-fitch-token");
-    await clearAllCredentials({ serverName: server, serverUrl: "https://example.com/mcp" });
-    expect(
-      await getAuthEntry({ serverName: server, serverUrl: "https://example.com/mcp" }),
-    ).toBeUndefined();
-    expect(storedEntries()).toEqual({ [legacyKey]: JSON.stringify(legacyEntry) });
-  });
-
-  it("copies the pre-v5 chunked keyring format without removing its manifest or chunks", async () => {
-    const entry = { ...legacyEntry, tokens: { accessToken: "x".repeat(3000) } };
-    const payload = JSON.stringify(entry);
-    const digest = createHash("sha256").update(payload).digest("hex").slice(0, 16);
-    const source = {
-      [legacyKey]: JSON.stringify({
-        __piMcpAdapterOAuthChunked: 1,
-        chunkCount: 2,
-        chunkDigest: digest,
-      }),
-      [`${legacyKey}.chunk.${digest}.0`]: payload.slice(0, 1800),
-      [`${legacyKey}.chunk.${digest}.1`]: payload.slice(1800),
-    };
-    writeFileSync(storePath, JSON.stringify(source));
-
-    expect(
-      await migrateLegacyAuthEntry({ serverName: server, serverUrl: "https://example.com/mcp" }),
-    ).toBe("copied");
-    expect(
-      await getAuthEntry({ serverName: server, serverUrl: "https://example.com/mcp" }),
-    ).toEqual(entry);
-    await clearAllCredentials({ serverName: server, serverUrl: "https://example.com/mcp" });
-    expect(storedEntries()).toEqual(source);
-  });
-
-  it("preserves the source when the destination credential store cannot write", async () => {
-    vi.stubEnv("FITCH_TEST_FAIL_WRITE", "1");
-    await expect(
-      migrateLegacyAuthEntry({ serverName: server, serverUrl: "https://example.com/mcp" }),
-    ).rejects.toThrow(/Failed to write OAuth credentials/);
-    expect(storedEntries()).toEqual({ [legacyKey]: JSON.stringify(legacyEntry) });
-  });
-
-  it("does not import or delete the legacy plaintext directory during normal use", async () => {
+  it("does not import or delete the retired plaintext directory", async () => {
     const legacyFile = join(root, "mcp-oauth", account, "tokens.json");
     mkdirSync(dirname(legacyFile), { recursive: true });
     writeFileSync(legacyFile, JSON.stringify(legacyEntry));
-    vi.stubEnv("MCP_OAUTH_DIR", join(root, "mcp-oauth"));
 
     expect(
       await getAuthEntry({ serverName: server, serverUrl: "https://example.com/mcp" }),
@@ -324,7 +218,6 @@ describe.skipIf(process.platform === "win32")("independent OAuth storage", () =>
       writeFileSync(storePath, JSON.stringify({ [nameOnlyKey]: payload, [legacyKey]: payload }));
       const before = readFileSync(storePath, "utf8");
       expect(await getAuthEntry(identity)).toBeUndefined();
-      expect(await migrateLegacyAuthEntry(identity, dirname(dirname(source)))).toBe("absent");
       await clearCodeVerifier(identity);
       await clearOAuthState(identity);
       await clearClientInfo(identity);

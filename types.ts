@@ -167,7 +167,7 @@ export interface ToolMetadata extends Omit<McpTool, "name" | "description"> {
   name: string; // Prefixed tool name (e.g., "xcodebuild_list_sims")
   originalName: string; // Original MCP tool name (e.g., "list_sims")
   description: string;
-  resourceUri?: string; // Legacy resource alias; new calls address server + URI.
+  resourceUri?: string; // URI of a resource exposed through a gateway tool name.
   resourceDescriptor?: McpResource;
   uiResourceUri?: string; // For app-enabled tools: the UI resource URI
   uiVisibility?: UiToolVisibility[];

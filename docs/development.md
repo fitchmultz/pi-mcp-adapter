@@ -26,7 +26,7 @@ npm run check
 
 ## Pi host qualification and automatic npm releases
 
-CI qualifies both latest stable official Pi and Fitch Pi `main` (resolved once per workflow run using each host's complete SDK/CLI and `typebox` companion graph) alongside public-registry lockfile, published-declaration consumer, visualizer, and protocol conformance gates. Keep the locked `typebox` dev snapshot aligned with the locked `@earendil-works/*` dev cohort.
+The exact Pi development pins in `package.json` track the [minimum supported Pi version](reference.md#requirements). CI qualifies both latest stable official Pi and Fitch Pi `main` (resolved once per workflow run using each host's complete SDK/CLI and `typebox` companion graph) alongside public-registry lockfile, published-declaration consumer, visualizer, and protocol conformance gates. Keep the locked `typebox` dev snapshot aligned with the locked `@earendil-works/*` dev cohort.
 
 Merged user-facing changes on `main` publish automatically via the [shared release procedure](https://github.com/fitchmultz/.github/blob/main/docs/npm-releases.md) once full CI and `release-qualification.yml` pass on the retained tarball. Set repository variable `NPM_RELEASE_ENABLED` away from `true` to pause new release plans.
 

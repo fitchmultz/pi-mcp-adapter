@@ -234,11 +234,7 @@ function parseCallbackUrl(req: IncomingMessage): URL | undefined {
   if (typeof host !== "string" || host.trim() === "") {
     return undefined;
   }
-  try {
-    return new URL(req.url === "" ? "/" : (req.url ?? "/"), `http://${host}`);
-  } catch {
-    return undefined;
-  }
+  return URL.parse(req.url ?? "/", `http://${host}`) ?? undefined;
 }
 
 function handleRequest(req: IncomingMessage, res: ServerResponse): void {

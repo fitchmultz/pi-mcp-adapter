@@ -8,10 +8,13 @@ import {
   type PanelThemeInput,
 } from "./mcp-panel-text.ts";
 import { formatTokenCount } from "./tool-metadata.ts";
+import { mcpSchemaDemotionNote } from "./tool-names.ts";
+import type { PanelKeys } from "./panel-keys.ts";
 
 export const PANEL_PAGE_SIZE = 12;
 
 export interface PanelViewState {
+  keyLabels: ReturnType<PanelKeys["labels"]>;
   servers: readonly ServerState[];
   visibleItems: readonly VisibleItem[];
   cursorIndex: number;
@@ -161,7 +164,10 @@ export class PanelView {
     selected: boolean,
     layout: PanelLayout,
   ): string[] {
-    const lines = [layout.row(this.renderServerRow(server, selected))];
+    const lines = [
+      layout.row(this.renderServerRow(server, selected)),
+      ...this.renderSchemaDemotionRows(server, selected, layout),
+    ];
     if (selected && !this.state.authOnly && server.resourceCount > 0) {
       lines.push(layout.row(this.s.hint("    Resources: mcp actions resources / read-resource")));
     }
@@ -178,6 +184,19 @@ export class PanelView {
       }
     }
     return lines;
+  }
+
+  private renderSchemaDemotionRows(
+    server: ServerState,
+    selected: boolean,
+    layout: PanelLayout,
+  ): string[] {
+    if (!selected || server.connectionStatus === "disabled" || server.demotedToolCount === 0) {
+      return [];
+    }
+    return this.wrapText(mcpSchemaDemotionNote(server.demotedToolCount), layout.innerW - 6).map(
+      (line) => layout.row(`    ${this.s.hint(line)}`),
+    );
   }
 
   private renderFooter(layout: PanelLayout): string[] {
@@ -221,18 +240,21 @@ export class PanelView {
   }
 
   private renderHints(layout: PanelLayout): string[] {
+    const { navigate, confirm, back, quit } = this.state.keyLabels;
+    const shortcuts = (authOnly: boolean) =>
+      [
+        { key: navigate, action: "navigate" },
+        { key: confirm, action: authOnly ? "auth" : "expand/auth" },
+      ].flatMap(({ key, action }) => (key === "" ? [] : [this.s.italic(key) + ` ${action}`]));
+    const closing = [
+      ...(back === "" ? [] : [this.s.italic(back) + " clear/close"]),
+      this.s.italic(quit) + " quit",
+    ];
     const hints = this.state.authOnly
-      ? [
-          this.s.italic("↑↓") + " navigate",
-          this.s.italic("⏎") + " auth",
-          this.s.italic("ctrl+a") + " auth",
-          this.s.italic("esc") + " clear/close",
-          this.s.italic("ctrl+c") + " quit",
-        ]
+      ? [...shortcuts(true), this.s.italic("ctrl+a") + " auth", ...closing]
       : [
-          this.s.italic("↑↓") + " navigate",
+          ...shortcuts(false),
           this.s.italic("space") + " pin/unpin",
-          this.s.italic("⏎") + " expand/auth",
           this.s.italic("ctrl+a") + " auth",
           this.s.italic("ctrl+r") + " reconnect",
           ...(this.selectedServerHasFailureMessage()
@@ -240,8 +262,7 @@ export class PanelView {
             : []),
           this.s.italic("?") + " desc search",
           this.s.italic("ctrl+s") + " save",
-          this.s.italic("esc") + " clear/close",
-          this.s.italic("ctrl+c") + " quit",
+          ...closing,
         ];
     const lines: string[] = [];
     let current = "";

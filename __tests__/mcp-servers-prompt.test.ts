@@ -51,7 +51,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
     const beta = { command: "beta" };
     const config: McpConfig = {
       mcpServers: {
-        zeta: { command: "zeta", description: "Zeta search\nSecond line ignored" },
+        zeta: { command: "zeta", description: "Zeta usage:\n\nZeta search\nSecond line ignored" },
         alpha: { command: "alpha" },
         disabled_one: { command: "off", disabled: true, description: "Hidden" },
         beta,
@@ -66,7 +66,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
           configHash: computeServerHash(beta),
           tools: [],
           resources: [],
-          instructions: "Beta cached summary",
+          instructions: "Beta usage:\nBeta cached summary",
           cachedAt: Date.now(),
         },
       },

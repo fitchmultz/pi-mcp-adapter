@@ -19,6 +19,7 @@ import { estimateToolTokens, formatTokenCount } from "./tool-metadata.ts";
 import { getFailureAgeSeconds, getFailureMessage } from "./init.ts";
 import { inspectionStatus, serverStage } from "./server-status.ts";
 import { sanitizeTerminalText } from "./utils.ts";
+import { isMcpToolDemoted, mcpSchemaDemotionNote } from "./tool-names.ts";
 
 export interface PanelNoticeInput {
   readonly discoverySummary?: McpDiscoverySummary;
@@ -164,6 +165,14 @@ function formatStatusToolSuffix(input: {
   return ` (${toolLabel}, ${resourceLabel}${skillPart}${cachedPart})`;
 }
 
+function schemaDemotionSuffix(state: McpExtensionState, name: string): string {
+  const demoted =
+    state.toolMetadata
+      .get(name)
+      ?.filter((tool) => isMcpToolDemoted(tool, state.config.mcpServers[name])).length ?? 0;
+  return demoted > 0 ? ` — ${mcpSchemaDemotionNote(demoted)}` : "";
+}
+
 function serverStatusLine(state: McpExtensionState, name: string): string {
   const metadata = state.toolMetadata.get(name);
   const toolCount = metadata?.filter((tool) => tool.resourceUri === undefined).length ?? 0;
@@ -179,7 +188,7 @@ function serverStatusLine(state: McpExtensionState, name: string): string {
         skillCount,
         status,
       });
-  return `${statusIcon} ${name}: ${status}${toolSuffix}`;
+  return `${statusIcon} ${name}: ${status}${toolSuffix}${schemaDemotionSuffix(state, name)}`;
 }
 
 function blockedStatusEntries(state: McpExtensionState, ctx: ExtensionContext) {

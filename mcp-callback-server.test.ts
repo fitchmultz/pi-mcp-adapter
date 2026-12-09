@@ -484,7 +484,7 @@ nodeDescribe("mcp-callback-server", () => {
     });
 
     nodeIt(
-      "should return 400 for missing or malformed Host headers without crashing the server",
+      "should return 400 for malformed request targets or Host headers without crashing the server",
       async () => {
         await ensureCallbackServer();
         const port = getOAuthCallbackPort();
@@ -508,6 +508,12 @@ nodeDescribe("mcp-callback-server", () => {
           "GET /callback?code=abc&state=s HTTP/1.1\r\nHost: [bad-host\r\nConnection: close\r\n\r\n",
         );
         assert.match(malformedHost, /^HTTP\/1\.1 400 Bad Request\r\n/);
+
+        const malformedTarget = await sendRaw(
+          "GET http://[bad-host/callback HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert.match(malformedTarget, /^HTTP\/1\.1 400 Bad Request\r\n/);
+        assert.ok(malformedTarget.includes("Invalid callback request"));
 
         const state = "still-alive-state";
         const callbackPromise = waitForCallback(state);

@@ -1,24 +1,24 @@
-import { getSelectPageIndex, KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
-
-/** The `tui.select.*` keybinding ids the adapter panels resolve. */
-export type PanelSelectKeybinding =
-  | "tui.select.up"
-  | "tui.select.down"
-  | "tui.select.confirm"
-  | "tui.select.pageUp"
-  | "tui.select.pageDown";
+import {
+  getKeybindings,
+  getSelectPageIndex,
+  matchesKey,
+  type KeybindingsManager,
+} from "@earendil-works/pi-tui";
 
 /** Keybindings manager accepted by adapter panels (`@earendil-works/pi-tui` or Pi's subclass). */
 export type PanelKeybindings = KeybindingsManager;
 
 /**
- * Key matchers for list navigation: user's `tui.select.*` bindings when a
- * manager is provided, otherwise pi-tui's `TUI_KEYBINDINGS` defaults.
+ * Resolve selection keys from the host, keeping Ctrl+C reserved for closing
+ * the entire panel rather than backing out of its current screen.
  */
 export interface PanelKeys {
   selectUp: (data: string) => boolean;
   selectDown: (data: string) => boolean;
   selectConfirm: (data: string) => boolean;
+  back: (data: string) => boolean;
+  quit: (data: string) => boolean;
+  labels: () => { navigate: string; confirm: string; back: string; quit: string };
   selectPage: (
     data: string,
     selectedIndex: number,
@@ -27,14 +27,36 @@ export interface PanelKeys {
   ) => number | undefined;
 }
 
-const defaultKeybindings = new KeybindingsManager(TUI_KEYBINDINGS);
+const QUIT_KEY = "ctrl+c";
+const KEY_LABELS: Readonly<Record<string, string>> = {
+  up: "↑",
+  down: "↓",
+  enter: "Enter",
+  escape: "Esc",
+};
+const keyLabel = (key: string) => KEY_LABELS[key] ?? key;
 
-export function createPanelKeys(keybindings?: PanelKeybindings): PanelKeys {
-  const active = keybindings ?? defaultKeybindings;
+export function createPanelKeys(active: PanelKeybindings = getKeybindings()): PanelKeys {
   return {
     selectUp: (data) => active.matches(data, "tui.select.up"),
     selectDown: (data) => active.matches(data, "tui.select.down"),
     selectConfirm: (data) => active.matches(data, "tui.select.confirm"),
+    back: (data) => !matchesKey(data, QUIT_KEY) && active.matches(data, "tui.select.cancel"),
+    quit: (data) => matchesKey(data, QUIT_KEY),
+    labels: () => ({
+      navigate: [
+        ...new Set([...active.getKeys("tui.select.up"), ...active.getKeys("tui.select.down")]),
+      ]
+        .map(keyLabel)
+        .join("/"),
+      confirm: active.getKeys("tui.select.confirm").map(keyLabel).join("/"),
+      back: active
+        .getKeys("tui.select.cancel")
+        .filter((key) => key !== QUIT_KEY)
+        .map(keyLabel)
+        .join("/"),
+      quit: QUIT_KEY,
+    }),
     selectPage: (data, selectedIndex, itemCount, pageSize) =>
       itemCount === 0
         ? undefined

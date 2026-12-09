@@ -47,7 +47,6 @@ function run(command, args, cwd) {
     encoding: "utf8",
     timeout: 120_000,
     maxBuffer: 10 * 1024 * 1024,
-    shell: process.platform === "win32" && command === "npm.cmd",
   });
   assert.equal(
     result.status,
@@ -77,11 +76,10 @@ function linkHostPeers(consumer) {
   }
 }
 
-/** @param {string} npm */
-function installConsumer(npm) {
+function installConsumer() {
   const [pack] = Object.values(
     packResultSchema.parse(
-      JSON.parse(run(npm, ["pack", "--json", "--pack-destination", root], process.cwd())),
+      JSON.parse(run("npm", ["pack", "--json", "--pack-destination", root], process.cwd())),
     ),
   );
   assert.ok(pack, "npm pack must report the consumer tarball");
@@ -94,7 +92,7 @@ function installConsumer(npm) {
       dependencies: { "@fitchmultz/pi-mcp-adapter": `file:${join(root, pack.filename)}` },
     }),
   );
-  run(npm, ["install", "--omit=dev", "--no-audit", "--no-fund"], consumer);
+  run("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], consumer);
   verifyStandaloneRuntime(consumer, env);
   // Ordinary ESM consumers supply peers from the exact host graph, not private runtime copies.
   linkHostPeers(consumer);
@@ -103,12 +101,11 @@ function installConsumer(npm) {
 
 let session;
 try {
-  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   const suppliedPackage = process.argv[2];
   const packageRoot =
     suppliedPackage !== undefined && suppliedPackage !== ""
       ? resolve(suppliedPackage)
-      : installConsumer(npm);
+      : installConsumer();
   verifyCommands(packageRoot, root);
   for (const file of [
     "dist/index.js",
