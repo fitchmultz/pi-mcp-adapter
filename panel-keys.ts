@@ -1,11 +1,8 @@
-import { keyText } from "@earendil-works/pi-coding-agent";
 import {
   getKeybindings,
   getSelectPageIndex,
-  KeybindingsManager,
   matchesKey,
-  setKeybindings,
-  TUI_KEYBINDINGS,
+  type KeybindingsManager,
   type KeyId,
 } from "@earendil-works/pi-tui";
 
@@ -34,13 +31,12 @@ export interface PanelKeys {
 const QUIT_KEY: KeyId = "ctrl+c";
 
 function formatPanelKey(key: KeyId): string {
-  const previous = getKeybindings();
-  setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, { "tui.select.confirm": key }));
-  try {
-    return keyText("tui.select.confirm");
-  } finally {
-    setKeybindings(previous);
-  }
+  return process.platform === "darwin"
+    ? key
+        .split("+")
+        .map((part) => (part.toLowerCase() === "alt" ? "option" : part))
+        .join("+")
+    : key;
 }
 
 export function createPanelKeys(active: PanelKeybindings = getKeybindings()): PanelKeys {
