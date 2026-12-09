@@ -1,7 +1,10 @@
+import { keyText } from "@earendil-works/pi-coding-agent";
 import {
   getKeybindings,
   getSelectPageIndex,
   matchesKey,
+  setKeybindings,
+  type Keybinding,
   type KeybindingsManager,
 } from "@earendil-works/pi-tui";
 
@@ -29,7 +32,22 @@ export interface PanelKeys {
 
 const QUIT_KEY = "ctrl+c";
 
+function activeKeyParts(active: PanelKeybindings, binding: Keybinding): string[] {
+  const previous = getKeybindings();
+  if (previous === active) {
+    return keyText(binding).split("/").filter(Boolean);
+  }
+  setKeybindings(active);
+  try {
+    return keyText(binding).split("/").filter(Boolean);
+  } finally {
+    setKeybindings(previous);
+  }
+}
+
 export function createPanelKeys(active: PanelKeybindings = getKeybindings()): PanelKeys {
+  const quitDisplay =
+    process.platform === "darwin" ? QUIT_KEY.replace(/\balt\b/gi, "option") : QUIT_KEY;
   return {
     selectUp: (data) => active.matches(data, "tui.select.up"),
     selectDown: (data) => active.matches(data, "tui.select.down"),
@@ -38,14 +56,19 @@ export function createPanelKeys(active: PanelKeybindings = getKeybindings()): Pa
     quit: (data) => matchesKey(data, QUIT_KEY),
     labels: () => ({
       navigate: [
-        ...new Set([...active.getKeys("tui.select.up"), ...active.getKeys("tui.select.down")]),
+        ...new Set([
+          ...activeKeyParts(active, "tui.select.up"),
+          ...activeKeyParts(active, "tui.select.down"),
+        ]),
       ].join("/"),
-      confirm: active.getKeys("tui.select.confirm").join("/"),
+      confirm: activeKeyParts(active, "tui.select.confirm").join("/"),
       back: active
         .getKeys("tui.select.cancel")
-        .filter((key) => key !== QUIT_KEY)
+        .flatMap((raw, index) =>
+          raw === QUIT_KEY ? [] : [activeKeyParts(active, "tui.select.cancel")[index] ?? raw],
+        )
         .join("/"),
-      quit: QUIT_KEY,
+      quit: quitDisplay,
     }),
     selectPage: (data, selectedIndex, itemCount, pageSize) =>
       itemCount === 0
