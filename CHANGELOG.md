@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.8 - 2026-12-10
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- chore: bump minimatch to 11.0.12 (#348) ([2618c19](https://github.com/fitchmultz/pi-mcp-adapter/commit/2618c1962967e4fcff9a02ae196b20ed9d7b8a38))
+
+### What's Changed
+
+- chore: bump minimatch to 11.0.12 by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/348
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.7...v9.0.8
+
 ## 9.0.7 - 2026-12-10
 
 <!-- npm-release:unreleased:start -->
