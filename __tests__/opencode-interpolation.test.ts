@@ -1,3 +1,4 @@
+import * as childProcess from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -167,70 +168,111 @@ describe("OpenCode environment interpolation", () => {
     }
   });
 
-  it("aborts an in-flight !command secret and terminates its child process", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-mcp-secret-abort-"));
+  it.each([
+    { stop: "abort", message: "secret cancelled" },
+    {
+      stop: "timeout",
+      message: "Failed to resolve test secret: command timed out after 10 seconds",
+    },
+  ])("terminates the shell-launched credential helper on $stop", async ({ stop, message }) => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-mcp-secret-stop-"));
     const pidFile = join(dir, "child.pid");
-    const code = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`;
-    const command = `!${JSON.stringify(process.execPath)} -e ${JSON.stringify(code)}`;
+    const helper = join(dir, "helper.cjs");
     const controller = new AbortController();
 
     try {
-      const pending = resolveCommandSecret(command, "abort test", controller.signal);
-      await expect.poll(() => existsSync(pidFile)).toBe(true);
-      const pid = Number(readFileSync(pidFile, "utf8").trim());
-      expect(Number.isInteger(pid) && pid > 0).toBe(true);
-
-      controller.abort(new Error("secret cancelled"));
-      await expect(pending).rejects.toThrow("secret cancelled");
-      await expect
-        .poll(() => {
-          try {
-            process.kill(pid, 0);
-            return true;
-          } catch {
-            return false;
-          }
-        })
-        .toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("times out a hung !command secret after 10 seconds and terminates its child", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-mcp-secret-timeout-"));
-    const pidFile = join(dir, "child.pid");
-    const code = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`;
-    const command = `!${JSON.stringify(process.execPath)} -e ${JSON.stringify(code)}`;
-
-    try {
+      writeFileSync(
+        helper,
+        `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+         setTimeout(() => {}, 15_000);`,
+      );
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const pending = resolveCommandSecret(command, "timeout test");
+      const pending = resolveCommandSecret(
+        `!"${process.execPath}" "${helper}"`,
+        "test secret",
+        controller.signal,
+      );
       const settled = pending.catch((error: unknown) => error);
       await expect.poll(() => existsSync(pidFile)).toBe(true);
-      const pid = Number(readFileSync(pidFile, "utf8").trim());
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      expect(pid).toBeGreaterThan(0);
+      expect(process.kill(pid, 0)).toBe(true);
 
-      await vi.advanceTimersByTimeAsync(10_000);
+      if (stop === "abort") {
+        controller.abort(new Error(message));
+      } else {
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
       vi.useRealTimers();
-
-      const error = await settled;
-      expect(error).toBeInstanceOf(Error);
-      expect(error).toMatchObject({
-        message: "Failed to resolve timeout test: command timed out after 10 seconds",
-      });
+      expect(await settled).toMatchObject({ message });
       await expect
         .poll(() => {
           try {
-            process.kill(pid, 0);
-            return true;
-          } catch {
-            return false;
+            return process.kill(pid, 0);
+          } catch (error) {
+            return error;
           }
         })
-        .toBe(false);
+        .toMatchObject({ code: "ESRCH" });
     } finally {
+      controller.abort();
       vi.useRealTimers();
       rmSync(dir, { recursive: true, force: true });
     }
   });
 });
+
+it.each([
+  {
+    name: "absolute system root",
+    systemRoot: String.raw`C:\Windows`,
+    taskkill: true,
+    fallback: false,
+  },
+  { name: "taskkill failure", systemRoot: String.raw`C:\Windows`, taskkill: true, fallback: true },
+  { name: "relative system root", systemRoot: "relative/windows", taskkill: false, fallback: true },
+  { name: "missing system root", systemRoot: undefined, taskkill: false, fallback: true },
+])(
+  "uses the Windows system executable or kills the owned child: $name",
+  async ({ systemRoot, taskkill, fallback }) => {
+    const child = new childProcess.ChildProcess();
+    Object.defineProperty(child, "pid", { value: 12345 });
+    const kill = vi.spyOn(child, "kill").mockReturnValue(true);
+    const execFile = vi.fn<
+      (
+        _file: string,
+        _args: readonly string[],
+        _options: childProcess.ExecFileOptions,
+        done: (error: Error | null) => void,
+      ) => childProcess.ChildProcess
+    >((_file, _args, _options, done) => {
+      done(fallback ? new Error("taskkill failed") : null);
+      return child;
+    });
+    vi.resetModules();
+    vi.stubEnv("SystemRoot", systemRoot);
+    vi.doMock(import("node:os"), async (original) => ({
+      ...(await original()),
+      platform: () => "win32",
+    }));
+    vi.doMock("node:child_process", () => ({ ...childProcess, execFile }));
+
+    try {
+      const { terminateChildProcess } = await import("../utils.ts");
+      terminateChildProcess(child, true);
+
+      const taskkillCall = [
+        String.raw`C:\Windows\System32\taskkill.exe`,
+        ["/PID", "12345", "/T", "/F"],
+        { windowsHide: true },
+        expect.any(Function),
+      ];
+      expect(execFile.mock.calls).toEqual(taskkill ? [taskkillCall] : []);
+      expect(kill.mock.calls).toEqual(fallback ? [["SIGKILL"]] : []);
+    } finally {
+      vi.doUnmock("node:os");
+      vi.doUnmock("node:child_process");
+      vi.unstubAllEnvs();
+    }
+  },
+);

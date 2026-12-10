@@ -12,7 +12,13 @@ import {
 } from "node:fs";
 import { dirname, join, extname, resolve, sep } from "node:path";
 import { asObjectRecord } from "./mcp-output-values.ts";
-import { classifyNpxCommand, parseInvocation, parsePackageSpec } from "./npx-invocation.ts";
+import {
+  classifyNpxCommand,
+  parseInvocation,
+  parsePackageSpec,
+  type ParsedInvocation,
+  type ParsedPackageSpec,
+} from "./npx-invocation.ts";
 import { loadCacheEntry, saveCacheEntry, type NpxCacheEntry } from "./npx-resolution-cache.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { spawn } from "cross-spawn";
@@ -51,7 +57,7 @@ export async function resolveNpxBinary(
     return null;
   }
   const cacheKey = JSON.stringify([command, ...args]);
-  const cached = resolveCachedBinary(cacheKey, packageSpec.exactVersion, parsed.extraArgs);
+  const cached = resolveCachedBinary(cacheKey, packageSpec, parsed);
   if (cached !== null) {
     return cached;
   }
@@ -76,8 +82,8 @@ export async function resolveNpxBinary(
 
 function resolveCachedBinary(
   cacheKey: string,
-  exactVersion: string | undefined,
-  extraArgs: string[],
+  { packageName, exactVersion }: ParsedPackageSpec,
+  { binName, extraArgs }: ParsedInvocation,
 ): NpxResolution | null {
   const cached = loadCacheEntry(cacheKey);
   if (
@@ -88,12 +94,27 @@ function resolveCachedBinary(
   ) {
     return null;
   }
-  const nodeArgs = readNodeArgs(cached.resolvedBin);
-  // npm can replace the CLI in place. A former Node entry may now need the Windows shim.
-  if (nodeArgs === null && cached.nodeArgs !== null && platform() === "win32") {
+  if (platform() === "win32") {
+    const current = recheckWindowsBin(cached, packageName, binName);
+    return current === null ? null : { ...current, extraArgs };
+  }
+  return { binPath: cached.resolvedBin, extraArgs, nodeArgs: readNodeArgs(cached.resolvedBin) };
+}
+
+function recheckWindowsBin(
+  cached: NpxCacheEntry,
+  packageName: string,
+  binName?: string,
+): Pick<NpxResolution, "binPath" | "nodeArgs"> | null {
+  // A shim or native binary can survive replacement of the manifest's selected entry.
+  if (cached.packageDir === undefined) {
     return null;
   }
-  return { binPath: cached.resolvedBin, extraArgs, nodeArgs };
+  const current = resolvePackageBin(cached.packageDir, packageName, binName);
+  return current?.resolvedBin === cached.resolvedBin &&
+    current.packageVersion === cached.packageVersion
+    ? { binPath: current.resolvedBin, nodeArgs: current.nodeArgs }
+    : null;
 }
 
 function resolveNpmExecutable(command: string): string {
@@ -136,7 +157,15 @@ async function resolveFromNpmCache(
   if (packageDir === null) {
     return null;
   }
+  const executable = resolvePackageBin(packageDir, packageName, binName);
+  return executable === null ? null : { ...executable, packageDir, resolvedAt: Date.now() };
+}
 
+function resolvePackageBin(
+  packageDir: string,
+  packageName: string,
+  binName?: string,
+): Pick<NpxCacheEntry, "resolvedBin" | "nodeArgs" | "packageVersion"> | null {
   const pkg = readPackage(packageDir);
   if (!pkg) {
     return null;
@@ -151,7 +180,6 @@ async function resolveFromNpmCache(
   }
   return {
     ...executable,
-    resolvedAt: Date.now(),
     ...(pkg.version !== undefined ? { packageVersion: pkg.version } : {}),
   };
 }
@@ -220,22 +248,33 @@ function resolveBin(
   bin: BinChoice,
 ): Pick<NpxCacheEntry, "resolvedBin" | "nodeArgs"> | null {
   const path = resolve(packageDir, bin.relativePath);
+  if (platform() === "win32") {
+    return resolveWindowsBin(packageDir, bin.name, path);
+  }
+  const resolvedBin = findBinShim(packageDir, bin.name, false) ?? (existsSync(path) ? path : null);
+  return resolvedBin === null ? null : { resolvedBin, nodeArgs: readNodeArgs(resolvedBin) };
+}
+
+function resolveWindowsBin(
+  packageDir: string,
+  name: string,
+  path: string,
+): Pick<NpxCacheEntry, "resolvedBin" | "nodeArgs"> | null {
   const entryExists = existsSync(path);
-  const windows = platform() === "win32";
-  // A Windows cmd shim spawns Node as a grandchild; bypass it only when we can honor the shebang.
-  if (windows && entryExists) {
+  // Supervise native binaries and supported Node entries directly, without a cmd parent.
+  if (entryExists) {
+    if (extname(path).toLowerCase() === ".exe") {
+      return { resolvedBin: path, nodeArgs: null };
+    }
     const nodeArgs = readNodeArgs(path);
     if (nodeArgs !== null) {
       return { resolvedBin: path, nodeArgs };
     }
   }
-  const shim = findBinShim(packageDir, bin.name, windows);
-  if (shim !== null) {
-    return { resolvedBin: shim, nodeArgs: windows ? null : readNodeArgs(shim) };
-  }
-  return entryExists && (!windows || /\.(?:exe|com|cmd|bat)$/i.test(path))
-    ? { resolvedBin: path, nodeArgs: windows ? null : readNodeArgs(path) }
-    : null;
+  const resolvedBin =
+    findBinShim(packageDir, name, true) ??
+    (entryExists && /\.(?:com|cmd|bat)$/i.test(path) ? path : null);
+  return resolvedBin === null ? null : { resolvedBin, nodeArgs: null };
 }
 
 function findBinShim(packageDir: string, name: string, windows: boolean): string | null {

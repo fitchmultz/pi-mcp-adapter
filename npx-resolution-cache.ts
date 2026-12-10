@@ -6,6 +6,7 @@ import { StorageLockBusyError, withStorageLock } from "./storage-lock.ts";
 
 export interface NpxCacheEntry {
   resolvedBin: string;
+  packageDir?: string;
   resolvedAt: number;
   packageVersion?: string;
   nodeArgs: string[] | null;
@@ -27,6 +28,10 @@ function readEntries(path: string): Record<string, unknown> {
   return {};
 }
 
+function validNodeArgs(value: unknown): value is string[] | null {
+  return value === null || (Array.isArray(value) && value.every((arg) => typeof arg === "string"));
+}
+
 export function loadCacheEntry(key: string): NpxCacheEntry | undefined {
   const entries = readEntries(getAdapterPath("mcp-npx-cache.json"));
   const entry = asObjectRecord(entries[key]);
@@ -34,8 +39,7 @@ export function loadCacheEntry(key: string): NpxCacheEntry | undefined {
     !entry ||
     typeof entry.resolvedBin !== "string" ||
     typeof entry.resolvedAt !== "number" ||
-    (entry.nodeArgs !== null &&
-      (!Array.isArray(entry.nodeArgs) || !entry.nodeArgs.every((arg) => typeof arg === "string")))
+    !validNodeArgs(entry.nodeArgs)
   ) {
     return undefined;
   }
@@ -46,6 +50,7 @@ export function loadCacheEntry(key: string): NpxCacheEntry | undefined {
     resolvedBin: entry.resolvedBin,
     resolvedAt: entry.resolvedAt,
     nodeArgs: entry.nodeArgs,
+    ...(typeof entry.packageDir === "string" ? { packageDir: entry.packageDir } : {}),
     ...(entry.packageVersion !== undefined ? { packageVersion: entry.packageVersion } : {}),
   };
 }
