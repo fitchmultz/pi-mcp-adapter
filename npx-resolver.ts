@@ -22,6 +22,7 @@ import {
 import { loadCacheEntry, saveCacheEntry, type NpxCacheEntry } from "./npx-resolution-cache.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { spawn } from "cross-spawn";
+import normalizePackageBin from "npm-normalize-package-bin";
 import { platform } from "node:os";
 import { logger } from "./logger.ts";
 import { terminateChildProcess } from "./utils.ts";
@@ -30,7 +31,8 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 // Match the prior synchronous 10s npm config cap so slow/broken npm setups fall back without stalling startup.
 const NPM_CONFIG_TIMEOUT_MS = 10_000;
 interface PackageManifest {
-  bin: string | Record<string, string>;
+  bin: Record<string, string>;
+  name?: string;
   version?: string;
 }
 
@@ -98,11 +100,8 @@ function resolveCachedBinary(
   ) {
     return null;
   }
-  if (binName !== undefined || platform() === "win32") {
-    const current = recheckCachedBin(cached, packageName, binName);
-    return current === null ? null : { ...current, extraArgs };
-  }
-  return { binPath: cached.resolvedBin, extraArgs, nodeArgs: readNodeArgs(cached.resolvedBin) };
+  const current = recheckCachedBin(cached, packageName, binName);
+  return current === null ? null : { ...current, extraArgs };
 }
 
 type PackageBinLookup =
@@ -194,9 +193,9 @@ function resolvePackageBin(
   if (!pkg) {
     return { status: "miss" };
   }
-  const bin = chooseBin(pkg.bin, packageName, binName);
+  const bin = chooseBin(pkg.bin, pkg.name ?? packageName, binName);
   if (!bin || bin.relativePath === "") {
-    return binName !== undefined ? { status: "bin-mismatch" } : { status: "miss" };
+    return { status: "bin-mismatch" };
   }
   const executable = resolveBin(packageDir, bin);
   if (executable === null) {
@@ -221,55 +220,47 @@ function readPackage(packageDir: string): PackageManifest | null {
     if (!pkg || (pkg.version !== undefined && typeof pkg.version !== "string")) {
       return null;
     }
-    const bin = readBinField(pkg.bin);
-    return bin === null
-      ? null
-      : { bin, ...(pkg.version !== undefined ? { version: pkg.version } : {}) };
+    const normalized = normalizePackageBin({ ...pkg });
+    if (normalized.bin === undefined) {
+      return null;
+    }
+    return {
+      bin: normalized.bin,
+      ...(typeof pkg.name === "string" && pkg.name !== "" ? { name: pkg.name } : {}),
+      ...(pkg.version !== undefined ? { version: pkg.version } : {}),
+    };
   } catch {
     return null;
   }
-}
-
-function readBinField(value: unknown): string | Record<string, string> | null {
-  if (typeof value === "string") {
-    return value;
-  }
-  const record = asObjectRecord(value);
-  if (!record || Array.isArray(value)) {
-    return null;
-  }
-  const bin: Array<[string, string]> = [];
-  for (const [name, path] of Object.entries(record)) {
-    if (typeof path !== "string") {
-      return null;
-    }
-    bin.push([name, path]);
-  }
-  return Object.fromEntries(bin);
 }
 
 interface BinChoice {
   name: string;
   relativePath: string;
 }
+function pickNamedBin(bin: Record<string, string>, name: string): BinChoice | null {
+  const path = name !== "" && Object.hasOwn(bin, name) ? bin[name] : undefined;
+  return path !== undefined ? { name, relativePath: path } : null;
+}
 function chooseBin(
-  bin: string | Record<string, string>,
+  bin: Record<string, string>,
   packageName: string,
   explicitBin?: string,
 ): BinChoice | null {
-  const entries = typeof bin === "string" ? { [defaultBinName(packageName)]: bin } : bin;
-  const candidates = explicitBin === undefined ? buildBinCandidates(packageName) : [explicitBin];
-  for (const candidate of candidates) {
-    const path = Object.hasOwn(entries, candidate) ? entries[candidate] : undefined;
-    if (path !== undefined && path !== "") {
-      return { name: candidate, relativePath: path };
-    }
-  }
   if (explicitBin !== undefined) {
+    return pickNamedBin(bin, explicitBin);
+  }
+  // Match libnpmexec get-bin-from-manifest: if every bin entry targets the same file, pick the
+  // first key; otherwise pick only the bin matching the unscoped package name.
+  const entries = Object.entries(bin);
+  const first = entries[0];
+  if (!first) {
     return null;
   }
-  const first = Object.entries(entries)[0];
-  return first ? { name: first[0], relativePath: first[1] } : null;
+  if (new Set(entries.map(([, path]) => path)).size === 1) {
+    return { name: first[0], relativePath: first[1] };
+  }
+  return pickNamedBin(bin, unscopedPackageName(packageName));
 }
 
 function resolveBin(
@@ -363,29 +354,9 @@ async function forceNpxCache(
   throwIfAborted(signal);
 }
 
-function buildBinCandidates(packageName: string): string[] {
-  const candidates: string[] = [];
-
+function unscopedPackageName(packageName: string): string {
   if (packageName.startsWith("@")) {
-    const namePart = packageName.split("/")[1] ?? "";
-    const scopePart = packageName.split("/")[0]?.replace("@", "") ?? "";
-    if (namePart !== "") {
-      candidates.push(namePart);
-    }
-    if (scopePart !== "" && namePart !== "") {
-      candidates.push(`${scopePart}-${namePart}`);
-    }
-  } else {
-    candidates.push(packageName);
-  }
-
-  return [...new Set(candidates.filter(Boolean))];
-}
-
-function defaultBinName(packageName: string): string {
-  if (packageName.startsWith("@")) {
-    const parts = packageName.split("/");
-    return parts[1] ?? packageName.replace("@", "").replace("/", "-");
+    return packageName.split("/")[1] ?? "";
   }
   return packageName;
 }

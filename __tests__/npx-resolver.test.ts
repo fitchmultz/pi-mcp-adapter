@@ -261,6 +261,63 @@ describe("npx-resolver", () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it("matches libnpmexec bin rules and leaves ambiguous multi-bin packages to npx", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-multibin-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+    process.env.NPM_CONFIG_CACHE = root;
+
+    const cliA = writeCachedPackage(root, "@scope/tool");
+    const packageDir = dirname(dirname(cliA));
+    const cliB = join(packageDir, "bin", "other.js");
+    writeFileSync(cliB, "#!/usr/bin/env node\nconsole.log('other')\n", "utf-8");
+    const manifest = join(packageDir, "package.json");
+    const writeManifestBin = (bin: Record<string, string>) => {
+      writeFileSync(manifest, JSON.stringify({ name: "@scope/tool", version: "1.0.0", bin }));
+    };
+
+    const spawn = vi.fn<() => void>();
+    vi.doMock("cross-spawn", () => ({ spawn }));
+    const { resolveStdioCommand } = await import("../connection-stdio.ts");
+    const args = ["-y", "@scope/tool", "--flag"];
+    const resolveCommand = () =>
+      resolveStdioCommand("npx", args, { name: "demo", signal: undefined });
+
+    // Distinct bins with neither matching the unscoped name (even if "<scope>-<name>" exists):
+    // ambiguous per libnpmexec, so the original npx command runs without force-caching —
+    // even if a pre-upgrade cache entry previously recorded the decoy binary.
+    writeManifestBin({ "scope-tool": "./bin/cli.js", other: "./bin/other.js" });
+    const cacheFile = join(root, "agent", "fitch-mcp-adapter", "mcp-npx-cache.json");
+    mkdirSync(dirname(cacheFile), { recursive: true });
+    writeFileSync(
+      cacheFile,
+      JSON.stringify({
+        version: 1,
+        entries: {
+          [JSON.stringify(["npx", ...args])]: {
+            resolvedBin: cliA,
+            nodeArgs: null,
+            packageVersion: "1.0.0",
+            packageDir,
+            resolvedAt: Date.now(),
+          },
+        },
+      }),
+    );
+    await expect(resolveCommand()).resolves.toEqual({ command: "npx", args });
+    expect(spawn).not.toHaveBeenCalled();
+
+    // Multiple bins targeting the same normalized file resolve to that file.
+    writeManifestBin({ alpha: "./bin/cli.js", beta: "bin/cli.js" });
+    await expect(resolveCommand()).resolves.toEqual({ command: "node", args: [cliA, "--flag"] });
+
+    // Distinct bins with one matching the unscoped package name pick that exact entry.
+    rmSync(join(root, "agent"), { recursive: true, force: true });
+    writeManifestBin({ other: "./bin/cli.js", tool: "./bin/other.js" });
+    await expect(resolveCommand()).resolves.toEqual({ command: "node", args: [cliB, "--flag"] });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it("preserves npx separators for wrapper package arguments", async () => {
     const home = mkdtempSync(join(tmpdir(), "pi-mcp-npx-home-"));
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
