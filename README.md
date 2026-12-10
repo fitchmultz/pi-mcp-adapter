@@ -6,7 +6,7 @@ Connect [Pi](https://github.com/earendil-works/pi) to MCP servers for browsers, 
 
 ## Install
 
-Check the [Pi and Node.js requirements](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/docs/reference.md#requirements).
+Requires macOS, Linux, or Android. Check the [Pi, Node.js, and platform requirements](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/docs/reference.md#requirements).
 
 ```bash
 pi install npm:@fitchmultz/pi-mcp-adapter
