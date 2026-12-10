@@ -106,7 +106,10 @@ function resolveCachedBinary(
 }
 
 type PackageBinLookup =
-  | { status: "resolved"; entry: Pick<NpxCacheEntry, "resolvedBin" | "nodeArgs" | "packageVersion"> }
+  | {
+      status: "resolved";
+      entry: Pick<NpxCacheEntry, "resolvedBin" | "nodeArgs" | "packageVersion">;
+    }
   | { status: "bin-mismatch" }
   | { status: "miss" };
 
