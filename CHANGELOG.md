@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.3 - 2026-12-10
+
+<!-- npm-release:unreleased:start -->
+
 - Restore best-effort Windows installation and stdio support, including npm command wrappers.
+
+<!-- npm-release:unreleased:end -->
+
+- Bump interactive-visualizer example chart.js to 4.6.3 (#342) ([f29b2b6](https://github.com/fitchmultz/pi-mcp-adapter/commit/f29b2b608ede898ee79011eff88afe0d056ecc12))
+
+### What's Changed
+
+- Bump interactive-visualizer example chart.js to 4.6.3 (PEA-243) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/342
+- Restore best-effort Windows support by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/343
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.2...v9.0.3
 
 ## 9.0.2 - 2026-12-10
 
