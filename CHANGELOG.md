@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.7 - 2026-12-10
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Pin npm-normalize-package-bin to 6.0.0 (#347) ([f1c0313](https://github.com/fitchmultz/pi-mcp-adapter/commit/f1c0313682f11f0eff72ac964c66ade15a1092a9))
+
+### What's Changed
+
+- Pin npm dependencies exactly by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/347
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.6...v9.0.7
+
 ## 9.0.6 - 2026-12-10
 
 <!-- npm-release:unreleased:start -->
