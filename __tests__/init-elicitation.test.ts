@@ -163,28 +163,58 @@ describe("initializeMcp elicitation config", () => {
     expect(wire.clientCapabilities()).not.toHaveProperty("elicitation");
   });
 
-  it("routes state.openBrowser launches through BROWSER during URL elicitation", async () => {
-    vi.stubEnv("BROWSER", "custom-test-browser");
-    const execSpy = vi.spyOn(host.api, "exec").mockResolvedValue({
-      stdout: "",
-      stderr: "",
-      code: 0,
-      killed: false,
-      truncated: false,
-    });
-    try {
-      const state = await host.initialize({ config: { mcpServers: {} } });
-      await state.openBrowser("https://example.com/oauth-browser");
-      const targetUrl = "https://example.com/oauth-browser";
-      const [expectedCommand, expectedArgs]: [string, string[]] =
-        process.platform === "darwin"
-          ? ["open", ["-a", "custom-test-browser", targetUrl]]
-          : ["custom-test-browser", [targetUrl]];
-      expect(execSpy).toHaveBeenCalledWith(expectedCommand, expectedArgs, {
-        signal: state.owner.signal,
+  it.skipIf(process.platform === "win32")(
+    "routes state.openBrowser launches through BROWSER during URL elicitation",
+    async () => {
+      vi.stubEnv("BROWSER", "custom-test-browser");
+      const execSpy = vi.spyOn(host.api, "exec").mockResolvedValue({
+        stdout: "",
+        stderr: "",
+        code: 0,
+        killed: false,
+        truncated: false,
       });
+      try {
+        const state = await host.initialize({ config: { mcpServers: {} } });
+        await state.openBrowser("https://example.com/oauth-browser");
+        const targetUrl = "https://example.com/oauth-browser";
+        const [expectedCommand, expectedArgs]: [string, string[]] =
+          process.platform === "darwin"
+            ? ["open", ["-a", "custom-test-browser", targetUrl]]
+            : ["custom-test-browser", [targetUrl]];
+        expect(execSpy).toHaveBeenCalledWith(expectedCommand, expectedArgs, {
+          signal: state.owner.signal,
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("opens both default and configured Windows browsers without pi.exec", async () => {
+    const open = vi.fn<
+      (target: string, options?: { app: { name: string } }) => Promise<{ exitCode: number }>
+    >(async () => ({ exitCode: 0 }));
+    const exec = vi.spyOn(host.api, "exec");
+    vi.resetModules();
+    vi.doMock(import("node:os"), async (importOriginal) => ({
+      ...(await importOriginal()),
+      platform: () => "win32",
+    }));
+    vi.doMock("open", () => ({ default: open }));
+    try {
+      const { openUrl } = await import("../utils.ts");
+      const url = "https://example.com/oauth-browser";
+      await openUrl(host.api, url);
+      await openUrl(host.api, url, "custom-test-browser");
+      expect(open.mock.calls).toEqual([
+        [url, undefined],
+        [url, { app: { name: "custom-test-browser" } }],
+      ]);
+      expect(exec).not.toHaveBeenCalled();
     } finally {
-      vi.unstubAllEnvs();
+      vi.doUnmock("node:os");
+      vi.doUnmock("open");
     }
   });
 });

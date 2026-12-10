@@ -10,7 +10,6 @@ const stringRecord = z.record(z.string(), z.string());
 const packageJson = z
   .object({
     name: z.string().optional(),
-    os: z.array(z.string()),
     bin: stringRecord.optional(),
     repository: z.object({ url: z.string().optional() }).optional(),
     dependencies: stringRecord.optional(),
@@ -26,19 +25,6 @@ const packageJson = z
   })
   .parse(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf-8")));
 
-const lock = z
-  .object({
-    packages: z.record(
-      z.string(),
-      z.object({
-        version: z.string().optional(),
-        dependencies: stringRecord.optional(),
-        os: z.array(z.string()).optional(),
-      }),
-    ),
-  })
-  .parse(JSON.parse(readFileSync(join(repoRoot, "package-lock.json"), "utf-8")));
-
 const hostPeerPackages = [
   "@earendil-works/pi-ai",
   "@earendil-works/pi-coding-agent",
@@ -47,11 +33,6 @@ const hostPeerPackages = [
 ];
 
 describe("package.json files", () => {
-  it("allows installation on all supported platforms", () => {
-    expect(packageJson.os).toEqual(["darwin", "linux", "android", "win32"]);
-    expect(lock.packages[""]?.os).toEqual(packageJson.os);
-  });
-
   it("uses the owned package, helper executable and repository", () => {
     expect(packageJson.name).toBe("@fitchmultz/pi-mcp-adapter");
     expect(packageJson.bin).toEqual({ "fitch-mcp-adapter": "cli.js" });
@@ -131,6 +112,14 @@ describe("package.json dependency policy", () => {
         packageJson.devDependencies?.["@earendil-works/pi-coding-agent"],
       );
     }
+    const lock = z
+      .object({
+        packages: z.record(
+          z.string(),
+          z.object({ version: z.string().optional(), dependencies: stringRecord.optional() }),
+        ),
+      })
+      .parse(JSON.parse(readFileSync(join(repoRoot, "package-lock.json"), "utf-8")));
     const baseline = lock.packages["node_modules/@earendil-works/pi-coding-agent"];
     assert.ok(baseline !== undefined);
     expect(baseline.version).toBe(packageJson.devDependencies?.["@earendil-works/pi-coding-agent"]);

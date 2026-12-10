@@ -97,19 +97,14 @@ function resolveCachedBinary(
 }
 
 function resolveNpmExecutable(command: string): string {
-  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   if (!command.includes("/") && !command.includes("\\")) {
-    return npm;
+    return "npm";
   }
-  if (
-    classifyNpxCommand(command) === "npm" &&
-    (process.platform !== "win32" || /\.(?:cmd|exe)$/i.test(command)) &&
-    existsSync(command)
-  ) {
+  if (classifyNpxCommand(command) === "npm" && existsSync(command)) {
     return command;
   }
-  const sibling = join(dirname(command), npm);
-  return existsSync(sibling) ? sibling : npm;
+  const sibling = join(dirname(command), "npm");
+  return existsSync(sibling) ? sibling : "npm";
 }
 
 function saveResolvedBinary(cacheKey: string, resolved: NpxCacheEntry): void {
