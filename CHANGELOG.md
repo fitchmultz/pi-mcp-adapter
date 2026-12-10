@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.5 - 2026-12-10
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Delegate multi-package and unmatched npm binaries (#345) ([4bb4921](https://github.com/fitchmultz/pi-mcp-adapter/commit/4bb49213aeb5b132c4d76066a49d543dc71bb19b))
+
+### What's Changed
+
+- Delegate multi-package and unmatched npm binaries by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/345
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.4...v9.0.5
+
 ## 9.0.4 - 2026-12-10
 
 <!-- npm-release:unreleased:start -->
