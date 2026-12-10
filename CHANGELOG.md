@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.2 - 2026-12-10
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- chore: refresh MCP dependencies and remove Windows remnants (#341) ([7add531](https://github.com/fitchmultz/pi-mcp-adapter/commit/7add5319c595981db7958b436a6a550ac4081108))
+
+### What's Changed
+
+- Refresh MCP dependencies and remove Windows remnants by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/341
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.1...v9.0.2
+
 ## 9.0.1 - 2026-12-10
 
 <!-- npm-release:unreleased:start -->
