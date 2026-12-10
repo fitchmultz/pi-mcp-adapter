@@ -122,6 +122,7 @@
     "@napi-rs/keyring": "2.1.2",
     "cross-spawn": "8.0.0",
     "minisearch": "7.2.0",
+    "npm-normalize-package-bin": "^6.0.0",
     "open": "11.0.4",
     "smol-toml": "1.9.1",
     "strip-json-comments": "5.1.0",
