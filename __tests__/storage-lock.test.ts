@@ -272,7 +272,7 @@ describe("cache read/merge/write exclusion", () => {
       await expect(resolveNpxBinary("npx", ["-y", "lock-demo"])).resolves.toEqual({
         binPath,
         extraArgs: [],
-        isJs: true,
+        nodeArgs: [],
       });
       expect(warning).toHaveBeenCalledWith(expect.stringContaining("npx cache not saved"));
       expect(loadCacheEntry(JSON.stringify(["npx", "-y", "lock-demo"]))).toBeUndefined();
@@ -419,7 +419,7 @@ describe("cache read/merge/write exclusion", () => {
   });
 
   it("rejects an npx merge during another process's read/write window and retains both later writes", async () => {
-    const initial = { resolvedBin: "initial.js", resolvedAt: Date.now(), isJs: true };
+    const initial = { resolvedBin: "initial.js", resolvedAt: Date.now(), nodeArgs: [] };
     const competing = { ...initial, resolvedBin: "competing.js" };
     saveCacheEntry("initial", initial);
     const worker = startWorker("npx");

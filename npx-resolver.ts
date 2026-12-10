@@ -31,7 +31,7 @@ interface PackageManifest {
 export interface NpxResolution {
   binPath: string;
   extraArgs: string[];
-  isJs: boolean;
+  nodeArgs: string[] | null;
 }
 
 export async function resolveNpxBinary(
@@ -59,7 +59,7 @@ export async function resolveNpxBinary(
     existsSync(cached.resolvedBin) &&
     (packageSpec.exactVersion === undefined || cached.packageVersion === packageSpec.exactVersion)
   ) {
-    return { binPath: cached.resolvedBin, extraArgs: parsed.extraArgs, isJs: cached.isJs };
+    return { binPath: cached.resolvedBin, extraArgs: parsed.extraArgs, nodeArgs: cached.nodeArgs };
   }
 
   const npmCommand = resolveNpmExecutable(command);
@@ -73,7 +73,11 @@ export async function resolveNpxBinary(
     return null;
   }
   saveResolvedBinary(cacheKey, resolved);
-  return { binPath: resolved.resolvedBin, extraArgs: parsed.extraArgs, isJs: resolved.isJs };
+  return {
+    binPath: resolved.resolvedBin,
+    extraArgs: parsed.extraArgs,
+    nodeArgs: resolved.nodeArgs,
+  };
 }
 
 function resolveNpmExecutable(command: string): string {
@@ -130,16 +134,14 @@ async function resolveFromNpmCache(
   if (!bin || bin.relativePath === "") {
     return null;
   }
-  const resolvedBin = resolveBinPath(packageDir, bin);
-  if (resolvedBin === null) {
+  const executable = resolveBin(packageDir, bin);
+  if (executable === null) {
     return null;
   }
-  const isJs = detectJsBinary(resolvedBin);
   return {
-    resolvedBin,
+    ...executable,
     resolvedAt: Date.now(),
     ...(pkg.version !== undefined ? { packageVersion: pkg.version } : {}),
-    isJs,
   };
 }
 
@@ -202,24 +204,41 @@ function chooseBin(
   return first ? { name: first[0], relativePath: first[1] } : null;
 }
 
-function resolveBinPath(packageDir: string, bin: BinChoice): string | null {
+function resolveBin(
+  packageDir: string,
+  bin: BinChoice,
+): Pick<NpxCacheEntry, "resolvedBin" | "nodeArgs"> | null {
   const path = resolve(packageDir, bin.relativePath);
   const entryExists = existsSync(path);
   const windows = platform() === "win32";
-  // A Windows cmd shim spawns Node as a grandchild; supervise the JS entry directly.
-  if (windows && entryExists && detectJsBinary(path)) {
-    return path;
-  }
-  if (bin.name !== "") {
-    const base = join(findNodeModulesDir(packageDir), ".bin", bin.name);
-    for (const candidate of windows ? [`${base}.exe`, `${base}.cmd`] : [base]) {
-      const linked = existsSync(candidate) ? safeRealpath(candidate) : "";
-      if (linked !== "") {
-        return linked;
-      }
+  // A Windows cmd shim spawns Node as a grandchild; bypass it only when we can honor the shebang.
+  if (windows && entryExists) {
+    const nodeArgs = readNodeArgs(path);
+    if (nodeArgs !== null) {
+      return { resolvedBin: path, nodeArgs };
     }
   }
-  return entryExists ? path : null;
+  const shim = findBinShim(packageDir, bin.name, windows);
+  if (shim !== null) {
+    return { resolvedBin: shim, nodeArgs: windows ? null : readNodeArgs(shim) };
+  }
+  return entryExists && (!windows || /\.(?:exe|com|cmd|bat)$/i.test(path))
+    ? { resolvedBin: path, nodeArgs: windows ? null : readNodeArgs(path) }
+    : null;
+}
+
+function findBinShim(packageDir: string, name: string, windows: boolean): string | null {
+  if (name === "") {
+    return null;
+  }
+  const base = join(findNodeModulesDir(packageDir), ".bin", name);
+  for (const candidate of windows ? [`${base}.exe`, `${base}.cmd`] : [base]) {
+    const linked = existsSync(candidate) ? safeRealpath(candidate) : "";
+    if (linked !== "") {
+      return linked;
+    }
+  }
+  return null;
 }
 
 async function forceNpxCache(
@@ -353,24 +372,42 @@ function findNodeModulesDir(packageDir: string): string {
   return join(packageDir, "..");
 }
 
-function detectJsBinary(binPath: string): boolean {
-  const ext = extname(binPath).toLowerCase();
-  if (ext === ".js" || ext === ".mjs" || ext === ".cjs") {
-    return true;
-  }
+function readNodeArgs(binPath: string): string[] | null {
   try {
     const fd = openSync(binPath, "r");
     try {
       const buf = Buffer.alloc(256);
-      readSync(fd, buf, 0, 256, 0);
-      const firstLine = buf.toString("utf-8").split("\n")[0] ?? "";
-      return firstLine.startsWith("#!") && firstLine.includes("node");
+      const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+      const text = buf.toString("utf-8", 0, bytesRead);
+      if (!text.startsWith("#!")) {
+        return [".js", ".mjs", ".cjs"].includes(extname(binPath).toLowerCase()) ? [] : null;
+      }
+      const lineEnd = text.indexOf("\n");
+      if (lineEnd === -1 && bytesRead === buf.length) {
+        return null;
+      }
+      return parseNodeShebang(text.slice(2, lineEnd === -1 ? undefined : lineEnd));
     } finally {
       closeSync(fd);
     }
   } catch {
-    return false;
+    return null;
   }
+}
+
+function parseNodeShebang(shebang: string): string[] | null {
+  const [interpreter, ...words] = shebang.trim().split(/[ \t]+/);
+  // Only translate plain tokens. Leave quoting and escapes to the package shim.
+  if (!words.every((word) => /^[\w./:@+=,-]+$/.test(word))) {
+    return null;
+  }
+  if (interpreter === "/usr/bin/env" || interpreter === "/bin/env") {
+    if (words[0] === "-S") {
+      words.shift();
+    }
+    return words.shift() === "node" ? words : null;
+  }
+  return /^\/(?:[\w.-]+\/)*node$/.test(interpreter ?? "") ? words : null;
 }
 
 const npmCacheDirCache = new Map<string, string | null>();

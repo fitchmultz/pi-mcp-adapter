@@ -8,7 +8,7 @@ export interface NpxCacheEntry {
   resolvedBin: string;
   resolvedAt: number;
   packageVersion?: string;
-  isJs: boolean;
+  nodeArgs: string[] | null;
 }
 
 function readEntries(path: string): Record<string, unknown> {
@@ -34,7 +34,8 @@ export function loadCacheEntry(key: string): NpxCacheEntry | undefined {
     !entry ||
     typeof entry.resolvedBin !== "string" ||
     typeof entry.resolvedAt !== "number" ||
-    typeof entry.isJs !== "boolean"
+    (entry.nodeArgs !== null &&
+      (!Array.isArray(entry.nodeArgs) || !entry.nodeArgs.every((arg) => typeof arg === "string")))
   ) {
     return undefined;
   }
@@ -44,7 +45,7 @@ export function loadCacheEntry(key: string): NpxCacheEntry | undefined {
   return {
     resolvedBin: entry.resolvedBin,
     resolvedAt: entry.resolvedAt,
-    isJs: entry.isJs,
+    nodeArgs: entry.nodeArgs,
     ...(entry.packageVersion !== undefined ? { packageVersion: entry.packageVersion } : {}),
   };
 }

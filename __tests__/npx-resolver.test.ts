@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -85,18 +86,27 @@ describe("npx-resolver", () => {
     expect(result?.binPath).toBe(binPath);
   });
 
-  it("starts the cached Windows Node entry directly when a cmd shim is also present", async ({
-    onTestFinished,
-  }) => {
+  it.each([
+    { shebang: "#!/usr/bin/env node", nodeArgs: [] },
+    {
+      shebang: "#!/usr/bin/env -S node --require ./register.cjs",
+      nodeArgs: ["--require", "./register.cjs"],
+    },
+    { shebang: "#!/usr/bin/node --enable-source-maps", nodeArgs: ["--enable-source-maps"] },
+    { shebang: "#!/usr/bin/env bun", nodeArgs: null },
+    { shebang: '#!/usr/bin/env -S node --require "./register hooks.cjs"', nodeArgs: null },
+  ])("selects the Windows launch command for $shebang", async ({ shebang, nodeArgs }) => {
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-windows-"));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     process.env.PI_CODING_AGENT_DIR = join(root, "agent");
     process.env.NPM_CONFIG_CACHE = root;
 
     const entry = writeCachedPackage(root, "demo-pkg");
+    writeFileSync(entry, `${shebang}\nconsole.log('ok')\n`);
     const binDir = join(root, "_npx", "fixture", "node_modules", ".bin");
     mkdirSync(binDir);
-    writeFileSync(join(binDir, "demo-pkg.cmd"), '@node "%~dp0\\..\\demo-pkg\\bin\\cli.js" %*\r\n');
+    const shim = join(binDir, "demo-pkg.cmd");
+    writeFileSync(shim, '@node "%~dp0\\..\\demo-pkg\\bin\\cli.js" %*\r\n');
 
     // Exercise Windows command selection without starting a Windows process.
     vi.doMock(import("node:os"), async (importOriginal) => ({
@@ -104,12 +114,19 @@ describe("npx-resolver", () => {
       platform: () => "win32",
     }));
     const { resolveStdioCommand } = await import("../connection-stdio.ts");
+    const { loadCacheEntry } = await import("../npx-resolution-cache.ts");
+    const args = ["-y", "demo-pkg", "--stdio"];
     expect(
-      await resolveStdioCommand("npx.cmd", ["-y", "demo-pkg", "--stdio"], {
+      await resolveStdioCommand("npx.cmd", args, {
         name: "demo",
         signal: undefined,
       }),
-    ).toEqual({ command: "node", args: [entry, "--stdio"] });
+    ).toEqual(
+      nodeArgs === null
+        ? { command: realpathSync(shim), args: ["--stdio"] }
+        : { command: "node", args: [...nodeArgs, entry, "--stdio"] },
+    );
+    expect(loadCacheEntry(JSON.stringify(["npx.cmd", ...args]))?.nodeArgs).toEqual(nodeArgs);
   });
 
   it("uses cross-spawn to populate npm's npx cache on the slow path", async () => {
@@ -288,7 +305,7 @@ describe("npx-resolver", () => {
                 resolvedBin: wrongBin,
                 resolvedAt: Date.now(),
                 packageVersion: "1.0.0",
-                isJs: true,
+                nodeArgs: [],
               },
             },
           }),
@@ -323,7 +340,7 @@ describe("npx-resolver", () => {
             resolvedBin: wrongBin,
             resolvedAt: Date.now(),
             packageVersion: "1.0.0",
-            isJs: true,
+            nodeArgs: [],
           },
         },
       }),
