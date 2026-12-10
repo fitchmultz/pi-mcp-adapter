@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.4 - 2026-12-10
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Fix Windows MCP executable and secret helper supervision (#344) ([fe8101a](https://github.com/fitchmultz/pi-mcp-adapter/commit/fe8101a66ba6ff95fa02bc3d492d8b5e7da5f9db))
+
+### What's Changed
+
+- Fix Windows MCP executable and secret helper supervision by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/344
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.3...v9.0.4
+
 ## 9.0.3 - 2026-12-10
 
 <!-- npm-release:unreleased:start -->
