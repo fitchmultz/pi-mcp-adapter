@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -24,6 +25,7 @@ describe("npx-resolver", () => {
   });
 
   afterEach(() => {
+    vi.doUnmock("node:os");
     process.env.HOME = originalHome;
     if (originalAgentDir === undefined) {
       delete process.env.PI_CODING_AGENT_DIR;
@@ -78,9 +80,58 @@ describe("npx-resolver", () => {
     expect(spawnSync).not.toHaveBeenCalled();
     expect(spawn).toHaveBeenCalledWith("npm", ["config", "get", "cache"], {
       stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
     });
     expect(result?.binPath).toBe(binPath);
   });
+
+  it.each([
+    { shebang: "#!/usr/bin/env node", nodeArgs: [] },
+    { shebang: "#!/usr/bin/node --enable-source-maps", nodeArgs: ["--enable-source-maps"] },
+    { shebang: "#!/usr/bin/env bun", nodeArgs: null },
+    { shebang: '#!/usr/bin/env -S node --require "./register hooks.cjs"', nodeArgs: null },
+  ])(
+    "rechecks the cached Windows CLI after replacement with $shebang",
+    async ({ shebang, nodeArgs }) => {
+      const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-windows-"));
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+      process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+      process.env.NPM_CONFIG_CACHE = root;
+
+      const entry = writeCachedPackage(root, "demo-pkg");
+      writeFileSync(entry, "#!/usr/bin/env -S node --require ./register.cjs\nconsole.log('ok')\n");
+      const binDir = join(root, "_npx", "fixture", "node_modules", ".bin");
+      mkdirSync(binDir);
+      const shim = join(binDir, "demo-pkg.cmd");
+      writeFileSync(shim, '@node "%~dp0\\..\\demo-pkg\\bin\\cli.js" %*\r\n');
+
+      // Exercise Windows command selection without starting a Windows process.
+      vi.doMock(import("node:os"), async (importOriginal) => ({
+        ...(await importOriginal()),
+        platform: () => "win32",
+      }));
+      const { resolveStdioCommand } = await import("../connection-stdio.ts");
+      const { loadCacheEntry } = await import("../npx-resolution-cache.ts");
+      const args = ["-y", "demo-pkg", "--stdio"];
+      const resolveCommand = () =>
+        resolveStdioCommand("npx.cmd", args, { name: "demo", signal: undefined });
+      await expect(resolveCommand()).resolves.toEqual({
+        command: "node",
+        args: ["--require", "./register.cjs", entry, "--stdio"],
+      });
+      expect(loadCacheEntry(JSON.stringify(["npx.cmd", ...args]))?.nodeArgs).toEqual([
+        "--require",
+        "./register.cjs",
+      ]);
+
+      writeFileSync(entry, `${shebang}\nconsole.log('ok')\n`);
+      await expect(resolveCommand()).resolves.toEqual(
+        nodeArgs === null
+          ? { command: realpathSync(shim), args: ["--stdio"] }
+          : { command: "node", args: [...nodeArgs, entry, "--stdio"] },
+      );
+    },
+  );
 
   it("uses cross-spawn to populate npm's npx cache on the slow path", async () => {
     const home = mkdtempSync(join(tmpdir(), "pi-mcp-npx-home-"));
@@ -110,7 +161,7 @@ describe("npx-resolver", () => {
     expect(spawn).toHaveBeenCalledWith(
       "npm",
       ["exec", "--yes", "--package", "demo-pkg", "--", "node", "-e", "1"],
-      { stdio: "ignore" },
+      { stdio: "ignore", windowsHide: true },
     );
     expect(result).not.toBeNull();
   });
@@ -258,7 +309,7 @@ describe("npx-resolver", () => {
                 resolvedBin: wrongBin,
                 resolvedAt: Date.now(),
                 packageVersion: "1.0.0",
-                isJs: true,
+                nodeArgs: [],
               },
             },
           }),
@@ -293,7 +344,7 @@ describe("npx-resolver", () => {
             resolvedBin: wrongBin,
             resolvedAt: Date.now(),
             packageVersion: "1.0.0",
-            isJs: true,
+            nodeArgs: [],
           },
         },
       }),

@@ -37,6 +37,13 @@ async function execOpen(pi: ExtensionAPI, target: string, browser?: string, sign
   const options = signal ? { signal } : {};
   const hasBrowser = browser !== undefined && browser !== "";
   const os = platform();
+  if (os === "win32") {
+    const { default: open } = await import("open");
+    throwIfAborted(signal);
+    const launcher = await open(target, hasBrowser ? { app: { name: browser } } : undefined);
+    return { code: launcher.exitCode ?? 1, stderr: "" };
+  }
+  // Keep pi.exec on macOS and Linux: open() resolves at spawn without the launcher's exit code.
   if (os === "darwin") {
     return pi.exec("open", hasBrowser ? ["-a", browser, target] : [target], options);
   }
@@ -158,7 +165,7 @@ function signalChildProcess(
   signal: NodeJS.Signals,
   processGroup: boolean,
 ): void {
-  if (processGroup && proc.pid !== undefined) {
+  if (processGroup && process.platform !== "win32" && proc.pid !== undefined) {
     try {
       process.kill(-proc.pid, signal);
       return;
@@ -202,7 +209,8 @@ function runCommandSecret(command: string, context: string, signal?: AbortSignal
       proc = spawn(command, {
         shell: true,
         stdio: ["ignore", "pipe", "ignore"],
-        detached: true,
+        detached: process.platform !== "win32",
+        windowsHide: true,
       });
     } catch {
       reject(new Error(`Failed to resolve ${context}: command failed to start`));

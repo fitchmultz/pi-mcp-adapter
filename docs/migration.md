@@ -2,6 +2,8 @@
 
 [Install the current package](../README.md#install). Keep only one MCP adapter entry in Pi settings.
 
+macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is supported on a best-effort basis and is not tested in CI. If you encounter a Windows issue, please [file an issue](https://github.com/fitchmultz/pi-mcp-adapter/issues) or open a PR.
+
 ## Current 8.0.x defaults and behavior changes
 
 - Default `toolPrefix` changes from `"server"` (`<server>_<tool>`) to `"mcp"` (`mcp__<server>__<tool>`), matching Pi's built-in MCP naming and fixing the previous single-underscore `mcp__<server>_<tool>` separator. Set `settings.toolPrefix: "server"` to preserve the previous `<server>_<tool>` naming convention (or `"short"` / `"none"` for shorter or unprefixed names). Existing `includeTools`, `excludeTools`, `approveTools`, and gateway `call`/`describe` calls continue resolving legacy `<server>_<tool>`, `mcp__<server>_<tool>`, and unambiguous bare `<tool>` names. Direct tool names and `codemode` `tools.<flat_name>` references now use `mcp__<server>__<tool>` by default, are sanitized to `[A-Za-z0-9_-]`, and cap at 64 characters with a deterministic hash suffix.

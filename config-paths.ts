@@ -36,7 +36,13 @@ export const IMPORT_PATHS: Record<ImportKind, string[]> = {
     join(homedir(), ".claude", "claude_desktop_config.json"),
   ],
   "claude-desktop": [
-    join(homedir(), "Library", "Application Support", "Claude", "claude_desktop_config.json"),
+    join(
+      process.platform === "win32"
+        ? (process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"))
+        : join(homedir(), "Library", "Application Support"),
+      "Claude",
+      "claude_desktop_config.json",
+    ),
   ],
   codex: [join(homedir(), ".codex", "config.toml"), join(homedir(), ".codex", "config.json")],
   opencode: [join(homedir(), ".config", "opencode", "opencode.json"), "./opencode.json"],

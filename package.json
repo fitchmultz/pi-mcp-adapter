@@ -32,11 +32,6 @@
     "CHANGELOG.md",
     "LICENSE"
   ],
-  "os": [
-    "darwin",
-    "linux",
-    "android"
-  ],
   "type": "module",
   "types": "./dist/index.d.ts",
   "exports": {

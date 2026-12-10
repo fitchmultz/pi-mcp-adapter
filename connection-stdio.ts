@@ -604,10 +604,9 @@ export async function resolveStdioCommand(
     return { command, args };
   }
   logger.debug(`${options.name} resolved to ${resolved.binPath} (skipping npm parent)`);
-  return {
-    command: resolved.isJs ? "node" : resolved.binPath,
-    args: resolved.isJs ? [resolved.binPath, ...resolved.extraArgs] : resolved.extraArgs,
-  };
+  return resolved.nodeArgs === null
+    ? { command: resolved.binPath, args: resolved.extraArgs }
+    : { command: "node", args: [...resolved.nodeArgs, resolved.binPath, ...resolved.extraArgs] };
 }
 
 async function resolveEnv(

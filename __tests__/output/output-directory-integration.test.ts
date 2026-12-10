@@ -120,7 +120,10 @@ describe("factory output directory", () => {
         expect(typeof path).toBe("string");
         expect(dirname(dirname(path))).toBe(expectedParent);
         expect(await readFile(path, "utf8")).toBe(expected);
-        expect((await stat(path)).mode & 0o777, "POSIX output must be private").toBe(0o600);
+        expect(
+          process.platform === "win32" || ((await stat(path)).mode & 0o777) === 0o600,
+          "POSIX output must be private",
+        ).toBe(true);
         paths.push(path);
       }
       try {
