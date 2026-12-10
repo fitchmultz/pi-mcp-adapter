@@ -176,14 +176,10 @@ describe("initializeMcp elicitation config", () => {
       const state = await host.initialize({ config: { mcpServers: {} } });
       await state.openBrowser("https://example.com/oauth-browser");
       const targetUrl = "https://example.com/oauth-browser";
-      const expectedCall: [string, string[]] =
+      const [expectedCommand, expectedArgs]: [string, string[]] =
         process.platform === "darwin"
           ? ["open", ["-a", "custom-test-browser", targetUrl]]
           : ["custom-test-browser", [targetUrl]];
-      const [expectedCommand, expectedArgs] =
-        process.platform === "win32"
-          ? ["cmd", ["/c", "start", "", "custom-test-browser", targetUrl]]
-          : expectedCall;
       expect(execSpy).toHaveBeenCalledWith(expectedCommand, expectedArgs, {
         signal: state.owner.signal,
       });

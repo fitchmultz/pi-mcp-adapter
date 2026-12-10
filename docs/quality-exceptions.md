@@ -24,7 +24,7 @@
 
 ## QX-001: Observe the native transport in place
 
-`wrapTransportWithMcpTrace` in `mcp-trace.ts` wraps `transport.send` on the concrete SDK `StdioClientTransport` instance because `@modelcontextprotocol/client@2.4.0` checks `StdioClientTransport.prototype` directly during disposable-sibling version negotiation.
+`wrapTransportWithMcpTrace` in `mcp-trace.ts` wraps `transport.send` on the concrete SDK `StdioClientTransport` instance because the SDK checks the transport's immediate prototype during disposable-sibling version negotiation.
 
 ## QX-007: Read initialized capabilities on native legacy stdio
 
@@ -68,4 +68,4 @@ Node's ESM loader cannot `import()` `.node` addons directly, so `keyring-store.t
 
 ## QX-024: Retain supported native SDK operations
 
-`connection-runtime.ts`, `connection-http.ts`, `connection-callbacks.ts`, and `connection-oauth-ownership.ts` retain four supported `@modelcontextprotocol/client@2.4.0` compatibility hooks: legacy `SSEClientTransport` fallback after HTTP 404/405/406/415, `ManagedClient.setLoggingLevel` operation tracking, and `saveAuthorizationServerUrl` issuer forwarding for cross-app OAuth.
+`connection-runtime.ts`, `connection-http.ts`, `connection-callbacks.ts`, and `connection-oauth-ownership.ts` retain supported `@modelcontextprotocol/client` compatibility hooks: legacy `SSEClientTransport` fallback after HTTP 404/405/406/415, `ManagedClient.setLoggingLevel` operation tracking, and `saveAuthorizationServerUrl` issuer forwarding for cross-app OAuth.

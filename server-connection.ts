@@ -35,7 +35,7 @@ export interface ServerConnection {
   /** Verified in-memory skill file bundles ready for adapter-managed materialization. */
   verifiedSkillBundles?: readonly VerifiedSkillBundle[];
   instructions?: string;
-  /** Cached SDK 2.4.0 protocol-era verdict for HTTP StreamableHTTP reconnects. */
+  /** Cached SDK protocol-era verdict for Streamable HTTP reconnects. */
   priorDiscovery?: CachedPriorDiscovery;
   lastUsedAt: number;
   status: "connected" | "closed" | "needs-auth";
