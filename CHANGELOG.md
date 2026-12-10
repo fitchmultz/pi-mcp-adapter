@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.6 - 2026-12-10
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Use npm-normalize-package-bin and match libnpmexec bin resolution rules (#346) ([abb57eb](https://github.com/fitchmultz/pi-mcp-adapter/commit/abb57eb7d044e9a7a7b217a5415be238d5e17fe8))
+
+### What's Changed
+
+- Use npm-normalize-package-bin and match libnpmexec bin resolution rules by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/346
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.5...v9.0.6
+
 ## 9.0.5 - 2026-12-10
 
 <!-- npm-release:unreleased:start -->
