@@ -167,68 +167,54 @@ describe("OpenCode environment interpolation", () => {
     }
   });
 
-  it("aborts an in-flight !command secret and terminates its child process", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-mcp-secret-abort-"));
+  it.each([
+    { stop: "abort", message: "secret cancelled" },
+    {
+      stop: "timeout",
+      message: "Failed to resolve test secret: command timed out after 10 seconds",
+    },
+  ])("terminates the shell-launched credential helper on $stop", async ({ stop, message }) => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-mcp-secret-stop-"));
     const pidFile = join(dir, "child.pid");
-    const code = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`;
-    const command = `!${JSON.stringify(process.execPath)} -e ${JSON.stringify(code)}`;
+    const helper = join(dir, "helper.cjs");
     const controller = new AbortController();
 
     try {
-      const pending = resolveCommandSecret(command, "abort test", controller.signal);
-      await expect.poll(() => existsSync(pidFile)).toBe(true);
-      const pid = Number(readFileSync(pidFile, "utf8").trim());
-      expect(Number.isInteger(pid) && pid > 0).toBe(true);
-
-      controller.abort(new Error("secret cancelled"));
-      await expect(pending).rejects.toThrow("secret cancelled");
-      await expect
-        .poll(() => {
-          try {
-            process.kill(pid, 0);
-            return true;
-          } catch {
-            return false;
-          }
-        })
-        .toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("times out a hung !command secret after 10 seconds and terminates its child", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-mcp-secret-timeout-"));
-    const pidFile = join(dir, "child.pid");
-    const code = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`;
-    const command = `!${JSON.stringify(process.execPath)} -e ${JSON.stringify(code)}`;
-
-    try {
+      writeFileSync(
+        helper,
+        `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+         setTimeout(() => {}, 15_000);`,
+      );
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const pending = resolveCommandSecret(command, "timeout test");
+      const pending = resolveCommandSecret(
+        `!"${process.execPath}" "${helper}"`,
+        "test secret",
+        controller.signal,
+      );
       const settled = pending.catch((error: unknown) => error);
       await expect.poll(() => existsSync(pidFile)).toBe(true);
-      const pid = Number(readFileSync(pidFile, "utf8").trim());
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      expect(pid).toBeGreaterThan(0);
+      expect(process.kill(pid, 0)).toBe(true);
 
-      await vi.advanceTimersByTimeAsync(10_000);
+      if (stop === "abort") {
+        controller.abort(new Error(message));
+      } else {
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
       vi.useRealTimers();
-
-      const error = await settled;
-      expect(error).toBeInstanceOf(Error);
-      expect(error).toMatchObject({
-        message: "Failed to resolve timeout test: command timed out after 10 seconds",
-      });
+      expect(await settled).toMatchObject({ message });
       await expect
         .poll(() => {
           try {
-            process.kill(pid, 0);
-            return true;
-          } catch {
-            return false;
+            return process.kill(pid, 0);
+          } catch (error) {
+            return error;
           }
         })
-        .toBe(false);
+        .toMatchObject({ code: "ESRCH" });
     } finally {
+      controller.abort();
       vi.useRealTimers();
       rmSync(dir, { recursive: true, force: true });
     }

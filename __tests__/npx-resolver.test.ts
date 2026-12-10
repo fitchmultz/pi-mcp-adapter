@@ -9,7 +9,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { ChildProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
@@ -130,6 +130,51 @@ describe("npx-resolver", () => {
           ? { command: realpathSync(shim), args: ["--stdio"] }
           : { command: "node", args: [...nodeArgs, entry, "--stdio"] },
       );
+    },
+  );
+
+  it.each(["native", "shim"] as const)(
+    "refreshes a cached Windows %s launch when npm changes the manifest to a Node CLI",
+    async (kind) => {
+      const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-windows-"));
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+      process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+      process.env.NPM_CONFIG_CACHE = root;
+      const cli = writeCachedPackage(root, "demo-pkg");
+      const packageDir = dirname(dirname(cli));
+      const binDir = join(dirname(packageDir), ".bin");
+      mkdirSync(binDir);
+      const shim = join(binDir, "demo-pkg.cmd");
+      const bin = kind === "native" ? "bin/demo.EXE" : "bin/demo";
+      const entry = join(packageDir, bin);
+      writeFileSync(entry, kind === "native" ? "MZ" : "#!/usr/bin/env bun\n");
+      writeFileSync(shim, `@"%~dp0\\..\\demo-pkg\\${bin.replaceAll("/", "\\")}" %*\r\n`);
+      const manifest = (relativePath: string) =>
+        writeFileSync(
+          join(packageDir, "package.json"),
+          JSON.stringify({ name: "demo-pkg", version: "1.0.0", bin: relativePath }),
+        );
+      manifest(bin);
+
+      vi.doMock(import("node:os"), async (importOriginal) => ({
+        ...(await importOriginal()),
+        platform: () => "win32",
+      }));
+      const { resolveStdioCommand } = await import("../connection-stdio.ts");
+      const resolveCommand = () =>
+        resolveStdioCommand("npx.cmd", ["-y", "demo-pkg", "--stdio"], {
+          name: "demo",
+          signal: undefined,
+        });
+      const first = { command: kind === "native" ? entry : realpathSync(shim), args: ["--stdio"] };
+      await expect(resolveCommand()).resolves.toEqual(first);
+      await expect(resolveCommand()).resolves.toEqual(first);
+
+      // npm can replace the manifest without removing the old binary or its shim.
+      manifest("bin/cli.js");
+      const updated = { command: "node", args: [cli, "--stdio"] };
+      await expect(resolveCommand()).resolves.toEqual(updated);
+      await expect(resolveCommand()).resolves.toEqual(updated);
     },
   );
 

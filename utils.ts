@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
@@ -183,8 +183,23 @@ function signalChildProcess(
   }
 }
 
-/** Send SIGTERM and escalate to SIGKILL after a short unref'd grace window if the child ignores it. */
+/** Stop an owned child or tree, escalating after a short grace window on POSIX. */
 export function terminateChildProcess(proc: ChildProcess, processGroup = false): void {
+  if (processGroup && process.platform === "win32" && proc.pid !== undefined) {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      execFile(
+        "taskkill",
+        ["/PID", String(proc.pid), "/T", "/F"],
+        { windowsHide: true },
+        (error) => {
+          if (error !== null) {
+            signalChildProcess(proc, "SIGKILL", false);
+          }
+        },
+      );
+    }
+    return;
+  }
   signalChildProcess(proc, "SIGTERM", processGroup);
   const killTimer = setTimeout(() => {
     signalChildProcess(proc, "SIGKILL", processGroup);
@@ -245,6 +260,9 @@ function runCommandSecret(command: string, context: string, signal?: AbortSignal
     timer.unref();
     signal?.addEventListener("abort", onAbort, { once: true });
     proc.stdout?.on("data", (chunk: Buffer | string) => {
+      if (settled) {
+        return;
+      }
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
       totalBytes += bytes.byteLength;
       if (totalBytes > COMMAND_SECRET_MAX_OUTPUT_BYTES) {
