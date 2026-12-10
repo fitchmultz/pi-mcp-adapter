@@ -1,3 +1,4 @@
+import * as childProcess from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -220,3 +221,58 @@ describe("OpenCode environment interpolation", () => {
     }
   });
 });
+
+it.each([
+  {
+    name: "absolute system root",
+    systemRoot: String.raw`C:\Windows`,
+    taskkill: true,
+    fallback: false,
+  },
+  { name: "taskkill failure", systemRoot: String.raw`C:\Windows`, taskkill: true, fallback: true },
+  { name: "relative system root", systemRoot: "relative/windows", taskkill: false, fallback: true },
+  { name: "missing system root", systemRoot: undefined, taskkill: false, fallback: true },
+])(
+  "uses the Windows system executable or kills the owned child: $name",
+  async ({ systemRoot, taskkill, fallback }) => {
+    const child = new childProcess.ChildProcess();
+    Object.defineProperty(child, "pid", { value: 12345 });
+    const kill = vi.spyOn(child, "kill").mockReturnValue(true);
+    const execFile = vi.fn<
+      (
+        _file: string,
+        _args: readonly string[],
+        _options: childProcess.ExecFileOptions,
+        done: (error: Error | null) => void,
+      ) => childProcess.ChildProcess
+    >((_file, _args, _options, done) => {
+      done(fallback ? new Error("taskkill failed") : null);
+      return child;
+    });
+    vi.resetModules();
+    vi.stubEnv("SystemRoot", systemRoot);
+    vi.doMock(import("node:os"), async (original) => ({
+      ...(await original()),
+      platform: () => "win32",
+    }));
+    vi.doMock("node:child_process", () => ({ ...childProcess, execFile }));
+
+    try {
+      const { terminateChildProcess } = await import("../utils.ts");
+      terminateChildProcess(child, true);
+
+      const taskkillCall = [
+        String.raw`C:\Windows\System32\taskkill.exe`,
+        ["/PID", "12345", "/T", "/F"],
+        { windowsHide: true },
+        expect.any(Function),
+      ];
+      expect(execFile.mock.calls).toEqual(taskkill ? [taskkillCall] : []);
+      expect(kill.mock.calls).toEqual(fallback ? [["SIGKILL"]] : []);
+    } finally {
+      vi.doUnmock("node:os");
+      vi.doUnmock("node:child_process");
+      vi.unstubAllEnvs();
+    }
+  },
+);

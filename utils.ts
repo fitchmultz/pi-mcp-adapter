@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import type { McpConfig, ServerEntry } from "./types.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { throwIfAborted } from "./abort.ts";
@@ -183,21 +183,32 @@ function signalChildProcess(
   }
 }
 
+function terminateWindowsTree(proc: ChildProcess, pid: number): void {
+  if (proc.exitCode !== null || proc.signalCode !== null) {
+    return;
+  }
+  const systemRoot = process.env.SystemRoot;
+  const killChild = () => signalChildProcess(proc, "SIGKILL", false);
+  if (systemRoot === undefined || !win32.isAbsolute(systemRoot)) {
+    killChild();
+    return;
+  }
+  execFile(
+    win32.join(systemRoot, "System32", "taskkill.exe"),
+    ["/PID", String(pid), "/T", "/F"],
+    { windowsHide: true },
+    (error) => {
+      if (error !== null) {
+        killChild();
+      }
+    },
+  );
+}
+
 /** Stop an owned child or tree, escalating after a short grace window on POSIX. */
 export function terminateChildProcess(proc: ChildProcess, processGroup = false): void {
-  if (processGroup && process.platform === "win32" && proc.pid !== undefined) {
-    if (proc.exitCode === null && proc.signalCode === null) {
-      execFile(
-        "taskkill",
-        ["/PID", String(proc.pid), "/T", "/F"],
-        { windowsHide: true },
-        (error) => {
-          if (error !== null) {
-            signalChildProcess(proc, "SIGKILL", false);
-          }
-        },
-      );
-    }
+  if (processGroup && platform() === "win32" && proc.pid !== undefined) {
+    terminateWindowsTree(proc, proc.pid);
     return;
   }
   signalChildProcess(proc, "SIGTERM", processGroup);
