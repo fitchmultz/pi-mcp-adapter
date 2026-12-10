@@ -100,11 +100,8 @@ function resolveCachedBinary(
   ) {
     return null;
   }
-  if (binName !== undefined || platform() === "win32") {
-    const current = recheckCachedBin(cached, packageName, binName);
-    return current === null ? null : { ...current, extraArgs };
-  }
-  return { binPath: cached.resolvedBin, extraArgs, nodeArgs: readNodeArgs(cached.resolvedBin) };
+  const current = recheckCachedBin(cached, packageName, binName);
+  return current === null ? null : { ...current, extraArgs };
 }
 
 type PackageBinLookup =

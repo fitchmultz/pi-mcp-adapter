@@ -284,8 +284,26 @@ describe("npx-resolver", () => {
       resolveStdioCommand("npx", args, { name: "demo", signal: undefined });
 
     // Distinct bins with neither matching the unscoped name (even if "<scope>-<name>" exists):
-    // ambiguous per libnpmexec, so the original npx command runs without force-caching.
+    // ambiguous per libnpmexec, so the original npx command runs without force-caching —
+    // even if a pre-upgrade cache entry previously recorded the decoy binary.
     writeManifestBin({ "scope-tool": "./bin/cli.js", other: "./bin/other.js" });
+    const cacheFile = join(root, "agent", "fitch-mcp-adapter", "mcp-npx-cache.json");
+    mkdirSync(dirname(cacheFile), { recursive: true });
+    writeFileSync(
+      cacheFile,
+      JSON.stringify({
+        version: 1,
+        entries: {
+          [JSON.stringify(["npx", ...args])]: {
+            resolvedBin: cliA,
+            nodeArgs: null,
+            packageVersion: "1.0.0",
+            packageDir,
+            resolvedAt: Date.now(),
+          },
+        },
+      }),
+    );
     await expect(resolveCommand()).resolves.toEqual({ command: "npx", args });
     expect(spawn).not.toHaveBeenCalled();
 
