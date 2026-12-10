@@ -7,8 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.1 - 2026-12-10
+
+<!-- npm-release:unreleased:start -->
+
 - Breaking: Declare supported operating systems as macOS, Linux, and Android (`"os": ["darwin", "linux", "android"]`); npm now rejects unsupported Windows installs with `EBADPLATFORM` (PEA-243).
 - MCP panels show key names such as `up`, `down`, and `enter` in their shortcut hints (PEA-243).
+
+<!-- npm-release:unreleased:end -->
+
+- Reuse Pi’s MCP schema and server summary helpers (#340) ([71e7298](https://github.com/fitchmultz/pi-mcp-adapter/commit/71e7298b27f1993852a347c4d6988d45e1271cb2))
+
+### What's Changed
+
+- Reuse Pi’s MCP schema and server summary helpers by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/340
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v8.0.90...v9.0.1
 
 ## 8.0.90 - 2026-12-09
 
