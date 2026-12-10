@@ -63,15 +63,19 @@ export async function resolveNpxBinary(
   }
 
   const npmCommand = resolveNpmExecutable(command);
-  let resolved = await resolveFromNpmCache(parsed.packageSpec, npmCommand, parsed.binName, signal);
-  if (!resolved) {
-    // Slow path: force npx cache population.
-    await forceNpxCache(parsed.packageSpec, npmCommand, signal);
-    resolved = await resolveFromNpmCache(parsed.packageSpec, npmCommand, parsed.binName, signal);
-  }
-  if (!resolved) {
+  let lookup = await resolveFromNpmCache(parsed.packageSpec, npmCommand, parsed.binName, signal);
+  if (lookup.status === "bin-mismatch") {
     return null;
   }
+  if (lookup.status === "miss") {
+    // Slow path: force npx cache population.
+    await forceNpxCache(parsed.packageSpec, npmCommand, signal);
+    lookup = await resolveFromNpmCache(parsed.packageSpec, npmCommand, parsed.binName, signal);
+  }
+  if (lookup.status !== "resolved") {
+    return null;
+  }
+  const resolved = lookup.entry;
   saveResolvedBinary(cacheKey, resolved);
   return {
     binPath: resolved.resolvedBin,
@@ -94,14 +98,27 @@ function resolveCachedBinary(
   ) {
     return null;
   }
-  if (platform() === "win32") {
-    const current = recheckWindowsBin(cached, packageName, binName);
+  if (binName !== undefined || platform() === "win32") {
+    const current = recheckCachedBin(cached, packageName, binName);
     return current === null ? null : { ...current, extraArgs };
   }
   return { binPath: cached.resolvedBin, extraArgs, nodeArgs: readNodeArgs(cached.resolvedBin) };
 }
 
-function recheckWindowsBin(
+type PackageBinLookup =
+  | {
+      status: "resolved";
+      entry: Pick<NpxCacheEntry, "resolvedBin" | "nodeArgs" | "packageVersion">;
+    }
+  | { status: "bin-mismatch" }
+  | { status: "miss" };
+
+type NpmCacheLookup =
+  | { status: "resolved"; entry: NpxCacheEntry }
+  | { status: "bin-mismatch" }
+  | { status: "miss" };
+
+function recheckCachedBin(
   cached: NpxCacheEntry,
   packageName: string,
   binName?: string,
@@ -111,9 +128,10 @@ function recheckWindowsBin(
     return null;
   }
   const current = resolvePackageBin(cached.packageDir, packageName, binName);
-  return current?.resolvedBin === cached.resolvedBin &&
-    current.packageVersion === cached.packageVersion
-    ? { binPath: current.resolvedBin, nodeArgs: current.nodeArgs }
+  return current.status === "resolved" &&
+    current.entry.resolvedBin === cached.resolvedBin &&
+    current.entry.packageVersion === cached.packageVersion
+    ? { binPath: current.entry.resolvedBin, nodeArgs: current.entry.nodeArgs }
     : null;
 }
 
@@ -141,46 +159,55 @@ async function resolveFromNpmCache(
   npmCommand: string,
   binName?: string,
   signal?: AbortSignal,
-): Promise<NpxCacheEntry | null> {
+): Promise<NpmCacheLookup> {
   const cacheDir = await getNpmCacheDir(npmCommand, signal);
   if (cacheDir === null) {
-    return null;
+    return { status: "miss" };
   }
 
   const parsedSpec = parsePackageSpec(packageSpec);
   if (!parsedSpec) {
-    return null;
+    return { status: "miss" };
   }
 
   const { packageName, exactVersion } = parsedSpec;
   const packageDir = findCachedPackageDir(cacheDir, packageName, exactVersion);
   if (packageDir === null) {
-    return null;
+    return { status: "miss" };
   }
   const executable = resolvePackageBin(packageDir, packageName, binName);
-  return executable === null ? null : { ...executable, packageDir, resolvedAt: Date.now() };
+  if (executable.status !== "resolved") {
+    return executable;
+  }
+  return {
+    status: "resolved",
+    entry: { ...executable.entry, packageDir, resolvedAt: Date.now() },
+  };
 }
 
 function resolvePackageBin(
   packageDir: string,
   packageName: string,
   binName?: string,
-): Pick<NpxCacheEntry, "resolvedBin" | "nodeArgs" | "packageVersion"> | null {
+): PackageBinLookup {
   const pkg = readPackage(packageDir);
   if (!pkg) {
-    return null;
+    return { status: "miss" };
   }
   const bin = chooseBin(pkg.bin, packageName, binName);
   if (!bin || bin.relativePath === "") {
-    return null;
+    return binName !== undefined ? { status: "bin-mismatch" } : { status: "miss" };
   }
   const executable = resolveBin(packageDir, bin);
   if (executable === null) {
-    return null;
+    return { status: "miss" };
   }
   return {
-    ...executable,
-    ...(pkg.version !== undefined ? { packageVersion: pkg.version } : {}),
+    status: "resolved",
+    entry: {
+      ...executable,
+      ...(pkg.version !== undefined ? { packageVersion: pkg.version } : {}),
+    },
   };
 }
 
@@ -230,16 +257,18 @@ function chooseBin(
   packageName: string,
   explicitBin?: string,
 ): BinChoice | null {
-  if (typeof bin === "string") {
-    return { name: defaultBinName(packageName), relativePath: bin };
-  }
-  for (const candidate of buildBinCandidates(packageName, explicitBin)) {
-    const path = bin[candidate];
+  const entries = typeof bin === "string" ? { [defaultBinName(packageName)]: bin } : bin;
+  const candidates = explicitBin === undefined ? buildBinCandidates(packageName) : [explicitBin];
+  for (const candidate of candidates) {
+    const path = Object.hasOwn(entries, candidate) ? entries[candidate] : undefined;
     if (path !== undefined && path !== "") {
       return { name: candidate, relativePath: path };
     }
   }
-  const first = Object.entries(bin)[0];
+  if (explicitBin !== undefined) {
+    return null;
+  }
+  const first = Object.entries(entries)[0];
   return first ? { name: first[0], relativePath: first[1] } : null;
 }
 
@@ -334,11 +363,8 @@ async function forceNpxCache(
   throwIfAborted(signal);
 }
 
-function buildBinCandidates(packageName: string, explicitBin?: string): string[] {
+function buildBinCandidates(packageName: string): string[] {
   const candidates: string[] = [];
-  if (explicitBin !== undefined && explicitBin !== "") {
-    candidates.push(explicitBin);
-  }
 
   if (packageName.startsWith("@")) {
     const namePart = packageName.split("/")[1] ?? "";
