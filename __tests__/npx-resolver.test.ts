@@ -25,6 +25,7 @@ describe("npx-resolver", () => {
   });
 
   afterEach(() => {
+    vi.doUnmock("node:os");
     process.env.HOME = originalHome;
     if (originalAgentDir === undefined) {
       delete process.env.PI_CODING_AGENT_DIR;
@@ -82,6 +83,33 @@ describe("npx-resolver", () => {
       windowsHide: true,
     });
     expect(result?.binPath).toBe(binPath);
+  });
+
+  it("starts the cached Windows Node entry directly when a cmd shim is also present", async ({
+    onTestFinished,
+  }) => {
+    const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-windows-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+    process.env.NPM_CONFIG_CACHE = root;
+
+    const entry = writeCachedPackage(root, "demo-pkg");
+    const binDir = join(root, "_npx", "fixture", "node_modules", ".bin");
+    mkdirSync(binDir);
+    writeFileSync(join(binDir, "demo-pkg.cmd"), '@node "%~dp0\\..\\demo-pkg\\bin\\cli.js" %*\r\n');
+
+    // Exercise Windows command selection without starting a Windows process.
+    vi.doMock(import("node:os"), async (importOriginal) => ({
+      ...(await importOriginal()),
+      platform: () => "win32",
+    }));
+    const { resolveStdioCommand } = await import("../connection-stdio.ts");
+    expect(
+      await resolveStdioCommand("npx.cmd", ["-y", "demo-pkg", "--stdio"], {
+        name: "demo",
+        signal: undefined,
+      }),
+    ).toEqual({ command: "node", args: [entry, "--stdio"] });
   });
 
   it("uses cross-spawn to populate npm's npx cache on the slow path", async () => {

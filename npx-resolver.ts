@@ -16,6 +16,7 @@ import { classifyNpxCommand, parseInvocation, parsePackageSpec } from "./npx-inv
 import { loadCacheEntry, saveCacheEntry, type NpxCacheEntry } from "./npx-resolution-cache.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { spawn } from "cross-spawn";
+import { platform } from "node:os";
 import { logger } from "./logger.ts";
 import { terminateChildProcess } from "./utils.ts";
 
@@ -202,15 +203,23 @@ function chooseBin(
 }
 
 function resolveBinPath(packageDir: string, bin: BinChoice): string | null {
-  // npm writes both POSIX and cmd shims on Windows. Only the cmd shim is runnable there.
-  const shim = process.platform === "win32" ? `${bin.name}.cmd` : bin.name;
-  const binLink = bin.name !== "" ? join(findNodeModulesDir(packageDir), ".bin", shim) : null;
-  const linked = binLink !== null && existsSync(binLink) ? safeRealpath(binLink) : "";
-  if (linked !== "") {
-    return linked;
-  }
   const path = resolve(packageDir, bin.relativePath);
-  return existsSync(path) ? path : null;
+  const entryExists = existsSync(path);
+  const windows = platform() === "win32";
+  // A Windows cmd shim spawns Node as a grandchild; supervise the JS entry directly.
+  if (windows && entryExists && detectJsBinary(path)) {
+    return path;
+  }
+  if (bin.name !== "") {
+    const base = join(findNodeModulesDir(packageDir), ".bin", bin.name);
+    for (const candidate of windows ? [`${base}.exe`, `${base}.cmd`] : [base]) {
+      const linked = existsSync(candidate) ? safeRealpath(candidate) : "";
+      if (linked !== "") {
+        return linked;
+      }
+    }
+  }
+  return entryExists ? path : null;
 }
 
 async function forceNpxCache(
