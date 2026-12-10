@@ -245,23 +245,20 @@ describe("npx-resolver", () => {
     };
     writeBinMap({ tsc: "bin/cli.js" });
 
-    vi.doMock("cross-spawn", () => ({
-      spawn: () => {
-        const child = new ChildProcess();
-        queueMicrotask(() => child.emit("close", 0, null));
-        return child;
-      },
-    }));
+    const spawn = vi.fn<() => void>();
+    vi.doMock("cross-spawn", () => ({ spawn }));
     const { resolveStdioCommand } = await import("../connection-stdio.ts");
     const resolveCommand = () =>
       resolveStdioCommand(command, args, { name: "demo", signal: undefined });
     await expect(resolveCommand()).resolves.toEqual({ command, args });
+    expect(spawn).not.toHaveBeenCalled();
 
     // A previously cached direct launch must not survive removal of its explicit bin.
     writeBinMap({ tsc: "bin/cli.js", tsx: "bin/cli.js" });
     await expect(resolveCommand()).resolves.toEqual({ command: "node", args: [cli, "server.ts"] });
     writeBinMap({ tsc: "bin/cli.js" });
     await expect(resolveCommand()).resolves.toEqual({ command, args });
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it("preserves npx separators for wrapper package arguments", async () => {
