@@ -12,7 +12,7 @@ For installation and a first task, start with the [README](../README.md). This g
 
 ## Requirements
 
-Use macOS, Linux, or Android with Pi 1.9.0 or later and Node.js `>=24.22.3 <25 || >=26.13.1`. Windows is not supported (`"os": ["darwin", "linux", "android"]`).
+Use Pi 1.9.0 or later and Node.js `>=24.22.3 <25 || >=26.13.1`. macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is supported on a best-effort basis and is not tested in CI. If you encounter a Windows issue, please [file an issue](https://github.com/fitchmultz/pi-mcp-adapter/issues) or open a PR.
 
 Cache, config and onboarding writes and persistent OAuth credential operations use Node's built-in [`node:sqlite`](https://nodejs.org/docs/latest-v24.x/api/sqlite.html) module for cross-process locking. This module is experimental in Node 24 and may emit an experimental warning on first use. These operations require it to be enabled, without `--no-experimental-sqlite`.
 

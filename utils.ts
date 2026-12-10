@@ -40,6 +40,12 @@ async function execOpen(pi: ExtensionAPI, target: string, browser?: string, sign
   if (os === "darwin") {
     return pi.exec("open", hasBrowser ? ["-a", browser, target] : [target], options);
   }
+  if (os === "win32" && !hasBrowser) {
+    const { default: open } = await import("open");
+    throwIfAborted(signal);
+    const launcher = await open(target);
+    return { code: launcher.exitCode ?? 1, stderr: "" };
+  }
   return pi.exec(hasBrowser ? browser : "xdg-open", [target], options);
 }
 
@@ -158,7 +164,7 @@ function signalChildProcess(
   signal: NodeJS.Signals,
   processGroup: boolean,
 ): void {
-  if (processGroup && proc.pid !== undefined) {
+  if (processGroup && process.platform !== "win32" && proc.pid !== undefined) {
     try {
       process.kill(-proc.pid, signal);
       return;
@@ -202,7 +208,8 @@ function runCommandSecret(command: string, context: string, signal?: AbortSignal
       proc = spawn(command, {
         shell: true,
         stdio: ["ignore", "pipe", "ignore"],
-        detached: true,
+        detached: process.platform !== "win32",
+        windowsHide: true,
       });
     } catch {
       reject(new Error(`Failed to resolve ${context}: command failed to start`));

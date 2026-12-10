@@ -8,6 +8,7 @@
 
 ## Verification and quality rules
 
+- macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is supported on a best-effort basis and is not tested in CI. If you encounter a Windows issue, please [file an issue](https://github.com/fitchmultz/pi-mcp-adapter/issues) or open a PR.
 - Follow the [Strict Oxlint and Oxfmt Engineering Standard](https://fitchhub.com/standards/oxlint-oxfmt.md). Operation-bound lint exceptions live in `quality-exceptions.json` and [`docs/quality-exceptions.md`](docs/quality-exceptions.md), enforced by `scripts/check-directives.mjs` and `scripts/check-policy.mjs`. Scoped `lint:*` scripts never replace full native `oxlint --deny-warnings .`.
 - Install with the `packageManager` version in `package.json` (`npm ci --ignore-scripts --no-audit --no-fund` at root and `--prefix examples/interactive-visualizer`), then run `npm run check` as the mandatory local acceptance gate (`scripts/check.mjs all` runs the visualizer build, root `scripts/build.mjs`, quality/typecheck/directive/policy checks, Vitest, OAuth tests, and `test:conformance`). Narrower commands such as `npm run check:quality` and `npm test` are for iteration feedback only and do not substitute for `npm run check`. Never edit source or tests while checks are running in that checkout.
 - Host qualification and release invariants live in [`docs/development.md`](docs/development.md) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml).

@@ -76,14 +76,19 @@ export async function resolveNpxBinary(
 }
 
 function resolveNpmExecutable(command: string): string {
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   if (!command.includes("/") && !command.includes("\\")) {
-    return "npm";
+    return npm;
   }
-  if (classifyNpxCommand(command) === "npm" && existsSync(command)) {
+  if (
+    classifyNpxCommand(command) === "npm" &&
+    (process.platform !== "win32" || /\.(?:cmd|exe)$/i.test(command)) &&
+    existsSync(command)
+  ) {
     return command;
   }
-  const sibling = join(dirname(command), "npm");
-  return existsSync(sibling) ? sibling : "npm";
+  const sibling = join(dirname(command), npm);
+  return existsSync(sibling) ? sibling : npm;
 }
 
 function saveResolvedBinary(cacheKey: string, resolved: NpxCacheEntry): void {
@@ -197,7 +202,9 @@ function chooseBin(
 }
 
 function resolveBinPath(packageDir: string, bin: BinChoice): string | null {
-  const binLink = bin.name !== "" ? join(findNodeModulesDir(packageDir), ".bin", bin.name) : null;
+  // npm writes both POSIX and cmd shims on Windows. Only the cmd shim is runnable there.
+  const shim = process.platform === "win32" ? `${bin.name}.cmd` : bin.name;
+  const binLink = bin.name !== "" ? join(findNodeModulesDir(packageDir), ".bin", shim) : null;
   const linked = binLink !== null && existsSync(binLink) ? safeRealpath(binLink) : "";
   if (linked !== "") {
     return linked;
@@ -217,7 +224,7 @@ async function forceNpxCache(
       const proc = spawn(
         npmCommand,
         ["exec", "--yes", "--package", packageSpec, "--", "node", "-e", "1"],
-        { stdio: "ignore" },
+        { stdio: "ignore", windowsHide: true },
       );
       const timer = setTimeout(() => {
         terminateChildProcess(proc);
@@ -375,9 +382,10 @@ function readNpmCacheDir(npmCommand: string): Promise<string | null> {
     try {
       proc = spawn(npmCommand, ["config", "get", "cache"], {
         stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
       });
     } catch {
-      finish(null);
+      complete(null);
       return;
     }
     let stdout = "";

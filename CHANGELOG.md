@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Restore best-effort Windows installation and stdio support, including npm command wrappers.
+
 ## 9.0.2 - 2026-12-10
 
 <!-- npm-release:unreleased:start -->

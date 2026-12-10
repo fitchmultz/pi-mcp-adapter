@@ -35,7 +35,8 @@
   "os": [
     "darwin",
     "linux",
-    "android"
+    "android",
+    "win32"
   ],
   "type": "module",
   "types": "./dist/index.d.ts",

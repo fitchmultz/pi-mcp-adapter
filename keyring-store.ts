@@ -217,6 +217,7 @@ const nativeSuffixes: Partial<
   Record<NodeJS.Platform, Partial<Record<NodeJS.Architecture, readonly string[]>>>
 > = {
   darwin: { arm64: ["darwin-arm64"] },
+  win32: { arm64: ["win32-arm64-msvc"], x64: ["win32-x64-msvc"], ia32: ["win32-ia32-msvc"] },
   linux: {
     arm64: ["linux-arm64-gnu", "linux-arm64-musl"],
     x64: ["linux-x64-gnu", "linux-x64-musl"],

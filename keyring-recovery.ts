@@ -51,6 +51,7 @@ function execRecoveryHelper(command: string, args: string[], input: string): Pro
           encoding: "utf8",
           maxBuffer: 1024 * 1024,
           timeout: KEYRING_RECOVERY_TIMEOUT_MS,
+          windowsHide: true,
         },
         (error, stdout) => {
           if (error) {

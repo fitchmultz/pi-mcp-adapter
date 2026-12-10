@@ -14,6 +14,7 @@ import { ChildProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 
 describe("npx-resolver", () => {
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   const originalHome = process.env.HOME;
   const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
   const originalNpmCache = process.env.NPM_CONFIG_CACHE;
@@ -76,8 +77,9 @@ describe("npx-resolver", () => {
     const result = await resolveNpxBinary("npx", ["-y", "demo-pkg"]);
 
     expect(spawnSync).not.toHaveBeenCalled();
-    expect(spawn).toHaveBeenCalledWith("npm", ["config", "get", "cache"], {
+    expect(spawn).toHaveBeenCalledWith(npm, ["config", "get", "cache"], {
       stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
     });
     expect(result?.binPath).toBe(binPath);
   });
@@ -108,9 +110,9 @@ describe("npx-resolver", () => {
 
     expect(spawnSync).not.toHaveBeenCalled();
     expect(spawn).toHaveBeenCalledWith(
-      "npm",
+      npm,
       ["exec", "--yes", "--package", "demo-pkg", "--", "node", "-e", "1"],
-      { stdio: "ignore" },
+      { stdio: "ignore", windowsHide: true },
     );
     expect(result).not.toBeNull();
   });
