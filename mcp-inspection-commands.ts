@@ -19,7 +19,7 @@ import { estimateToolTokens, formatTokenCount } from "./tool-metadata.ts";
 import { getFailureAgeSeconds, getFailureMessage } from "./init.ts";
 import { inspectionStatus, serverStage } from "./server-status.ts";
 import { sanitizeTerminalText } from "./utils.ts";
-import { isMcpToolDemoted, mcpSchemaDemotionNote } from "./tool-names.ts";
+import { isMcpToolDemoted, mcpSchemaDemotionNote } from "./mcp-tool-demotion.ts";
 
 export interface PanelNoticeInput {
   readonly discoverySummary?: McpDiscoverySummary;

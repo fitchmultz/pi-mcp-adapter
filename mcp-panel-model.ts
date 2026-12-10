@@ -14,7 +14,7 @@ import {
 } from "./metadata-cache.ts";
 import { estimateToolTokens } from "./tool-metadata.ts";
 import { matchesFuzzy } from "./mcp-panel-text.ts";
-import { isMcpToolDemoted } from "./tool-names.ts";
+import { isMcpToolDemoted } from "./mcp-tool-demotion.ts";
 
 /** The panel adds its local reconnect transition to the reported connection status. */
 type ConnectionStatus = McpPanelConnectionStatus | "connecting";

@@ -1,4 +1,3 @@
-import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { hash } from "node:crypto";
 import { isUnknownArray } from "./config-validation.ts";
 import type { NativeToolExposure, ServerEntry, ToolPrefix } from "./config-types.ts";
@@ -256,23 +255,6 @@ export function isToolAllowedByExposure(
   toolExposure?: Readonly<Record<string, NativeToolExposure>>,
 ): boolean {
   return resolveToolExposure(toolName, toolExposure) !== "hidden";
-}
-
-export function isMcpToolDemoted(
-  tool: { originalName: string; inputSchema?: unknown; resourceUri?: string | undefined },
-  definition: ServerEntry | undefined,
-): boolean {
-  const exposure = resolveToolExposure(tool.originalName, definition?.toolExposure);
-  return (
-    (tool.resourceUri ?? "") === "" &&
-    exposure !== "hidden" &&
-    exposure !== "codemode" &&
-    !isMcpInputSchemaDeclarable(tool.inputSchema)
-  );
-}
-
-export function mcpSchemaDemotionNote(count: number): string {
-  return `${count} ${count === 1 ? "tool uses" : "tools use"} codemode because providers reject their parameter names.`;
 }
 
 export function isServerToolAllowed(

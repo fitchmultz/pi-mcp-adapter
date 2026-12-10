@@ -8,7 +8,7 @@ import {
   type PanelThemeInput,
 } from "./mcp-panel-text.ts";
 import { formatTokenCount } from "./tool-metadata.ts";
-import { mcpSchemaDemotionNote } from "./tool-names.ts";
+import { mcpSchemaDemotionNote } from "./mcp-tool-demotion.ts";
 import type { PanelKeys } from "./panel-keys.ts";
 
 export const PANEL_PAGE_SIZE = 12;

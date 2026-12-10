@@ -21,7 +21,8 @@ import {
   type ServerEntry,
   type ToolMetadata,
 } from "./types.ts";
-import { isMcpToolDemoted, resolveToolExposure } from "./tool-names.ts";
+import { isMcpToolDemoted } from "./mcp-tool-demotion.ts";
+import { resolveToolExposure } from "./tool-names.ts";
 import { normalizeDirectToolInputSchema } from "./utils.ts";
 import { mcpServerSummary } from "./mcp-servers-prompt.ts";
 
