@@ -108,6 +108,17 @@ describe("panel-keys", () => {
     expect(keys.selectPage(PAGE_DOWN, 0, 0, 12)).toBeUndefined();
   });
 
+  it("preserves slash and alt+/ bindings in formatted shortcut labels", () => {
+    const manager = new KeybindingsManager(TUI_KEYBINDINGS, {
+      "tui.select.confirm": "/",
+      "tui.select.up": "alt+/",
+      "tui.select.down": "down",
+    });
+    const labels = createPanelKeys(manager).labels();
+    expect(labels.confirm).toBe("/");
+    expect(labels.navigate).toBe(process.platform === "darwin" ? "option+//down" : "alt+//down");
+  });
+
   it("respects rebinding that removes a default key", () => {
     const manager = new KeybindingsManager(TUI_KEYBINDINGS, {
       "tui.select.up": "ctrl+p",
@@ -326,7 +337,7 @@ describe("mcp-setup-panel custom keybindings", () => {
     expect(Math.max(...lines.map((line) => visibleWidth(line)))).toBeLessThanOrEqual(37);
     expect(output).toContain("DeepWiki");
     expect(output).toContain("write preview");
-    expect(output).toContain("Enter select");
+    expect(output).toContain("enter select");
     panel.dispose();
   });
 

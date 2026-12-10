@@ -3,6 +3,7 @@ import {
   getSelectPageIndex,
   matchesKey,
   type KeybindingsManager,
+  type KeyId,
 } from "@earendil-works/pi-tui";
 
 /** Keybindings manager accepted by adapter panels (`@earendil-works/pi-tui` or Pi's subclass). */
@@ -27,14 +28,16 @@ export interface PanelKeys {
   ) => number | undefined;
 }
 
-const QUIT_KEY = "ctrl+c";
-const KEY_LABELS: Readonly<Record<string, string>> = {
-  up: "↑",
-  down: "↓",
-  enter: "Enter",
-  escape: "Esc",
-};
-const keyLabel = (key: string) => KEY_LABELS[key] ?? key;
+const QUIT_KEY: KeyId = "ctrl+c";
+
+function formatPanelKey(key: KeyId): string {
+  return process.platform === "darwin"
+    ? key
+        .split("+")
+        .map((part) => (part.toLowerCase() === "alt" ? "option" : part))
+        .join("+")
+    : key;
+}
 
 export function createPanelKeys(active: PanelKeybindings = getKeybindings()): PanelKeys {
   return {
@@ -47,15 +50,15 @@ export function createPanelKeys(active: PanelKeybindings = getKeybindings()): Pa
       navigate: [
         ...new Set([...active.getKeys("tui.select.up"), ...active.getKeys("tui.select.down")]),
       ]
-        .map(keyLabel)
+        .map(formatPanelKey)
         .join("/"),
-      confirm: active.getKeys("tui.select.confirm").map(keyLabel).join("/"),
+      confirm: active.getKeys("tui.select.confirm").map(formatPanelKey).join("/"),
       back: active
         .getKeys("tui.select.cancel")
         .filter((key) => key !== QUIT_KEY)
-        .map(keyLabel)
+        .map(formatPanelKey)
         .join("/"),
-      quit: QUIT_KEY,
+      quit: formatPanelKey(QUIT_KEY),
     }),
     selectPage: (data, selectedIndex, itemCount, pageSize) =>
       itemCount === 0
