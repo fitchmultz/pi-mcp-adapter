@@ -51,15 +51,9 @@ export async function resolveNpxBinary(
     return null;
   }
   const cacheKey = JSON.stringify([command, ...args]);
-  const cached = loadCacheEntry(cacheKey);
-
-  if (
-    cached &&
-    Date.now() - cached.resolvedAt < CACHE_TTL_MS &&
-    existsSync(cached.resolvedBin) &&
-    (packageSpec.exactVersion === undefined || cached.packageVersion === packageSpec.exactVersion)
-  ) {
-    return { binPath: cached.resolvedBin, extraArgs: parsed.extraArgs, nodeArgs: cached.nodeArgs };
+  const cached = resolveCachedBinary(cacheKey, packageSpec.exactVersion, parsed.extraArgs);
+  if (cached !== null) {
+    return cached;
   }
 
   const npmCommand = resolveNpmExecutable(command);
@@ -78,6 +72,28 @@ export async function resolveNpxBinary(
     extraArgs: parsed.extraArgs,
     nodeArgs: resolved.nodeArgs,
   };
+}
+
+function resolveCachedBinary(
+  cacheKey: string,
+  exactVersion: string | undefined,
+  extraArgs: string[],
+): NpxResolution | null {
+  const cached = loadCacheEntry(cacheKey);
+  if (
+    !cached ||
+    Date.now() - cached.resolvedAt >= CACHE_TTL_MS ||
+    (exactVersion !== undefined && cached.packageVersion !== exactVersion) ||
+    !existsSync(cached.resolvedBin)
+  ) {
+    return null;
+  }
+  const nodeArgs = readNodeArgs(cached.resolvedBin);
+  // npm can replace the CLI in place. A former Node entry may now need the Windows shim.
+  if (nodeArgs === null && cached.nodeArgs !== null && platform() === "win32") {
+    return null;
+  }
+  return { binPath: cached.resolvedBin, extraArgs, nodeArgs };
 }
 
 function resolveNpmExecutable(command: string): string {
