@@ -211,6 +211,59 @@ describe("npx-resolver", () => {
     expect(result).not.toBeNull();
   });
 
+  it.each([
+    ["npm", ["exec", "--package", "typescript", "--package", "tsx", "--", "tsx", "server.ts"]],
+    ["npx", ["-p", "typescript", "--package=tsx", "tsx", "server.ts"]],
+  ])("delegates multi-package invocations unchanged: %s %j", async (command, args) => {
+    const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-multi-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+    process.env.NPM_CONFIG_CACHE = root;
+    writeCachedPackage(root, "typescript");
+
+    const spawn = vi.fn<() => void>();
+    vi.doMock("cross-spawn", () => ({ spawn }));
+    const { resolveStdioCommand } = await import("../connection-stdio.ts");
+    await expect(
+      resolveStdioCommand(command, args, { name: "demo", signal: undefined }),
+    ).resolves.toEqual({ command, args });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["npm", ["exec", "--package", "typescript", "--", "tsx", "server.ts"]],
+    ["npx", ["-p", "typescript", "tsx", "server.ts"]],
+  ])("delegates unmatched explicit binaries unchanged: %s %j", async (command, args) => {
+    const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-bin-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+    process.env.NPM_CONFIG_CACHE = root;
+    const cli = writeCachedPackage(root, "typescript");
+    const manifest = join(dirname(dirname(cli)), "package.json");
+    const writeBinMap = (bin: Record<string, string>) => {
+      writeFileSync(manifest, JSON.stringify({ name: "typescript", bin }));
+    };
+    writeBinMap({ tsc: "bin/cli.js" });
+
+    vi.doMock("cross-spawn", () => ({
+      spawn: () => {
+        const child = new ChildProcess();
+        queueMicrotask(() => child.emit("close", 0, null));
+        return child;
+      },
+    }));
+    const { resolveStdioCommand } = await import("../connection-stdio.ts");
+    const resolveCommand = () =>
+      resolveStdioCommand(command, args, { name: "demo", signal: undefined });
+    await expect(resolveCommand()).resolves.toEqual({ command, args });
+
+    // A previously cached direct launch must not survive removal of its explicit bin.
+    writeBinMap({ tsc: "bin/cli.js", tsx: "bin/cli.js" });
+    await expect(resolveCommand()).resolves.toEqual({ command: "node", args: [cli, "server.ts"] });
+    writeBinMap({ tsc: "bin/cli.js" });
+    await expect(resolveCommand()).resolves.toEqual({ command, args });
+  });
+
   it("preserves npx separators for wrapper package arguments", async () => {
     const home = mkdtempSync(join(tmpdir(), "pi-mcp-npx-home-"));
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));

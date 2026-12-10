@@ -94,14 +94,14 @@ function resolveCachedBinary(
   ) {
     return null;
   }
-  if (platform() === "win32") {
-    const current = recheckWindowsBin(cached, packageName, binName);
+  if (binName !== undefined || platform() === "win32") {
+    const current = recheckCachedBin(cached, packageName, binName);
     return current === null ? null : { ...current, extraArgs };
   }
   return { binPath: cached.resolvedBin, extraArgs, nodeArgs: readNodeArgs(cached.resolvedBin) };
 }
 
-function recheckWindowsBin(
+function recheckCachedBin(
   cached: NpxCacheEntry,
   packageName: string,
   binName?: string,
@@ -230,16 +230,18 @@ function chooseBin(
   packageName: string,
   explicitBin?: string,
 ): BinChoice | null {
-  if (typeof bin === "string") {
-    return { name: defaultBinName(packageName), relativePath: bin };
-  }
-  for (const candidate of buildBinCandidates(packageName, explicitBin)) {
-    const path = bin[candidate];
+  const entries = typeof bin === "string" ? { [defaultBinName(packageName)]: bin } : bin;
+  const candidates = explicitBin === undefined ? buildBinCandidates(packageName) : [explicitBin];
+  for (const candidate of candidates) {
+    const path = Object.hasOwn(entries, candidate) ? entries[candidate] : undefined;
     if (path !== undefined && path !== "") {
       return { name: candidate, relativePath: path };
     }
   }
-  const first = Object.entries(bin)[0];
+  if (explicitBin !== undefined) {
+    return null;
+  }
+  const first = Object.entries(entries)[0];
   return first ? { name: first[0], relativePath: first[1] } : null;
 }
 
@@ -334,11 +336,8 @@ async function forceNpxCache(
   throwIfAborted(signal);
 }
 
-function buildBinCandidates(packageName: string, explicitBin?: string): string[] {
+function buildBinCandidates(packageName: string): string[] {
   const candidates: string[] = [];
-  if (explicitBin !== undefined && explicitBin !== "") {
-    candidates.push(explicitBin);
-  }
 
   if (packageName.startsWith("@")) {
     const namePart = packageName.split("/")[1] ?? "";

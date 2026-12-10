@@ -80,7 +80,10 @@ function leadingOptions(
       case "yes":
         break;
       case "package":
-        packageSpec ??= option.value;
+        if (packageSpec !== undefined) {
+          return null;
+        }
+        packageSpec = option.value;
         i += option.consumed;
         break;
       case "positional":
