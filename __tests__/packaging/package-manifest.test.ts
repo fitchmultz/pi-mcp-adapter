@@ -106,7 +106,7 @@ describe("package.json dependency policy", () => {
       expect(packageJson.dependencies?.[name]).toBeUndefined();
       expect(packageJson.devDependencies?.[name]).toMatch(/^\d+\.\d+\.\d+$/);
     }
-    expect(packageJson.devDependencies?.["@earendil-works/pi-coding-agent"]).toBe("1.9.0");
+    expect(packageJson.devDependencies?.["@earendil-works/pi-coding-agent"]).toBe("1.9.1");
     for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-tui"]) {
       expect(packageJson.devDependencies?.[name]).toBe(
         packageJson.devDependencies?.["@earendil-works/pi-coding-agent"],

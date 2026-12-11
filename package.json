@@ -115,7 +115,7 @@
     "lint:manager-runtime": "oxlint --deny-warnings public-runtime.ts server-manager.ts server-connection.ts connection-runtime.ts connection-catalogs.ts connection-callbacks.ts connection-disposal.ts connection-factory.ts connection-handshake.ts connection-http.ts connection-lifecycle.ts connection-oauth-ownership.ts connection-stdio.ts session-recovery.ts tool-transport.ts __tests__/abort-signal.test.ts __tests__/server-manager-close-ownership.test.ts __tests__/server-manager-http-auth.test.ts __tests__/fixtures/abort-http.ts __tests__/session-recovery.test.ts __tests__/session-recovery-lifetime.test.ts __tests__/session-cache-real-path.test.ts __tests__/pi-reload-real-path.test.ts __tests__/proxy-modes-discovery.test.ts __tests__/structured-content-fallback-integration.test.ts __tests__/tool-call-parity.test.ts __tests__/ui-server.test.ts __tests__/ui-streaming.test.ts __tests__/ui-viewer-none.test.ts __tests__/fixtures/proxy-runtime.ts __tests__/fixtures/strict-ui-boundaries-http.ts __tests__/fixtures/strict-ui-boundaries-manager.ts __tests__/fixtures/strict-ui-boundaries-wire.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-mcp": "1.9.0",
+    "@earendil-works/pi-mcp": "1.9.1",
     "@modelcontextprotocol/client": "2.5.0",
     "@modelcontextprotocol/core": "2.5.0",
     "@modelcontextprotocol/ext-apps": "2.0.4",
@@ -129,9 +129,9 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.9.0",
-    "@earendil-works/pi-coding-agent": "1.9.0",
-    "@earendil-works/pi-tui": "1.9.0",
+    "@earendil-works/pi-ai": "1.9.1",
+    "@earendil-works/pi-coding-agent": "1.9.1",
+    "@earendil-works/pi-tui": "1.9.1",
     "@modelcontextprotocol/server": "2.5.0",
     "@types/jsdom": "30.0.0",
     "@types/node": "24.19.4",
