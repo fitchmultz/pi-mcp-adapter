@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.11 - 2026-12-11
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- refactor: remove unused config, onboarding, and proxy helper exports (#352) ([95ef1f3](https://github.com/fitchmultz/pi-mcp-adapter/commit/95ef1f3dce7c3043a492d36e8c0c034e5cefc696))
+
+### What's Changed
+
+- refactor: remove unused config, onboarding, and proxy helper exports by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/352
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.10...v9.0.11
+
 ## 9.0.10 - 2026-12-11
 
 <!-- npm-release:unreleased:start -->
