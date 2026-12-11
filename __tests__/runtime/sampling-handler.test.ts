@@ -208,7 +208,7 @@ describe("sampling handler", () => {
   });
 
   it.each(
-    ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"].flatMap((id) =>
+    ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"].flatMap((id) =>
       (["openai-responses", "azure-openai-responses", "openai-codex-responses"] as const).map(
         (api) => ({ id, api }),
       ),
