@@ -271,7 +271,7 @@ function resolveLocalBin(
   ) {
     return { status: "delegate" };
   }
-  const entry = resolveBin(packageDir, bin);
+  const entry = resolveBin(packageDir, bin, dir);
   return entry === null ? { status: "delegate" } : { status: "resolved", entry };
 }
 
@@ -395,7 +395,11 @@ function hasBinShim(dir: string, name: string): boolean {
   return shimPaths(dir, name).some(entryExists);
 }
 
-function resolveBin(packageDir: string, bin: BinChoice): PackageBinary | null {
+function resolveBin(
+  packageDir: string,
+  bin: BinChoice,
+  localBinDir?: string,
+): PackageBinary | null {
   const root = safeRealpath(packageDir);
   const path = resolve(packageDir, bin.relativePath);
   const target = safeRealpath(path);
@@ -411,25 +415,45 @@ function resolveBin(packageDir: string, bin: BinChoice): PackageBinary | null {
     if (!statSync(target).isFile()) {
       return null;
     }
-    return validateLaunch(packageDir, bin.name, target);
+    return validateLaunch(packageDir, bin.name, target, localBinDir);
   } catch {
     return null;
   }
 }
 
-function validateLaunch(packageDir: string, name: string, target: string): PackageBinary | null {
+function matchesBinShims(
+  packageDir: string,
+  name: string,
+  target: string,
+  localBinDir: string | undefined,
+): boolean {
   const parent = dirname(packageDir);
   const modules = (parent.split(sep).at(-1) ?? "").startsWith("@") ? dirname(parent) : parent;
-  const shims = shimPaths(join(modules, ".bin"), name);
+  const shims = shimPaths(localBinDir ?? join(modules, ".bin"), name).filter(entryExists);
+  // A local manifest alone does not put its command on npm's PATH.
   // Follow symlinks, but never guess what a standalone shell/cmd wrapper executes.
-  if (shims.some((shim) => entryExists(shim) && safeRealpath(shim) !== target)) {
+  return (
+    (localBinDir === undefined || shims.length > 0) &&
+    shims.every((shim) => safeRealpath(shim) === target)
+  );
+}
+
+function validateLaunch(
+  packageDir: string,
+  name: string,
+  target: string,
+  localBinDir: string | undefined,
+): PackageBinary | null {
+  if (!matchesBinShims(packageDir, name, target, localBinDir)) {
     return null;
   }
   const nodeArgs = readNodeArgs(target);
-  if (platform() === "win32" && nodeArgs === null && !/\.(?:exe|com)$/i.test(target)) {
+  const windows = platform() === "win32";
+  if (windows && nodeArgs === null && !/\.(?:exe|com)$/i.test(target)) {
     return null;
   }
-  accessSync(target, nodeArgs === null && platform() !== "win32" ? constants.X_OK : constants.R_OK);
+  const mode = nodeArgs === null && !windows ? constants.X_OK : constants.R_OK;
+  accessSync(target, mode | (localBinDir !== undefined && !windows ? constants.X_OK : 0));
   return { binPath: target, nodeArgs, binName: name, packageDir };
 }
 

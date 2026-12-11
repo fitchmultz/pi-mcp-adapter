@@ -1,12 +1,5 @@
 import { writeOutputArtifact, type ArtifactContents } from "./mcp-output-directory.ts";
-import {
-  byteLength,
-  sanitizeContent,
-  textStats,
-  truncatedOutput,
-  utf8Head,
-} from "./mcp-output-preview.ts";
-import { jsonChunks } from "./mcp-output-json.ts";
+import { sanitizeContent, textStats, truncatedOutput, utf8Head } from "./mcp-output-preview.ts";
 import {
   classifyResourceBlob,
   deriveBinaryExtension,
@@ -482,40 +475,31 @@ export async function retainMcpResult(
   options: McpOutputGuardOptions = {},
 ): Promise<RetainedMcpResult> {
   let size = 0;
-  const count = (chunk: string): string => {
-    size += byteLength(chunk);
-    return chunk;
-  };
   try {
+    const raw = JSON.stringify(result) as string | undefined;
+    if (raw === undefined) {
+      throw new TypeError("The result has no JSON representation");
+    }
+    size = Buffer.byteLength(raw, "utf8");
     const record = asObjectRecord(result);
     const content = resultContent(record);
-    const alwaysRetain = retentionRequired(record, content);
     const maxBytes = detailsLimit(options);
-    const raw = jsonChunks(result);
-    const prefix: string[] = [];
-    for (let next = raw.next(); next.done !== true; next = raw.next()) {
-      const chunk = count(next.value);
-      if (alwaysRetain || maxBytes !== Infinity) {
-        prefix.push(chunk);
-      }
-      if (alwaysRetain || size > maxBytes) {
-        const artifact = await saveArtifact("mcp-result", countedJson(prefix, raw, count), {
-          outputDirectory: options.outputDirectory,
-          extension: "txt",
-        });
-        return artifact.path === undefined
-          ? failedRetention(size, artifact.error)
-          : await retainedResultEnvelope({
-              result,
-              content,
-              options,
-              size,
-              maxBytes,
-              path: artifact.path,
-            });
-      }
+    if (size <= maxBytes && !retentionRequired(record, content)) {
+      return { mcpResult: result };
     }
-    return { mcpResult: result };
+    const artifact = await saveArtifact("mcp-result", raw, {
+      outputDirectory: options.outputDirectory,
+    });
+    return artifact.path === undefined
+      ? failedRetention(size, artifact.error)
+      : await retainedResultEnvelope({
+          result,
+          content,
+          options,
+          size,
+          maxBytes,
+          path: artifact.path,
+        });
   } catch (error) {
     return failedRetention(size, artifactError(error));
   }
@@ -525,17 +509,6 @@ function detailsLimit(options: McpOutputGuardOptions): number {
   return options.enabled === false
     ? Infinity
     : (options.detailsMaxBytes ?? DEFAULT_MCP_DETAILS_MAX_BYTES);
-}
-
-function* countedJson(
-  prefix: string[],
-  remaining: Generator<string>,
-  count: (chunk: string) => string,
-): Generator<string> {
-  yield* prefix;
-  for (const chunk of remaining) {
-    yield count(chunk);
-  }
 }
 
 function failedRetention(rawBytes: number, error: string): RetainedMcpResult {

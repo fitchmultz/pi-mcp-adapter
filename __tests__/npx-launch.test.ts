@@ -12,8 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { resolveStdioCommand } from "../connection-stdio.ts";
 import { resolveNpxBinary } from "../npx-resolver.ts";
 import { McpServerManager } from "../server-manager.ts";
 import { terminateChildProcess } from "../utils.ts";
@@ -78,6 +79,57 @@ describe.runIf(process.platform !== "win32")("npm launch boundary", () => {
       run(process.execPath, [...direct.nodeArgs, direct.binPath, ...direct.extraArgs], cwd, env),
     ).toBe(native);
   });
+
+  it.each(["npm", "npx"])(
+    "lets %s use PATH when the installed package has no shim",
+    async (command) => {
+      const cwd = fixtureRoot();
+      const bin = `${pkg}-command`;
+      const packageDir = join(cwd, "node_modules", pkg);
+      const pathBin = join(cwd, "path-bin");
+      mkdirSync(packageDir, { recursive: true });
+      mkdirSync(pathBin);
+      writeFileSync(join(cwd, "package.json"), "{}");
+      writeFileSync(
+        join(packageDir, "package.json"),
+        JSON.stringify({ name: pkg, version: "1.0.0", bin: { [bin]: "cli.mjs" } }),
+      );
+      writeFileSync(
+        join(packageDir, "cli.mjs"),
+        "#!/usr/bin/env node\nconsole.log('manifest');\n",
+        {
+          mode: 0o755,
+        },
+      );
+      writeFileSync(join(pathBin, bin), "#!/bin/sh\nprintf 'PATH: %s\\n' \"$1\"\n", {
+        mode: 0o755,
+      });
+      const env = {
+        ...process.env,
+        PATH: [pathBin, process.env.PATH].join(delimiter),
+        npm_config_cache: join(cwd, "cache"),
+        npm_config_offline: "true",
+      };
+      const args = [
+        ...(command === "npm" ? ["exec"] : []),
+        "--package",
+        pkg,
+        "--",
+        bin,
+        "argument",
+      ];
+      const native = run(command, args, cwd, env);
+      expect(native).toBe("PATH: argument");
+      const launch = await resolveStdioCommand(command, args, {
+        name: pkg,
+        signal: undefined,
+        cwd,
+        env,
+      });
+      expect(run(launch.command, launch.args, cwd, env)).toBe(native);
+      expect(launch).toEqual({ command, args });
+    },
+  );
 
   it("uses configured/default cwd and env, prefers installed packages, and preserves sibling CLIs at the stdio boundary", async () => {
     const root = fixtureRoot();

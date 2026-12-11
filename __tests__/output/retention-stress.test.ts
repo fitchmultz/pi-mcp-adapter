@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { constants } from "node:buffer";
-import { mkdtemp, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
-import { guardMcpOutput, saveMcpOutputStream } from "../../mcp-output-guard.ts";
+import { guardMcpOutput, readMcpResult, saveMcpOutputStream } from "../../mcp-output-guard.ts";
 
 async function root(): Promise<string> {
   const path = await mkdtemp(join(tmpdir(), "mcp-retention-"));
@@ -21,9 +20,13 @@ async function listArtifacts(path: string): Promise<string[]> {
   ).flat();
 }
 
-it.each(["cycle", "bigint", "throwing toJSON"])(
-  "removes a partially written JSON artifact on %s",
-  async (failure) => {
+it.each([
+  ["cycle", /circular/i],
+  ["bigint", /BigInt/],
+  ["RangeError", /^Cannot serialize /],
+] as const)(
+  "reports a bounded retention failure on %s without saving an artifact",
+  async (failure, error) => {
     const outputDirectory = await root();
     const cycle: Record<string, unknown> = {};
     cycle.self = cycle;
@@ -32,7 +35,7 @@ it.each(["cycle", "bigint", "throwing toJSON"])(
         throw new RangeError("Cannot serialize " + "x".repeat(100_000));
       },
     };
-    const invalid = { cycle, bigint: 1n, "throwing toJSON": throwing }[failure];
+    const invalid = { cycle, bigint: 1n, RangeError: throwing }[failure];
     const content = [{ type: "text" as const, text: "prefix\n".repeat(90_000) }];
     const result = await guardMcpOutput(content, {
       outputDirectory,
@@ -40,8 +43,8 @@ it.each(["cycle", "bigint", "throwing toJSON"])(
       maxBytes: 700,
     });
     expect(result.resultRef).toBeUndefined();
-    expect(result.resultWriteError).toBeTruthy();
-    expect(result.mcpResult).toMatchObject({ omitted: true });
+    expect(result.resultWriteError).toMatch(error);
+    expect(result.mcpResult).toMatchObject({ omitted: true, rawResultBytes: 0 });
     expect(JSON.stringify(result.mcpResult).length).toBeLessThan(700);
     expect(displayText(result.content[0])).toContain("Full result could not be saved");
     expect(result.outputGuard?.returnedBytes).toBeLessThanOrEqual(700);
@@ -76,49 +79,43 @@ it("does not publish a reference for an interrupted plain stream", async () => {
   expect(await listArtifacts(outputDirectory)).toEqual([]);
 });
 
-it("streams an envelope larger than the engine string limit and composes only a bounded display head", async () => {
+it("spills and reads back a result over the details byte limit with a bounded preview", async () => {
   const outputDirectory = await root();
-  const text = "x".repeat(1024 * 1024) + "\n😀";
-  const blocks = Math.floor(constants.MAX_STRING_LENGTH / text.length) + 1;
-  const content = Array.from({ length: blocks }, () => ({ type: "text" as const, text }));
+  const repetitions = 180_000;
+  const text = "😀\n".repeat(repetitions);
+  const content = [{ type: "text" as const, text }];
+  const rawMcpResult = { content };
+  const raw = JSON.stringify(rawMcpResult);
+  const bytes = Buffer.byteLength(raw, "utf8");
+  const detailsMaxBytes = 1024 * 1024;
+  expect(raw.length).toBeLessThan(detailsMaxBytes);
+  expect(bytes).toBeGreaterThan(detailsMaxBytes);
   const result = await guardMcpOutput(content, {
     outputDirectory,
-    rawMcpResult: { content },
+    rawMcpResult,
     prefix: "prefix:\n",
     suffix: "\n:suffix",
     maxBytes: 1000,
     maxLines: 12,
-    // Several encoder chunks fit before the guard switches to the file.
-    detailsMaxBytes: 1024 * 1024,
+    detailsMaxBytes,
   });
   const { resultRef: ref, outputGuard: guard } = result;
   assert(ref !== undefined && guard !== undefined);
-  const block = JSON.stringify(content[0]);
-  const bytes =
-    Buffer.byteLength('{"content":[]}') + blocks * Buffer.byteLength(block) + blocks - 1;
-  expect((await stat(ref)).size).toBe(bytes);
   expect((await stat(ref)).mode & 0o777).toBe(0o600);
+  expect(await readFile(ref, "utf8")).toBe(raw);
   expect(result.mcpResult).toMatchObject({ omitted: true, rawResultBytes: bytes });
   expect(guard).toMatchObject({
     truncated: true,
-    originalBytes:
-      Buffer.byteLength(text) * blocks + blocks - 1 + Buffer.byteLength("prefix:\n\n:suffix"),
-    originalLines: 2 * blocks + 2,
+    originalBytes: Buffer.byteLength(`prefix:\n${text}\n:suffix`),
+    originalLines: repetitions + 3,
   });
   expect(guard.returnedBytes).toBeLessThanOrEqual(1000);
-  expect(displayText(result.content[0])).toMatch(/^prefix:\nx+/);
-  const handle = await open(ref);
-  try {
-    const head = Buffer.alloc(50);
-    const tail = Buffer.alloc(15);
-    await handle.read(head, 0, head.length, 0);
-    await handle.read(tail, 0, tail.length, bytes - tail.length);
-    expect(head.toString()).toBe(`{"content":[${block}`.slice(0, head.length));
-    expect(tail).toEqual(Buffer.from(`${block}]}`).subarray(-tail.length));
-  } finally {
-    await handle.close();
-  }
-}, 60_000);
+  expect(displayText(result.content[0])).toMatch(/^prefix:\n😀\n/);
+  const offset = text.length - 24;
+  const page = await readMcpResult({ ref, path: "/content/0/text", offset }, { outputDirectory });
+  expect(page.content[0]?.text).toBe(text.slice(offset));
+  expect(page.details).toMatchObject({ offset, totalCharacters: text.length });
+});
 
 it("counts and spills split surrogate affixes as the same joined UTF-8 text", async () => {
   const outputDirectory = await root();
