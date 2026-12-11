@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.12 - 2026-12-11
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix(prepare): preserve package-lock.json during Git installs (#353) ([ca3fc2d](https://github.com/fitchmultz/pi-mcp-adapter/commit/ca3fc2d10bcdf66e98e8fb4c3d7d74491d6def6d))
+
+### What's Changed
+
+- fix(prepare): preserve package-lock.json during Git installs by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/353
+- feat(sampling): omit temperature for gpt-6.3-astra by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/354
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.11...v9.0.12
+
 ## 9.0.11 - 2026-12-11
 
 <!-- npm-release:unreleased:start -->
