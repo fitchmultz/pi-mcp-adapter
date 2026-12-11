@@ -44,14 +44,11 @@ import { createHttpConnection } from "./connection-http.ts";
 import {
   attachStdioDiagnostics,
   createStdioConnection,
-  enableMcpRemoteAuthPrompt,
   hasMcpRemoteAccessToken,
   parseStdioMcpRemote,
-  resolveStdioCommand,
   StdioDiagnostics,
   type StdioMcpRemote,
 } from "./connection-stdio.ts";
-import { isResolvableNpxCommand } from "./npx-invocation.ts";
 import {
   PriorDiscoveryCache,
   capturePriorDiscovery,
@@ -272,8 +269,7 @@ export class ConnectionFactory {
         client,
         implicitOAuth,
       );
-      const resolving = setup.resolveCommand();
-      const built = await (resolving ? setup.prepare(await resolving) : setup.prepare());
+      const built = await setup.prepare();
       // connect() takes over the claim from here: its own failure path closes and releases
       // the client, so this catch must only see failures from before connect() starts.
       connect = () => setup.connect(built);
@@ -310,8 +306,6 @@ type SetupOptions = ConnectionOptions & {
   trace: McpTraceObserver | undefined;
 };
 
-type StdioCommand = Awaited<ReturnType<typeof resolveStdioCommand>>;
-
 /**
  * Which transport and auth flavour this connection attempt is on.
  *
@@ -335,7 +329,6 @@ class ConnectionSetup {
 
   private readonly options: SetupOptions;
   private client: ManagedClient;
-  private readonly command: StdioCommand;
 
   constructor(options: SetupOptions, client: ManagedClient, implicitOAuth: boolean) {
     this.options = options;
@@ -344,25 +337,12 @@ class ConnectionSetup {
       transport: "streamable-http",
       auth: implicitOAuth ? "implicit-oauth" : "configured",
     };
-    this.command = {
-      command: options.definition.command ?? "",
-      args: options.definition.args ?? [],
-    };
     this.watchBrowserOAuth =
       options.mcpRemote?.browserOAuth === true && options.definition.debug !== true;
     this.stderr = new StdioDiagnostics(options.mcpRemote?.port, this.watchBrowserOAuth);
   }
 
-  resolveCommand(): Promise<StdioCommand> | undefined {
-    const { command, args } = this.command;
-    if (!isResolvableNpxCommand(command)) {
-      return;
-    }
-    const { name, signal } = this.options;
-    return resolveStdioCommand(command, args, { name, signal });
-  }
-
-  async prepare(command: StdioCommand = this.command): Promise<Transport> {
+  async prepare(): Promise<Transport> {
     const { runtime, definition, signal, factory, name } = this.options;
     let transport: Transport;
     if (typeof definition.command === "string" && definition.command.length > 0) {
@@ -371,11 +351,8 @@ class ConnectionSetup {
         defaultCwd: factory.defaultCwd,
         signal,
         watchBrowserOAuth: this.watchBrowserOAuth,
-        ...command,
-        // stderr is piped: removing --silent exposes the sign-in prompt only to diagnostics.
-        args: this.watchBrowserOAuth
-          ? enableMcpRemoteAuthPrompt(command.command, command.args)
-          : command.args,
+        command: definition.command,
+        args: definition.args ?? [],
       });
     } else if (hasServerUrl(definition)) {
       transport = await this.createHttp();

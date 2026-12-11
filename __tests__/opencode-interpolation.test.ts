@@ -231,6 +231,18 @@ it.each([
   },
   { name: "taskkill failure", systemRoot: String.raw`C:\Windows`, taskkill: true, fallback: true },
   { name: "relative system root", systemRoot: "relative/windows", taskkill: false, fallback: true },
+  {
+    name: "drive-relative system root",
+    systemRoot: String.raw`C:Windows`,
+    taskkill: false,
+    fallback: true,
+  },
+  {
+    name: "root-relative system root",
+    systemRoot: String.raw`\Windows`,
+    taskkill: false,
+    fallback: true,
+  },
   { name: "missing system root", systemRoot: undefined, taskkill: false, fallback: true },
 ])(
   "uses the Windows system executable or kills the owned child: $name",

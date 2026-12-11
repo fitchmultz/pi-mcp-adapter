@@ -14,7 +14,7 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import type * as fsTypes from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readMcpResult, saveMcpOutputStream } from "../../mcp-output-guard.ts";
+import { readMcpResult, retainMcpResult, saveMcpOutputStream } from "../../mcp-output-guard.ts";
 import { createUiMessageHistory } from "../../ui-message-history.ts";
 
 const io = vi.hoisted(() => ({ bytes: 0 }));
@@ -102,6 +102,41 @@ async function save(text: string, outputDirectory: string) {
 }
 
 describe("incremental plain-result paging", () => {
+  it.each(["object", "string"])(
+    "reads bounded warm raw pages for a multi-MB retained JSON %s",
+    async (kind) => {
+      const outputDirectory = await root();
+      const text = "x".repeat(65_534) + "\\\n" + "é😀\ufffd\\\n\0abc\n".repeat(320_000);
+      const value = kind === "string" ? text : { text };
+      const rendered = kind === "string" ? text : JSON.stringify(value);
+      const { resultRef: ref } = await retainMcpResult(value, { outputDirectory });
+      assert.ok(ref !== undefined);
+      const read = (offset: number) =>
+        readMcpResult({ ref, offset, limit: 1, format: "structured" }, { outputDirectory });
+      const measure = await measureReads(ref);
+      expect((await read(0)).details).toMatchObject({
+        totalCharacters: rendered.length,
+        nextOffset: 1,
+      });
+      expect(await measure()).toBeGreaterThan(3 * 1024 * 1024);
+      const emoji = rendered.indexOf("😀");
+      for (const offset of [0, 65_534, 65_535, emoji, rendered.length - 17, rendered.length - 1]) {
+        const bytesRead = await measureReads(ref);
+        const page = await read(offset);
+        const expected = String.fromCodePoint(rendered.codePointAt(offset) ?? 0);
+        assert("structuredContent" in page);
+        expect(page.structuredContent.text).toBe(expected);
+        expect(page.details).toMatchObject({
+          totalCharacters: rendered.length,
+          nextOffset: offset + expected.length < rendered.length ? offset + expected.length : null,
+        });
+        expect(await bytesRead()).toBeGreaterThan(0);
+        expect(await bytesRead()).toBeLessThan(256 * 1024);
+      }
+      expect((await read(emoji + 1)).details).toMatchObject({ error: "result_read_failed" });
+    },
+  );
+
   it("reads only a sparse window on repeated early and late pages, keeping UTF16 totals", async () => {
     const outputDirectory = await root();
     const text = "é😀abc\n".repeat(300_000);

@@ -5,10 +5,6 @@ declare module "npm-normalize-package-bin" {
     [key: string]: unknown;
   }
 
-  interface NormalizedPackageWithBin extends Omit<PackageWithBin, "bin"> {
-    bin?: Record<string, string>;
-  }
-
   export default function normalizePackageBin<T extends PackageWithBin>(
     pkg: T,
   ): Omit<T, "bin"> & { bin?: Record<string, string> };

@@ -53,7 +53,7 @@ if (kind === "import") {
       return "external.js";
     },
     resolvedAt: Date.now(),
-    nodeArgs: [],
+    packageDir: "external",
   });
 } else if (kind === "config") {
   const path = process.argv[3];

@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
@@ -31,7 +39,7 @@ import { loadOnboardingState, markSetupCompleted } from "../onboarding-state.ts"
 let root: string;
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "storage-lock-"));
+  root = realpathSync(mkdtempSync(join(tmpdir(), "storage-lock-")));
   process.env.PI_CODING_AGENT_DIR = root;
 });
 afterEach(() => {
@@ -269,25 +277,27 @@ describe("cache read/merge/write exclusion", () => {
     );
     try {
       await worker.ready;
-      await expect(resolveNpxBinary("npx", ["-y", "lock-demo"])).resolves.toEqual({
+      const cacheKey = JSON.stringify([process.cwd(), join(root, "npm"), "npx", "-y", "lock-demo"]);
+      await expect(resolveNpxBinary("npx", ["-y", "lock-demo"])).resolves.toMatchObject({
         binPath,
         extraArgs: [],
         nodeArgs: [],
       });
       expect(warning).toHaveBeenCalledWith(expect.stringContaining("npx cache not saved"));
-      expect(loadCacheEntry(JSON.stringify(["npx", "-y", "lock-demo"]))).toBeUndefined();
+      expect(loadCacheEntry(cacheKey)).toBeUndefined();
       worker.child.stdin.end("x");
       expect(await worker.exited, worker.stderr()).toEqual([0, null]);
       await expect(resolveNpxBinary("npx", ["-y", "lock-demo"])).resolves.toMatchObject({
         binPath,
       });
-      expect(loadCacheEntry(JSON.stringify(["npx", "-y", "lock-demo"]))?.resolvedBin).toBe(binPath);
+      expect(loadCacheEntry(cacheKey)?.resolvedBin).toBe(binPath);
       const cachePath = join(root, "fitch-mcp-adapter", "mcp-npx-cache.json");
       rmSync(cachePath);
       mkdirSync(`${cachePath}.${process.pid}.tmp`);
-      await expect(resolveNpxBinary("npx", ["-y", "lock-demo"])).rejects.toMatchObject({
-        code: "EISDIR",
+      await expect(resolveNpxBinary("npx", ["-y", "lock-demo"])).resolves.toMatchObject({
+        binPath,
       });
+      expect(loadCacheEntry(cacheKey)).toBeUndefined();
     } finally {
       worker.child.kill("SIGKILL");
       await worker.exited;
@@ -419,7 +429,7 @@ describe("cache read/merge/write exclusion", () => {
   });
 
   it("rejects an npx merge during another process's read/write window and retains both later writes", async () => {
-    const initial = { resolvedBin: "initial.js", resolvedAt: Date.now(), nodeArgs: [] };
+    const initial = { resolvedBin: "initial.js", resolvedAt: Date.now(), packageDir: "initial" };
     const competing = { ...initial, resolvedBin: "competing.js" };
     saveCacheEntry("initial", initial);
     const worker = startWorker("npx");
