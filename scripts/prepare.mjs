@@ -69,7 +69,7 @@ async function runBuild() {
 }
 
 async function pruneDevDependencies() {
-  await runNpm(["prune", "--omit=dev", "--ignore-scripts"]);
+  await runNpm(["prune", "--omit=dev", "--ignore-scripts", "--no-package-lock"]);
 }
 
 async function pruneQuietly() {
@@ -98,7 +98,12 @@ async function main() {
     await runBuild();
     return;
   }
-  await runNpm(["install", "--include=dev", "--ignore-scripts"]);
+  const hasLockfile = existsSync(join(process.cwd(), "package-lock.json"));
+  await runNpm(
+    hasLockfile
+      ? ["ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"]
+      : ["install", "--include=dev", "--ignore-scripts", "--no-package-lock"],
+  );
   try {
     await runBuild();
   } catch (buildError) {
