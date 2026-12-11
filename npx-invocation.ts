@@ -29,10 +29,6 @@ export function classifyNpxCommand(command: string): "npx" | "npm" | null {
   return NPM_EXECUTABLES.has(base) ? "npm" : null;
 }
 
-export function isResolvableNpxCommand(command: string): boolean {
-  return classifyNpxCommand(command) !== null;
-}
-
 type Option =
   | { kind: "yes" }
   | { kind: "package"; value: string; consumed: number }
@@ -91,7 +87,7 @@ function leadingOptions(
           positionals.push(...args.slice(i));
           return { ...(packageSpec !== undefined ? { packageSpec } : {}), positionals };
         }
-        break;
+        return null;
     }
   }
   return { ...(packageSpec !== undefined ? { packageSpec } : {}), positionals };
@@ -99,9 +95,15 @@ function leadingOptions(
 
 function parseNpxArgs(args: string[]): ParsedInvocation | null {
   const separatorIndex = args.indexOf("--");
-  const before = separatorIndex >= 0 ? args.slice(0, separatorIndex) : args;
-  const after = separatorIndex >= 0 ? args.slice(separatorIndex + 1) : [];
-  const options = leadingOptions(before, true);
+  let options = leadingOptions(args, true);
+  // npx inserts its own separator before the first positional argument. Only
+  // a separator before that argument belongs to npx itself.
+  if (options === null && separatorIndex >= 0) {
+    const before = leadingOptions(args.slice(0, separatorIndex), true);
+    if (before?.positionals.length === 0) {
+      options = { ...before, positionals: args.slice(separatorIndex + 1) };
+    }
+  }
   if (!options) {
     return null;
   }
@@ -109,9 +111,7 @@ function parseNpxArgs(args: string[]): ParsedInvocation | null {
   if (positional === undefined || positional === "") {
     return null;
   }
-  const extraArgs = options.positionals
-    .slice(1)
-    .concat(after.length > 0 ? ["--", ...after] : after);
+  const extraArgs = options.positionals.slice(1);
   return options.packageSpec === undefined
     ? { packageSpec: positional, extraArgs }
     : { packageSpec: options.packageSpec, binName: positional, extraArgs };
@@ -157,12 +157,14 @@ function splitPackageVersion(
 }
 
 export function parsePackageSpec(spec: string): ParsedPackageSpec | null {
-  const trimmed = spec.trim();
-  if (trimmed === "") {
-    return null;
-  }
-  const split = splitPackageVersion(trimmed);
-  if (!split || split.packageName === "") {
+  const split = splitPackageVersion(spec);
+  // Optimize only plain registry names. In particular, npm treats unscoped
+  // paths, tarball suffixes, hosted git shorthand, and URL schemes differently.
+  if (
+    !split ||
+    !/^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i.test(split.packageName) ||
+    /\.(?:tgz|tar\.gz|tar)$/i.test(split.packageName)
+  ) {
     return null;
   }
   const exactVersion = split.requestedVersion?.replace(/^=/, "").replace(/^v/i, "");

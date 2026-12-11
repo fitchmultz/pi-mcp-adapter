@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { homedir, platform } from "node:os";
+import { delimiter, join, resolve } from "node:path";
 import type { Stream } from "node:stream";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ServerConnection } from "./server-connection.ts";
@@ -563,15 +563,20 @@ export async function createStdioConnection(
 ): Promise<ConnectionRuntime.StdioClientTransport> {
   throwIfAborted(options.signal);
   const cwd = stdioWorkingDirectory(definition, options.defaultCwd);
+  const env = await resolveEnv(definition.env, options.name, options.signal);
+  const launch = await resolveStdioCommand(options.command, options.args, { ...options, cwd, env });
   // The SDK probes stdio subclasses in place; its disposable sibling discards the OAuth prompt.
   const transport = new (
     options.watchBrowserOAuth
       ? class extends runtime.StdioClientTransport {}
       : runtime.StdioClientTransport
   )({
-    command: options.command,
-    args: options.args,
-    env: await resolveEnv(definition.env, options.name, options.signal),
+    command: launch.command,
+    // stderr is piped: removing --silent exposes the sign-in prompt only to diagnostics.
+    args: options.watchBrowserOAuth
+      ? enableMcpRemoteAuthPrompt(launch.command, launch.args)
+      : launch.args,
+    env: launch.binDirectories === undefined ? env : withBinPath(env, launch.binDirectories),
     ...(cwd !== undefined ? { cwd } : {}),
     stderr: definition.debug === true ? "inherit" : "pipe",
   });
@@ -597,16 +602,49 @@ export async function createStdioConnection(
 export async function resolveStdioCommand(
   command: string,
   args: string[],
-  options: { name: string; signal: AbortSignal | undefined },
-): Promise<{ command: string; args: string[] }> {
-  const resolved = await resolveNpxBinary(command, args, options.signal);
+  options: {
+    name: string;
+    signal: AbortSignal | undefined;
+    cwd?: string | undefined;
+    env?: NodeJS.ProcessEnv;
+  },
+): Promise<{ command: string; args: string[]; binDirectories?: string[] }> {
+  const resolved = await resolveNpxBinary(command, args, options.signal, options);
+  throwIfAborted(options.signal);
   if (!resolved) {
     return { command, args };
   }
   logger.debug(`${options.name} resolved to ${resolved.binPath} (skipping npm parent)`);
   return resolved.nodeArgs === null
-    ? { command: resolved.binPath, args: resolved.extraArgs }
-    : { command: "node", args: [...resolved.nodeArgs, resolved.binPath, ...resolved.extraArgs] };
+    ? {
+        command: resolved.binPath,
+        args: resolved.extraArgs,
+        binDirectories: resolved.binDirectories,
+      }
+    : {
+        command: "node",
+        args: [...resolved.nodeArgs, resolved.binPath, ...resolved.extraArgs],
+        binDirectories: resolved.binDirectories,
+      };
+}
+
+function withBinPath(
+  env: Record<string, string>,
+  binDirectories: string[],
+): Record<string, string> {
+  const augmented = { ...env };
+  const existing = new Set<string>();
+  const windows = platform() === "win32";
+  for (const [key, value] of Object.entries(augmented)) {
+    if (key === "PATH" || (windows && /^path$/i.test(key))) {
+      delete augmented[key];
+      for (const dir of value.split(delimiter)) {
+        existing.add(dir);
+      }
+    }
+  }
+  augmented.PATH = [...new Set([...binDirectories, ...existing])].join(delimiter);
+  return augmented;
 }
 
 async function resolveEnv(
@@ -626,5 +664,17 @@ async function resolveEnv(
     signal,
   );
   throwIfAborted(signal);
-  return overrides ? { ...resolved, ...overrides } : resolved;
+  if (overrides === undefined) {
+    return resolved;
+  }
+  if (platform() !== "win32") {
+    return { ...resolved, ...overrides };
+  }
+  // Windows variable names are case-insensitive; server overrides win even
+  // when Node inherited a different spelling, such as Path versus PATH.
+  const byName = new Map<string, [string, string]>();
+  for (const [key, value] of [...Object.entries(resolved), ...Object.entries(overrides)]) {
+    byName.set(key.toUpperCase(), [key, value]);
+  }
+  return Object.fromEntries(byName.values());
 }

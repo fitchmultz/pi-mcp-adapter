@@ -1,13 +1,19 @@
-import { open } from "node:fs/promises";
-import { writeOutputArtifact } from "./mcp-output-directory.ts";
-import { byteLength, sanitizeContent, textStats, truncatedOutput } from "./mcp-output-preview.ts";
+import { writeOutputArtifact, type ArtifactContents } from "./mcp-output-directory.ts";
+import {
+  byteLength,
+  sanitizeContent,
+  textStats,
+  truncatedOutput,
+  utf8Head,
+} from "./mcp-output-preview.ts";
+import { jsonChunks } from "./mcp-output-json.ts";
 import {
   classifyResourceBlob,
   deriveBinaryExtension,
   sanitizeExtension,
 } from "./mcp-output-media.ts";
 import type { ContentBlock, McpSettings } from "./types.ts";
-import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
+import { asObjectRecord, isUnknownArray, textChunks } from "./mcp-output-values.ts";
 
 type Recordish = Record<string, unknown>;
 
@@ -205,7 +211,7 @@ interface BoundedOutputContext {
 
 async function truncatedTarget(
   retained: RetainedMcpResult,
-  composedOutput: string,
+  composedOutput: Iterable<string>,
   outputDirectory: string | undefined,
 ): Promise<
   | { kind: "retained"; ref?: string; error?: string }
@@ -217,8 +223,90 @@ async function truncatedTarget(
   if (retained.resultWriteError !== undefined && retained.resultWriteError !== "") {
     return { kind: "retained", error: retained.resultWriteError };
   }
-  const artifact = await saveArtifact("output", composedOutput, { outputDirectory });
+  const artifact = await saveArtifact("output", outputChunks(composedOutput), {
+    outputDirectory,
+    extension: "txt",
+  });
   return { kind: "output", ...artifact };
+}
+
+function* displayChunks(
+  content: ContentBlock[],
+  prefix: string,
+  suffix: string,
+): Generator<string> {
+  yield prefix;
+  let first = true;
+  for (const block of content) {
+    if (block.type === "text") {
+      if (!first) {
+        yield "\n";
+      }
+      yield block.text;
+      first = false;
+    }
+  }
+  yield suffix;
+}
+
+/** Preserve UTF-8 when an affix and its adjacent text split a surrogate pair. */
+function* wholeCodePoints(chunks: Iterable<string>): Generator<string> {
+  let trailing = "";
+  for (const chunk of chunks) {
+    if (chunk === "") {
+      continue;
+    }
+    const first = chunk.charCodeAt(0);
+    if (trailing !== "" && first >= 0xdc00 && first <= 0xdfff) {
+      yield trailing + chunk.charAt(0);
+      trailing = "";
+      if (chunk.length > 1) {
+        const text = chunk.slice(1);
+        trailing = trailingHighSurrogate(text);
+        yield trailing === "" ? text : text.slice(0, -1);
+      }
+    } else {
+      if (trailing !== "") {
+        yield trailing;
+      }
+      trailing = trailingHighSurrogate(chunk);
+      yield trailing === "" ? chunk : chunk.slice(0, -1);
+    }
+  }
+  yield trailing;
+}
+
+function trailingHighSurrogate(text: string): string {
+  const last = text.charCodeAt(text.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? text.slice(-1) : "";
+}
+
+function displayStats(
+  chunks: Iterable<string>,
+  maxBytes: number,
+): { preview: string; bytes: number; lines: number } {
+  let bytes = 0;
+  let lines = 0;
+  const preview: string[] = [];
+  for (const chunk of chunks) {
+    if (chunk === "") {
+      continue;
+    }
+    const stats = textStats(chunk);
+    lines += stats.lines - 1;
+    const remaining = maxBytes - bytes;
+    if (remaining > 0) {
+      preview.push(stats.bytes <= remaining ? chunk : utf8Head(chunk, remaining));
+    }
+    bytes += stats.bytes;
+  }
+  return { preview: preview.join(""), bytes, lines: bytes === 0 ? 0 : lines + 1 };
+}
+
+function* outputChunks(chunks: Iterable<string>): Generator<string> {
+  for (const chunk of chunks) {
+    yield* textChunks(chunk, 64 * 1024);
+  }
 }
 
 /** Cap the composed text output, reusing a retained artifact or spilling once when oversized. */
@@ -226,35 +314,26 @@ async function boundedTextOutput(
   normalizedContent: ContentBlock[],
   ctx: BoundedOutputContext,
 ): Promise<{ content: ContentBlock[]; outputGuard: McpOutputGuardDetails | undefined }> {
-  const imageBlocks = normalizedContent.filter((block) => block.type === "image");
-  const textOutput = normalizedContent
-    .filter((block) => block.type === "text")
-    .map((block) => block.text)
-    .join("\n");
-  const composedOutput = `${ctx.prefix}${textOutput}${ctx.suffix}`;
-  const stats = textStats(composedOutput);
-  const referenceSuffix =
-    ctx.reference !== undefined && ctx.reference !== "" ? `\n${ctx.reference}` : "";
-  const untruncatedStats = ctx.includeReferenceWhenUntruncated
-    ? textStats(composedOutput !== "" ? composedOutput + referenceSuffix : (ctx.reference ?? ""))
-    : stats;
-
-  let guardedContent: ContentBlock[] = addAffixes(normalizedContent, ctx.prefix, ctx.suffix);
-  let outputGuard: McpOutputGuardDetails | undefined;
-
-  if (untruncatedStats.bytes > ctx.maxBytes || untruncatedStats.lines > ctx.maxLines) {
-    const target = await truncatedTarget(ctx.retained, composedOutput, ctx.outputDirectory);
-    ({ content: guardedContent, outputGuard } = truncatedOutput({
-      text: composedOutput,
+  const chunks = () => wholeCodePoints(displayChunks(normalizedContent, ctx.prefix, ctx.suffix));
+  const stats = displayStats(chunks(), ctx.maxBytes);
+  const reference = ctx.includeReferenceWhenUntruncated ? (ctx.reference ?? "") : "";
+  const refStats = textStats(reference);
+  const separatorBytes = reference !== "" && stats.bytes > 0 ? 1 : 0;
+  if (
+    stats.bytes + separatorBytes + refStats.bytes > ctx.maxBytes ||
+    stats.lines + refStats.lines > ctx.maxLines
+  ) {
+    const target = await truncatedTarget(ctx.retained, chunks(), ctx.outputDirectory);
+    return truncatedOutput({
+      text: stats.preview,
       stats,
       target,
-      imageBlocks,
+      imageBlocks: normalizedContent.filter((block) => block.type === "image"),
       maxBytes: ctx.maxBytes,
       maxLines: ctx.maxLines,
-    }));
+    });
   }
-
-  return { content: guardedContent, outputGuard };
+  return { content: addAffixes(normalizedContent, ctx.prefix, ctx.suffix), outputGuard: undefined };
 }
 
 function withEmptyTextFallback(
@@ -264,12 +343,14 @@ function withEmptyTextFallback(
   if (fallback === undefined || fallback === "") {
     return content;
   }
-  const textOutput = content
-    .filter((block) => block.type === "text")
-    .map((block) => block.text)
-    .join("\n");
-  if (textOutput !== "") {
-    return content;
+  let emptyText = false;
+  for (const block of content) {
+    if (block.type === "text") {
+      if (block.text !== "" || emptyText) {
+        return content;
+      }
+      emptyText = true;
+    }
   }
   return [{ type: "text", text: fallback }, ...content.filter((block) => block.type === "image")];
 }
@@ -376,12 +457,8 @@ async function payloadFileFor(
 }
 
 /** True when the raw result must be spilled: oversized, or not a plain text result. */
-function retentionRequired(
-  record: Recordish | undefined,
-  content: unknown[],
-  oversized: boolean,
-): boolean {
-  if (oversized || !record) {
+function retentionRequired(record: Recordish | undefined, content: unknown[]): boolean {
+  if (!record) {
     return true;
   }
   if (Object.keys(record).some((key) => key !== "content" && key !== "isError")) {
@@ -404,51 +481,99 @@ export async function retainMcpResult(
   result: unknown,
   options: McpOutputGuardOptions = {},
 ): Promise<RetainedMcpResult> {
-  const raw = safeStringify(result);
-  const rawBytes = byteLength(raw);
-  const record = asObjectRecord(result);
-  const content = resultContent(record);
-  const oversized =
-    options.enabled !== false &&
-    rawBytes > (options.detailsMaxBytes ?? DEFAULT_MCP_DETAILS_MAX_BYTES);
-  if (!retentionRequired(record, content, oversized)) {
+  let size = 0;
+  const count = (chunk: string): string => {
+    size += byteLength(chunk);
+    return chunk;
+  };
+  try {
+    const record = asObjectRecord(result);
+    const content = resultContent(record);
+    const alwaysRetain = retentionRequired(record, content);
+    const maxBytes = detailsLimit(options);
+    const raw = jsonChunks(result);
+    const prefix: string[] = [];
+    for (let next = raw.next(); next.done !== true; next = raw.next()) {
+      const chunk = count(next.value);
+      if (alwaysRetain || maxBytes !== Infinity) {
+        prefix.push(chunk);
+      }
+      if (alwaysRetain || size > maxBytes) {
+        const artifact = await saveArtifact("mcp-result", countedJson(prefix, raw, count), {
+          outputDirectory: options.outputDirectory,
+          extension: "txt",
+        });
+        return artifact.path === undefined
+          ? failedRetention(size, artifact.error)
+          : await retainedResultEnvelope({
+              result,
+              content,
+              options,
+              size,
+              maxBytes,
+              path: artifact.path,
+            });
+      }
+    }
     return { mcpResult: result };
+  } catch (error) {
+    return failedRetention(size, artifactError(error));
   }
-  const [rawPayloadFiles, artifact] = await Promise.all([
-    Promise.all(content.map((block, index) => payloadFileFor(block, index, options))),
-    saveArtifact("mcp-result", raw, { outputDirectory: options.outputDirectory }),
-  ]);
-  const payloadFiles = rawPayloadFiles.filter((file): file is McpPayloadFile => file !== undefined);
-  const envelope = retainedResultEnvelope({
-    result,
-    rawBytes,
-    artifact,
-    payloadFiles,
-    summarize: oversized,
-  });
-  retainedEnvelopeMeta.set(envelope, hasUnrenderedEnvelopeFields(result));
-  return envelope;
 }
 
-function retainedResultEnvelope(ctx: {
-  result: unknown;
-  rawBytes: number;
-  artifact: { path?: string; error?: string };
-  payloadFiles: McpPayloadFile[];
-  summarize: boolean;
-}): RetainedMcpResult {
+function detailsLimit(options: McpOutputGuardOptions): number {
+  return options.enabled === false
+    ? Infinity
+    : (options.detailsMaxBytes ?? DEFAULT_MCP_DETAILS_MAX_BYTES);
+}
+
+function* countedJson(
+  prefix: string[],
+  remaining: Generator<string>,
+  count: (chunk: string) => string,
+): Generator<string> {
+  yield* prefix;
+  for (const chunk of remaining) {
+    yield count(chunk);
+  }
+}
+
+function failedRetention(rawBytes: number, error: string): RetainedMcpResult {
   return {
-    mcpResult: ctx.summarize
-      ? summarizeMcpResult(ctx.result, ctx.rawBytes, ctx.artifact)
-      : ctx.result,
-    ...(ctx.artifact.path !== undefined && ctx.artifact.path !== ""
-      ? { resultRef: ctx.artifact.path }
-      : {}),
-    ...(ctx.artifact.error !== undefined && ctx.artifact.error !== ""
-      ? { resultWriteError: ctx.artifact.error }
-      : {}),
-    ...(ctx.payloadFiles.length > 0 ? { payloadFiles: ctx.payloadFiles } : {}),
+    mcpResult: {
+      omitted: true,
+      reason: "The raw MCP result could not be retained.",
+      isError: false,
+      contentBlocks: 0,
+      contentSummary: [],
+      rawResultBytes: rawBytes,
+      resultWriteError: error,
+    } satisfies McpResultSummary,
+    resultWriteError: error,
   };
+}
+
+async function retainedResultEnvelope(ctx: {
+  result: unknown;
+  content: unknown[];
+  options: McpOutputGuardOptions;
+  size: number;
+  maxBytes: number;
+  path: string;
+}): Promise<RetainedMcpResult> {
+  const payloadFiles = (
+    await Promise.all(ctx.content.map((block, index) => payloadFileFor(block, index, ctx.options)))
+  ).filter((file): file is McpPayloadFile => file !== undefined);
+  const envelope = {
+    mcpResult:
+      ctx.size > ctx.maxBytes
+        ? summarizeMcpResult(ctx.result, ctx.size, { path: ctx.path })
+        : ctx.result,
+    resultRef: ctx.path,
+    ...(payloadFiles.length > 0 ? { payloadFiles } : {}),
+  };
+  retainedEnvelopeMeta.set(envelope, hasUnrenderedEnvelopeFields(ctx.result));
+  return envelope;
 }
 
 export function formatMcpPayloadFile(file: McpPayloadFile): string {
@@ -465,9 +590,9 @@ export function formatMcpResultReference(ref: string): string {
  */
 async function saveArtifact(
   kind: string,
-  text: string | Uint8Array,
+  text: ArtifactContents,
   options: { outputDirectory?: string | undefined; extension?: string | undefined } = {},
-): Promise<{ path?: string; error?: string }> {
+): Promise<{ path: string; error?: never } | { path?: never; error: string }> {
   try {
     const fallbackExt = typeof text === "string" ? "txt" : "bin";
     const extension = sanitizeExtension(options.extension) ?? fallbackExt;
@@ -478,32 +603,21 @@ async function saveArtifact(
     });
     return { path };
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { error: artifactError(error) };
   }
 }
 
+function artifactError(error: unknown): string {
+  const message = error instanceof Error ? error.message.slice(0, 200).replace(/\s+/g, " ") : "";
+  return message === "" ? "Unknown retention error" : message;
+}
+
 /** Stream histories through the same private output-artifact and paged-reader boundary. */
-export async function saveMcpOutputStream(
+export function saveMcpOutputStream(
   chunks: AsyncIterable<string>,
   outputDirectory?: string,
 ): Promise<{ path?: string; error?: string }> {
-  const artifact = await saveArtifact("output", "", { outputDirectory });
-  if (artifact.path === undefined || artifact.path === "") {
-    return artifact;
-  }
-  try {
-    const file = await open(artifact.path, "a");
-    try {
-      for await (const chunk of chunks) {
-        await file.writeFile(chunk);
-      }
-    } finally {
-      await file.close();
-    }
-    return artifact;
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
-  }
+  return saveArtifact("output", chunks, { outputDirectory, extension: "txt" });
 }
 
 export { readMcpResult, type ReadMcpResultInput } from "./mcp-output-reader.ts";
@@ -512,15 +626,6 @@ export {
   DEFAULT_MCP_OUTPUT_MAX_LINES,
   DEFAULT_MCP_DETAILS_MAX_BYTES,
 } from "./mcp-output-contracts.ts";
-
-function safeStringify(value: unknown): string {
-  try {
-    // The output guard measures and spills raw MCP results; it does not render this JSON for the model.
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
-}
 
 function positiveInt(value: unknown): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) {

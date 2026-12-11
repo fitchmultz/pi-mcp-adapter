@@ -189,7 +189,7 @@ function terminateWindowsTree(proc: ChildProcess, pid: number): void {
   }
   const systemRoot = process.env.SystemRoot;
   const killChild = () => signalChildProcess(proc, "SIGKILL", false);
-  if (systemRoot === undefined || !win32.isAbsolute(systemRoot)) {
+  if (systemRoot === undefined || !/^[A-Za-z]:[\\/]/.test(systemRoot)) {
     killChild();
     return;
   }
@@ -205,6 +205,33 @@ function terminateWindowsTree(proc: ChildProcess, pid: number): void {
   );
 }
 
+function processGroupExists(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EPERM";
+  }
+}
+
+function escalateProcessGroup(pid: number, proc: ChildProcess): void {
+  const clearIfEmpty = () => {
+    if (!processGroupExists(pid)) {
+      clearTimeout(timer);
+      proc.off("exit", clearIfEmpty);
+      proc.off("close", clearIfEmpty);
+    }
+  };
+  // Keep the host alive through escalation even if cancellation closed every pipe.
+  const timer = setTimeout(() => {
+    proc.off("exit", clearIfEmpty);
+    proc.off("close", clearIfEmpty);
+    signalChildProcess(proc, "SIGKILL", true);
+  }, CHILD_KILL_GRACE_MS);
+  proc.once("exit", clearIfEmpty);
+  proc.once("close", clearIfEmpty);
+}
+
 /** Stop an owned child or tree, escalating after a short grace window on POSIX. */
 export function terminateChildProcess(proc: ChildProcess, processGroup = false): void {
   if (processGroup && platform() === "win32" && proc.pid !== undefined) {
@@ -212,6 +239,11 @@ export function terminateChildProcess(proc: ChildProcess, processGroup = false):
     return;
   }
   signalChildProcess(proc, "SIGTERM", processGroup);
+  if (processGroup && proc.pid !== undefined && processGroupExists(proc.pid)) {
+    // The leader's exit/close says nothing about the rest of its group.
+    escalateProcessGroup(proc.pid, proc);
+    return;
+  }
   const killTimer = setTimeout(() => {
     signalChildProcess(proc, "SIGKILL", processGroup);
   }, CHILD_KILL_GRACE_MS);
@@ -287,8 +319,8 @@ function runCommandSecret(command: string, context: string, signal?: AbortSignal
       finish({ error: new Error(`Failed to resolve ${context}: command failed to start`) });
     });
     proc.once("exit", () => {
-      if (!settled) {
-        signalChildProcess(proc, "SIGTERM", true);
+      if (!settled && process.platform !== "win32") {
+        terminateChildProcess(proc, true);
       }
     });
     proc.on("close", (code) => {

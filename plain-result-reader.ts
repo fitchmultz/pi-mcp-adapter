@@ -257,6 +257,67 @@ class PlainPage {
   }
 }
 
+/** Decode a retained JSON string a window at a time, keeping incomplete escapes for the next chunk. */
+class JsonStringChunks {
+  private carry = "";
+  private opening: boolean;
+
+  constructor(atStart: boolean) {
+    this.opening = atStart;
+  }
+
+  decode(chunk: string, final: boolean): { text: string; bytes: number } {
+    let source = this.carry + chunk;
+    let quotes = 0;
+    if (this.opening) {
+      source = source.slice(1);
+      this.opening = false;
+      quotes++;
+    }
+    if (final) {
+      if (!source.endsWith('"')) {
+        throw new Error("Invalid retained JSON string");
+      }
+      source = source.slice(0, -1);
+      quotes++;
+    }
+    const end = final ? source.length : completeJsonStringEnd(source);
+    this.carry = source.slice(end);
+    const complete = source.slice(0, end);
+    const text: unknown = JSON.parse(`"${complete}"`);
+    if (typeof text !== "string") {
+      throw new Error("Invalid retained JSON string");
+    }
+    return { text, bytes: byteLength(complete) + quotes };
+  }
+}
+
+function completeJsonStringEnd(source: string): number {
+  let end = source.length;
+  const slash = source.lastIndexOf("\\");
+  if (slash >= 0 && end - slash < 6) {
+    let first = slash;
+    while (source[first - 1] === "\\") {
+      first--;
+    }
+    if ((slash - first) % 2 === 0 && (slash + 1 === end || source[slash + 1] === "u")) {
+      end = slash;
+    }
+  }
+  // A JSON producer can spell a surrogate pair as two escapes.
+  const lastEscape = source.slice(end - 6, end);
+  if (/^\\u[dD][89a-bA-B][\da-fA-F]{2}$/.test(lastEscape)) {
+    let start = end - 6;
+    while (source[start - 1] === "\\") {
+      start--;
+    }
+    if ((end - 6 - start) % 2 === 0) {
+      end -= 6;
+    }
+  }
+  return end;
+}
+
 /** Pairs an opened prefix with live native appends until validation and reading finish. */
 class SnapshotRead {
   private readonly ref: string;
@@ -303,14 +364,35 @@ class SnapshotRead {
   }
 
   /** Reads one page of the opened prefix; a cold scan also indexes and hashes that prefix. */
-  async scan(window: PlainReadWindow): Promise<string> {
+  async scan(window: PlainReadWindow, retained: boolean): Promise<string> {
     const size = Number(this.revision.size);
     // Matching stat fields are not an immutability proof. Registration above pairs live appends
     // even while this full-content verification is awaiting disk reads.
-    if (this.valid && this.index.digest !== (await digestOf(this.file, size))) {
+    if (!retained && this.valid && this.index.digest !== (await digestOf(this.file, size))) {
       this.invalidate();
     }
     const point = this.valid ? this.index.pointAt(window.offset) : this.index.points[0];
+    const jsonString = retained ? await this.jsonStringDecoder(point) : undefined;
+    // Retained JSON is written once from valid UTF-8; it cannot end in a
+    // partially accepted history append or need the history digest check.
+    return this.scanPage(window, point, { size, retained, jsonString });
+  }
+
+  private async jsonStringDecoder(point: Point): Promise<JsonStringChunks | undefined> {
+    const first = Buffer.alloc(1);
+    await this.file.read(first, 0, 1, 0);
+    return first[0] === 0x22 ? new JsonStringChunks(point.bytes === 0) : undefined;
+  }
+
+  private async scanPage(
+    window: PlainReadWindow,
+    point: Point,
+    {
+      size,
+      retained,
+      jsonString,
+    }: { size: number; retained: boolean; jsonString: JsonStringChunks | undefined },
+  ): Promise<string> {
     this.total = point.characters;
     this.position = point.bytes;
     const page = new PlainPage(window);
@@ -330,10 +412,12 @@ class SnapshotRead {
       }
       readPosition += bytesRead;
       const raw = buffer.subarray(0, bytesRead);
-      const chunk = decoder.write(raw) + (readPosition === size ? decoder.end() : "");
-      this.recordChunk(raw, chunk);
-      page.consume(chunk, this.total);
-      this.total += chunk.length;
+      const final = readPosition === size;
+      const chunk = decoder.write(raw) + (final ? decoder.end() : "");
+      const decoded = jsonString?.decode(chunk, final) ?? { text: chunk, bytes: byteLength(chunk) };
+      this.recordChunk(raw, decoded.bytes, !retained && chunk.includes("\ufffd"));
+      page.consume(decoded.text, this.total);
+      this.total += decoded.text.length;
       if (this.valid && page.finished) {
         break;
       }
@@ -341,17 +425,17 @@ class SnapshotRead {
     return page.text;
   }
 
-  private recordChunk(raw: Buffer, chunk: string): void {
+  private recordChunk(raw: Buffer, bytes: number, invalidEncodingPossible: boolean): void {
     if (this.valid) {
       return;
     }
     this.progress.hasher.update(raw);
     this.index.checkpoint({ bytes: this.position, characters: this.total });
     // Invalid/incomplete UTF8 can re-decode differently after append. Scan afresh next time.
-    if (chunk.includes("\ufffd")) {
+    if (invalidEncodingPossible) {
       this.cacheable = false;
     }
-    this.position += byteLength(chunk);
+    this.position += bytes;
   }
 
   /** Publishes the read synchronously with its release; undefined means the snapshot changed. */
@@ -379,13 +463,17 @@ class SnapshotRead {
 }
 
 /** Sparse byte/UTF16 checkpoints, never retained file contents. Changed/uncacheable files scan afresh. */
-export async function readPlainResult(ref: string, window: PlainReadWindow): Promise<ReadPage> {
+export async function readPlainResult(
+  ref: string,
+  window: PlainReadWindow,
+  retained = false,
+): Promise<ReadPage> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const file = await open(ref, "r");
     let snapshot: SnapshotRead | undefined;
     try {
       snapshot = new SnapshotRead(ref, file);
-      const result = snapshot.complete(await snapshot.scan(window));
+      const result = snapshot.complete(await snapshot.scan(window, retained));
       if (result !== undefined) {
         return result;
       }

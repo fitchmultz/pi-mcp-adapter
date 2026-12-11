@@ -64,12 +64,11 @@ export async function readMcpResult(
     }
     const readAll = validateReadAll(input);
     const ref = await resolveReadRef(input.ref, options);
-    // Plain output pages without flattening a complete UI history into memory.
-    if (isPlainOutputRequest(ref, input)) {
+    const retained = basename(ref).startsWith("mcp-result-");
+    const unselected = !hasPointerPath(input.path) && input.fields === undefined;
+    if (unselected && !readAll) {
       // Awaited so this try block converts paging failures into the error envelope.
-      return readAll
-        ? await readPlainOutputAll(ref, options)
-        : await readPlainOutputPage(ref, input, options);
+      return await readPlainOutputPage(ref, input, options, retained);
     }
     const rendered = await selectRenderedValue(ref, input);
     return readAll
@@ -83,12 +82,6 @@ export async function readMcpResult(
       isError: true,
     };
   }
-}
-
-function isPlainOutputRequest(ref: string, input: Record<string, unknown>): boolean {
-  return (
-    basename(ref).startsWith("output-") && !hasPointerPath(input.path) && input.fields === undefined
-  );
 }
 
 function hasPointerPath(path: unknown): boolean {
@@ -153,24 +146,16 @@ function readAllRenderedResult(
   };
 }
 
-/** Read a plain output artifact in full for a structured readAll response. */
-async function readPlainOutputAll(
-  ref: string,
-  options: McpOutputGuardOptions,
-): Promise<ReadMcpResultSuccess> {
-  const rendered = await readFile(ref, "utf8");
-  return readAllRenderedResult(ref, rendered, {}, options);
-}
-
-/** Page a plain output artifact directly through the paged reader. */
+/** Page unselected artifacts directly from their UTF-8 bytes. */
 async function readPlainOutputPage(
   ref: string,
   input: Record<string, unknown>,
   options: McpOutputGuardOptions,
+  retained: boolean,
 ): Promise<ReadMcpResultSuccess> {
   const window = plainReadBounds(input, options);
   const { offset } = window;
-  const { page, total } = await readPlainResult(ref, window);
+  const { page, total } = await readPlainResult(ref, window, retained);
   const end = offset + page.length;
   const nextOffset = end < total ? end : null;
   return readPageResult(page, { ref, offset, nextOffset, totalCharacters: total }, input.format);

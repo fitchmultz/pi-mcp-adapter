@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { lstat, readdir, rmdir, writeFile } from "node:fs/promises";
+import { lstat, open, readdir, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { logger } from "./logger.ts";
@@ -28,8 +28,10 @@ function outputArtifactPath(directory: string, kind: string, extension: string):
   return join(directory, `${kind}-${randomBytes(8).toString("hex")}.${extension}`);
 }
 
+export type ArtifactContents = string | Uint8Array | Iterable<string> | AsyncIterable<string>;
+
 export async function writeOutputArtifact(
-  text: string | Uint8Array,
+  text: ArtifactContents,
   options: { outputDirectory: string | undefined; kind: string; extension: string },
 ): Promise<string> {
   const { outputDirectory, kind, extension } = options;
@@ -37,13 +39,25 @@ export async function writeOutputArtifact(
   for (let attempt = 0; ; attempt++) {
     const dir = outputDirectoryFor(parent, outputDirectory === undefined);
     const path = outputArtifactPath(dir, kind, extension);
+    const file = await open(path, "wx", 0o600).catch((error: unknown) => {
+      if (attempt === 0 && invalidateMissingOutputDirectory(parent, dir, error)) {
+        return null;
+      }
+      throw error;
+    });
+    if (file === null) {
+      continue;
+    }
     try {
-      await writeFile(path, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      try {
+        await file.writeFile(text);
+      } finally {
+        await file.close();
+      }
       return path;
     } catch (error) {
-      if (!invalidateMissingOutputDirectory(parent, dir, error) || attempt > 0) {
-        throw error;
-      }
+      await unlink(path).catch(logCleanupFailure);
+      throw error;
     }
   }
 }

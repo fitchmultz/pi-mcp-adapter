@@ -12,6 +12,7 @@ import {
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { ChildProcess } from "node:child_process";
+import type * as childProcess from "node:child_process";
 import { PassThrough } from "node:stream";
 
 describe("npx-resolver", () => {
@@ -22,10 +23,14 @@ describe("npx-resolver", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.doUnmock("cross-spawn");
+    vi.stubEnv("npm_config_cache", undefined);
   });
 
   afterEach(() => {
     vi.doUnmock("node:os");
+    vi.doUnmock("node:fs");
+    vi.doUnmock("node:child_process");
+    vi.unstubAllEnvs();
     process.env.HOME = originalHome;
     if (originalAgentDir === undefined) {
       delete process.env.PI_CODING_AGENT_DIR;
@@ -81,6 +86,9 @@ describe("npx-resolver", () => {
     expect(spawn).toHaveBeenCalledWith("npm", ["config", "get", "cache"], {
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
+      detached: process.platform !== "win32",
+      cwd: process.cwd(),
+      env: process.env,
     });
     expect(result?.binPath).toBe(binPath);
   });
@@ -100,34 +108,29 @@ describe("npx-resolver", () => {
 
       const entry = writeCachedPackage(root, "demo-pkg");
       writeFileSync(entry, "#!/usr/bin/env -S node --require ./register.cjs\nconsole.log('ok')\n");
-      const binDir = join(root, "_npx", "fixture", "node_modules", ".bin");
-      mkdirSync(binDir);
-      const shim = join(binDir, "demo-pkg.cmd");
-      writeFileSync(shim, '@node "%~dp0\\..\\demo-pkg\\bin\\cli.js" %*\r\n');
-
       // Exercise Windows command selection without starting a Windows process.
       vi.doMock(import("node:os"), async (importOriginal) => ({
         ...(await importOriginal()),
         platform: () => "win32",
       }));
       const { resolveStdioCommand } = await import("../connection-stdio.ts");
-      const { loadCacheEntry } = await import("../npx-resolution-cache.ts");
       const args = ["-y", "demo-pkg", "--stdio"];
       const resolveCommand = () =>
         resolveStdioCommand("npx.cmd", args, { name: "demo", signal: undefined });
-      await expect(resolveCommand()).resolves.toEqual({
+      await expect(resolveCommand()).resolves.toMatchObject({
         command: "node",
         args: ["--require", "./register.cjs", entry, "--stdio"],
       });
-      expect(loadCacheEntry(JSON.stringify(["npx.cmd", ...args]))?.nodeArgs).toEqual([
-        "--require",
-        "./register.cjs",
-      ]);
+      const cacheText = readFileSync(
+        join(root, "agent", "fitch-mcp-adapter", "mcp-npx-cache.json"),
+        "utf8",
+      );
+      expect(cacheText).not.toContain("nodeArgs");
 
       writeFileSync(entry, `${shebang}\nconsole.log('ok')\n`);
-      await expect(resolveCommand()).resolves.toEqual(
+      await expect(resolveCommand()).resolves.toMatchObject(
         nodeArgs === null
-          ? { command: realpathSync(shim), args: ["--stdio"] }
+          ? { command: "npx.cmd", args }
           : { command: "node", args: [...nodeArgs, entry, "--stdio"] },
       );
     },
@@ -142,13 +145,9 @@ describe("npx-resolver", () => {
       process.env.NPM_CONFIG_CACHE = root;
       const cli = writeCachedPackage(root, "demo-pkg");
       const packageDir = dirname(dirname(cli));
-      const binDir = join(dirname(packageDir), ".bin");
-      mkdirSync(binDir);
-      const shim = join(binDir, "demo-pkg.cmd");
       const bin = kind === "native" ? "bin/demo.EXE" : "bin/demo";
       const entry = join(packageDir, bin);
       writeFileSync(entry, kind === "native" ? "MZ" : "#!/usr/bin/env bun\n");
-      writeFileSync(shim, `@"%~dp0\\..\\demo-pkg\\${bin.replaceAll("/", "\\")}" %*\r\n`);
       const manifest = (relativePath: string) =>
         writeFileSync(
           join(packageDir, "package.json"),
@@ -166,15 +165,18 @@ describe("npx-resolver", () => {
           name: "demo",
           signal: undefined,
         });
-      const first = { command: kind === "native" ? entry : realpathSync(shim), args: ["--stdio"] };
-      await expect(resolveCommand()).resolves.toEqual(first);
-      await expect(resolveCommand()).resolves.toEqual(first);
+      const first =
+        kind === "native"
+          ? { command: entry, args: ["--stdio"] }
+          : { command: "npx.cmd", args: ["-y", "demo-pkg", "--stdio"] };
+      await expect(resolveCommand()).resolves.toMatchObject(first);
+      await expect(resolveCommand()).resolves.toMatchObject(first);
 
       // npm can replace the manifest without removing the old binary or its shim.
       manifest("bin/cli.js");
       const updated = { command: "node", args: [cli, "--stdio"] };
-      await expect(resolveCommand()).resolves.toEqual(updated);
-      await expect(resolveCommand()).resolves.toEqual(updated);
+      await expect(resolveCommand()).resolves.toMatchObject(updated);
+      await expect(resolveCommand()).resolves.toMatchObject(updated);
     },
   );
 
@@ -206,29 +208,107 @@ describe("npx-resolver", () => {
     expect(spawn).toHaveBeenCalledWith(
       "npm",
       ["exec", "--yes", "--package", "demo-pkg", "--", "node", "-e", "1"],
-      { stdio: "ignore", windowsHide: true },
+      {
+        stdio: "ignore",
+        windowsHide: true,
+        detached: process.platform !== "win32",
+        cwd: process.cwd(),
+        env: process.env,
+      },
     );
     expect(result).not.toBeNull();
+  });
+
+  it("delegates a Windows command shim whose ownership cannot be proved", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-windows-shim-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+    process.env.NPM_CONFIG_CACHE = root;
+    const cli = writeCachedPackage(root, "demo-pkg");
+    const shimDir = join(dirname(dirname(dirname(cli))), ".bin");
+    mkdirSync(shimDir);
+    writeFileSync(join(shimDir, "demo-pkg.cmd"), "@some-other-command\r\n");
+    vi.doMock(import("node:os"), async (original) => ({
+      ...(await original()),
+      platform: () => "win32",
+    }));
+    const { resolveNpxBinary } = await import("../npx-resolver.ts");
+    await expect(resolveNpxBinary("npx.cmd", ["-y", "demo-pkg"])).resolves.toBeNull();
+  });
+
+  it("cancels Windows npm config through taskkill and closes the inherited stdout pipe", async () => {
+    const child = new ChildProcess();
+    Object.defineProperty(child, "pid", { value: 321 });
+    const pipe = new PassThrough();
+    child.stdout = pipe;
+    const start = Promise.withResolvers<null>();
+    const spawn = vi.fn<() => ChildProcess>(() => {
+      start.resolve(null);
+      return child;
+    });
+    const execFile = vi.fn<() => ChildProcess>(() => child);
+    vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+    vi.doMock("cross-spawn", () => ({ spawn }));
+    vi.doMock("node:child_process", async (original) => ({
+      ...(await original<typeof childProcess>()),
+      execFile,
+    }));
+    vi.doMock(import("node:os"), async (original) => ({
+      ...(await original()),
+      platform: () => "win32",
+    }));
+    const { resolveNpxBinary } = await import("../npx-resolver.ts");
+    const controller = new AbortController();
+    const settled = resolveNpxBinary(
+      "npm.cmd",
+      ["exec", "--package", "demo-pkg", "--", "demo-pkg"],
+      controller.signal,
+      { env: {} },
+    ).catch((error: unknown) => error);
+    await start.promise;
+    controller.abort(new Error("stop config"));
+    expect(await settled).toMatchObject({ message: "stop config" });
+    expect(pipe.destroyed).toBe(true);
+    const callback: unknown = expect.any(Function);
+    expect(execFile).toHaveBeenCalledExactlyOnceWith(
+      String.raw`C:\Windows\System32\taskkill.exe`,
+      ["/PID", "321", "/T", "/F"],
+      { windowsHide: true },
+      callback,
+    );
   });
 
   it.each([
     ["npm", ["exec", "--package", "typescript", "--package", "tsx", "--", "tsx", "server.ts"]],
     ["npx", ["-p", "typescript", "--package=tsx", "tsx", "server.ts"]],
-  ])("delegates multi-package invocations unchanged: %s %j", async (command, args) => {
-    const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-multi-"));
-    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-    process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-    process.env.NPM_CONFIG_CACHE = root;
-    writeCachedPackage(root, "typescript");
+    ["npm", ["exec", "stray-positional", "--package", "typescript", "--", "typescript"]],
+    ["npx", ["-y", "file:../typescript"]],
+    ["npx", ["-y", "./typescript"]],
+    ["npx", ["-y", "../typescript"]],
+    ["npx", ["-y", "typescript.tgz"]],
+    ["npx", ["-y", "github:owner/typescript"]],
+    ["npx", ["-y", "owner/typescript"]],
+    ["npm", ["exec", "--package=git+https://example.org/owner/typescript.git", "--", "typescript"]],
+    ["npx", ["-y", "typescript@npm:other"]],
+    ["npx", ["-y", "https://example.org/typescript.tgz"]],
+  ])(
+    "delegates invocations outside the supported registry form unchanged: %s %j",
+    async (command, args) => {
+      const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-multi-"));
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+      process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+      process.env.NPM_CONFIG_CACHE = root;
+      writeCachedPackage(root, "typescript");
 
-    const spawn = vi.fn<() => void>();
-    vi.doMock("cross-spawn", () => ({ spawn }));
-    const { resolveStdioCommand } = await import("../connection-stdio.ts");
-    await expect(
-      resolveStdioCommand(command, args, { name: "demo", signal: undefined }),
-    ).resolves.toEqual({ command, args });
-    expect(spawn).not.toHaveBeenCalled();
-  });
+      const spawn = vi.fn<() => void>();
+      vi.doMock("cross-spawn", () => ({ spawn }));
+      const { resolveStdioCommand } = await import("../connection-stdio.ts");
+      await expect(
+        resolveStdioCommand(command, args, { name: "demo", signal: undefined }),
+      ).resolves.toEqual({ command, args });
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ["npm", ["exec", "--package", "typescript", "--", "tsx", "server.ts"]],
@@ -249,13 +329,16 @@ describe("npx-resolver", () => {
     vi.doMock("cross-spawn", () => ({ spawn }));
     const { resolveStdioCommand } = await import("../connection-stdio.ts");
     const resolveCommand = () =>
-      resolveStdioCommand(command, args, { name: "demo", signal: undefined });
+      resolveStdioCommand(command, args, { name: "demo", signal: undefined, cwd: root });
     await expect(resolveCommand()).resolves.toEqual({ command, args });
     expect(spawn).not.toHaveBeenCalled();
 
     // A previously cached direct launch must not survive removal of its explicit bin.
     writeBinMap({ tsc: "bin/cli.js", tsx: "bin/cli.js" });
-    await expect(resolveCommand()).resolves.toEqual({ command: "node", args: [cli, "server.ts"] });
+    await expect(resolveCommand()).resolves.toMatchObject({
+      command: "node",
+      args: [cli, "server.ts"],
+    });
     writeBinMap({ tsc: "bin/cli.js" });
     await expect(resolveCommand()).resolves.toEqual({ command, args });
     expect(spawn).not.toHaveBeenCalled();
@@ -309,13 +392,60 @@ describe("npx-resolver", () => {
 
     // Multiple bins targeting the same normalized file resolve to that file.
     writeManifestBin({ alpha: "./bin/cli.js", beta: "bin/cli.js" });
-    await expect(resolveCommand()).resolves.toEqual({ command: "node", args: [cliA, "--flag"] });
+    await expect(resolveCommand()).resolves.toMatchObject({
+      command: "node",
+      args: [cliA, "--flag"],
+    });
 
     // Distinct bins with one matching the unscoped package name pick that exact entry.
     rmSync(join(root, "agent"), { recursive: true, force: true });
     writeManifestBin({ other: "./bin/cli.js", tool: "./bin/other.js" });
-    await expect(resolveCommand()).resolves.toEqual({ command: "node", args: [cliB, "--flag"] });
+    await expect(resolveCommand()).resolves.toMatchObject({
+      command: "node",
+      args: [cliB, "--flag"],
+    });
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(["EACCES", "ENOENT", "ENOTDIR"])(
+    "tolerates an _npx directory scan failing with %s",
+    async (code) => {
+      const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-io-"));
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+      const npmCache = realpathSync(root);
+      process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+      process.env.NPM_CONFIG_CACHE = npmCache;
+      vi.doMock(import("node:fs"), async (original) => {
+        const fs = await original();
+        return {
+          ...fs,
+          readdirSync() {
+            throw Object.assign(new Error("cache unavailable"), { code });
+          },
+        };
+      });
+      const spawn = vi.fn<() => ChildProcess>(() => {
+        const proc = new ChildProcess();
+        queueMicrotask(() => proc.emit("close", 1, null));
+        return proc;
+      });
+      vi.doMock("cross-spawn", () => ({ spawn }));
+      const { resolveNpxBinary } = await import("../npx-resolver.ts");
+      await expect(resolveNpxBinary("npx", ["-y", "missing"])).resolves.toBeNull();
+      expect(spawn).toHaveBeenCalledTimes(code === "ENOENT" ? 1 : 0);
+    },
+  );
+
+  it("launches from npm's cache when the adapter cache parent is a regular file", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-file-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    process.env.PI_CODING_AGENT_DIR = join(root, "not-a-directory");
+    process.env.NPM_CONFIG_CACHE = root;
+    writeFileSync(process.env.PI_CODING_AGENT_DIR, "leave intact");
+    const binPath = writeCachedPackage(root, "demo-pkg");
+    const { resolveNpxBinary } = await import("../npx-resolver.ts");
+    await expect(resolveNpxBinary("npx", ["-y", "demo-pkg"])).resolves.toMatchObject({ binPath });
+    expect(readFileSync(process.env.PI_CODING_AGENT_DIR, "utf8")).toBe("leave intact");
   });
 
   it("preserves npx separators for wrapper package arguments", async () => {
@@ -486,17 +616,24 @@ describe("npx-resolver", () => {
 
     const correctBin = writeCachedPackage(npmCache, "plainpkg", "2.0.0", "correct");
     const wrongBin = writeCachedPackage(npmCache, "plainpkg", "1.0.0", "old");
+    const cacheKey = JSON.stringify([
+      process.cwd(),
+      realpathSync(npmCache),
+      "npx",
+      "-y",
+      "plainpkg@2.0.0",
+    ]);
     mkdirSync(join(agentDir, "fitch-mcp-adapter"), { recursive: true });
     writeFileSync(
       join(agentDir, "fitch-mcp-adapter", "mcp-npx-cache.json"),
       JSON.stringify({
-        version: 1,
+        version: 2,
         entries: {
-          [JSON.stringify(["npx", "-y", "plainpkg@2.0.0"])]: {
+          [cacheKey]: {
             resolvedBin: wrongBin,
             resolvedAt: Date.now(),
-            packageVersion: "1.0.0",
-            nodeArgs: [],
+            packageDir: dirname(dirname(wrongBin)),
+            packageVersion: "2.0.0",
           },
         },
       }),
@@ -511,7 +648,11 @@ describe("npx-resolver", () => {
 
     expect(result?.binPath).toBe(correctBin);
     expect(cache).toMatchObject({
-      entries: { [JSON.stringify(["npx", "-y", "plainpkg@2.0.0"])]: { packageVersion: "2.0.0" } },
+      entries: {
+        [JSON.stringify([process.cwd(), realpathSync(npmCache), "npx", "-y", "plainpkg@2.0.0"])]: {
+          packageVersion: "2.0.0",
+        },
+      },
     });
   });
 
@@ -601,42 +742,45 @@ describe("npx-resolver", () => {
     },
   );
 
-  it("escalates hung forceNpxCache child processes from SIGTERM to SIGKILL", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-npx-home-"));
-    const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
-    const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
+  it.runIf(process.platform !== "win32")(
+    "escalates hung forceNpxCache child processes from SIGTERM to SIGKILL",
+    async () => {
+      const home = mkdtempSync(join(tmpdir(), "pi-mcp-npx-home-"));
+      const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
+      const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    process.env.NPM_CONFIG_CACHE = npmCache;
+      process.env.HOME = home;
+      process.env.PI_CODING_AGENT_DIR = agentDir;
+      process.env.NPM_CONFIG_CACHE = npmCache;
 
-    const proc = new ChildProcess();
-    const signals: Array<NodeJS.Signals | number | undefined> = [];
-    vi.spyOn(proc, "kill").mockImplementation((sig) => {
-      signals.push(sig);
-      return true;
-    });
-    const spawn = vi.fn<() => ChildProcess>(() => proc);
-    vi.doMock("cross-spawn", () => ({ spawn }));
+      const proc = new ChildProcess();
+      const signals: Array<NodeJS.Signals | number | undefined> = [];
+      vi.spyOn(proc, "kill").mockImplementation((sig) => {
+        signals.push(sig);
+        return true;
+      });
+      const spawn = vi.fn<() => ChildProcess>(() => proc);
+      vi.doMock("cross-spawn", () => ({ spawn }));
 
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const { resolveNpxBinary } = await import("../npx-resolver.ts");
-      const controller = new AbortController();
-      const pending = resolveNpxBinary("npx", ["-y", "missing-pkg"], controller.signal);
-      const settled = pending.catch((error: unknown) => error);
-      await expect.poll(() => spawn.mock.calls.length).toBe(1);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { resolveNpxBinary } = await import("../npx-resolver.ts");
+        const controller = new AbortController();
+        const pending = resolveNpxBinary("npx", ["-y", "missing-pkg"], controller.signal);
+        const settled = pending.catch((error: unknown) => error);
+        await expect.poll(() => spawn.mock.calls.length).toBe(1);
 
-      controller.abort(new Error("cancel npx"));
-      expect(await settled).toMatchObject({ message: "cancel npx" });
-      expect(signals).toEqual(["SIGTERM"]);
+        controller.abort(new Error("cancel npx"));
+        expect(await settled).toMatchObject({ message: "cancel npx" });
+        expect(signals).toEqual(["SIGTERM"]);
 
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 function fakeStdoutChild(output: string): ChildProcess {
@@ -665,5 +809,5 @@ function writeCachedPackage(
   );
   const binPath = join(packageDir, "bin", "cli.js");
   writeFileSync(binPath, "#!/usr/bin/env node\nconsole.log('ok')\n", "utf-8");
-  return binPath;
+  return realpathSync(binPath);
 }

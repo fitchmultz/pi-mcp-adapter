@@ -1,7 +1,9 @@
-// npx-resolver.ts - Resolve npx/npm exec binaries to avoid npm parent processes
-import type { ChildProcess } from "node:child_process";
+// Resolve npm executables directly only when the installed entry is unambiguous.
+import { createHash } from "node:crypto";
 import {
-  existsSync,
+  constants,
+  accessSync,
+  lstatSync,
   readFileSync,
   realpathSync,
   readdirSync,
@@ -10,7 +12,10 @@ import {
   readSync,
   closeSync,
 } from "node:fs";
-import { dirname, join, extname, resolve, sep } from "node:path";
+import { dirname, join, extname, resolve, relative, isAbsolute, sep } from "node:path";
+import { spawn } from "cross-spawn";
+import normalizePackageBin from "npm-normalize-package-bin";
+import { platform } from "node:os";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import {
   classifyNpxCommand,
@@ -19,432 +24,463 @@ import {
   type ParsedInvocation,
   type ParsedPackageSpec,
 } from "./npx-invocation.ts";
-import { loadCacheEntry, saveCacheEntry, type NpxCacheEntry } from "./npx-resolution-cache.ts";
-import { abortable, throwIfAborted } from "./abort.ts";
-import { spawn } from "cross-spawn";
-import normalizePackageBin from "npm-normalize-package-bin";
-import { platform } from "node:os";
+import { loadCacheEntry, saveCacheEntry } from "./npx-resolution-cache.ts";
+import { throwIfAborted } from "./abort.ts";
 import { logger } from "./logger.ts";
 import { terminateChildProcess } from "./utils.ts";
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-// Match the prior synchronous 10s npm config cap so slow/broken npm setups fall back without stalling startup.
 const NPM_CONFIG_TIMEOUT_MS = 10_000;
-interface PackageManifest {
-  bin: Record<string, string>;
-  name?: string;
-  version?: string;
+const FORCE_CACHE_TIMEOUT_MS = 30_000;
+
+interface NpmContext {
+  cwd?: string | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
 }
 
-export interface NpxResolution {
+interface PackageBinary {
+  packageDir: string;
   binPath: string;
-  extraArgs: string[];
   nodeArgs: string[] | null;
+  binName: string;
+}
+
+export interface NpxResolution extends Pick<PackageBinary, "binPath" | "nodeArgs"> {
+  extraArgs: string[];
+  binDirectories: string[];
+}
+
+type Lookup<T> = { status: "resolved"; entry: T } | { status: "delegate" } | { status: "miss" };
+
+type Request = ParsedInvocation & { spec: ParsedPackageSpec };
+
+function parseRequest(command: string, args: string[]): Request | null {
+  const parsed = parseInvocation(command, args);
+  const spec = parsed && parsePackageSpec(parsed.packageSpec);
+  return !parsed || !spec || (parsed.binName !== undefined && !isBinName(parsed.binName))
+    ? null
+    : { ...parsed, spec };
 }
 
 export async function resolveNpxBinary(
   command: string,
   args: string[],
   signal?: AbortSignal,
+  context: NpmContext = {},
 ): Promise<NpxResolution | null> {
   throwIfAborted(signal);
-  const parsed = parseInvocation(command, args);
-
-  if (!parsed) {
+  const request = parseRequest(command, args);
+  if (request === null) {
     return null;
   }
-
-  const packageSpec = parsePackageSpec(parsed.packageSpec);
-  if (!packageSpec) {
-    return null;
+  const cwd = resolve(context.cwd ?? process.cwd());
+  const env = context.env ?? process.env;
+  const projectBins = ancestorBinDirectories(cwd);
+  const local = findLocalBinary(projectBins, request);
+  if (local.status !== "miss") {
+    return localResolution(local, request, projectBins);
   }
-  const cacheKey = JSON.stringify([command, ...args]);
-  const cached = resolveCachedBinary(cacheKey, packageSpec, parsed);
-  if (cached !== null) {
-    return cached;
-  }
-
   const npmCommand = resolveNpmExecutable(command);
-  let lookup = await resolveFromNpmCache(parsed.packageSpec, npmCommand, parsed.binName, signal);
-  if (lookup.status === "bin-mismatch") {
+  const cacheDir = await getNpmCacheDir(npmCommand, cwd, env, signal);
+  throwIfAborted(signal);
+  if (cacheDir === null) {
     return null;
   }
-  if (lookup.status === "miss") {
-    // Slow path: force npx cache population.
-    await forceNpxCache(parsed.packageSpec, npmCommand, signal);
-    lookup = await resolveFromNpmCache(parsed.packageSpec, npmCommand, parsed.binName, signal);
+  // Read npm's configuration before using this key so project .npmrc changes take effect.
+  const cacheKey = JSON.stringify([cwd, cacheDir, command, ...args]);
+  const binary = await findNpmBinary(request, {
+    cacheKey,
+    npxDir: join(cacheDir, "_npx"),
+    npmCommand,
+    cwd,
+    env,
+    signal,
+  });
+  // Installation or npm config can race with a local package or shim being added.
+  const currentLocal = findLocalBinary(projectBins, request);
+  if (currentLocal.status !== "miss") {
+    return localResolution(currentLocal, request, projectBins);
   }
-  if (lookup.status !== "resolved") {
-    return null;
-  }
-  const resolved = lookup.entry;
-  saveResolvedBinary(cacheKey, resolved);
-  return {
-    binPath: resolved.resolvedBin,
-    extraArgs: parsed.extraArgs,
-    nodeArgs: resolved.nodeArgs,
-  };
+  return binary === null || projectBins.some((dir) => hasBinShim(dir, binary.binName))
+    ? null
+    : resolution(binary, request, [...ancestorBinDirectories(binary.packageDir), ...projectBins]);
 }
 
-function resolveCachedBinary(
-  cacheKey: string,
-  { packageName, exactVersion }: ParsedPackageSpec,
-  { binName, extraArgs }: ParsedInvocation,
+function localResolution(
+  local: Lookup<PackageBinary>,
+  request: Request,
+  projectBins: string[],
 ): NpxResolution | null {
-  const cached = loadCacheEntry(cacheKey);
-  if (
-    !cached ||
-    Date.now() - cached.resolvedAt >= CACHE_TTL_MS ||
-    (exactVersion !== undefined && cached.packageVersion !== exactVersion) ||
-    !existsSync(cached.resolvedBin)
-  ) {
-    return null;
-  }
-  const current = recheckCachedBin(cached, packageName, binName);
-  return current === null ? null : { ...current, extraArgs };
-}
-
-type PackageBinLookup =
-  | {
-      status: "resolved";
-      entry: Pick<NpxCacheEntry, "resolvedBin" | "nodeArgs" | "packageVersion">;
-    }
-  | { status: "bin-mismatch" }
-  | { status: "miss" };
-
-type NpmCacheLookup =
-  | { status: "resolved"; entry: NpxCacheEntry }
-  | { status: "bin-mismatch" }
-  | { status: "miss" };
-
-function recheckCachedBin(
-  cached: NpxCacheEntry,
-  packageName: string,
-  binName?: string,
-): Pick<NpxResolution, "binPath" | "nodeArgs"> | null {
-  // A shim or native binary can survive replacement of the manifest's selected entry.
-  if (cached.packageDir === undefined) {
-    return null;
-  }
-  const current = resolvePackageBin(cached.packageDir, packageName, binName);
-  return current.status === "resolved" &&
-    current.entry.resolvedBin === cached.resolvedBin &&
-    current.entry.packageVersion === cached.packageVersion
-    ? { binPath: current.entry.resolvedBin, nodeArgs: current.entry.nodeArgs }
+  return local.status === "resolved"
+    ? resolution(local.entry, request, [
+        ...projectBins,
+        ...ancestorBinDirectories(local.entry.packageDir),
+      ])
     : null;
 }
 
-function resolveNpmExecutable(command: string): string {
-  if (!command.includes("/") && !command.includes("\\")) {
-    return "npm";
+function readPersistedBinary(
+  cacheKey: string,
+  npxDir: string,
+  request: Request,
+): PackageBinary | null {
+  const cached = loadCacheEntry(cacheKey);
+  if (
+    cached === undefined ||
+    Date.now() - cached.resolvedAt >= CACHE_TTL_MS ||
+    cached.packageVersion !== request.spec.exactVersion
+  ) {
+    return null;
   }
-  if (classifyNpxCommand(command) === "npm" && existsSync(command)) {
-    return command;
+  const installDir = relative(npxDir, cached.packageDir).split(sep)[0];
+  if (
+    installDir === undefined ||
+    installDir === "" ||
+    installDir === ".." ||
+    cached.packageDir !== join(npxDir, installDir, "node_modules", request.spec.packageName)
+  ) {
+    return null;
   }
-  const sibling = join(dirname(command), "npm");
-  return existsSync(sibling) ? sibling : "npm";
+  const entry = installedBinary(cached.packageDir, npxDir, request);
+  return entry?.binPath === cached.resolvedBin ? entry : null;
 }
 
-function saveResolvedBinary(cacheKey: string, resolved: NpxCacheEntry): void {
-  if (saveCacheEntry(cacheKey, resolved) === "busy") {
+async function findNpmBinary(
+  request: Request,
+  options: {
+    cacheKey: string;
+    npxDir: string;
+    npmCommand: string;
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    signal: AbortSignal | undefined;
+  },
+): Promise<PackageBinary | null> {
+  const { cacheKey, npxDir, npmCommand, cwd, env, signal } = options;
+  const cached = readPersistedBinary(cacheKey, npxDir, request);
+  if (cached !== null) {
+    return cached;
+  }
+  const { spec } = request;
+  let found = findCachedPackageDir(npxDir, spec);
+  if (found.status === "miss") {
+    await runNpm(
+      npmCommand,
+      ["exec", "--yes", "--package", request.packageSpec, "--", "node", "-e", "1"],
+      {
+        cwd,
+        env,
+        timeout: FORCE_CACHE_TIMEOUT_MS,
+        capture: false,
+        signal,
+      },
+    );
+    throwIfAborted(signal);
+    found = findCachedPackageDir(npxDir, spec);
+  }
+  if (found.status !== "resolved") {
+    return null;
+  }
+  const packageDir = found.entry;
+  const binary = installedBinary(packageDir, npxDir, request);
+  if (binary === null) {
+    return null;
+  }
+  const saved = saveCacheEntry(cacheKey, {
+    packageDir,
+    resolvedBin: binary.binPath,
+    resolvedAt: Date.now(),
+    ...(spec.exactVersion !== undefined ? { packageVersion: spec.exactVersion } : {}),
+  });
+  if (saved === "busy") {
     logger.warn(
       "MCP: npx cache not saved because another process holds its lock; using the resolved binary",
     );
   }
+  return binary;
 }
 
-async function resolveFromNpmCache(
-  packageSpec: string,
-  npmCommand: string,
-  binName?: string,
-  signal?: AbortSignal,
-): Promise<NpmCacheLookup> {
-  const cacheDir = await getNpmCacheDir(npmCommand, signal);
-  if (cacheDir === null) {
-    return { status: "miss" };
-  }
-
-  const parsedSpec = parsePackageSpec(packageSpec);
-  if (!parsedSpec) {
-    return { status: "miss" };
-  }
-
-  const { packageName, exactVersion } = parsedSpec;
-  const packageDir = findCachedPackageDir(cacheDir, packageName, exactVersion);
-  if (packageDir === null) {
-    return { status: "miss" };
-  }
-  const executable = resolvePackageBin(packageDir, packageName, binName);
-  if (executable.status !== "resolved") {
-    return executable;
-  }
+function resolution(
+  binary: PackageBinary,
+  parsed: ParsedInvocation,
+  binDirectories: string[],
+): NpxResolution {
   return {
-    status: "resolved",
-    entry: { ...executable.entry, packageDir, resolvedAt: Date.now() },
+    binPath: binary.binPath,
+    nodeArgs: binary.nodeArgs,
+    extraArgs: parsed.extraArgs,
+    binDirectories: [...new Set(binDirectories)],
   };
 }
 
-function resolvePackageBin(
+function ancestorBinDirectories(start: string): string[] {
+  const dirs: string[] = [];
+  for (let dir = start; ; dir = dirname(dir)) {
+    // Do not generate node_modules/node_modules while walking a package path.
+    if (!dir.endsWith(`${sep}node_modules`)) {
+      dirs.push(join(dir, "node_modules", ".bin"));
+    }
+    if (dirname(dir) === dir) {
+      return dirs;
+    }
+  }
+}
+
+function findLocalBinary(dirs: string[], request: Request): Lookup<PackageBinary> {
+  const { spec } = request;
+  const requestedBin = request.binName ?? spec.packageName;
+  for (const [index, dir] of dirs.entries()) {
+    const packageDir = join(dirname(dir), spec.packageName);
+    const manifest = readPackage(packageDir);
+    if (manifest.status === "delegate") {
+      return manifest;
+    }
+    if (manifest.status === "resolved" && matchesVersion(manifest.entry, spec)) {
+      const bin = chooseBin(manifest.entry, spec.packageName, request.binName);
+      return resolveLocalBin(dirs.slice(0, index), { bin, packageDir, dir, requestedBin });
+    }
+    if (
+      hasBinShim(dir, requestedBin) ||
+      (request.binName === undefined && hasBinShim(dir, unscopedPackageName(spec.packageName)))
+    ) {
+      // Another package may own the name, or npm needs to check the version.
+      return { status: "delegate" };
+    }
+  }
+  return { status: "miss" };
+}
+
+function resolveLocalBin(
+  nearerDirs: string[],
+  {
+    bin,
+    packageDir,
+    dir,
+    requestedBin,
+  }: {
+    bin: BinChoice | null;
+    packageDir: string;
+    dir: string;
+    requestedBin: string;
+  },
+): Lookup<PackageBinary> {
+  if (
+    bin === null ||
+    nearerDirs.some((ancestor) => hasBinShim(ancestor, bin.name)) ||
+    (requestedBin !== bin.name && hasBinShim(dir, requestedBin))
+  ) {
+    return { status: "delegate" };
+  }
+  const entry = resolveBin(packageDir, bin);
+  return entry === null ? { status: "delegate" } : { status: "resolved", entry };
+}
+
+function resolveNpmExecutable(command: string): string {
+  if (!/[\\/]/.test(command)) {
+    return "npm";
+  }
+  if (classifyNpxCommand(command) === "npm") {
+    return command;
+  }
+  const sibling = join(dirname(command), command.replace(/^.*[\\/]/, "").replace(/^npx/i, "npm"));
+  return safeRealpath(sibling) !== null ? sibling : "npm";
+}
+
+function installedBinary(
   packageDir: string,
-  packageName: string,
-  binName?: string,
-): PackageBinLookup {
-  const pkg = readPackage(packageDir);
-  if (!pkg) {
-    return { status: "miss" };
-  }
-  const bin = chooseBin(pkg.bin, pkg.name ?? packageName, binName);
-  if (!bin || bin.relativePath === "") {
-    return { status: "bin-mismatch" };
-  }
-  const executable = resolveBin(packageDir, bin);
-  if (executable === null) {
-    return { status: "miss" };
-  }
-  return {
-    status: "resolved",
-    entry: {
-      ...executable,
-      ...(pkg.version !== undefined ? { packageVersion: pkg.version } : {}),
-    },
-  };
-}
-
-const FORCE_CACHE_TIMEOUT_MS = 30_000;
-
-function readPackage(packageDir: string): PackageManifest | null {
-  const path = join(packageDir, "package.json");
-  try {
-    const raw: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    const pkg = asObjectRecord(raw);
-    if (!pkg || (pkg.version !== undefined && typeof pkg.version !== "string")) {
-      return null;
-    }
-    const normalized = normalizePackageBin({ ...pkg });
-    if (normalized.bin === undefined) {
-      return null;
-    }
-    return {
-      bin: normalized.bin,
-      ...(typeof pkg.name === "string" && pkg.name !== "" ? { name: pkg.name } : {}),
-      ...(pkg.version !== undefined ? { version: pkg.version } : {}),
-    };
-  } catch {
+  npxDir: string,
+  { spec, binName }: Request,
+): PackageBinary | null {
+  const cacheRoot = safeRealpath(npxDir);
+  const pkgRoot = safeRealpath(packageDir);
+  if (cacheRoot === null || pkgRoot === null || !isContained(cacheRoot, pkgRoot)) {
     return null;
   }
+  const manifest = readPackage(packageDir);
+  if (manifest.status !== "resolved" || !matchesVersion(manifest.entry, spec)) {
+    return null;
+  }
+  const bin = chooseBin(manifest.entry, spec.packageName, binName);
+  return bin === null ? null : resolveBin(packageDir, bin);
 }
 
-interface BinChoice {
-  name: string;
-  relativePath: string;
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
-function pickNamedBin(bin: Record<string, string>, name: string): BinChoice | null {
-  const path = name !== "" && Object.hasOwn(bin, name) ? bin[name] : undefined;
-  return path !== undefined ? { name, relativePath: path } : null;
+
+function readPackage(packageDir: string): Lookup<Record<string, unknown>> {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
+    const pkg = asObjectRecord(raw);
+    return pkg && !Array.isArray(raw) ? { status: "resolved", entry: pkg } : { status: "delegate" };
+  } catch (error) {
+    return { status: isMissing(error) ? "miss" : "delegate" };
+  }
 }
+
+function matchesVersion(pkg: Record<string, unknown>, spec: ParsedPackageSpec): boolean {
+  return spec.exactVersion === undefined || pkg.version === spec.exactVersion;
+}
+
+type BinChoice = { name: string; relativePath: string };
+
+function unscopedPackageName(name: string): string {
+  return name.split("/").at(-1) ?? "";
+}
+
+function isBinName(name: string): boolean {
+  return name !== "." && name !== ".." && /^[\w.@+-]+$/.test(name);
+}
+
 function chooseBin(
-  bin: Record<string, string>,
+  pkg: Record<string, unknown>,
   packageName: string,
   explicitBin?: string,
 ): BinChoice | null {
-  if (explicitBin !== undefined) {
-    return pickNamedBin(bin, explicitBin);
-  }
-  // Match libnpmexec get-bin-from-manifest: if every bin entry targets the same file, pick the
-  // first key; otherwise pick only the bin matching the unscoped package name.
-  const entries = Object.entries(bin);
-  const first = entries[0];
-  if (!first) {
+  if (asObjectRecord(pkg.directories)?.bin !== undefined) {
     return null;
   }
-  if (new Set(entries.map(([, path]) => path)).size === 1) {
-    return { name: first[0], relativePath: first[1] };
+  const bin = readBinMap(pkg);
+  if (bin === undefined) {
+    return null;
   }
-  return pickNamedBin(bin, unscopedPackageName(packageName));
+  // Match libnpmexec: a single target wins, otherwise use the unscoped name.
+  const name =
+    explicitBin ?? defaultBinName(bin, typeof pkg.name === "string" ? pkg.name : packageName);
+  return pickBin(bin, name);
 }
 
-function resolveBin(
-  packageDir: string,
-  bin: BinChoice,
-): Pick<NpxCacheEntry, "resolvedBin" | "nodeArgs"> | null {
+function readBinMap(pkg: Record<string, unknown>): Record<string, string> | undefined {
+  try {
+    return normalizePackageBin({ ...pkg }).bin;
+  } catch {
+    // An invalid declaration (e.g., a non-string array entry) is not launchable.
+    return undefined;
+  }
+}
+
+function pickBin(bin: Record<string, string>, name: string | undefined): BinChoice | null {
+  const relativePath =
+    name !== undefined && isBinName(name) && Object.hasOwn(bin, name) ? bin[name] : undefined;
+  return name === undefined || relativePath === undefined || relativePath === ""
+    ? null
+    : { name, relativePath };
+}
+
+function defaultBinName(bin: Record<string, string>, name: string): string | undefined {
+  return new Set(Object.values(bin)).size === 1 ? Object.keys(bin)[0] : unscopedPackageName(name);
+}
+
+function shimPaths(dir: string, name: string): string[] {
+  if (!isBinName(name)) {
+    return [];
+  }
+  const path = join(dir, name);
+  return platform() === "win32"
+    ? [`${path}.exe`, `${path}.com`, `${path}.cmd`, `${path}.bat`, path]
+    : [path];
+}
+
+function entryExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    // Broken symlinks and entries we cannot inspect are unsafe to bypass.
+    return !isMissing(error);
+  }
+}
+
+function hasBinShim(dir: string, name: string): boolean {
+  return shimPaths(dir, name).some(entryExists);
+}
+
+function resolveBin(packageDir: string, bin: BinChoice): PackageBinary | null {
+  const root = safeRealpath(packageDir);
   const path = resolve(packageDir, bin.relativePath);
-  if (platform() === "win32") {
-    return resolveWindowsBin(packageDir, bin.name, path);
-  }
-  const resolvedBin = findBinShim(packageDir, bin.name, false) ?? (existsSync(path) ? path : null);
-  return resolvedBin === null ? null : { resolvedBin, nodeArgs: readNodeArgs(resolvedBin) };
-}
-
-function resolveWindowsBin(
-  packageDir: string,
-  name: string,
-  path: string,
-): Pick<NpxCacheEntry, "resolvedBin" | "nodeArgs"> | null {
-  const entryExists = existsSync(path);
-  // Supervise native binaries and supported Node entries directly, without a cmd parent.
-  if (entryExists) {
-    if (extname(path).toLowerCase() === ".exe") {
-      return { resolvedBin: path, nodeArgs: null };
-    }
-    const nodeArgs = readNodeArgs(path);
-    if (nodeArgs !== null) {
-      return { resolvedBin: path, nodeArgs };
-    }
-  }
-  const resolvedBin =
-    findBinShim(packageDir, name, true) ??
-    (entryExists && /\.(?:com|cmd|bat)$/i.test(path) ? path : null);
-  return resolvedBin === null ? null : { resolvedBin, nodeArgs: null };
-}
-
-function findBinShim(packageDir: string, name: string, windows: boolean): string | null {
-  if (name === "") {
+  const target = safeRealpath(path);
+  if (
+    root === null ||
+    target === null ||
+    !isContained(packageDir, path) ||
+    !isContained(root, target)
+  ) {
     return null;
   }
-  const base = join(findNodeModulesDir(packageDir), ".bin", name);
-  for (const candidate of windows ? [`${base}.exe`, `${base}.cmd`] : [base]) {
-    const linked = existsSync(candidate) ? safeRealpath(candidate) : "";
-    if (linked !== "") {
-      return linked;
-    }
-  }
-  return null;
-}
-
-async function forceNpxCache(
-  packageSpec: string,
-  npmCommand: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  throwIfAborted(signal);
   try {
-    await new Promise<void>((complete, reject) => {
-      const proc = spawn(
-        npmCommand,
-        ["exec", "--yes", "--package", packageSpec, "--", "node", "-e", "1"],
-        { stdio: "ignore", windowsHide: true },
-      );
-      const timer = setTimeout(() => {
-        terminateChildProcess(proc);
-        reject(new Error("timeout"));
-      }, FORCE_CACHE_TIMEOUT_MS);
-      const abort = () => {
-        terminateChildProcess(proc);
-        reject(signal?.reason instanceof Error ? signal.reason : new Error("MCP request aborted"));
-      };
-      signal?.addEventListener("abort", abort, { once: true });
-      timer.unref();
-      proc.on("close", () => {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", abort);
-        complete();
-      });
-      proc.on("error", (err) => {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", abort);
-        reject(err);
-      });
-    });
-  } catch {
-    if (signal?.aborted === true) {
-      throwIfAborted(signal);
+    if (!statSync(target).isFile()) {
+      return null;
     }
-    // Ignore failures, resolution will fall back to original command
-  }
-  throwIfAborted(signal);
-}
-
-function unscopedPackageName(packageName: string): string {
-  if (packageName.startsWith("@")) {
-    return packageName.split("/")[1] ?? "";
-  }
-  return packageName;
-}
-
-function findCachedPackageDir(
-  cacheDir: string,
-  packageName: string,
-  exactVersion?: string,
-): string | null {
-  const npxDir = join(cacheDir, "_npx");
-  if (!existsSync(npxDir)) {
+    return validateLaunch(packageDir, bin.name, target);
+  } catch {
     return null;
   }
-
-  const packagePathParts = packageName.startsWith("@") ? packageName.split("/") : [packageName];
-
-  const candidates = readdirSync(npxDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => {
-      const full = join(npxDir, entry.name);
-      const mtime = safeStatMtime(full);
-      return { name: entry.name, mtime };
-    })
-    .sort((a, b) => b.mtime - a.mtime);
-
-  for (const entry of candidates) {
-    const pkgDir = join(npxDir, entry.name, "node_modules", ...packagePathParts);
-    const packageJsonPath = join(pkgDir, "package.json");
-    if (!existsSync(packageJsonPath)) {
-      continue;
-    }
-    if (
-      exactVersion !== undefined &&
-      exactVersion !== "" &&
-      !matchesPackageVersion(packageJsonPath, exactVersion)
-    ) {
-      continue;
-    }
-    return pkgDir;
-  }
-
-  return null;
 }
 
-function matchesPackageVersion(path: string, exactVersion: string): boolean {
+function validateLaunch(packageDir: string, name: string, target: string): PackageBinary | null {
+  const parent = dirname(packageDir);
+  const modules = (parent.split(sep).at(-1) ?? "").startsWith("@") ? dirname(parent) : parent;
+  const shims = shimPaths(join(modules, ".bin"), name);
+  // Follow symlinks, but never guess what a standalone shell/cmd wrapper executes.
+  if (shims.some((shim) => entryExists(shim) && safeRealpath(shim) !== target)) {
+    return null;
+  }
+  const nodeArgs = readNodeArgs(target);
+  if (platform() === "win32" && nodeArgs === null && !/\.(?:exe|com)$/i.test(target)) {
+    return null;
+  }
+  accessSync(target, nodeArgs === null && platform() !== "win32" ? constants.X_OK : constants.R_OK);
+  return { binPath: target, nodeArgs, binName: name, packageDir };
+}
+
+function isContained(root: string, path: string): boolean {
+  const child = relative(root, path);
+  return child !== "" && child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+}
+
+function findCachedPackageDir(npxDir: string, spec: ParsedPackageSpec): Lookup<string> {
   try {
-    const raw: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    return asObjectRecord(raw)?.version === exactVersion;
-  } catch {
-    return false;
+    const dirs = readdirSync(npxDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => ({ name: entry.name, mtime: safeStatMtime(join(npxDir, entry.name)) }))
+      .sort((a, b) => b.mtime - a.mtime);
+    for (const dir of dirs) {
+      const path = join(npxDir, dir.name, "node_modules", spec.packageName);
+      const pkg = readPackage(path);
+      if (pkg.status === "delegate") {
+        return pkg;
+      }
+      if (pkg.status === "resolved" && matchesVersion(pkg.entry, spec)) {
+        return { status: "resolved", entry: path };
+      }
+    }
+    return { status: "miss" };
+  } catch (error) {
+    return { status: isMissing(error) ? "miss" : "delegate" };
   }
-}
-
-function findNodeModulesDir(packageDir: string): string {
-  const parts = packageDir.split(sep);
-  const idx = parts.lastIndexOf("node_modules");
-  if (idx >= 0) {
-    return parts.slice(0, idx + 1).join(sep);
-  }
-  return join(packageDir, "..");
 }
 
 function readNodeArgs(binPath: string): string[] | null {
+  const fd = openSync(binPath, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
-    const fd = openSync(binPath, "r");
-    try {
-      const buf = Buffer.alloc(256);
-      const bytesRead = readSync(fd, buf, 0, buf.length, 0);
-      const text = buf.toString("utf-8", 0, bytesRead);
-      if (!text.startsWith("#!")) {
-        return [".js", ".mjs", ".cjs"].includes(extname(binPath).toLowerCase()) ? [] : null;
-      }
-      const lineEnd = text.indexOf("\n");
-      if (lineEnd === -1 && bytesRead === buf.length) {
-        return null;
-      }
-      return parseNodeShebang(text.slice(2, lineEnd === -1 ? undefined : lineEnd));
-    } finally {
-      closeSync(fd);
+    const buf = Buffer.alloc(256);
+    const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+    const text = buf.toString("utf8", 0, bytesRead);
+    if (!text.startsWith("#!")) {
+      return [".js", ".mjs", ".cjs"].includes(extname(binPath).toLowerCase()) ? [] : null;
     }
-  } catch {
-    return null;
+    const lineEnd = text.indexOf("\n");
+    if (lineEnd === -1 && bytesRead === buf.length) {
+      return null;
+    }
+    return parseNodeShebang(text.slice(2, lineEnd === -1 ? undefined : lineEnd));
+  } finally {
+    closeSync(fd);
   }
 }
 
 function parseNodeShebang(shebang: string): string[] | null {
   const [interpreter, ...words] = shebang.trim().split(/[ \t]+/);
-  // Only translate plain tokens. Leave quoting and escapes to the package shim.
   if (!words.every((word) => /^[\w./:@+=,-]+$/.test(word))) {
     return null;
   }
@@ -457,82 +493,110 @@ function parseNodeShebang(shebang: string): string[] | null {
   return /^\/(?:[\w.-]+\/)*node$/.test(interpreter ?? "") ? words : null;
 }
 
-const npmCacheDirCache = new Map<string, string | null>();
-const npmCacheDirInFlight = new Map<string, Promise<string | null>>();
-
-function readNpmCacheDir(npmCommand: string): Promise<string | null> {
+function runNpm(
+  command: string,
+  args: string[],
+  {
+    cwd,
+    env,
+    timeout,
+    capture,
+    signal,
+  }: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    timeout: number;
+    capture: boolean;
+    signal: AbortSignal | undefined;
+  },
+): Promise<string | null> {
+  throwIfAborted(signal);
   return new Promise<string | null>((complete) => {
-    let settled = false;
+    const proc = spawn(command, args, {
+      cwd,
+      env,
+      stdio: capture ? ["ignore", "pipe", "ignore"] : "ignore",
+      detached: platform() !== "win32",
+      windowsHide: true,
+    });
+    let stdout = "";
     const finish = (value: string | null) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
       complete(value);
     };
-    let proc: ChildProcess;
-    try {
-      proc = spawn(npmCommand, ["config", "get", "cache"], {
-        stdio: ["ignore", "pipe", "ignore"],
-        windowsHide: true,
-      });
-    } catch {
-      complete(null);
-      return;
-    }
-    let stdout = "";
-    const timer = setTimeout(() => {
-      terminateChildProcess(proc);
+    const stop = () => {
+      terminateChildProcess(proc, true);
+      proc.stdout?.destroy();
       finish(null);
-    }, NPM_CONFIG_TIMEOUT_MS);
+    };
+    const timer = setTimeout(stop, timeout);
     timer.unref();
-    proc.stdout?.setEncoding("utf-8");
+    signal?.addEventListener("abort", stop, { once: true });
+    proc.stdout?.setEncoding("utf8");
     proc.stdout?.on("data", (chunk: string) => {
       stdout += chunk;
+      if (stdout.length > 32_768) {
+        stop();
+      }
     });
-    proc.on("close", (code) => {
-      const path = code === 0 ? stdout.trim() : "";
-      finish(path !== "" ? path : null);
-    });
-    proc.on("error", () => {
-      finish(null);
-    });
-  });
+    proc.once("close", (code) => finish(code === 0 ? stdout.trim() : null));
+    proc.once("error", () => finish(null));
+  }).catch(() => null);
 }
 
-async function getNpmCacheDir(npmCommand: string, signal?: AbortSignal): Promise<string | null> {
-  throwIfAborted(signal);
-  if (process.env.NPM_CONFIG_CACHE !== undefined && process.env.NPM_CONFIG_CACHE !== "") {
-    return process.env.NPM_CONFIG_CACHE;
+const npmCacheDirInFlight = new Map<string, Promise<string | null>>();
+
+async function getNpmCacheDir(
+  npmCommand: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const cache = Object.entries(env).findLast(
+    ([key, value]) => /^npm_config_cache$/i.test(key) && value !== undefined && value !== "",
+  )?.[1];
+  if (cache !== undefined && isAbsolute(cache) && !cache.includes("${")) {
+    return normalizeCachePath(cwd, cache);
   }
-  const cached = npmCacheDirCache.get(npmCommand);
-  if (cached !== undefined) {
-    return cached;
+  const read = async () => {
+    const value = await runNpm(npmCommand, ["config", "get", "cache"], {
+      cwd,
+      env,
+      timeout: NPM_CONFIG_TIMEOUT_MS,
+      capture: true,
+      signal,
+    });
+    return value !== null && value !== "" && !/[\r\n\0]/.test(value)
+      ? normalizeCachePath(cwd, value)
+      : null;
+  };
+  // A cancellable request owns its process; another caller must not keep its
+  // wrapper or pipe alive. Uncancellable lookups can share the same invocation.
+  if (signal !== undefined) {
+    return read();
   }
-  let inFlight = npmCacheDirInFlight.get(npmCommand);
-  if (!inFlight) {
-    inFlight = readNpmCacheDir(npmCommand)
-      .then((value) => {
-        // Do not permanently negative-cache transient npm config failures or timeouts.
-        if (value !== null) {
-          npmCacheDirCache.set(npmCommand, value);
-        }
-        return value;
-      })
-      .finally(() => {
-        npmCacheDirInFlight.delete(npmCommand);
-      });
-    npmCacheDirInFlight.set(npmCommand, inFlight);
+  const key = createHash("sha256")
+    .update(JSON.stringify([npmCommand, cwd, env]))
+    .digest("hex");
+  let pending = npmCacheDirInFlight.get(key);
+  if (pending === undefined) {
+    pending = read().finally(() => npmCacheDirInFlight.delete(key));
+    npmCacheDirInFlight.set(key, pending);
   }
-  return abortable(inFlight, signal);
+  return pending;
 }
 
-function safeRealpath(path: string): string {
+function normalizeCachePath(cwd: string, value: string): string {
+  const path = resolve(cwd, value);
+  return safeRealpath(path) ?? path;
+}
+
+function safeRealpath(path: string): string | null {
   try {
-    return realpathSync(path);
+    return realpathSync.native(path);
   } catch {
-    return "";
+    return null;
   }
 }
 

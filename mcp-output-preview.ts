@@ -27,9 +27,7 @@ export function truncatedOutput({
   const notice = formatTruncationNotice(stats, target);
   const previewBudget = reserveBudget(maxBytes, maxLines, notice);
   // Preserve a partial final line within the byte budget; Pi then enforces the line budget.
-  const byteHead = new StringDecoder("utf8").write(
-    Buffer.from(text, "utf8").subarray(0, previewBudget.maxBytes),
-  );
+  const byteHead = utf8Head(text, previewBudget.maxBytes);
   const head = truncateHead(byteHead, previewBudget).content;
   const finalText = head === "" ? notice : `${head}\n\n${notice}`;
   const finalStats = textStats(finalText);
@@ -104,7 +102,20 @@ function formatTruncationNotice(
 }
 
 export function textStats(text: string): { bytes: number; lines: number } {
-  return { bytes: byteLength(text), lines: text.length === 0 ? 0 : text.split("\n").length };
+  let lines = text.length === 0 ? 0 : 1;
+  for (let pos = text.indexOf("\n"); pos !== -1; pos = text.indexOf("\n", pos + 1)) {
+    lines++;
+  }
+  return { bytes: byteLength(text), lines };
+}
+
+/** Slice before encoding: no UTF-8 code point needs fewer bytes than UTF-16 units. */
+export function utf8Head(text: string, maxBytes: number): string {
+  let end = Math.min(text.length, maxBytes);
+  if (end < text.length && (text.codePointAt(end - 1) ?? 0) > 0xffff) {
+    end++;
+  }
+  return new StringDecoder("utf8").write(Buffer.from(text.slice(0, end)).subarray(0, maxBytes));
 }
 
 export function byteLength(text: string): number {
