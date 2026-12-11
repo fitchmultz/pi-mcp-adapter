@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.10 - 2026-12-11
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Remove redundant Pi version assertion from manifest test (#350) ([c6dc88a](https://github.com/fitchmultz/pi-mcp-adapter/commit/c6dc88a3d70d317ed0a59dc5d5672c77c2375ef8))
+
+### What's Changed
+
+- Remove redundant Pi version assertion from manifest test by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/350
+- fix: honor npm local precedence/PATH/args, harden process-group termination, and stream large MCP output retention safely by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/351
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.9...v9.0.10
+
 ## 9.0.9 - 2026-12-11
 
 <!-- npm-release:unreleased:start -->
