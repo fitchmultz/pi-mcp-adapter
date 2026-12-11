@@ -19,7 +19,7 @@ import type {
   ImportKind,
 } from "./config-types.ts";
 import type { ServerProvenance } from "./types.ts";
-import { isConfigObject, isServerEntry, isImportKind } from "./config-validation.ts";
+import { isConfigObject, isServerEntry } from "./config-validation.ts";
 import { mergeOpenCodeConfigs, mapOpenCodeEntry } from "./config-opencode.ts";
 import { writeTerminalWarn } from "./logger.ts";
 
@@ -174,10 +174,6 @@ export function readValidatedConfigWithDiagnostics(
   }
 }
 
-export function readValidatedConfig(path: string, label: string): McpConfig | null {
-  return readValidatedConfigWithDiagnostics(path, label).config;
-}
-
 export interface LoadedSourceConfig {
   readonly config: McpConfig;
   readonly replacedServers?: ReadonlySet<string>;
@@ -260,15 +256,6 @@ export function readConfigSourceWithDiagnostics(
     return { loaded: null, errors };
   }
   return { loaded: applySourceConfigTransforms(source, config, errors), errors };
-}
-
-export function readConfigSource(
-  source: ConfigSourceSpec,
-  cwd: string,
-  existingServers?: Readonly<Record<string, ServerEntry>>,
-  nativePolicies?: ReadonlyMap<string, NativeServerPolicy>,
-): LoadedSourceConfig | null {
-  return readConfigSourceWithDiagnostics(source, cwd, existingServers, nativePolicies).loaded;
 }
 
 function importedServers(config: Record<string, unknown>, kind: ImportKind): unknown {
@@ -381,21 +368,6 @@ export function extractImportedServers(
 function mapImportedEntry(raw: unknown, kind: ImportKind): ServerEntry | undefined {
   const entry = kind === "codex" && isConfigObject(raw) ? mapCodexEntry(raw) : raw;
   return isServerEntry(entry) ? entry : undefined;
-}
-
-export function addDiscoveredHostProvenance(
-  provenance: Map<string, ServerProvenance>,
-  userPath: string,
-  cwd: string,
-): void {
-  for (const imported of importedServerSources(
-    Object.keys(IMPORT_PATHS).filter(isImportKind),
-    cwd,
-  )) {
-    for (const name of imported.names) {
-      provenance.set(name, { path: userPath, kind: "import", importKind: imported.importKind });
-    }
-  }
 }
 
 export function addSourceServerProvenance(
