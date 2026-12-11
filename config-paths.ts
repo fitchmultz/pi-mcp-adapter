@@ -5,8 +5,6 @@ import { getAdapterPath, getAgentPath } from "./agent-dir.ts";
 import type { ImportKind } from "./config-types.ts";
 import type { ConfigSourceSpec } from "./config-contracts.ts";
 
-export const GENERIC_GLOBAL_CONFIG_PATH = join(homedir(), ".config", "mcp", "mcp.json");
-
 export function getGenericGlobalConfigPath(): string {
   return join(homedir(), ".config", "mcp", "mcp.json");
 }

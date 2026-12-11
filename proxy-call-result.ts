@@ -60,15 +60,6 @@ export function expectedParametersHint(schema: ToolMetadata["inputSchema"]): str
   return schema ? `\n\nExpected parameters:\n${formatSchema(schema)}` : "";
 }
 
-export function inputValidationHint(
-  schema: ToolMetadata["inputSchema"],
-  diagnostic: string,
-): string {
-  return schema && INPUT_VALIDATION.test(diagnostic.trimStart())
-    ? expectedParametersHint(schema)
-    : "";
-}
-
 export async function guardGenericCallFailure(options: {
   message: string;
   stderrTail: string;

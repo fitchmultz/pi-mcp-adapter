@@ -40,11 +40,6 @@ export function loadOnboardingState(): McpOnboardingState {
   }
 }
 
-export function saveOnboardingState(state: McpOnboardingState): void {
-  const path = getOnboardingStatePath();
-  withStorageLock(`${path}.lock.sqlite`, () => writeOnboardingState(path, state));
-}
-
 function writeOnboardingState(path: string, state: McpOnboardingState): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmpPath = `${path}.${process.pid}.tmp`;

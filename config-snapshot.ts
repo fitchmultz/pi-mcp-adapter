@@ -149,14 +149,6 @@ function partitionConfigSources(input: {
   return { allSources, filteredSources, excludedReasons };
 }
 
-export function getFilteredConfigSources(
-  overridePath: string | undefined,
-  cwd: string,
-  options: LoadMcpConfigOptions = {},
-): ConfigSourceSpec[] {
-  return partitionConfigSources({ overridePath, cwd, loadOptions: options }).filteredSources;
-}
-
 function deduplicateConfigErrors(
   errors: readonly McpConfigValidationError[],
 ): McpConfigValidationError[] {
