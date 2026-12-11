@@ -183,10 +183,9 @@ function relocateRootSchema(schema: Record<string, unknown>): {
 }
 
 /**
- * CallToolResult output schema for every direct and deferred MCP tool, matching
- * `@earendil-works/pi-mcp`'s `createMcpResultSchema` on `fitchmultz/pi`. Kept inline because
- * `@earendil-works/pi-mcp` is not a host-provided extension module (`VIRTUAL_MODULES`) and
- * published `@earendil-works/pi-mcp@1.9.1` does not yet hoist root `$id` or preserve nested `$id`
+ * CallToolResult output schema for every direct and deferred MCP tool, matching Fitch Pi's
+ * `createMcpResultSchema`. The published `@earendil-works/pi-mcp` helper only rewrites local
+ * JSON Pointer references; the adapter also hoists the root `$id` and preserves nested `$id`
  * resource boundaries.
  */
 export function nativeMcpOutputSchema(
