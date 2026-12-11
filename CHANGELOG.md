@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.9 - 2026-12-11
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- chore: upgrade Pi and pi-mcp dependencies to 1.9.1 (PEA-244) (#349) ([f5ee139](https://github.com/fitchmultz/pi-mcp-adapter/commit/f5ee139d38465015c59501be2d19bb093e361f41))
+
+### What's Changed
+
+- chore: upgrade Pi devDependencies to 1.9.1 by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/349
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.8...v9.0.9
+
 ## 9.0.8 - 2026-12-10
 
 <!-- npm-release:unreleased:start -->
