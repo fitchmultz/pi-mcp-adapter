@@ -1,6 +1,6 @@
 // MCP protocol content to model-visible content.
 import { isDeepStrictEqual } from "node:util";
-import type { McpContent, ContentBlock } from "./types.ts";
+import type { ContentBlock } from "./types.ts";
 import { formatMcpPayloadFile, type McpPayloadFile } from "./mcp-output-guard.ts";
 import { classifyResourceBlob } from "./mcp-output-media.ts";
 import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
@@ -81,11 +81,6 @@ function renderContent(value: unknown): ContentBlock {
       const rendered: unknown = JSON.stringify(value);
       return { type: "text", text: typeof rendered === "string" ? rendered : String(value) };
   }
-}
-
-/** Transform MCP content types to Pi content blocks. */
-export function transformMcpContent(content: McpContent[]): ContentBlock[] {
-  return content.map(renderContent);
 }
 
 function hasVisibleContent(blocks: readonly ContentBlock[]): boolean {
