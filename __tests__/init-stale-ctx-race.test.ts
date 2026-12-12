@@ -49,6 +49,34 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
     expect(state.manager.getConnection("demo")).toBeUndefined();
   });
 
+  it("abandons /mcp status blocked on previous-session cleanup before discovery starts", async () => {
+    const runtime = new McpHostRuntime(host.api, { config: { mcpServers: {} } });
+    runtime.install();
+    await host.runner.emit({ type: "session_start", reason: "startup" });
+    const previous = requireValue(runtime.owner);
+    const cleanup = Promise.withResolvers<undefined>();
+    previous.addCleanup(() => cleanup.promise);
+    const replacement = host.runner.emit({ type: "session_start", reason: "new" });
+    await expect.poll(() => previous.signal.aborted).toBe(true);
+    const owner = requireValue(runtime.owner);
+    const waiting = vi.spyOn(runtime, "syncWorkingDirectory");
+    const command = requireValue(host.runner.getCommand("mcp")).handler(
+      "status",
+      host.runner.createCommandContext(),
+    );
+    try {
+      await expect.poll(() => waiting.mock.calls.length).toBe(1);
+      expect(owner.isActive()).toBe(true);
+      expect(runtime.initPromise).toBeNull();
+      host.runner.invalidate();
+    } finally {
+      cleanup.resolve(undefined);
+    }
+    await Promise.all([replacement, command]);
+    expect(owner.isActive()).toBe(false);
+    expect(host.ui.notify).not.toHaveBeenCalled();
+  });
+
   it("retires a pending direct-tool session without publishing tools or footer updates", async () => {
     const wire = await host.wire();
     wire.delay("tools/list");

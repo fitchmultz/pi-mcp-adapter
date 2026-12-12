@@ -827,6 +827,9 @@ export class McpHostRuntime implements McpAdapterHost {
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
     }
+    if (!isPiRuntimeActive(this.pi)) {
+      return null;
+    }
     if (!this.services) {
       if (ctx.hasUI) {
         ctx.ui.notify("MCP not initialized", "error");
