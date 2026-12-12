@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.13 - 2026-12-12
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- chore: sync Pi and pi-mcp dependencies to 1.10.0 (PEA-246) (#355) ([8ac4b0c](https://github.com/fitchmultz/pi-mcp-adapter/commit/8ac4b0cee12493e841f1f3432b6a1ddbd10db280))
+
+### What's Changed
+
+- Sync Pi and pi-mcp dependencies to 1.10.0 (PEA-246) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/355
+- Remove the unused MCP content transform by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/356
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.12...v9.0.13
+
 ## 9.0.12 - 2026-12-11
 
 <!-- npm-release:unreleased:start -->
