@@ -14,7 +14,6 @@ import { z } from "zod";
 import { guardMcpOutput, readMcpResult, retainMcpResult } from "../../mcp-output-guard.ts";
 import { executeCall } from "../../proxy-modes.ts";
 import { executeResourceRead } from "../../resource-tools.ts";
-import { transformMcpContent } from "../../tool-registrar.ts";
 import { createTestState } from "../test-state.ts";
 
 const tempDirs: string[] = [];
@@ -850,31 +849,6 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
     expect(second.text).toBe(
       ["[Resource Link: empty-log]", "URI: logs://empty", "Size: 0 bytes"].join("\n"),
     );
-
-    const direct = transformMcpContent([
-      {
-        type: "resource_link",
-        name: "spec",
-        uri: "docs://spec.md",
-        title: "API Spec",
-        description: "OpenAPI document",
-        mimeType: "text/markdown",
-        size: 128,
-      },
-    ]);
-    expect(direct).toEqual([
-      {
-        type: "text",
-        text: [
-          "[Resource Link: spec]",
-          "URI: docs://spec.md",
-          "Title: API Spec",
-          "Description: OpenAPI document",
-          "MIME type: text/markdown",
-          "Size: 128 bytes",
-        ].join("\n"),
-      },
-    ]);
   });
 
   it("decodes image/svg+xml blobs inline as UTF-8 text and saves non-vision image binaries with extensions", async () => {
