@@ -28,6 +28,7 @@ import {
 import { McpHostCommands } from "./host-commands.ts";
 import {
   isBuiltinMcpActive,
+  isPiRuntimeActive,
   withResolvedExecutionCwd,
   type LiveServerToggleResult,
   type McpAdapterHost,
@@ -743,6 +744,10 @@ export class McpHostRuntime implements McpAdapterHost {
     if (startGeneration !== this.startGeneration) {
       return { initialization: undefined };
     }
+    if (!isPiRuntimeActive(this.pi)) {
+      await this.shutdown();
+      return { initialization: undefined };
+    }
     services.workingSession.restoreBranch(ctx, {
       pi: this.pi,
       serverForTool: services.toolLoader.serverForTool,
@@ -770,6 +775,7 @@ export class McpHostRuntime implements McpAdapterHost {
       sessionStartEvent,
       previousState,
       isCurrentStart: () => startGeneration === this.startGeneration,
+      onInvalidated: () => this.shutdown(),
       getSnapshot: () => this.snapshotRuntime(),
       applyPatch: (patch) => this.applyBootstrapPatch(patch),
       syncCachedPrompts: (config, cacheEnabled) =>
@@ -820,6 +826,9 @@ export class McpHostRuntime implements McpAdapterHost {
     const resolvedCtx = this.resolveContextCwd(ctx);
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
+    }
+    if (!isPiRuntimeActive(this.pi)) {
+      return null;
     }
     if (!this.services) {
       if (ctx.hasUI) {

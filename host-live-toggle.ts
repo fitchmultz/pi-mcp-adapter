@@ -20,7 +20,11 @@ import * as MetadataCacheMod from "./metadata-cache.ts";
 import * as RuntimeOwnerMod from "./runtime-owner.ts";
 import * as ToolLoaderMod from "./tool-loader.ts";
 import * as UiSessionEventsMod from "./ui-session-events.ts";
-import type { LiveServerToggleResult, McpAdapterHost } from "./host-contract.ts";
+import {
+  isPiRuntimeActive,
+  type LiveServerToggleResult,
+  type McpAdapterHost,
+} from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type McpAdapterOptions, type McpConfig } from "./types.ts";
 import type { ServerEntry } from "./config-types.ts";
@@ -29,7 +33,6 @@ import type { HostSession } from "./host-session.ts";
 import type { MetadataCache } from "./metadata-cache.ts";
 import {
   buildHostInitOptions,
-  shouldAwaitDirectToolBootstrap,
   stopRejectedInitialization,
   stopStaleInitState,
   type HostReconcileCoordinator,
@@ -294,8 +297,9 @@ export async function rejectHostInitialization(input: {
   await stopRejectedInitialization(owner, oauthRuntime);
 }
 
-export function launchHostInitialization(input: {
+function launchHostInitialization(input: {
   pi: ExtensionAPI;
+  onInvalidated: () => Promise<void>;
   init: typeof Init;
   ctx: ExtensionContext;
   owner: McpRuntimeOwner;
@@ -332,6 +336,10 @@ export function launchHostInitialization(input: {
   session.initialize(generation, promise);
   return promise
     .then(async (state) => {
+      if (session.currentOwner === owner && !isPiRuntimeActive(input.pi)) {
+        await input.onInvalidated();
+        return;
+      }
       if (!session.owns(owner, generation)) {
         await stopStaleInitState(state, init.flushMetadataCache);
         return;
@@ -369,42 +377,6 @@ export function launchHostInitialization(input: {
     );
 }
 
-export async function launchAndMaybeAwaitHostInitialization(input: {
-  pi: ExtensionAPI;
-  init: typeof Init;
-  ctx: ExtensionContext;
-  owner: McpRuntimeOwner;
-  session: HostSession;
-  oauthRuntime: McpOAuthRuntime;
-  runtimeConfig: McpConfig;
-  configPath: string | undefined;
-  programmaticConfig: boolean;
-  options: McpAdapterOptions;
-  generation: number;
-  isFrozen: () => boolean;
-  markFrozen: () => void;
-  syncPrompts: () => void;
-  syncSkills: (state: McpExtensionState) => void;
-  syncTools: () => void;
-  syncDeferred?: () => void;
-  reloadedSkills?: ReloadedServerSkills | undefined;
-  envRaw: string | undefined;
-  envDirectToolOverride: string[] | undefined;
-  cache: MetadataCache | null;
-}): Promise<void> {
-  const initialization = launchHostInitialization(input);
-  if (
-    shouldAwaitDirectToolBootstrap({
-      envRaw: input.envRaw,
-      envDirectToolOverride: input.envDirectToolOverride,
-      config: input.runtimeConfig,
-      cache: input.cache,
-    })
-  ) {
-    await initialization;
-  }
-}
-
 export interface LoadedHostModules {
   readonly config: typeof ConfigMod;
   readonly metadataCache: typeof MetadataCacheMod;
@@ -415,7 +387,6 @@ export interface LoadedHostModules {
     readonly createHostServices: typeof createHostServices;
     readonly runLiveSessionReconcile: typeof runLiveSessionReconcile;
     readonly applyLiveServerDisabledToggle: typeof applyLiveServerDisabledToggle;
-    readonly launchHostInitialization: typeof launchHostInitialization;
   };
   readonly stateCleanup: typeof HostStateCleanupMod;
   readonly hostSession: typeof HostSessionMod;
@@ -440,7 +411,6 @@ export function loadHostModules(): Promise<LoadedHostModules> {
       createHostServices,
       runLiveSessionReconcile,
       applyLiveServerDisabledToggle,
-      launchHostInitialization,
     },
     stateCleanup: HostStateCleanupMod,
     hostSession: HostSessionMod,
@@ -643,6 +613,7 @@ export interface HostBootstrapContext {
   readonly session: HostSession;
   readonly modules: LoadedHostModules;
   readonly isCurrentStart: () => boolean;
+  readonly onInvalidated: () => Promise<void>;
   readonly getSnapshot: () => {
     readonly config: McpConfig;
     readonly configPath: string | undefined;
@@ -728,6 +699,10 @@ async function runOwnedBootstrap(input: {
   if (!host.isCurrentStart() || !session.owns(owner, generation)) {
     return { initialization: undefined };
   }
+  if (!isPiRuntimeActive(host.pi)) {
+    await host.onInvalidated();
+    return { initialization: undefined };
+  }
   const resolved = resolveBootstrapConfig({
     modules,
     pi: host.pi,
@@ -755,6 +730,7 @@ async function runOwnedBootstrap(input: {
     return { initialization: undefined };
   }
   const initialization = launchHostInitialization({
+    onInvalidated: host.onInvalidated,
     init: modules.init,
     ctx,
     owner,

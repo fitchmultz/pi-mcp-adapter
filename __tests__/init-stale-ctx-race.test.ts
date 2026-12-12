@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createActivationFixture } from "./fixtures/strict-activation-boundaries.ts";
+import { McpHostRuntime } from "../host-runtime.ts";
 import { McpServerManager } from "../server-manager.ts";
 import { requireValue } from "./fixtures/extension-lifecycle.ts";
 
@@ -42,6 +43,86 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
       toolMetadata: new Map([["demo", [expect.objectContaining({ originalName: "echo" })]]]),
     });
     expect(wire.methods).toContain("tools/list");
+    expect(host.ui.notify).not.toHaveBeenCalled();
+    const state = await pending;
+    expect(state.owner.isActive()).toBe(false);
+    expect(state.manager.getConnection("demo")).toBeUndefined();
+  });
+
+  it("abandons /mcp status blocked on previous-session cleanup before discovery starts", async () => {
+    const runtime = new McpHostRuntime(host.api, { config: { mcpServers: {} } });
+    runtime.install();
+    await host.runner.emit({ type: "session_start", reason: "startup" });
+    const previous = requireValue(runtime.owner);
+    const cleanup = Promise.withResolvers<undefined>();
+    previous.addCleanup(() => cleanup.promise);
+    const replacement = host.runner.emit({ type: "session_start", reason: "new" });
+    await expect.poll(() => previous.signal.aborted).toBe(true);
+    const owner = requireValue(runtime.owner);
+    const waiting = vi.spyOn(runtime, "syncWorkingDirectory");
+    const command = requireValue(host.runner.getCommand("mcp")).handler(
+      "status",
+      host.runner.createCommandContext(),
+    );
+    try {
+      await expect.poll(() => waiting.mock.calls.length).toBe(1);
+      expect(owner.isActive()).toBe(true);
+      expect(runtime.initPromise).toBeNull();
+      host.runner.invalidate();
+    } finally {
+      cleanup.resolve(undefined);
+    }
+    await Promise.all([replacement, command]);
+    expect(owner.isActive()).toBe(false);
+    expect(host.ui.notify).not.toHaveBeenCalled();
+  });
+
+  it("retires a pending direct-tool session without publishing tools or footer updates", async () => {
+    const wire = await host.wire();
+    wire.delay("tools/list");
+    const runtime = new McpHostRuntime(host.api, {
+      config: {
+        mcpServers: { demo: { ...wire.definition, directTools: true } },
+        settings: { mcpFooterStatus: "off" },
+      },
+    });
+    runtime.install();
+    const onError = vi.fn<Parameters<typeof host.runner.onError>[0]>();
+    host.runner.onError(onError);
+    const pending = host.runner.emit({ type: "session_start", reason: "startup" });
+    await expect.poll(wire.started).toBe(true);
+    const owner = requireValue(runtime.owner);
+    const waiting = vi.spyOn(runtime, "ensureCommandState");
+    const command = requireValue(host.runner.getCommand("mcp")).handler(
+      "status",
+      host.runner.createCommandContext(),
+    );
+    await expect.poll(() => waiting.mock.calls.length).toBe(1);
+    const register = vi.spyOn(host.api, "registerTool");
+    host.runner.invalidate("runner replaced");
+    wire.release();
+    await Promise.all([pending, command]);
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+    expect(host.ui.notify).not.toHaveBeenCalled();
+    expect(host.ui.setStatus).not.toHaveBeenCalled();
+    expect(owner.isActive()).toBe(false);
+    expect(runtime.state).toBeNull();
+    expect(runtime.initPromise).toBeNull();
+  });
+
+  it("propagates the same UI failure from a live runner", async () => {
+    const wire = await host.wire();
+    const failure = new Error("unexpected ui failure");
+    host.ui.notify.mockImplementationOnce(() => {
+      throw failure;
+    });
+    await expect(
+      host.initialize({
+        config: { mcpServers: { demo: { ...wire.definition, lifecycle: "eager" } } },
+      }),
+    ).rejects.toBe(failure);
   });
 });
 

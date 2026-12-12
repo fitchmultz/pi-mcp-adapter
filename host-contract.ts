@@ -63,6 +63,18 @@ const MCP_COMMAND_NAME_PATTERN = /^mcp(?::\d+)?$/;
 export const RESOLVE_EXECUTION_CWD_EVENT = "pi-change-working-dir:resolve-execution-cwd";
 const executionCwdSnapshot = Symbol("executionCwdSnapshot");
 
+/** A runner can be invalidated without session_shutdown (e.g. SDK session.dispose()).
+ * On both Pi hosts getFlag only checks the runtime and reads local maps. Probe that
+ * guard, not a captured ctx getter or UI call: live UI errors must still propagate. */
+export function isPiRuntimeActive(pi: ExtensionAPI): boolean {
+  try {
+    pi.getFlag("mcp-config");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function parseExecutionCwdResult(result: unknown, defaultCwd: string): string {
   const reply = asObjectRecord(result);
   const error = reply?.error;

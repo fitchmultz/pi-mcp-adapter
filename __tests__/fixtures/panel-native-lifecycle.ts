@@ -273,7 +273,9 @@ try {
   assert.equal(disposed, 7);
   console.log("NATIVE_PANEL_LIFECYCLE_PASS");
 } finally {
-  mode.stop();
+  // Official Pi stops synchronously; Fitch Pi drains the UI asynchronously.
+  const stopMode: () => void | Promise<void> = mode.stop.bind(mode);
+  await stopMode();
   await state.owner.stop();
   await manager.closeAll();
   await runtime.dispose();

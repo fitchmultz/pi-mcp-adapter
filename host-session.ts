@@ -199,10 +199,12 @@ export class HostSession {
     if (!this.state && pending) {
       try {
         const initialized = await pending;
-        owner?.throwIfInactive();
+        if (!this.isLiveOwner(owner)) {
+          return null;
+        }
         this.adopt(initialized);
       } catch (error) {
-        if (ctx.hasUI) {
+        if (this.isLiveOwner(owner) && ctx.hasUI) {
           ctx.ui.notify(
             `MCP initialization failed: ${error instanceof Error ? error.message : String(error)}`,
             "error",

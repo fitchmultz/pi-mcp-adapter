@@ -374,7 +374,7 @@ describe("cache read/merge/write exclusion", () => {
       const connected = await connectStartupServers(
         state,
         Object.entries(state.config.mcpServers),
-        { initial: undefined, runtime: undefined },
+        { initial: undefined, runtime: undefined, isCurrent: state.owner.isActive },
       );
       expect([...connected]).toEqual(["first", "last"]);
       expect(state.failureMessages.get("broken")).toBeDefined();
