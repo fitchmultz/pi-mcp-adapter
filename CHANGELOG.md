@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.14 - 2026-12-12
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Stop MCP startup when its Pi session is disposed (#357) ([2c9c2ad](https://github.com/fitchmultz/pi-mcp-adapter/commit/2c9c2ad22165afb0881fc99907071dc138d5a1b0))
+
+### What's Changed
+
+- Stop MCP startup when its Pi session is disposed by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/357
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.13...v9.0.14
+
 ## 9.0.13 - 2026-12-12
 
 <!-- npm-release:unreleased:start -->
