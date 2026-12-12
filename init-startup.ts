@@ -37,6 +37,12 @@ import {
 import type { ServerConnection } from "./server-manager.ts";
 
 type ServerEntry = [string, ServerDefinition];
+export interface McpStartup {
+  readonly initial: AbortSignal | undefined;
+  readonly runtime: AbortSignal | undefined;
+  readonly isCurrent: () => boolean;
+}
+
 type StartupResult = {
   name: string;
   definition: ServerDefinition;
@@ -140,9 +146,13 @@ export function restoreCachedMetadata(
 async function connectStartup(
   state: McpExtensionState,
   entry: ServerEntry,
-  runtimeSignal?: AbortSignal,
+  startup: McpStartup,
 ): Promise<StartupResult> {
   const [name, definition] = entry;
+  if (!startup.isCurrent()) {
+    return { name, definition, connection: null, error: null };
+  }
+  const runtimeSignal = startup.runtime;
   try {
     const connection = await state.manager.connect(name, definition, runtimeSignal);
     if (connection.status === "needs-auth") {
@@ -174,13 +184,13 @@ function acceptStartupResult(
   state: McpExtensionState,
   result: StartupResult,
   cache: MetadataCacheUpdates,
-  initialSignal: AbortSignal | undefined,
+  startup: McpStartup,
 ): void {
   const { name, connection, error } = result;
   const { owner, ui } = state;
   owner.throwIfInactive();
   if (error !== null || !connection) {
-    if (initialSignal?.aborted === true) {
+    if (startup.initial?.aborted === true || !startup.isCurrent()) {
       return;
     }
     reportStartupFailure(state, result, cache);
@@ -190,7 +200,7 @@ function acceptStartupResult(
   collectMetadataCacheUpdate(state, name, cache);
   notifyToolMetadataUpdated(state, name, "startup");
   markKeepAliveAfterConnect(state, name);
-  if (failedToolCount > 0 && ui) {
+  if (failedToolCount > 0 && ui && startup.isCurrent()) {
     cache.save(state);
     ui.notify(`MCP: ${name} - ${failedToolCount} tools skipped`, "warning");
   }
@@ -199,7 +209,7 @@ function acceptStartupResult(
 export async function connectStartupServers(
   state: McpExtensionState,
   startupServers: ServerEntry[],
-  signals: { initial: AbortSignal | undefined; runtime: AbortSignal | undefined },
+  startup: McpStartup,
 ): Promise<Set<string>> {
   if (state.ui && startupServers.length > 0) {
     state.ui.setStatus(
@@ -208,13 +218,13 @@ export async function connectStartupServers(
     );
   }
   const results = await parallelLimit(startupServers, MAX_CONCURRENT_SERVER_CONNECTS, (entry) =>
-    connectStartup(state, entry, signals.runtime),
+    connectStartup(state, entry, startup),
   );
   state.owner.throwIfInactive();
   const cache = getMetadataCacheUpdates(state);
   try {
     for (const result of results) {
-      acceptStartupResult(state, result, cache, signals.initial);
+      acceptStartupResult(state, result, cache, startup);
     }
   } finally {
     cache.save(state);
@@ -223,7 +233,7 @@ export async function connectStartupServers(
   const failedCount = results.filter(
     (result) => result.error !== null && result.error.length > 0,
   ).length;
-  if (state.ui && connected.length > 0) {
+  if (state.ui && connected.length > 0 && startup.isCurrent()) {
     const count =
       failedCount > 0 ? `${connected.length}/${startupServers.length}` : String(connected.length);
     state.ui.notify(`MCP: ${count} servers connected (${totalToolCount(state)} tools)`, "info");
@@ -234,9 +244,10 @@ export async function connectStartupServers(
 export async function bootstrapDirectTools(
   state: McpExtensionState,
   includeServer: (name: string) => boolean,
-  runtimeSignal?: AbortSignal,
+  startup: McpStartup,
 ): Promise<void> {
   const { config, manager, owner, ui } = state;
+  const runtimeSignal = startup.runtime;
   const envDirect = process.env.MCP_DIRECT_TOOLS;
   if (envDirect !== "__none__") {
     const currentCache = loadMetadataCache(state.metadataCacheEnabled);
@@ -255,6 +266,9 @@ export async function bootstrapDirectTools(
         missingCacheServers,
         MAX_CONCURRENT_SERVER_CONNECTS,
         async (name) => {
+          if (!startup.isCurrent()) {
+            return { name, ok: false };
+          }
           try {
             const definition = config.mcpServers[name];
             if (!definition) {
@@ -289,7 +303,7 @@ export async function bootstrapDirectTools(
       );
       const bootstrapped = bootstrapResults.filter((r) => r.ok).map((r) => r.name);
       owner.throwIfInactive();
-      if (bootstrapped.length > 0 && ui) {
+      if (bootstrapped.length > 0 && ui && startup.isCurrent()) {
         ui.notify(`MCP: tools discovered for ${bootstrapped.join(", ")}`, "info");
       }
     }
