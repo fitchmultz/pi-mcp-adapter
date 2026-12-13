@@ -19,6 +19,7 @@ const reportSchema = z.object({
   afterCallSdkModules: z.array(z.string()),
   startupZodModules: z.array(z.string()),
   afterCallZodModules: z.array(z.string()),
+  npmResolverModules: z.array(z.string()),
   eventsBeforeCall: z.array(z.unknown()),
   eventsAfterCall: z.array(z.unknown()),
   call: z.object({
@@ -37,8 +38,8 @@ afterEach(async () => {
 
 // The parent may import the SDK transitively while calculating cache hashes. Only
 // the fresh native Pi child is measured: Vitest's module graph is not the runtime.
-describe("cached lazy MCP startup through native Pi", () => {
-  it("loads the source extension and cached surfaces without the SDK, then connects on the first stdio call", async () => {
+describe.each(["index.ts", "dist/index.js"])("native Pi lazy startup: %s", (entry) => {
+  it("loads cached surfaces without the SDK, then connects on the first stdio call", async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-mcp-lazy-startup-"));
     roots.push(root);
     const agentDir = join(root, "agent");
@@ -82,7 +83,9 @@ describe("cached lazy MCP startup through native Pi", () => {
             name: "dashboard",
             description: `Cached UI tool from ${name}`,
             inputSchema: { type: "object", properties: {} },
-            _meta: { ui: { resourceUri: `ui://${name}/dashboard`, visibility: ["model", "app"] } },
+            _meta: {
+              ui: { resourceUri: `ui://${name}/dashboard`, visibility: ["model", "app"] },
+            },
           },
         ],
         resources: [
@@ -115,7 +118,7 @@ describe("cached lazy MCP startup through native Pi", () => {
       PI_CODING_AGENT_DIR: agentDir,
       MCP_CHILD_CONFIG: configPath,
       MCP_CHILD_PROJECT_DIR: projectDir,
-      MCP_CHILD_ADAPTER_PATH: resolve("index.ts"),
+      MCP_CHILD_ADAPTER_PATH: resolve(entry),
       MCP_STARTUP_FIXTURE_EVENTS: eventsPath,
     };
     delete env.MCP_DIRECT_TOOLS;
@@ -187,5 +190,6 @@ describe("cached lazy MCP startup through native Pi", () => {
     // Keep these last so the baseline also exercises the real first-call boundary.
     expect(report.startupSdkModules).toEqual([]);
     expect(report.startupZodModules).toEqual([]);
+    expect(report.npmResolverModules).toEqual([]);
   }, 70_000);
 });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire, registerHooks } from "node:module";
 import { join, resolve } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type { ExtensionError } from "@earendil-works/pi-coding-agent";
 
 // Synchronous hooks observe native ESM and CommonJS loads. Pi's source loader
@@ -63,15 +64,11 @@ const loader = new sdk.DefaultResourceLoader({
   additionalExtensionPaths: [adapterPath],
 });
 await loader.reload();
-assert.deepEqual(
-  loader.getExtensions().errors,
-  [],
-  "Source extension must load in the actual Pi loader",
-);
+assert.deepEqual(loader.getExtensions().errors, [], "Extension must load in the actual Pi loader");
 const sourceLoaded = loader
   .getExtensions()
   .extensions.some((extension) => resolve(extension.path) === resolve(adapterPath));
-assert(sourceLoaded, "Pi must load the source entrypoint, not an existing dist build");
+assert(sourceLoaded, "Pi must load the requested entrypoint");
 const modelRuntime = await sdk.ModelRuntime.create({
   authPath: join(agentDir, "auth.json"),
   modelsPath: null,
@@ -90,22 +87,36 @@ const { session } = await sdk.createAgentSession({
 const errors: ExtensionError[] = [];
 try {
   session.extensionRunner.setFlagValue("mcp-config", configPath);
-  await session.bindExtensions({
-    mode: "print",
-    onError: (error) => errors.push(error),
-  });
-  // Startup initialization is intentionally background work. Wait for its actual
-  // status event, not a guessed delay or a mock initializeMcp completion.
-  const deadline = Date.now() + 10_000;
-  while (!statuses.some(hasAllServers)) {
+  // Observe the catalog from an event-loop turn, as pending input would.
+  // A microtask-only bootstrap goes straight from no tools to initialized.
+  const observeStartup = async () => {
+    const deadline = Date.now() + 10_000;
+    let sawCachedTool = false;
+    while (!statuses.some(hasAllServers)) {
+      assert(
+        Date.now() < deadline,
+        `Timed out waiting for native MCP startup: ${JSON.stringify(errors)}`,
+      );
+      await nextTurn();
+      if (
+        !statuses.some(hasAllServers) &&
+        session.extensionRunner.getToolDefinition("mcp__lazy00__echo")
+      ) {
+        sawCachedTool = true;
+      }
+    }
     assert(
-      Date.now() < deadline,
-      `Timed out waiting for native MCP startup: ${JSON.stringify(errors)}`,
+      sawCachedTool,
+      "Pi must get an input turn between cached registration and initialization",
     );
-    await new Promise<void>((complete) => {
-      setTimeout(complete, 10);
-    });
-  }
+  };
+  await Promise.all([
+    session.bindExtensions({
+      mode: "print",
+      onError: (error) => errors.push(error),
+    }),
+    observeStartup(),
+  ]);
   const tools = session.extensionRunner.getAllRegisteredTools().map(({ definition }) => ({
     name: definition.name,
     description: definition.description,
@@ -144,6 +155,9 @@ try {
       afterCallSdkModules: sdkModules(),
       startupZodModules,
       afterCallZodModules: zodModules(),
+      npmResolverModules: loadedModules(
+        /[/\\](?:npx-resolver\.(?:ts|js)|npm-normalize-package-bin[/\\])/,
+      ),
       eventsBeforeCall,
       eventsAfterCall: await readEvents(eventsPath),
       call,

@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -401,7 +402,9 @@ export interface LoadedHostModules {
 }
 
 export function loadHostModules(): Promise<LoadedHostModules> {
-  return Promise.resolve({
+  // Native imports link synchronously. Drain pending terminal input before
+  // starting the next phase, while callers still await the same startup.
+  return nextTurn({
     config: ConfigMod,
     metadataCache: MetadataCacheMod,
     runtimeOwner: RuntimeOwnerMod,
@@ -696,11 +699,20 @@ async function runOwnedBootstrap(input: {
     oauthRuntime: snap.oauthRuntime,
     flush: modules.init.flushMetadataCache,
   });
-  if (!host.isCurrentStart() || !session.owns(owner, generation)) {
-    return { initialization: undefined };
-  }
-  if (!isPiRuntimeActive(host.pi)) {
-    await host.onInvalidated();
+  // Let the TUI drain input between pinning command modules, registering
+  // cached tools and connecting servers. Recheck ownership after each yield.
+  const resume = async () => {
+    await nextTurn();
+    if (!host.isCurrentStart() || !session.owns(owner, generation)) {
+      return false;
+    }
+    if (!isPiRuntimeActive(host.pi)) {
+      await host.onInvalidated();
+      return false;
+    }
+    return true;
+  };
+  if (!(await resume())) {
     return { initialization: undefined };
   }
   const resolved = resolveBootstrapConfig({
@@ -726,7 +738,7 @@ async function runOwnedBootstrap(input: {
   if (!resolved.directToolsFrozen) {
     host.syncCatalog(resolved.config, resolved.loaded);
   }
-  if (!host.isCurrentStart() || !session.owns(owner, generation)) {
+  if (!(await resume())) {
     return { initialization: undefined };
   }
   const initialization = launchHostInitialization({

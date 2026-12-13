@@ -6,8 +6,7 @@ import type { Stream } from "node:stream";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ServerConnection } from "./server-connection.ts";
 import type { ServerDefinition } from "./types.ts";
-import { parseInvocation } from "./npx-invocation.ts";
-import { resolveNpxBinary } from "./npx-resolver.ts";
+import { classifyNpxCommand, parseInvocation } from "./npx-invocation.ts";
 import {
   interpolateSecretExpression,
   isCommandSecret,
@@ -609,6 +608,11 @@ export async function resolveStdioCommand(
     env?: NodeJS.ProcessEnv;
   },
 ): Promise<{ command: string; args: string[]; binDirectories?: string[] }> {
+  throwIfAborted(options.signal);
+  if (classifyNpxCommand(command) === null) {
+    return { command, args };
+  }
+  const { resolveNpxBinary } = await import("./npx-resolver.ts");
   const resolved = await resolveNpxBinary(command, args, options.signal, options);
   throwIfAborted(options.signal);
   if (!resolved) {
