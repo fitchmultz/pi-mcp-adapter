@@ -63,15 +63,11 @@ const loader = new sdk.DefaultResourceLoader({
   additionalExtensionPaths: [adapterPath],
 });
 await loader.reload();
-assert.deepEqual(
-  loader.getExtensions().errors,
-  [],
-  "Source extension must load in the actual Pi loader",
-);
+assert.deepEqual(loader.getExtensions().errors, [], "Extension must load in the actual Pi loader");
 const sourceLoaded = loader
   .getExtensions()
   .extensions.some((extension) => resolve(extension.path) === resolve(adapterPath));
-assert(sourceLoaded, "Pi must load the source entrypoint, not an existing dist build");
+assert(sourceLoaded, "Pi must load the requested entrypoint");
 const modelRuntime = await sdk.ModelRuntime.create({
   authPath: join(agentDir, "auth.json"),
   modelsPath: null,
@@ -144,6 +140,9 @@ try {
       afterCallSdkModules: sdkModules(),
       startupZodModules,
       afterCallZodModules: zodModules(),
+      npmResolverModules: loadedModules(
+        /[/\\](?:npx-resolver\.(?:ts|js)|npm-normalize-package-bin[/\\])/,
+      ),
       eventsBeforeCall,
       eventsAfterCall: await readEvents(eventsPath),
       call,
