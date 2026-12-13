@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Purpose: Produce the compiled runtime files that the Pi extension manifest loads.
- * Responsibilities: Emit declarations and split ESM bundles into staging, copy runtime assets (including the committed browser
+ * Responsibilities: Run TypeScript emit into staging, copy runtime assets (including the committed browser
  * bridge bundle) that modules resolve as dist-relative siblings, then atomically swap it into dist/
  * so a failed TypeScript emit never destroys a previously working dist.
  * Usage: `npm run build`; also invoked by scripts/prepare.mjs during install lifecycles.
@@ -10,13 +10,12 @@
 
 import { execFile as execFileCallback } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, rename, rm } from "node:fs/promises";
+import { copyFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { build } from "esbuild";
 
 const execFile = promisify(execFileCallback);
 const RM_OPTIONS = { force: true, maxRetries: 5, recursive: true, retryDelay: 100 };
@@ -85,37 +84,16 @@ async function reapStrandedStaging(cwd) {
   }
 }
 
-/** @param {string} stagingDir */
-async function bundleRuntime(stagingDir) {
-  // Keep native import() boundaries and one instance of shared state across the
-  // extension, SDK and CLI. Dependencies (including Pi's peers) stay external.
-  const options = /** @satisfies {import("esbuild").BuildOptions} */ ({
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    target: "node24",
-    packages: "external",
-    splitting: true,
-    outdir: stagingDir,
-  });
-  // An in-place update must not strand a running session's first import of a
-  // deferred module. Give every dynamic entry its stable source name too.
-  const { metafile } = await build({
-    ...options,
-    entryPoints: ["index.ts", "public-runtime.ts", "public-types.ts", "config-file.ts"],
-    write: false,
-    metafile: true,
-  });
-  const entryPoints = Object.values(metafile.outputs).flatMap((file) => file.entryPoint ?? []);
-  await build({ ...options, entryPoints });
-}
-
-/** @param {string} cwd @param {string} stagingDir */
+/**
+ * @param {string} cwd
+ * @param {string} stagingDir
+ * @returns {Promise<void>}
+ */
 async function compileToStaging(cwd, stagingDir) {
   try {
     const { stderr, stdout } = await execFile(
       process.execPath,
-      [tscPath, "-p", "tsconfig.build.json", "--emitDeclarationOnly", "--outDir", stagingDir],
+      [tscPath, "-p", "tsconfig.build.json", "--outDir", stagingDir],
       { cwd, maxBuffer: 10 * 1024 * 1024 },
     );
     if (stdout !== "") {
@@ -124,12 +102,6 @@ async function compileToStaging(cwd, stagingDir) {
     if (stderr !== "") {
       process.stderr.write(stderr);
     }
-    await bundleRuntime(stagingDir);
-    await mkdir(join(stagingDir, "docs"), { recursive: true });
-    await copyFile(
-      join(cwd, "docs/client-metadata.json"),
-      join(stagingDir, "docs/client-metadata.json"),
-    );
     for (const asset of RUNTIME_ASSETS) {
       await copyFile(join(cwd, asset), join(stagingDir, asset));
     }
