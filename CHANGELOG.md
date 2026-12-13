@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.15 - 2026-12-13
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Keep typing responsive while MCP tools load (MCP-233) (#358) ([7bde538](https://github.com/fitchmultz/pi-mcp-adapter/commit/7bde538469572dbfac90d196392bbcbe4707e282))
+
+### What's Changed
+
+- Keep typing responsive while MCP tools load (MCP-233) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/358
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.14...v9.0.15
+
 ## 9.0.14 - 2026-12-12
 
 <!-- npm-release:unreleased:start -->
