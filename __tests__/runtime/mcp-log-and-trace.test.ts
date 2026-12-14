@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -145,8 +145,50 @@ describe("MCP server logging (mcp.log) and trace telemetry (mcp-trace)", () => {
     expect(contents).toContain("[chatty] info backlog-line-0");
     expect(contents).not.toContain("[chatty] info backlog-line-19");
     expect(contents).toMatch(
-      /\[mcp-log\] warning dropped \d+ log messages \(stream backpressure\)/,
+      /\[mcp-log\] warning dropped \d+ log messages \(backpressure or line size limit\)/,
     );
+  });
+
+  it("drops oversized individual log records before writing or rotating", async () => {
+    const agentDir = await makeTempDir("pi-mcp-log-oversized-");
+    const logPath = join(agentDir, "mcp.log");
+    const writer = new McpServerLog(logPath, 512, undefined, 128);
+
+    const oversizedPayload = "x".repeat(400);
+    writer.enqueue("huge", { level: "info", data: oversizedPayload });
+    writer.enqueue("ok", { level: "info", data: "small-line" });
+    await writer.close();
+
+    expect(existsSync(`${logPath}.1`)).toBe(false);
+    const contents = await readFile(logPath, "utf8");
+    expect(contents).not.toContain(oversizedPayload);
+    expect(contents).toContain("[ok] info small-line");
+    expect(contents).toContain(
+      "[mcp-log] warning dropped 1 log message (backpressure or line size limit)",
+    );
+  });
+
+  it("reopens mcp.log when another session rotates it to mcp.log.1", async () => {
+    const agentDir = await makeTempDir("pi-mcp-log-external-rotate-");
+    const logPath = join(agentDir, "mcp.log");
+    const writer = new McpServerLog(logPath);
+
+    writer.enqueue("session-1", { level: "info", data: "before-external-rotate" });
+    await writer.flush();
+
+    // Simulate a second session rotating mcp.log to mcp.log.1 and creating a fresh mcp.log.
+    renameSync(logPath, `${logPath}.1`);
+    writeFileSync(logPath, "2026-01-01T00:00:00.000Z [session-2] info after-rotate\n");
+
+    writer.enqueue("session-1", { level: "info", data: "after-external-rotate" });
+    await writer.close();
+
+    const rotated = await readFile(`${logPath}.1`, "utf8");
+    const active = await readFile(logPath, "utf8");
+    expect(rotated).toContain("[session-1] info before-external-rotate");
+    expect(rotated).not.toContain("after-external-rotate");
+    expect(active).toContain("[session-2] info after-rotate");
+    expect(active).toContain("[session-1] info after-external-rotate");
   });
 
   it("measures real RPC round-trip durationMs, propagates relatedRequestId, and keeps string IDs", async () => {

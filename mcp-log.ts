@@ -1,10 +1,19 @@
 /**
  * Log messages MCP servers send with `notifications/message`, appended to `mcp.log` in the agent
- * directory via a single append-mode WriteStream. Excess lines arriving under stream backpressure
- * or during rotation are dropped best-effort and reported with a count once drained. The file
- * rotates to `mcp.log.1` once it grows past `MAX_MCP_LOG_BYTES`.
+ * directory via an append-mode WriteStream. Oversized records and excess lines arriving under
+ * stream backpressure or during rotation are dropped best-effort and reported with a count. The
+ * stream reopens if another process rotates `mcp.log` to `mcp.log.1` once it grows past
+ * `MAX_MCP_LOG_BYTES`.
  */
-import { createWriteStream, mkdirSync, renameSync, statSync, type WriteStream } from "node:fs";
+import {
+  createWriteStream,
+  fstatSync,
+  mkdirSync,
+  renameSync,
+  statSync,
+  type BigIntStats,
+  type WriteStream,
+} from "node:fs";
 import { rename, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { inspect } from "node:util";
@@ -12,6 +21,8 @@ import { getAgentPath } from "./agent-dir.ts";
 
 // Matches Pi's builtin:mcp MAX_LOG_BYTES (5 MiB) for <agentDir>/mcp.log.
 export const MAX_MCP_LOG_BYTES = 5 * 1024 * 1024;
+// Cap individual log records so a single notification cannot bypass WriteStream backpressure.
+export const MAX_MCP_LOG_LINE_BYTES = 256 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -86,6 +97,10 @@ function closeStream(stream: WriteStream): Promise<void> {
   });
 }
 
+function fileIdentity(info: BigIntStats): string {
+  return `${info.dev}:${info.ino}`;
+}
+
 export function getDefaultMcpLogPath(): string {
   return getAgentPath("mcp.log");
 }
@@ -106,18 +121,27 @@ export class McpServerLog {
   private readonly logPath: string;
   private readonly maxBytes: number;
   private readonly highWaterMark: number | undefined;
+  private readonly maxLineBytes: number;
   private stream: WriteStream | undefined;
+  private streamIdentity: string | undefined;
   private size = 0;
   private droppedLines = 0;
   private rotating: Promise<void> | undefined;
 
-  constructor(logPath: string, maxBytes = MAX_MCP_LOG_BYTES, highWaterMark?: number) {
+  constructor(
+    logPath: string,
+    maxBytes = MAX_MCP_LOG_BYTES,
+    highWaterMark?: number,
+    maxLineBytes = MAX_MCP_LOG_LINE_BYTES,
+  ) {
     this.logPath = logPath;
     this.maxBytes = Number.isFinite(maxBytes) && maxBytes >= 0 ? maxBytes : MAX_MCP_LOG_BYTES;
     this.highWaterMark =
       highWaterMark !== undefined && Number.isFinite(highWaterMark) && highWaterMark > 0
         ? highWaterMark
         : undefined;
+    this.maxLineBytes =
+      Number.isFinite(maxLineBytes) && maxLineBytes > 0 ? maxLineBytes : MAX_MCP_LOG_LINE_BYTES;
   }
 
   get path(): string {
@@ -130,7 +154,11 @@ export class McpServerLog {
       return;
     }
     const line = formatMcpLogMessage(server, params, now);
-    if (this.stream && this.size > this.maxBytes) {
+    if (Buffer.byteLength(line) > this.maxLineBytes) {
+      this.droppedLines += 1;
+      return;
+    }
+    if (this.stream && (this.size > this.maxBytes || this.isStreamStale())) {
       this.startRotation(line);
       return;
     }
@@ -143,6 +171,7 @@ export class McpServerLog {
 
   async flush(): Promise<void> {
     await this.waitForRotation();
+    this.flushPendingDroppedNotice();
     const stream = this.stream;
     if (!stream || stream.destroyed) {
       return;
@@ -158,16 +187,35 @@ export class McpServerLog {
 
   async close(): Promise<void> {
     await this.waitForRotation();
+    this.flushPendingDroppedNotice();
     const stream = this.stream;
-    this.stream = undefined;
-    this.size = 0;
+    this.clearStreamState();
     if (!stream) {
       return;
     }
-    if (!stream.destroyed && this.droppedLines > 0) {
+    await closeStream(stream);
+  }
+
+  private clearStreamState(): void {
+    this.stream = undefined;
+    this.streamIdentity = undefined;
+    this.size = 0;
+  }
+
+  private flushPendingDroppedNotice(): void {
+    if (this.droppedLines === 0) {
+      return;
+    }
+    const stream = this.ensureStream();
+    if (stream && !stream.destroyed) {
       this.writePayload(stream, this.takeDroppedPrefix(new Date()));
     }
-    await closeStream(stream);
+  }
+
+  private isStreamStale(): boolean {
+    return (
+      this.streamIdentity !== undefined && this.currentPathIdentitySync() !== this.streamIdentity
+    );
   }
 
   private async waitForRotation(): Promise<void> {
@@ -193,21 +241,35 @@ export class McpServerLog {
       });
       this.size = size;
       this.stream = stream;
-      stream.on("drain", () => {
-        if (this.stream === stream && this.droppedLines > 0 && this.rotating === undefined) {
-          this.writePayload(stream, this.takeDroppedPrefix(new Date()));
-        }
-      });
-      stream.on("error", () => {
-        if (this.stream === stream) {
-          this.stream = undefined;
-          this.size = 0;
-        }
-      });
+      this.streamIdentity = undefined;
+      this.attachStreamListeners(stream);
       return stream;
     } catch {
       return undefined;
     }
+  }
+
+  private attachStreamListeners(stream: WriteStream): void {
+    stream.on("open", (fd) => {
+      if (this.stream !== stream) {
+        return;
+      }
+      try {
+        this.streamIdentity = fileIdentity(fstatSync(fd, { bigint: true }));
+      } catch {
+        this.streamIdentity = undefined;
+      }
+    });
+    stream.on("drain", () => {
+      if (this.stream === stream && this.droppedLines > 0 && this.rotating === undefined) {
+        this.writePayload(stream, this.takeDroppedPrefix(new Date()));
+      }
+    });
+    stream.on("error", () => {
+      if (this.stream === stream) {
+        this.clearStreamState();
+      }
+    });
   }
 
   private writePayload(stream: WriteStream, payload: string): void {
@@ -219,8 +281,7 @@ export class McpServerLog {
       this.size += Buffer.byteLength(payload);
     } catch {
       if (this.stream === stream) {
-        this.stream = undefined;
-        this.size = 0;
+        this.clearStreamState();
       }
     }
   }
@@ -232,12 +293,12 @@ export class McpServerLog {
     const dropped = this.droppedLines;
     this.droppedLines = 0;
     const noun = dropped === 1 ? "message" : "messages";
-    return `${now.toISOString()} [mcp-log] warning dropped ${dropped} log ${noun} (stream backpressure)\n`;
+    return `${now.toISOString()} [mcp-log] warning dropped ${dropped} log ${noun} (backpressure or line size limit)\n`;
   }
 
   private startRotation(nextLine: string): void {
     const previous = this.stream;
-    this.stream = undefined;
+    this.clearStreamState();
     const task = this.rotate(previous, nextLine).finally(() => {
       if (this.rotating === task) {
         this.rotating = undefined;
@@ -261,6 +322,14 @@ export class McpServerLog {
       }
     } catch {
       // Logging is best effort and must never disrupt MCP traffic.
+    }
+  }
+
+  private currentPathIdentitySync(): string | undefined {
+    try {
+      return fileIdentity(statSync(this.logPath, { bigint: true }));
+    } catch {
+      return undefined;
     }
   }
 
