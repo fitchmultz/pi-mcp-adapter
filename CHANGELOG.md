@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.21 - 2026-12-14
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- refactor: simplify async cache lock defaults, WriteStream mcp.log, and metadata snapshots (#364) ([6aee4a2](https://github.com/fitchmultz/pi-mcp-adapter/commit/6aee4a2ad6d179528b398ae7709a16033091a370))
+
+### What's Changed
+
+- refactor: simplify async cache lock defaults, WriteStream mcp.log, and metadata snapshots by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/364
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.20...v9.0.21
+
 ## 9.0.20 - 2026-12-14
 
 <!-- npm-release:unreleased:start -->
