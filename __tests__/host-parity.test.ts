@@ -1833,7 +1833,7 @@ describe("Pi host parity (MCP-212)", () => {
             demo: {
               configHash: computeServerHash(definition),
               cachedAt: cache === "expired" ? Date.now() - CACHE_MAX_AGE_MS - 1 : Date.now(),
-              tools: [{ name: "probe" }, { name: "advance" }],
+              tools: [{ name: "probe" }, { name: "advance" }, { name: "hidden" }],
               resources: [],
             },
           },
@@ -1842,11 +1842,16 @@ describe("Pi host parity (MCP-212)", () => {
       const name = "mcp__demo__probe";
       const sessionManager = SessionManager.inMemory(project);
       const advance = "mcp__demo__advance";
+      const returning = "mcp__demo__hidden";
       sessionManager.appendMessage({
         role: "system",
         content: "",
         timestamp: 1,
-        toolsRemoved: lifecycle === "lazy" ? [{ name }, { name: advance }] : [{ name }],
+        toolsRemoved: [
+          { name },
+          { name: returning },
+          ...(lifecycle === "lazy" ? [{ name: advance }] : []),
+        ],
       });
       const host = await createLifecycleHost();
       const runtime = new McpHostRuntime(host.api, {
@@ -1867,13 +1872,23 @@ describe("Pi host parity (MCP-212)", () => {
         expect(exposure()).toBe(lifecycle === "lazy" ? "deferred" : "direct");
         expect(host.api.getActiveTools()).not.toContain(name);
         if (lifecycle === "lazy") {
-          // Explicitly re-pin only advance while both schemas are still unverified.
+          // Explicitly re-pin advance and hidden before their schemas are verified.
           selectPins(["probe"]);
           selectPins(true);
           await host.tool("mcp").execute("connect", { action: "connect", server: "demo" });
         }
         expect(host.api.getActiveTools()).toContain(advance);
         expect(exposure()).toBe("direct");
+        expect(host.api.getActiveTools()).not.toContain(name);
+        expect(host.api.getActiveTools()).not.toContain(returning);
+
+        // The first live catalog omits hidden. The next one offers it again.
+        writeFileSync(join(root, "phase"), "1");
+        await host.command("mcp").handler("reconnect demo", { cwd: project, sessionManager });
+        expect(host.api.getAllTools().find((tool) => tool.name === returning)?.exposure).toBe(
+          "direct",
+        );
+        expect(host.api.getActiveTools().includes(returning)).toBe(lifecycle === "lazy");
         expect(host.api.getActiveTools()).not.toContain(name);
 
         selectPins(false);

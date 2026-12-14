@@ -30,7 +30,7 @@ type Exposure =
   | {
       kind: "withdrawn";
       pinned: boolean;
-      /** Whether the pin re-activates when it returns: active when it left, or still selected. */
+      /** Whether the pin was active, explicitly requested, or selected on the new branch. */
       resumes: boolean;
     };
 
@@ -107,6 +107,17 @@ function gainsPin(existing: Registration | undefined): boolean {
 function hadPin(existing: Registration | undefined): boolean {
   const exposure = existing?.exposure;
   return exposure?.kind === "withdrawn" ? exposure.pinned : exposure?.kind === "pinned";
+}
+
+function withdrawnExposure(
+  exposure: Exclude<Exposure, { kind: "withdrawn" }>,
+  active: boolean,
+): Exposure {
+  return {
+    kind: "withdrawn",
+    pinned: exposure.kind === "pinned" || exposure.kind === "pending",
+    resumes: active || (exposure.kind === "pending" && exposure.gained),
+  };
 }
 
 /**
@@ -301,11 +312,10 @@ class Loader implements ToolLoader {
       ) {
         continue;
       }
-      registration.exposure = {
-        kind: "withdrawn",
-        pinned: registration.exposure.kind === "pinned" || registration.exposure.kind === "pending",
-        resumes: active.has(registration.name),
-      };
+      registration.exposure = withdrawnExposure(
+        registration.exposure,
+        active.has(registration.name),
+      );
       this.hideRegistration(registration);
     }
   }
