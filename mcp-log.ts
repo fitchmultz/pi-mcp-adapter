@@ -7,7 +7,7 @@
 import { appendFile, mkdir, rename, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Writable } from "node:stream";
-import { inspect } from "node:util";
+import { callbackify, inspect } from "node:util";
 import { getAgentPath } from "./agent-dir.ts";
 
 // Matches Pi's builtin:mcp MAX_LOG_BYTES (5 MiB) for <agentDir>/mcp.log.
@@ -206,14 +206,14 @@ export class McpServerLog {
     if (this.stream && !this.stream.destroyed) {
       return this.stream;
     }
+    const appendBatch = callbackify((payload: Buffer) => this.appendBatchAsync(payload));
     const stream = new Writable({
       highWaterMark: this.highWaterMark,
       write: (chunk, _encoding, callback) => {
-        this.dispatchBatch(toBuffer(chunk), callback);
+        appendBatch(toBuffer(chunk), callback);
       },
       writev: (chunks, callback) => {
-        const payload = Buffer.concat(chunks.map(({ chunk }) => toBuffer(chunk)));
-        this.dispatchBatch(payload, callback);
+        appendBatch(Buffer.concat(chunks.map(({ chunk }) => toBuffer(chunk))), callback);
       },
     });
     stream.on("drain", () => {
@@ -228,20 +228,6 @@ export class McpServerLog {
     });
     this.stream = stream;
     return stream;
-  }
-
-  private dispatchBatch(payload: Buffer, done: () => void): void {
-    this.runWriteBatch(payload, done).catch(() => {
-      // Logging is best effort and must never disrupt MCP traffic.
-    });
-  }
-
-  private async runWriteBatch(payload: Buffer, done: () => void): Promise<void> {
-    try {
-      await this.appendBatchAsync(payload);
-    } finally {
-      done();
-    }
   }
 
   private takeDroppedPrefix(now: Date): string {
