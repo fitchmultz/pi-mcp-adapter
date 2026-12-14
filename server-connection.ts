@@ -37,6 +37,8 @@ export interface ServerConnection {
   instructions?: string;
   /** Cached SDK protocol-era verdict for Streamable HTTP reconnects. */
   priorDiscovery?: CachedPriorDiscovery;
+  /** Monotonic revision bumped on initial discovery, list_changed refreshes, skill refreshes, or definition updates. */
+  catalogRevision?: number;
   lastUsedAt: number;
   status: "connected" | "closed" | "needs-auth";
   /** Whether this connection was constructed with the native OAuth provider. */

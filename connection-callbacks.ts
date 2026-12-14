@@ -35,6 +35,30 @@ const LOGGING_MESSAGE_PARAMS_SCHEMA = {
   },
 };
 
+function buildPublishedCatalogPatch(
+  catalogs: ConnectionCatalogs,
+): Partial<ServerConnection> | null {
+  const patch: Partial<ServerConnection> = {};
+  const tools = catalogs.tools();
+  if (tools !== undefined) {
+    patch.tools = tools;
+  }
+  const resources = catalogs.resources();
+  if (resources !== undefined) {
+    patch.resources = resources;
+  }
+  const resourceTemplates = catalogs.resourceTemplates();
+  if (resourceTemplates !== undefined) {
+    patch.resourceTemplates = resourceTemplates;
+  }
+  const prompts = catalogs.prompts();
+  if (prompts !== undefined) {
+    patch.prompts = prompts;
+    patch.promptDiscoveryFailed = false;
+  }
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
 export class ConnectionCallbacks {
   samplingConfig: ServerSamplingConfig | undefined;
   elicitationConfig: ServerElicitationConfig | undefined;
@@ -71,16 +95,13 @@ export class ConnectionCallbacks {
   /** Adopt native accepted catalogs before the connection becomes visible. */
   publish(connection: ServerConnection): void {
     const catalogs = this.catalogs.get(connection.client);
-    const tools = catalogs?.tools();
-    const resources = catalogs?.resources();
-    const resourceTemplates = catalogs?.resourceTemplates();
-    const prompts = catalogs?.prompts();
-    Object.assign(connection, {
-      ...(tools === undefined ? {} : { tools }),
-      ...(resources === undefined ? {} : { resources }),
-      ...(resourceTemplates === undefined ? {} : { resourceTemplates }),
-      ...(prompts === undefined ? {} : { prompts, promptDiscoveryFailed: false }),
-    });
+    if (!catalogs) {
+      return;
+    }
+    const patch = buildPublishedCatalogPatch(catalogs);
+    if (patch) {
+      Object.assign(connection, patch, { catalogRevision: (connection.catalogRevision ?? 0) + 1 });
+    }
   }
 
   clearServer(name: string): void {
@@ -186,6 +207,7 @@ export class ConnectionCallbacks {
             verifiedSkillBundles: result.skills,
           }
         : {}),
+      catalogRevision: (connection.catalogRevision ?? 0) + 1,
     });
     this.metadataListChangedListener?.(serverName, "skills-refresh");
   }
@@ -330,6 +352,7 @@ export class ConnectionCallbacks {
       return;
     }
     connection.tools = tools;
+    connection.catalogRevision = (connection.catalogRevision ?? 0) + 1;
     this.metadataListChangedListener?.(serverName, "tools-list-changed");
   }
 
@@ -348,6 +371,7 @@ export class ConnectionCallbacks {
     }
     connection.prompts = prompts;
     connection.promptDiscoveryFailed = false;
+    connection.catalogRevision = (connection.catalogRevision ?? 0) + 1;
     this.metadataListChangedListener?.(serverName, "prompts-list-changed");
   }
 
@@ -434,6 +458,7 @@ export class ConnectionCallbacks {
     }
     connection.resourceTemplates = templates;
     connection.resourceTemplatesStale = false;
+    connection.catalogRevision = (connection.catalogRevision ?? 0) + 1;
     this.metadataListChangedListener?.(serverName, "resources-list-changed");
   }
 
@@ -554,7 +579,7 @@ export class ConnectionCallbacks {
       "notifications/message",
       { params: LOGGING_MESSAGE_PARAMS_SCHEMA },
       (params) => {
-        this.getServerLog().write(serverName, params);
+        this.getServerLog().enqueue(serverName, params);
       },
     );
   }

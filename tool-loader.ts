@@ -1,3 +1,5 @@
+import { hash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -6,11 +8,19 @@ import type {
   ToolInfo,
 } from "@earendil-works/pi-coding-agent";
 import type { MetadataCache } from "./metadata-cache.ts";
+import type { McpExtensionState } from "./state.ts";
 import { applyResolvedToolName, getBaseToolName } from "./tool-metadata.ts";
-import type { DirectToolSpec, McpConfig, ToolMetadata } from "./types.ts";
+import {
+  isServerDisabled,
+  type DirectToolSpec,
+  type McpConfig,
+  type ToolMetadata,
+} from "./types.ts";
 import {
   catalogDefinition,
+  catalogNamespace,
   collectCatalog,
+  hiddenCatalogDefinition,
   resolveCatalogNames,
   type CatalogTool,
   type LoaderDependencies,
@@ -37,11 +47,24 @@ type Exposure =
 
 type Registration = {
   server: string;
+  originalName: string;
   name: string;
   fingerprint: string;
-  definition: ReturnType<typeof catalogDefinition>;
   exposure: Exposure;
 };
+
+interface ServerRegistrationContext {
+  readonly instructions: string | undefined;
+  readonly instructionsHash: string;
+  readonly namespace: NonNullable<ToolDefinition["namespace"]>;
+}
+
+interface RegisterPassContext {
+  readonly cache: MetadataCache | null;
+  readonly claimedNames: ReadonlySet<string>;
+  readonly active: ReadonlySet<string>;
+  readonly servers: Map<string, ServerRegistrationContext>;
+}
 
 interface ToolLoader {
   sync: (
@@ -58,6 +81,14 @@ interface ToolLoader {
   settlePins: () => void;
   /** Server name owning a registered MCP tool name, if known. */
   serverForTool: (name: string) => string | undefined;
+  /** Cached set of `mcp_<server>` namespaces with deferred or codemode registrations. */
+  codemodeNamespaces: () => ReadonlySet<string>;
+  /** Whether Pi's `codemode` tool exposes `reachesTools` in this runtime. */
+  isCodemodeReachable: () => boolean;
+  /** Write resolved disambiguated tool names into `state.toolMetadata`. */
+  syncMetadataNames: () => void;
+  /** True when the last `sync()` already registered the exact catalog currently in `state`. */
+  isSyncedWithState: (state: McpExtensionState) => boolean;
 }
 
 type DeferredBranchManager = {
@@ -163,6 +194,15 @@ class Loader implements ToolLoader {
   private readonly settled = new Set<string>();
   private readonly settledDiscoverers = new Set<string>();
   private warnedCodemodeUnavailable = false;
+  private codemodeReachable = false;
+  private cachedCodemodeNamespaces: ReadonlySet<string> | undefined;
+  private lastSyncSnapshot:
+    | {
+        readonly config: McpConfig;
+        readonly serverTools: ReadonlyMap<string, readonly ToolMetadata[]>;
+        readonly serverInstructions: ReadonlyMap<string, string | undefined>;
+      }
+    | undefined;
   private pendingPinServers = new Set<string>();
   private readonly fingerprints = new WeakMap<
     ToolMetadata,
@@ -170,7 +210,7 @@ class Loader implements ToolLoader {
       server: string;
       name: string;
       description: string | undefined;
-      instructions: string | undefined;
+      instructionsHash: string;
       exposure: CatalogTool["exposure"];
       value: string;
     }
@@ -185,11 +225,14 @@ class Loader implements ToolLoader {
     if (this.toolToServer.get(registration.name) !== registration.server) {
       return;
     }
-    const hidden: ToolDefinition<
-      ReturnType<typeof catalogDefinition>["parameters"],
-      Record<string, unknown>
-    > = { ...registration.definition, exposure: "hidden" };
-    this.pi.registerTool(hidden);
+    this.pi.registerTool(
+      hiddenCatalogDefinition(
+        registration.name,
+        registration.server,
+        registration.originalName,
+        this.dependencies,
+      ),
+    );
     this.toolToServer.delete(registration.name);
   }
 
@@ -215,19 +258,38 @@ class Loader implements ToolLoader {
     );
   }
 
+  private serverRegistrationContext(
+    item: CatalogTool,
+    pass: RegisterPassContext,
+  ): ServerRegistrationContext {
+    const serverName = item.spec.serverName;
+    const existing = pass.servers.get(serverName);
+    if (existing) {
+      return existing;
+    }
+    const instructions = this.instructionsFor(serverName, pass.cache);
+    const instructionsHash = instructions === undefined ? "" : hash("sha256", instructions, "hex");
+    const namespace = catalogNamespace(serverName, item.description, instructions);
+    const created: ServerRegistrationContext = {
+      instructions,
+      instructionsHash,
+      namespace,
+    };
+    pass.servers.set(serverName, created);
+    return created;
+  }
+
   /**
    * Reports a pin the tool lost, which Pi keeps active across re-registration, or one it gained or
    * regained active after withdrawal, which activates like a new pin within the session.
    */
   private register(
     item: CatalogTool,
-    cache: MetadataCache | null,
-    claimedNames: ReadonlySet<string>,
-    active: ReadonlySet<string>,
+    pass: RegisterPassContext,
   ): { lost?: string; gained?: string } {
-    const { spec, selection, name, exposure } = item;
-    const instructions = this.instructionsFor(spec.serverName, cache);
-    const fingerprint = this.fingerprint(item, instructions);
+    const { selection, name, exposure } = item;
+    const serverCtx = this.serverRegistrationContext(item, pass);
+    const fingerprint = this.fingerprint(item, serverCtx.instructionsHash);
     const id = key(selection);
     const existing = this.registered.get(id);
     if (existing?.fingerprint === fingerprint && existing.exposure.kind !== "withdrawn") {
@@ -235,21 +297,27 @@ class Loader implements ToolLoader {
     }
     const retired =
       existing !== undefined && existing.name !== name
-        ? this.retireRenamed(existing, claimedNames, active)
+        ? this.retireRenamed(existing, pass.claimedNames, pass.active)
         : undefined;
-    const definition = catalogDefinition(item, instructions, this.dependencies);
+    const definition = catalogDefinition(
+      item,
+      serverCtx.instructions,
+      this.dependencies,
+      serverCtx.namespace,
+    );
     this.pi.registerTool(definition);
     this.ownedToolNames.add(name);
     this.registered.set(id, {
       server: selection.server,
+      originalName: selection.tool,
       name,
       fingerprint,
-      definition,
       exposure:
         exposure === "pending"
           ? { kind: exposure, gained: gainsPin(existing) }
           : { kind: exposure },
     });
+    this.cachedCodemodeNamespaces = undefined;
     this.toolToServer.set(name, selection.server);
     return this.pinTransition(existing, exposure === "pinned", name, retired);
   }
@@ -330,27 +398,32 @@ class Loader implements ToolLoader {
         registration.exposure,
         active.has(registration.name),
       );
+      this.cachedCodemodeNamespaces = undefined;
       this.hideRegistration(registration);
     }
   }
 
-  private fingerprint(item: CatalogTool, instructions: string | undefined): string {
+  private fingerprint(item: CatalogTool, instructionsHash: string): string {
     const { spec, source, name, exposure, description } = item;
     const previous = Object.isFrozen(source) ? this.fingerprints.get(source) : undefined;
     const fingerprint =
       previous?.server === spec.serverName &&
       previous.name === name &&
       previous.description === description &&
-      previous.instructions === instructions &&
+      previous.instructionsHash === instructionsHash &&
       previous.exposure === exposure
         ? previous.value
-        : JSON.stringify({ spec, name, description, instructions, exposure });
+        : hash(
+            "sha256",
+            JSON.stringify({ spec, name, description, instructionsHash, exposure }),
+            "hex",
+          );
     if (Object.isFrozen(source)) {
       this.fingerprints.set(source, {
         server: spec.serverName,
         name,
         description,
-        instructions,
+        instructionsHash,
         exposure,
         value: fingerprint,
       });
@@ -382,7 +455,7 @@ class Loader implements ToolLoader {
    * Write resolved public tool names back into `state.toolMetadata` so gateway search, describe,
    * and call match the exact names registered with Pi (and refresh MiniSearch via array replacement).
    */
-  private syncMetadataNames(): void {
+  syncMetadataNames: ToolLoader["syncMetadataNames"] = () => {
     const state = this.dependencies.getState();
     if (!state) {
       return;
@@ -393,7 +466,7 @@ class Loader implements ToolLoader {
         state.toolMetadata.set(server, updated);
       }
     }
-  }
+  };
 
   private rewriteServerMetadata(server: string, tools: ToolMetadata[]): ToolMetadata[] | undefined {
     let changed = false;
@@ -467,9 +540,15 @@ class Loader implements ToolLoader {
         firstVerified.add(server);
       }
     }
+    const pass: RegisterPassContext = {
+      cache,
+      claimedNames: claimed,
+      active,
+      servers: new Map(),
+    };
     for (const item of resolved) {
       if (this.updatesFrozenCatalog(item, firstVerified, active)) {
-        const change = this.register(item, cache, claimed, active);
+        const change = this.register(item, pass);
         if (change.lost !== undefined) {
           lost.add(change.lost);
         }
@@ -497,7 +576,7 @@ class Loader implements ToolLoader {
   };
 
   sync: ToolLoader["sync"] = (config, cache, env, registerGateways) => {
-    const { specs, pendingPinServers } = collectCatalog(
+    const { specs, pendingPinServers, serverTools } = collectCatalog(
       config,
       cache,
       env,
@@ -508,10 +587,16 @@ class Loader implements ToolLoader {
     const active = new Set(this.pi.getActiveTools());
     const available = new Set(resolved.map((item) => key(item.selection)));
     const claimed = new Set(resolved.map((item) => item.name));
+    const pass: RegisterPassContext = {
+      cache,
+      claimedNames: claimed,
+      active,
+      servers: new Map(),
+    };
     const lost = new Set<string>();
     const gained = new Set<string>();
     for (const item of resolved) {
-      const change = this.register(item, cache, claimed, active);
+      const change = this.register(item, pass);
       if (change.lost !== undefined) {
         lost.add(change.lost);
       }
@@ -526,6 +611,11 @@ class Loader implements ToolLoader {
     }
     this.activatePins(gained);
     this.syncMetadataNames();
+    const serverInstructions = new Map<string, string | undefined>();
+    for (const server of serverTools.keys()) {
+      serverInstructions.set(server, this.instructionsFor(server, cache));
+    }
+    this.lastSyncSnapshot = { config, serverTools, serverInstructions };
     const permitted = new Set(this.pi.getAllTools().map((tool) => tool.name));
     const pins = resolved
       .filter(
@@ -537,6 +627,67 @@ class Loader implements ToolLoader {
       .map((item) => item.spec);
     registerGateways?.(pins);
     return pins;
+  };
+
+  private serverMatchesSyncSnapshot(
+    snap: NonNullable<Loader["lastSyncSnapshot"]>,
+    state: McpExtensionState,
+    server: string,
+  ): boolean {
+    const liveTools = state.toolMetadata.get(server);
+    const syncedTools = snap.serverTools.get(server);
+    if (liveTools === undefined ? (syncedTools?.length ?? 0) > 0 : liveTools !== syncedTools) {
+      return false;
+    }
+    const liveInstructions = state.serverInstructions.get(server);
+    return (
+      liveInstructions === undefined || liveInstructions === snap.serverInstructions.get(server)
+    );
+  }
+
+  isSyncedWithState: ToolLoader["isSyncedWithState"] = (state) => {
+    const snap = this.lastSyncSnapshot;
+    if (!snap || (snap.config !== state.config && !isDeepStrictEqual(snap.config, state.config))) {
+      return false;
+    }
+    for (const [server, definition] of Object.entries(state.config.mcpServers)) {
+      if (!isServerDisabled(definition) && !this.serverMatchesSyncSnapshot(snap, state, server)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  codemodeNamespaces: ToolLoader["codemodeNamespaces"] = () => {
+    if (this.cachedCodemodeNamespaces === undefined) {
+      const namespaces = new Set<string>();
+      for (const reg of this.registered.values()) {
+        if (
+          reg.exposure.kind === "codemode" ||
+          reg.exposure.kind === "deferred" ||
+          reg.exposure.kind === "pending"
+        ) {
+          namespaces.add(`mcp_${reg.server}`);
+        }
+      }
+      this.cachedCodemodeNamespaces = namespaces;
+    }
+    return this.cachedCodemodeNamespaces;
+  };
+
+  isCodemodeReachable: ToolLoader["isCodemodeReachable"] = () => {
+    if (this.codemodeReachable) {
+      return true;
+    }
+    if (
+      this.pi
+        .getAllTools()
+        .some((tool) => tool.name === "codemode" && tool.reachesTools !== undefined)
+    ) {
+      this.codemodeReachable = true;
+      return true;
+    }
+    return false;
   };
 
   private hasExposure(exposure: UnpinnedToolExposure): boolean {
@@ -562,6 +713,9 @@ class Loader implements ToolLoader {
         activateDiscoveryTool(this.pi, manager, tool)
       ) {
         this.settledDiscoverers.add(tool);
+        if (tool === "codemode") {
+          this.codemodeReachable = true;
+        }
       }
     }
   };
@@ -607,5 +761,9 @@ export function createToolLoader(pi: ExtensionAPI, dependencies: LoaderDependenc
     warnIfCodemodeUnavailable: loader.warnIfCodemodeUnavailable,
     settlePins: loader.settlePins,
     serverForTool: loader.serverForTool,
+    codemodeNamespaces: loader.codemodeNamespaces,
+    isCodemodeReachable: loader.isCodemodeReachable,
+    syncMetadataNames: loader.syncMetadataNames,
+    isSyncedWithState: loader.isSyncedWithState,
   };
 }

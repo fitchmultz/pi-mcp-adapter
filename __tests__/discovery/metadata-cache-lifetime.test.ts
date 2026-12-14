@@ -29,7 +29,12 @@ import {
   isServerCacheUsable,
   loadMetadataCache,
   saveMetadataCache,
+  saveMetadataCacheAsync,
 } from "../../metadata-cache.ts";
+import { flushMetadataCache, updateMetadataCache } from "../../init-metadata.ts";
+import { createTestState } from "../test-state.ts";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import type { ServerConnection } from "../../server-manager.ts";
 
 const week = 7 * 86400000;
 const definition = { command: "synthetic-server" };
@@ -493,5 +498,169 @@ describe("metadata cache lifetime", () => {
     saveMetadataCache(loaded);
     const stored: unknown = JSON.parse(readFileSync(getMetadataCachePath(), "utf8"));
     expect(stored).toEqual({ version: 2, servers: { raw } });
+  });
+
+  it("reuses unchanged frozen server entries without reparsing the whole cache on save and supports async saves", async () => {
+    const unchanged = entry(Date.now() - 1000);
+    const updatedV1 = entry(Date.now() - week);
+    expect(saveMetadataCache({ version: 2, servers: { unchanged, updated: updatedV1 } })).toBe(
+      "saved",
+    );
+    const before = loadMetadataCache();
+    assert.ok(before?.servers.unchanged);
+
+    const updatedV2 = {
+      ...entry(),
+      tools: [{ name: "search" }, { name: "extra" }],
+    };
+    const parseSpy = vi.spyOn(JSON, "parse");
+    try {
+      expect(await saveMetadataCacheAsync({ version: 2, servers: { updated: updatedV2 } })).toBe(
+        "saved",
+      );
+      const parsedArgs = parseSpy.mock.calls.map(([input]) => input);
+      expect(parsedArgs.some((text) => text.includes('"unchanged"'))).toBe(false);
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    const after = loadMetadataCache();
+    assert.ok(after?.servers.unchanged && after.servers.updated);
+    expect(after.servers.unchanged).toBe(before.servers.unchanged);
+    expect(after.servers.updated.tools).toEqual([{ name: "search" }, { name: "extra" }]);
+    expect(Object.isFrozen(updatedV2)).toBe(false);
+  });
+
+  it("skips redundant flushMetadataCache disk writes when connected server metadata is unchanged", async () => {
+    const serverDef = { command: "synthetic-server" };
+    const connection: ServerConnection = {
+      client: new Client({ name: "flush-skip", version: "1" }),
+      transport: InMemoryTransport.createLinkedPair()[0],
+      definition: serverDef,
+      tools: [{ name: "ping", inputSchema: { type: "object" } }],
+      resources: [],
+      resourceTemplates: [],
+      prompts: [],
+      catalogRevision: 1,
+      lastUsedAt: Date.now(),
+      status: "connected",
+    };
+    const state = createTestState({
+      metadataCacheEnabled: true,
+      config: { mcpServers: { demo: serverDef } },
+    });
+    vi.spyOn(state.manager, "getConnection").mockImplementation((name) =>
+      name === "demo" ? connection : undefined,
+    );
+    vi.spyOn(state.manager, "getAllConnections").mockImplementation(
+      () => new Map([["demo", connection]]),
+    );
+
+    try {
+      updateMetadataCache(state, "demo");
+      const cachePath = getMetadataCachePath();
+      const firstInode = statSync(cachePath, { bigint: true }).ino;
+      const firstCachedAt = loadMetadataCache()?.servers.demo?.cachedAt;
+      assert.ok(firstCachedAt !== undefined);
+
+      // Flush with unchanged catalog must skip re-writing disk.
+      flushMetadataCache(state);
+      expect(statSync(cachePath, { bigint: true }).ino).toBe(firstInode);
+      expect(loadMetadataCache()?.servers.demo?.cachedAt).toBe(firstCachedAt);
+
+      // Mutating tools + catalogRevision invalidates the saved snapshot and flushes to disk.
+      connection.tools = [{ name: "pong", inputSchema: { type: "object" } }];
+      connection.catalogRevision = 2;
+      flushMetadataCache(state);
+      expect(loadMetadataCache()?.servers.demo?.tools.map((tool) => tool.name)).toEqual(["pong"]);
+    } finally {
+      await state.owner.stop("test complete");
+      await state.manager.closeAll();
+    }
+  });
+
+  it("invalidates older server snapshots after a partial save merges an externally modified cache", async () => {
+    const alphaDef = { command: "synthetic-alpha" };
+    const betaDef = { command: "synthetic-beta" };
+    const alphaConn: ServerConnection = {
+      client: new Client({ name: "alpha-client", version: "1" }),
+      transport: InMemoryTransport.createLinkedPair()[0],
+      definition: alphaDef,
+      tools: [{ name: "alpha_live", inputSchema: { type: "object" } }],
+      resources: [],
+      resourceTemplates: [],
+      prompts: [],
+      catalogRevision: 1,
+      lastUsedAt: Date.now(),
+      status: "connected",
+    };
+    const betaConn: ServerConnection = {
+      client: new Client({ name: "beta-client", version: "1" }),
+      transport: InMemoryTransport.createLinkedPair()[0],
+      definition: betaDef,
+      tools: [{ name: "beta_live", inputSchema: { type: "object" } }],
+      resources: [],
+      resourceTemplates: [],
+      prompts: [],
+      catalogRevision: 1,
+      lastUsedAt: Date.now(),
+      status: "connected",
+    };
+    const connections = new Map<string, ServerConnection>([
+      ["alpha", alphaConn],
+      ["beta", betaConn],
+    ]);
+    const state = createTestState({
+      metadataCacheEnabled: true,
+      config: { mcpServers: { alpha: alphaDef, beta: betaDef } },
+    });
+    vi.spyOn(state.manager, "getConnection").mockImplementation((name) => connections.get(name));
+    vi.spyOn(state.manager, "getAllConnections").mockImplementation(() => connections);
+
+    try {
+      // 1. Save alpha first.
+      updateMetadataCache(state, "alpha");
+      const alphaBefore = loadMetadataCache()?.servers.alpha;
+      assert.ok(alphaBefore);
+      expect(alphaBefore.tools.map((tool) => tool.name)).toEqual(["alpha_live"]);
+
+      // 2. Another session replaces alpha in the shared cache file.
+      expect(
+        saveMetadataCache({
+          version: 2,
+          servers: {
+            alpha: {
+              ...alphaBefore,
+              tools: [{ name: "alpha_external_stale" }],
+              cachedAt: Date.now() + 1,
+            },
+          },
+        }),
+      ).toBe("saved");
+
+      // 3. This session saves only beta; the locked input revision differs from alpha's save.
+      updateMetadataCache(state, "beta");
+      expect(loadMetadataCache()?.servers.alpha?.tools.map((tool) => tool.name)).toEqual([
+        "alpha_external_stale",
+      ]);
+      expect(loadMetadataCache()?.servers.beta?.tools.map((tool) => tool.name)).toEqual([
+        "beta_live",
+      ]);
+
+      // 4. Shutdown flush must NOT treat alpha as current; it must restore alpha_live alongside beta_live.
+      flushMetadataCache(state);
+      const flushed = loadMetadataCache();
+      expect(flushed?.servers.alpha?.tools.map((tool) => tool.name)).toEqual(["alpha_live"]);
+      expect(flushed?.servers.beta?.tools.map((tool) => tool.name)).toEqual(["beta_live"]);
+
+      // 5. A subsequent flush with no intervening disk changes skips rewriting.
+      const cachePath = getMetadataCachePath();
+      const flushedInode = statSync(cachePath, { bigint: true }).ino;
+      flushMetadataCache(state);
+      expect(statSync(cachePath, { bigint: true }).ino).toBe(flushedInode);
+    } finally {
+      await state.owner.stop("test complete");
+      await state.manager.closeAll();
+    }
   });
 });

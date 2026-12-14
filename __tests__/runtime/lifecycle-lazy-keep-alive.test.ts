@@ -1,6 +1,7 @@
 import { createTestExtensionContext } from "../test-extension-context.ts";
 import { createTestState } from "../test-state.ts";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -622,5 +623,71 @@ describe("lazy-keep-alive lifecycle", () => {
     await reconnectServers(state, host.context, "srv");
     await reconnectAfterClose(manager, lifecycle);
     expect(manager.getConnection("srv")?.status).toBe("connected");
+  });
+
+  it("arms zero timers while a keep-alive server stays connected and reconnects reactively on transport close", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const definition = makeDefinition("keep-alive");
+    lifecycle.registerServer("srv", definition, { idleTimeout: 0 });
+    lifecycle.markKeepAlive("srv", definition);
+    const first = await manager.connect("srv", definition);
+    lifecycle.startHealthChecks(30_000);
+
+    // Connected keep-alive server relies on client.onclose rather than 30s polling timers.
+    expect(vi.getTimerCount()).toBe(0);
+
+    assert.ok(first.transport instanceof StdioClientTransport, "expected a stdio server");
+    const pid = first.transport.pid;
+    assert.ok(pid !== null, "expected a spawned server process");
+    process.kill(pid, "SIGTERM");
+    await vi.waitFor(() => expect(first.status).toBe("closed"), { timeout: 5000 });
+
+    // Transport close notifies onConnectionChange and arms the reconnect timer.
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(
+      () => {
+        const current = manager.getConnection("srv");
+        expect(current?.status).toBe("connected");
+        expect(current).not.toBe(first);
+      },
+      { timeout: 5000 },
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("terminates active stdio child transports on abrupt process exit without breaking clean shutdown", async () => {
+    const managerModule = fileURLToPath(new URL("../../server-manager.ts", import.meta.url));
+    const script = `
+      import { McpServerManager } from ${JSON.stringify(managerModule)};
+      const manager = new McpServerManager();
+      const conn = await manager.connect("srv", { command: process.execPath, args: [${JSON.stringify(serverFixture)}] });
+      process.stdout.write(String(conn.transport.pid) + "\\n");
+      process.exit(0);
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const childPid = Number(result.stdout.trim());
+    assert.ok(
+      Number.isInteger(childPid) && childPid > 0,
+      `expected valid pid, got ${result.stdout}`,
+    );
+    await vi.waitFor(
+      () => {
+        let alive = true;
+        try {
+          process.kill(childPid, 0);
+        } catch {
+          alive = false;
+        }
+        expect(alive).toBe(false);
+      },
+      { timeout: 5000 },
+    );
   });
 });

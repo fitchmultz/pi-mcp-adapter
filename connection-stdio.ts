@@ -33,7 +33,38 @@ const NODE_STREAM_ERROR_CODES = new Set([
 ]);
 
 const connectionDiagnostics = new WeakMap<ServerConnection, StdioDiagnostics>();
+const activeStdioTransports = new Set<ConnectionRuntime.StdioClientTransport>();
 let checkSdkTransportError: ((error: unknown) => boolean) | undefined;
+
+function terminateActiveStdioTransports(): void {
+  for (const transport of activeStdioTransports) {
+    const pid = transport.pid;
+    if (pid !== null && pid > 0) {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {
+        // Child may already have exited before the process exit handler ran.
+      }
+    }
+  }
+  activeStdioTransports.clear();
+}
+
+function trackStdioTransport(transport: ConnectionRuntime.StdioClientTransport): void {
+  if (activeStdioTransports.has(transport)) {
+    return;
+  }
+  if (activeStdioTransports.size === 0) {
+    process.on("exit", terminateActiveStdioTransports);
+  }
+  activeStdioTransports.add(transport);
+}
+
+function untrackStdioTransport(transport: ConnectionRuntime.StdioClientTransport): void {
+  if (activeStdioTransports.delete(transport) && activeStdioTransports.size === 0) {
+    process.off("exit", terminateActiveStdioTransports);
+  }
+}
 
 function boundedStderrChunk(chunk: Buffer | string): Buffer {
   if (Buffer.isBuffer(chunk)) {
@@ -584,8 +615,24 @@ export async function createStdioConnection(
   const onclose = transport.onclose;
   // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: native Transport exposes a callback, not EventTarget.
   transport.onclose = () => {
+    untrackStdioTransport(transport);
     closed.abort(new Error("MCP stdio transport closed"));
     onclose?.();
+  };
+  const start = transport.start.bind(transport);
+  transport.start = async () => {
+    await start();
+    if (transport.pid !== null) {
+      trackStdioTransport(transport);
+    }
+  };
+  const close = transport.close.bind(transport);
+  transport.close = async () => {
+    try {
+      await close();
+    } finally {
+      untrackStdioTransport(transport);
+    }
   };
   const send = transport.send.bind(transport);
   transport.send = async (message) => {

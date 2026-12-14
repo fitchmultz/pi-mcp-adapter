@@ -519,6 +519,7 @@ class ConnectionSetup {
       resources: [],
       resourceTemplates: [],
       prompts: [],
+      catalogRevision: 0,
       lastUsedAt: Date.now(),
       status,
       oauthProvider: this.oauthProvider,

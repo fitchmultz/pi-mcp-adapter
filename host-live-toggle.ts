@@ -248,6 +248,20 @@ export function bindHostMetadataUpdates(input: {
   };
 }
 
+function shouldSkipStartupToolSync(
+  input: {
+    readonly didPreSync?: boolean;
+    readonly isSyncedWithState?: (state: McpExtensionState) => boolean;
+  },
+  state: McpExtensionState,
+): boolean {
+  return (
+    input.didPreSync === true &&
+    state.manager.getAllConnections().size === 0 &&
+    input.isSyncedWithState?.(state) === true
+  );
+}
+
 export async function completeHostInitialization(input: {
   init: typeof Init;
   owner: McpRuntimeOwner;
@@ -257,6 +271,9 @@ export async function completeHostInitialization(input: {
   syncPrompts: () => void;
   syncSkills: (state: McpExtensionState) => void;
   syncTools: () => void;
+  didPreSync?: boolean;
+  isSyncedWithState?: (state: McpExtensionState) => boolean;
+  syncMetadataNames?: () => void;
 }): Promise<void> {
   const state = input.session.currentState;
   if (!state) {
@@ -266,7 +283,11 @@ export async function completeHostInitialization(input: {
   input.syncPrompts();
   input.syncSkills(state);
   if (!input.isFrozen()) {
-    input.syncTools();
+    if (shouldSkipStartupToolSync(input, state)) {
+      input.syncMetadataNames?.();
+    } else {
+      input.syncTools();
+    }
   }
   input.init.updateStatusBar(state);
   if (!input.isFrozen() && state.config.settings?.freezeDirectTools === true) {
@@ -318,6 +339,9 @@ function launchHostInitialization(input: {
   syncSkills: (state: McpExtensionState) => void;
   syncTools: () => void;
   syncDeferred?: () => void;
+  didPreSync?: boolean;
+  isSyncedWithState?: (state: McpExtensionState) => boolean;
+  syncMetadataNames?: () => void;
   reloadedSkills?: ReloadedServerSkills | undefined;
 }): Promise<void> {
   const { init, ctx, owner, session, oauthRuntime, runtimeConfig, generation } = input;
@@ -357,14 +381,10 @@ function launchHostInitialization(input: {
         isFrozen: input.isFrozen,
       });
       await completeHostInitialization({
+        ...input,
         init,
         owner,
         session,
-        isFrozen: input.isFrozen,
-        markFrozen: input.markFrozen,
-        syncPrompts: input.syncPrompts,
-        syncSkills: input.syncSkills,
-        syncTools: input.syncTools,
       });
       return;
     })
@@ -627,12 +647,14 @@ export interface HostBootstrapContext {
   };
   readonly applyPatch: (patch: HostBootstrapPatch) => void;
   readonly syncCachedPrompts: (config: McpConfig, cacheEnabled: boolean) => void;
-  readonly syncCatalog: (config: McpConfig, cache: MetadataCache | null) => void;
+  readonly syncCatalog: (config: McpConfig, cache: MetadataCache | null) => boolean;
   readonly isFrozen: () => boolean;
   readonly syncPrompts: () => void;
   readonly syncSkills: (state: McpExtensionState) => void;
   readonly syncTools: () => void;
   readonly syncDeferred: () => void;
+  readonly isSyncedWithState: (state: McpExtensionState) => boolean;
+  readonly syncMetadataNames: () => void;
 }
 
 function resolveBootstrapConfig(input: {
@@ -736,14 +758,15 @@ async function runOwnedBootstrap(input: {
     directToolsFrozen: resolved.directToolsFrozen,
   });
   host.syncCachedPrompts(resolved.config, resolved.cacheEnabled);
+  let didPreSync = false;
   if (!resolved.directToolsFrozen) {
-    host.syncCatalog(resolved.config, resolved.loaded);
+    didPreSync = host.syncCatalog(resolved.config, resolved.loaded);
   }
   if (!(await resume())) {
     return { initialization: undefined };
   }
   const initialization = launchHostInitialization({
-    onInvalidated: host.onInvalidated,
+    ...host,
     init: modules.init,
     ctx,
     owner,
@@ -752,17 +775,10 @@ async function runOwnedBootstrap(input: {
     startupCache: resolved.loaded,
     generation,
     reloadedSkills,
-    pi: host.pi,
     session,
     configPath: resolved.configPath,
-    programmaticConfig: host.programmaticConfig,
-    options: host.options,
-    isFrozen: host.isFrozen,
     markFrozen: () => host.applyPatch({ directToolsFrozen: true }),
-    syncPrompts: host.syncPrompts,
-    syncSkills: host.syncSkills,
-    syncTools: host.syncTools,
-    syncDeferred: host.syncDeferred,
+    didPreSync,
   });
   return {
     initialization: modules.stateCleanup.shouldAwaitDirectToolBootstrap({

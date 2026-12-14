@@ -205,7 +205,8 @@ export class McpLifecycleManager {
       return undefined;
     }
     if (status === "connected") {
-      return this.anchorDeadline(this.keepAliveCheckDeadlines, name, now);
+      this.keepAliveCheckDeadlines.delete(name);
+      return undefined;
     }
     const backoff = this.reconnectBackoff.get(name);
     if (backoff) {

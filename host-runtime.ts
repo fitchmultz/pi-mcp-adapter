@@ -407,6 +407,8 @@ export class McpHostRuntime implements McpAdapterHost {
         frozen: this.directToolsFrozen,
         builtinActive: isBuiltinMcpActive(this.pi),
         pi: this.pi,
+        codemodeNamespaces: services.toolLoader.codemodeNamespaces,
+        isCodemodeReachable: services.toolLoader.isCodemodeReachable,
       });
       if (event.messageType !== "user" || !this.state) {
         return;
@@ -459,12 +461,13 @@ export class McpHostRuntime implements McpAdapterHost {
     this.activateCatalogDiscovery();
   }
 
-  private syncCatalog(config: McpConfig, cache: MetadataCache | null): void {
+  private syncCatalog(config: McpConfig, cache: MetadataCache | null): boolean {
     if (this.deferIfSaving("toolSync") || !this.services) {
-      return;
+      return false;
     }
     this.services.syncToolsSurface(config, cache);
     this.activateCatalogDiscovery();
+    return true;
   }
 
   private settlePinsOrDefer(): void {
@@ -705,28 +708,18 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private applyBootstrapPatch(patch: HostBootstrapPatch): void {
-    if (patch.runtimeCwd !== undefined) {
-      this.runtimeCwd = patch.runtimeCwd;
-    }
-    if (patch.oauthRuntime !== undefined) {
-      this.oauthRuntime = patch.oauthRuntime;
-    }
-    if (patch.config !== undefined) {
-      this.config = patch.config;
-    }
+    this.runtimeCwd = patch.runtimeCwd ?? this.runtimeCwd;
+    this.oauthRuntime = patch.oauthRuntime === undefined ? this.oauthRuntime : patch.oauthRuntime;
+    this.config = patch.config ?? this.config;
     if ("configPath" in patch) {
       this.configPath = patch.configPath;
     }
-    if (patch.runtimeCacheEnabled !== undefined) {
-      this.runtimeCacheEnabled = patch.runtimeCacheEnabled;
-    }
+    this.runtimeCacheEnabled = patch.runtimeCacheEnabled ?? this.runtimeCacheEnabled;
     if (patch.directToolsFrozen !== undefined) {
       this.directToolsFrozen = patch.directToolsFrozen;
       this.services?.serversPrompt.resetFrozen(patch.directToolsFrozen);
     }
-    if (patch.hasReloadSkills !== undefined) {
-      this.hasReloadSkills = patch.hasReloadSkills;
-    }
+    this.hasReloadSkills = patch.hasReloadSkills ?? this.hasReloadSkills;
   }
 
   private async bootstrapSession(input: {
@@ -783,6 +776,8 @@ export class McpHostRuntime implements McpAdapterHost {
       syncSkills: (state) => services.skillsTracker.handleStateUpdate(state),
       syncTools: () => this.syncToolSurface(),
       syncDeferred: () => this.syncDeferredCatalog(),
+      isSyncedWithState: (state) => services.toolLoader.isSyncedWithState(state),
+      syncMetadataNames: () => services.toolLoader.syncMetadataNames(),
     });
   }
 

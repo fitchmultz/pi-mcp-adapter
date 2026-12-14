@@ -419,4 +419,31 @@ describe("MCP execution redesign", () => {
     ).toBe("approval_required");
     expect(readResource).toHaveBeenCalledTimes(1);
   });
+
+  it("skips redundant metadata recomputation on repeated calls and refreshes when catalog changes", async () => {
+    const { state, connection, callTool } = await fixture();
+    const firstCall = await executeCall(state, { toolName: "demo_echo", args: {} });
+    expect(firstCall.details.error).toBeUndefined();
+    const firstMetadata = state.toolMetadata.get("demo");
+    assert.ok(firstMetadata !== undefined);
+
+    const setSpy = vi.spyOn(state.toolMetadata, "set");
+    const promptSpy = vi.spyOn(state.promptMetadata, "set");
+    const secondCall = await executeCall(state, { toolName: "demo_echo", args: {} });
+    expect(secondCall.details.error).toBeUndefined();
+    expect(state.toolMetadata.get("demo")).toBe(firstMetadata);
+    expect(setSpy).not.toHaveBeenCalled();
+    expect(promptSpy).not.toHaveBeenCalled();
+    expect(callTool).toHaveBeenCalledTimes(2);
+
+    // Updating the connection catalog + revision forces a fresh metadata projection on the next call.
+    connection.tools = [
+      { name: "echo", description: "Updated echo", inputSchema: { type: "object" } },
+    ];
+    connection.catalogRevision = (connection.catalogRevision ?? 0) + 1;
+    const thirdCall = await executeCall(state, { toolName: "demo_echo", args: {} });
+    expect(thirdCall.details.error).toBeUndefined();
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(state.toolMetadata.get("demo")?.[0]?.description).toBe("Updated echo");
+  });
 });

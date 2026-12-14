@@ -32,6 +32,9 @@ import {
 import { ProcessTerminal, Text, TuiMainScreen } from "@earendil-works/pi-tui";
 import { KeybindingsManager } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/keybindings.js";
 import { McpHostRuntime } from "../host-runtime.ts";
+import { isCwdSensitiveStdioServer } from "../host-reconcile.ts";
+import { setGlobalServerDefinition } from "../config-server-scope.ts";
+import { WorkingSessionCoordinator } from "../host-working-session.ts";
 import { createMcpAdapter } from "../index.ts";
 import {
   loadMcpConfig,
@@ -2760,5 +2763,129 @@ describe("Pi host parity (MCP-212)", () => {
       lifecycle: "eager",
       directTools: true,
     });
+  });
+
+  it("keeps implicit-cwd local stdio servers cwd-sensitive and only reuses fixed-cwd or cwd-independent global ssh transports", () => {
+    const sshRemote = setGlobalServerDefinition(
+      { command: "ssh", args: ["prod-box", "/usr/local/bin/mcp-server"] },
+      true,
+    );
+    const sshAbsoluteWithFlags = setGlobalServerDefinition(
+      {
+        command: "/usr/bin/ssh",
+        args: ["-T", "-o", "BatchMode=yes", "-i", "~/.ssh/id_ed25519", "prod-box", "./remote-mcp"],
+      },
+      true,
+    );
+    const fixedCwdLocal = setGlobalServerDefinition(
+      { command: "node", args: ["/opt/workspace-server.mjs"], cwd: "/opt" },
+      true,
+    );
+    const implicitCwdLocalNode = setGlobalServerDefinition(
+      { command: "node", args: ["/opt/workspace-server.mjs"] },
+      true,
+    );
+    const implicitCwdNpx = setGlobalServerDefinition(
+      { command: "npx", args: ["-y", "@example/mcp-server"] },
+      true,
+    );
+    const sshRelativeKey = setGlobalServerDefinition(
+      { command: "ssh", args: ["-i", "./id_ed25519", "prod-box", "mcp"] },
+      true,
+    );
+    const sshRelativeConfig = setGlobalServerDefinition(
+      { command: "ssh", args: ["-F", "ssh_config", "prod-box", "mcp"] },
+      true,
+    );
+    const sshPostHostRelativeConfig = setGlobalServerDefinition(
+      { command: "ssh", args: ["prod-box", "-F", "./ssh_config", "mcp"] },
+      true,
+    );
+    const sshPostHostSafeOption = setGlobalServerDefinition(
+      { command: "ssh", args: ["prod-box", "-o", "BatchMode=yes", "mcp", "-F", "./remote-arg"] },
+      true,
+    );
+    const sshRelativeOption = setGlobalServerDefinition(
+      { command: "ssh", args: ["-o", "IdentityFile=./id_ed25519", "prod-box", "mcp"] },
+      true,
+    );
+    const sshProxyCommand = setGlobalServerDefinition(
+      { command: "ssh", args: ["-o", "ProxyCommand=nc %h %p", "prod-box", "mcp"] },
+      true,
+    );
+    const relativeSshBinary = setGlobalServerDefinition(
+      { command: "./ssh", args: ["prod-box", "mcp"] },
+      true,
+    );
+    const relativeCwd = setGlobalServerDefinition(
+      { command: "ssh", args: ["prod-box", "mcp"], cwd: "." },
+      true,
+    );
+    const projectOnly = { command: "ssh", args: ["prod-box", "/usr/local/bin/mcp-server"] };
+
+    expect(isCwdSensitiveStdioServer(sshRemote)).toBe(false);
+    expect(isCwdSensitiveStdioServer(sshAbsoluteWithFlags)).toBe(false);
+    expect(isCwdSensitiveStdioServer(sshPostHostSafeOption)).toBe(false);
+    expect(isCwdSensitiveStdioServer(fixedCwdLocal)).toBe(false);
+    expect(isCwdSensitiveStdioServer(implicitCwdLocalNode)).toBe(true);
+    expect(isCwdSensitiveStdioServer(implicitCwdNpx)).toBe(true);
+    expect(isCwdSensitiveStdioServer(sshRelativeKey)).toBe(true);
+    expect(isCwdSensitiveStdioServer(sshRelativeConfig)).toBe(true);
+    expect(isCwdSensitiveStdioServer(sshPostHostRelativeConfig)).toBe(true);
+    expect(isCwdSensitiveStdioServer(sshRelativeOption)).toBe(true);
+    expect(isCwdSensitiveStdioServer(sshProxyCommand)).toBe(true);
+    expect(isCwdSensitiveStdioServer(relativeSshBinary)).toBe(true);
+    expect(isCwdSensitiveStdioServer(relativeCwd)).toBe(true);
+    expect(isCwdSensitiveStdioServer(projectOnly)).toBe(true);
+  });
+
+  it("walks backward incrementally in saveToolOwners without copying the full branch via getBranch()", () => {
+    const manager = SessionManager.inMemory();
+    const coordinator = new WorkingSessionCoordinator();
+    const active = ["mcp__demo__ping"];
+    const pi = { getActiveTools: () => active };
+    const loader = {
+      serverForTool: (name: string) => (name === "mcp__demo__ping" ? "demo" : undefined),
+    };
+    const getBranchSpy = vi.spyOn(manager, "getBranch");
+    const appended: Array<{ customType: string; data: unknown }> = [];
+    const appendEntry = (customType: string, data: unknown) => {
+      appended.push({ customType, data });
+      manager.appendCustomEntry(customType, data);
+    };
+
+    const controller = new AbortController();
+    coordinator.saveToolOwners(
+      { type: "working_session_save", boundary: "turn", signal: controller.signal, appendEntry },
+      manager,
+      pi,
+      loader,
+    );
+    expect(appended).toHaveLength(1);
+    expect(getBranchSpy).not.toHaveBeenCalled();
+
+    // Unrelated entries appended on subsequent turns must not call getBranch() or rewrite owners.
+    manager.appendCustomEntry("unrelated:turn", { n: 1 });
+    manager.appendCustomEntry("unrelated:turn", { n: 2 });
+    coordinator.saveToolOwners(
+      { type: "working_session_save", boundary: "turn", signal: controller.signal, appendEntry },
+      manager,
+      pi,
+      loader,
+    );
+    expect(appended).toHaveLength(1);
+    expect(getBranchSpy).not.toHaveBeenCalled();
+
+    // Changing active MCP tools writes a new snapshot without copying the branch.
+    active.length = 0;
+    coordinator.saveToolOwners(
+      { type: "working_session_save", boundary: "turn", signal: controller.signal, appendEntry },
+      manager,
+      pi,
+      loader,
+    );
+    expect(appended).toHaveLength(2);
+    expect(appended[1]?.data).toEqual([]);
+    expect(getBranchSpy).not.toHaveBeenCalled();
   });
 });

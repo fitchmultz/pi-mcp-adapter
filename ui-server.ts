@@ -96,7 +96,7 @@ class UiHttpServer {
         this.touchHeartbeat();
         return;
       }
-      if (Date.now() - this.lastHeartbeatAt > UI_ABANDONED_GRACE_MS) {
+      if (Date.now() - this.lastHeartbeatAt >= UI_ABANDONED_GRACE_MS) {
         this.close("stale");
       }
     }, UI_WATCHDOG_INTERVAL_MS);

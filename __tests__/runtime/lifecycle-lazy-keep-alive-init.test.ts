@@ -63,6 +63,15 @@ vi.mock("../../metadata-cache.ts", async (importOriginal) => ({
     mocks.state.cache = cache;
     return "saved";
   }),
+  saveMetadataCacheAsync: vi.fn<typeof Metadata.saveMetadataCacheAsync>(
+    async (cache, enabled = true) => {
+      if (!enabled) {
+        return "disabled";
+      }
+      mocks.state.cache = cache;
+      return "saved";
+    },
+  ),
   serializeResources: vi.fn<typeof Metadata.serializeResources>(() => []),
   serializeResourceTemplates: vi.fn<typeof Metadata.serializeResourceTemplates>(() => []),
   serializeTools: vi.fn<typeof Metadata.serializeTools>(() => []),
@@ -87,6 +96,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
   let host: Awaited<ReturnType<typeof createTestExtensionContext>>;
   let tempDir: string;
   let current: ServerConnection | undefined;
+  let connectionChangeListener: (() => void) | undefined;
   let connect: MockInstance<McpServerManager["connect"]>;
 
   async function initialize(context: Partial<ExtensionContext> = {}) {
@@ -131,6 +141,12 @@ describe("lazy-keep-alive initializeMcp integration", () => {
       lastUsedAt: Date.now(),
     };
     current = undefined;
+    connectionChangeListener = undefined;
+    vi.spyOn(McpServerManager.prototype, "setConnectionChangeListener").mockImplementation(
+      (listener) => {
+        connectionChangeListener = listener;
+      },
+    );
     connect = vi.spyOn(McpServerManager.prototype, "connect").mockImplementation(async () => {
       current = connection;
       return connection;
@@ -167,6 +183,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
     const state = await initialize();
 
     current = undefined;
+    connectionChangeListener?.();
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect(connect).not.toHaveBeenCalled();
@@ -322,6 +339,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
     await initialize();
 
     current = undefined;
+    connectionChangeListener?.();
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect(connect).toHaveBeenCalledTimes(2);

@@ -9,6 +9,7 @@ import {
 import type { ToolInfo } from "@earendil-works/pi-coding-agent";
 import {
   type ToolMetadata,
+  type ToolPrefix,
   type ServerEntry,
   type McpOperationContext,
   type McpToolCallIdentity,
@@ -90,6 +91,15 @@ export async function executeCall(
 class CallLookup {
   private readonly state: McpExtensionState;
   private readonly request: CallRequest;
+  private readonly matchCache = new Map<
+    string,
+    {
+      readonly metadata: ToolMetadata[] | undefined;
+      readonly definition: ServerEntry | undefined;
+      readonly prefix: ToolPrefix | undefined;
+      readonly matches: ToolMetadata[];
+    }
+  >();
   constructor(state: McpExtensionState, request: CallRequest) {
     this.state = state;
     this.request = request;
@@ -146,7 +156,26 @@ class CallLookup {
 
     return;
   }
-  matches(metadata: ToolMetadata[] = [], serverName?: string): ToolMetadata[] {
+  matches(metadata?: ToolMetadata[], serverName?: string): ToolMetadata[] {
+    if (serverName !== undefined) {
+      const definition = this.state.config.mcpServers[serverName];
+      const prefix = this.state.config.settings?.toolPrefix;
+      const cached = this.matchCache.get(serverName);
+      if (
+        cached &&
+        cached.metadata === metadata &&
+        cached.definition === definition &&
+        cached.prefix === prefix
+      ) {
+        return cached.matches;
+      }
+      const computed = this.computeMatches(metadata ?? [], serverName);
+      this.matchCache.set(serverName, { metadata, definition, prefix, matches: computed });
+      return computed;
+    }
+    return this.computeMatches(metadata ?? [], serverName);
+  }
+  private computeMatches(metadata: ToolMetadata[], serverName?: string): ToolMetadata[] {
     const { options, serverOverride, toolName } = this.request;
     if (options.resourceUri !== undefined) {
       return metadata.filter((tool) => tool.resourceUri === options.resourceUri);

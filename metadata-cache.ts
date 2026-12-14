@@ -10,31 +10,24 @@ import {
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
+import { mkdir, open, readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getAdapterPath } from "./agent-dir.ts";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
-import { StorageLockBusyError, withStorageLock } from "./storage-lock.ts";
+import {
+  StorageLockBusyError,
+  withAsyncStorageLock,
+  withStorageLock,
+  type AsyncStorageLockOptions,
+} from "./storage-lock.ts";
 import { hash } from "node:crypto";
 import {
-  type CachedPrompt,
-  type CachedResource,
-  type CachedResourceTemplate,
-  type CachedSkill,
-  type CachedTool,
   type McpConfig,
-  type McpTool,
-  type McpResource,
-  type McpResourceTemplate,
-  type McpPrompt,
-  type McpPromptArgument,
   type MetadataCache,
   type ServerCacheEntry,
   type ServerEntry,
-  type SkillMetadata,
   type ToolMetadata,
-  type PromptMetadata,
-  formatPromptCommandName,
   isServerDisabled,
   resolveToolPrefix,
   type ToolPrefix,
@@ -44,8 +37,14 @@ import { hasDirectToolExposure } from "./tool-names.ts";
 import {
   CACHE_MAX_AGE_MS,
   isCacheEntry,
-  projectMetadataCache,
   readCacheEnvelope,
+  reconstructPromptMetadata,
+  restoreCachedTool,
+  serializePrompts,
+  serializeResources,
+  serializeResourceTemplates,
+  serializeSkills,
+  serializeTools,
 } from "./metadata-cache-format.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import {
@@ -58,11 +57,19 @@ import {
 
 // Version 2 stores raw descriptors; version 1 readers cannot enforce raw UI visibility.
 const CACHE_VERSION = 2;
-let snapshot: { path: string; revision: string; cache: MetadataCache | null } | undefined;
+type RawCacheEnvelope = { version: number; servers: Record<string, unknown> };
+interface CacheSnapshot {
+  path: string;
+  revision: string;
+  cache: MetadataCache | null;
+  rawEnvelope: RawCacheEnvelope | null;
+}
+let snapshot: CacheSnapshot | undefined;
+const validatedFrozenEntries = new WeakSet<object>();
 const toolProjections = new WeakMap<ServerCacheEntry, { key: string; metadata: ToolMetadata[] }>();
 
-function cacheRevision(stat: BigIntStats): string {
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+function cacheRevision(statInfo: BigIntStats): string {
+  return `${statInfo.dev}:${statInfo.ino}:${statInfo.size}:${statInfo.mtimeNs}:${statInfo.ctimeNs}`;
 }
 
 function freezeMetadata<T>(value: T): T {
@@ -73,6 +80,36 @@ function freezeMetadata<T>(value: T): T {
     Object.freeze(value);
   }
   return value;
+}
+
+function isValidatedCacheEntry(entry: unknown): entry is ServerCacheEntry {
+  return (
+    (typeof entry === "object" && entry !== null && validatedFrozenEntries.has(entry)) ||
+    isCacheEntry(entry)
+  );
+}
+
+function projectFrozenEnvelope(
+  envelope: RawCacheEnvelope,
+  existingFrozen?: Readonly<Record<string, ServerCacheEntry>>,
+): MetadataCache {
+  const servers: Array<[string, ServerCacheEntry]> = [];
+  for (const [name, entry] of Object.entries(envelope.servers)) {
+    const reused = existingFrozen?.[name];
+    if (reused !== undefined && reused === entry) {
+      servers.push([name, reused]);
+      continue;
+    }
+    if (isValidatedCacheEntry(entry)) {
+      const frozen = freezeMetadata(entry);
+      validatedFrozenEntries.add(frozen);
+      servers.push([name, frozen]);
+    }
+  }
+  return Object.freeze({
+    version: envelope.version,
+    servers: Object.freeze(Object.fromEntries(servers)),
+  });
 }
 
 export type {
@@ -88,6 +125,14 @@ export function getMetadataCachePath(): string {
   return getAdapterPath("mcp-cache.json");
 }
 
+export function getMetadataCacheDiskRevision(): string | undefined {
+  try {
+    return cacheRevision(statSync(getMetadataCachePath(), { bigint: true }));
+  } catch {
+    return undefined;
+  }
+}
+
 export function loadMetadataCache(enabled = true): MetadataCache | null {
   if (!enabled) {
     return null;
@@ -99,11 +144,12 @@ export function loadMetadataCache(enabled = true): MetadataCache | null {
       return snapshot.cache;
     }
     const raw: unknown = JSON.parse(readFileSync(cachePath, "utf-8"));
-    const cache = freezeMetadata(projectMetadataCache(raw));
+    const rawEnvelope = readCacheEnvelope(raw);
+    const cache = rawEnvelope ? projectFrozenEnvelope(rawEnvelope) : null;
     // A concurrent rename must not associate the old bytes with the new file's revision.
     snapshot =
       cacheRevision(statSync(cachePath, { bigint: true })) === revision
-        ? { path: cachePath, revision, cache }
+        ? { path: cachePath, revision, cache, rawEnvelope }
         : undefined;
     return cache;
   } catch {
@@ -112,48 +158,167 @@ export function loadMetadataCache(enabled = true): MetadataCache | null {
   }
 }
 
+interface ExistingCacheForSave {
+  revision: string;
+  envelope: RawCacheEnvelope;
+  cachedServers: Readonly<Record<string, ServerCacheEntry>> | undefined;
+}
+
+interface CacheWritePlan {
+  serialized: string;
+  cache: MetadataCache;
+  rawEnvelope: RawCacheEnvelope;
+}
+
+function isCacheWriteNoOp(options: {
+  cachePath: string;
+  existing: ExistingCacheForSave | undefined;
+  incoming: MetadataCache["servers"];
+  pruned: boolean;
+  now: number;
+}): boolean {
+  const { cachePath, existing, incoming, pruned, now } = options;
+  const existingServers = existing?.envelope.servers;
+  if (
+    pruned ||
+    existing?.envelope.version !== CACHE_VERSION ||
+    !existingServers ||
+    !Object.entries(incoming).every(([name, entry]) =>
+      matchesFreshEntry(existingServers[name], entry, now),
+    )
+  ) {
+    return false;
+  }
+  if (snapshot?.path !== cachePath || snapshot.revision !== existing.revision) {
+    snapshot = {
+      path: cachePath,
+      revision: existing.revision,
+      cache: projectFrozenEnvelope(existing.envelope, existing.cachedServers),
+      rawEnvelope: existing.envelope,
+    };
+  }
+  return true;
+}
+
+function prepareCacheWritePlan(options: {
+  cachePath: string;
+  existing: ExistingCacheForSave | undefined;
+  incoming: MetadataCache["servers"];
+  selectedServers: Iterable<string>;
+}): CacheWritePlan | undefined {
+  const { cachePath, existing, incoming, selectedServers } = options;
+  const existingServers = existing?.envelope.servers ?? {};
+  const now = Date.now();
+  const { servers, pruned } = mergeCacheServers({
+    existingServers,
+    incoming,
+    selectedServers,
+    now,
+  });
+  if (isCacheWriteNoOp({ cachePath, existing, incoming, pruned, now })) {
+    return undefined;
+  }
+  const nextRawServers: Record<string, unknown> = { ...servers };
+  for (const [name, incomingEntry] of Object.entries(incoming)) {
+    // Clone only updated incoming entries so caller objects stay unfrozen and JSON-normalized.
+    nextRawServers[name] = JSON.parse(JSON.stringify(incomingEntry));
+  }
+  const rawEnvelope: RawCacheEnvelope = { version: CACHE_VERSION, servers: nextRawServers };
+  return {
+    serialized: JSON.stringify(rawEnvelope),
+    cache: projectFrozenEnvelope(rawEnvelope, existing?.cachedServers),
+    rawEnvelope,
+  };
+}
+
+export interface MetadataCacheSaveRevisions {
+  readonly inputRevision: string | undefined;
+  readonly outputRevision: string | undefined;
+}
+
+export interface SaveMetadataCacheAsyncOptions extends Partial<AsyncStorageLockOptions> {
+  readonly onSave?: (revisions: MetadataCacheSaveRevisions) => void;
+}
+
 export function saveMetadataCache(
   cache: MetadataCache,
   enabled = true,
   selectedServers: Iterable<string> = [],
+  onSave?: (revisions: MetadataCacheSaveRevisions) => void,
 ): "saved" | "busy" | "disabled" {
   if (!enabled) {
     return "disabled";
   }
   const cachePath = getMetadataCachePath();
-  const dir = dirname(cachePath);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dirname(cachePath), { recursive: true });
 
   try {
+    let revisions: MetadataCacheSaveRevisions | undefined;
     withStorageLock(`${cachePath}.lock.sqlite`, () => {
       const existing = readCacheForSave(cachePath);
-      const existingServers = existing?.envelope.servers ?? {};
-      const incoming = cache.servers;
-      const now = Date.now();
-      const { servers, pruned } = mergeCacheServers({
-        existingServers,
-        incoming,
+      const plan = prepareCacheWritePlan({
+        cachePath,
+        existing,
+        incoming: cache.servers,
         selectedServers,
-        now,
       });
-      if (
-        !pruned &&
-        existing?.envelope.version === CACHE_VERSION &&
-        Object.entries(incoming).every(([name, entry]) =>
-          matchesFreshEntry(existingServers[name], entry, now),
-        )
-      ) {
-        if (snapshot?.path !== cachePath || snapshot.revision !== existing.revision) {
-          snapshot = {
-            path: cachePath,
-            revision: existing.revision,
-            cache: freezeMetadata(projectMetadataCache(existing.envelope)),
-          };
-        }
-        return;
-      }
-      writeCacheSnapshot(cachePath, { version: CACHE_VERSION, servers });
+      const outputRevision = plan ? writeCacheSnapshot(cachePath, plan) : existing?.revision;
+      revisions = { inputRevision: existing?.revision, outputRevision };
     });
+    if (revisions) {
+      onSave?.(revisions);
+    }
+    return "saved";
+  } catch (error) {
+    if (error instanceof StorageLockBusyError) {
+      return "busy";
+    }
+    throw error;
+  }
+}
+
+const DEFAULT_ASYNC_CACHE_LOCK: AsyncStorageLockOptions = {
+  timeoutMs: 0,
+  initialPollMs: 10,
+  maxPollMs: 50,
+  ref: false,
+};
+
+export async function saveMetadataCacheAsync(
+  cache: MetadataCache,
+  enabled = true,
+  selectedServers: Iterable<string> = [],
+  options?: SaveMetadataCacheAsyncOptions,
+): Promise<"saved" | "busy" | "disabled"> {
+  if (!enabled) {
+    return "disabled";
+  }
+  const cachePath = getMetadataCachePath();
+  await mkdir(dirname(cachePath), { recursive: true });
+  const lockOptions: AsyncStorageLockOptions = { ...DEFAULT_ASYNC_CACHE_LOCK, ...options };
+
+  try {
+    let revisions: MetadataCacheSaveRevisions | undefined;
+    await withAsyncStorageLock(
+      `${cachePath}.lock.sqlite`,
+      async () => {
+        const existing = await readCacheForSaveAsync(cachePath);
+        const plan = prepareCacheWritePlan({
+          cachePath,
+          existing,
+          incoming: cache.servers,
+          selectedServers,
+        });
+        const outputRevision = plan
+          ? await writeCacheSnapshotAsync(cachePath, plan)
+          : existing?.revision;
+        revisions = { inputRevision: existing?.revision, outputRevision };
+      },
+      lockOptions,
+    );
+    if (revisions) {
+      options?.onSave?.(revisions);
+    }
     return "saved";
   } catch (error) {
     if (error instanceof StorageLockBusyError) {
@@ -174,7 +339,7 @@ function mergeCacheServers(options: {
   const protectedServers = new Set([...selectedServers, ...Object.keys(incoming)]);
   let pruned = false;
   for (const [name, entry] of Object.entries(servers)) {
-    if (protectedServers.has(name) || !isCacheEntry(entry)) {
+    if (protectedServers.has(name) || !isValidatedCacheEntry(entry)) {
       continue;
     }
     if (entry.cachedAt > now) {
@@ -186,7 +351,7 @@ function mergeCacheServers(options: {
 }
 
 function matchesFreshEntry(existing: unknown, incoming: ServerCacheEntry, now: number): boolean {
-  if (!isCacheEntry(existing) || existing.cachedAt > now) {
+  if (!isValidatedCacheEntry(existing) || existing.cachedAt > now) {
     return false;
   }
   return (
@@ -195,20 +360,42 @@ function matchesFreshEntry(existing: unknown, incoming: ServerCacheEntry, now: n
   );
 }
 
-function writeCacheSnapshot(cachePath: string, merged: object): void {
-  const serialized = JSON.stringify(merged);
-  // Project the exact persisted data without freezing objects borrowed from callers.
-  const raw: unknown = JSON.parse(serialized);
-  const cache = freezeMetadata(projectMetadataCache(raw));
+function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
   const fd = openSync(tmpPath, "w");
   try {
-    writeFileSync(fd, serialized, "utf-8");
+    writeFileSync(fd, plan.serialized, "utf-8");
     renameSync(tmpPath, cachePath);
     // Read the renamed file's own revision even if another writer replaces the path.
-    snapshot = { path: cachePath, revision: cacheRevision(fstatSync(fd, { bigint: true })), cache };
+    const revision = cacheRevision(fstatSync(fd, { bigint: true }));
+    snapshot = {
+      path: cachePath,
+      revision,
+      cache: plan.cache,
+      rawEnvelope: plan.rawEnvelope,
+    };
+    return revision;
   } finally {
     closeSync(fd);
+  }
+}
+
+async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan): Promise<string> {
+  const tmpPath = `${cachePath}.${process.pid}.tmp`;
+  const handle = await open(tmpPath, "w");
+  try {
+    await handle.writeFile(plan.serialized, "utf-8");
+    renameSync(tmpPath, cachePath);
+    const revision = cacheRevision(await handle.stat({ bigint: true }));
+    snapshot = {
+      path: cachePath,
+      revision,
+      cache: plan.cache,
+      rawEnvelope: plan.rawEnvelope,
+    };
+    return revision;
+  } finally {
+    await handle.close();
   }
 }
 
@@ -361,7 +548,7 @@ function matchesServerCache(
   definition: ServerEntry,
   { maxAgeMs, allowGlobalLegacy = false }: { maxAgeMs: number; allowGlobalLegacy?: boolean },
 ): boolean {
-  if (!isCacheEntry(entry)) {
+  if (!isValidatedCacheEntry(entry)) {
     return false;
   }
   const age = Date.now() - entry.cachedAt;
@@ -380,31 +567,130 @@ export function isServerCacheValid(
   return matchesServerCache(entry, definition, { maxAgeMs });
 }
 
+interface UsableCacheMemoEntry {
+  readonly fields: readonly unknown[];
+  readonly usable: boolean;
+}
+
+const usableCacheMemo = new WeakMap<ServerCacheEntry, WeakMap<ServerEntry, UsableCacheMemoEntry>>();
+
+function hasDynamicExpression(value: unknown): boolean {
+  if (typeof value === "string") {
+    return value.includes("${");
+  }
+  if (Array.isArray(value)) {
+    return value.some(hasDynamicExpression);
+  }
+  const record = asObjectRecord(value);
+  return record !== undefined && Object.values(record).some(hasDynamicExpression);
+}
+
+function usableDefinitionFields(d: ServerEntry, defaultCwd: string): readonly unknown[] {
+  return [
+    defaultCwd,
+    d.command,
+    d.args,
+    d.socket,
+    d.env,
+    d.cwd,
+    d.url,
+    d.headers,
+    d.auth,
+    d.oauth,
+    d.bearerToken,
+    d.exposeResources,
+    d.exposeSkills,
+    d.includeTools,
+    d.excludeTools,
+    d.toolExposure,
+    d.protocolVersion,
+  ];
+}
+
+function isMemoizableDefinition(definition: ServerEntry): boolean {
+  return (
+    definition.bearerTokenEnv === undefined &&
+    ![
+      definition.url,
+      definition.env,
+      definition.headers,
+      definition.oauth,
+      definition.bearerToken,
+    ].some(hasDynamicExpression)
+  );
+}
+
+function fieldsEqual(left: readonly unknown[], right: readonly unknown[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function canMemoizeUsable(entry: ServerCacheEntry, definition: ServerEntry): boolean {
+  return (
+    Object.isFrozen(entry) &&
+    validatedFrozenEntries.has(entry) &&
+    entry.cachedAt <= Date.now() &&
+    isMemoizableDefinition(definition)
+  );
+}
+
 /**
  * Age-expired metadata and pre-8.0.76 global metadata can seed deferred discovery.
  * Pins and prior protocol negotiation require a fresh, exact current identity.
  */
 export function isServerCacheUsable(entry: unknown, definition: ServerEntry): boolean {
-  return (
-    !isServerDisabled(definition) &&
-    matchesServerCache(entry, definition, { maxAgeMs: 0, allowGlobalLegacy: true })
-  );
+  if (isServerDisabled(definition) || !isValidatedCacheEntry(entry)) {
+    return false;
+  }
+  if (!canMemoizeUsable(entry, definition)) {
+    return matchesServerCache(entry, definition, { maxAgeMs: 0, allowGlobalLegacy: true });
+  }
+  const fields = usableDefinitionFields(definition, getServerDefaultCwd(definition));
+  const byDef = usableCacheMemo.get(entry);
+  const cached = byDef?.get(definition);
+  if (cached && fieldsEqual(cached.fields, fields)) {
+    return cached.usable;
+  }
+  const usable = matchesServerCache(entry, definition, { maxAgeMs: 0, allowGlobalLegacy: true });
+  const nextMap = byDef ?? new WeakMap<ServerEntry, UsableCacheMemoEntry>();
+  nextMap.set(definition, { fields, usable });
+  if (!byDef) {
+    usableCacheMemo.set(entry, nextMap);
+  }
+  return usable;
 }
 
-function readCacheForSave(
-  path: string,
-): { revision: string; envelope: NonNullable<ReturnType<typeof readCacheEnvelope>> } | undefined {
+function existingFromSnapshot(path: string, revision: string): ExistingCacheForSave | undefined {
+  return snapshot?.path === path && snapshot.revision === revision && snapshot.rawEnvelope
+    ? { revision, envelope: snapshot.rawEnvelope, cachedServers: snapshot.cache?.servers }
+    : undefined;
+}
+
+function readCacheForSave(path: string): ExistingCacheForSave | undefined {
   try {
     const revision = cacheRevision(statSync(path, { bigint: true }));
-    const raw: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    const envelope = readCacheEnvelope(raw);
-    if (envelope) {
-      return { revision, envelope };
+    const cached = existingFromSnapshot(path, revision);
+    if (cached) {
+      return cached;
     }
+    const envelope = readCacheEnvelope(JSON.parse(readFileSync(path, "utf-8")));
+    return envelope ? { revision, envelope, cachedServers: undefined } : undefined;
   } catch {
-    // Malformed cache envelopes do not prevent a fresh cache write.
+    return undefined;
   }
-  return undefined;
+}
+
+async function readCacheForSaveAsync(path: string): Promise<ExistingCacheForSave | undefined> {
+  try {
+    const revision = cacheRevision(await stat(path, { bigint: true }));
+    const cached = existingFromSnapshot(path, revision);
+    if (cached) {
+      return cached;
+    }
+    const envelope = readCacheEnvelope(JSON.parse(await readFile(path, "utf-8")));
+    return envelope ? { revision, envelope, cachedServers: undefined } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function parseDirectToolSelectors(selectors: string[]): {
@@ -524,105 +810,14 @@ export function reconstructToolMetadata(
   return metadata;
 }
 
-function restoreCachedTool(tool: CachedTool): McpTool {
-  const { uiResourceUri, uiVisibility, uiStreamMode, ...descriptor } = tool;
-  if (
-    descriptor._meta !== undefined ||
-    (uiResourceUri === undefined && uiVisibility === undefined && uiStreamMode === undefined)
-  ) {
-    return descriptor;
-  }
-  return {
-    ...descriptor,
-    _meta: {
-      ui: {
-        ...(uiResourceUri !== undefined ? { resourceUri: uiResourceUri } : {}),
-        ...(uiVisibility !== undefined ? { visibility: uiVisibility } : {}),
-        ...(uiStreamMode !== undefined ? { "pi-mcp-adapter.streamMode": uiStreamMode } : {}),
-      },
-    },
-  };
-}
-
-export function serializeTools(tools: McpTool[]): CachedTool[] {
-  return tools.filter((tool) => tool.name !== "");
-}
-
-export function serializeResources(resources: McpResource[]): CachedResource[] {
-  return resources.filter((resource) => resource.name !== "" && resource.uri !== "");
-}
-
-export function serializeResourceTemplates(
-  templates: McpResourceTemplate[],
-): CachedResourceTemplate[] {
-  return templates.filter((template) => template.name !== "" && template.uriTemplate !== "");
-}
-
-export function serializePrompts(prompts: McpPrompt[]): CachedPrompt[] {
-  const result: CachedPrompt[] = [];
-  for (const prompt of prompts) {
-    if (prompt.name === "") {
-      continue;
-    }
-    result.push({
-      name: prompt.name,
-      ...(prompt.title !== undefined ? { title: prompt.title } : {}),
-      ...(prompt.description !== undefined ? { description: prompt.description } : {}),
-      ...(Array.isArray(prompt.arguments)
-        ? { arguments: copyPromptArguments(prompt.arguments) }
-        : {}),
-    });
-  }
-  return result;
-}
-
-export function serializeSkills(skills: readonly SkillMetadata[]): CachedSkill[] {
-  return skills
-    .filter((skill) => skill.name !== "" && skill.uri !== "")
-    .map((skill) => ({
-      name: skill.name,
-      description: skill.description,
-      uri: skill.uri,
-    }));
-}
-
-function copyPromptArguments(args: McpPromptArgument[]): NonNullable<CachedPrompt["arguments"]> {
-  const result: NonNullable<CachedPrompt["arguments"]> = [];
-  for (const argument of args) {
-    if (argument.name !== "") {
-      result.push({
-        name: argument.name,
-        ...(argument.description !== undefined ? { description: argument.description } : {}),
-        ...(argument.required !== undefined ? { required: argument.required } : {}),
-      });
-    }
-  }
-  return result;
-}
-
-export function reconstructPromptMetadata(
-  serverName: string,
-  prompts: ReadonlyArray<McpPrompt | CachedPrompt>,
-  prefix: ToolPrefix | undefined,
-  definition?: Pick<ServerEntry, "toolPrefix">,
-): PromptMetadata[] {
-  const effectivePrefix = resolveToolPrefix(definition, prefix);
-  const result: PromptMetadata[] = [];
-  for (const prompt of prompts) {
-    if (prompt.name === "") {
-      continue;
-    }
-    result.push({
-      serverName,
-      originalName: prompt.name,
-      commandName: formatPromptCommandName(prompt.name, serverName, effectivePrefix),
-      ...(prompt.title !== undefined ? { title: prompt.title } : {}),
-      description: prompt.description ?? "",
-      arguments: Array.isArray(prompt.arguments) ? copyPromptArguments(prompt.arguments) : [],
-    });
-  }
-  return result;
-}
+export {
+  reconstructPromptMetadata,
+  serializePrompts,
+  serializeResources,
+  serializeResourceTemplates,
+  serializeSkills,
+  serializeTools,
+};
 
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== "object") {
