@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.20 - 2026-12-14
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- perf: eliminate 30s keep-alive ticks, preserve portable SSH across cwd changes, skip per-call deepEqual, and shrink cache/tool RSS (#363) ([562c822](https://github.com/fitchmultz/pi-mcp-adapter/commit/562c8220481cef8306872b968ee02108a566a7cc))
+
+### What's Changed
+
+- perf: eliminate 30s keep-alive ticks, preserve portable SSH across cwd changes, skip per-call deepEqual, and shrink cache/tool RSS by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/363
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.19...v9.0.20
+
 ## 9.0.19 - 2026-12-14
 
 <!-- npm-release:unreleased:start -->
