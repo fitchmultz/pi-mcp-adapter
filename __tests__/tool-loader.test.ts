@@ -221,7 +221,7 @@ describe("MCP catalog registration", () => {
     expect(getBranch.mock.calls).toEqual([[undefined, { images: "defer" }]]);
   });
 
-  it("keeps a live pin deselection until a session boundary, which keeps a recorded removal", async () => {
+  it("keeps a live pin deselection on refresh and a recorded removal on resume", async () => {
     const h = await host();
     let recorded = false;
     const loader = createToolLoader(h.api, {
@@ -238,10 +238,17 @@ describe("MCP catalog registration", () => {
     recorded = true;
     loader.settlePins();
     expect(h.active()).toEqual([{ name: "mcp" }, { name: "read" }]);
-    recorded = false;
-    loader.settlePins();
-    expect(h.active()).toContainEqual({ name: "mcp__demo__pinned" });
-    // A boundary while the pin is withdrawn decides its return from the branch it reaches.
+  });
+
+  it("decides a withdrawn pin's return from the branch reached while it was away", async () => {
+    const h = await host();
+    let recorded = false;
+    const loader = createToolLoader(h.api, {
+      getState: () => null,
+      getInitPromise: () => null,
+      removedOnBranch: (name) => recorded && name === "mcp__demo__pinned",
+    });
+    loader.sync(config, cache());
     loader.sync({ mcpServers: {} }, null);
     h.api.setActiveTools(["mcp", "read"]);
     recorded = true;
