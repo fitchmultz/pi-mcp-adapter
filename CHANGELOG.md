@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.19 - 2026-12-14
+
+<!-- npm-release:unreleased:start -->
+
 - On Fitch Pi, `tool_search`, `codemode`, and pinned MCP tools you turn off stay off across reloads and restarts, even before your next prompt. The adapter also respects `-name` exclusions (PIF-362).
+
+<!-- npm-release:unreleased:end -->
+
+- Keep deselected MCP discovery tools and pins off across reloads (PIF-362) (#362) ([dc94c8d](https://github.com/fitchmultz/pi-mcp-adapter/commit/dc94c8de3f96b0bf6b1e617d8d4a55901697a8d2))
+
+### What's Changed
+
+- Keep deselected MCP discovery tools and pins off across reloads (PIF-362) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/362
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.18...v9.0.19
 
 ## 9.0.18 - 2026-12-14
 
