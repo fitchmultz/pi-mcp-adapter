@@ -33,8 +33,8 @@ export type CatalogTool = {
   source: ToolMetadata;
   selection: Selection;
   name: string;
-  pinned: boolean;
-  unpinnedExposure: UnpinnedToolExposure;
+  /** A configured pin stays deferred until its cached schema is verified. */
+  exposure: "pinned" | "pending" | UnpinnedToolExposure;
   demoted: boolean;
   description?: string | undefined;
 };
@@ -85,22 +85,19 @@ function resolveCatalogToolExposure(
   selection: true | string[] | false,
   definition: ServerEntry,
   envActive: boolean,
-): { readonly pinned: boolean; readonly unpinnedExposure: UnpinnedToolExposure } {
+): "pinned" | UnpinnedToolExposure {
   const configured = envActive
     ? undefined
     : resolveToolExposure(originalName, definition.toolExposure);
   if (configured === "direct") {
-    return { pinned: true, unpinnedExposure: "deferred" };
+    return "pinned";
   }
-  if (configured === "codemode") {
-    return { pinned: false, unpinnedExposure: "codemode" };
-  }
-  if (configured === "deferred") {
-    return { pinned: false, unpinnedExposure: "deferred" };
+  if (configured === "codemode" || configured === "deferred") {
+    return configured;
   }
   const pinned =
     selection === true || (Array.isArray(selection) && selection.includes(originalName));
-  return { pinned, unpinnedExposure: "deferred" };
+  return pinned ? "pinned" : "deferred";
 }
 
 function trimmedDescription(value: string | undefined): string | undefined {
@@ -124,20 +121,24 @@ function collectServerCatalog(input: {
     if (tool.resourceUri !== undefined && tool.resourceUri !== "") {
       continue;
     }
-    const exposure = resolveCatalogToolExposure(
+    let exposure: CatalogTool["exposure"] = resolveCatalogToolExposure(
       tool.originalName,
       selection,
       definition,
       envActive,
     );
     const demoted = isMcpToolDemoted(tool, envActive ? undefined : definition);
+    if (demoted) {
+      exposure = "codemode";
+    } else if (exposure === "pinned" && !allowPins) {
+      exposure = "pending";
+    }
     specs.push({
       spec: { ...tool, prefixedName: name, serverName: server },
       source,
       selection: { server, tool: tool.originalName },
       name,
-      pinned: !demoted && allowPins && exposure.pinned,
-      unpinnedExposure: demoted ? "codemode" : exposure.unpinnedExposure,
+      exposure,
       demoted,
       ...(description !== undefined ? { description } : {}),
     });
@@ -223,25 +224,22 @@ function catalogNamespace(
  * declares them to the model only once loaded.
  */
 export function catalogDefinition(
-  spec: DirectToolSpec,
+  item: CatalogTool,
   instructions: string | undefined,
   dependencies: LoaderDependencies,
-  options: {
-    pinned: boolean;
-    unpinnedExposure?: UnpinnedToolExposure;
-    description?: string | undefined;
-  },
 ): ToolDefinition<
   ReturnType<typeof Type.Unsafe<Record<string, unknown>>>,
   Record<string, unknown>
 > {
-  const { pinned, unpinnedExposure = "deferred", description } = options;
+  const { spec, exposure, description } = item;
   return {
     name: spec.prefixedName,
     namespace: catalogNamespace(spec.serverName, description, instructions),
     outputSchema: nativeMcpOutputSchema(spec.outputSchema),
     ...(spec.annotations ? { annotations: nativeAnnotations(spec.annotations) } : {}),
-    ...(pinned ? { defaultActive: false } : { exposure: unpinnedExposure }),
+    ...(exposure === "pinned"
+      ? { defaultActive: false }
+      : { exposure: exposure === "pending" ? "deferred" : exposure }),
     ...(dependencies.beforeExecute ? { executionMode: "sequential" } : {}),
     label: spec.title ?? `MCP: ${spec.originalName}`,
     description: catalogDescription(spec),

@@ -41,6 +41,7 @@ import {
 } from "../config.ts";
 import { lazyConnect } from "../init-status.ts";
 import { computeServerHash, saveMetadataCache, serializeTools } from "../metadata-cache.ts";
+import { CACHE_MAX_AGE_MS } from "../metadata-cache-constants.ts";
 import { disambiguateToolName, formatToolName } from "../tool-names.ts";
 import type { UiServerHandle } from "../ui-server-contracts.ts";
 import { createLifecycleHost, requireValue } from "./fixtures/extension-lifecycle.ts";
@@ -1803,6 +1804,88 @@ describe("Pi host parity (MCP-212)", () => {
       await host.dispose();
     }
   }, 15_000);
+
+  it.each([
+    { cache: "missing", lifecycle: "eager", freezeDirectTools: false },
+    { cache: "fresh", lifecycle: "eager", freezeDirectTools: false },
+    { cache: "expired", lifecycle: "eager", freezeDirectTools: false },
+    { cache: "expired", lifecycle: "lazy", freezeDirectTools: false },
+    { cache: "expired", lifecycle: "lazy", freezeDirectTools: true },
+  ] as const)(
+    "keeps a removed pin off after $lifecycle discovery ($cache catalog, frozen=$freezeDirectTools)",
+    async ({ cache, lifecycle, freezeDirectTools }) => {
+      const { root, project } = createWorkspace();
+      const definition = {
+        command: process.execPath,
+        args: [
+          resolve("__tests__/fixtures/search-catalog-server.mjs"),
+          join(root, "phase"),
+          join(root, "calls"),
+        ],
+        cwd: project,
+        lifecycle,
+        directTools: true,
+      };
+      if (cache !== "missing") {
+        saveMetadataCache({
+          version: 2,
+          servers: {
+            demo: {
+              configHash: computeServerHash(definition),
+              cachedAt: cache === "expired" ? Date.now() - CACHE_MAX_AGE_MS - 1 : Date.now(),
+              tools: [{ name: "probe" }, { name: "advance" }],
+              resources: [],
+            },
+          },
+        });
+      }
+      const name = "mcp__demo__probe";
+      const sessionManager = SessionManager.inMemory(project);
+      const advance = "mcp__demo__advance";
+      sessionManager.appendMessage({
+        role: "system",
+        content: "",
+        timestamp: 1,
+        toolsRemoved: lifecycle === "lazy" ? [{ name }, { name: advance }] : [{ name }],
+      });
+      const host = await createLifecycleHost();
+      const runtime = new McpHostRuntime(host.api, {
+        config: { mcpServers: { demo: definition }, settings: { freezeDirectTools } },
+      });
+      runtime.install();
+      const selectPins = (pins: boolean | string[]) => {
+        runtime.applyDirectToolConfigChanges(new Map([["demo", pins]]));
+        runtime.syncToolSurface();
+      };
+      try {
+        await host.handlers.get("session_start")(
+          { reason: "resume" },
+          { cwd: project, sessionManager },
+        );
+        await waitFor(() => runtime.state !== null);
+        const exposure = () => host.api.getAllTools().find((tool) => tool.name === name)?.exposure;
+        expect(exposure()).toBe(lifecycle === "lazy" ? "deferred" : "direct");
+        expect(host.api.getActiveTools()).not.toContain(name);
+        if (lifecycle === "lazy") {
+          // Explicitly re-pin only advance while both schemas are still unverified.
+          selectPins(["probe"]);
+          selectPins(true);
+          await host.tool("mcp").execute("connect", { action: "connect", server: "demo" });
+        }
+        expect(host.api.getActiveTools()).toContain(advance);
+        expect(exposure()).toBe("direct");
+        expect(host.api.getActiveTools()).not.toContain(name);
+
+        selectPins(false);
+        expect(exposure()).toBe("deferred");
+        selectPins(true);
+        expect(host.api.getActiveTools()).toContain(name);
+        expect(host.errors).toEqual([]);
+      } finally {
+        await host.dispose();
+      }
+    },
+  );
 
   it("restores warm-cached catalogs on change_dir with default mcp prefix and detects server opt-out changes", async () => {
     const { root } = createWorkspace();

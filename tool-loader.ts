@@ -25,9 +25,8 @@ const key = (value: Selection): string => JSON.stringify([value.server, value.to
  * one is re-registered hidden.
  */
 type Exposure =
-  | { kind: "pinned" }
-  | { kind: "deferred" }
-  | { kind: "codemode" }
+  | { kind: "pinned" | UnpinnedToolExposure }
+  | { kind: "pending"; gained: boolean }
   | {
       kind: "withdrawn";
       pinned: boolean;
@@ -88,26 +87,26 @@ export function removedOnBranch(
   return removed;
 }
 
-/**
- * How re-registering a tool changes its pin; a first registration has no change. A pin the tool
- * already had counts again only when it resumes from withdrawal, so a deselection holds, and a
- * tool that was not pinned counts as gained because it gains a pin it never had.
- */
-function pinChange(
-  existing: Registration | undefined,
-  pinned: boolean,
-): "lost" | "gained" | undefined {
-  if (existing === undefined) {
-    return undefined;
+/** A newly selected pin overrides a recorded removal. First registration and verification don't. */
+function gainsPin(existing: Registration | undefined): boolean {
+  const exposure = existing?.exposure;
+  switch (exposure?.kind) {
+    case "pending":
+      return exposure.gained;
+    case "withdrawn":
+      return !exposure.pinned || exposure.resumes;
+    case "deferred":
+    case "codemode":
+      return true;
+    case "pinned":
+    case undefined:
+      return false;
   }
-  const exposure = existing.exposure;
-  const wasPinned =
-    exposure.kind === "pinned" || (exposure.kind === "withdrawn" && exposure.pinned);
-  if (wasPinned && !pinned) {
-    return "lost";
-  }
-  const resumes = exposure.kind === "withdrawn" && exposure.resumes;
-  return pinned && (!wasPinned || resumes) ? "gained" : undefined;
+}
+
+function hadPin(existing: Registration | undefined): boolean {
+  const exposure = existing?.exposure;
+  return exposure?.kind === "withdrawn" ? exposure.pinned : exposure?.kind === "pinned";
 }
 
 /**
@@ -155,8 +154,7 @@ class Loader implements ToolLoader {
       name: string;
       description: string | undefined;
       instructions: string | undefined;
-      pinned: boolean;
-      unpinnedExposure: UnpinnedToolExposure;
+      exposure: CatalogTool["exposure"];
       value: string;
     }
   >();
@@ -210,7 +208,7 @@ class Loader implements ToolLoader {
     claimedNames: ReadonlySet<string>,
     active: ReadonlySet<string>,
   ): { lost?: string; gained?: string } {
-    const { spec, selection, name, pinned, unpinnedExposure, description } = item;
+    const { spec, selection, name, exposure } = item;
     const instructions = this.instructionsFor(spec.serverName, cache);
     const fingerprint = this.fingerprint(item, instructions);
     const id = key(selection);
@@ -222,11 +220,7 @@ class Loader implements ToolLoader {
       existing !== undefined && existing.name !== name
         ? this.retireRenamed(existing, claimedNames, active)
         : undefined;
-    const definition = catalogDefinition(spec, instructions, this.dependencies, {
-      pinned,
-      unpinnedExposure,
-      description,
-    });
+    const definition = catalogDefinition(item, instructions, this.dependencies);
     this.pi.registerTool(definition);
     this.ownedToolNames.add(name);
     this.registered.set(id, {
@@ -234,10 +228,13 @@ class Loader implements ToolLoader {
       name,
       fingerprint,
       definition,
-      exposure: pinned ? { kind: "pinned" } : { kind: unpinnedExposure },
+      exposure:
+        exposure === "pending"
+          ? { kind: exposure, gained: gainsPin(existing) }
+          : { kind: exposure },
     });
     this.toolToServer.set(name, selection.server);
-    return this.pinTransition(existing, pinned, name, retired);
+    return this.pinTransition(existing, exposure === "pinned", name, retired);
   }
 
   private pinTransition(
@@ -246,18 +243,12 @@ class Loader implements ToolLoader {
     name: string,
     retired: { lost?: string; wasActive: boolean } | undefined,
   ): { lost?: string; gained?: string } {
-    if (retired !== undefined) {
-      const gained = pinned && (retired.wasActive || pinChange(existing, true) === "gained");
-      return {
-        ...(retired.lost !== undefined ? { lost: retired.lost } : {}),
-        ...(gained ? { gained: name } : {}),
-      };
-    }
-    const change = pinChange(existing, pinned);
-    if (change === "lost") {
-      return { lost: name };
-    }
-    return change === "gained" ? { gained: name } : {};
+    const gained = pinned && (retired?.wasActive === true || gainsPin(existing));
+    const lost = retired === undefined && !pinned && hadPin(existing) ? name : retired?.lost;
+    return {
+      ...(lost !== undefined ? { lost } : {}),
+      ...(gained ? { gained: name } : {}),
+    };
   }
 
   /**
@@ -312,7 +303,7 @@ class Loader implements ToolLoader {
       }
       registration.exposure = {
         kind: "withdrawn",
-        pinned: registration.exposure.kind === "pinned",
+        pinned: registration.exposure.kind === "pinned" || registration.exposure.kind === "pending",
         resumes: active.has(registration.name),
       };
       this.hideRegistration(registration);
@@ -320,25 +311,23 @@ class Loader implements ToolLoader {
   }
 
   private fingerprint(item: CatalogTool, instructions: string | undefined): string {
-    const { spec, source, name, pinned, unpinnedExposure, description } = item;
+    const { spec, source, name, exposure, description } = item;
     const previous = Object.isFrozen(source) ? this.fingerprints.get(source) : undefined;
     const fingerprint =
       previous?.server === spec.serverName &&
       previous.name === name &&
       previous.description === description &&
       previous.instructions === instructions &&
-      previous.pinned === pinned &&
-      previous.unpinnedExposure === unpinnedExposure
+      previous.exposure === exposure
         ? previous.value
-        : JSON.stringify({ spec, name, description, instructions, pinned, unpinnedExposure });
+        : JSON.stringify({ spec, name, description, instructions, exposure });
     if (Object.isFrozen(source)) {
       this.fingerprints.set(source, {
         server: spec.serverName,
         name,
         description,
         instructions,
-        pinned,
-        unpinnedExposure,
+        exposure,
         value: fingerprint,
       });
     }
@@ -432,7 +421,7 @@ class Loader implements ToolLoader {
     return (
       item.demoted ||
       this.repairsSavedOwnership(item) ||
-      ((!item.pinned || firstVerified.has(item.selection.server)) &&
+      ((item.exposure !== "pinned" || firstVerified.has(item.selection.server)) &&
         !this.isFrozenRegistration(item, active))
     );
   }
@@ -447,6 +436,7 @@ class Loader implements ToolLoader {
     const claimed = new Set(resolved.map((item) => item.name));
     const lost = new Set<string>();
     const firstVerified = new Set<string>();
+    const gained = new Set<string>();
     for (const server of this.pendingPinServers) {
       if (!pendingPinServers.has(server)) {
         this.pendingPinServers.delete(server);
@@ -459,12 +449,15 @@ class Loader implements ToolLoader {
         if (change.lost !== undefined) {
           lost.add(change.lost);
         }
+        if (change.gained !== undefined) {
+          gained.add(change.gained);
+        }
       }
     }
     this.withdraw(available, true);
     this.deactivate(lost);
     if (firstVerified.size > 0) {
-      this.activatePins(new Set());
+      this.activatePins(gained);
     }
     this.syncMetadataNames();
   }
@@ -512,7 +505,10 @@ class Loader implements ToolLoader {
     const permitted = new Set(this.pi.getAllTools().map((tool) => tool.name));
     const pins = resolved
       .filter(
-        (item) => item.pinned && available.has(key(item.selection)) && permitted.has(item.name),
+        (item) =>
+          item.exposure === "pinned" &&
+          available.has(key(item.selection)) &&
+          permitted.has(item.name),
       )
       .map((item) => item.spec);
     registerGateways?.(pins);
@@ -521,7 +517,10 @@ class Loader implements ToolLoader {
 
   private hasExposure(exposure: UnpinnedToolExposure): boolean {
     for (const item of this.registered.values()) {
-      if (item.exposure.kind === exposure) {
+      if (
+        item.exposure.kind === exposure ||
+        (item.exposure.kind === "pending" && exposure === "deferred")
+      ) {
         return true;
       }
     }
@@ -560,6 +559,9 @@ class Loader implements ToolLoader {
     this.warnedCodemodeUnavailable = false;
     for (const registration of this.registered.values()) {
       const exposure = registration.exposure;
+      if (exposure.kind === "pending") {
+        exposure.gained = false;
+      }
       if (exposure.kind === "withdrawn" && exposure.pinned) {
         // Decided now: a prompt sent while the pin is withdrawn records it removed.
         exposure.resumes = this.dependencies.removedOnBranch?.(registration.name) !== true;
