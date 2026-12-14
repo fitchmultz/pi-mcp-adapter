@@ -277,16 +277,15 @@ function matchUndiscoveredServer(
   if (exact) {
     return exact[0];
   }
-  const sanitized = getServerPrefix(name, "server");
   if (name.startsWith("mcp__")) {
-    // Check every enabled server before suggesting a connection. Even a loaded server
-    // can share a sanitized prefix with an undiscovered one.
-    const owner = guessOwnerByPrefix(sanitized, prefixes);
+    // Match the provider name as written: hyphens in the tool segment are significant.
+    // Even a loaded server can share a prefix with an undiscovered one.
+    const owner = guessOwnerByPrefix(name, prefixes);
     if (owner !== undefined) {
       return undiscovered.find(([server]) => server === owner)?.[0];
     }
   }
-  const normalized = sanitized.toLowerCase();
+  const normalized = getServerPrefix(name, "server").toLowerCase();
   // Avoid lossy punctuation/non-ASCII collisions (e.g. two distinct CJK names both becoming "__").
   if (!/[a-z0-9]/i.test(normalized)) {
     return undefined;

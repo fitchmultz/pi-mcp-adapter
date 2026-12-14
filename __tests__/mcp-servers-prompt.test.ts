@@ -256,7 +256,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       disableProxyTool: false,
     },
     {
-      unavailable: [formatToolName("list-events", "audit-logs", "mcp")],
+      unavailable: [formatToolName("list-events__get", "audit-logs", "mcp")],
       remaining: [],
       disableProxyTool: false,
     },
@@ -276,6 +276,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       const config: McpConfig = {
         mcpServers: {
           "audit-logs": { command: "audit" },
+          audit_logs__list_events: { command: "events" },
           disabled: { command: "disabled", disabled: true },
           custom: { command: "custom", toolPrefix: "short" },
           discovered: { command: "discovered" },
