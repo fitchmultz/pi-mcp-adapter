@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When `tool_search` misses a full MCP tool name, it now shows how to connect the configured server if its catalog is not loaded yet (PIF-356).
+
 ## 9.0.15 - 2026-12-13
 
 <!-- npm-release:unreleased:start -->

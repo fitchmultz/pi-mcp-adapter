@@ -1,16 +1,11 @@
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Compile } from "typebox/compile";
-import { isServerDisabled } from "./config-protocol.ts";
 import { lazyConnect } from "./init-status.ts";
 import { hasAnyPendingAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { McpExtensionState } from "./state.ts";
 import { getDeferredBranch, type createToolLoader } from "./tool-loader.ts";
-import {
-  getServerToolPrefix,
-  matchesServerToolNamePrefix,
-  resolveToolPrefix,
-} from "./tool-names.ts";
+import { enabledServerPrefixes, guessOwnerByPrefix } from "./tool-names.ts";
 
 const SAVED_TOOL_OWNERS = "mcp-adapter:saved-tool-owners/v1";
 const savedToolOwners = Compile(
@@ -178,17 +173,6 @@ function readBranchOwners(branch: readonly SessionEntry[], pending: ReadonlySet<
   return { saved, declared, owners: new Map([...legacy, ...saved]) };
 }
 
-function enabledServerPrefixes(config: McpExtensionState["config"]): Map<string, string> {
-  return new Map(
-    Object.entries(config.mcpServers)
-      .filter(([, definition]) => !isServerDisabled(definition))
-      .map(([server, definition]) => [
-        server,
-        getServerToolPrefix(server, resolveToolPrefix(definition, config.settings?.toolPrefix)),
-      ]),
-  );
-}
-
 function includeMissingSavedTools(
   ctx: SavedToolContext,
   pi: SavedToolRecoverySurface["pi"],
@@ -209,23 +193,6 @@ function includeMissingSavedTools(
     }
   }
   return ctx.getPendingMcpTools === undefined ? [] : hidden;
-}
-
-/** Null reserves an ambiguous name without assigning it to any server. */
-function guessOwnerByPrefix(
-  name: string,
-  enabled: ReadonlyMap<string, string>,
-): string | null | undefined {
-  let owner: string | undefined;
-  for (const [server, prefix] of enabled) {
-    if (matchesServerToolNamePrefix(name, prefix)) {
-      if (owner !== undefined) {
-        return null;
-      }
-      owner = server;
-    }
-  }
-  return owner;
 }
 
 function resolveRecoveryOwners(

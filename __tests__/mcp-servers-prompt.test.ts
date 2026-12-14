@@ -19,6 +19,7 @@ import {
 } from "../mcp-servers-prompt.ts";
 import { computeServerHash } from "../metadata-cache.ts";
 import { createMcpAdapter } from "../index.ts";
+import { formatToolName } from "../tool-names.ts";
 import type { McpConfig } from "../types.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import { createTestState } from "./test-state.ts";
@@ -255,6 +256,16 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       disableProxyTool: false,
     },
     {
+      unavailable: [formatToolName("list-events__get", "audit-logs", "mcp")],
+      remaining: [],
+      disableProxyTool: false,
+    },
+    {
+      unavailable: ["mcp__audit_logs__list", "mcp__disabled__list", "mcp__custom__list"],
+      remaining: ["mcp__disabled__list", "mcp__custom__list"],
+      disableProxyTool: true,
+    },
+    {
       unavailable: ["+audit_logs", "missing", "disabled", "discovered"],
       remaining: ["missing", "disabled", "discovered"],
       disableProxyTool: true,
@@ -265,7 +276,9 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       const config: McpConfig = {
         mcpServers: {
           "audit-logs": { command: "audit" },
+          audit_logs__list_events: { command: "events" },
           disabled: { command: "disabled", disabled: true },
+          custom: { command: "custom", toolPrefix: "short" },
           discovered: { command: "discovered" },
         },
         settings: { disableProxyTool },
@@ -346,6 +359,24 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
           text: '"audit_logs" is configured in this session, but its tool catalog is not cached or loaded yet. Use mcp({ action: "connect", server: "audit_logs" }) to load it.',
         },
       ]);
+
+      const fullNameMiss = () =>
+        host.runner.emitToolResult({
+          type: "tool_result",
+          toolCallId: "official-full-name",
+          toolName: "tool_search",
+          input: { query: "mcp__audit_logs__list_events" },
+          content: [{ type: "text", text: "No matching tools found." }],
+          details: { loaded: [] },
+          isError: false,
+        });
+      expect((await fullNameMiss())?.content).toEqual(official?.content);
+
+      // Two different server names can share a provider prefix. A connected
+      // server is still a possible owner even when its catalog lacks this tool.
+      state.config.mcpServers["audit-logs"] = { command: "enabled-audit" };
+      state.toolMetadata.set("audit-logs", []);
+      expect(await fullNameMiss()).toBeUndefined();
 
       // Unrelated CJK names must not collide through lossy underscore normalization.
       const cjkMiss = await host.runner.emitToolResult({

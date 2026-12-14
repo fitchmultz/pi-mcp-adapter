@@ -9,7 +9,12 @@ import { isStringArray } from "./config-validation.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { isServerCacheUsable, loadMetadataCache, type MetadataCache } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
-import { getServerPrefix, resolveToolPrefix } from "./tool-names.ts";
+import {
+  enabledServerPrefixes,
+  getServerPrefix,
+  guessOwnerByPrefix,
+  resolveToolPrefix,
+} from "./tool-names.ts";
 import { isServerDisabled, type McpConfig, type ServerEntry } from "./types.ts";
 import { truncateAtWord } from "./utils.ts";
 
@@ -262,6 +267,7 @@ function matchUndiscoveredServer(
   token: string,
   undiscovered: readonly (readonly [string, ServerEntry])[],
   toolPrefix: NonNullable<McpConfig["settings"]>["toolPrefix"],
+  prefixes: ReadonlyMap<string, string>,
 ): string | undefined {
   const name = token.replace(/^\+/, "");
   if (name === "") {
@@ -270,6 +276,14 @@ function matchUndiscoveredServer(
   const exact = undiscovered.find(([server]) => server === name);
   if (exact) {
     return exact[0];
+  }
+  if (name.startsWith("mcp__")) {
+    // Match the provider name as written: hyphens in the tool segment are significant.
+    // Even a loaded server can share a prefix with an undiscovered one.
+    const owner = guessOwnerByPrefix(name, prefixes);
+    if (owner !== undefined) {
+      return undiscovered.find(([server]) => server === owner)?.[0];
+    }
   }
   const normalized = getServerPrefix(name, "server").toLowerCase();
   // Avoid lossy punctuation/non-ASCII collisions (e.g. two distinct CJK names both becoming "__").
@@ -312,8 +326,14 @@ function clarifyUndiscoveredServers(
     return undefined;
   }
   const corrected = new Map<string, string>();
+  const prefixes = enabledServerPrefixes(config);
   for (const token of candidates) {
-    const matched = matchUndiscoveredServer(token, undiscovered, config.settings?.toolPrefix);
+    const matched = matchUndiscoveredServer(
+      token,
+      undiscovered,
+      config.settings?.toolPrefix,
+      prefixes,
+    );
     if (matched !== undefined) {
       corrected.set(token, matched);
     }
