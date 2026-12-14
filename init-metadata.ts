@@ -104,26 +104,98 @@ function syncServerInstructions(
   }
 }
 
-interface AppliedMetadataSnapshot {
+const CATALOG_SNAPSHOT_KEYS = [
+  "tools",
+  "resources",
+  "resourceTemplates",
+  "prompts",
+  "promptDiscoveryFailed",
+  "skillDiscoveryFailed",
+  "skills",
+  "instructions",
+  "priorDiscovery",
+] as const;
+
+const DEFINITION_SNAPSHOT_KEYS = [
+  "exposeResources",
+  "exposeSkills",
+  "includeTools",
+  "excludeTools",
+  "toolPrefix",
+  "toolExposure",
+] as const;
+
+type ConnectionCatalogSnapshot = {
   readonly connection: ServerConnection;
-  readonly catalogRevision: number | undefined;
-  readonly tools: ServerConnection["tools"];
-  readonly resources: ServerConnection["resources"];
-  readonly resourceTemplates: ServerConnection["resourceTemplates"];
-  readonly prompts: ServerConnection["prompts"];
-  readonly promptDiscoveryFailed: ServerConnection["promptDiscoveryFailed"];
-  readonly skills: ServerConnection["skills"];
-  readonly instructions: ServerConnection["instructions"];
-  readonly instructionsApplied: boolean;
+} & {
+  readonly [K in (typeof CATALOG_SNAPSHOT_KEYS)[number]]: ServerConnection[K];
+};
+
+type DefinitionProjectionSnapshot = {
   readonly definition: ServerDefinition;
-  readonly exposeResources: ServerDefinition["exposeResources"];
-  readonly exposeSkills: ServerDefinition["exposeSkills"];
-  readonly includeTools: ServerDefinition["includeTools"];
-  readonly excludeTools: ServerDefinition["excludeTools"];
-  readonly toolPrefix: ServerDefinition["toolPrefix"];
-  readonly toolExposure: ServerDefinition["toolExposure"];
   readonly prefix: ToolPrefix | undefined;
+} & {
+  readonly [K in (typeof DEFINITION_SNAPSHOT_KEYS)[number]]: ServerDefinition[K];
+};
+
+interface AppliedMetadataSnapshot {
+  readonly catalog: ConnectionCatalogSnapshot;
+  readonly definition: DefinitionProjectionSnapshot;
+  readonly instructionsApplied: boolean;
   readonly skippedCount: number;
+}
+
+function captureConnectionCatalog(connection: ServerConnection): ConnectionCatalogSnapshot {
+  return {
+    connection,
+    tools: connection.tools,
+    resources: connection.resources,
+    resourceTemplates: connection.resourceTemplates,
+    prompts: connection.prompts,
+    promptDiscoveryFailed: connection.promptDiscoveryFailed,
+    skillDiscoveryFailed: connection.skillDiscoveryFailed,
+    skills: connection.skills,
+    instructions: connection.instructions,
+    priorDiscovery: connection.priorDiscovery,
+  };
+}
+
+function matchesConnectionCatalog(
+  previous: ConnectionCatalogSnapshot,
+  connection: ServerConnection,
+): boolean {
+  return (
+    previous.connection === connection &&
+    CATALOG_SNAPSHOT_KEYS.every((key) => previous[key] === connection[key])
+  );
+}
+
+function captureDefinitionProjection(
+  definition: ServerDefinition,
+  prefix: ToolPrefix | undefined,
+): DefinitionProjectionSnapshot {
+  return {
+    definition,
+    prefix,
+    exposeResources: definition.exposeResources,
+    exposeSkills: definition.exposeSkills,
+    includeTools: definition.includeTools,
+    excludeTools: definition.excludeTools,
+    toolPrefix: definition.toolPrefix,
+    toolExposure: definition.toolExposure,
+  };
+}
+
+function matchesDefinitionProjection(
+  previous: DefinitionProjectionSnapshot,
+  definition: ServerDefinition,
+  prefix: ToolPrefix | undefined,
+): boolean {
+  return (
+    previous.definition === definition &&
+    previous.prefix === prefix &&
+    DEFINITION_SNAPSHOT_KEYS.every((key) => previous[key] === definition[key])
+  );
 }
 
 const appliedMetadata = new WeakMap<
@@ -142,48 +214,14 @@ function getAppliedMetadataMap(
   return map;
 }
 
-function matchesConnectionSnapshot(
-  previous: AppliedMetadataSnapshot,
-  connection: ServerConnection,
-): boolean {
-  return (
-    previous.connection === connection &&
-    previous.catalogRevision === connection.catalogRevision &&
-    previous.tools === connection.tools &&
-    previous.resources === connection.resources &&
-    previous.resourceTemplates === connection.resourceTemplates &&
-    previous.prompts === connection.prompts &&
-    previous.promptDiscoveryFailed === connection.promptDiscoveryFailed &&
-    previous.skills === connection.skills
-  );
-}
-
-function matchesDefinitionSnapshot(
-  previous: AppliedMetadataSnapshot,
-  definition: ServerDefinition,
-  prefix: AppliedMetadataSnapshot["prefix"],
-): boolean {
-  return (
-    previous.definition === definition &&
-    previous.prefix === prefix &&
-    previous.exposeResources === definition.exposeResources &&
-    previous.exposeSkills === definition.exposeSkills &&
-    previous.includeTools === definition.includeTools &&
-    previous.excludeTools === definition.excludeTools &&
-    previous.toolPrefix === definition.toolPrefix &&
-    previous.toolExposure === definition.toolExposure
-  );
-}
-
-function instructionsSnapshotCurrent(
-  previous: AppliedMetadataSnapshot,
-  connection: ServerConnection,
-  updateInstructions: boolean | undefined,
-): boolean {
-  return (
-    updateInstructions === false ||
-    (previous.instructionsApplied && previous.instructions === connection.instructions)
-  );
+function getCurrentAppliedSnapshot(
+  state: McpExtensionState,
+  serverName: string,
+): AppliedMetadataSnapshot | undefined {
+  if (state.staleCachedServers?.has(serverName) === true || !state.toolMetadata.has(serverName)) {
+    return undefined;
+  }
+  return appliedMetadata.get(state)?.get(serverName);
 }
 
 function isAppliedMetadataCurrent(
@@ -195,20 +233,18 @@ function isAppliedMetadataCurrent(
     readonly updateInstructions?: boolean;
   },
 ): AppliedMetadataSnapshot | undefined {
-  const { serverName, connection, definition } = input;
-  if (state.staleCachedServers?.has(serverName) === true || !state.toolMetadata.has(serverName)) {
+  const previous = getCurrentAppliedSnapshot(state, input.serverName);
+  if (!previous || (input.updateInstructions !== false && !previous.instructionsApplied)) {
     return undefined;
   }
-  const previous = appliedMetadata.get(state)?.get(serverName);
-  if (!previous) {
-    return undefined;
-  }
-  const prefix = state.config.settings?.toolPrefix;
-  const current =
-    matchesConnectionSnapshot(previous, connection) &&
-    matchesDefinitionSnapshot(previous, definition, prefix) &&
-    instructionsSnapshotCurrent(previous, connection, input.updateInstructions);
-  return current ? previous : undefined;
+  const matches =
+    matchesConnectionCatalog(previous.catalog, input.connection) &&
+    matchesDefinitionProjection(
+      previous.definition,
+      input.definition,
+      state.config.settings?.toolPrefix,
+    );
+  return matches ? previous : undefined;
 }
 
 export function applyServerMetadata(
@@ -257,24 +293,9 @@ export function applyServerMetadata(
   }
   syncConnectedServerSkills(state, serverName, connection);
   getAppliedMetadataMap(state).set(serverName, {
-    connection,
-    catalogRevision: connection.catalogRevision,
-    tools: connection.tools,
-    resources: connection.resources,
-    resourceTemplates: connection.resourceTemplates,
-    prompts: connection.prompts,
-    promptDiscoveryFailed: connection.promptDiscoveryFailed,
-    skills: connection.skills,
-    instructions: connection.instructions,
+    catalog: captureConnectionCatalog(connection),
+    definition: captureDefinitionProjection(definition, prefix),
     instructionsApplied,
-    definition,
-    exposeResources: definition.exposeResources,
-    exposeSkills: definition.exposeSkills,
-    includeTools: definition.includeTools,
-    excludeTools: definition.excludeTools,
-    toolPrefix: definition.toolPrefix,
-    toolExposure: definition.toolExposure,
-    prefix,
     skippedCount: failedTools.length,
   });
   return failedTools.length;
@@ -307,36 +328,9 @@ export function applyConnectionMetadata(
 }
 
 interface SavedConnectionSnapshot {
-  readonly connection: ServerConnection;
-  readonly catalogRevision: number | undefined;
+  readonly catalog: ConnectionCatalogSnapshot;
   readonly definition: ServerDefinition;
   readonly exposeSkillsGlobal: boolean;
-  readonly tools: ServerConnection["tools"];
-  readonly resources: ServerConnection["resources"];
-  readonly resourceTemplates: ServerConnection["resourceTemplates"];
-  readonly prompts: ServerConnection["prompts"];
-  readonly promptDiscoveryFailed: ServerConnection["promptDiscoveryFailed"];
-  readonly skillDiscoveryFailed: ServerConnection["skillDiscoveryFailed"];
-  readonly skills: ServerConnection["skills"];
-  readonly instructions: ServerConnection["instructions"];
-  readonly priorDiscovery: ServerConnection["priorDiscovery"];
-}
-
-function matchesSavedCore(
-  saved: SavedConnectionSnapshot,
-  connection: ServerConnection,
-  definition: ServerDefinition,
-  exposeSkillsGlobal: boolean,
-): boolean {
-  return (
-    saved.connection === connection &&
-    saved.catalogRevision === connection.catalogRevision &&
-    saved.definition === definition &&
-    saved.exposeSkillsGlobal === exposeSkillsGlobal &&
-    saved.tools === connection.tools &&
-    saved.resources === connection.resources &&
-    saved.resourceTemplates === connection.resourceTemplates
-  );
 }
 
 function matchesSavedSnapshot(
@@ -346,13 +340,9 @@ function matchesSavedSnapshot(
   exposeSkillsGlobal: boolean,
 ): boolean {
   return (
-    matchesSavedCore(saved, connection, definition, exposeSkillsGlobal) &&
-    saved.prompts === connection.prompts &&
-    saved.promptDiscoveryFailed === connection.promptDiscoveryFailed &&
-    saved.skillDiscoveryFailed === connection.skillDiscoveryFailed &&
-    saved.skills === connection.skills &&
-    saved.instructions === connection.instructions &&
-    saved.priorDiscovery === connection.priorDiscovery
+    saved.definition === definition &&
+    saved.exposeSkillsGlobal === exposeSkillsGlobal &&
+    matchesConnectionCatalog(saved.catalog, connection)
   );
 }
 
@@ -556,19 +546,9 @@ export function collectMetadataCacheUpdate(
     ),
   );
   updates.recordPendingSnapshot(serverName, {
-    connection,
-    catalogRevision: connection.catalogRevision,
+    catalog: captureConnectionCatalog(connection),
     definition,
     exposeSkillsGlobal,
-    tools: connection.tools,
-    resources: connection.resources,
-    resourceTemplates: connection.resourceTemplates,
-    prompts: connection.prompts,
-    promptDiscoveryFailed: connection.promptDiscoveryFailed,
-    skillDiscoveryFailed: connection.skillDiscoveryFailed,
-    skills: connection.skills,
-    instructions: connection.instructions,
-    priorDiscovery: connection.priorDiscovery,
   });
 }
 

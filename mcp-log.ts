@@ -1,19 +1,17 @@
 /**
  * Log messages MCP servers send with `notifications/message`, appended to `mcp.log` in the agent
- * directory. Synchronous `write()` performs one append; asynchronous `enqueue()` coalesces into a
- * single in-flight append with a byte-bounded pending buffer. The file rotates to `mcp.log.1` once
- * it grows past `MAX_MCP_LOG_BYTES`.
+ * directory via a single append-mode WriteStream. Excess lines arriving under stream backpressure
+ * or during rotation are dropped best-effort and reported with a count once drained. The file
+ * rotates to `mcp.log.1` once it grows past `MAX_MCP_LOG_BYTES`.
  */
-import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { appendFile, mkdir, rename, stat } from "node:fs/promises";
+import { createWriteStream, mkdirSync, renameSync, statSync, type WriteStream } from "node:fs";
+import { rename, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { inspect } from "node:util";
 import { getAgentPath } from "./agent-dir.ts";
 
 // Matches Pi's builtin:mcp MAX_LOG_BYTES (5 MiB) for <agentDir>/mcp.log.
 export const MAX_MCP_LOG_BYTES = 5 * 1024 * 1024;
-// Bound in-memory async notification backlog so chatty servers outpacing disk cannot grow RSS unboundedly.
-export const MAX_MCP_LOG_PENDING_BYTES = 256 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -39,6 +37,55 @@ function formatData(data: unknown): string {
   }
 }
 
+function waitForDrain(stream: WriteStream): Promise<void> {
+  if (!stream.writableNeedDrain || stream.closed || stream.destroyed) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      stream.off("drain", done);
+      stream.off("close", done);
+      stream.off("error", done);
+      resolve();
+    };
+    stream.once("drain", done);
+    stream.once("close", done);
+    stream.once("error", done);
+  });
+}
+
+function flushStream(stream: WriteStream): Promise<void> {
+  if (stream.closed || stream.destroyed || stream.writableEnded) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      stream.off("close", done);
+      stream.off("error", done);
+      resolve();
+    };
+    stream.once("close", done);
+    stream.once("error", done);
+    stream.write("", done);
+  });
+}
+
+function closeStream(stream: WriteStream): Promise<void> {
+  if (stream.closed || stream.destroyed) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      stream.off("close", done);
+      stream.off("error", done);
+      resolve();
+    };
+    stream.once("close", done);
+    stream.once("error", done);
+    stream.end();
+  });
+}
+
 export function getDefaultMcpLogPath(): string {
   return getAgentPath("mcp.log");
 }
@@ -58,25 +105,19 @@ export function formatMcpLogMessage(server: string, params: unknown, now = new D
 export class McpServerLog {
   private readonly logPath: string;
   private readonly maxBytes: number;
-  private readonly maxPendingBytes: number;
-  private size: number | undefined;
-  private readonly pendingLines: string[] = [];
-  private pendingBytes = 0;
+  private readonly highWaterMark: number | undefined;
+  private stream: WriteStream | undefined;
+  private size = 0;
   private droppedLines = 0;
-  private flushScheduled = false;
-  private activeFlush: Promise<void> | undefined;
+  private rotating: Promise<void> | undefined;
 
-  constructor(
-    logPath: string,
-    maxBytes = MAX_MCP_LOG_BYTES,
-    maxPendingBytes = MAX_MCP_LOG_PENDING_BYTES,
-  ) {
+  constructor(logPath: string, maxBytes = MAX_MCP_LOG_BYTES, highWaterMark?: number) {
     this.logPath = logPath;
     this.maxBytes = Number.isFinite(maxBytes) && maxBytes >= 0 ? maxBytes : MAX_MCP_LOG_BYTES;
-    this.maxPendingBytes =
-      Number.isFinite(maxPendingBytes) && maxPendingBytes >= 0
-        ? maxPendingBytes
-        : MAX_MCP_LOG_PENDING_BYTES;
+    this.highWaterMark =
+      highWaterMark !== undefined && Number.isFinite(highWaterMark) && highWaterMark > 0
+        ? highWaterMark
+        : undefined;
   }
 
   get path(): string {
@@ -84,117 +125,146 @@ export class McpServerLog {
   }
 
   enqueue(server: string, params: unknown, now = new Date()): void {
-    const line = formatMcpLogMessage(server, params, now);
-    const lineBytes = Buffer.byteLength(line);
-    if (this.pendingBytes + lineBytes <= this.maxPendingBytes) {
-      this.pendingLines.push(line);
-      this.pendingBytes += lineBytes;
-    } else {
+    if (this.rotating !== undefined || this.stream?.writableNeedDrain === true) {
       this.droppedLines += 1;
+      return;
     }
-    if (!this.flushScheduled && this.activeFlush === undefined) {
-      this.flushScheduled = true;
-      queueMicrotask(() => {
-        this.flushScheduled = false;
-        this.startFlushLoop();
-      });
+    const line = formatMcpLogMessage(server, params, now);
+    if (this.stream && this.size > this.maxBytes) {
+      this.startRotation(line);
+      return;
     }
+    const stream = this.ensureStream();
+    if (!stream) {
+      return;
+    }
+    this.writePayload(stream, this.takeDroppedPrefix(now) + line);
   }
 
   async flush(): Promise<void> {
-    if (this.activeFlush === undefined && this.hasPendingWork()) {
-      this.startFlushLoop();
-    }
-    while (this.activeFlush !== undefined) {
-      await this.activeFlush;
-    }
-  }
-
-  write(server: string, params: unknown, now = new Date()): void {
-    const buffered = this.takePendingPayload(now);
-    const payload = buffered + formatMcpLogMessage(server, params, now);
-    try {
-      if (this.size === undefined) {
-        mkdirSync(dirname(this.logPath), { recursive: true });
-        this.size = this.currentSize();
-      }
-      if (this.size > this.maxBytes) {
-        // Check actual disk size before rotating so concurrent processes do not double-rotate.
-        if (this.currentSize() > this.maxBytes) {
-          renameSync(this.logPath, `${this.logPath}.1`);
-        }
-        this.size = this.currentSize();
-      }
-      appendFileSync(this.logPath, payload);
-      this.size += Buffer.byteLength(payload);
-    } catch {
-      // Logging is best effort and must never disrupt MCP traffic.
-    }
-  }
-
-  private hasPendingWork(): boolean {
-    return this.pendingLines.length > 0 || this.droppedLines > 0;
-  }
-
-  private takePendingPayload(now = new Date()): string {
-    if (!this.hasPendingWork()) {
-      return "";
-    }
-    let payload = this.pendingLines.splice(0).join("");
-    this.pendingBytes = 0;
-    if (this.droppedLines > 0) {
-      const dropped = this.droppedLines;
-      this.droppedLines = 0;
-      const noun = dropped === 1 ? "message" : "messages";
-      payload += `${now.toISOString()} [mcp-log] warning dropped ${dropped} log ${noun} (pending buffer limit reached)\n`;
-    }
-    return payload;
-  }
-
-  private startFlushLoop(): void {
-    if (this.activeFlush !== undefined || !this.hasPendingWork()) {
+    await this.waitForRotation();
+    const stream = this.stream;
+    if (!stream || stream.destroyed) {
       return;
     }
-    const task = this.runFlushLoop().finally(() => {
-      if (this.activeFlush === task) {
-        this.activeFlush = undefined;
-      }
-      if (!this.flushScheduled && this.hasPendingWork()) {
-        this.startFlushLoop();
-      }
-    });
-    this.activeFlush = task;
+    if (stream.writableNeedDrain) {
+      await waitForDrain(stream);
+    }
+    if (this.stream === stream) {
+      await flushStream(stream);
+    }
+    await this.waitForRotation();
   }
 
-  private async runFlushLoop(): Promise<void> {
-    while (this.hasPendingWork()) {
-      const payload = this.takePendingPayload();
-      if (payload !== "") {
-        await this.appendPayloadAsync(payload);
+  async close(): Promise<void> {
+    await this.waitForRotation();
+    const stream = this.stream;
+    this.stream = undefined;
+    this.size = 0;
+    if (!stream) {
+      return;
+    }
+    if (!stream.destroyed && this.droppedLines > 0) {
+      this.writePayload(stream, this.takeDroppedPrefix(new Date()));
+    }
+    await closeStream(stream);
+  }
+
+  private async waitForRotation(): Promise<void> {
+    while (this.rotating !== undefined) {
+      await this.rotating;
+    }
+  }
+
+  private ensureStream(): WriteStream | undefined {
+    if (this.stream && !this.stream.destroyed) {
+      return this.stream;
+    }
+    try {
+      mkdirSync(dirname(this.logPath), { recursive: true });
+      let size = this.currentSizeSync();
+      if (size > this.maxBytes) {
+        renameSync(this.logPath, `${this.logPath}.1`);
+        size = this.currentSizeSync();
+      }
+      const stream = createWriteStream(this.logPath, {
+        flags: "a",
+        ...(this.highWaterMark !== undefined ? { highWaterMark: this.highWaterMark } : {}),
+      });
+      this.size = size;
+      this.stream = stream;
+      stream.on("drain", () => {
+        if (this.stream === stream && this.droppedLines > 0 && this.rotating === undefined) {
+          this.writePayload(stream, this.takeDroppedPrefix(new Date()));
+        }
+      });
+      stream.on("error", () => {
+        if (this.stream === stream) {
+          this.stream = undefined;
+          this.size = 0;
+        }
+      });
+      return stream;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private writePayload(stream: WriteStream, payload: string): void {
+    if (payload === "") {
+      return;
+    }
+    try {
+      stream.write(payload);
+      this.size += Buffer.byteLength(payload);
+    } catch {
+      if (this.stream === stream) {
+        this.stream = undefined;
+        this.size = 0;
       }
     }
   }
 
-  private async appendPayloadAsync(payload: string): Promise<void> {
+  private takeDroppedPrefix(now: Date): string {
+    if (this.droppedLines === 0) {
+      return "";
+    }
+    const dropped = this.droppedLines;
+    this.droppedLines = 0;
+    const noun = dropped === 1 ? "message" : "messages";
+    return `${now.toISOString()} [mcp-log] warning dropped ${dropped} log ${noun} (stream backpressure)\n`;
+  }
+
+  private startRotation(nextLine: string): void {
+    const previous = this.stream;
+    this.stream = undefined;
+    const task = this.rotate(previous, nextLine).finally(() => {
+      if (this.rotating === task) {
+        this.rotating = undefined;
+      }
+    });
+    this.rotating = task;
+  }
+
+  private async rotate(previous: WriteStream | undefined, nextLine: string): Promise<void> {
     try {
-      if (this.size === undefined) {
-        await mkdir(dirname(this.logPath), { recursive: true });
-        this.size = await this.currentSizeAsync();
+      if (previous) {
+        await closeStream(previous);
       }
-      if (this.size > this.maxBytes) {
-        if ((await this.currentSizeAsync()) > this.maxBytes) {
-          await rename(this.logPath, `${this.logPath}.1`);
-        }
-        this.size = await this.currentSizeAsync();
+      // Check actual disk size before rotating so concurrent processes do not double-rotate.
+      if ((await this.currentSizeAsync()) > this.maxBytes) {
+        await rename(this.logPath, `${this.logPath}.1`);
       }
-      await appendFile(this.logPath, payload);
-      this.size += Buffer.byteLength(payload);
+      const stream = this.ensureStream();
+      if (stream) {
+        this.writePayload(stream, this.takeDroppedPrefix(new Date()) + nextLine);
+      }
     } catch {
       // Logging is best effort and must never disrupt MCP traffic.
     }
   }
 
-  private currentSize(): number {
+  private currentSizeSync(): number {
     try {
       return statSync(this.logPath).size;
     } catch {

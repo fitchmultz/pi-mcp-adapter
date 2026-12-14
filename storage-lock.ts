@@ -78,11 +78,24 @@ export interface StorageLockOptions {
 export interface AsyncStorageLockOptions {
   mode?: "read" | "write";
   timeoutMs: number;
-  initialPollMs: number;
-  maxPollMs: number;
+  initialPollMs?: number;
+  maxPollMs?: number;
   /** Keep the event loop alive while polling (default: true for CLI/standalone credential callers; pass false for background waits). */
   ref?: boolean | undefined;
   signal?: AbortSignal | undefined;
+}
+
+const DEFAULT_ASYNC_LOCK_INITIAL_POLL_MS = 10;
+const DEFAULT_ASYNC_LOCK_MAX_POLL_MS = 50;
+
+function delayOptionsForLock(options: AsyncStorageLockOptions): {
+  ref?: boolean;
+  signal?: AbortSignal;
+} {
+  return {
+    ...(options.ref !== undefined ? { ref: options.ref } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  };
 }
 
 async function waitForStorageLock(
@@ -92,7 +105,8 @@ async function waitForStorageLock(
 ): Promise<void> {
   const mode = options.mode ?? "write";
   const deadline = Date.now() + options.timeoutMs;
-  let pollMs = options.initialPollMs;
+  const maxPollMs = options.maxPollMs ?? DEFAULT_ASYNC_LOCK_MAX_POLL_MS;
+  let pollMs = options.initialPollMs ?? DEFAULT_ASYNC_LOCK_INITIAL_POLL_MS;
   for (;;) {
     options.signal?.throwIfAborted();
     try {
@@ -110,11 +124,8 @@ async function waitForStorageLock(
     // Small random jitter spreads wakeups when several processes contend on the same lock.
     const jitter = Math.floor(Math.random() * 15);
     const waitMs = Math.min(remainingMs, pollMs + jitter);
-    await delay(waitMs, undefined, {
-      ...(options.ref !== undefined ? { ref: options.ref } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
-    pollMs = Math.min(options.maxPollMs, Math.ceil(pollMs * 1.5));
+    await delay(waitMs, undefined, delayOptionsForLock(options));
+    pollMs = Math.min(maxPollMs, Math.ceil(pollMs * 1.5));
   }
 }
 

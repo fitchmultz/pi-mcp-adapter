@@ -472,7 +472,6 @@ class SessionReconciler {
     if (prefixChanged || !isDeepStrictEqual(metadataFingerprint(prev), metadataFingerprint(next))) {
       if (connection) {
         connection.definition = next;
-        connection.catalogRevision = (connection.catalogRevision ?? 0) + 1;
       }
       if (connected) {
         updateServerMetadata(this.state, name);

@@ -541,7 +541,6 @@ describe("metadata cache lifetime", () => {
       resources: [],
       resourceTemplates: [],
       prompts: [],
-      catalogRevision: 1,
       lastUsedAt: Date.now(),
       status: "connected",
     };
@@ -568,9 +567,8 @@ describe("metadata cache lifetime", () => {
       expect(statSync(cachePath, { bigint: true }).ino).toBe(firstInode);
       expect(loadMetadataCache()?.servers.demo?.cachedAt).toBe(firstCachedAt);
 
-      // Mutating tools + catalogRevision invalidates the saved snapshot and flushes to disk.
+      // Replacing connection tools invalidates the saved snapshot and flushes to disk.
       connection.tools = [{ name: "pong", inputSchema: { type: "object" } }];
-      connection.catalogRevision = 2;
       flushMetadataCache(state);
       expect(loadMetadataCache()?.servers.demo?.tools.map((tool) => tool.name)).toEqual(["pong"]);
     } finally {
@@ -590,7 +588,6 @@ describe("metadata cache lifetime", () => {
       resources: [],
       resourceTemplates: [],
       prompts: [],
-      catalogRevision: 1,
       lastUsedAt: Date.now(),
       status: "connected",
     };
@@ -602,7 +599,6 @@ describe("metadata cache lifetime", () => {
       resources: [],
       resourceTemplates: [],
       prompts: [],
-      catalogRevision: 1,
       lastUsedAt: Date.now(),
       status: "connected",
     };
