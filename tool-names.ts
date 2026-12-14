@@ -1,6 +1,7 @@
 import { hash } from "node:crypto";
 import { isUnknownArray } from "./config-validation.ts";
-import type { NativeToolExposure, ServerEntry, ToolPrefix } from "./config-types.ts";
+import { isServerDisabled } from "./config-protocol.ts";
+import type { McpConfig, NativeToolExposure, ServerEntry, ToolPrefix } from "./config-types.ts";
 
 /** Default tool prefix aligned with Pi's built-in MCP naming (`mcp__<server>__<tool>`). */
 export const DEFAULT_TOOL_PREFIX: ToolPrefix = "mcp";
@@ -73,7 +74,35 @@ export function getServerToolPrefix(serverName: string, mode: ToolPrefix): strin
   return prefix !== "" ? `${prefix}${getToolPrefixDelimiter(mode)}` : "";
 }
 
-export function matchesServerToolNamePrefix(name: string, prefix: string): boolean {
+export function enabledServerPrefixes(config: McpConfig): Map<string, string> {
+  return new Map(
+    Object.entries(config.mcpServers)
+      .filter(([, definition]) => !isServerDisabled(definition))
+      .map(([server, definition]) => [
+        server,
+        getServerToolPrefix(server, resolveToolPrefix(definition, config.settings?.toolPrefix)),
+      ]),
+  );
+}
+
+/** Null reserves an ambiguous name without assigning it to any server. */
+export function guessOwnerByPrefix(
+  name: string,
+  enabled: ReadonlyMap<string, string>,
+): string | null | undefined {
+  let owner: string | undefined;
+  for (const [server, prefix] of enabled) {
+    if (matchesServerToolNamePrefix(name, prefix)) {
+      if (owner !== undefined) {
+        return null;
+      }
+      owner = server;
+    }
+  }
+  return owner;
+}
+
+function matchesServerToolNamePrefix(name: string, prefix: string): boolean {
   if (prefix === "") {
     return false;
   }
