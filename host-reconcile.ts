@@ -141,10 +141,18 @@ function parseSshOptionArg(
 }
 
 function hasCwdSafeSshArgs(args: readonly string[]): boolean {
+  let sawDestination = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i] ?? "";
-    if (arg === "--" || arg === "-" || !arg.startsWith("-")) {
+    if (arg === "--") {
       return true;
+    }
+    if (arg === "-" || !arg.startsWith("-")) {
+      if (sawDestination) {
+        return true;
+      }
+      sawDestination = true;
+      continue;
     }
     const parsed = parseSshOptionArg(arg, args, i);
     if (!parsed.ok) {

@@ -2797,6 +2797,14 @@ describe("Pi host parity (MCP-212)", () => {
       { command: "ssh", args: ["-F", "ssh_config", "prod-box", "mcp"] },
       true,
     );
+    const sshPostHostRelativeConfig = setGlobalServerDefinition(
+      { command: "ssh", args: ["prod-box", "-F", "./ssh_config", "mcp"] },
+      true,
+    );
+    const sshPostHostSafeOption = setGlobalServerDefinition(
+      { command: "ssh", args: ["prod-box", "-o", "BatchMode=yes", "mcp", "-F", "./remote-arg"] },
+      true,
+    );
     const sshRelativeOption = setGlobalServerDefinition(
       { command: "ssh", args: ["-o", "IdentityFile=./id_ed25519", "prod-box", "mcp"] },
       true,
@@ -2817,11 +2825,13 @@ describe("Pi host parity (MCP-212)", () => {
 
     expect(isCwdSensitiveStdioServer(sshRemote)).toBe(false);
     expect(isCwdSensitiveStdioServer(sshAbsoluteWithFlags)).toBe(false);
+    expect(isCwdSensitiveStdioServer(sshPostHostSafeOption)).toBe(false);
     expect(isCwdSensitiveStdioServer(fixedCwdLocal)).toBe(false);
     expect(isCwdSensitiveStdioServer(implicitCwdLocalNode)).toBe(true);
     expect(isCwdSensitiveStdioServer(implicitCwdNpx)).toBe(true);
     expect(isCwdSensitiveStdioServer(sshRelativeKey)).toBe(true);
     expect(isCwdSensitiveStdioServer(sshRelativeConfig)).toBe(true);
+    expect(isCwdSensitiveStdioServer(sshPostHostRelativeConfig)).toBe(true);
     expect(isCwdSensitiveStdioServer(sshRelativeOption)).toBe(true);
     expect(isCwdSensitiveStdioServer(sshProxyCommand)).toBe(true);
     expect(isCwdSensitiveStdioServer(relativeSshBinary)).toBe(true);
