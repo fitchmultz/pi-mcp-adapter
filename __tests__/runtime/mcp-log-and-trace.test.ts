@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import fsPromises, { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -129,6 +130,59 @@ describe("MCP server logging (mcp.log) and trace telemetry (mcp-trace)", () => {
     expect(existsSync(`${logPath}.1`)).toBe(true);
     expect(await readFile(`${logPath}.1`, "utf8")).toBe(firstContents);
     expect(await readFile(logPath, "utf8")).toContain("[burst] info after-async-rotate");
+  });
+
+  it("bounds queued async log bytes while an append is in flight and reports dropped lines", async () => {
+    const agentDir = await makeTempDir("pi-mcp-log-bounded-");
+    const logPath = join(agentDir, "mcp.log");
+    const writer = new McpServerLog(logPath, MAX_MCP_LOG_BYTES, 120);
+
+    const originalAppendFile = fsPromises.appendFile;
+    let appendCalls = 0;
+    let releaseFirstAppend: (() => void) | undefined;
+    const firstAppendStarted = new Promise<void>((resolve) => {
+      fsPromises.appendFile = async (...args: Parameters<typeof originalAppendFile>) => {
+        appendCalls += 1;
+        if (appendCalls === 1) {
+          resolve();
+          await new Promise<void>((done) => {
+            releaseFirstAppend = done;
+          });
+        }
+        return originalAppendFile(...args);
+      };
+      syncBuiltinESMExports();
+    });
+
+    try {
+      writer.enqueue("chatty", { level: "info", data: "first-in-flight" });
+      await firstAppendStarted;
+      expect(appendCalls).toBe(1);
+
+      // Enqueue across multiple microtasks while the first append is blocked on disk.
+      for (let i = 0; i < 12; i += 1) {
+        writer.enqueue("chatty", { level: "info", data: `backlog-line-${i}` });
+        if (i % 3 === 0) {
+          await Promise.resolve();
+        }
+      }
+      expect(appendCalls).toBe(1);
+
+      releaseFirstAppend?.();
+      await writer.flush();
+    } finally {
+      fsPromises.appendFile = originalAppendFile;
+      syncBuiltinESMExports();
+    }
+
+    expect(appendCalls).toBe(2);
+    const contents = await readFile(logPath, "utf8");
+    expect(contents).toContain("[chatty] info first-in-flight");
+    expect(contents).toContain("[chatty] info backlog-line-0");
+    expect(contents).not.toContain("[chatty] info backlog-line-11");
+    expect(contents).toMatch(
+      /\[mcp-log\] warning dropped \d+ log messages \(pending buffer limit reached\)/,
+    );
   });
 
   it("measures real RPC round-trip durationMs, propagates relatedRequestId, and keeps string IDs", async () => {

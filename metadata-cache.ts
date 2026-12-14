@@ -231,10 +231,20 @@ function prepareCacheWritePlan(options: {
   };
 }
 
+export interface MetadataCacheSaveRevisions {
+  readonly inputRevision: string | undefined;
+  readonly outputRevision: string | undefined;
+}
+
+export interface SaveMetadataCacheAsyncOptions extends Partial<AsyncStorageLockOptions> {
+  readonly onSave?: (revisions: MetadataCacheSaveRevisions) => void;
+}
+
 export function saveMetadataCache(
   cache: MetadataCache,
   enabled = true,
   selectedServers: Iterable<string> = [],
+  onSave?: (revisions: MetadataCacheSaveRevisions) => void,
 ): "saved" | "busy" | "disabled" {
   if (!enabled) {
     return "disabled";
@@ -243,6 +253,7 @@ export function saveMetadataCache(
   mkdirSync(dirname(cachePath), { recursive: true });
 
   try {
+    let revisions: MetadataCacheSaveRevisions | undefined;
     withStorageLock(`${cachePath}.lock.sqlite`, () => {
       const existing = readCacheForSave(cachePath);
       const plan = prepareCacheWritePlan({
@@ -251,10 +262,12 @@ export function saveMetadataCache(
         incoming: cache.servers,
         selectedServers,
       });
-      if (plan) {
-        writeCacheSnapshot(cachePath, plan);
-      }
+      const outputRevision = plan ? writeCacheSnapshot(cachePath, plan) : existing?.revision;
+      revisions = { inputRevision: existing?.revision, outputRevision };
     });
+    if (revisions) {
+      onSave?.(revisions);
+    }
     return "saved";
   } catch (error) {
     if (error instanceof StorageLockBusyError) {
@@ -275,15 +288,17 @@ export async function saveMetadataCacheAsync(
   cache: MetadataCache,
   enabled = true,
   selectedServers: Iterable<string> = [],
-  lockOptions: AsyncStorageLockOptions = DEFAULT_ASYNC_CACHE_LOCK,
+  options?: SaveMetadataCacheAsyncOptions,
 ): Promise<"saved" | "busy" | "disabled"> {
   if (!enabled) {
     return "disabled";
   }
   const cachePath = getMetadataCachePath();
   await mkdir(dirname(cachePath), { recursive: true });
+  const lockOptions: AsyncStorageLockOptions = { ...DEFAULT_ASYNC_CACHE_LOCK, ...options };
 
   try {
+    let revisions: MetadataCacheSaveRevisions | undefined;
     await withAsyncStorageLock(
       `${cachePath}.lock.sqlite`,
       async () => {
@@ -294,12 +309,16 @@ export async function saveMetadataCacheAsync(
           incoming: cache.servers,
           selectedServers,
         });
-        if (plan) {
-          await writeCacheSnapshotAsync(cachePath, plan);
-        }
+        const outputRevision = plan
+          ? await writeCacheSnapshotAsync(cachePath, plan)
+          : existing?.revision;
+        revisions = { inputRevision: existing?.revision, outputRevision };
       },
       lockOptions,
     );
+    if (revisions) {
+      options?.onSave?.(revisions);
+    }
     return "saved";
   } catch (error) {
     if (error instanceof StorageLockBusyError) {
@@ -341,37 +360,40 @@ function matchesFreshEntry(existing: unknown, incoming: ServerCacheEntry, now: n
   );
 }
 
-function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): void {
+function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
   const fd = openSync(tmpPath, "w");
   try {
     writeFileSync(fd, plan.serialized, "utf-8");
     renameSync(tmpPath, cachePath);
     // Read the renamed file's own revision even if another writer replaces the path.
+    const revision = cacheRevision(fstatSync(fd, { bigint: true }));
     snapshot = {
       path: cachePath,
-      revision: cacheRevision(fstatSync(fd, { bigint: true })),
+      revision,
       cache: plan.cache,
       rawEnvelope: plan.rawEnvelope,
     };
+    return revision;
   } finally {
     closeSync(fd);
   }
 }
 
-async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan): Promise<void> {
+async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan): Promise<string> {
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
   const handle = await open(tmpPath, "w");
   try {
     await handle.writeFile(plan.serialized, "utf-8");
     renameSync(tmpPath, cachePath);
-    const statInfo = await handle.stat({ bigint: true });
+    const revision = cacheRevision(await handle.stat({ bigint: true }));
     snapshot = {
       path: cachePath,
-      revision: cacheRevision(statInfo),
+      revision,
       cache: plan.cache,
       rawEnvelope: plan.rawEnvelope,
     };
+    return revision;
   } finally {
     await handle.close();
   }
@@ -452,7 +474,7 @@ function isRelativeStdioPath(value: string): boolean {
   );
 }
 
-export function usesPortableStdioCache(definition: ServerEntry): boolean {
+function usesPortableStdioCache(definition: ServerEntry): boolean {
   const { command, args, cwd } = definition;
   return (
     typeof command === "string" &&

@@ -16,6 +16,7 @@ import {
   serializePrompts,
   serializeSkills,
   type MetadataCache,
+  type MetadataCacheSaveRevisions,
   type ServerCacheEntry,
 } from "./metadata-cache.ts";
 import { cleanupServerSkills, syncConnectedServerSkills } from "./mcp-skills-store.ts";
@@ -396,22 +397,42 @@ export class MetadataCacheUpdates {
     );
   }
 
+  private commitSavedEntry(
+    name: string,
+    entry: ServerCacheEntry,
+    snap: SavedConnectionSnapshot | undefined,
+    recordSnapshot: boolean,
+  ): void {
+    if (this.entries.get(name) === entry) {
+      this.entries.delete(name);
+    }
+    if (!snap) {
+      return;
+    }
+    if (recordSnapshot) {
+      this.savedSnapshots.set(name, snap);
+    }
+    if (this.pendingSnapshots.get(name) === snap) {
+      this.pendingSnapshots.delete(name);
+    }
+  }
+
   private commitSavedBatch(
     batchEntries: ReadonlyArray<readonly [string, ServerCacheEntry]>,
     batchSnapshots: ReadonlyMap<string, SavedConnectionSnapshot>,
+    revisions: MetadataCacheSaveRevisions | undefined,
   ): void {
-    this.lastSavedDiskRevision = getMetadataCacheDiskRevision();
+    const inputMatched =
+      this.lastSavedDiskRevision !== undefined &&
+      revisions?.inputRevision === this.lastSavedDiskRevision;
+    if (!inputMatched) {
+      this.savedSnapshots.clear();
+    }
+    const outputRevision = revisions?.outputRevision;
+    this.lastSavedDiskRevision = outputRevision;
+    const recordSnapshot = outputRevision !== undefined;
     for (const [name, entry] of batchEntries) {
-      if (this.entries.get(name) === entry) {
-        this.entries.delete(name);
-      }
-      const snap = batchSnapshots.get(name);
-      if (snap) {
-        this.savedSnapshots.set(name, snap);
-        if (this.pendingSnapshots.get(name) === snap) {
-          this.pendingSnapshots.delete(name);
-        }
-      }
+      this.commitSavedEntry(name, entry, batchSnapshots.get(name), recordSnapshot);
     }
   }
 
@@ -423,13 +444,17 @@ export class MetadataCacheUpdates {
     const batchSnapshots = new Map(this.pendingSnapshots);
     const servers = Object.fromEntries(batchEntries);
     this.existing = undefined;
+    let revisions: MetadataCacheSaveRevisions | undefined;
     const result = saveMetadataCache(
       { version: 1, servers },
       state.metadataCacheEnabled,
       Object.keys(state.config.mcpServers),
+      (observed) => {
+        revisions = observed;
+      },
     );
     if (result === "saved") {
-      this.commitSavedBatch(batchEntries, batchSnapshots);
+      this.commitSavedBatch(batchEntries, batchSnapshots, revisions);
     } else if (result === "busy") {
       logger.warn(
         "MCP: metadata cache not saved because another process holds its lock; updates remain pending",
@@ -461,13 +486,19 @@ export class MetadataCacheUpdates {
       const batchSnapshots = new Map(this.pendingSnapshots);
       const servers = Object.fromEntries(batchEntries);
       this.existing = undefined;
+      let revisions: MetadataCacheSaveRevisions | undefined;
       const result = await saveMetadataCacheAsync(
         { version: 1, servers },
         state.metadataCacheEnabled,
         Object.keys(state.config.mcpServers),
+        {
+          onSave: (observed) => {
+            revisions = observed;
+          },
+        },
       );
       if (result === "saved") {
-        this.commitSavedBatch(batchEntries, batchSnapshots);
+        this.commitSavedBatch(batchEntries, batchSnapshots, revisions);
       } else {
         if (result === "busy") {
           logger.warn(

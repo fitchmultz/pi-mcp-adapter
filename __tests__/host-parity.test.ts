@@ -1530,7 +1530,6 @@ describe("Pi host parity (MCP-212)", () => {
     const toolsServer = resolve("__tests__/fixtures/tools-only-server.mjs");
     const promptsServer = resolve("__tests__/fixtures/prompts-server.mjs");
     const globalKeepLog = join(root, "global-keep.log");
-    const globalPortableLog = join(root, "global-portable.log");
     const cwdBoundLog = join(root, "cwd-bound.log");
     const projectA = join(root, "project-a");
     const projectB = join(root, "project-b");
@@ -1548,16 +1547,9 @@ describe("Pi host parity (MCP-212)", () => {
           env: { MCP_START_LOG_FILE: globalKeepLog },
           lifecycle: "keep-alive",
         },
-        "global-portable": {
-          command: process.execPath,
-          args: [toolsServer],
-          env: { MCP_START_LOG_FILE: globalPortableLog },
-          lifecycle: "eager",
-        },
         "cwd-bound": {
           command: process.execPath,
           args: [toolsServer],
-          cwd: ".",
           env: { MCP_START_LOG_FILE: cwdBoundLog },
           lifecycle: "eager",
         },
@@ -1611,7 +1603,6 @@ describe("Pi host parity (MCP-212)", () => {
       await waitFor(
         () =>
           runtime.state?.manager.getConnection("global-keep")?.status === "connected" &&
-          runtime.state.manager.getConnection("global-portable")?.status === "connected" &&
           runtime.state.manager.getConnection("cwd-bound")?.status === "connected" &&
           runtime.state.manager.getConnection("proj-a")?.status === "connected",
       );
@@ -1619,7 +1610,6 @@ describe("Pi host parity (MCP-212)", () => {
       const state = requireValue(runtime.state);
       const initialOwner = requireValue(runtime.owner);
       const globalConnection = requireValue(state.manager.getConnection("global-keep"));
-      const globalPortableConnection = requireValue(state.manager.getConnection("global-portable"));
       const closeUi = vi.fn<UiServerHandle["close"]>();
       const noop = () => {
         /* stub UI server method */
@@ -1653,7 +1643,6 @@ describe("Pi host parity (MCP-212)", () => {
       state.approvedToolCalls.set("proj-a\u0000noop", true);
 
       expect(readStartCount(globalKeepLog)).toBe(1);
-      expect(readStartCount(globalPortableLog)).toBe(1);
       expect(readStartCount(cwdBoundLog)).toBe(1);
       expect(host.runner.getCommand("mcp__proj_a__brief")).toBeDefined();
 
@@ -1661,13 +1650,11 @@ describe("Pi host parity (MCP-212)", () => {
       await host.handlers.emitBeforeAgentStart({ cwd: projectB });
       await waitFor(() => state.manager.getConnection("proj-b")?.status === "connected");
 
-      // Global servers (both explicit-cwd and portable) keep the exact same connection across change_dir.
+      // Global server keeps the exact same connection, approval, owner, and open UI server.
       expect(runtime.owner).toBe(initialOwner);
       expect(initialOwner.isActive()).toBe(true);
       expect(state.manager.getConnection("global-keep")).toBe(globalConnection);
       expect(readStartCount(globalKeepLog)).toBe(1);
-      expect(state.manager.getConnection("global-portable")).toBe(globalPortableConnection);
-      expect(readStartCount(globalPortableLog)).toBe(1);
       expect(state.approvedToolCalls.get("global-keep\u0000noop")).toBe(true);
       expect(closeUi).not.toHaveBeenCalled();
       expect(state.uiServer).not.toBeNull();
@@ -2778,17 +2765,48 @@ describe("Pi host parity (MCP-212)", () => {
     });
   });
 
-  it("treats global portable stdio/SSH commands as cwd-insensitive while keeping relative and project stdio servers cwd-sensitive", () => {
+  it("keeps implicit-cwd local stdio servers cwd-sensitive and only reuses fixed-cwd or cwd-independent global ssh transports", () => {
     const sshRemote = setGlobalServerDefinition(
       { command: "ssh", args: ["prod-box", "/usr/local/bin/mcp-server"] },
       true,
     );
-    const npxGlobal = setGlobalServerDefinition(
+    const sshAbsoluteWithFlags = setGlobalServerDefinition(
+      {
+        command: "/usr/bin/ssh",
+        args: ["-T", "-o", "BatchMode=yes", "-i", "~/.ssh/id_ed25519", "prod-box", "./remote-mcp"],
+      },
+      true,
+    );
+    const fixedCwdLocal = setGlobalServerDefinition(
+      { command: "node", args: ["/opt/workspace-server.mjs"], cwd: "/opt" },
+      true,
+    );
+    const implicitCwdLocalNode = setGlobalServerDefinition(
+      { command: "node", args: ["/opt/workspace-server.mjs"] },
+      true,
+    );
+    const implicitCwdNpx = setGlobalServerDefinition(
       { command: "npx", args: ["-y", "@example/mcp-server"] },
       true,
     );
-    const relativeArg = setGlobalServerDefinition(
-      { command: "node", args: ["./local-server.mjs"] },
+    const sshRelativeKey = setGlobalServerDefinition(
+      { command: "ssh", args: ["-i", "./id_ed25519", "prod-box", "mcp"] },
+      true,
+    );
+    const sshRelativeConfig = setGlobalServerDefinition(
+      { command: "ssh", args: ["-F", "ssh_config", "prod-box", "mcp"] },
+      true,
+    );
+    const sshRelativeOption = setGlobalServerDefinition(
+      { command: "ssh", args: ["-o", "IdentityFile=./id_ed25519", "prod-box", "mcp"] },
+      true,
+    );
+    const sshProxyCommand = setGlobalServerDefinition(
+      { command: "ssh", args: ["-o", "ProxyCommand=nc %h %p", "prod-box", "mcp"] },
+      true,
+    );
+    const relativeSshBinary = setGlobalServerDefinition(
+      { command: "./ssh", args: ["prod-box", "mcp"] },
       true,
     );
     const relativeCwd = setGlobalServerDefinition(
@@ -2798,8 +2816,15 @@ describe("Pi host parity (MCP-212)", () => {
     const projectOnly = { command: "ssh", args: ["prod-box", "/usr/local/bin/mcp-server"] };
 
     expect(isCwdSensitiveStdioServer(sshRemote)).toBe(false);
-    expect(isCwdSensitiveStdioServer(npxGlobal)).toBe(false);
-    expect(isCwdSensitiveStdioServer(relativeArg)).toBe(true);
+    expect(isCwdSensitiveStdioServer(sshAbsoluteWithFlags)).toBe(false);
+    expect(isCwdSensitiveStdioServer(fixedCwdLocal)).toBe(false);
+    expect(isCwdSensitiveStdioServer(implicitCwdLocalNode)).toBe(true);
+    expect(isCwdSensitiveStdioServer(implicitCwdNpx)).toBe(true);
+    expect(isCwdSensitiveStdioServer(sshRelativeKey)).toBe(true);
+    expect(isCwdSensitiveStdioServer(sshRelativeConfig)).toBe(true);
+    expect(isCwdSensitiveStdioServer(sshRelativeOption)).toBe(true);
+    expect(isCwdSensitiveStdioServer(sshProxyCommand)).toBe(true);
+    expect(isCwdSensitiveStdioServer(relativeSshBinary)).toBe(true);
     expect(isCwdSensitiveStdioServer(relativeCwd)).toBe(true);
     expect(isCwdSensitiveStdioServer(projectOnly)).toBe(true);
   });

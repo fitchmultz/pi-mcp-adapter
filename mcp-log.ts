@@ -1,7 +1,8 @@
 /**
  * Log messages MCP servers send with `notifications/message`, appended to `mcp.log` in the agent
- * directory. Several processes may write to the same file, so every message is one synchronous
- * append. The file rotates to `mcp.log.1` once it grows past `MAX_MCP_LOG_BYTES`.
+ * directory. Synchronous `write()` performs one append; asynchronous `enqueue()` coalesces into a
+ * single in-flight append with a byte-bounded pending buffer. The file rotates to `mcp.log.1` once
+ * it grows past `MAX_MCP_LOG_BYTES`.
  */
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { appendFile, mkdir, rename, stat } from "node:fs/promises";
@@ -11,6 +12,8 @@ import { getAgentPath } from "./agent-dir.ts";
 
 // Matches Pi's builtin:mcp MAX_LOG_BYTES (5 MiB) for <agentDir>/mcp.log.
 export const MAX_MCP_LOG_BYTES = 5 * 1024 * 1024;
+// Bound in-memory async notification backlog so chatty servers outpacing disk cannot grow RSS unboundedly.
+export const MAX_MCP_LOG_PENDING_BYTES = 256 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -55,14 +58,25 @@ export function formatMcpLogMessage(server: string, params: unknown, now = new D
 export class McpServerLog {
   private readonly logPath: string;
   private readonly maxBytes: number;
+  private readonly maxPendingBytes: number;
   private size: number | undefined;
   private readonly pendingLines: string[] = [];
+  private pendingBytes = 0;
+  private droppedLines = 0;
   private flushScheduled = false;
-  private flushChain: Promise<void> = Promise.resolve();
+  private activeFlush: Promise<void> | undefined;
 
-  constructor(logPath: string, maxBytes = MAX_MCP_LOG_BYTES) {
+  constructor(
+    logPath: string,
+    maxBytes = MAX_MCP_LOG_BYTES,
+    maxPendingBytes = MAX_MCP_LOG_PENDING_BYTES,
+  ) {
     this.logPath = logPath;
     this.maxBytes = Number.isFinite(maxBytes) && maxBytes >= 0 ? maxBytes : MAX_MCP_LOG_BYTES;
+    this.maxPendingBytes =
+      Number.isFinite(maxPendingBytes) && maxPendingBytes >= 0
+        ? maxPendingBytes
+        : MAX_MCP_LOG_PENDING_BYTES;
   }
 
   get path(): string {
@@ -70,28 +84,34 @@ export class McpServerLog {
   }
 
   enqueue(server: string, params: unknown, now = new Date()): void {
-    this.pendingLines.push(formatMcpLogMessage(server, params, now));
-    if (!this.flushScheduled) {
+    const line = formatMcpLogMessage(server, params, now);
+    const lineBytes = Buffer.byteLength(line);
+    if (this.pendingBytes + lineBytes <= this.maxPendingBytes) {
+      this.pendingLines.push(line);
+      this.pendingBytes += lineBytes;
+    } else {
+      this.droppedLines += 1;
+    }
+    if (!this.flushScheduled && this.activeFlush === undefined) {
       this.flushScheduled = true;
       queueMicrotask(() => {
         this.flushScheduled = false;
-        this.drainAsync().catch(() => {
-          // Logging is best effort and must never disrupt MCP traffic.
-        });
+        this.startFlushLoop();
       });
     }
   }
 
   async flush(): Promise<void> {
-    if (this.pendingLines.length > 0) {
-      await this.drainAsync();
-    } else {
-      await this.flushChain;
+    if (this.activeFlush === undefined && this.hasPendingWork()) {
+      this.startFlushLoop();
+    }
+    while (this.activeFlush !== undefined) {
+      await this.activeFlush;
     }
   }
 
   write(server: string, params: unknown, now = new Date()): void {
-    const buffered = this.pendingLines.length > 0 ? this.pendingLines.splice(0).join("") : "";
+    const buffered = this.takePendingPayload(now);
     const payload = buffered + formatMcpLogMessage(server, params, now);
     try {
       if (this.size === undefined) {
@@ -112,14 +132,47 @@ export class McpServerLog {
     }
   }
 
-  private drainAsync(): Promise<void> {
-    if (this.pendingLines.length === 0) {
-      return this.flushChain;
+  private hasPendingWork(): boolean {
+    return this.pendingLines.length > 0 || this.droppedLines > 0;
+  }
+
+  private takePendingPayload(now = new Date()): string {
+    if (!this.hasPendingWork()) {
+      return "";
     }
-    const payload = this.pendingLines.splice(0).join("");
-    const next = this.flushChain.then(() => this.appendPayloadAsync(payload));
-    this.flushChain = next;
-    return next;
+    let payload = this.pendingLines.splice(0).join("");
+    this.pendingBytes = 0;
+    if (this.droppedLines > 0) {
+      const dropped = this.droppedLines;
+      this.droppedLines = 0;
+      const noun = dropped === 1 ? "message" : "messages";
+      payload += `${now.toISOString()} [mcp-log] warning dropped ${dropped} log ${noun} (pending buffer limit reached)\n`;
+    }
+    return payload;
+  }
+
+  private startFlushLoop(): void {
+    if (this.activeFlush !== undefined || !this.hasPendingWork()) {
+      return;
+    }
+    const task = this.runFlushLoop().finally(() => {
+      if (this.activeFlush === task) {
+        this.activeFlush = undefined;
+      }
+      if (!this.flushScheduled && this.hasPendingWork()) {
+        this.startFlushLoop();
+      }
+    });
+    this.activeFlush = task;
+  }
+
+  private async runFlushLoop(): Promise<void> {
+    while (this.hasPendingWork()) {
+      const payload = this.takePendingPayload();
+      if (payload !== "") {
+        await this.appendPayloadAsync(payload);
+      }
+    }
   }
 
   private async appendPayloadAsync(payload: string): Promise<void> {
