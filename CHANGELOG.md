@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- On Fitch Pi, `tool_search`, `codemode`, and pinned MCP tools you turn off stay off across reloads and restarts, even before your next prompt. The adapter also respects `-name` exclusions (PIF-362).
+
 ## 9.0.18 - 2026-12-14
 
 <!-- npm-release:unreleased:start -->

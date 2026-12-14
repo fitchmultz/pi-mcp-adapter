@@ -3,6 +3,7 @@ import type {
   ExtensionContext,
   SessionEntry,
   ToolDefinition,
+  ToolInfo,
 } from "@earendil-works/pi-coding-agent";
 import type { MetadataCache } from "./metadata-cache.ts";
 import { applyResolvedToolName, getBaseToolName } from "./tool-metadata.ts";
@@ -120,22 +121,27 @@ function withdrawnExposure(
   };
 }
 
-/**
- * Pi's own MCP extension activates tool_search when it registers deferred tools, since only
- * tool_search can declare them. Only a registered tool_search that reaches other tools qualifies,
- * and a branch that recorded removing it keeps it off, as Pi keeps any recorded removal.
- * Returns whether the decision is made: false only while no such tool_search is registered.
- */
+/** Fitch Pi also reports deselections that haven't reached the branch history yet. */
+function isDeactivated(tool: ToolInfo): boolean {
+  return "deactivated" in tool && tool.deactivated === true;
+}
+
+/** A deliberate deselection settles the decision; a missing discovery tool can register later. */
 function activateDiscoveryTool(
   pi: ExtensionAPI,
   manager: ExtensionContext["sessionManager"] | undefined,
   name: "tool_search" | "codemode",
 ): boolean {
-  if (!pi.getAllTools().some((tool) => tool.name === name && tool.reachesTools !== undefined)) {
+  const tool = pi.getAllTools().find((candidate) => candidate.name === name);
+  if (tool?.reachesTools === undefined) {
     return false;
   }
   const active = pi.getActiveTools();
-  if (!active.includes(name) && (manager === undefined || !removedOnBranch(manager, name))) {
+  if (
+    !active.includes(name) &&
+    !isDeactivated(tool) &&
+    (manager === undefined || !removedOnBranch(manager, name))
+  ) {
     pi.setActiveTools([...active, name]);
   }
   return true;
@@ -262,14 +268,24 @@ class Loader implements ToolLoader {
     };
   }
 
+  private registeredTools(): Map<string, ToolInfo> {
+    return new Map(this.pi.getAllTools().map((tool) => [tool.name, tool]));
+  }
+
+  private pinRemoved(name: string, registered: ReadonlyMap<string, ToolInfo>): boolean {
+    const tool = registered.get(name);
+    return (
+      (tool !== undefined && isDeactivated(tool)) ||
+      this.dependencies.removedOnBranch?.(name) === true
+    );
+  }
+
   /**
    * Pins register with `defaultActive: false`, so Pi activates one itself only when the session
    * names it (a `tools` allowlist or `+name`) or restores it from the branch's recorded loadout.
-   * Each other pin is activated once per session boundary unless the branch recorded removing it,
-   * as Pi keeps a recorded removal; `gained` pins activate regardless.
+   * Respect both live and recorded deselections unless the user just gained a pin.
    */
-  private activatePins(gained: ReadonlySet<string>): void {
-    const registered = new Set(this.pi.getAllTools().map((tool) => tool.name));
+  private activatePins(gained: ReadonlySet<string>, registered = this.registeredTools()): void {
     const pins = [...this.registered.values()]
       .filter(
         (item) =>
@@ -280,9 +296,7 @@ class Loader implements ToolLoader {
       .map((item) => item.name);
     const active = this.pi.getActiveTools();
     const activate = pins.filter(
-      (name) =>
-        !active.includes(name) &&
-        (gained.has(name) || this.dependencies.removedOnBranch?.(name) !== true),
+      (name) => !active.includes(name) && (gained.has(name) || !this.pinRemoved(name, registered)),
     );
     for (const name of pins) {
       this.settled.add(name);
@@ -567,6 +581,7 @@ class Loader implements ToolLoader {
     this.settled.clear();
     this.settledDiscoverers.clear();
     this.warnedCodemodeUnavailable = false;
+    const registered = this.registeredTools();
     for (const registration of this.registered.values()) {
       const exposure = registration.exposure;
       if (exposure.kind === "pending") {
@@ -574,10 +589,10 @@ class Loader implements ToolLoader {
       }
       if (exposure.kind === "withdrawn" && exposure.pinned) {
         // Decided now: a prompt sent while the pin is withdrawn records it removed.
-        exposure.resumes = this.dependencies.removedOnBranch?.(registration.name) !== true;
+        exposure.resumes = !this.pinRemoved(registration.name, registered);
       }
     }
-    this.activatePins(new Set());
+    this.activatePins(new Set(), registered);
   };
 
   serverForTool: ToolLoader["serverForTool"] = (name) => this.toolToServer.get(name);

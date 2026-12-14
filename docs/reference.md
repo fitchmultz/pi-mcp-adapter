@@ -88,7 +88,9 @@ Servers are **lazy by default**. Cached tool descriptors register as deferred Pi
 tool_search({ query: "take screenshot" });
 ```
 
-The loaded tools become available with their full argument schemas on the next model request. The agent then calls the chosen typed tool normally. `codemode` scripts can call any registered catalog tool without loading it first. Pi registers `tool_search` inactive; like Pi's own MCP extension, the adapter activates it when it registers deferred tools. It does so once per session start or tree navigation, so a later deselection lasts, and a branch that recorded removing `tool_search` keeps it off. A host allowlist that omits `tool_search` keeps it off.
+The loaded tools become available with their full argument schemas on the next model request. The agent then calls the chosen typed tool normally. `codemode` scripts can call any registered catalog tool without loading it first. The adapter activates `tool_search` for deferred tools and `codemode` for codemode-only tools once per session start or tree navigation. Both respect host allowlists and removals recorded on the current branch.
+
+On Fitch Pi, the adapter also respects `-name` exclusions and tools you turned off before the next prompt recorded the change. This applies to `tool_search`, `codemode`, and pinned MCP tools across reloads and working-session restores. You can turn them back on explicitly or pin an MCP tool again in `/mcp`.
 
 When `tool_search` reports a full tool name such as `mcp__chrome_devtools__take_screenshot` as unknown, the adapter checks whether its prefix identifies one enabled server with an undiscovered catalog. If so, it names the server and shows how to connect it when the gateway is available. Discovery uses the current session’s catalog, even if another session has since saved that server’s tools to the shared cache. If the gateway is deferred, search for `mcp` by name first. Follow the result: call `mcp` directly if loaded, or use `await tools.mcp(...)` in `codemode` if returned inline.
 

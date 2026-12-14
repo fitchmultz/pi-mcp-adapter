@@ -18,6 +18,7 @@ import {
   createAgentSession,
   createCodemodeExtension,
   createMcpExtension,
+  createToolSearchExtension,
   DefaultResourceLoader,
   initTheme,
   ModelRuntime,
@@ -46,6 +47,7 @@ import { disambiguateToolName, formatToolName } from "../tool-names.ts";
 import type { UiServerHandle } from "../ui-server-contracts.ts";
 import { createLifecycleHost, requireValue } from "./fixtures/extension-lifecycle.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
+import { fixtureProvider } from "../scripts/native-compat/model.ts";
 
 function writeJson(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -1804,6 +1806,106 @@ describe("Pi host parity (MCP-212)", () => {
       await host.dispose();
     }
   }, 15_000);
+
+  it.for(["recorded removal", "reload before a prompt", "working session", "-name"])(
+    "respects deselected discovery tools and pins: %s",
+    async (reason, { skip, onTestFinished }) => {
+      const { root, agentDir, project } = createWorkspace();
+      const demo = {
+        command: "unused",
+        cwd: project,
+        directTools: ["pin"],
+        toolExposure: { script: "codemode" as const },
+      };
+      saveMetadataCache({
+        version: 2,
+        servers: {
+          demo: {
+            configHash: computeServerHash(demo),
+            cachedAt: Date.now(),
+            tools: [{ name: "pin" }, { name: "search" }, { name: "script" }],
+            resources: [],
+          },
+        },
+      });
+      const modelRuntime = await ModelRuntime.create({
+        authPath: join(agentDir, "auth.json"),
+        modelsPath: null,
+        allowModelNetwork: false,
+      });
+      modelRuntime.registerProvider("fixture", fixtureProvider("http://127.0.0.1:1"));
+      const names = ["tool_search", "codemode", "mcp__demo__pin"];
+      const open = async (options: { tools?: string[]; workingSession?: string } = {}) => {
+        const settingsManager = SettingsManager.inMemory();
+        const resourceLoader = new DefaultResourceLoader({
+          cwd: project,
+          agentDir,
+          settingsManager,
+          noExtensions: true,
+          extensionFactories: [
+            createMcpAdapter({ config: { mcpServers: { demo } } }),
+            createToolSearchExtension(),
+            createCodemodeExtension({ models: false }),
+          ],
+        });
+        await resourceLoader.reload();
+        const { session } = await createAgentSession({
+          cwd: project,
+          agentDir,
+          settingsManager,
+          resourceLoader,
+          modelRuntime,
+          model: requireValue(modelRuntime.getModel("fixture", "fixture")),
+          ...(options.workingSession === undefined
+            ? { sessionManager: SessionManager.inMemory(project) }
+            : {}),
+          ...options,
+        });
+        onTestFinished(async () => {
+          await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+          session.dispose();
+        });
+        await session.bindExtensions({ mode: "print" });
+        return session;
+      };
+      let session = await open();
+      const selected = () => names.filter((name) => session.getActiveToolNames().includes(name));
+      expect(selected()).toEqual(names);
+      session.setActiveToolsByName(
+        session.getActiveToolNames().filter((name) => !names.includes(name)),
+      );
+      if (reason === "recorded removal") {
+        session.sessionManager.appendMessage({
+          role: "system",
+          timestamp: 1,
+          content: "",
+          toolsRemoved: names.map((name) => ({ name })),
+        });
+      } else if (!session.getAllTools().some((tool) => "deactivated" in tool)) {
+        skip("This host reports only removals recorded in branch history");
+      }
+      if (reason === "-name") {
+        session = await open({ tools: names.map((name) => `-${name}`) });
+      } else if (reason === "working session") {
+        const native: Pick<AgentSession, "sessionManager"> & {
+          acquireWorkingSession?: () => Promise<{ state: unknown; release: () => Promise<void> }>;
+        } = session;
+        const hold = requireValue(await native.acquireWorkingSession?.());
+        const path = join(root, "restore.json");
+        try {
+          writeJson(path, hold.state);
+        } finally {
+          await hold.release();
+        }
+        session = await open({ workingSession: path });
+      } else {
+        await session.reload();
+      }
+      expect(selected()).toEqual([]);
+      session.setActiveToolsByName([...session.getActiveToolNames(), ...names]);
+      expect(selected()).toEqual(names);
+    },
+  );
 
   it.each([
     { cache: "missing", lifecycle: "eager", freezeDirectTools: false },
