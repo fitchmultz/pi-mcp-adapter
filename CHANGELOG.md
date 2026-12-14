@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.16 - 2026-12-14
+
+<!-- npm-release:unreleased:start -->
+
 - When `tool_search` misses a full MCP tool name, it now shows how to connect the configured server if its catalog is not loaded yet (PIF-356).
+
+<!-- npm-release:unreleased:end -->
+
+- Show how to connect the requested server when a full MCP tool name is missing (PIF-356) (#359) ([e02cc17](https://github.com/fitchmultz/pi-mcp-adapter/commit/e02cc1755757d950e04e61ddd6e91e026f30f9aa))
+
+### What's Changed
+
+- Show how to connect the requested server when a full MCP tool name is missing (PIF-356) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/359
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.15...v9.0.16
 
 ## 9.0.15 - 2026-12-13
 
