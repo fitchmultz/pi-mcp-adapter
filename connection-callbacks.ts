@@ -100,7 +100,7 @@ export class ConnectionCallbacks {
     }
     const patch = buildPublishedCatalogPatch(catalogs);
     if (patch) {
-      Object.assign(connection, patch, { catalogRevision: (connection.catalogRevision ?? 0) + 1 });
+      Object.assign(connection, patch);
     }
   }
 
@@ -117,6 +117,7 @@ export class ConnectionCallbacks {
     this.acceptedUrlElicitations.clear();
     this.samplingConfig = undefined;
     this.elicitationConfig = undefined;
+    this.closeServerLog();
   }
 
   async prepareSubscription(
@@ -207,7 +208,6 @@ export class ConnectionCallbacks {
             verifiedSkillBundles: result.skills,
           }
         : {}),
-      catalogRevision: (connection.catalogRevision ?? 0) + 1,
     });
     this.metadataListChangedListener?.(serverName, "skills-refresh");
   }
@@ -352,7 +352,6 @@ export class ConnectionCallbacks {
       return;
     }
     connection.tools = tools;
-    connection.catalogRevision = (connection.catalogRevision ?? 0) + 1;
     this.metadataListChangedListener?.(serverName, "tools-list-changed");
   }
 
@@ -371,7 +370,6 @@ export class ConnectionCallbacks {
     }
     connection.prompts = prompts;
     connection.promptDiscoveryFailed = false;
-    connection.catalogRevision = (connection.catalogRevision ?? 0) + 1;
     this.metadataListChangedListener?.(serverName, "prompts-list-changed");
   }
 
@@ -458,7 +456,6 @@ export class ConnectionCallbacks {
     }
     connection.resourceTemplates = templates;
     connection.resourceTemplatesStale = false;
-    connection.catalogRevision = (connection.catalogRevision ?? 0) + 1;
     this.metadataListChangedListener?.(serverName, "resources-list-changed");
   }
 
@@ -555,9 +552,18 @@ export class ConnectionCallbacks {
     accepted.add(elicitationId);
   }
 
+  private closeServerLog(): void {
+    const log = this.serverLog;
+    this.serverLog = undefined;
+    log?.close().catch(() => {
+      // Logging is best effort and must never disrupt teardown.
+    });
+  }
+
   private getServerLog(): McpServerLog {
     const expectedPath = getDefaultMcpLogPath();
     if (!this.serverLog || this.serverLog.path !== expectedPath) {
+      this.closeServerLog();
       this.serverLog = new McpServerLog(expectedPath);
     }
     return this.serverLog;

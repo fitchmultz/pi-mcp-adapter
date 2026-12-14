@@ -279,9 +279,6 @@ export function saveMetadataCache(
 
 const DEFAULT_ASYNC_CACHE_LOCK: AsyncStorageLockOptions = {
   timeoutMs: 0,
-  initialPollMs: 10,
-  maxPollMs: 50,
-  ref: false,
 };
 
 export async function saveMetadataCacheAsync(

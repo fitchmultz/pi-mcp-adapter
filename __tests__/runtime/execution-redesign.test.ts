@@ -436,11 +436,10 @@ describe("MCP execution redesign", () => {
     expect(promptSpy).not.toHaveBeenCalled();
     expect(callTool).toHaveBeenCalledTimes(2);
 
-    // Updating the connection catalog + revision forces a fresh metadata projection on the next call.
+    // Replacing the connection's tools array forces a fresh metadata projection on the next call.
     connection.tools = [
       { name: "echo", description: "Updated echo", inputSchema: { type: "object" } },
     ];
-    connection.catalogRevision = (connection.catalogRevision ?? 0) + 1;
     const thirdCall = await executeCall(state, { toolName: "demo_echo", args: {} });
     expect(thirdCall.details.error).toBeUndefined();
     expect(setSpy).toHaveBeenCalledTimes(1);
