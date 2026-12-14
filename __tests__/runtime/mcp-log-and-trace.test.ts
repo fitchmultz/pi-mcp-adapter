@@ -108,6 +108,29 @@ describe("MCP server logging (mcp.log) and trace telemetry (mcp-trace)", () => {
     expect(readFileSync(logPath, "utf8")).toContain("[alpha] info after-rotation");
   });
 
+  it("coalesces burst enqueue() log notifications into async writes and rotates past maxBytes", async () => {
+    const agentDir = await makeTempDir("pi-mcp-log-async-");
+    const logPath = join(agentDir, "mcp.log");
+    const writer = new McpServerLog(logPath, 64);
+
+    writer.enqueue("burst", { level: "info", data: "line-1" });
+    writer.enqueue("burst", { level: "info", data: "line-2" });
+    writer.enqueue("burst", { level: "info", data: "line-3" });
+    await writer.flush();
+
+    const firstContents = await readFile(logPath, "utf8");
+    expect(firstContents).toContain("[burst] info line-1");
+    expect(firstContents).toContain("[burst] info line-2");
+    expect(firstContents).toContain("[burst] info line-3");
+
+    // Next enqueue after exceeding maxBytes rotates the previous file to .1.
+    writer.enqueue("burst", { level: "info", data: "after-async-rotate" });
+    await writer.flush();
+    expect(existsSync(`${logPath}.1`)).toBe(true);
+    expect(await readFile(`${logPath}.1`, "utf8")).toBe(firstContents);
+    expect(await readFile(logPath, "utf8")).toContain("[burst] info after-async-rotate");
+  });
+
   it("measures real RPC round-trip durationMs, propagates relatedRequestId, and keeps string IDs", async () => {
     const server = new McpServer(
       { name: "trace-timing", version: "1" },

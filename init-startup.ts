@@ -227,7 +227,9 @@ export async function connectStartupServers(
       acceptStartupResult(state, result, cache, startup);
     }
   } finally {
-    cache.save(state);
+    if (cache.entries.size > 0) {
+      await cache.saveAsync(state);
+    }
   }
   const connected = results.filter((result) => result.connection !== null);
   const failedCount = results.filter(
@@ -283,6 +285,7 @@ export async function bootstrapDirectTools(
               connection,
               definition,
               reason: "direct-tools-bootstrap",
+              deferCacheSave: true,
             });
             return { name, ok: true };
           } catch (error) {
@@ -301,6 +304,10 @@ export async function bootstrapDirectTools(
           }
         },
       );
+      const updates = getMetadataCacheUpdates(state);
+      if (updates.entries.size > 0) {
+        await updates.saveAsync(state);
+      }
       const bootstrapped = bootstrapResults.filter((r) => r.ok).map((r) => r.name);
       owner.throwIfInactive();
       if (bootstrapped.length > 0 && ui && startup.isCurrent()) {

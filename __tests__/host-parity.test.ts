@@ -32,6 +32,9 @@ import {
 import { ProcessTerminal, Text, TuiMainScreen } from "@earendil-works/pi-tui";
 import { KeybindingsManager } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/keybindings.js";
 import { McpHostRuntime } from "../host-runtime.ts";
+import { isCwdSensitiveStdioServer } from "../host-reconcile.ts";
+import { setGlobalServerDefinition } from "../config-server-scope.ts";
+import { WorkingSessionCoordinator } from "../host-working-session.ts";
 import { createMcpAdapter } from "../index.ts";
 import {
   loadMcpConfig,
@@ -1527,6 +1530,7 @@ describe("Pi host parity (MCP-212)", () => {
     const toolsServer = resolve("__tests__/fixtures/tools-only-server.mjs");
     const promptsServer = resolve("__tests__/fixtures/prompts-server.mjs");
     const globalKeepLog = join(root, "global-keep.log");
+    const globalPortableLog = join(root, "global-portable.log");
     const cwdBoundLog = join(root, "cwd-bound.log");
     const projectA = join(root, "project-a");
     const projectB = join(root, "project-b");
@@ -1544,9 +1548,16 @@ describe("Pi host parity (MCP-212)", () => {
           env: { MCP_START_LOG_FILE: globalKeepLog },
           lifecycle: "keep-alive",
         },
+        "global-portable": {
+          command: process.execPath,
+          args: [toolsServer],
+          env: { MCP_START_LOG_FILE: globalPortableLog },
+          lifecycle: "eager",
+        },
         "cwd-bound": {
           command: process.execPath,
           args: [toolsServer],
+          cwd: ".",
           env: { MCP_START_LOG_FILE: cwdBoundLog },
           lifecycle: "eager",
         },
@@ -1600,6 +1611,7 @@ describe("Pi host parity (MCP-212)", () => {
       await waitFor(
         () =>
           runtime.state?.manager.getConnection("global-keep")?.status === "connected" &&
+          runtime.state.manager.getConnection("global-portable")?.status === "connected" &&
           runtime.state.manager.getConnection("cwd-bound")?.status === "connected" &&
           runtime.state.manager.getConnection("proj-a")?.status === "connected",
       );
@@ -1607,6 +1619,7 @@ describe("Pi host parity (MCP-212)", () => {
       const state = requireValue(runtime.state);
       const initialOwner = requireValue(runtime.owner);
       const globalConnection = requireValue(state.manager.getConnection("global-keep"));
+      const globalPortableConnection = requireValue(state.manager.getConnection("global-portable"));
       const closeUi = vi.fn<UiServerHandle["close"]>();
       const noop = () => {
         /* stub UI server method */
@@ -1640,6 +1653,7 @@ describe("Pi host parity (MCP-212)", () => {
       state.approvedToolCalls.set("proj-a\u0000noop", true);
 
       expect(readStartCount(globalKeepLog)).toBe(1);
+      expect(readStartCount(globalPortableLog)).toBe(1);
       expect(readStartCount(cwdBoundLog)).toBe(1);
       expect(host.runner.getCommand("mcp__proj_a__brief")).toBeDefined();
 
@@ -1647,11 +1661,13 @@ describe("Pi host parity (MCP-212)", () => {
       await host.handlers.emitBeforeAgentStart({ cwd: projectB });
       await waitFor(() => state.manager.getConnection("proj-b")?.status === "connected");
 
-      // Global server keeps the exact same connection, approval, owner, and open UI server.
+      // Global servers (both explicit-cwd and portable) keep the exact same connection across change_dir.
       expect(runtime.owner).toBe(initialOwner);
       expect(initialOwner.isActive()).toBe(true);
       expect(state.manager.getConnection("global-keep")).toBe(globalConnection);
       expect(readStartCount(globalKeepLog)).toBe(1);
+      expect(state.manager.getConnection("global-portable")).toBe(globalPortableConnection);
+      expect(readStartCount(globalPortableLog)).toBe(1);
       expect(state.approvedToolCalls.get("global-keep\u0000noop")).toBe(true);
       expect(closeUi).not.toHaveBeenCalled();
       expect(state.uiServer).not.toBeNull();
@@ -2760,5 +2776,81 @@ describe("Pi host parity (MCP-212)", () => {
       lifecycle: "eager",
       directTools: true,
     });
+  });
+
+  it("treats global portable stdio/SSH commands as cwd-insensitive while keeping relative and project stdio servers cwd-sensitive", () => {
+    const sshRemote = setGlobalServerDefinition(
+      { command: "ssh", args: ["prod-box", "/usr/local/bin/mcp-server"] },
+      true,
+    );
+    const npxGlobal = setGlobalServerDefinition(
+      { command: "npx", args: ["-y", "@example/mcp-server"] },
+      true,
+    );
+    const relativeArg = setGlobalServerDefinition(
+      { command: "node", args: ["./local-server.mjs"] },
+      true,
+    );
+    const relativeCwd = setGlobalServerDefinition(
+      { command: "ssh", args: ["prod-box", "mcp"], cwd: "." },
+      true,
+    );
+    const projectOnly = { command: "ssh", args: ["prod-box", "/usr/local/bin/mcp-server"] };
+
+    expect(isCwdSensitiveStdioServer(sshRemote)).toBe(false);
+    expect(isCwdSensitiveStdioServer(npxGlobal)).toBe(false);
+    expect(isCwdSensitiveStdioServer(relativeArg)).toBe(true);
+    expect(isCwdSensitiveStdioServer(relativeCwd)).toBe(true);
+    expect(isCwdSensitiveStdioServer(projectOnly)).toBe(true);
+  });
+
+  it("walks backward incrementally in saveToolOwners without copying the full branch via getBranch()", () => {
+    const manager = SessionManager.inMemory();
+    const coordinator = new WorkingSessionCoordinator();
+    const active = ["mcp__demo__ping"];
+    const pi = { getActiveTools: () => active };
+    const loader = {
+      serverForTool: (name: string) => (name === "mcp__demo__ping" ? "demo" : undefined),
+    };
+    const getBranchSpy = vi.spyOn(manager, "getBranch");
+    const appended: Array<{ customType: string; data: unknown }> = [];
+    const appendEntry = (customType: string, data: unknown) => {
+      appended.push({ customType, data });
+      manager.appendCustomEntry(customType, data);
+    };
+
+    const controller = new AbortController();
+    coordinator.saveToolOwners(
+      { type: "working_session_save", boundary: "turn", signal: controller.signal, appendEntry },
+      manager,
+      pi,
+      loader,
+    );
+    expect(appended).toHaveLength(1);
+    expect(getBranchSpy).not.toHaveBeenCalled();
+
+    // Unrelated entries appended on subsequent turns must not call getBranch() or rewrite owners.
+    manager.appendCustomEntry("unrelated:turn", { n: 1 });
+    manager.appendCustomEntry("unrelated:turn", { n: 2 });
+    coordinator.saveToolOwners(
+      { type: "working_session_save", boundary: "turn", signal: controller.signal, appendEntry },
+      manager,
+      pi,
+      loader,
+    );
+    expect(appended).toHaveLength(1);
+    expect(getBranchSpy).not.toHaveBeenCalled();
+
+    // Changing active MCP tools writes a new snapshot without copying the branch.
+    active.length = 0;
+    coordinator.saveToolOwners(
+      { type: "working_session_save", boundary: "turn", signal: controller.signal, appendEntry },
+      manager,
+      pi,
+      loader,
+    );
+    expect(appended).toHaveLength(2);
+    expect(appended[1]?.data).toEqual([]);
+    expect(getBranchSpy).not.toHaveBeenCalled();
   });
 });

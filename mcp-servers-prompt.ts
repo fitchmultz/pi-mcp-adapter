@@ -409,22 +409,37 @@ const EMPTY_INSTRUCTIONS: ReadonlyMap<string, string> = new Map();
 
 type PromptTools = Pick<ExtensionAPI, "getActiveTools" | "getAllTools">;
 
-function codemodeNamespaces(pi: PromptTools): Set<string> {
-  const namespaces = new Set<string>();
-  // Pi writes the section in its own before_agent_start handler, which may run after ours.
-  if (!pi.getActiveTools().includes("codemode")) {
-    return namespaces;
-  }
+const EMPTY_NAMESPACES: ReadonlySet<string> = new Set();
+
+function scanCodemodeNamespaces(pi: PromptTools): ReadonlySet<string> {
   const tools = pi.getAllTools();
   if (!tools.some((tool) => tool.name === "codemode" && tool.reachesTools !== undefined)) {
-    return namespaces;
+    return EMPTY_NAMESPACES;
   }
+  const namespaces = new Set<string>();
   for (const { exposure, namespace } of tools) {
     if ((exposure === "codemode" || exposure === "deferred") && namespace !== undefined) {
       namespaces.add(namespace.name);
     }
   }
   return namespaces;
+}
+
+function resolveCodemodeNamespaces(
+  pi: PromptTools,
+  cached?: {
+    readonly codemodeNamespaces?: () => ReadonlySet<string>;
+    readonly isCodemodeReachable?: () => boolean;
+  },
+): ReadonlySet<string> {
+  // Pi writes the section in its own before_agent_start handler, which may run after ours.
+  if (!pi.getActiveTools().includes("codemode")) {
+    return EMPTY_NAMESPACES;
+  }
+  if (cached?.codemodeNamespaces && cached.isCodemodeReachable) {
+    return cached.isCodemodeReachable() ? cached.codemodeNamespaces() : EMPTY_NAMESPACES;
+  }
+  return scanCodemodeNamespaces(pi);
 }
 
 /**
@@ -456,9 +471,12 @@ export class McpServersPromptState {
       readonly frozen: boolean;
       readonly builtinActive: boolean;
       readonly pi: PromptTools;
+      readonly codemodeNamespaces?: () => ReadonlySet<string>;
+      readonly isCodemodeReachable?: () => boolean;
     },
   ): void {
-    const section = this.resolveSection(context, codemodeNamespaces(context.pi));
+    const represented = resolveCodemodeNamespaces(context.pi, context);
+    const section = this.resolveSection(context, represented);
     applyMcpServersSection(event, section, context.builtinActive);
   }
 

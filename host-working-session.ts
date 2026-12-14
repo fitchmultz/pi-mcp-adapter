@@ -261,6 +261,12 @@ export class WorkingSessionCoordinator {
     leafId: string | null;
     readonly sessionManager: ExtensionContext["sessionManager"];
   } | null = null;
+  private savedOwnersCheckpoint: {
+    readonly sessionManager: ExtensionContext["sessionManager"];
+    readonly leafId: string | null;
+    readonly previous: ReadonlyMap<string, string>;
+    readonly invalidated: boolean;
+  } | null = null;
   private checkSavedTools = true;
   private deferredSettlePins = false;
   private deferredToolSync = false;
@@ -292,6 +298,7 @@ export class WorkingSessionCoordinator {
     { pi, serverForTool }: Pick<SavedToolRecoverySurface, "pi" | "serverForTool">,
   ): void {
     this.checkSavedTools = true;
+    this.savedOwnersCheckpoint = null;
     const pending = readPendingTools(ctx);
     const leafId = ctx.sessionManager.getLeafId();
     const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
@@ -360,6 +367,7 @@ export class WorkingSessionCoordinator {
   reset(): void {
     this.checkSavedTools = true;
     this.pendingBranch = null;
+    this.savedOwnersCheckpoint = null;
     this.savedToolNames.clear();
     this.restoredActiveOwners.clear();
     this.activeSignals.clear();
@@ -387,6 +395,59 @@ export class WorkingSessionCoordinator {
     return blockers;
   }
 
+  private recordOwnersCheckpoint(
+    manager: ExtensionContext["sessionManager"],
+    leafId: string | null,
+    previous: ReadonlyMap<string, string>,
+    invalidated: boolean,
+  ): { previous: ReadonlyMap<string, string>; invalidated: boolean } {
+    this.savedOwnersCheckpoint = { sessionManager: manager, leafId, previous, invalidated };
+    return { previous, invalidated };
+  }
+
+  private walkSavedOwners(
+    manager: ExtensionContext["sessionManager"],
+    leafId: string | null,
+    checkpoint: WorkingSessionCoordinator["savedOwnersCheckpoint"],
+  ): { previous: ReadonlyMap<string, string>; invalidated: boolean } {
+    const changedAfter = new Set<string>();
+    for (let id = leafId; id !== null;) {
+      if (checkpoint !== null && id === checkpoint.leafId) {
+        const invalidated =
+          checkpoint.invalidated || [...changedAfter].some((name) => checkpoint.previous.has(name));
+        return { previous: checkpoint.previous, invalidated };
+      }
+      const entry = manager.getEntry(id);
+      if (!entry) {
+        break;
+      }
+      const saved = readSavedOwners(entry);
+      if (saved) {
+        const previous = new Map(saved.map(({ name, server }) => [name, server]));
+        return { previous, invalidated: [...changedAfter].some((name) => previous.has(name)) };
+      }
+      for (const name of changedToolNames(entry)) {
+        changedAfter.add(name);
+      }
+      id = entry.parentId;
+    }
+    return { previous: new Map(), invalidated: false };
+  }
+
+  private findLatestSavedOwners(manager: ExtensionContext["sessionManager"]): {
+    previous: ReadonlyMap<string, string>;
+    invalidated: boolean;
+  } {
+    const leafId = manager.getLeafId();
+    const checkpoint =
+      this.savedOwnersCheckpoint?.sessionManager === manager ? this.savedOwnersCheckpoint : null;
+    if (checkpoint?.leafId === leafId) {
+      return { previous: checkpoint.previous, invalidated: checkpoint.invalidated };
+    }
+    const { previous, invalidated } = this.walkSavedOwners(manager, leafId, checkpoint);
+    return this.recordOwnersCheckpoint(manager, leafId, previous, invalidated);
+  }
+
   saveToolOwners(
     event: WorkingSessionSaveEvent,
     manager: ExtensionContext["sessionManager"],
@@ -400,20 +461,11 @@ export class WorkingSessionCoordinator {
       const server = serverForTool(name);
       return server === undefined ? [] : [{ name, server }];
     });
-    const branch = getDeferredBranch(manager);
-    const latest = branch.findLastIndex((entry) => Boolean(readSavedOwners(entry)));
-    const latestEntry = branch[latest];
-    const previous = new Map(
-      (latestEntry === undefined ? [] : (readSavedOwners(latestEntry) ?? [])).map(
-        ({ name, server }) => [name, server],
-      ),
-    );
+    const { previous, invalidated } = this.findLatestSavedOwners(manager);
     if (
+      invalidated ||
       tools.length !== previous.size ||
-      tools.some(({ name, server }) => previous.get(name) !== server) ||
-      branch
-        .slice(latest + 1)
-        .some((entry) => changedToolNames(entry).some((name) => previous.has(name)))
+      tools.some(({ name, server }) => previous.get(name) !== server)
     ) {
       event.appendEntry(SAVED_TOOL_OWNERS, tools);
     }

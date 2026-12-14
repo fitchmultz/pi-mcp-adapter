@@ -11,6 +11,7 @@ import {
   updateServerMetadata,
   updateStatusBar,
 } from "./init.ts";
+import { getMetadataCacheUpdates } from "./init-metadata.ts";
 import { configureRequests } from "./init-state.ts";
 import { registerLifecycle, restoreCachedMetadata } from "./init-startup.ts";
 import { logger } from "./logger.ts";
@@ -20,7 +21,7 @@ import {
   syncAllStateSkills,
 } from "./mcp-skills-store.ts";
 import { publishMcpStatusSnapshot } from "./mcp-status.ts";
-import { loadMetadataCache, type MetadataCache } from "./metadata-cache.ts";
+import { loadMetadataCache, usesPortableStdioCache, type MetadataCache } from "./metadata-cache.ts";
 import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
@@ -39,6 +40,9 @@ import {
 
 export function isCwdSensitiveStdioServer(definition: ServerEntry): boolean {
   if (typeof definition.command !== "string" || definition.command === "") {
+    return false;
+  }
+  if (usesPortableStdioCache(definition)) {
     return false;
   }
   if (definition.cwd === undefined || definition.cwd === "") {
@@ -338,6 +342,7 @@ class SessionReconciler {
     if (prefixChanged || !isDeepStrictEqual(metadataFingerprint(prev), metadataFingerprint(next))) {
       if (connection) {
         connection.definition = next;
+        connection.catalogRevision = (connection.catalogRevision ?? 0) + 1;
       }
       if (connected) {
         updateServerMetadata(this.state, name);
@@ -452,6 +457,7 @@ class SessionReconciler {
             connection,
             definition,
             reason: "config-reconcile",
+            deferCacheSave: true,
           });
         } catch (error) {
           if (isAbortError(error, signal)) {
@@ -465,6 +471,10 @@ class SessionReconciler {
         }
       },
     );
+    const updates = getMetadataCacheUpdates(this.state);
+    if (updates.entries.size > 0) {
+      await updates.saveAsync(this.state);
+    }
   }
 
   private refreshFooter(): void {

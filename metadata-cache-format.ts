@@ -1,4 +1,23 @@
-import type { MetadataCache, ServerCacheEntry } from "./types.ts";
+import {
+  formatPromptCommandName,
+  resolveToolPrefix,
+  type CachedPrompt,
+  type CachedResource,
+  type CachedResourceTemplate,
+  type CachedSkill,
+  type CachedTool,
+  type McpPrompt,
+  type McpPromptArgument,
+  type McpResource,
+  type McpResourceTemplate,
+  type McpTool,
+  type MetadataCache,
+  type PromptMetadata,
+  type ServerCacheEntry,
+  type ServerEntry,
+  type SkillMetadata,
+  type ToolPrefix,
+} from "./types.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { cacheEntryValidator } from "./metadata-cache-validator.ts";
 
@@ -33,4 +52,104 @@ export function projectMetadataCache(raw: unknown): MetadataCache | null {
     }
   }
   return { version: envelope.version, servers: Object.fromEntries(servers) };
+}
+
+export function restoreCachedTool(tool: CachedTool): McpTool {
+  const { uiResourceUri, uiVisibility, uiStreamMode, ...descriptor } = tool;
+  if (
+    descriptor._meta !== undefined ||
+    (uiResourceUri === undefined && uiVisibility === undefined && uiStreamMode === undefined)
+  ) {
+    return descriptor;
+  }
+  return {
+    ...descriptor,
+    _meta: {
+      ui: {
+        ...(uiResourceUri !== undefined ? { resourceUri: uiResourceUri } : {}),
+        ...(uiVisibility !== undefined ? { visibility: uiVisibility } : {}),
+        ...(uiStreamMode !== undefined ? { "pi-mcp-adapter.streamMode": uiStreamMode } : {}),
+      },
+    },
+  };
+}
+
+export function serializeTools(tools: McpTool[]): CachedTool[] {
+  return tools.filter((tool) => tool.name !== "");
+}
+
+export function serializeResources(resources: McpResource[]): CachedResource[] {
+  return resources.filter((resource) => resource.name !== "" && resource.uri !== "");
+}
+
+export function serializeResourceTemplates(
+  templates: McpResourceTemplate[],
+): CachedResourceTemplate[] {
+  return templates.filter((template) => template.name !== "" && template.uriTemplate !== "");
+}
+
+function copyPromptArguments(args: McpPromptArgument[]): NonNullable<CachedPrompt["arguments"]> {
+  const result: NonNullable<CachedPrompt["arguments"]> = [];
+  for (const argument of args) {
+    if (argument.name !== "") {
+      result.push({
+        name: argument.name,
+        ...(argument.description !== undefined ? { description: argument.description } : {}),
+        ...(argument.required !== undefined ? { required: argument.required } : {}),
+      });
+    }
+  }
+  return result;
+}
+
+export function serializePrompts(prompts: McpPrompt[]): CachedPrompt[] {
+  const result: CachedPrompt[] = [];
+  for (const prompt of prompts) {
+    if (prompt.name === "") {
+      continue;
+    }
+    result.push({
+      name: prompt.name,
+      ...(prompt.title !== undefined ? { title: prompt.title } : {}),
+      ...(prompt.description !== undefined ? { description: prompt.description } : {}),
+      ...(Array.isArray(prompt.arguments)
+        ? { arguments: copyPromptArguments(prompt.arguments) }
+        : {}),
+    });
+  }
+  return result;
+}
+
+export function serializeSkills(skills: readonly SkillMetadata[]): CachedSkill[] {
+  return skills
+    .filter((skill) => skill.name !== "" && skill.uri !== "")
+    .map((skill) => ({
+      name: skill.name,
+      description: skill.description,
+      uri: skill.uri,
+    }));
+}
+
+export function reconstructPromptMetadata(
+  serverName: string,
+  prompts: ReadonlyArray<McpPrompt | CachedPrompt>,
+  prefix: ToolPrefix | undefined,
+  definition?: Pick<ServerEntry, "toolPrefix">,
+): PromptMetadata[] {
+  const effectivePrefix = resolveToolPrefix(definition, prefix);
+  const result: PromptMetadata[] = [];
+  for (const prompt of prompts) {
+    if (prompt.name === "") {
+      continue;
+    }
+    result.push({
+      serverName,
+      originalName: prompt.name,
+      commandName: formatPromptCommandName(prompt.name, serverName, effectivePrefix),
+      ...(prompt.title !== undefined ? { title: prompt.title } : {}),
+      description: prompt.description ?? "",
+      arguments: Array.isArray(prompt.arguments) ? copyPromptArguments(prompt.arguments) : [],
+    });
+  }
+  return result;
 }

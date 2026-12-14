@@ -4,6 +4,7 @@
  * append. The file rotates to `mcp.log.1` once it grows past `MAX_MCP_LOG_BYTES`.
  */
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { appendFile, mkdir, rename, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { inspect } from "node:util";
 import { getAgentPath } from "./agent-dir.ts";
@@ -55,6 +56,9 @@ export class McpServerLog {
   private readonly logPath: string;
   private readonly maxBytes: number;
   private size: number | undefined;
+  private readonly pendingLines: string[] = [];
+  private flushScheduled = false;
+  private flushChain: Promise<void> = Promise.resolve();
 
   constructor(logPath: string, maxBytes = MAX_MCP_LOG_BYTES) {
     this.logPath = logPath;
@@ -65,8 +69,30 @@ export class McpServerLog {
     return this.logPath;
   }
 
+  enqueue(server: string, params: unknown, now = new Date()): void {
+    this.pendingLines.push(formatMcpLogMessage(server, params, now));
+    if (!this.flushScheduled) {
+      this.flushScheduled = true;
+      queueMicrotask(() => {
+        this.flushScheduled = false;
+        this.drainAsync().catch(() => {
+          // Logging is best effort and must never disrupt MCP traffic.
+        });
+      });
+    }
+  }
+
+  async flush(): Promise<void> {
+    if (this.pendingLines.length > 0) {
+      await this.drainAsync();
+    } else {
+      await this.flushChain;
+    }
+  }
+
   write(server: string, params: unknown, now = new Date()): void {
-    const line = formatMcpLogMessage(server, params, now);
+    const buffered = this.pendingLines.length > 0 ? this.pendingLines.splice(0).join("") : "";
+    const payload = buffered + formatMcpLogMessage(server, params, now);
     try {
       if (this.size === undefined) {
         mkdirSync(dirname(this.logPath), { recursive: true });
@@ -79,8 +105,37 @@ export class McpServerLog {
         }
         this.size = this.currentSize();
       }
-      appendFileSync(this.logPath, line);
-      this.size += Buffer.byteLength(line);
+      appendFileSync(this.logPath, payload);
+      this.size += Buffer.byteLength(payload);
+    } catch {
+      // Logging is best effort and must never disrupt MCP traffic.
+    }
+  }
+
+  private drainAsync(): Promise<void> {
+    if (this.pendingLines.length === 0) {
+      return this.flushChain;
+    }
+    const payload = this.pendingLines.splice(0).join("");
+    const next = this.flushChain.then(() => this.appendPayloadAsync(payload));
+    this.flushChain = next;
+    return next;
+  }
+
+  private async appendPayloadAsync(payload: string): Promise<void> {
+    try {
+      if (this.size === undefined) {
+        await mkdir(dirname(this.logPath), { recursive: true });
+        this.size = await this.currentSizeAsync();
+      }
+      if (this.size > this.maxBytes) {
+        if ((await this.currentSizeAsync()) > this.maxBytes) {
+          await rename(this.logPath, `${this.logPath}.1`);
+        }
+        this.size = await this.currentSizeAsync();
+      }
+      await appendFile(this.logPath, payload);
+      this.size += Buffer.byteLength(payload);
     } catch {
       // Logging is best effort and must never disrupt MCP traffic.
     }
@@ -89,6 +144,14 @@ export class McpServerLog {
   private currentSize(): number {
     try {
       return statSync(this.logPath).size;
+    } catch {
+      return 0;
+    }
+  }
+
+  private async currentSizeAsync(): Promise<number> {
+    try {
+      return (await stat(this.logPath)).size;
     } catch {
       return 0;
     }

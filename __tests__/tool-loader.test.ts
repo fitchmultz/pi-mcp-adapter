@@ -486,4 +486,45 @@ describe("MCP catalog registration", () => {
     loader.sync(alphaOnlyConfig, null);
     expect(state.toolMetadata.get("alpha")?.[0]?.name).toBe("search");
   });
+
+  it("shares one frozen namespace object across all tools on a server and caches codemode namespaces", async () => {
+    const h = await createLoaderHost();
+    try {
+      const loader = createToolLoader(h.api, {
+        getState: () => null,
+        getInitPromise: () => null,
+      });
+      const serverDef = { command: "demo", description: "Demo server" };
+      const testConfig: McpConfig = { mcpServers: { demo: serverDef } };
+      const testCache: MetadataCache = {
+        version: 2,
+        servers: {
+          demo: {
+            configHash: computeServerHash(serverDef),
+            cachedAt: Date.now(),
+            tools: [tool("alpha"), tool("beta"), tool("gamma")],
+            resources: [],
+            instructions: "Shared server instructions ".repeat(100),
+          },
+        },
+      };
+
+      loader.sync(testConfig, testCache);
+      const alphaDef = definition(h, "mcp__demo__alpha");
+      const betaDef = definition(h, "mcp__demo__beta");
+      const gammaDef = definition(h, "mcp__demo__gamma");
+      expect(alphaDef.namespace).toBe(betaDef.namespace);
+      expect(betaDef.namespace).toBe(gammaDef.namespace);
+      expect(Object.isFrozen(alphaDef.namespace)).toBe(true);
+      expect(Object.isFrozen(alphaDef.namespace?.aliases)).toBe(true);
+      expect([...loader.codemodeNamespaces()]).toEqual(["mcp_demo"]);
+
+      // Withdrawing tools hides them cleanly and updates cached codemode namespaces.
+      loader.sync({ mcpServers: {} }, null);
+      expect(definition(h, "mcp__demo__alpha").exposure).toBe("hidden");
+      expect([...loader.codemodeNamespaces()]).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  });
 });

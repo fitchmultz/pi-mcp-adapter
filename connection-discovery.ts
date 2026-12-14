@@ -110,4 +110,5 @@ export async function populateConnectionCatalogs(input: {
   connection.resourceTemplates = resourceTemplates;
   connection.prompts = promptResult.prompts;
   connection.promptDiscoveryFailed = promptResult.failed;
+  connection.catalogRevision = (connection.catalogRevision ?? 0) + 1;
 }

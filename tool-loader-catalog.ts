@@ -151,11 +151,16 @@ export function collectCatalog(
   cache: MetadataCache | null,
   env: string[] | null | undefined,
   getState: LoaderDependencies["getState"],
-): { specs: CatalogTool[]; pendingPinServers: Set<string> } {
+): {
+  specs: CatalogTool[];
+  pendingPinServers: Set<string>;
+  serverTools: Map<string, readonly ToolMetadata[]>;
+} {
   const specs: CatalogTool[] = [];
   const pendingPinServers = new Set<string>();
+  const serverTools = new Map<string, readonly ToolMetadata[]>();
   if (env === null) {
-    return { specs, pendingPinServers };
+    return { specs, pendingPinServers, serverTools };
   }
   const state = getState();
   for (const [server, definition] of Object.entries(config.mcpServers)) {
@@ -163,6 +168,7 @@ export function collectCatalog(
       continue;
     }
     const { tools, allowPins } = serverMetadata(server, config, cache, state);
+    serverTools.set(server, tools);
     if (!allowPins) {
       pendingPinServers.add(server);
     }
@@ -178,7 +184,7 @@ export function collectCatalog(
       }),
     );
   }
-  return { specs, pendingPinServers };
+  return { specs, pendingPinServers, serverTools };
 }
 
 function nativeAnnotations(
@@ -204,17 +210,55 @@ function catalogDescription(spec: DirectToolSpec): string {
   return spec.description === "" ? "(no description)" : spec.description;
 }
 
-function catalogNamespace(
+export function catalogNamespace(
   serverName: string,
   description: string | undefined,
   instructions: string | undefined,
 ): NonNullable<ToolDefinition["namespace"]> {
   const summary = mcpServerSummary(description, instructions);
-  return {
+  const aliases = [serverName];
+  Object.freeze(aliases);
+  return Object.freeze({
     name: `mcp_${serverName}`,
-    aliases: [serverName],
+    aliases,
     ...(summary !== "" ? { description: summary } : {}),
     ...(instructions !== undefined ? { instructions } : {}),
+  });
+}
+
+const HIDDEN_TOOL_PARAMETERS = Type.Unsafe<Record<string, unknown>>({
+  type: "object",
+  properties: {},
+});
+
+/** Minimal hidden tool definition built on demand when withdrawing or renaming a tool. */
+export function hiddenCatalogDefinition(
+  name: string,
+  serverName: string,
+  originalName: string,
+  dependencies: LoaderDependencies,
+): ToolDefinition<
+  ReturnType<typeof Type.Unsafe<Record<string, unknown>>>,
+  Record<string, unknown>
+> {
+  return {
+    name,
+    exposure: "hidden",
+    ...(dependencies.beforeExecute ? { executionMode: "sequential" } : {}),
+    label: `MCP: ${originalName}`,
+    description: "(unavailable)",
+    parameters: HIDDEN_TOOL_PARAMETERS,
+    execute: createDirectToolExecutor(
+      dependencies.getState,
+      dependencies.getInitPromise,
+      { serverName, prefixedName: name, originalName, description: "" },
+      {
+        beforeExecute: dependencies.beforeExecute,
+        syncWorkingDirectory: dependencies.syncWorkingDirectory,
+      },
+    ),
+    renderCall: createMcpDirectToolCallRenderer(name),
+    renderResult: renderMcpToolResult,
   };
 }
 
@@ -227,6 +271,7 @@ export function catalogDefinition(
   item: CatalogTool,
   instructions: string | undefined,
   dependencies: LoaderDependencies,
+  namespace?: NonNullable<ToolDefinition["namespace"]>,
 ): ToolDefinition<
   ReturnType<typeof Type.Unsafe<Record<string, unknown>>>,
   Record<string, unknown>
@@ -234,7 +279,7 @@ export function catalogDefinition(
   const { spec, exposure, description } = item;
   return {
     name: spec.prefixedName,
-    namespace: catalogNamespace(spec.serverName, description, instructions),
+    namespace: namespace ?? catalogNamespace(spec.serverName, description, instructions),
     outputSchema: nativeMcpOutputSchema(spec.outputSchema),
     ...(spec.annotations ? { annotations: nativeAnnotations(spec.annotations) } : {}),
     ...(exposure === "pinned"

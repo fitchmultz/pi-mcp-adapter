@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createAgentSession,
@@ -17,10 +18,10 @@ import {
   MCP_SERVERS_SECTION,
   renderMcpServersSection,
 } from "../mcp-servers-prompt.ts";
-import { computeServerHash } from "../metadata-cache.ts";
+import { computeServerHash, reconstructToolMetadata } from "../metadata-cache.ts";
 import { createMcpAdapter } from "../index.ts";
 import { formatToolName } from "../tool-names.ts";
-import type { McpConfig } from "../types.ts";
+import type { McpConfig, ServerEntry } from "../types.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import { createTestState } from "./test-state.ts";
 
@@ -620,6 +621,105 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       }
     } finally {
       await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("avoids scanning pi.getAllTools() on every before_agent_start turn when codemode is active", async () => {
+    const docs = { url: "https://docs.example.test/mcp", description: "Docs catalog" };
+    const remote = { url: "https://remote.example.test/mcp", description: "Remote catalog" };
+    const config: McpConfig = {
+      mcpServers: { docs, remote },
+      settings: { disableProxyTool: true },
+    };
+    const state = createTestState({ config });
+    mocks.initializeMcp.mockResolvedValue(state);
+    mocks.loadMetadataCache.mockReturnValue({
+      version: 2,
+      servers: {
+        docs: {
+          configHash: computeServerHash(docs),
+          cachedAt: Date.now(),
+          resources: [],
+          tools: [{ name: "search", description: "Search docs" }],
+        },
+      },
+    });
+
+    const host = await createTestExtensionContext("builtin", createMcpAdapter({ config }));
+    try {
+      host.api.registerTool({
+        name: "codemode",
+        label: "Codemode",
+        description: "Run JS against deferred tools",
+        reachesTools: () => "all",
+        parameters: Type.Object({}),
+        execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+      });
+      host.api.setActiveTools([...host.api.getActiveTools(), "codemode"]);
+
+      await host.runner.emit({ type: "session_start", reason: "startup" });
+      const first = await host.runner.emitBeforeAgentStart(
+        { messageType: "user", prompt: "turn 1" },
+        { cwd: host.context.cwd },
+      );
+      expect(first.systemPromptOptions.sections[MCP_SERVERS_SECTION]).toContain("- remote:");
+      expect(first.systemPromptOptions.sections[MCP_SERVERS_SECTION]).not.toContain("- docs:");
+
+      const getAllToolsSpy = vi.spyOn(host.api, "getAllTools");
+      const second = await host.runner.emitBeforeAgentStart(
+        { messageType: "user", prompt: "turn 2" },
+        { cwd: host.context.cwd },
+      );
+      expect(second.systemPromptOptions.sections[MCP_SERVERS_SECTION]).toBe(
+        first.systemPromptOptions.sections[MCP_SERVERS_SECTION],
+      );
+      expect(getAllToolsSpy).not.toHaveBeenCalled();
+
+      await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it("skips duplicate startup syncTools in completeHostInitialization when cached lazy startup connects zero servers", async () => {
+    const docs: ServerEntry = { url: "https://docs.example.test/mcp", description: "Docs catalog" };
+    const config: McpConfig = { mcpServers: { docs } };
+    const docsEntry: MetadataCacheModule.ServerCacheEntry = {
+      configHash: computeServerHash(docs),
+      cachedAt: Date.now(),
+      resources: [],
+      tools: [{ name: "search", description: "Search docs" }],
+    };
+    Object.freeze(docsEntry);
+    const cache: MetadataCacheModule.MetadataCache = {
+      version: 2,
+      servers: { docs: docsEntry },
+    };
+    const state = createTestState({ config });
+    state.toolMetadata.set("docs", reconstructToolMetadata("docs", docsEntry, undefined, docs));
+    const init = Promise.withResolvers<typeof state>();
+    mocks.loadMetadataCache.mockReturnValue(cache);
+    mocks.initializeMcp.mockReturnValue(init.promise);
+
+    const host = await createTestExtensionContext("builtin", createMcpAdapter({ config }));
+    try {
+      await host.runner.emit({ type: "session_start", reason: "startup" });
+      expect(host.runner.getToolDefinition("mcp__docs__search")?.exposure).toBe("deferred");
+
+      // Once initialization settles with 0 connected servers and identical cached toolMetadata,
+      // completeHostInitialization must skip the duplicate syncTools() pass.
+      const loadCacheCallsBeforeSettle = mocks.loadMetadataCache.mock.calls.length;
+      const getAllToolsSpy = vi.spyOn(host.api, "getAllTools");
+      init.resolve(state);
+      await delay(20);
+      expect(getAllToolsSpy).not.toHaveBeenCalled();
+      // Only syncPrompts reads cache; syncTools did not run again.
+      expect(
+        mocks.loadMetadataCache.mock.calls.length - loadCacheCallsBeforeSettle,
+      ).toBeLessThanOrEqual(1);
+      await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+    } finally {
+      await host.dispose();
     }
   });
 });
