@@ -307,6 +307,7 @@ function launchHostInitialization(input: {
   session: HostSession;
   oauthRuntime: McpOAuthRuntime;
   runtimeConfig: McpConfig;
+  startupCache: MetadataCache | null;
   configPath: string | undefined;
   programmaticConfig: boolean;
   options: McpAdapterOptions;
@@ -334,7 +335,7 @@ function launchHostInitialization(input: {
       ...(input.reloadedSkills !== undefined ? { reloadedSkills: input.reloadedSkills } : {}),
     }),
   );
-  session.initialize(generation, promise);
+  session.initialize(generation, promise, input.startupCache);
   return promise
     .then(async (state) => {
       if (session.currentOwner === owner && !isPiRuntimeActive(input.pi)) {
@@ -748,6 +749,7 @@ async function runOwnedBootstrap(input: {
     owner,
     oauthRuntime,
     runtimeConfig: resolved.config,
+    startupCache: resolved.loaded,
     generation,
     reloadedSkills,
     pi: host.pi,

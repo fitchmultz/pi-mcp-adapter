@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `tool_search` now keeps the connection hint when another session caches a server’s tools. It shows how to find a deferred `mcp` gateway and omits the command if the gateway is unavailable (PIF-360).
+
 ## 9.0.16 - 2026-12-14
 
 <!-- npm-release:unreleased:start -->

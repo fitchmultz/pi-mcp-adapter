@@ -435,6 +435,45 @@ describe("cached tool surface through Pi SessionManager", () => {
     }
   }, 15000);
 
+  it("keeps a connection hint when another session caches a catalog after startup", async () => {
+    const demo = { command: "unused", args: [], lifecycle: "lazy" as const };
+    const h = await harness(Date.now(), undefined, { demo }, async ({ root, cachePath }) => {
+      await rm(cachePath);
+      return root;
+    });
+    try {
+      const miss = () =>
+        h.session.extensionRunner.emitToolResult({
+          type: "tool_result",
+          toolCallId: "search-miss",
+          toolName: "tool_search",
+          input: { query: "+demo search" },
+          content: [
+            { type: "text", text: "No tool or server in this session has demo in its name." },
+          ],
+          details: { loaded: [], unavailable: ["demo"] },
+          isError: false,
+        });
+      const before = await miss();
+      assert.ok(before?.content);
+      expect(resultText({ content: before.content })).toContain(
+        'mcp({ action: "connect", server: "demo" })',
+      );
+      const cache = h.cache("updated");
+      cache.servers.demo.configHash = computeServerHash(demo, h.root);
+      await writeFile(h.cachePath, JSON.stringify(cache));
+      expect(h.session.getCallableToolNames()).not.toContain("mcp__demo__search");
+      expect((await miss())?.content).toEqual(before.content);
+
+      await h.session.extensionRunner.emit({ type: "session_start", reason: "resume" });
+      expect(h.session.getCallableToolNames()).toContain("mcp__demo__search");
+      expect(await miss()).toBeUndefined();
+    } finally {
+      await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+      h.session.dispose();
+    }
+  });
+
   it("registers the cached catalog and observes changed metadata and config on session_start", async () => {
     const h = await harness();
     const active = () => h.session.getActiveToolNames().sort();

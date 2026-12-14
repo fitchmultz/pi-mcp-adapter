@@ -403,7 +403,7 @@ export class McpHostRuntime implements McpAdapterHost {
       services?.serversPrompt.applyBeforeAgentStart(event, {
         state: this.state,
         fallbackConfig: this.config,
-        cacheEnabled: this.runtimeCacheEnabled === true,
+        startupCache: services.session.startupCache,
         frozen: this.directToolsFrozen,
         builtinActive: isBuiltinMcpActive(this.pi),
         pi: this.pi,
@@ -425,13 +425,10 @@ export class McpHostRuntime implements McpAdapterHost {
       }
       return services.serversPrompt.surfaceToolResult(event, {
         serverForTool: (name) => services.toolLoader.serverForTool(name),
-        hasRegisteredTools: (server) =>
-          this.pi
-            .getAllTools()
-            .some(({ name }) => services.toolLoader.serverForTool(name) === server),
+        pi: this.pi,
         state: this.state,
         fallbackConfig: this.config,
-        cacheEnabled: this.runtimeCacheEnabled === true,
+        startupCache: services.session.startupCache,
       });
     });
     this.pi.on("session_shutdown", (event, ctx) => this.shutdown(event, ctx));

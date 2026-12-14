@@ -1,13 +1,14 @@
 import type {
   BeforeAgentStartEvent,
   ExtensionAPI,
+  ToolInfo,
   ToolResultEvent,
   ToolResultEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { mcpServerSummary as normalizeMcpServerSummary } from "@earendil-works/pi-mcp";
 import { isStringArray } from "./config-validation.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
-import { isServerCacheUsable, loadMetadataCache, type MetadataCache } from "./metadata-cache.ts";
+import { isServerCacheUsable, type MetadataCache } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
   enabledServerPrefixes,
@@ -198,12 +199,12 @@ function surfaceLoadedServerInstructions(
 interface PromptContext {
   readonly state: McpExtensionState | null;
   readonly fallbackConfig: McpConfig;
-  readonly cacheEnabled: boolean;
+  readonly startupCache: MetadataCache | null;
 }
 
 interface SearchPromptContext extends PromptContext {
   readonly serverForTool: (name: string) => string | undefined;
-  readonly hasRegisteredTools: (server: string) => boolean;
+  readonly pi: PromptTools;
 }
 
 const UNKNOWN_SEARCH_PREFIX = "No tool or server in this session has ";
@@ -302,6 +303,29 @@ function matchUndiscoveredServer(
   return fuzzy?.[0];
 }
 
+function connectionHint(
+  server: string,
+  gateway: ToolInfo | undefined,
+  active: readonly string[],
+): string {
+  const name = JSON.stringify(server);
+  const status = `${name} is configured, but its tool catalog is not loaded in this session.`;
+  if (!gateway || gateway.exposure === "hidden") {
+    return status;
+  }
+  const call = `mcp({ action: "connect", server: ${name} })`;
+  if (active.includes("mcp")) {
+    return `${status} Use ${call} to load it.`;
+  }
+  if (gateway.exposure === "deferred" || gateway.exposure === "codemode") {
+    const search = `${status} Use tool_search({ query: "mcp" })`;
+    return active.includes("codemode")
+      ? `${search}. Follow the result: call ${call} if loaded, or run await tools.${call} in codemode if inline.`
+      : `${search}, then ${call} to load it.`;
+  }
+  return status;
+}
+
 function clarifyUndiscoveredServers(
   event: ToolResultEvent,
   details: Record<string, unknown>,
@@ -313,12 +337,14 @@ function clarifyUndiscoveredServers(
     return undefined;
   }
   const { state } = context;
-  const cache = loadMetadataCache(state?.metadataCacheEnabled ?? context.cacheEnabled);
+  // Another session can populate the shared cache without registering tools in this one.
+  const tools = context.pi.getAllTools();
+  const registered = new Set(tools.map(({ name }) => context.serverForTool(name)));
   const isUndiscovered = (server: string, definition: ServerEntry) =>
     !isServerDisabled(definition) &&
     state?.toolMetadata.has(server) !== true &&
-    !isServerCacheUsable(cache?.servers[server], definition) &&
-    !context.hasRegisteredTools(server);
+    !registered.has(server) &&
+    !isServerCacheUsable(context.startupCache?.servers[server], definition);
   const undiscovered = Object.entries(config.mcpServers).filter(([server, definition]) =>
     isUndiscovered(server, definition),
   );
@@ -368,15 +394,13 @@ function clarifyUndiscoveredServers(
     }
     return text === "" ? [] : [{ ...block, text }];
   });
+  const gateway =
+    config.settings?.disableProxyTool === true
+      ? undefined
+      : tools.find(({ name }) => name === "mcp");
+  const active = context.pi.getActiveTools();
   const text = [...new Set(corrected.values())]
-    .map((server) => {
-      const name = JSON.stringify(server);
-      const action =
-        config.settings?.disableProxyTool === true
-          ? ""
-          : ` Use mcp({ action: "connect", server: ${name} }) to load it.`;
-      return `${name} is configured in this session, but its tool catalog is not cached or loaded yet.${action}`;
-    })
+    .map((server) => connectionHint(server, gateway, active))
     .join("\n");
   return [...updated, { type: "text", text }];
 }
@@ -449,7 +473,7 @@ export class McpServersPromptState {
     const section = renderMcpServersSection(
       context.state?.config ?? context.fallbackConfig,
       context.state?.serverInstructions ?? EMPTY_INSTRUCTIONS,
-      context.state ? null : loadMetadataCache(context.cacheEnabled),
+      context.startupCache,
       represented,
     );
     if (context.frozen) {
@@ -489,12 +513,11 @@ export class McpServersPromptState {
       return "";
     }
     const { state } = context;
-    const cache = state ? null : loadMetadataCache(context.cacheEnabled);
     return surfaceLoadedServerInstructions(tools, {
       serverForTool: context.serverForTool,
       instructionsFor: (server) =>
         state?.serverInstructions.get(server) ??
-        cachedServerInstructions(server, config.mcpServers[server], cache),
+        cachedServerInstructions(server, config.mcpServers[server], context.startupCache),
       surfaced: this.surfaced,
       disableProxyTool: config.settings?.disableProxyTool === true,
     });
