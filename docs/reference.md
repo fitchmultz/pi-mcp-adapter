@@ -90,7 +90,7 @@ tool_search({ query: "take screenshot" });
 
 The loaded tools become available with their full argument schemas on the next model request. The agent then calls the chosen typed tool normally. `codemode` scripts can call any registered catalog tool without loading it first. Pi registers `tool_search` inactive; like Pi's own MCP extension, the adapter activates it when it registers deferred tools. It does so once per session start or tree navigation, so a later deselection lasts, and a branch that recorded removing `tool_search` keeps it off. A host allowlist that omits `tool_search` keeps it off.
 
-When `tool_search` reports a full tool name such as `mcp__chrome_devtools__take_screenshot` as unknown, the adapter checks whether its prefix identifies one enabled server with an undiscovered catalog. If so, it names the server and shows how to connect it when the gateway is available.
+When `tool_search` reports a full tool name such as `mcp__chrome_devtools__take_screenshot` as unknown, the adapter checks whether its prefix identifies one enabled server with an undiscovered catalog. If so, it names the server and shows how to connect it when the gateway is available. Discovery uses the current session’s catalog, even if another session has since saved that server’s tools to the shared cache. If the gateway is deferred, search for `mcp` by name first.
 
 The `mcp` gateway is active whenever it is registered. Use it for resources, authentication, UI messages, saved-result readback, fallback calls, and for discovering a server whose catalog is not cached yet:
 

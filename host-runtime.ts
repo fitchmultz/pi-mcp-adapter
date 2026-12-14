@@ -425,10 +425,7 @@ export class McpHostRuntime implements McpAdapterHost {
       }
       return services.serversPrompt.surfaceToolResult(event, {
         serverForTool: (name) => services.toolLoader.serverForTool(name),
-        hasRegisteredTools: (server) =>
-          this.pi
-            .getAllTools()
-            .some(({ name }) => services.toolLoader.serverForTool(name) === server),
+        pi: this.pi,
         state: this.state,
         fallbackConfig: this.config,
         cacheEnabled: this.runtimeCacheEnabled === true,

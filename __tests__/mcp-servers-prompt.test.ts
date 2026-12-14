@@ -316,7 +316,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
           { type: "text", text: `${unknown}Other search output.` },
           {
             type: "text",
-            text: `"audit-logs" is configured in this session, but its tool catalog is not cached or loaded yet.${nextAction}`,
+            text: `"audit-logs" is configured, but its tool catalog is not loaded in this session.${nextAction}`,
           },
         ]);
       } finally {
@@ -325,6 +325,45 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       }
     },
   );
+
+  it("only recommends a reachable gateway and names the exact search for a deferred one", async () => {
+    const config: McpConfig = { mcpServers: { docs: { command: "unused" } } };
+    mocks.initializeMcp.mockResolvedValue(createTestState({ config }));
+    mocks.loadMetadataCache.mockReturnValue(null);
+    const host = await createTestExtensionContext("builtin", createMcpAdapter({ config }));
+    try {
+      await host.runner.emit({ type: "session_start", reason: "startup" });
+      const gateway = host.runner.getToolDefinition("mcp");
+      assert.ok(gateway);
+      const miss = async () => {
+        const result = await host.runner.emitToolResult({
+          type: "tool_result",
+          toolCallId: "search-docs",
+          toolName: "tool_search",
+          input: { query: "+docs search" },
+          content: [
+            { type: "text", text: "No tool or server in this session has docs in its name." },
+          ],
+          details: { loaded: [], unavailable: ["docs"] },
+          isError: false,
+        });
+        const block = result?.content?.[0];
+        assert.ok(block?.type === "text");
+        return block.text;
+      };
+      host.api.setActiveTools([]);
+      expect(await miss()).not.toContain("mcp(");
+      host.api.registerTool({ ...gateway, exposure: "deferred" });
+      expect(await miss()).toContain('tool_search({ query: "mcp" })');
+      host.api.setActiveTools(["mcp"]);
+      expect(await miss()).toContain('Use mcp({ action: "connect", server: "docs" })');
+      host.api.registerTool({ ...gateway, exposure: "hidden" });
+      expect(await miss()).not.toContain("mcp(");
+    } finally {
+      await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+      await host.dispose();
+    }
+  });
 
   it("clarifies configured undiscovered servers on official Pi (no details.unavailable) and avoids alias/CJK/notOffered false positives", async () => {
     const config: McpConfig = {
@@ -356,7 +395,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
         { type: "text", text: "No matching tools found." },
         {
           type: "text",
-          text: '"audit_logs" is configured in this session, but its tool catalog is not cached or loaded yet. Use mcp({ action: "connect", server: "audit_logs" }) to load it.',
+          text: '"audit_logs" is configured, but its tool catalog is not loaded in this session. Use mcp({ action: "connect", server: "audit_logs" }) to load it.',
         },
       ]);
 

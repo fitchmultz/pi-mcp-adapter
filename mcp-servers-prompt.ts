@@ -1,6 +1,7 @@
 import type {
   BeforeAgentStartEvent,
   ExtensionAPI,
+  ToolInfo,
   ToolResultEvent,
   ToolResultEventResult,
 } from "@earendil-works/pi-coding-agent";
@@ -203,7 +204,7 @@ interface PromptContext {
 
 interface SearchPromptContext extends PromptContext {
   readonly serverForTool: (name: string) => string | undefined;
-  readonly hasRegisteredTools: (server: string) => boolean;
+  readonly pi: PromptTools;
 }
 
 const UNKNOWN_SEARCH_PREFIX = "No tool or server in this session has ";
@@ -302,6 +303,21 @@ function matchUndiscoveredServer(
   return fuzzy?.[0];
 }
 
+function connectionHint(server: string, gateway: ToolInfo | undefined, active: boolean): string {
+  const name = JSON.stringify(server);
+  const status = `${name} is configured, but its tool catalog is not loaded in this session.`;
+  if (!gateway || gateway.exposure === "hidden") {
+    return status;
+  }
+  if (active) {
+    return `${status} Use mcp({ action: "connect", server: ${name} }) to load it.`;
+  }
+  if (gateway.exposure === "deferred" || gateway.exposure === "codemode") {
+    return `${status} Use tool_search({ query: "mcp" }), then mcp({ action: "connect", server: ${name} }) to load it.`;
+  }
+  return status;
+}
+
 function clarifyUndiscoveredServers(
   event: ToolResultEvent,
   details: Record<string, unknown>,
@@ -313,12 +329,13 @@ function clarifyUndiscoveredServers(
     return undefined;
   }
   const { state } = context;
-  const cache = loadMetadataCache(state?.metadataCacheEnabled ?? context.cacheEnabled);
+  // Another session can populate the shared cache without registering tools in this one.
+  const tools = context.pi.getAllTools();
+  const registered = new Set(tools.map(({ name }) => context.serverForTool(name)));
   const isUndiscovered = (server: string, definition: ServerEntry) =>
     !isServerDisabled(definition) &&
     state?.toolMetadata.has(server) !== true &&
-    !isServerCacheUsable(cache?.servers[server], definition) &&
-    !context.hasRegisteredTools(server);
+    !registered.has(server);
   const undiscovered = Object.entries(config.mcpServers).filter(([server, definition]) =>
     isUndiscovered(server, definition),
   );
@@ -368,15 +385,13 @@ function clarifyUndiscoveredServers(
     }
     return text === "" ? [] : [{ ...block, text }];
   });
+  const gateway =
+    config.settings?.disableProxyTool === true
+      ? undefined
+      : tools.find(({ name }) => name === "mcp");
+  const active = context.pi.getActiveTools().includes("mcp");
   const text = [...new Set(corrected.values())]
-    .map((server) => {
-      const name = JSON.stringify(server);
-      const action =
-        config.settings?.disableProxyTool === true
-          ? ""
-          : ` Use mcp({ action: "connect", server: ${name} }) to load it.`;
-      return `${name} is configured in this session, but its tool catalog is not cached or loaded yet.${action}`;
-    })
+    .map((server) => connectionHint(server, gateway, active))
     .join("\n");
   return [...updated, { type: "text", text }];
 }
