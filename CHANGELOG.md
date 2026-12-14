@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.18 - 2026-12-14
+
+<!-- npm-release:unreleased:start -->
+
 - A pinned MCP tool you removed from a session stays off when its expired catalog refreshes at startup or on first connection. You can still pin it again in `/mcp` (PIF-362).
+
+<!-- npm-release:unreleased:end -->
+
+- Keep removed MCP pins off when an expired catalog refreshes (PIF-362) (#361) ([33c642e](https://github.com/fitchmultz/pi-mcp-adapter/commit/33c642e6fb6a0ea71f6d54fbcec6f7ec83174e7a))
+
+### What's Changed
+
+- Keep removed MCP pins off when an expired catalog refreshes (PIF-362) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/361
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.17...v9.0.18
 
 ## 9.0.17 - 2026-12-14
 
