@@ -6,7 +6,7 @@ import type { McpAdapterHost } from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
 import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpConfig } from "./types.ts";
-import { getServerDefaultCwd } from "./metadata-cache.ts";
+import { getServerDefaultCwd, type MetadataCache } from "./metadata-cache.ts";
 
 const INIT_WAIT_TIMEOUT_MS = 30_000;
 const INIT_WAIT_TIMED_OUT = Symbol("init-wait-timed-out");
@@ -88,7 +88,10 @@ export class HostSession {
   private generation = 0;
   private owner: McpRuntimeOwner | null = null;
   private state: McpExtensionState | null = null;
-  private initPromise: Promise<McpExtensionState> | null = null;
+  private initialization: {
+    readonly promise: Promise<McpExtensionState>;
+    readonly cache: MetadataCache | null;
+  } | null = null;
   private failure: string | null = null;
 
   get phase(): HostSessionPhase {
@@ -104,7 +107,12 @@ export class HostSession {
   }
 
   get pendingInitialization(): Promise<McpExtensionState> | null {
-    return this.initPromise;
+    return this.initialization?.promise ?? null;
+  }
+
+  /** The cache that seeded this session, only until live metadata is available. */
+  get startupCache(): MetadataCache | null {
+    return this.state ? null : (this.initialization?.cache ?? null);
   }
 
   /** Why the current session's initialization failed, or null. */
@@ -118,7 +126,7 @@ export class HostSession {
     this.currentPhase = "starting";
     this.owner = owner;
     this.state = null;
-    this.initPromise = null;
+    this.initialization = null;
     this.failure = null;
     return this.generation;
   }
@@ -131,12 +139,16 @@ export class HostSession {
   }
 
   /** Records the initialization that carries a starting session to ready or failed. */
-  initialize(generation: number, promise: Promise<McpExtensionState>): void {
+  initialize(
+    generation: number,
+    promise: Promise<McpExtensionState>,
+    cache: MetadataCache | null,
+  ): void {
     if (generation !== this.generation) {
       return;
     }
     this.currentPhase = "initializing";
-    this.initPromise = promise;
+    this.initialization = { promise, cache };
   }
 
   /** Publishes a state whose initialization resolved, without settling the session yet. */
@@ -147,14 +159,14 @@ export class HostSession {
   /** Settles the session as ready; also clears a promise whose completion work failed later. */
   ready(state: McpExtensionState): void {
     this.state = state;
-    this.initPromise = null;
+    this.initialization = null;
     this.currentPhase = "ready";
   }
 
   /** Records a rejected initialization for a session that never published a state. */
   fail(message: string): void {
     this.currentPhase = "failed";
-    this.initPromise = null;
+    this.initialization = null;
     this.failure = message;
   }
 
@@ -164,7 +176,7 @@ export class HostSession {
     this.currentPhase = "idle";
     this.owner = null;
     this.state = null;
-    this.initPromise = null;
+    this.initialization = null;
     this.failure = null;
   }
 
@@ -180,7 +192,7 @@ export class HostSession {
     if (!this.isLiveOwner(owner)) {
       return null;
     }
-    const pending = this.initPromise;
+    const pending = this.pendingInitialization;
     if (!this.state && pending) {
       const initialized = await pending.catch(() => null);
       if (!initialized || !this.isLiveOwner(owner)) {
@@ -195,7 +207,7 @@ export class HostSession {
     owner: McpRuntimeOwner | null,
     ctx: ExtensionContext,
   ): Promise<McpExtensionState | null> {
-    const pending = this.initPromise;
+    const pending = this.pendingInitialization;
     if (!this.state && pending) {
       try {
         const initialized = await pending;
@@ -221,7 +233,7 @@ export class HostSession {
 
   async getToolState(signal?: AbortSignal): ReturnType<McpAdapterHost["getToolState"]> {
     const owner = this.owner;
-    const pending = this.initPromise;
+    const pending = this.pendingInitialization;
     if (!this.state && pending) {
       try {
         const initialized = await awaitWithTimeout(abortable(pending, signal));

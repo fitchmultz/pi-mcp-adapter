@@ -403,7 +403,7 @@ export class McpHostRuntime implements McpAdapterHost {
       services?.serversPrompt.applyBeforeAgentStart(event, {
         state: this.state,
         fallbackConfig: this.config,
-        cacheEnabled: this.runtimeCacheEnabled === true,
+        startupCache: services.session.startupCache,
         frozen: this.directToolsFrozen,
         builtinActive: isBuiltinMcpActive(this.pi),
         pi: this.pi,
@@ -428,7 +428,7 @@ export class McpHostRuntime implements McpAdapterHost {
         pi: this.pi,
         state: this.state,
         fallbackConfig: this.config,
-        cacheEnabled: this.runtimeCacheEnabled === true,
+        startupCache: services.session.startupCache,
       });
     });
     this.pi.on("session_shutdown", (event, ctx) => this.shutdown(event, ctx));

@@ -326,6 +326,59 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
     },
   );
 
+  it("keeps the startup catalog snapshot while eager discovery is pending", async () => {
+    const endpoint = { url: "https://example.test/mcp" };
+    const config: McpConfig = {
+      mcpServers: {
+        empty: endpoint,
+        late: endpoint,
+        busy: { command: "busy", lifecycle: "eager", exposeSkills: false },
+      },
+    };
+    const init = Promise.withResolvers<ReturnType<typeof createTestState>>();
+    const state = createTestState({ config });
+    state.toolMetadata.set("empty", []);
+    mocks.initializeMcp.mockReturnValue(init.promise);
+    const cached = {
+      configHash: computeServerHash(endpoint),
+      cachedAt: Date.now(),
+      resources: [],
+      tools: [],
+    };
+    mocks.loadMetadataCache.mockReturnValue({ version: 2, servers: { empty: cached } });
+    const host = await createTestExtensionContext("builtin", createMcpAdapter({ config }));
+    try {
+      await host.runner.emit({ type: "session_start", reason: "startup" });
+      // A sibling writes a different valid cache before this session's eager connection settles.
+      mocks.loadMetadataCache.mockReturnValue({ version: 2, servers: { late: cached } });
+      const result = await host.runner.emitToolResult({
+        type: "tool_result",
+        toolCallId: "pending",
+        toolName: "tool_search",
+        input: { query: "+empty +late" },
+        content: [
+          {
+            type: "text",
+            text: "No tool or server in this session has empty or late in its name.",
+          },
+        ],
+        details: { loaded: [], unavailable: ["empty", "late"] },
+        isError: false,
+      });
+      expect(result?.content).toEqual([
+        { type: "text", text: "No tool or server in this session has empty in its name." },
+        {
+          type: "text",
+          text: '"late" is configured, but its tool catalog is not loaded in this session. Use mcp({ action: "connect", server: "late" }) to load it.',
+        },
+      ]);
+    } finally {
+      init.resolve(state);
+      await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+      await host.dispose();
+    }
+  });
+
   it("only recommends a reachable gateway and names the exact search for a deferred one", async () => {
     const config: McpConfig = { mcpServers: { docs: { command: "unused" } } };
     mocks.initializeMcp.mockResolvedValue(createTestState({ config }));
@@ -355,6 +408,12 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       expect(await miss()).not.toContain("mcp(");
       host.api.registerTool({ ...gateway, exposure: "deferred" });
       expect(await miss()).toContain('tool_search({ query: "mcp" })');
+      host.api.registerTool({ ...gateway, name: "codemode", exposure: "direct" });
+      host.api.setActiveTools(["codemode"]);
+      const inlineHint = await miss();
+      expect(inlineHint).toContain('tool_search({ query: "mcp" })');
+      expect(inlineHint).toContain('await tools.mcp({ action: "connect", server: "docs" })');
+      expect(inlineHint).toContain("if loaded");
       host.api.setActiveTools(["mcp"]);
       expect(await miss()).toContain('Use mcp({ action: "connect", server: "docs" })');
       host.api.registerTool({ ...gateway, exposure: "hidden" });
