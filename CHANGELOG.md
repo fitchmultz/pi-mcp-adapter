@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.17 - 2026-12-14
+
+<!-- npm-release:unreleased:start -->
+
 - `tool_search` now keeps the connection hint when another session caches a server’s tools. It shows how to find a deferred `mcp` gateway and omits the command if the gateway is unavailable (PIF-360).
+
+<!-- npm-release:unreleased:end -->
+
+- Keep server connection hints accurate when another session updates the cache (PIF-360) (#360) ([795cd0b](https://github.com/fitchmultz/pi-mcp-adapter/commit/795cd0b5910e0e64e88bb8616e6a2d6b5e2b2802))
+
+### What's Changed
+
+- Keep server connection hints accurate when another session updates the cache (PIF-360) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/360
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.16...v9.0.17
 
 ## 9.0.16 - 2026-12-14
 
