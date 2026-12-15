@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.22 - 2026-12-15
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- docs: explain MCP setup and map adapter ownership (#365) ([4d75b59](https://github.com/fitchmultz/pi-mcp-adapter/commit/4d75b59a159303f7d4041176e9bb4a328af75adc))
+
+### What's Changed
+
+- docs: clarify human README and add AGENTS.md architecture map by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/365
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.21...v9.0.22
+
 ## 9.0.21 - 2026-12-14
 
 <!-- npm-release:unreleased:start -->
