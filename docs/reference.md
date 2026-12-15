@@ -38,6 +38,8 @@ If you prefer the terminal, run `fitch-mcp-adapter init` after install to scan f
 
 ## Quick Start
 
+Install with `pi install npm:@fitchmultz/pi-mcp-adapter` or `pi install git:github.com/fitchmultz/pi-mcp-adapter`. Restart Pi after installation.
+
 Preferred project config: `.mcp.json`
 
 ```json
