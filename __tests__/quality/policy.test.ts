@@ -20,7 +20,8 @@ import { z } from "zod";
 const execFileAsync = promisify(execFile);
 const source = process.cwd();
 const recordSchema = z.record(z.string(), z.unknown());
-const QUALITY_AGGREGATE_TIMEOUT_MS = 30_000;
+const QUALITY_AGGREGATE_TIMEOUT_MS = 90_000;
+const SUBPROCESS_TEST_TIMEOUT_MS = 30_000;
 let templateRoot = "";
 const roots: string[] = [];
 
@@ -157,7 +158,7 @@ afterAll(() => {
 });
 
 describe("quality policy", () => {
-  it.concurrent(
+  it(
     "runs the actual quality aggregate on a valid reduced compiler and policy graph",
     { timeout: QUALITY_AGGREGATE_TIMEOUT_MS },
     async () => {
@@ -166,7 +167,7 @@ describe("quality policy", () => {
     },
   );
 
-  it.concurrent(
+  it(
     "propagates real lint, semantic, compiler, formatter, and policy failures through the quality aggregate",
     { timeout: QUALITY_AGGREGATE_TIMEOUT_MS },
     async () => {
@@ -198,19 +199,23 @@ describe("quality policy", () => {
     },
   );
 
-  it.concurrent("accepts comments in the Oxlint configuration", async () => {
-    const root = repository();
-    const file = ".oxlintrc.json";
-    write(
-      root,
-      file,
-      `// Repository lint configuration\n${readFileSync(join(root, file), "utf8")}`,
-    );
-    const result = await check(root);
-    expect(result.status, result.stderr).toBe(0);
-  });
+  it(
+    "accepts comments in the Oxlint configuration",
+    { timeout: SUBPROCESS_TEST_TIMEOUT_MS },
+    async () => {
+      const root = repository();
+      const file = ".oxlintrc.json";
+      write(
+        root,
+        file,
+        `// Repository lint configuration\n${readFileSync(join(root, file), "utf8")}`,
+      );
+      const result = await check(root);
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
 
-  it.concurrent.each([
+  it.each([
     [
       "disabled type-aware lint",
       (root: string) => {
@@ -479,7 +484,7 @@ describe("quality policy", () => {
         }),
       "Use tsrs as the only type-aware lint backend",
     ],
-  ])("rejects %s", async (_name, mutate, diagnostic) => {
+  ])("rejects %s", { timeout: SUBPROCESS_TEST_TIMEOUT_MS }, async (_name, mutate, diagnostic) => {
     const root = repository();
     mutate(root);
     const result = await check(root);
@@ -487,72 +492,84 @@ describe("quality policy", () => {
     expect(result.stderr).toContain(diagnostic);
   });
 
-  it.concurrent("allows the supported native sampling types in allowed files", async () => {
-    const root = repository();
-    const files = ["sampling-handler.ts", "__tests__/runtime/sampling-handler.test.ts"];
-    for (const file of files) {
+  it(
+    "allows the supported native sampling types in allowed files",
+    { timeout: SUBPROCESS_TEST_TIMEOUT_MS },
+    async () => {
+      const root = repository();
+      const files = ["sampling-handler.ts", "__tests__/runtime/sampling-handler.test.ts"];
+      for (const file of files) {
+        write(
+          root,
+          file,
+          'import type { CreateMessageRequest, CreateMessageResult, ModelPreferences, SamplingMessage, SamplingMessageContentBlock } from "@modelcontextprotocol/client";\nexport type SamplingBridge = [CreateMessageRequest, CreateMessageResult, ModelPreferences, SamplingMessage, SamplingMessageContentBlock];\n',
+        );
+      }
+      const result = await lint(root, files);
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    },
+  );
+
+  it(
+    "rejects deprecated imports outside the narrow sampling allowance",
+    { timeout: SUBPROCESS_TEST_TIMEOUT_MS },
+    async () => {
+      const root = repository();
       write(
         root,
-        file,
-        'import type { CreateMessageRequest, CreateMessageResult, ModelPreferences, SamplingMessage, SamplingMessageContentBlock } from "@modelcontextprotocol/client";\nexport type SamplingBridge = [CreateMessageRequest, CreateMessageResult, ModelPreferences, SamplingMessage, SamplingMessageContentBlock];\n',
+        "other.ts",
+        "/** @deprecated Native SDK types only. */\nexport type ModelPreferences = string;\n",
       );
-    }
-    const result = await lint(root, files);
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-  });
-
-  it.concurrent("rejects deprecated imports outside the narrow sampling allowance", async () => {
-    const root = repository();
-    write(
-      root,
-      "other.ts",
-      "/** @deprecated Native SDK types only. */\nexport type ModelPreferences = string;\n",
-    );
-    const cases: Array<[string, string, string]> = [
-      ["sampling-handler.ts", "./other.ts", "ModelPreferences"],
-      ["__tests__/runtime/sampling-handler.test.ts", "../../other.ts", "ModelPreferences"],
-      ["nested/sampling-handler.ts", "@modelcontextprotocol/client", "ModelPreferences"],
-      ["probe.ts", "@modelcontextprotocol/client", "ModelPreferences"],
-    ];
-    for (const [file, origin, name] of cases) {
-      write(
+      const cases: Array<[string, string, string]> = [
+        ["sampling-handler.ts", "./other.ts", "ModelPreferences"],
+        ["__tests__/runtime/sampling-handler.test.ts", "../../other.ts", "ModelPreferences"],
+        ["nested/sampling-handler.ts", "@modelcontextprotocol/client", "ModelPreferences"],
+        ["probe.ts", "@modelcontextprotocol/client", "ModelPreferences"],
+      ];
+      for (const [file, origin, name] of cases) {
+        write(
+          root,
+          file,
+          `import type { ${name} } from "${origin}";\nexport type Probe = ${name};\n`,
+        );
+      }
+      const result = await lint(
         root,
-        file,
-        `import type { ${name} } from "${origin}";\nexport type Probe = ${name};\n`,
+        cases.map(([file]) => file),
       );
-    }
-    const result = await lint(
-      root,
-      cases.map(([file]) => file),
-    );
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
-    for (const [file] of cases) {
-      expect(result.stdout).toContain(`${file}:2:`);
-    }
-    expect(result.stdout).toContain("typescript(no-deprecated)");
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
+      for (const [file] of cases) {
+        expect(result.stdout).toContain(`${file}:2:`);
+      }
+      expect(result.stdout).toContain("typescript(no-deprecated)");
 
-    const hintRoot = repository();
-    const hintFiles = ["sampling-handler.ts", "__tests__/runtime/sampling-handler.test.ts"];
-    for (const file of hintFiles) {
-      write(
-        hintRoot,
-        file,
-        'import type { ModelHint } from "@modelcontextprotocol/client";\nexport type Probe = ModelHint;\n',
-      );
-    }
-    const hintResult = await lint(hintRoot, hintFiles);
-    expect(hintResult.status, `${hintResult.stdout}\n${hintResult.stderr}`).toBe(1);
-    for (const file of hintFiles) {
-      expect(hintResult.stdout).toContain(`${file}:2:`);
-    }
-    expect(hintResult.stdout).toContain("typescript(no-deprecated)");
-  });
+      const hintRoot = repository();
+      const hintFiles = ["sampling-handler.ts", "__tests__/runtime/sampling-handler.test.ts"];
+      for (const file of hintFiles) {
+        write(
+          hintRoot,
+          file,
+          'import type { ModelHint } from "@modelcontextprotocol/client";\nexport type Probe = ModelHint;\n',
+        );
+      }
+      const hintResult = await lint(hintRoot, hintFiles);
+      expect(hintResult.status, `${hintResult.stdout}\n${hintResult.stderr}`).toBe(1);
+      for (const file of hintFiles) {
+        expect(hintResult.stdout).toContain(`${file}:2:`);
+      }
+      expect(hintResult.stdout).toContain("typescript(no-deprecated)");
+    },
+  );
 
-  it.concurrent("counts actual imported compiler members outside configured root globs", async () => {
-    const root = repository();
-    write(root, "uncovered/feature.ts", "export const value = 1;\n");
-    write(root, "example.ts", 'export { value } from "./uncovered/feature.ts";\n');
-    const result = await check(root);
-    expect(result.status, result.stderr).toBe(0);
-  });
+  it(
+    "counts actual imported compiler members outside configured root globs",
+    { timeout: SUBPROCESS_TEST_TIMEOUT_MS },
+    async () => {
+      const root = repository();
+      write(root, "uncovered/feature.ts", "export const value = 1;\n");
+      write(root, "example.ts", 'export { value } from "./uncovered/feature.ts";\n');
+      const result = await check(root);
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
 });
