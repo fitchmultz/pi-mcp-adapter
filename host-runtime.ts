@@ -410,11 +410,7 @@ export class McpHostRuntime implements McpAdapterHost {
         codemodeNamespaces: services.toolLoader.codemodeNamespaces,
         isCodemodeReachable: services.toolLoader.isCodemodeReachable,
       });
-      if (event.messageType !== "user" || !this.state) {
-        return;
-      }
-      const uiEvents = this.modules?.uiSessionEvents ?? (await import("./ui-session-events.ts"));
-      return uiEvents.consumeStateUiModelContext(this.state);
+      return event.messageType === "user" ? this.consumeUiContext() : undefined;
     });
     if (!this.programmaticConfig) {
       this.pi.on("mcp_servers_change", (_event, ctx) => this.handleMcpServersChange(ctx));
@@ -434,6 +430,15 @@ export class McpHostRuntime implements McpAdapterHost {
       });
     });
     this.pi.on("session_shutdown", (event, ctx) => this.shutdown(event, ctx));
+  }
+
+  private async consumeUiContext() {
+    const state = this.state;
+    if (!state?.uiServer && !state?.pendingUiModelContext) {
+      return;
+    }
+    const { consumeStateUiModelContext } = await import("./ui-session-events.ts");
+    return this.state === state ? consumeStateUiModelContext(state) : undefined;
   }
 
   applyDirectToolConfigChanges(changes: Map<string, true | string[] | false>): void {
@@ -742,23 +747,6 @@ export class McpHostRuntime implements McpAdapterHost {
       pi: this.pi,
       serverForTool: services.toolLoader.serverForTool,
     });
-    if (sessionStartEvent && !this.deferredModulesWarmed) {
-      this.deferredModulesWarmed = true;
-      // Warm SDK- and Zod-free internal modules in the background so live sessions stay on the
-      // same ESM graph across in-place package updates without pulling @modelcontextprotocol/client
-      // or zod into lazy startup.
-      void Promise.all([
-        import("./host-reconcile.ts"),
-        import("./commands.ts"),
-        import("./host-gateway.ts"),
-        import("./prompt-tools.ts"),
-        import("./mcp-auth-commands.ts"),
-        import("./mcp-connection-commands.ts"),
-        import("./mcp-skills-reload.ts"),
-      ]).catch((error: unknown) => {
-        logger.debug(`MCP: Deferred module warmup failed: ${String(error)}`);
-      });
-    }
     return services.bootstrap({
       ctx,
       wasFrozen,
@@ -768,8 +756,8 @@ export class McpHostRuntime implements McpAdapterHost {
       onInvalidated: () => this.shutdown(),
       getSnapshot: () => this.snapshotRuntime(),
       applyPatch: (patch) => this.applyBootstrapPatch(patch),
-      syncCachedPrompts: (config, cacheEnabled) =>
-        !this.deferIfSaving("promptSync") && services.prompts.syncCached(config, cacheEnabled),
+      syncCachedPrompts: (config, cache) =>
+        !this.deferIfSaving("promptSync") && services.prompts.syncCached(config, cache),
       syncCatalog: (config, cache) => this.syncCatalog(config, cache),
       isFrozen: () => this.directToolsFrozen,
       syncPrompts: () => this.syncPromptCommands(),
@@ -805,6 +793,24 @@ export class McpHostRuntime implements McpAdapterHost {
       if (this.bootstrapPromise === waitBootstrap) {
         this.bootstrapPromise = null;
       }
+    }
+    if (sessionStartEvent && !this.deferredModulesWarmed) {
+      // Pin command entry points for in-place upgrades. Native ESM linking can run
+      // synchronously, so give Pi the cached catalog before starting these imports.
+      setImmediate(() => {
+        if (startGeneration !== this.startGeneration || this.deferredModulesWarmed) {
+          return;
+        }
+        this.deferredModulesWarmed = true;
+        void Promise.all([
+          import("./host-reconcile.ts"),
+          import("./commands.ts"),
+          import("./host-gateway.ts"),
+          import("./prompt-tools.ts"),
+        ]).catch((error: unknown) => {
+          logger.debug(`MCP: Deferred module warmup failed: ${String(error)}`);
+        });
+      });
     }
     if (initialization) {
       await initialization;

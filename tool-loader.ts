@@ -375,6 +375,9 @@ class Loader implements ToolLoader {
   }
 
   private deactivate(names: ReadonlySet<string>): void {
+    if (names.size === 0) {
+      return;
+    }
     const active = this.pi.getActiveTools();
     if (active.some((name) => names.has(name))) {
       this.pi.setActiveTools(active.filter((name) => !names.has(name)));
@@ -609,22 +612,22 @@ class Loader implements ToolLoader {
     for (const name of lost) {
       this.settled.delete(name);
     }
-    this.activatePins(gained);
+    const pinned = resolved.filter((item) => item.exposure === "pinned");
+    const registered = pinned.length > 0 ? this.registeredTools() : undefined;
+    if (registered) {
+      this.activatePins(gained, registered);
+    }
     this.syncMetadataNames();
     const serverInstructions = new Map<string, string | undefined>();
     for (const server of serverTools.keys()) {
       serverInstructions.set(server, this.instructionsFor(server, cache));
     }
     this.lastSyncSnapshot = { config, serverTools, serverInstructions };
-    const permitted = new Set(this.pi.getAllTools().map((tool) => tool.name));
-    const pins = resolved
-      .filter(
-        (item) =>
-          item.exposure === "pinned" &&
-          available.has(key(item.selection)) &&
-          permitted.has(item.name),
-      )
-      .map((item) => item.spec);
+    const pins = registered
+      ? pinned
+          .filter((item) => available.has(key(item.selection)) && registered.has(item.name))
+          .map((item) => item.spec)
+      : [];
     registerGateways?.(pins);
     return pins;
   };

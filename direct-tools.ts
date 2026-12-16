@@ -86,7 +86,7 @@ export function createDirectToolExecutor(
         return ready;
       }
 
-      const { executeCall } = await import("./proxy-modes.ts");
+      const { executeCall } = await import("./proxy-call.ts");
       const result = await executeCall(ready, {
         toolName: spec.originalName,
         args: params,

@@ -5,7 +5,8 @@ import {
   disabledResult,
   emitProxyUpdate,
 } from "./proxy-result.ts";
-import type { SessionRecoveryAuthRequiredError, SessionRecoveryDeps } from "./session-recovery.ts";
+import type { SessionRecoveryDeps } from "./session-recovery.ts";
+import { SessionRecoveryAuthRequiredError } from "./mcp-oauth-runtime.ts";
 import type { ServerConnection } from "./server-manager.ts";
 import { isServerDisabled, type ServerDefinition } from "./types.ts";
 import { attemptAutoAuth, getAuthRequiredMessage } from "./proxy-auth.ts";
@@ -45,7 +46,6 @@ export type PreparedMcpConnection =
 
 class ConnectionAuthRecovery {
   attempted = false;
-  readonly AuthRequired: typeof SessionRecoveryAuthRequiredError;
   readonly onUpdate: ProxyToolUpdateCallback | undefined;
   private readonly state: McpExtensionState;
   private readonly serverName: string;
@@ -55,11 +55,9 @@ class ConnectionAuthRecovery {
     serverName: string,
     options: {
       signal: AbortSignal | undefined;
-      AuthRequired: typeof SessionRecoveryAuthRequiredError;
       onUpdate: ProxyToolUpdateCallback | undefined;
     },
   ) {
-    this.AuthRequired = options.AuthRequired;
     this.onUpdate = options.onUpdate;
     this.state = state;
     this.serverName = serverName;
@@ -114,7 +112,7 @@ class ConnectionAuthRecovery {
     });
     throwIfAborted(recoverySignal);
     if (auth.status === "failed") {
-      throw new this.AuthRequired(serverName, auth.message);
+      throw new SessionRecoveryAuthRequiredError(serverName, auth.message);
     }
     if (auth.status === "success" && current) {
       const recovered = await this.reconnect(current, recoverySignal);
@@ -178,9 +176,8 @@ function connectionErrorMessage(
   state: McpExtensionState,
   serverName: string,
   error: unknown,
-  AuthRequired: typeof SessionRecoveryAuthRequiredError,
 ): string {
-  if (error instanceof AuthRequired) {
+  if (error instanceof SessionRecoveryAuthRequiredError) {
     return error.authMessage ?? getAuthRequiredMessage(state, serverName);
   }
   const base = error instanceof Error ? error.message : String(error);
@@ -363,7 +360,7 @@ async function callConnection(
     connection = await auth.recover(serverName, ownedSignal);
   }
   if (connection?.status === "needs-auth") {
-    throw new auth.AuthRequired(serverName);
+    throw new SessionRecoveryAuthRequiredError(serverName);
   }
 
   return connection;
@@ -376,13 +373,10 @@ export async function prepareMcpConnection(
   signal?: AbortSignal,
   onUpdate?: ProxyToolUpdateCallback,
 ): Promise<PreparedMcpConnection> {
-  const { SessionRecoveryAuthRequiredError: AuthRequired } = await import("./session-recovery.ts");
-  // Loading the recovery module yields, so cancellation is checked after it.
   const ownedSignal = combineAbortSignals(state.owner.signal, signal);
   throwIfAborted(ownedSignal);
   const auth = new ConnectionAuthRecovery(state, serverName, {
     signal: ownedSignal,
-    AuthRequired,
     onUpdate,
   });
   const recoverAuthConnection = auth.recover;
@@ -408,13 +402,16 @@ export async function prepareMcpConnection(
     if (isAbortError(error, ownedSignal)) {
       throw error;
     }
-    const message = connectionErrorMessage(state, serverName, error, AuthRequired);
-    if (!(error instanceof AuthRequired)) {
+    const message = connectionErrorMessage(state, serverName, error);
+    if (!(error instanceof SessionRecoveryAuthRequiredError)) {
       recordFailure(state, serverName, message);
       updateStatusBar(state);
     }
     return {
-      error: failure(error instanceof AuthRequired ? "auth_required" : "connect_failed", message),
+      error: failure(
+        error instanceof SessionRecoveryAuthRequiredError ? "auth_required" : "connect_failed",
+        message,
+      ),
     };
   }
 }

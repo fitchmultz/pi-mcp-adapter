@@ -6,13 +6,27 @@
 
 import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 import { cancelPendingCallback, stopCallbackServer } from "./mcp-callback-server.ts";
-import { getOAuthState, clearOAuthState, type AuthIdentity } from "./mcp-auth.ts";
+import type { AuthIdentity } from "./mcp-auth.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import type { ServerEntry } from "./types.ts";
 import { hasServerUrl } from "./utils.ts";
 
 /** A completed authorization. Failures reject; there is no partial success to report. */
 export type AuthStatus = "authenticated";
+
+export class SessionRecoveryAuthRequiredError extends Error {
+  readonly serverName: string;
+  readonly authMessage: string | undefined;
+
+  constructor(serverName: string, authMessage?: string) {
+    super(
+      authMessage ?? `MCP server "${serverName}" requires OAuth authentication after reconnect.`,
+    );
+    this.serverName = serverName;
+    this.authMessage = authMessage;
+    this.name = "SessionRecoveryAuthRequiredError";
+  }
+}
 
 export interface McpOAuthRuntime {
   readonly signal: AbortSignal;
@@ -249,6 +263,7 @@ async function releaseReservedState(
 }
 
 async function clearMatchingStoredState(identity: AuthIdentity, state: string): Promise<void> {
+  const { getOAuthState, clearOAuthState } = await import("./mcp-auth.ts");
   const stored = await getOAuthState(identity);
   if (stored === state) {
     await clearOAuthState(identity);

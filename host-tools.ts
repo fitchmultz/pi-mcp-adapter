@@ -125,17 +125,15 @@ export class McpHostTools {
     cache: MetadataCache | null,
     directSpecs: DirectToolSpec[],
   ): boolean {
-    const missingConfiguredDirectToolServers = getMissingConfiguredDirectToolServers(
-      config,
-      cache,
-      this.envRaw === "__none__" ? undefined : this.envDirectToolOverride,
-    );
-    const hasPinnedResources = this.hasPinnedResources(config, cache);
-    const shouldRegisterProxyTool = gatewayRequired(config, {
-      hasPinnedResources,
-      directCount: directSpecs.length,
-      missingCount: missingConfiguredDirectToolServers.length,
-    });
+    const shouldRegisterProxyTool =
+      config.settings?.disableProxyTool !== true ||
+      directSpecs.length === 0 ||
+      this.hasPinnedResources(config, cache) ||
+      getMissingConfiguredDirectToolServers(
+        config,
+        cache,
+        this.envRaw === "__none__" ? undefined : this.envDirectToolOverride,
+      ).length > 0;
 
     if (shouldRegisterProxyTool) {
       if (!this.registered("mcp")) {
@@ -180,20 +178,4 @@ export class McpHostTools {
         : [])
     );
   }
-}
-
-function gatewayRequired(
-  config: McpConfig,
-  {
-    hasPinnedResources,
-    directCount,
-    missingCount,
-  }: { hasPinnedResources: boolean; directCount: number; missingCount: number },
-): boolean {
-  return (
-    config.settings?.disableProxyTool !== true ||
-    hasPinnedResources ||
-    directCount === 0 ||
-    missingCount > 0
-  );
 }

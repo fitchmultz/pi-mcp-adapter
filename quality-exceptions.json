@@ -304,7 +304,7 @@
       "class": "HttpConnection",
       "name": "constructor"
     },
-    "path": ["value", "body", "body", 11, "consequent", "body", 0],
+    "path": ["value", "body", "body", 10, "consequent", "body", 0],
     "nodeType": "ExpressionStatement",
     "operation": "this.transport = new runtime.SSEClientTransport(url, transportOptions);",
     "guards": ["consequent: legacySse"]

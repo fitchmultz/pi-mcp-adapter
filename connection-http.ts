@@ -8,11 +8,7 @@ import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ManagedClient } from "./connection-runtime.ts";
 import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 import { recordOAuthDiscovery, supportsOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
-import {
-  coordinateOAuthRefresh,
-  recordProactiveRefreshOutcome,
-  shouldAttemptProactiveRefresh,
-} from "./mcp-oauth-refresh.ts";
+import type * as OAuthRefresh from "./mcp-oauth-refresh.ts";
 import { isAbortError } from "./runtime-owner.ts";
 import { isServerDisabled, isNonInteractiveOAuth, type ServerDefinition } from "./types.ts";
 import {
@@ -40,6 +36,15 @@ type HttpConnectionOptions = {
 
 type InteractiveAuthProvider = AuthProvider &
   Pick<McpOAuthProvider, "redirectUrl" | "clientMetadata">;
+
+async function loadOAuthProvider() {
+  const [{ McpOAuthProvider }, { extractOAuthConfig }, refresh] = await Promise.all([
+    import("./mcp-oauth-provider.ts"),
+    import("./mcp-oauth-discovery.ts"),
+    import("./mcp-oauth-refresh.ts"),
+  ]);
+  return { McpOAuthProvider, extractOAuthConfig, refresh };
+}
 
 async function resolveHttpRequestInit(
   definition: ServerDefinition,
@@ -127,6 +132,7 @@ class HttpConnection {
   constructor(
     options: HttpConnectionOptions,
     initialRequestInit: Pick<RequestInit, "headers"> | undefined,
+    oauth: Awaited<ReturnType<typeof loadOAuthProvider>> | undefined,
   ) {
     this.options = options;
     this.generation = options.lifecycle.closeGenerations.get(options.serverName) ?? 0;
@@ -134,10 +140,9 @@ class HttpConnection {
     this.serverUrl = resolveServerUrl(options.definition) ?? "";
     const { runtime, definition, client, legacySse } = this.options;
     const requestInit = initialRequestInit;
-    const provider = this.createProvider();
+    const { provider, transportAuth } = this.createAuth(oauth);
     this.provider = provider;
     client.oauthProvider = provider;
-    const transportAuth = this.transportAuth(provider);
     const transportOptions = {
       ...(requestInit !== undefined ? { requestInit } : {}),
       ...(transportAuth !== undefined ? { authProvider: transportAuth } : {}),
@@ -178,15 +183,15 @@ class HttpConnection {
     );
   }
 
-  private createProvider(): McpOAuthProvider | undefined {
-    const { runtime, definition, serverName, implicitOAuth } = this.options;
-    if (!supportsOAuth(definition) || !(definition.auth === "oauth" || implicitOAuth)) {
-      return undefined;
+  private createAuth(oauth: Awaited<ReturnType<typeof loadOAuthProvider>> | undefined) {
+    if (!oauth) {
+      return { provider: undefined, transportAuth: undefined };
     }
-    return new runtime.McpOAuthProvider({
+    const { runtime, definition, serverName } = this.options;
+    const provider = new oauth.McpOAuthProvider({
       serverName,
       serverUrl: this.serverUrl,
-      config: runtime.extractOAuthConfig(definition),
+      config: oauth.extractOAuthConfig(definition),
       callbacks: {
         onRedirect: async () => {
           // startAuth captures the URL; connection setup must not prompt or log it.
@@ -216,6 +221,7 @@ class HttpConnection {
       },
       runtimeSignal: this.options.oauthRuntime?.signal,
     });
+    return { provider, transportAuth: this.transportAuth(provider, oauth.refresh) };
   }
 
   private createFetch(provider: McpOAuthProvider | undefined): FetchLike {
@@ -280,12 +286,13 @@ class HttpConnection {
     provider: McpOAuthProvider,
     owned: OAuthClientProvider,
     currentAccessToken: string,
+    refresh: typeof OAuthRefresh,
   ): Promise<void> {
     const { serverName, runtime } = this.options;
     const identity = { serverName, serverUrl: this.serverUrl };
     const fetchFn = this.createFetch(provider);
     try {
-      await coordinateOAuthRefresh({
+      await refresh.coordinateOAuthRefresh({
         identity,
         provider,
         rejectedAccessToken: currentAccessToken,
@@ -309,16 +316,14 @@ class HttpConnection {
         throw error;
       }
       // Fall back to sending the current token so any server 401 supplies WWW-Authenticate metadata.
-      recordProactiveRefreshOutcome(identity, "failed");
+      refresh.recordProactiveRefreshOutcome(identity, "failed");
     }
   }
 
   private transportAuth(
-    provider: McpOAuthProvider | undefined,
-  ): InteractiveAuthProvider | OAuthClientProvider | undefined {
-    if (!provider) {
-      return undefined;
-    }
+    provider: McpOAuthProvider,
+    refresh: typeof OAuthRefresh,
+  ): InteractiveAuthProvider | OAuthClientProvider {
     const { client, definition, runtime, serverName, oauthRuntime } = this.options;
     const owned = ownOAuthProvider(client, provider);
     if (isNonInteractiveOAuth(definition.oauth)) {
@@ -340,8 +345,8 @@ class HttpConnection {
           if (!current) {
             return;
           }
-          if (shouldAttemptProactiveRefresh(identity, current)) {
-            await this.refreshProactively(provider, owned, current.access_token);
+          if (refresh.shouldAttemptProactiveRefresh(identity, current)) {
+            await this.refreshProactively(provider, owned, current.access_token, refresh);
             return (await owned.tokens())?.access_token;
           }
           return current.access_token;
@@ -369,7 +374,7 @@ class HttpConnection {
           }
           const rejectedAccessToken = this.responseTokens.get(context.response);
           provider.invalidateTokenCache();
-          const result = await coordinateOAuthRefresh({
+          const result = await refresh.coordinateOAuthRefresh({
             identity,
             provider,
             rejectedAccessToken,
@@ -468,5 +473,11 @@ export async function createHttpConnection(options: HttpConnectionOptions): Prom
     options.serverName,
     options.signal,
   );
-  return new HttpConnection(options, requestInit).create();
+  const { definition, implicitOAuth } = options;
+  const oauth =
+    supportsOAuth(definition) && (definition.auth === "oauth" || implicitOAuth)
+      ? await loadOAuthProvider()
+      : undefined;
+  options.signal?.throwIfAborted();
+  return new HttpConnection(options, requestInit, oauth).create();
 }

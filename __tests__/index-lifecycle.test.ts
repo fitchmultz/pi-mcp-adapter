@@ -36,7 +36,6 @@ const mocks = vi.hoisted(() => ({
   showStatus: vi.fn<typeof Commands.showStatus>(),
   showTools: vi.fn<typeof Commands.showTools>(),
   showPrompts: vi.fn<typeof Commands.showPrompts>(),
-  showDoctor: vi.fn<typeof Commands.showDoctor>(),
   reconnectServer: vi.fn<typeof Commands.reconnectServer>(),
   reconnectServers: vi.fn<typeof Commands.reconnectServers>(),
   authenticateServer: vi.fn<typeof Commands.authenticateServer>(),
@@ -53,7 +52,6 @@ const mocks = vi.hoisted(() => ({
   executeList: vi.fn<typeof Proxy.executeList>(),
   executeSearch: vi.fn<typeof Proxy.executeSearch>(),
   executeStatus: vi.fn<typeof Proxy.executeStatus>(),
-  executeUiMessages: vi.fn<typeof Proxy.executeUiMessages>(),
   normalizeDirectToolInputSchema: vi.fn<typeof Utils.normalizeDirectToolInputSchema>(),
   truncateAtWord: vi.fn<typeof Utils.truncateAtWord>(),
 }));
@@ -97,7 +95,6 @@ vi.mock("../commands.ts", () => ({
   showStatus: mocks.showStatus,
   showTools: mocks.showTools,
   showPrompts: mocks.showPrompts,
-  showDoctor: mocks.showDoctor,
   reconnectServer: mocks.reconnectServer,
   reconnectServers: mocks.reconnectServers,
   authenticateServer: mocks.authenticateServer,
@@ -107,16 +104,16 @@ vi.mock("../commands.ts", () => ({
   openMcpSetup: mocks.openMcpSetup,
 }));
 
+vi.mock("../proxy-call.ts", () => ({ executeCall: mocks.executeCall }));
+
 vi.mock("../proxy-modes.ts", () => ({
   executeAuthComplete: mocks.executeAuthComplete,
   executeAuthStart: mocks.executeAuthStart,
-  executeCall: mocks.executeCall,
   executeConnect: mocks.executeConnect,
   executeDescribe: mocks.executeDescribe,
   executeList: mocks.executeList,
   executeSearch: mocks.executeSearch,
   executeStatus: mocks.executeStatus,
-  executeUiMessages: mocks.executeUiMessages,
 }));
 
 vi.mock("../utils.ts", async (importOriginal) => ({

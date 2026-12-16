@@ -222,6 +222,28 @@ describe("MCP catalog registration", () => {
     expect(loader.sync(config, cache())).toEqual([]);
   });
 
+  it("omits a removed server's still-registered tool from gateway pins", async () => {
+    const h = await host();
+    const loader = createToolLoader(h.api, { getState: () => null, getInitPromise: () => null });
+    const other = { command: "unused", directTools: ["search"] };
+    const cached = cache();
+    const removed = "mcp__demo__pinned";
+    const retained = "mcp__other__search";
+    const initial = loader.sync({ mcpServers: { ...config.mcpServers, other } }, cached);
+    expect(initial.map((spec) => spec.prefixedName)).toEqual([removed, retained]);
+
+    const gatewayPins: string[][] = [];
+    const pins = loader.sync({ mcpServers: { other } }, cached, undefined, (specs) => {
+      gatewayPins.push(specs.map((spec) => spec.prefixedName));
+    });
+    expect(definition(h, removed).exposure).toBe("hidden");
+    expect(h.api.getAllTools().map((entry) => entry.name)).toContain(removed);
+    expect(h.active()).not.toContainEqual({ name: removed });
+    expect(h.active()).toContainEqual({ name: retained });
+    expect(pins.map((spec) => spec.prefixedName)).toEqual([retained]);
+    expect(gatewayPins).toEqual([[retained]]);
+  });
+
   it("defers images when replaying a recorded tool removal", () => {
     const manager = SessionManager.inMemory();
     const name = "mcp__demo__pinned";

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createTestState } from "./test-state.ts";
 import { firstText } from "./fixtures/proxy-runtime.ts";
 import { describe, expect, it } from "vitest";
-import { executeUiMessages } from "../proxy-modes.ts";
+import { executeUiMessages } from "../proxy-ui-messages.ts";
 import type { McpExtensionState } from "../state.ts";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

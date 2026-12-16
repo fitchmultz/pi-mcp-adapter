@@ -24,7 +24,6 @@ import { withMcpScriptOutput } from "./mcp-script-output.ts";
 
 type GatewayResult = Awaited<ReturnType<typeof Proxy.executeCall>>;
 type Dispatch = {
-  proxy: typeof Proxy;
   ready: McpExtensionState;
   signal: AbortSignal | undefined;
   onUpdate: ProxyToolUpdateCallback | undefined;
@@ -54,7 +53,8 @@ async function present(ready: McpExtensionState, result: GatewayResult): Promise
 }
 
 function authComplete(
-  { proxy, ready, signal }: Dispatch,
+  proxy: typeof Proxy,
+  { ready, signal }: Dispatch,
   params: GatewayArguments,
 ): Promise<GatewayResult> {
   const input = params.args?.redirectUrl ?? params.args?.code ?? params.args?.input;
@@ -133,27 +133,49 @@ async function dispatchGateway(
   params: GatewayArguments,
   context: Dispatch,
 ): Promise<GatewayResult> {
-  const { proxy, ready, signal, onUpdate, toolCallId, getPiTools, beforeDispatch } = context;
+  const { ready, signal, onUpdate, toolCallId, getPiTools, beforeDispatch } = context;
   const server = () => required(params.server, params.action, "server");
   const tool = () => required(params.tool, params.action, "tool");
+  if (params.action === "call") {
+    const { executeCall } = await import("./proxy-call.ts");
+    return executeCall(ready, {
+      toolName: tool(),
+      args: params.args,
+      serverOverride: params.server,
+      getPiTools,
+      signal,
+      onUpdate,
+      identity: { toolCallId },
+      beforeDispatch,
+    });
+  }
+  if (params.action === "ui-messages") {
+    const { executeUiMessages } = await import("./proxy-ui-messages.ts");
+    return executeUiMessages(ready);
+  }
+  const proxy = await import("./proxy-modes.ts");
+  if (
+    params.server !== undefined &&
+    params.server.length > 0 &&
+    ["list", "search", "describe", "instructions"].includes(params.action) &&
+    !ready.toolMetadata.has(params.server)
+  ) {
+    const discovery = await proxy.executeConnect(ready, {
+      serverName: params.server,
+      signal,
+      onUpdate,
+    });
+    const failed = Boolean(discovery.details.error);
+    if (failed) {
+      return discovery;
+    }
+    context.sync();
+  }
   switch (params.action) {
-    case "ui-messages":
-      return proxy.executeUiMessages(ready);
     case "auth-start":
       return proxy.executeAuthStart(ready, server(), signal);
     case "auth-complete":
-      return authComplete(context, params);
-    case "call":
-      return proxy.executeCall(ready, {
-        toolName: tool(),
-        args: params.args,
-        serverOverride: params.server,
-        getPiTools,
-        signal,
-        onUpdate,
-        identity: { toolCallId },
-        beforeDispatch,
-      });
+      return authComplete(proxy, context, params);
     case "connect": {
       const result = await proxy.executeConnect(ready, {
         serverName: server(),
@@ -266,31 +288,12 @@ export async function executeGateway(
   if ("content" in ready) {
     return formatGatewayResult(params, ready);
   }
-  const proxy = await import("./proxy-modes.ts");
   const beforeExecute = options.beforeExecute;
   const beforeDispatch = beforeExecute
     ? (callSignal: AbortSignal | undefined, operation: McpOperationContext) =>
         beforeExecute(toolCallId, { ...ctx, signal: callSignal }, operation)
     : undefined;
-  if (
-    params.server !== undefined &&
-    params.server.length > 0 &&
-    ["list", "search", "describe", "instructions"].includes(params.action) &&
-    !ready.toolMetadata.has(params.server)
-  ) {
-    const discovery = await proxy.executeConnect(ready, {
-      serverName: params.server,
-      signal,
-      onUpdate,
-    });
-    const failed = Boolean(discovery.details.error);
-    if (failed) {
-      return discovery;
-    }
-    host.syncToolSurface();
-  }
   const result = await dispatchGateway(params, {
-    proxy,
     ready,
     signal,
     onUpdate,

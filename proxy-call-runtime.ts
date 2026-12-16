@@ -1,4 +1,5 @@
 import type { Client, RequestOptions } from "@modelcontextprotocol/client";
+import * as sdk from "@modelcontextprotocol/client";
 import type { McpExtensionState } from "./state.ts";
 import type { ServerConnection } from "./server-connection.ts";
 import {
@@ -13,6 +14,8 @@ import type {
   McpToolCallIdentity,
 } from "./types.ts";
 import type { SessionRecoveryDeps } from "./session-recovery.ts";
+import * as recovery from "./session-recovery.ts";
+import type * as UiSession from "./ui-session.ts";
 import type { UiSessionRuntime } from "./ui-session.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { connectionStderrTail } from "./connection-stdio.ts";
@@ -55,15 +58,6 @@ interface ToolCallOptions extends McpToolCallIdentity {
   autoAuthAttempted: () => boolean;
 }
 
-type RuntimeDependencies = Awaited<ReturnType<typeof loadCallDependencies>>;
-async function loadCallDependencies() {
-  const [sdk, recovery, ui] = await Promise.all([
-    import("@modelcontextprotocol/client"),
-    import("./session-recovery.ts"),
-    import("./ui-session.ts"),
-  ]);
-  return { sdk, recovery, ui };
-}
 interface CallRequest {
   state: McpExtensionState;
   serverName: string;
@@ -71,13 +65,12 @@ interface CallRequest {
   args: Record<string, unknown> | undefined;
   options: ToolCallOptions;
 }
-export async function runToolCall(request: CallRequest): Promise<ProxyToolResult> {
-  const dependencies = await loadCallDependencies();
-  return new ToolCallRuntime(request, dependencies).run();
+export function runToolCall(request: CallRequest): Promise<ProxyToolResult> {
+  return new ToolCallRuntime(request).run();
 }
 class ToolCallRuntime {
   private uiSession: UiSessionRuntime | null = null;
-  private uiAttempted = false;
+  private ui: typeof UiSession | undefined;
   private beforeDispatchPending = false;
   private captureFailure: McpToolCallEvent | undefined;
   private activeConnection: ServerConnection | undefined;
@@ -86,10 +79,8 @@ class ToolCallRuntime {
   private readonly outputGuardOptions: ReturnType<typeof resolveMcpOutputGuardOptions>;
   private readonly identity: McpToolCallIdentity & { server: string; tool: string };
   private readonly request: CallRequest;
-  private readonly deps: RuntimeDependencies;
-  constructor(request: CallRequest, deps: RuntimeDependencies) {
+  constructor(request: CallRequest) {
     this.request = request;
-    this.deps = deps;
 
     const { state, serverName, target, options } = request;
     this.configuredOptions = state.manager.getRequestOptions(serverName, options.ownedSignal);
@@ -128,12 +119,16 @@ class ToolCallRuntime {
     if (
       (target.resourceUri ?? "").length === 0 &&
       target.uiResourceUri !== undefined &&
-      target.uiResourceUri.length > 0 &&
-      !this.deps.ui.isUiViewerDisabled(state, serverName)
+      target.uiResourceUri.length > 0
     ) {
-      this.uiAttempted = true;
+      const { isUiViewerDisabled } = await import("./ui-session-viewer.ts");
+      if (isUiViewerDisabled(state, serverName)) {
+        return;
+      }
+      this.ui = await import("./ui-session.ts");
+      throwIfAborted(this.callerSignal);
       this.uiSession = await abortable(
-        this.deps.ui.maybeStartUiSession(state, {
+        this.ui.maybeStartUiSession(state, {
           serverName,
           toolName: target.originalName,
           toolArgs: args ?? {},
@@ -149,6 +144,7 @@ class ToolCallRuntime {
   private async prepareOperation(): Promise<Omit<McpOperationContext, "annotationsTrusted">> {
     const { state, serverName, target, args, options } = this.request;
     await this.prepareUi();
+    throwIfAborted(this.callerSignal);
     const liveTools = state.manager.getConnection(serverName)?.tools;
     const annotations = liveTools
       ? liveTools.find((tool) => tool.name === target.originalName)?.annotations
@@ -194,7 +190,7 @@ class ToolCallRuntime {
     return result;
   }
   private effectiveTimeoutMs(): number {
-    return this.configuredOptions?.timeout ?? this.deps.sdk.DEFAULT_REQUEST_TIMEOUT_MSEC;
+    return this.configuredOptions?.timeout ?? sdk.DEFAULT_REQUEST_TIMEOUT_MSEC;
   }
   private progressHandler(): NonNullable<RequestOptions["onprogress"]> {
     const { serverName, target, options } = this.request;
@@ -219,7 +215,7 @@ class ToolCallRuntime {
   }
   private dispatchToolCall(
     operation: Omit<McpOperationContext, "annotationsTrusted">,
-    recovery: SessionRecoveryDeps,
+    deps: SessionRecoveryDeps,
     call: Omit<Extract<McpToolCallEvent, { phase: "before" }>, "phase">,
     onprogress: NonNullable<RequestOptions["onprogress"]>,
   ): Promise<Awaited<ReturnType<Client["callTool"]>>> {
@@ -229,11 +225,11 @@ class ToolCallRuntime {
     let attemptStartedAt = Date.now();
     let sawProgress = false;
     return this.captureDispatch(call, () =>
-      this.deps.recovery.trackToolCallOutcome(
+      recovery.trackToolCallOutcome(
         () =>
-          this.deps.recovery.withSessionRecovery<Awaited<ReturnType<Client["callTool"]>>>(
+          recovery.withSessionRecovery<Awaited<ReturnType<Client["callTool"]>>>(
             {
-              ...recovery,
+              ...deps,
               retryOnTransportFailure:
                 operation.annotations?.readOnlyHint === true ||
                 operation.annotations?.idempotentHint === true,
@@ -254,11 +250,7 @@ class ToolCallRuntime {
               const budget = createNoProgressBudget(
                 signal,
                 remainingTimeoutMs,
-                () =>
-                  new this.deps.sdk.SdkError(
-                    this.deps.sdk.SdkErrorCode.RequestTimeout,
-                    "Request timed out",
-                  ),
+                () => new sdk.SdkError(sdk.SdkErrorCode.RequestTimeout, "Request timed out"),
                 combineAbortSignals,
               );
               const trackedProgress: NonNullable<RequestOptions["onprogress"]> = (progress) => {
@@ -293,7 +285,7 @@ class ToolCallRuntime {
     const { state, serverName, target, options } = this.request;
     const signal = this.callerSignal;
     const onprogress = this.progressHandler();
-    const recovery: SessionRecoveryDeps = {
+    const deps: SessionRecoveryDeps = {
       manager: state.manager,
       config: state.config,
       signal,
@@ -304,7 +296,7 @@ class ToolCallRuntime {
     if (resourceUri !== undefined && resourceUri.length > 0) {
       const requestOptions = this.requestOptionsFor(onprogress);
       return this.captureDispatch(call, () =>
-        this.deps.recovery.withSessionRecovery(recovery, serverName, (connection) => {
+        recovery.withSessionRecovery(deps, serverName, (connection) => {
           this.activeConnection = connection;
           return abortable(
             connection.client.readResource({ uri: resourceUri }, requestOptions),
@@ -313,7 +305,7 @@ class ToolCallRuntime {
         }),
       );
     }
-    const result = await this.dispatchToolCall(operation, recovery, call, onprogress);
+    const result = await this.dispatchToolCall(operation, deps, call, onprogress);
     this.uiSession?.sendToolResult(result);
     return result;
   }
@@ -333,9 +325,7 @@ class ToolCallRuntime {
       const result = await this.dispatch(operation);
       return await toolCallResult(result, {
         target,
-        uiSummary: this.uiAttempted
-          ? this.deps.ui.summarizeUiSessionResult(this.uiSession)
-          : undefined,
+        uiSummary: this.ui?.summarizeUiSessionResult(this.uiSession),
         detailsBase: options.detailsBase,
         outputGuardOptions: this.outputGuardOptions,
       });
@@ -412,7 +402,6 @@ class ToolCallRuntime {
     if (this.callerSignal.aborted) {
       return false;
     }
-    const { sdk } = this.deps;
     return sdk.SdkError.isInstance(error) && error.code === sdk.SdkErrorCode.RequestTimeout;
   }
   private interruptedFailure(error: unknown): ProxyToolResult {
@@ -434,7 +423,6 @@ class ToolCallRuntime {
   }
   private async failure(error: unknown): Promise<ProxyToolResult> {
     const { options } = this.request;
-    const { recovery, sdk } = this.deps;
     if (this.captureFailure) {
       return this.captureFailureResult(error, this.captureFailure);
     }
@@ -453,7 +441,7 @@ class ToolCallRuntime {
     return this.genericFailure(error);
   }
   private async urlElicitationFailure(
-    error: InstanceType<RuntimeDependencies["sdk"]["UrlElicitationRequiredError"]>,
+    error: sdk.UrlElicitationRequiredError,
   ): Promise<ProxyToolResult> {
     const { state, serverName, options } = this.request;
     const action = await state.manager.handleUrlElicitationRequired(serverName, error);
@@ -468,7 +456,6 @@ class ToolCallRuntime {
     };
   }
   private async genericFailure(error: unknown): Promise<ProxyToolResult> {
-    const { sdk } = this.deps;
     const timedOut = this.isRequestTimeout(error);
     const rawMessage = error instanceof Error ? error.message : String(error);
     const baseMessage = timedOut

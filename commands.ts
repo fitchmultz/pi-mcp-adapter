@@ -24,8 +24,6 @@ import {
   markSharedConfigHintShown,
 } from "./onboarding-state.ts";
 import { openPath } from "./utils.ts";
-import { createMcpPanel } from "./mcp-panel.ts";
-import { createMcpSetupPanel } from "./mcp-setup-panel.ts";
 import type { SetupPanelCallbacks } from "./mcp-setup-contract.ts";
 import {
   buildPanelNotices,
@@ -33,15 +31,21 @@ import {
   withFallbackServerProvenance,
 } from "./mcp-inspection-commands.ts";
 import { authEligibility } from "./mcp-auth-commands.ts";
-import { buildMcpPanelCallbacks } from "./mcp-panel-callbacks.ts";
 import { logger } from "./logger.ts";
 export { showStatus, showPrompts, showTools } from "./mcp-inspection-commands.ts";
-export { showDoctor } from "./mcp-doctor.ts";
 export { reconnectServer, reconnectServers } from "./mcp-connection-commands.ts";
 export { authenticateServer, logoutServer } from "./mcp-auth-commands.ts";
 
 export interface PanelFlowResult {
   configChanged: boolean;
+}
+
+async function loadPanel() {
+  const [{ createMcpPanel }, { buildMcpPanelCallbacks }] = await Promise.all([
+    import("./mcp-panel.ts"),
+    import("./mcp-panel-callbacks.ts"),
+  ]);
+  return { createMcpPanel, buildMcpPanelCallbacks };
 }
 
 function buildSetupCallbacks(input: {
@@ -161,6 +165,7 @@ export async function openMcpSetup(input: {
     },
   });
 
+  const { createMcpSetupPanel } = await import("./mcp-setup-panel.ts");
   return ctx.ui.custom<PanelFlowResult>(
     (tui, _theme, keybindings, done) =>
       createMcpSetupPanel({
@@ -221,6 +226,7 @@ async function launchMcpPanelOverlay(input: {
     | undefined;
 }): Promise<boolean> {
   const { ctx, config, cache, provenance, noticeLines, state, onDirectToolsConfigChanged } = input;
+  const { createMcpPanel, buildMcpPanelCallbacks } = await loadPanel();
   const callbacks = await buildMcpPanelCallbacks(state, config, ctx);
   let configChanged = false;
   await ctx.ui.custom<McpPanelResult>(
@@ -365,6 +371,7 @@ export async function openMcpAuthPanel(
     configPath,
     ctx.cwd,
   );
+  const { createMcpPanel, buildMcpPanelCallbacks } = await loadPanel();
   const callbacks = await buildMcpPanelCallbacks(state, config, ctx);
 
   return ctx.ui.custom<PanelFlowResult>(

@@ -36,7 +36,7 @@ import {
   type ServerDefinition,
 } from "./types.ts";
 import type { McpServerManager, ServerConnection } from "./server-manager.ts";
-import { supportsOAuth } from "./mcp-auth-flow.ts";
+import { SessionRecoveryAuthRequiredError, supportsOAuth } from "./mcp-oauth-runtime.ts";
 import { isToolTransportFailure } from "./tool-transport.ts";
 export {
   isToolTransportFailure,
@@ -86,19 +86,7 @@ function hasSessionId(connection: ServerConnection): boolean {
   return "sessionId" in connection.transport && connection.transport.sessionId !== undefined;
 }
 
-export class SessionRecoveryAuthRequiredError extends Error {
-  readonly serverName: string;
-  readonly authMessage: string | undefined;
-
-  constructor(serverName: string, authMessage?: string) {
-    super(
-      authMessage ?? `MCP server "${serverName}" requires OAuth authentication after reconnect.`,
-    );
-    this.serverName = serverName;
-    this.authMessage = authMessage;
-    this.name = "SessionRecoveryAuthRequiredError";
-  }
-}
+export { SessionRecoveryAuthRequiredError } from "./mcp-oauth-runtime.ts";
 
 export interface AuthChallengeContext {
   connection: ServerConnection;

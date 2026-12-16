@@ -13,11 +13,10 @@ import {
 } from "./metadata-cache.ts";
 import { logger } from "./logger.ts";
 import { truncateAtWord } from "./utils.ts";
-import { prepareMcpConnection, type PreparedMcpConnection } from "./proxy-connection.ts";
+import type { PreparedMcpConnection } from "./proxy-connection.ts";
 import { parsePromptArgs, resolvePromptArgs } from "./prompt-args.ts";
 import { formatPromptContent } from "./prompt-content.ts";
 import { createPromptArgumentCompleter } from "./prompt-completions.ts";
-import { fetchPromptWithRecovery } from "./prompt-tools.ts";
 
 export { parsePromptArgs, resolvePromptArgs, type ResolvedPromptArgs } from "./prompt-args.ts";
 export { formatPromptContent, formatPromptResult } from "./prompt-content.ts";
@@ -27,8 +26,10 @@ export { formatPromptContent, formatPromptResult } from "./prompt-content.ts";
  * time. Like typed tool registration, reads the persistent metadata cache so
  * commands are available before any server connects.
  */
-export function resolveCachedPrompts(config: McpConfig, cacheEnabled = true): PromptMetadata[] {
-  const cache = loadMetadataCache(cacheEnabled);
+export function resolveCachedPrompts(
+  config: McpConfig,
+  cache = loadMetadataCache(),
+): PromptMetadata[] {
   if (!cache) {
     return [];
   }
@@ -96,6 +97,7 @@ export function createPromptCommand(
       if (!active) {
         return;
       }
+      const { prepareMcpConnection } = await import("./proxy-connection.ts");
       const prepared = await prepareMcpConnection(state, active.serverName, ctx.signal);
       if (prepared.error) {
         notifyConnectionFailure(state, active.serverName, prepared, ctx);
@@ -216,6 +218,7 @@ async function fetchPrompt(
 ): Promise<GetPromptResult | undefined> {
   const { ctx, recoverAuthConnection } = options;
   try {
+    const { fetchPromptWithRecovery } = await import("./prompt-tools.ts");
     return await fetchPromptWithRecovery(state, {
       serverName: metadata.serverName,
       promptName: metadata.originalName,

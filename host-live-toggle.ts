@@ -20,7 +20,6 @@ import * as SkillsStoreMod from "./mcp-skills-store.ts";
 import * as MetadataCacheMod from "./metadata-cache.ts";
 import * as RuntimeOwnerMod from "./runtime-owner.ts";
 import * as ToolLoaderMod from "./tool-loader.ts";
-import * as UiSessionEventsMod from "./ui-session-events.ts";
 import {
   isPiRuntimeActive,
   type LiveServerToggleResult,
@@ -418,7 +417,6 @@ export interface LoadedHostModules {
   readonly skillsReload: typeof SkillsReloadMod;
   readonly skillsStore: typeof SkillsStoreMod;
   readonly workingSession: typeof HostWorkingSessionMod;
-  readonly uiSessionEvents: typeof UiSessionEventsMod;
   readonly init: typeof Init;
 }
 
@@ -444,7 +442,6 @@ export function loadHostModules(): Promise<LoadedHostModules> {
     skillsReload: SkillsReloadMod,
     skillsStore: SkillsStoreMod,
     workingSession: HostWorkingSessionMod,
-    uiSessionEvents: UiSessionEventsMod,
     init: Init,
   });
 }
@@ -646,7 +643,7 @@ export interface HostBootstrapContext {
     readonly oauthRuntime: McpOAuthRuntime | null;
   };
   readonly applyPatch: (patch: HostBootstrapPatch) => void;
-  readonly syncCachedPrompts: (config: McpConfig, cacheEnabled: boolean) => void;
+  readonly syncCachedPrompts: (config: McpConfig, cache: MetadataCache | null) => void;
   readonly syncCatalog: (config: McpConfig, cache: MetadataCache | null) => boolean;
   readonly isFrozen: () => boolean;
   readonly syncPrompts: () => void;
@@ -722,8 +719,8 @@ async function runOwnedBootstrap(input: {
     oauthRuntime: snap.oauthRuntime,
     flush: modules.init.flushMetadataCache,
   });
-  // Let the TUI drain input between pinning command modules, registering
-  // cached tools and connecting servers. Recheck ownership after each yield.
+  // Let the TUI drain input before registering cached tools and connecting
+  // servers. Recheck ownership after each yield.
   const resume = async () => {
     await nextTurn();
     if (!host.isCurrentStart() || !session.owns(owner, generation)) {
@@ -757,7 +754,7 @@ async function runOwnedBootstrap(input: {
     runtimeCacheEnabled: resolved.cacheEnabled,
     directToolsFrozen: resolved.directToolsFrozen,
   });
-  host.syncCachedPrompts(resolved.config, resolved.cacheEnabled);
+  host.syncCachedPrompts(resolved.config, resolved.loaded);
   let didPreSync = false;
   if (!resolved.directToolsFrozen) {
     didPreSync = host.syncCatalog(resolved.config, resolved.loaded);
