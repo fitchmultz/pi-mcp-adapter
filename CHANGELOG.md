@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.24 - 2026-12-16
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- perf: tighten mcp gateway schema and cap codemode namespace summaries (#367) ([b1bc6ed](https://github.com/fitchmultz/pi-mcp-adapter/commit/b1bc6ed49b3ddeacb73714a271898ff326ea0751))
+
+### What's Changed
+
+- perf: tighten mcp gateway schema and cap codemode namespace summaries by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/367
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.23...v9.0.24
+
 ## 9.0.23 - 2026-12-16
 
 <!-- npm-release:unreleased:start -->
