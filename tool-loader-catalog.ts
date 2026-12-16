@@ -24,7 +24,7 @@ import {
 import { isMcpToolDemoted } from "./mcp-tool-demotion.ts";
 import { resolveToolExposure } from "./tool-names.ts";
 import { normalizeDirectToolInputSchema } from "./utils.ts";
-import { mcpServerSummary } from "./mcp-servers-prompt.ts";
+import { mcpCodemodeSummary } from "./mcp-servers-prompt.ts";
 
 export type Selection = { server: string; tool: string };
 export type UnpinnedToolExposure = "deferred" | "codemode";
@@ -215,7 +215,7 @@ export function catalogNamespace(
   description: string | undefined,
   instructions: string | undefined,
 ): NonNullable<ToolDefinition["namespace"]> {
-  const summary = mcpServerSummary(description, instructions);
+  const summary = mcpCodemodeSummary(description, instructions);
   const aliases = [serverName];
   Object.freeze(aliases);
   return Object.freeze({

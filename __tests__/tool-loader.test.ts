@@ -174,6 +174,17 @@ describe("MCP catalog registration", () => {
       description: "Demo server",
       instructions: "Demo guidance",
     });
+
+    const verboseInstructions =
+      "This is an MCP server for Datadog (a software observability platform). See Datadog docs at https://docs.datadoghq.com/bits_ai/mcp_server/setup/ When `execute_code` is available, use it to read Datadog data across products.";
+    updated.servers.demo = { ...requireEntry(updated, "demo"), instructions: verboseInstructions };
+    loader.sync(config, updated);
+    expect(definition(h, "mcp__demo__search").namespace).toEqual({
+      name: "mcp_demo",
+      aliases: ["demo"],
+      description: "This is an MCP server for Datadog (a software observability platform).",
+      instructions: verboseInstructions,
+    });
   });
 
   it("uses unique public names with hash disambiguation without touching foreign tools", async () => {

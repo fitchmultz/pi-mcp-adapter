@@ -14,8 +14,10 @@ import {
 import type * as Init from "../init.ts";
 import type * as MetadataCacheModule from "../metadata-cache.ts";
 import {
+  MAX_CODEMODE_SUMMARY_CHARS,
   MAX_SERVERS_SECTION_CHARS,
   MCP_SERVERS_SECTION,
+  mcpCodemodeSummary,
   renderMcpServersSection,
 } from "../mcp-servers-prompt.ts";
 import { computeServerHash, reconstructToolMetadata } from "../metadata-cache.ts";
@@ -114,6 +116,53 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       null,
     );
     expect(section?.split("\n").at(-1)).toBe(`- docs: ${"x".repeat(249)}…`);
+  });
+
+  it("caps <codemode> namespace summaries to crisp 1-liners at sentence, clause, or word boundaries", () => {
+    expect(mcpCodemodeSummary("x".repeat(300), undefined)).toBe(
+      `${"x".repeat(MAX_CODEMODE_SUMMARY_CHARS - 1)}…`,
+    );
+
+    // Multi-sentence raw instructions stop cleanly at the first sentence, ignoring domain dots and abbreviations.
+    expect(
+      mcpCodemodeSummary(
+        undefined,
+        "This is an MCP server for Datadog (e.g. logs, traces at docs.datadoghq.com). See Datadog docs if unsure. When `execute_code` is available, prefer it.",
+      ),
+    ).toBe("This is an MCP server for Datadog (e.g. logs, traces at docs.datadoghq.com).");
+
+    // Long first sentence with balanced colon clause cuts cleanly before the colon instead of inside parentheses or mid-word.
+    expect(
+      mcpCodemodeSummary(
+        undefined,
+        "The user's deployed Cloudflare resources (Workers, D1, R2, KV, DNS): what is deployed, how it's set up and what it's connected to. Local files show what's intended.",
+      ),
+    ).toBe("The user's deployed Cloudflare resources (Workers, D1, R2, KV, DNS)");
+
+    // Long first sentence without strong clause separator cuts at a balanced comma or word/code boundary, never mid-word or mid-backtick.
+    const commaBounded = mcpCodemodeSummary(
+      undefined,
+      "Begin with tars_status, then use an exact ID in tars_activity or tars_investigate, search tars_events in the same window, and retrieve proof.",
+    );
+    expect(commaBounded).toBe(
+      "Begin with tars_status, then use an exact ID in tars_activity or tars_investigate…",
+    );
+    expect(commaBounded.length).toBeLessThanOrEqual(MAX_CODEMODE_SUMMARY_CHARS);
+
+    const shortMultiSentence = mcpCodemodeSummary(
+      undefined,
+      "Welcome. Search deployment logs by service and environment.",
+    );
+    expect(shortMultiSentence).toBe("Welcome. Search deployment logs by service and environment.");
+
+    const codeSpanBounded = mcpCodemodeSummary(
+      undefined,
+      "Search and retrieve public game development documentation across every SDK release using `execute_very_long_tool_name` for lookups",
+    );
+    expect(codeSpanBounded).toBe(
+      "Search and retrieve public game development documentation across every SDK release using…",
+    );
+    expect(codeSpanBounded.length).toBeLessThanOrEqual(MAX_CODEMODE_SUMMARY_CHARS);
   });
 
   it("renders cache-stable <mcp_servers> in Pi system prompt even with disableProxyTool and surfaces tool_search instructions once", async () => {

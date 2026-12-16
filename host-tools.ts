@@ -25,7 +25,11 @@ import { abortable, throwIfAborted } from "./abort.ts";
 import { toolErrorOverride } from "./error-signal.ts";
 import { mcpReadPageSchema, mcpScriptOutputSchema } from "./mcp-script-output.ts";
 import { renderMcpToolResult, renderMcpProxyToolCall } from "./tool-result-renderer.ts";
-import { gatewayParameters, prepareGatewayArguments } from "./gateway-arguments.ts";
+import {
+  GATEWAY_PROMPT_SNIPPET,
+  gatewayParameters,
+  prepareGatewayArguments,
+} from "./gateway-arguments.ts";
 
 async function executeGateway(
   pi: ExtensionAPI,
@@ -48,7 +52,6 @@ export class McpHostTools {
   private readonly envDirectToolOverride = parseEnvDirectToolOverride(this.envRaw);
   private readonly withdrawals = new Map<string, () => void>();
   private readonly hidden = new Set<string>();
-  private proxyToolDescription: string | null = null;
 
   constructor(pi: ExtensionAPI, host: McpAdapterHost, options: McpAdapterOptions) {
     this.pi = pi;
@@ -56,15 +59,11 @@ export class McpHostTools {
     this.options = options;
   }
 
-  adoptStartupGateway(
-    startupDefinition: ToolDefinition<TSchema, Record<string, unknown>>,
-    description: string,
-  ): void {
+  adoptStartupGateway(startupDefinition: ToolDefinition<TSchema, Record<string, unknown>>): void {
     this.withdrawals.set(startupDefinition.name, () =>
       this.pi.registerTool({ ...startupDefinition, exposure: "hidden" }),
     );
     this.hidden.delete(startupDefinition.name);
-    this.proxyToolDescription = description;
   }
 
   private registerHostTool<TParams extends TSchema, TDetails>(
@@ -98,7 +97,7 @@ export class McpHostTools {
     return this.withdrawals.has(name) && !this.hidden.has(name);
   }
 
-  private registerProxyTool(description: string): void {
+  private registerProxyTool(): void {
     const beforeExecute = this.options.beforeExecute;
     const { pi, host, options } = this;
     const execute: HostToolExecute<Record<string, unknown>> =
@@ -110,9 +109,8 @@ export class McpHostTools {
       ...(beforeExecute ? { executionMode: "sequential" as const } : {}),
       name: "mcp",
       label: "MCP",
-      description,
-      promptSnippet:
-        "MCP server operations, resources, prompts, saved result readback, and fallback tool calls",
+      description: buildProxyDescription(),
+      promptSnippet: GATEWAY_PROMPT_SNIPPET,
       renderCall: renderMcpProxyToolCall,
       parameters: Type.Unsafe<Record<string, unknown>>(gatewayParameters),
       outputSchema: Type.Union([mcpReadPageSchema, mcpScriptOutputSchema]),
@@ -120,7 +118,6 @@ export class McpHostTools {
       renderResult: renderMcpToolResult,
       execute,
     });
-    this.proxyToolDescription = description;
   }
 
   syncGateways(
@@ -141,9 +138,8 @@ export class McpHostTools {
     });
 
     if (shouldRegisterProxyTool) {
-      const description = buildProxyDescription(config);
-      if (!this.registered("mcp") || this.proxyToolDescription !== description) {
-        this.registerProxyTool(description);
+      if (!this.registered("mcp")) {
+        this.registerProxyTool();
       }
     } else {
       this.hideHostTool("mcp");
