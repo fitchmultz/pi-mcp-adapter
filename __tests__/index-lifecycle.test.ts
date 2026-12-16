@@ -334,9 +334,7 @@ describe("mcpAdapter session lifecycle", () => {
         },
       },
     });
-    mocks.buildProxyDescription.mockImplementation(
-      (currentConfig) => `Servers: ${Object.keys(currentConfig.mcpServers).join(",")}`,
-    );
+    mocks.buildProxyDescription.mockReturnValue("MCP gateway");
     const { default: adapter } = await import("../index.ts");
     const { api, handlers } = await createPi();
     adapter(api);
@@ -725,9 +723,6 @@ describe("mcpAdapter session lifecycle", () => {
       mocks.initializeMcp.mockImplementation(async (_pi, _ctx, _owner, options) => {
         const tools = spies.registerTool.mock.calls.map(([tool]) => tool);
         expect(tools.map((tool) => tool.name)).toEqual(["mcp"]);
-        expect(requireValue(tools.find((tool) => tool.name === "mcp")).description).toContain(
-          "ephemeral",
-        );
         const state = createState();
         state.config = requireValue(options?.config ?? options?.resolvedConfig);
         states.push(state);
@@ -764,12 +759,10 @@ describe("mcpAdapter session lifecycle", () => {
         const transform = requireValue(transformConfig.mock.calls[index]);
         expect(transform[1]).toBe(initialization[1]);
         expect(transform[1].sessionManager).toBe(sessionManager);
-        expect(
-          mocks.buildProxyDescription.mock.calls.some(([config]) => config === runtimeConfig),
-        ).toBe(true);
+        expect(mocks.buildProxyDescription).toHaveBeenCalled();
         const proxy = registeredTool("mcp");
-        expect(proxy.description).toContain("ephemeral");
-        expect(proxy.description).toContain("docs");
+        expect(proxy.description).toBe(buildProxyDescription());
+        expect(proxy.description).not.toContain("Configured servers:");
         expect(new Set(spies.registerTool.mock.calls.map(([tool]) => tool.name))).toEqual(
           new Set(["mcp"]),
         );

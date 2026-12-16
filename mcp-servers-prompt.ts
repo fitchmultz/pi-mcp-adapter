@@ -25,8 +25,117 @@ export const MCP_SERVERS_SECTION = "mcp_servers";
 /** Character cap per server summary in `<mcp_servers>`, matching Pi and Codex deferred namespaces. */
 const MAX_SERVER_SUMMARY_CHARS = 250;
 
+/** Character cap per server 1-line summary in `<codemode>` namespace listings. */
+export const MAX_CODEMODE_SUMMARY_CHARS = 96;
+
 /** Total character cap for `<mcp_servers>` (and per-server loaded instructions), matching Pi's built-in MCP extension. */
 export const MAX_SERVERS_SECTION_CHARS = 4096;
+
+const NON_TERMINAL_ABBREVIATION = /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|cf|approx|min|max)\.$/i;
+const TRAILING_LIST_MARKER = /(?:^|\s)\d+\.$/;
+const DELIMITER_DELTA: Readonly<Record<string, readonly [number, number]>> = {
+  "(": [1, 0],
+  ")": [-1, 0],
+  "[": [0, 1],
+  "]": [0, -1],
+};
+
+function extractFirstSentence(line: string): string {
+  for (const match of line.matchAll(/[.!?]+['")\]]*(?=\s|$)/g)) {
+    const end = match.index + match[0].length;
+    const prefix = line.slice(0, end);
+    if (!NON_TERMINAL_ABBREVIATION.test(prefix) && !TRAILING_LIST_MARKER.test(prefix)) {
+      return prefix;
+    }
+  }
+  return line;
+}
+
+function hasBalancedDelimiters(prefix: string): boolean {
+  let parens = 0;
+  let brackets = 0;
+  let backticks = 0;
+  for (const ch of prefix) {
+    if (ch === "`") {
+      backticks ^= 1;
+      continue;
+    }
+    const delta = DELIMITER_DELTA[ch];
+    if (delta) {
+      parens = Math.max(0, parens + delta[0]);
+      brackets = Math.max(0, brackets + delta[1]);
+    }
+  }
+  return parens === 0 && brackets === 0 && backticks === 0;
+}
+
+function findClauseCut(text: string, maxChars: number, pattern: RegExp, maxEnd: number): number {
+  const minClause = Math.floor(maxChars * 0.4);
+  let best = -1;
+  for (const match of text.slice(0, maxChars + 2).matchAll(pattern)) {
+    if (match.index >= minClause && match.index <= maxEnd) {
+      if (hasBalancedDelimiters(text.slice(0, match.index))) {
+        best = match.index;
+      }
+    }
+  }
+  return best;
+}
+
+function truncateAtWordOrCodeBoundary(text: string, maxChars: number): string {
+  let window = text.slice(0, maxChars - 1);
+  if ((window.match(/`/g)?.length ?? 0) % 2 === 1) {
+    const openTick = window.lastIndexOf("`");
+    if (openTick > Math.floor(maxChars * 0.4)) {
+      const beforeTick = window
+        .slice(0, openTick)
+        .replace(/[,;:\-—–\s]+$/, "")
+        .trimEnd();
+      if (beforeTick !== "") {
+        return `${beforeTick}…`;
+      }
+    }
+  }
+  const lastSpace = window.lastIndexOf(" ");
+  if (lastSpace > 0) {
+    const clean = window
+      .slice(0, lastSpace)
+      .replace(/[,;:\-—–]+$/, "")
+      .trimEnd();
+    if (clean !== "") {
+      return `${clean}…`;
+    }
+  }
+  if (/[\uD800-\uDBFF]$/.test(window)) {
+    window = window.slice(0, -1);
+  }
+  return `${window.trimEnd()}…`;
+}
+
+function truncateSummary(text: string, maxChars: number): string {
+  if (maxChars <= 1) {
+    return "";
+  }
+  if (text.length <= maxChars) {
+    return text;
+  }
+  const strongCut = findClauseCut(text, maxChars, /(?::|;|\s[—–])\s/g, maxChars);
+  if (strongCut !== -1) {
+    return text.slice(0, strongCut).trimEnd();
+  }
+  const commaCut = findClauseCut(text, maxChars, /,\s/g, maxChars - 1);
+  if (commaCut !== -1) {
+    return `${text.slice(0, commaCut).trimEnd()}…`;
+  }
+  return truncateAtWordOrCodeBoundary(text, maxChars);
+}
+
+function truncateLine(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  return maxChars <= 1 ? "" : `${text.slice(0, maxChars - 1).trimEnd()}…`;
+}
 
 export function mcpServerSummary(
   description: string | undefined,
@@ -38,11 +147,18 @@ export function mcpServerSummary(
   );
 }
 
-function truncateLine(text: string, maxChars: number): string {
-  if (text.length <= maxChars) {
-    return text;
+export function mcpCodemodeSummary(
+  description: string | undefined,
+  instructions: string | undefined,
+): string {
+  const raw = normalizeMcpServerSummary(description, instructions)
+    .replace(/\s+/g, " ")
+    .replace(/^#+\s+/, "")
+    .trim();
+  if (raw === "") {
+    return "";
   }
-  return maxChars <= 1 ? "" : `${text.slice(0, maxChars - 1).trimEnd()}…`;
+  return truncateSummary(extractFirstSentence(raw), MAX_CODEMODE_SUMMARY_CHARS);
 }
 
 function cachedServerInstructions(

@@ -54,58 +54,18 @@ describe("formatToolName", () => {
 });
 
 describe("buildProxyDescription", () => {
-  it("documents the ui-messages action", () => {
-    const config: McpConfig = {
-      mcpServers: {
-        demo: {
-          command: "npx",
-          args: ["-y", "demo-server"],
-        },
-      },
-    };
-
-    const description = buildProxyDescription(config);
+  it("documents gateway actions and discovery rules without redundant server lists", () => {
+    const description = buildProxyDescription();
 
     expect(description).toContain("ui-messages");
     expect(description).toContain("tool_search");
     expect(description).toContain("codemode");
     expect(description).toContain("read-result");
-    expect(description).toContain("Configured servers: demo");
+    expect(description).toContain("connect");
+    expect(description).not.toContain("Configured servers:");
     expect(description).not.toContain("mcp_search");
-  });
-
-  it("lists enabled servers without requiring cached metadata or exposing filters", () => {
-    const description = buildProxyDescription({
-      mcpServers: {
-        figma: { command: "figma", excludeTools: ["get_screenshot"] },
-        disabled: { command: "disabled", disabled: true },
-        docs: { url: "https://example.test/mcp" },
-      },
-    });
-
-    expect(description).toContain("Configured servers: docs, figma.");
-    expect(description).not.toContain("disabled");
-    expect(description).not.toContain("get_screenshot");
-  });
-
-  it("keeps the description unchanged when connection credentials and URLs change", () => {
-    const config: McpConfig = {
-      mcpServers: {
-        demo: {
-          url: "https://example.test/mcp?session=old",
-          headers: { Authorization: "Bearer old" },
-        },
-      },
-    };
-    const before = buildProxyDescription(config);
-    config.mcpServers.demo = {
-      url: "https://example.test/mcp?session=new",
-      headers: { Authorization: "Bearer new" },
-    };
-
-    expect(buildProxyDescription(config)).toBe(before);
-    expect(before).not.toContain("Bearer");
-    expect(before).not.toContain("https://");
+    expect(description).not.toContain("Bearer");
+    expect(description).not.toContain("https://");
   });
 });
 

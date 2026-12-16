@@ -1,11 +1,25 @@
 import { expect, it } from "vitest";
 import { Value } from "typebox/value";
 import { parseToolCallArguments, validateToolArguments } from "@earendil-works/pi-ai";
+import { asObjectRecord } from "../mcp-output-values.ts";
 import {
+  GATEWAY_PROMPT_SNIPPET,
+  buildProxyDescription,
   gatewayParameters,
   prepareGatewayArguments,
   parseGatewayArguments,
 } from "../gateway-arguments.ts";
+
+it("documents every gateway action concisely without redundant server lists", () => {
+  const description = buildProxyDescription();
+  expect(description).not.toContain("Configured servers:");
+  expect(GATEWAY_PROMPT_SNIPPET).toContain("MCP server operations");
+  const actionEnum = asObjectRecord(gatewayParameters.properties.action)?.enum;
+  expect(Array.isArray(actionEnum) && actionEnum.length).toBe(15);
+  for (const action of Array.isArray(actionEnum) ? actionEnum : []) {
+    expect(description).toContain(String(action));
+  }
+});
 
 it("advertises a flat action schema without redundant allOf and enforces cross-field rules clearly", () => {
   expect(gatewayParameters).not.toHaveProperty("allOf");

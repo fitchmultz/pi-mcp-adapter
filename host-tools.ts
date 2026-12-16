@@ -25,7 +25,11 @@ import { abortable, throwIfAborted } from "./abort.ts";
 import { toolErrorOverride } from "./error-signal.ts";
 import { mcpReadPageSchema, mcpScriptOutputSchema } from "./mcp-script-output.ts";
 import { renderMcpToolResult, renderMcpProxyToolCall } from "./tool-result-renderer.ts";
-import { gatewayParameters, prepareGatewayArguments } from "./gateway-arguments.ts";
+import {
+  GATEWAY_PROMPT_SNIPPET,
+  gatewayParameters,
+  prepareGatewayArguments,
+} from "./gateway-arguments.ts";
 
 async function executeGateway(
   pi: ExtensionAPI,
@@ -111,8 +115,7 @@ export class McpHostTools {
       name: "mcp",
       label: "MCP",
       description,
-      promptSnippet:
-        "MCP server operations, resources, prompts, saved result readback, and fallback tool calls",
+      promptSnippet: GATEWAY_PROMPT_SNIPPET,
       renderCall: renderMcpProxyToolCall,
       parameters: Type.Unsafe<Record<string, unknown>>(gatewayParameters),
       outputSchema: Type.Union([mcpReadPageSchema, mcpScriptOutputSchema]),
@@ -141,7 +144,7 @@ export class McpHostTools {
     });
 
     if (shouldRegisterProxyTool) {
-      const description = buildProxyDescription(config);
+      const description = buildProxyDescription();
       if (!this.registered("mcp") || this.proxyToolDescription !== description) {
         this.registerProxyTool(description);
       }

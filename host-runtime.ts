@@ -21,6 +21,7 @@ import { abortable, throwIfAborted } from "./abort.ts";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import { toolErrorOverride } from "./error-signal.ts";
 import {
+  GATEWAY_PROMPT_SNIPPET,
   buildProxyDescription,
   gatewayParameters,
   prepareGatewayArguments,
@@ -190,9 +191,8 @@ export class McpHostRuntime implements McpAdapterHost {
       ...(this.options.beforeExecute ? { executionMode: "sequential" as const } : {}),
       name: "mcp",
       label: "MCP",
-      description: buildProxyDescription(this.config),
-      promptSnippet:
-        "MCP server operations, resources, prompts, saved result readback, and fallback tool calls",
+      description: buildProxyDescription(),
+      promptSnippet: GATEWAY_PROMPT_SNIPPET,
       renderCall: renderMcpProxyToolCall,
       parameters: Type.Unsafe<Record<string, unknown>>(gatewayParameters),
       outputSchema: Type.Union([mcpReadPageSchema, mcpScriptOutputSchema]),

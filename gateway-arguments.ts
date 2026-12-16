@@ -1,19 +1,15 @@
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { asObjectRecord } from "./mcp-output-values.ts";
-import { MAX_PAGE_SIZE, MAX_TOOL_NAME_LENGTH, isServerDisabled, type McpConfig } from "./types.ts";
+import { MAX_PAGE_SIZE, MAX_TOOL_NAME_LENGTH } from "./types.ts";
 
-export function buildProxyDescription(config: McpConfig): string {
-  const servers = Object.entries(config.mcpServers)
-    .filter(([, definition]) => !isServerDisabled(definition))
-    .map(([name]) => name)
-    .sort();
+export const GATEWAY_PROMPT_SNIPPET =
+  "MCP server operations, resources, prompts, result readback, fallback calls";
+
+export function buildProxyDescription(): string {
   return [
-    "MCP gateway. Typed MCP tools are separate Pi tools: tool_search loads them and codemode can call them directly.",
-    `Configured servers: ${servers.length > 0 ? servers.join(", ") : "none"}. Catalog discovery is lazy.`,
-    "Actions: status; list/search/describe; call (tool,args,server?); connect (server); instructions (server); resources (server); read-resource (server,uri); prompts (server?); get-prompt (server,prompt,args?); read-result (ref,path?,fields?,offset?,limit?,readAll?); auth-start/auth-complete (server,args?); ui-messages.",
-    "Use call when a discovered direct tool is unavailable in this host. read-result reads a retained response without repeating the remote operation.",
-    'In codemode, set format: "structured" on call and read-result for provider data, retained refs, and readback pages without display notices (add readAll: true on read-result to return the full selection in one call).',
+    "MCP gateway. Prefer tool_search or codemode for typed MCP tools; server catalogs load lazily (connect loads undiscovered servers; call invokes tools unavailable directly).",
+    "Actions: status, ui-messages; connect|list|instructions|resources(server); read-resource(server,uri); prompts(server?); get-prompt(server,prompt,args?); search(query,server?); describe(tool,server?); call(tool,args?,server?,format?); read-result(ref,path?,fields?,offset?,limit?,format?,readAll?); auth-start(server); auth-complete(server,args?).",
   ].join("\n");
 }
 
@@ -72,18 +68,19 @@ export const gatewayParameters = Type.Object(
     action: Type.Unsafe<GatewayArguments["action"]>({ type: "string", enum: [...actions] }),
     server: Type.Optional(
       Type.String({
-        description: "MCP server; required for server, resource, and get-prompt actions.",
+        description:
+          "MCP server; required for server, resource, and get-prompt actions; disambiguates tool.",
       }),
     ),
     tool: Type.Optional(
       Type.String({
         maxLength: MAX_TOOL_NAME_LENGTH,
-        description: "Exact tool name for call or describe. Use server to disambiguate.",
+        description: "Exact tool name for call/describe.",
       }),
     ),
     prompt: Type.Optional(
       Type.String({
-        description: "Exact MCP prompt name for get-prompt.",
+        description: "Prompt name for get-prompt.",
       }),
     ),
     args: Type.Optional(
@@ -92,59 +89,54 @@ export const gatewayParameters = Type.Object(
           {},
           {
             additionalProperties: true,
-            description: "Tool or prompt arguments, or {redirectUrl} for auth-complete.",
+            description: "Tool/prompt args, or {redirectUrl} for auth-complete.",
           },
         ),
       ),
     ),
-    query: Type.Optional(
-      Type.String({ description: "Search terms. Prefer tool_search to load typed tools." }),
-    ),
+    query: Type.Optional(Type.String({ description: "Search terms for search." })),
     includeSchemas: Type.Optional(
-      Type.Boolean({ description: "Include complete schemas in search results (default false)." }),
+      Type.Boolean({ description: "Include full schemas in search (default false)." }),
     ),
     limit: Type.Optional(
       Type.Integer({
         minimum: 1,
-        description:
-          "Page size (default 12, max 100); for read-result, characters of selected output.",
+        description: "Max items (default 12, max 100), or chars for read-result.",
       }),
     ),
     offset: Type.Optional(
       Type.Integer({
         minimum: 0,
-        description:
-          "Zero-based item offset; for read-result, character offset in selected output.",
+        description: "0-based item offset, or char offset for read-result.",
       }),
     ),
-    uri: Type.Optional(Type.String({ description: "Exact MCP resource URI for read-resource." })),
+    uri: Type.Optional(Type.String({ description: "Resource URI for read-resource." })),
     ref: Type.Optional(
       Type.String({
-        description:
-          "Saved result reference returned by an earlier MCP call; read-result never calls the server again.",
+        description: "Saved result ref; read-result reads locally without re-calling.",
       }),
     ),
     path: Type.Optional(
       Type.String({
         description:
-          "JSON Pointer from the saved artifact root (e.g. /structuredContent/rows or /content/0/text) or directly into a JSON payload inside a text block.",
+          "JSON Pointer into saved result (/structuredContent/rows, /content/0/text, or text JSON).",
       }),
     ),
     fields: Type.Optional(
       Type.Array(Type.String(), {
-        description: "Immediate object fields to retain when reading a saved result.",
+        description: "Immediate object keys to keep on read-result.",
       }),
     ),
     format: Type.Optional(
       Type.Literal("structured", {
         description:
-          "Opt in to machine-readable output in codemode for call or read-result. Omit for display text.",
+          "Codemode: return structured data/refs/pages without display notices (call/read-result).",
       }),
     ),
     readAll: Type.Optional(
       Type.Boolean({
         description:
-          'Return the entire selected saved result in one codemode read-result call (requires format: "structured"; cannot combine with offset or limit).',
+          'Codemode read-result: return full selection (requires format: "structured"; no offset/limit).',
       }),
     ),
   },
