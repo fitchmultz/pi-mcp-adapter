@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 describe("Pi agent dir paths", () => {
   const originalHome = process.env.HOME;
   const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const originalOAuthDir = process.env.FITCH_MCP_OAUTH_DIR;
 
   beforeEach(() => {
     vi.resetModules();
@@ -19,11 +18,6 @@ describe("Pi agent dir paths", () => {
     } else {
       process.env.PI_CODING_AGENT_DIR = originalAgentDir;
     }
-    if (originalOAuthDir === undefined) {
-      delete process.env.FITCH_MCP_OAUTH_DIR;
-    } else {
-      process.env.FITCH_MCP_OAUTH_DIR = originalOAuthDir;
-    }
   });
 
   it("uses PI_CODING_AGENT_DIR for Pi-owned config and state files", async () => {
@@ -31,13 +25,12 @@ describe("Pi agent dir paths", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-agent-dir-"));
     process.env.HOME = home;
     process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.FITCH_MCP_OAUTH_DIR;
 
     const { getAgentDir } = await import("../agent-dir.ts");
     const { getPiGlobalConfigPath } = await import("../config.ts");
     const { getMetadataCachePath } = await import("../metadata-cache.ts");
     const { getOnboardingStatePath } = await import("../onboarding-state.ts");
-    const { getAuthEntryFilePath, saveAuthEntry } = await import("../mcp-auth.ts");
+    const { saveAuthEntry } = await import("../mcp-auth.ts");
 
     expect(getAgentDir()).toBe(agentDir);
     expect(getPiGlobalConfigPath()).toBe(join(agentDir, "fitch-mcp-adapter", "mcp.json"));
@@ -50,18 +43,8 @@ describe("Pi agent dir paths", () => {
       { serverName: "demo", serverUrl: "https://example.com/mcp" },
       { tokens: { accessToken: "token" } },
     );
-    expect(existsSync(getAuthEntryFilePath("demo"))).toBe(false);
-    expect(
-      getAuthEntryFilePath("demo").startsWith(join(agentDir, "fitch-mcp-adapter", "mcp-oauth")),
-    ).toBe(true);
-    expect(
-      existsSync(join(agentDir, "fitch-mcp-adapter", "mcp-oauth", "demo", "tokens.json")),
-    ).toBe(false);
-    expect(
-      existsSync(
-        join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp-oauth", "demo", "tokens.json"),
-      ),
-    ).toBe(false);
+    expect(existsSync(join(agentDir, "fitch-mcp-adapter", "mcp-oauth"))).toBe(false);
+    expect(existsSync(join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp-oauth"))).toBe(false);
   });
 
   it("expands tilde in PI_CODING_AGENT_DIR", async () => {
@@ -72,28 +55,6 @@ describe("Pi agent dir paths", () => {
     const { getAgentDir } = await import("../agent-dir.ts");
 
     expect(getAgentDir()).toBe(join(home, "custom-pi-agent"));
-  });
-
-  it("keeps FITCH_MCP_OAUTH_DIR as the explicit legacy OAuth import override", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-agent-dir-home-"));
-    const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-agent-dir-"));
-    const oauthDir = mkdtempSync(join(tmpdir(), "pi-mcp-oauth-dir-"));
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    process.env.FITCH_MCP_OAUTH_DIR = oauthDir;
-
-    const { getAuthEntryFilePath, saveAuthEntry } = await import("../mcp-auth.ts");
-
-    await saveAuthEntry(
-      { serverName: "demo", serverUrl: "https://example.com/mcp" },
-      { tokens: { accessToken: "token" } },
-    );
-    expect(existsSync(getAuthEntryFilePath("demo"))).toBe(false);
-    expect(getAuthEntryFilePath("demo").startsWith(oauthDir)).toBe(true);
-    expect(existsSync(join(oauthDir, "demo", "tokens.json"))).toBe(false);
-    expect(
-      existsSync(join(agentDir, "fitch-mcp-adapter", "mcp-oauth", "demo", "tokens.json")),
-    ).toBe(false);
   });
 
   it("isolates createTestExtensionContext from user ~/.pi/agent when PI_CODING_AGENT_DIR is unset and preserves stubEnv cleanup", async () => {

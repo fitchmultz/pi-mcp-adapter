@@ -407,10 +407,14 @@ it.each(["beforeExecute", "onToolCall"] as const)(
     });
     await h.handlers.get("session_start")({}, h.ctx);
     const tool = h.tool("mcp");
-    await tool.execute("connect", { connect: f.name });
+    await tool.execute("connect", { action: "connect", server: f.name });
     armed = true;
     const controller = new AbortController();
-    const operation = tool.execute("call", { tool: "echo", server: f.name }, controller.signal);
+    const operation = tool.execute(
+      "call",
+      { action: "call", tool: "echo", server: f.name },
+      controller.signal,
+    );
     const observed = operation.catch((error: unknown) => error);
     await entered.promise;
     controller.abort(new Error("synthetic cancellation"));
@@ -423,7 +427,7 @@ it.each(["beforeExecute", "onToolCall"] as const)(
       .toBe("SYNTHETIC-CALLBACK-COMPLETED");
     const prior = f.calls();
     armed = false;
-    await tool.execute("next", { tool: "echo", server: f.name });
+    await tool.execute("next", { action: "call", tool: "echo", server: f.name });
     expect(f.calls()).toBe(prior + 1);
   },
 );

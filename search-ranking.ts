@@ -341,16 +341,7 @@ function candidatePrefixHeads(
 ): string[] {
   const activeMode = resolveToolPrefix(definition, globalPrefix);
   const activeHead = getServerToolPrefix(server, activeMode);
-  const heads = activeHead !== "" ? [activeHead] : [];
-  if (activeMode === "mcp") {
-    const legacyServer = getServerToolPrefix(server, "server");
-    const legacySingleMcp = `mcp__${server.replace(/[^A-Za-z0-9_]/g, "_")}_`;
-    heads.push(legacySingleMcp);
-    if (legacyServer !== "") {
-      heads.push(legacyServer);
-    }
-  }
-  return heads;
+  return activeHead !== "" ? [activeHead] : [];
 }
 
 function inferServerPrefix(

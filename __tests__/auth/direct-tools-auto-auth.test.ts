@@ -192,7 +192,6 @@ describe("direct tools auto auth", () => {
     const onAuthorizationUrl = authCall[3].onAuthorizationUrl;
     expect(onAuthorizationUrl).toBeTypeOf("function");
     expect(authCall[3]).toEqual({
-      authStorageOptions: state.authStorageOptions,
       runtime: state.oauthRuntime,
       onAuthorizationUrl,
       signal: authSignal,
@@ -326,7 +325,6 @@ describe("direct tools auto auth", () => {
     const onAuthorizationUrl = authCall[3].onAuthorizationUrl;
     expect(onAuthorizationUrl).toBeTypeOf("function");
     expect(authCall[3]).toEqual({
-      authStorageOptions: state.authStorageOptions,
       runtime: state.oauthRuntime,
       onAuthorizationUrl,
       signal: authSignal,

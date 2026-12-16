@@ -29,7 +29,6 @@ export function createTestState(overrides: Partial<McpExtensionState> = {}): Mcp
     serverInstructions: new Map(),
     config: { mcpServers: {}, settings: {} },
     oauthRuntime,
-    authStorageOptions: {},
     metadataCacheEnabled: false,
     failureTracker: new Map(),
     failureMessages: new Map(),

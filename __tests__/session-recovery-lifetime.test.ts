@@ -512,7 +512,7 @@ describe("native session replacement lifetime", () => {
       const callerSignal =
         cancellation === "deadline" ? AbortSignal.timeout(300) : controller.signal;
       const first = executeCall(f.state, {
-        toolName: "local_trigger",
+        toolName: "mcp__local__trigger",
         args: {},
         serverOverride: "local",
         signal: callerSignal,
@@ -521,7 +521,7 @@ describe("native session replacement lifetime", () => {
       f.definition.requestTimeoutMs = 2000;
       const connect = vi.spyOn(f.manager, "connect");
       const second = executeCall(f.state, {
-        toolName: "local_effect",
+        toolName: "mcp__local__effect",
         args: {},
         serverOverride: "local",
       });
@@ -771,7 +771,7 @@ describe("native session replacement lifetime", () => {
               f.native.runner.createToolContext("call", f.native.context.signal),
             )
           : executeCall(f.state, {
-              toolName: "local_effect",
+              toolName: "mcp__local__effect",
               args: {},
               serverOverride: entry === "proxy-prefix" ? undefined : "local",
             });
@@ -936,7 +936,11 @@ describe("native session replacement lifetime", () => {
       const fullClose = vi.spyOn(f.manager, "close");
       const call = (name: string) =>
         entry === "proxy"
-          ? executeCall(f.state, { toolName: `local_${name}`, args: {}, serverOverride: "local" })
+          ? executeCall(f.state, {
+              toolName: `mcp__local__${name}`,
+              args: {},
+              serverOverride: "local",
+            })
           : createDirectToolExecutor(
               () => f.state,
               () => null,

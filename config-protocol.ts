@@ -44,10 +44,9 @@ function validateIssuerOption(oauth: unknown): void {
   }
 }
 
-export function isNonInteractiveOAuth(config: OAuthConfig | false | null | undefined): boolean {
+export function isNonInteractiveOAuth(config: OAuthConfig | false | undefined): boolean {
   return (
     config !== false &&
-    config !== null &&
     config !== undefined &&
     (config.grantType === "client_credentials" || config.crossAppAccess !== undefined)
   );

@@ -490,7 +490,7 @@ describe("MCP-209: single-artifact spilling and unified truncation notice", () =
       outputGuard: { maxBytes: 600, maxLines: 20, detailsMaxBytes: 200 },
     });
 
-    const toolResult = await executeCall(state, { toolName: "demo_fetch", args: {} });
+    const toolResult = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
     const toolDetails = z
       .object({
         resultRef: z.string(),
@@ -588,7 +588,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
       outputGuard: { maxBytes: 300, maxLines: 5, detailsMaxBytes: 100 },
     });
 
-    const toolResult = await executeCall(state, { toolName: "demo_fetch", args: {} });
+    const toolResult = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
     expect(toolResult.details.payloadFiles).toBeUndefined();
     expect(toolResult.details.outputGuard).toMatchObject({
       truncated: true,
@@ -644,7 +644,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
         },
       ],
     });
-    const decodedTool = await executeCall(state, { toolName: "demo_fetch", args: {} });
+    const decodedTool = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
     expect(decodedTool.details.payloadFiles).toBeUndefined();
     const joined = decodedTool.content
       .filter((block) => block.type === "text")
@@ -788,7 +788,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
       },
     });
 
-    const result = await executeCall(state, { toolName: "demo_fetch", args: {} });
+    const result = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
     const files = z
       .array(z.object({ index: z.number(), path: z.string() }))
       .parse(result.details.payloadFiles);
@@ -830,7 +830,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
       },
     });
 
-    const result = await executeCall(state, { toolName: "demo_fetch", args: {} });
+    const result = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
     const first = result.content[0];
     assert.ok(first?.type === "text");
     expect(first.text).toBe(
@@ -877,7 +877,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
       },
     });
 
-    const result = await executeCall(state, { toolName: "demo_fetch", args: {} });
+    const result = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
     expect(result.content.some((block) => block.type === "image")).toBe(false);
     const joinedText = result.content
       .filter((block): block is { type: "text"; text: string } => block.type === "text")
@@ -905,7 +905,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
         structuredContent: { status: "ok" },
       },
     });
-    const result = await executeCall(state, { toolName: "demo_fetch", args: {} });
+    const result = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
     const ref = z.object({ resultRef: z.string() }).parse(result.details).resultRef;
     const outputDirectory = state.outputDirectory;
     assert.ok(outputDirectory !== undefined);
@@ -955,7 +955,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
       },
     });
 
-    const result = await executeCall(state, { toolName: "demo_fetch", args: {} });
+    const result = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
     const files = z
       .array(z.object({ index: z.number(), path: z.string() }))
       .parse(result.details.payloadFiles);

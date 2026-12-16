@@ -144,7 +144,7 @@ describe("remote MCP UI viewers", () => {
         await deliver.promise;
       }
     };
-    const calling = executeCall(state, { toolName: "demo_app", args: {} });
+    const calling = executeCall(state, { toolName: "mcp__demo__app", args: {} });
     await accepted.promise;
     const current = await maybeStartUiSession(state, { ...request, toolName: "other" });
     assert.ok(current);
@@ -213,7 +213,7 @@ describe("remote MCP UI viewers", () => {
     });
     let output: Awaited<ReturnType<typeof executeCall>> | undefined;
     const pending = executeCall(state, {
-      toolName: "demo_app",
+      toolName: "mcp__demo__app",
       args: {},
       signal: controller.signal,
     }).then((result) => {
@@ -472,7 +472,7 @@ describe("MCP_UI_VIEWER=none", () => {
     const { state, readResource } = await makeState();
 
     const result = await executeCall(state, {
-      toolName: "demo_app",
+      toolName: "mcp__demo__app",
       args: {},
       serverOverride: "demo",
     });
@@ -538,7 +538,7 @@ describe("MCP_UI_VIEWER=none", () => {
     state.config.mcpServers.demo = { ...state.config.mcpServers.demo, uiViewer: "none" };
 
     const result = await executeCall(state, {
-      toolName: "demo_app",
+      toolName: "mcp__demo__app",
       args: {},
       serverOverride: "demo",
     });
@@ -617,7 +617,7 @@ describe("headless defaults, session-scoped Glimpse windows, and retained modelC
     expect(state.uiServer).toBeNull();
 
     const result = await executeCall(state, {
-      toolName: "demo_app",
+      toolName: "mcp__demo__app",
       args: {},
       serverOverride: "demo",
     });

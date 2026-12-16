@@ -2,7 +2,6 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type McpConfig, type McpAuthResult, type ServerEntry } from "./types.ts";
 import { supportsOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
-import { getAuthStorageOptions } from "./mcp-auth.ts";
 import { updateStatusBar } from "./init.ts";
 import { resolveServerUrl, sanitizeTerminalText } from "./utils.ts";
 import { isAbortError } from "./runtime-owner.ts";
@@ -43,18 +42,14 @@ async function runAuthentication(input: {
   serverName: string;
   serverUrl: string;
   definition: ServerEntry;
-  config: McpConfig;
   ctx: ExtensionContext;
   signal: AbortSignal | undefined;
   runtime: McpOAuthRuntime;
 }): Promise<McpAuthResult> {
-  const { serverName, serverUrl, definition, config, ctx, signal, runtime } = input;
+  const { serverName, serverUrl, definition, ctx, signal, runtime } = input;
   const ui = ctx.ui;
-  const cwd = ctx.cwd;
-  const authStorageOptions = getAuthStorageOptions(config.settings?.oauthDir, cwd);
   const { authenticate } = await import("./mcp-auth-flow.ts");
   await authenticate(serverName, serverUrl, definition, {
-    ...((authStorageOptions.baseDir ?? "").length > 0 ? { authStorageOptions } : {}),
     onAuthorizationUrl: (authorizationUrl) => {
       ui.notify(
         `Open this URL to authenticate ${serverName}:\n\n${authorizationUrl}\n\n` +
@@ -77,7 +72,7 @@ async function runAuthentication(input: {
 async function authenticationAttempt(
   input: Omit<Parameters<typeof runAuthentication>[0], "serverUrl">,
 ): Promise<McpAuthResult> {
-  const { serverName, definition, config, ctx, signal: authSignal, runtime } = input;
+  const { serverName, definition, ctx, signal: authSignal, runtime } = input;
   const ui = ctx.ui;
   try {
     const serverUrl = resolveServerUrl(definition);
@@ -92,7 +87,6 @@ async function authenticationAttempt(
       serverName,
       serverUrl,
       definition,
-      config,
       ctx,
       signal: authSignal,
       runtime,
@@ -139,7 +133,6 @@ export async function authenticateServer(input: {
   return authenticationAttempt({
     serverName,
     definition,
-    config,
     ctx,
     signal: authSignal,
     runtime,
@@ -162,7 +155,6 @@ async function removeCredentials(
     await removeAuth(
       { serverName, serverUrl },
       {
-        authStorageOptions: state.authStorageOptions,
         signal,
         runtime: state.oauthRuntime,
       },

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import {
   mkdirSync,
@@ -12,9 +12,14 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { promisify } from "node:util";
+import { afterAll, describe, expect, it } from "vitest";
 import { parseSync } from "oxc-parser";
+import { z } from "zod";
+import { checkDirectives } from "../../scripts/check-directives.mjs";
 import { loadExceptionSites, resolveExceptionSite } from "../../scripts/quality-exceptions.mjs";
+
+const execFileAsync = promisify(execFile);
 
 const checker = fileURLToPath(new URL("../../scripts/check-directives.mjs", import.meta.url));
 const lintConfig = fileURLToPath(new URL("../../.oxlintrc.json", import.meta.url));
@@ -27,7 +32,6 @@ const dirs: string[] = [];
 function checkSource(file: string, source: string, sites: unknown[] = []) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "adapter-directives-")));
   dirs.push(cwd);
-  execFileSync("git", ["init", "-q"], { cwd });
   mkdirSync(dirname(join(cwd, file)), { recursive: true });
   writeFileSync(join(cwd, file), source);
   writeFileSync(join(cwd, "quality-exceptions.json"), JSON.stringify(sites));
@@ -36,10 +40,13 @@ function checkSource(file: string, source: string, sites: unknown[] = []) {
     join(cwd, "docs/quality-exceptions.md"),
     "## QX-001: Native transport observation\n## QX-007: Legacy initialized capabilities\n## QX-009: Forward captured failures\n## QX-010: Native client callbacks\n## QX-012: Mutating configuration hook\n## QX-016: Receiver-preserving native method captures\n## QX-013: Preserve the primary keyring load failure\n## QX-018: Native keyring module declarations\n## QX-021: Lazy declared Zod API\n## QX-022: Published positional filtering API\n## QX-024: Supported native SDK operations\n## QX-025: Native tool callback\n## QX-026: Native URL validation\n## QX-030: Standalone bridge callback contracts\n## QX-031: Native raw echo coercion\n## QX-7001: JSON Schema conditional keyword\n",
   );
-  return { ...spawnSync(process.execPath, [checker], { cwd, encoding: "utf8" }), cwd };
+  return { ...checkDirectives({ cwd, files: [file] }), cwd };
 }
 
-function nativeLint(cwd: string, file = "forward.ts") {
+async function nativeLint(
+  cwd: string,
+  file = "forward.ts",
+): Promise<{ status: number; stdout: string; stderr: string }> {
   symlinkSync(modules, join(cwd, "node_modules"), "junction");
   symlinkSync(fileURLToPath(new URL("../..", import.meta.url)), join(cwd, "adapter"), "junction");
   // Match the adapter's ESM package so transplanted files use the same SDK declarations.
@@ -53,19 +60,47 @@ function nativeLint(cwd: string, file = "forward.ts") {
       include: [],
     }),
   );
-  return spawnSync(linter, ["--deny-warnings", "--format", "unix", "--config", lintConfig, file], {
-    cwd,
-    encoding: "utf8",
-  });
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      linter,
+      ["--deny-warnings", "--format", "unix", "--config", lintConfig, file],
+      { cwd, encoding: "utf8", maxBuffer: 10 * 1024 * 1024 },
+    );
+    return { status: 0, stdout, stderr };
+  } catch (error) {
+    const failed = z
+      .object({
+        code: z.number().optional(),
+        stdout: z.string().optional(),
+        stderr: z.string().optional(),
+      })
+      .safeParse(error);
+    return {
+      status: failed.success && failed.data.code !== undefined ? failed.data.code : 1,
+      stdout: failed.success ? (failed.data.stdout ?? "") : "",
+      stderr: failed.success ? (failed.data.stderr ?? "") : "",
+    };
+  }
 }
 
-afterEach(() => {
+afterAll(() => {
   for (const dir of dirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 describe("directive policy", () => {
+  it("discovers files via git ls-files when invoked through the CLI entrypoint", () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "adapter-directives-cli-")));
+    dirs.push(cwd);
+    execFileSync("git", ["init", "-q"], { cwd });
+    writeFileSync(join(cwd, "bad.ts"), "// @ts-ignore nope\nexport const x = 1;\n");
+    writeFileSync(join(cwd, "quality-exceptions.json"), "[]\n");
+    const result = spawnSync(process.execPath, [checker], { cwd, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("bad.ts:1: TypeScript error suppression");
+  });
+
   it("permits literal examples and described directives in approved negative type fixtures", () => {
     const literals = checkSource(
       "literal.ts",
@@ -185,7 +220,7 @@ const managerSites = loadExceptionSites().filter((entry) => managerFiles.include
 
 // A case starts up to six checker processes and two linter processes: a hosted macOS runner has taken 5.3 seconds.
 describe("manager operation inventory", { timeout: 30_000 }, () => {
-  it.each(managerFiles)("accepts the actual native operations in %s", (file) => {
+  it.concurrent.each(managerFiles)("accepts the actual native operations in %s", async (file) => {
     const source = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").replaceAll(
       '"./',
       '"./adapter/',
@@ -196,73 +231,78 @@ describe("manager operation inventory", { timeout: 30_000 }, () => {
     expect(entries.length).toBeGreaterThan(0);
     const result = checkSource("forward.ts", source, entries);
     expect(result.status, result.stderr).toBe(0);
-    const native = nativeLint(result.cwd);
+    const native = await nativeLint(result.cwd);
     expect(native.status, native.stdout + native.stderr).toBe(0);
   });
 
-  it.each(managerSites)("rejects unauthorized uses of $file $operation", (entry) => {
-    const source = readFileSync(new URL(`../../${entry.file}`, import.meta.url), "utf8").replaceAll(
-      '"./',
-      '"./adapter/',
-    );
-    const entries = managerSites
-      .filter((siteEntry) => siteEntry.file === entry.file)
-      .map((siteEntry) => Object.assign({}, siteEntry, { file: "forward.ts" }));
-    const operation = resolveExceptionSite(
-      entry,
-      parseSync("forward.ts", source).program,
-      source,
-    ).start;
-    const offset = source.lastIndexOf("// oxlint-disable-next-line", operation);
-    expect(offset).toBeGreaterThanOrEqual(0);
-    const end = source.indexOf("\n", offset);
-    const comment = source.slice(offset, end);
-    const withoutDirective = source.slice(0, offset) + source.slice(end + 1);
-    const copied = checkSource("copied.ts", source, entries);
-    const missing = checkSource("forward.ts", withoutDirective, entries);
-    const duplicate = checkSource(
-      "forward.ts",
-      source.slice(0, offset) + comment + "\n" + source.slice(offset),
-      entries,
-    );
-    const misplaced = checkSource(
-      "forward.ts",
-      source.slice(0, end) + "\n" + source.slice(end),
-      entries,
-    );
-    const replacement = checkSource(
-      "forward.ts",
-      source.slice(0, operation) +
-        entry.operation.replace(
-          /onclose|onerror|onmessage|SSEClientTransport|setLoggingLevel|saveAuthorizationServerUrl|cleanupError/u,
-          "unauthorized",
-        ) +
-        source.slice(operation + entry.operation.length),
-      entries,
-    );
-    for (const result of [copied, missing, duplicate, misplaced, replacement]) {
-      expect(result.status, result.stderr).toBe(1);
-      expect(result.stderr).toMatch(
-        /not authorized|unused exception site|operation changed|scope is missing/u,
+  it.concurrent.each(managerSites)(
+    "rejects unauthorized uses of $file $operation",
+    async (entry) => {
+      const source = readFileSync(
+        new URL(`../../${entry.file}`, import.meta.url),
+        "utf8",
+      ).replaceAll('"./', '"./adapter/');
+      const entries = managerSites
+        .filter((siteEntry) => siteEntry.file === entry.file)
+        .map((siteEntry) => Object.assign({}, siteEntry, { file: "forward.ts" }));
+      const operation = resolveExceptionSite(
+        entry,
+        parseSync("forward.ts", source).program,
+        source,
+      ).start;
+      const offset = source.lastIndexOf("// oxlint-disable-next-line", operation);
+      expect(offset).toBeGreaterThanOrEqual(0);
+      const end = source.indexOf("\n", offset);
+      const comment = source.slice(offset, end);
+      const withoutDirective = source.slice(0, offset) + source.slice(end + 1);
+      const copied = checkSource("copied.ts", source, entries);
+      const missing = checkSource("forward.ts", withoutDirective, entries);
+      const duplicate = checkSource(
+        "forward.ts",
+        source.slice(0, offset) + comment + "\n" + source.slice(offset),
+        entries,
       );
-    }
-    const nativeMissing = nativeLint(missing.cwd);
-    expect(nativeMissing.status).toBe(1);
-    const line = withoutDirective.slice(0, offset).split("\n").length;
-    const rule = entry.rule.replace("/", "(") + ")";
-    expect(nativeMissing.stdout + nativeMissing.stderr).toContain(`forward.ts:${line}:`);
-    expect(nativeMissing.stdout + nativeMissing.stderr).toContain(`[Error/${rule}]`);
-    const unused = checkSource(
-      "forward.ts",
-      `${withoutDirective}\n${comment}\nexport const qxUnused = 1;\n`,
-      entries,
-    );
-    expect(unused.status).toBe(1);
-    expect(unused.stderr).toContain("lint directive is not authorized");
-    const nativeUnused = nativeLint(unused.cwd);
-    expect(nativeUnused.status).toBe(1);
-    expect(nativeUnused.stdout + nativeUnused.stderr).toContain("Unused");
-  });
+      const misplaced = checkSource(
+        "forward.ts",
+        source.slice(0, end) + "\n" + source.slice(end),
+        entries,
+      );
+      const replacement = checkSource(
+        "forward.ts",
+        source.slice(0, operation) +
+          entry.operation.replace(
+            /onclose|onerror|onmessage|SSEClientTransport|setLoggingLevel|saveAuthorizationServerUrl|cleanupError/u,
+            "unauthorized",
+          ) +
+          source.slice(operation + entry.operation.length),
+        entries,
+      );
+      for (const result of [copied, missing, duplicate, misplaced, replacement]) {
+        expect(result.status, result.stderr).toBe(1);
+        expect(result.stderr).toMatch(
+          /not authorized|unused exception site|operation changed|scope is missing/u,
+        );
+      }
+      const unused = checkSource(
+        "forward.ts",
+        `${withoutDirective}\n${comment}\nexport const qxUnused = 1;\n`,
+        entries,
+      );
+      const [nativeMissing, nativeUnused] = await Promise.all([
+        nativeLint(missing.cwd),
+        nativeLint(unused.cwd),
+      ]);
+      expect(nativeMissing.status).toBe(1);
+      const line = withoutDirective.slice(0, offset).split("\n").length;
+      const rule = entry.rule.replace("/", "(") + ")";
+      expect(nativeMissing.stdout + nativeMissing.stderr).toContain(`forward.ts:${line}:`);
+      expect(nativeMissing.stdout + nativeMissing.stderr).toContain(`[Error/${rule}]`);
+      expect(unused.status).toBe(1);
+      expect(unused.stderr).toContain("lint directive is not authorized");
+      expect(nativeUnused.status).toBe(1);
+      expect(nativeUnused.stdout + nativeUnused.stderr).toContain("Unused");
+    },
+  );
 
   it("rejects a same-named SSE export from a different declaration origin", () => {
     const file = "connection-runtime.ts";
@@ -446,9 +486,9 @@ const helperDirective = helperSource
 assert(helperDirective !== undefined);
 
 describe("standalone native keyring declaration exception", () => {
-  it("qualifies the actual CommonJS load while rejecting neighboring and unused assertions", () => {
+  it.concurrent("qualifies the actual CommonJS load while rejecting neighboring and unused assertions", async () => {
     const accepted = checkSource(helperFile, helperSource, [helperSite]);
-    const nativeAccepted = nativeLint(accepted.cwd, helperFile);
+    const nativeAccepted = await nativeLint(accepted.cwd, helperFile);
     expect(accepted.status, accepted.stderr).toBe(0);
     expect(nativeAccepted.status, nativeAccepted.stdout + nativeAccepted.stderr).toBe(0);
 
@@ -458,7 +498,7 @@ describe("standalone native keyring declaration exception", () => {
       [helperSite],
     );
     expect(neighbor.status, neighbor.stderr).toBe(0);
-    const nativeNeighbor = nativeLint(neighbor.cwd, helperFile);
+    const nativeNeighbor = await nativeLint(neighbor.cwd, helperFile);
     expect(nativeNeighbor.status).toBe(1);
     expect(nativeNeighbor.stdout + nativeNeighbor.stderr).toContain(
       `${helperFile}:${helperSource.split("\n").length + 2}:`,
@@ -474,7 +514,7 @@ describe("standalone native keyring declaration exception", () => {
     );
     expect(unused.status).toBe(1);
     expect(unused.stderr).toContain("Authorized operation changed");
-    const nativeUnused = nativeLint(unused.cwd, helperFile);
+    const nativeUnused = await nativeLint(unused.cwd, helperFile);
     expect(nativeUnused.status).toBe(1);
     expect(nativeUnused.stdout + nativeUnused.stderr).toContain("Unused oxlint-disable directive");
     expect(nativeUnused.stdout + nativeUnused.stderr).toContain(
@@ -830,19 +870,19 @@ const descriptorCase = {
 };
 
 describe("operation-bound exceptions", () => {
-  it("accepts the exact published predicate directive", () => {
+  it.concurrent("accepts the exact published predicate directive", async () => {
     const accepted = checkSource("forward.ts", positionalSource, [positionalSite]);
     expect(accepted.status, accepted.stderr).toBe(0);
-    const acceptedLint = nativeLint(accepted.cwd);
+    const acceptedLint = await nativeLint(accepted.cwd);
     expect(acceptedLint.status, acceptedLint.stdout + acceptedLint.stderr).toBe(0);
   });
 
-  it("rejects the unsuppressed published predicate with the native parameter diagnostic", () => {
+  it.concurrent("rejects the unsuppressed published predicate with the native parameter diagnostic", async () => {
     const unguarded = checkSource(
       "forward.ts",
       positionalSource.replace(`${positionalDirective}\n`, ""),
     );
-    const unguardedLint = nativeLint(unguarded.cwd);
+    const unguardedLint = await nativeLint(unguarded.cwd);
     expect(unguardedLint.status).toBe(1);
     expect(unguardedLint.stdout + unguardedLint.stderr).toContain(
       "forward.ts:2:30: Function 'isToolAllowed' has too many parameters (5). Maximum allowed is 4.",
@@ -850,14 +890,14 @@ describe("operation-bound exceptions", () => {
     expect(unguardedLint.stdout + unguardedLint.stderr).toContain("[Error/eslint(max-params)]");
   });
 
-  it("retains the native parameter check on the published predicate's neighbor", () => {
+  it.concurrent("retains the native parameter check on the published predicate's neighbor", async () => {
     const neighbor = checkSource(
       "forward.ts",
       `${positionalSource}export function neighbor(a: number, b: number, c: number, d: number, e: number): number { return a + b + c + d + e; }\n`,
       [positionalSite],
     );
     expect(neighbor.status, neighbor.stderr).toBe(0);
-    const neighborLint = nativeLint(neighbor.cwd);
+    const neighborLint = await nativeLint(neighbor.cwd);
     expect(neighborLint.status).toBe(1);
     expect(neighborLint.stdout + neighborLint.stderr).toContain(
       "forward.ts:15:25: Function 'neighbor' has too many parameters (5). Maximum allowed is 4.",
@@ -865,7 +905,7 @@ describe("operation-bound exceptions", () => {
     expect(neighborLint.stdout + neighborLint.stderr).toContain("[Error/eslint(max-params)]");
   });
 
-  it("rejects the published predicate's unused directive with the native diagnostic", () => {
+  it.concurrent("rejects the published predicate's unused directive with the native diagnostic", async () => {
     const unused = checkSource(
       "forward.ts",
       positionalSource
@@ -875,7 +915,7 @@ describe("operation-bound exceptions", () => {
           "!isToolExcluded(toolName, serverName, prefix)",
         ),
     );
-    const unusedLint = nativeLint(unused.cwd);
+    const unusedLint = await nativeLint(unused.cwd);
     expect(unusedLint.status).toBe(1);
     expect(unusedLint.stdout + unusedLint.stderr).toContain(
       "forward.ts:2:1: Unused oxlint-disable directive (no problems were reported). [Error]",
@@ -910,7 +950,7 @@ describe("operation-bound exceptions", () => {
     );
   });
 
-  it.each([
+  it.concurrent.each([
     ...functionCases,
     ...hostCases,
     descriptorCase,
@@ -1038,11 +1078,13 @@ describe("operation-bound exceptions", () => {
     },
   ])(
     "qualifies $name attachment and neighboring native protection",
-    ({ source, authorized, neighbor, diagnostic }) => {
+    async ({ source, authorized, neighbor, diagnostic }) => {
       const accepted = checkSource("forward.ts", source, [authorized]);
       const unguarded = checkSource("forward.ts", neighbor, [authorized]);
-      const nativeAccepted = nativeLint(accepted.cwd);
-      const nativeRejected = nativeLint(unguarded.cwd);
+      const [nativeAccepted, nativeRejected] = await Promise.all([
+        nativeLint(accepted.cwd),
+        nativeLint(unguarded.cwd),
+      ]);
       expect(accepted.status, accepted.stderr).toBe(0);
       expect(unguarded.status, unguarded.stderr).toBe(0);
       expect(nativeAccepted.status, nativeAccepted.stdout + nativeAccepted.stderr).toBe(0);
@@ -1116,7 +1158,7 @@ describe("operation-bound exceptions", () => {
     expect(result.stderr).toContain("unused exception site QX-009");
   });
 
-  it("requires the URL directive to suppress a real finding at the authorized site", () => {
+  it.concurrent("requires the URL directive to suppress a real finding at the authorized site", async () => {
     const entry = functionCases.find((candidate) => candidate.authorized.id === "QX-026");
     expect(entry).toBeDefined();
     if (!entry) {
@@ -1124,7 +1166,15 @@ describe("operation-bound exceptions", () => {
     }
     const withoutDirective = entry.source.replace(/\/\/ oxlint-disable-next-line[^\n]*\n/u, "");
     const unsuppressed = checkSource("forward.ts", withoutDirective, [entry.authorized]);
-    const nativeUnsuppressed = nativeLint(unsuppressed.cwd);
+    const unused = checkSource(
+      "forward.ts",
+      entry.source.replace(entry.operation, "URL.parse(resolved);"),
+      [entry.authorized],
+    );
+    const [nativeUnsuppressed, nativeUnused] = await Promise.all([
+      nativeLint(unsuppressed.cwd),
+      nativeLint(unused.cwd),
+    ]);
     expect(unsuppressed.status).toBe(1);
     expect(unsuppressed.stderr).toContain("unused exception site QX-026");
     expect(nativeUnsuppressed.status).toBe(1);
@@ -1133,12 +1183,6 @@ describe("operation-bound exceptions", () => {
       "[Error/eslint(no-new)]",
     );
 
-    const unused = checkSource(
-      "forward.ts",
-      entry.source.replace(entry.operation, "URL.parse(resolved);"),
-      [entry.authorized],
-    );
-    const nativeUnused = nativeLint(unused.cwd);
     expect(unused.status).toBe(1);
     expect(unused.stderr).toContain("Authorized operation changed");
     expect(nativeUnused.status).toBe(1);
@@ -1190,14 +1234,14 @@ describe("operation-bound exceptions", () => {
     expect(result.stderr).toContain(diagnostic);
   });
 
-  it("reports a native unused callback directive when the callback no longer needs it", () => {
+  it.concurrent("reports a native unused callback directive when the callback no longer needs it", async () => {
     const source = directCallbackSource
       .replace("toolCallId, params, signal, _onUpdate, ctx", "toolCallId, params")
       .replace("toolCallId, params, signal, _onUpdate, hasUI: ctx.hasUI", "toolCallId, params");
     const result = checkSource("forward.ts", source, [directCallbackSite]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Authorized operation changed");
-    const native = nativeLint(result.cwd);
+    const native = await nativeLint(result.cwd);
     expect(native.status).toBe(1);
     expect(native.stdout + native.stderr).toContain("forward.ts:6:");
     expect(native.stdout + native.stderr).toContain(
@@ -1233,13 +1277,21 @@ describe("operation-bound exceptions", () => {
     },
   );
 
-  it("requires the descriptor directive to suppress a real no-thenable finding at its site", () => {
+  it.concurrent("requires the descriptor directive to suppress a real no-thenable finding at its site", async () => {
     const unsuppressed = checkSource(
       "forward.ts",
       descriptorSource.replace(`${descriptorDirective}\n`, ""),
       [descriptorCase.authorized],
     );
-    const nativeUnsuppressed = nativeLint(unsuppressed.cwd);
+    const unused = checkSource(
+      "forward.ts",
+      descriptorSource.replace(descriptorOperation, 'else: { required: ["limit"] }'),
+      [descriptorCase.authorized],
+    );
+    const [nativeUnsuppressed, nativeUnused] = await Promise.all([
+      nativeLint(unsuppressed.cwd),
+      nativeLint(unused.cwd),
+    ]);
     expect(unsuppressed.status).toBe(1);
     expect(unsuppressed.stderr).toContain("unused exception site QX-7001");
     expect(nativeUnsuppressed.status).toBe(1);
@@ -1247,12 +1299,6 @@ describe("operation-bound exceptions", () => {
       "forward.ts:7:1: Do not add `then` to an object. [Error/unicorn(no-thenable)]",
     );
 
-    const unused = checkSource(
-      "forward.ts",
-      descriptorSource.replace(descriptorOperation, 'else: { required: ["limit"] }'),
-      [descriptorCase.authorized],
-    );
-    const nativeUnused = nativeLint(unused.cwd);
     expect(unused.status).toBe(1);
     expect(unused.stderr).toContain("Authorized operation changed");
     expect(nativeUnused.status).toBe(1);
@@ -1261,7 +1307,7 @@ describe("operation-bound exceptions", () => {
     );
   });
 
-  it("rejects wrong-origin, replaced and duplicate named callback operations", () => {
+  it.concurrent("rejects wrong-origin, replaced and duplicate named callback operations", async () => {
     const wrongOrigin = clientSource
       .replace('import { Client } from "@modelcontextprotocol/client";\n', "")
       .replace("client: Client", "client: AbortSignal")
@@ -1284,7 +1330,7 @@ describe("operation-bound exceptions", () => {
     expect(copied.stderr).toContain("lint directive is not authorized for this operation");
     expect(replaced.status).toBe(1);
     expect(replaced.stderr).toContain("Authorized operation changed");
-    const nativeWrongOrigin = nativeLint(replaced.cwd);
+    const nativeWrongOrigin = await nativeLint(replaced.cwd);
     expect(nativeWrongOrigin.status, nativeWrongOrigin.stdout + nativeWrongOrigin.stderr).toBe(0);
     expect(duplicate.status).toBe(1);
     expect(duplicate.stderr).toContain("Exception scope is missing or ambiguous");

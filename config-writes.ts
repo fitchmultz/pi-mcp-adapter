@@ -1,4 +1,4 @@
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { McpConfig, ServerEntry, ImportKind } from "./config-types.ts";
 import type { ServerProvenance } from "./types.ts";
 import type { ConfigWritePreview } from "./config-contracts.ts";
@@ -160,19 +160,4 @@ function updateDirectTools(
   }
 
   writeRawConfigObject(filePath, withServersObject(raw, servers));
-}
-
-export function resolveConfiguredOAuthDir(raw: unknown, cwd = process.cwd()): string | undefined {
-  if (raw === undefined || raw === null) {
-    return undefined;
-  }
-  if (typeof raw !== "string") {
-    throw new Error("settings.oauthDir must be a string");
-  }
-
-  const trimmed = raw.trim();
-  if (trimmed === "") {
-    return undefined;
-  }
-  return resolve(cwd, trimmed);
 }

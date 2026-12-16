@@ -1,7 +1,8 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   appendFileSync,
   copyFileSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -12,13 +13,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
+const execFileAsync = promisify(execFile);
 const source = process.cwd();
-const roots: string[] = [];
 const recordSchema = z.record(z.string(), z.unknown());
 const QUALITY_AGGREGATE_TIMEOUT_MS = 30_000;
+let templateRoot = "";
+const roots: string[] = [];
 
 function write(root: string, file: string, content: string): void {
   const destination = join(root, file);
@@ -26,9 +30,8 @@ function write(root: string, file: string, content: string): void {
   writeFileSync(destination, content);
 }
 
-function repository(): string {
-  const root = mkdtempSync(join(tmpdir(), "adapter-policy-"));
-  roots.push(root);
+function buildTemplateRepository(): string {
+  const root = mkdtempSync(join(tmpdir(), "adapter-policy-template-"));
   execFileSync("git", ["init", "-q"], { cwd: root });
   for (const file of [
     ".gitignore",
@@ -62,7 +65,6 @@ function repository(): string {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(source, file), destination);
   }
-  symlinkSync(join(source, "node_modules"), join(root, "node_modules"), "junction");
   write(root, "cli.d.ts", "export declare const version: string;\n");
   write(
     root,
@@ -72,6 +74,17 @@ function repository(): string {
   write(root, "example.ts", "export const value = 1;\n");
   write(root, "quality-exceptions.json", "[]\n");
   write(root, "examples/interactive-visualizer/src/example.ts", "export const value = 1;\n");
+  execFileSync(process.execPath, [resolve("node_modules/oxfmt/bin/oxfmt"), "--write", "."], {
+    cwd: root,
+  });
+  return root;
+}
+
+function repository(): string {
+  const root = mkdtempSync(join(tmpdir(), "adapter-policy-"));
+  roots.push(root);
+  cpSync(templateRoot, root, { recursive: true });
+  symlinkSync(join(source, "node_modules"), join(root, "node_modules"), "junction");
   return root;
 }
 
@@ -85,103 +98,107 @@ function updateJson(
   writeFileSync(path, `${JSON.stringify(update(config), null, 2)}\n`);
 }
 
-function check(root: string) {
-  return spawnSync(process.execPath, [resolve(root, "scripts/check-policy.mjs")], {
-    cwd: root,
-    encoding: "utf8",
-  });
+async function runNode(
+  cwd: string,
+  args: readonly string[],
+): Promise<{ status: number; stdout: string; stderr: string }> {
+  try {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [...args], {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    return { status: 0, stdout, stderr };
+  } catch (error) {
+    const failed = z
+      .object({
+        code: z.number().optional(),
+        stdout: z.string().optional(),
+        stderr: z.string().optional(),
+      })
+      .safeParse(error);
+    return {
+      status: failed.success && failed.data.code !== undefined ? failed.data.code : 1,
+      stdout: failed.success ? (failed.data.stdout ?? "") : "",
+      stderr: failed.success ? (failed.data.stderr ?? "") : "",
+    };
+  }
 }
 
-function lint(root: string, file: string) {
-  return spawnSync(
-    process.execPath,
-    [join(root, "node_modules/oxlint/bin/oxlint"), "--deny-warnings", "--format=agent", file],
-    { cwd: root, encoding: "utf8" },
-  );
+function check(root: string) {
+  return runNode(root, [resolve(root, "scripts/check-policy.mjs")]);
+}
+
+function lint(root: string, files: readonly string[]) {
+  return runNode(root, [
+    join(root, "node_modules/oxlint/bin/oxlint"),
+    "--deny-warnings",
+    "--format=agent",
+    ...files,
+  ]);
 }
 
 function quality(root: string) {
-  return spawnSync(process.execPath, [join(root, "scripts/check.mjs"), "quality"], {
-    cwd: root,
-    encoding: "utf8",
-  });
+  return runNode(root, [join(root, "scripts/check.mjs"), "quality"]);
 }
 
-function formattedRepository(): string {
-  const root = repository();
-  execFileSync(process.execPath, [resolve("node_modules/oxfmt/bin/oxfmt"), "--write", "."], {
-    cwd: root,
-  });
-  return root;
-}
+beforeAll(() => {
+  templateRoot = buildTemplateRepository();
+});
 
-afterEach(() => {
+afterAll(() => {
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
+  }
+  if (templateRoot !== "") {
+    rmSync(templateRoot, { recursive: true, force: true });
+    templateRoot = "";
   }
 });
 
 describe("quality policy", () => {
-  it(
+  it.concurrent(
     "runs the actual quality aggregate on a valid reduced compiler and policy graph",
-    {
-      timeout: QUALITY_AGGREGATE_TIMEOUT_MS,
-    },
-    () => {
-      const result = quality(formattedRepository());
+    { timeout: QUALITY_AGGREGATE_TIMEOUT_MS },
+    async () => {
+      const result = await quality(repository());
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     },
   );
 
-  it.each([
-    ["lint", "debugger;\nexport const value = 1;\n", "no-debugger", "lint"],
-    [
-      "semantic",
-      "export function parse(text: string): string {\n  return JSON.parse(text);\n}\n",
-      "no-unsafe-return",
-      "lint",
-    ],
-    ["compiler", 'export const value: number = "wrong";\n', "TS2322", "typecheck:all"],
-    ["formatter", "export const value=1;\n", "example.ts", "format:check"],
-    [
-      "policy",
-      "export const value = 1;\n",
-      "Unclassified nested quality configuration",
-      "check:policy",
-    ],
-  ])(
-    "propagates a real %s failure through the quality aggregate",
+  it.concurrent(
+    "propagates real lint, semantic, compiler, formatter, and policy failures through the quality aggregate",
     { timeout: QUALITY_AGGREGATE_TIMEOUT_MS },
-    (fault, sourceText, diagnostic, gate) => {
-      const root = formattedRepository();
-      write(root, "example.ts", sourceText);
-      if (fault === "policy") {
-        write(root, ".prettierignore", "example.ts\n");
-      }
-      const result = quality(root);
+    async () => {
+      const root = repository();
+      write(
+        root,
+        "example.ts",
+        'debugger;\nexport const value: number="wrong";\nexport function parse(text: string): string { return JSON.parse(text); }\n',
+      );
+      write(root, ".prettierignore", "unrelated.ts\n");
+      const result = await quality(root);
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
-      expect(`${result.stdout}\n${result.stderr}`).toContain(diagnostic);
-      expect(result.stdout).toContain(`[check] ${gate}: exit 1`);
+      const combined = `${result.stdout}\n${result.stderr}`;
+      expect(combined).toContain("no-debugger");
+      expect(combined).toContain("no-unsafe-return");
+      expect(combined).toContain("TS2322");
+      expect(combined).toContain("example.ts");
+      expect(combined).toContain("Unclassified nested quality configuration");
+      expect(result.stdout).toContain("[check] lint: exit 1");
+      expect(result.stdout).toContain("[check] typecheck:all: exit 1");
+      expect(result.stdout).toContain("[check] build: exit 1");
+      expect(result.stdout).toContain("[check] format:check: exit 1");
+      expect(result.stdout).toContain("[check] check:policy: exit 1");
       expect(result.stdout).toContain("[check] check:directives: exit 0");
-      expect(result.stdout).toContain(`[check] check:policy: exit ${fault === "policy" ? 1 : 0}`);
-      expect(result.stdout).toContain(
-        `[check] typecheck:all: exit ${fault === "compiler" ? 1 : 0}`,
-      );
       expect(result.stdout).toContain("[check] interactive-visualizer: exit 0");
-      expect(result.stdout).toContain(`[check] build: exit ${fault === "compiler" ? 1 : 0}`);
       expect(result.stdout).toContain("[check] declarations: exit 0");
-      expect(result.stdout).toContain(
-        `[check] format:check: exit ${fault === "formatter" ? 1 : 0}`,
-      );
-      expect(result.stdout).toContain(
-        `[check] lint: exit ${fault === "lint" || fault === "semantic" ? 1 : 0}`,
-      );
       expect(result.stdout).toContain("[check] check:cache-schema: exit 0");
       expect(result.stdout).toContain("[check] check:browser: exit 0");
     },
   );
 
-  it("accepts comments in the Oxlint configuration", () => {
+  it.concurrent("accepts comments in the Oxlint configuration", async () => {
     const root = repository();
     const file = ".oxlintrc.json";
     write(
@@ -189,11 +206,11 @@ describe("quality policy", () => {
       file,
       `// Repository lint configuration\n${readFileSync(join(root, file), "utf8")}`,
     );
-    const result = check(root);
+    const result = await check(root);
     expect(result.status, result.stderr).toBe(0);
   });
 
-  it.each([
+  it.concurrent.each([
     [
       "disabled type-aware lint",
       (root: string) => {
@@ -462,54 +479,80 @@ describe("quality policy", () => {
         }),
       "Use tsrs as the only type-aware lint backend",
     ],
-  ])("rejects %s", (_name, mutate, diagnostic) => {
+  ])("rejects %s", async (_name, mutate, diagnostic) => {
     const root = repository();
     mutate(root);
-    const result = check(root);
+    const result = await check(root);
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain(diagnostic);
   });
 
-  it.each(["sampling-handler.ts", "__tests__/runtime/sampling-handler.test.ts"])(
-    "allows the supported native sampling types in %s",
-    (file) => {
-      const root = repository();
+  it.concurrent("allows the supported native sampling types in allowed files", async () => {
+    const root = repository();
+    const files = ["sampling-handler.ts", "__tests__/runtime/sampling-handler.test.ts"];
+    for (const file of files) {
       write(
         root,
         file,
         'import type { CreateMessageRequest, CreateMessageResult, ModelPreferences, SamplingMessage, SamplingMessageContentBlock } from "@modelcontextprotocol/client";\nexport type SamplingBridge = [CreateMessageRequest, CreateMessageResult, ModelPreferences, SamplingMessage, SamplingMessageContentBlock];\n',
       );
-      const result = lint(root, file);
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    },
-  );
+    }
+    const result = await lint(root, files);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+  });
 
-  it.each([
-    ["sampling-handler.ts", "./other.ts", "ModelPreferences"],
-    ["__tests__/runtime/sampling-handler.test.ts", "../../other.ts", "ModelPreferences"],
-    ["sampling-handler.ts", "@modelcontextprotocol/client", "ModelHint"],
-    ["__tests__/runtime/sampling-handler.test.ts", "@modelcontextprotocol/client", "ModelHint"],
-    ["nested/sampling-handler.ts", "@modelcontextprotocol/client", "ModelPreferences"],
-    ["probe.ts", "@modelcontextprotocol/client", "ModelPreferences"],
-  ])("rejects deprecated %s imports from %s named %s", (file, origin, name) => {
+  it.concurrent("rejects deprecated imports outside the narrow sampling allowance", async () => {
     const root = repository();
     write(
       root,
       "other.ts",
       "/** @deprecated Native SDK types only. */\nexport type ModelPreferences = string;\n",
     );
-    write(root, file, `import type { ${name} } from "${origin}";\nexport type Probe = ${name};\n`);
-    const result = lint(root, file);
+    const cases: Array<[string, string, string]> = [
+      ["sampling-handler.ts", "./other.ts", "ModelPreferences"],
+      ["__tests__/runtime/sampling-handler.test.ts", "../../other.ts", "ModelPreferences"],
+      ["nested/sampling-handler.ts", "@modelcontextprotocol/client", "ModelPreferences"],
+      ["probe.ts", "@modelcontextprotocol/client", "ModelPreferences"],
+    ];
+    for (const [file, origin, name] of cases) {
+      write(
+        root,
+        file,
+        `import type { ${name} } from "${origin}";\nexport type Probe = ${name};\n`,
+      );
+    }
+    const result = await lint(
+      root,
+      cases.map(([file]) => file),
+    );
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
-    expect(result.stdout).toContain(`${file}:2:`);
+    for (const [file] of cases) {
+      expect(result.stdout).toContain(`${file}:2:`);
+    }
     expect(result.stdout).toContain("typescript(no-deprecated)");
+
+    const hintRoot = repository();
+    const hintFiles = ["sampling-handler.ts", "__tests__/runtime/sampling-handler.test.ts"];
+    for (const file of hintFiles) {
+      write(
+        hintRoot,
+        file,
+        'import type { ModelHint } from "@modelcontextprotocol/client";\nexport type Probe = ModelHint;\n',
+      );
+    }
+    const hintResult = await lint(hintRoot, hintFiles);
+    expect(hintResult.status, `${hintResult.stdout}\n${hintResult.stderr}`).toBe(1);
+    for (const file of hintFiles) {
+      expect(hintResult.stdout).toContain(`${file}:2:`);
+    }
+    expect(hintResult.stdout).toContain("typescript(no-deprecated)");
   });
 
-  it("counts actual imported compiler members outside configured root globs", () => {
+  it.concurrent("counts actual imported compiler members outside configured root globs", async () => {
     const root = repository();
     write(root, "uncovered/feature.ts", "export const value = 1;\n");
     write(root, "example.ts", 'export { value } from "./uncovered/feature.ts";\n');
-    const result = check(root);
+    const result = await check(root);
     expect(result.status, result.stderr).toBe(0);
   });
 });

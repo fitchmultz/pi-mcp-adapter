@@ -34,7 +34,7 @@ export const isCacheEntry: (entry: unknown) => entry is ServerCacheEntry =
 export function readCacheEnvelope(
   raw: unknown,
 ): { version: number; servers: Record<string, unknown> } | null {
-  if (!isRecord(raw) || (raw.version !== 1 && raw.version !== 2) || !isRecord(raw.servers)) {
+  if (!isRecord(raw) || raw.version !== 2 || !isRecord(raw.servers)) {
     return null;
   }
   return { version: raw.version, servers: raw.servers };
@@ -52,26 +52,6 @@ export function projectMetadataCache(raw: unknown): MetadataCache | null {
     }
   }
   return { version: envelope.version, servers: Object.fromEntries(servers) };
-}
-
-export function restoreCachedTool(tool: CachedTool): McpTool {
-  const { uiResourceUri, uiVisibility, uiStreamMode, ...descriptor } = tool;
-  if (
-    descriptor._meta !== undefined ||
-    (uiResourceUri === undefined && uiVisibility === undefined && uiStreamMode === undefined)
-  ) {
-    return descriptor;
-  }
-  return {
-    ...descriptor,
-    _meta: {
-      ui: {
-        ...(uiResourceUri !== undefined ? { resourceUri: uiResourceUri } : {}),
-        ...(uiVisibility !== undefined ? { visibility: uiVisibility } : {}),
-        ...(uiStreamMode !== undefined ? { "pi-mcp-adapter.streamMode": uiStreamMode } : {}),
-      },
-    },
-  };
 }
 
 export function serializeTools(tools: McpTool[]): CachedTool[] {

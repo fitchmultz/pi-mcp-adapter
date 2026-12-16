@@ -97,9 +97,9 @@ export interface ServerEntry {
   /**
    * OAuth configuration (optional).
    * Eligible browser clients use the shared client metadata document when supported, otherwise dynamic registration.
-   * Set to false to explicitly disable OAuth for this server. Legacy null uses auto-detection.
+   * Set to false to explicitly disable OAuth for this server.
    */
-  oauth?: OAuthConfig | false | null;
+  oauth?: OAuthConfig | false;
   lifecycle?: "keep-alive" | "lazy" | "lazy-keep-alive" | "eager";
   idleTimeout?: number; // minutes, overrides global setting
   requestTimeoutMs?: number; // milliseconds, overrides global request timeout when > 0
@@ -126,8 +126,8 @@ export interface ServerEntry {
   debug?: boolean; // Show server stderr (default: false)
   /** Enable metadata-only JSONL protocol tracing for this server. */
   trace?: boolean;
-  /** Only literal true disables execution; legacy string values remain enabled. */
-  disabled?: boolean | string;
+  /** Set to true to disable execution for this server. */
+  disabled?: boolean;
 }
 
 // Output guard tuning (settings.outputGuard object form)
@@ -205,14 +205,6 @@ export interface McpSettings {
    * instruction when unset.
    */
   authRequiredMessage?: string;
-  /**
-   * Parent of the fitch-mcp-adapter/ legacy OAuth import directory.
-   * Relative paths resolve from the project root (cwd).
-   * FITCH_MCP_OAUTH_DIR overrides the final runtime import path.
-   * Persistent credentials live in the OS credential store. Plaintext files
-   * in the runtime import directory are imported once and removed.
-   */
-  oauthDir?: string;
 }
 
 export type McpConfigErrorSeverity = "error" | "warning";

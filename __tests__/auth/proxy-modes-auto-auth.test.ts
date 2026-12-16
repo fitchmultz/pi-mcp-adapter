@@ -118,7 +118,6 @@ function expectAuthentication(state: McpExtensionState): AbortSignal {
   const onAuthorizationUrl = call[3].onAuthorizationUrl;
   expect(onAuthorizationUrl).toBeTypeOf("function");
   expect(call[3]).toEqual({
-    authStorageOptions: state.authStorageOptions,
     runtime: state.oauthRuntime,
     onAuthorizationUrl,
     signal,
@@ -330,7 +329,7 @@ describe("proxy auto auth", () => {
     const manager = managedConnection(connection);
     const handle = vi.spyOn(manager, "handleUrlElicitationRequired").mockResolvedValue("accept");
     const state = createTestState({
-      config: { settings: {}, mcpServers: { demo: definition } },
+      config: { settings: { toolPrefix: "server" }, mcpServers: { demo: definition } },
       manager,
       toolMetadata: new Map([["demo", searchMetadata]]),
     });
@@ -539,7 +538,7 @@ describe("proxy auto auth", () => {
         return false;
       }
       state.toolMetadata.set(serverName, [
-        { name: "mcp__demo_echo", originalName: "echo", description: "Echo a local argument" },
+        { name: "mcp__demo__echo", originalName: "echo", description: "Echo a local argument" },
       ]);
       return true;
     });
@@ -558,8 +557,8 @@ describe("proxy auto auth", () => {
       manager,
     });
     const [first, second] = await Promise.all([
-      executeCall(state, { toolName: "mcp__demo_echo", args: { text: "one" } }),
-      executeCall(state, { toolName: "mcp__demo_echo", args: { text: "two" } }),
+      executeCall(state, { toolName: "mcp__demo__echo", args: { text: "one" } }),
+      executeCall(state, { toolName: "mcp__demo__echo", args: { text: "two" } }),
     ]);
 
     expect(connect).toHaveBeenCalledTimes(1);

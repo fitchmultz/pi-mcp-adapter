@@ -6,13 +6,7 @@
 
 import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 import { cancelPendingCallback, stopCallbackServer } from "./mcp-callback-server.ts";
-import {
-  getAuthBaseDir,
-  getOAuthState,
-  clearOAuthState,
-  type AuthStorageOptions,
-  type AuthIdentity,
-} from "./mcp-auth.ts";
+import { getOAuthState, clearOAuthState, type AuthIdentity } from "./mcp-auth.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import type { ServerEntry } from "./types.ts";
 import { hasServerUrl } from "./utils.ts";
@@ -33,7 +27,6 @@ export interface AuthenticateOptions {
    */
   runtime: McpOAuthRuntime;
   onAuthorizationUrl?: (authorizationUrl: string) => void | Promise<void>;
-  authStorageOptions?: AuthStorageOptions;
   signal?: AbortSignal;
 }
 
@@ -58,7 +51,6 @@ export type PendingAuth = {
   discovery: AuthDiscovery;
   callbackIssuer: CallbackIssuer;
   request?: OAuthRequest;
-  authStorageOptions: AuthStorageOptions;
   /** Callback state this flow reserved; completing or cancelling it requires the match. */
   callbackState: string;
   /** Cleanup deadline for a flow whose browser never returns. */
@@ -115,8 +107,8 @@ export function getRuntimeState(runtime: McpOAuthRuntime): RuntimeState {
   return state;
 }
 
-export function getPendingAuthKey(serverName: string, options: AuthStorageOptions): string {
-  return JSON.stringify([serverName, getAuthBaseDir(options)]);
+export function getPendingAuthKey(serverName: string): string {
+  return serverName;
 }
 
 export type OAuthRequest = {
@@ -131,13 +123,12 @@ export type OAuthRequest = {
 export function getOAuthRequest(
   serverName: string,
   serverUrl: string,
-  storageBase: string,
   runtime: McpOAuthRuntime,
 ): OAuthRequest | undefined {
   if (runtime.signal.aborted) {
     return undefined;
   }
-  const request = getRuntimeState(runtime).requests.get(JSON.stringify([serverName, storageBase]));
+  const request = getRuntimeState(runtime).requests.get(serverName);
   return request?.serverUrl === serverUrl ? request : undefined;
 }
 
@@ -160,7 +151,6 @@ export function recordOAuthDiscovery(
   binding: {
     serverName: string;
     serverUrl: string;
-    storageBase: string;
     runtime: McpOAuthRuntime;
   },
   discovered: { resourceMetadataUrl?: URL; scope?: string },
@@ -174,14 +164,8 @@ export function recordOAuthDiscovery(
   if (!hasData) {
     return;
   }
-  const key = JSON.stringify([binding.serverName, binding.storageBase]);
-  const previous = getOAuthRequest(
-    binding.serverName,
-    binding.serverUrl,
-    binding.storageBase,
-    binding.runtime,
-  );
-  getRuntimeState(binding.runtime).requests.set(key, {
+  const previous = getOAuthRequest(binding.serverName, binding.serverUrl, binding.runtime);
+  getRuntimeState(binding.runtime).requests.set(binding.serverName, {
     ...previous,
     serverName: binding.serverName,
     serverUrl: binding.serverUrl,
@@ -200,18 +184,8 @@ export function hasUnsatisfiedScope(
   return requiredScope.split(/\s+/).some((token) => token.length > 0 && !granted.has(token));
 }
 
-export function hasPendingAuth(
-  serverName: string,
-  runtime: McpOAuthRuntime,
-  options?: AuthStorageOptions,
-): boolean {
-  const state = getRuntimeState(runtime);
-  if (options) {
-    return state.pendingAuths.has(getPendingAuthKey(serverName, options));
-  }
-  return Array.from(state.pendingAuths.values()).some(
-    (pendingAuth) => pendingAuth.serverName === serverName,
-  );
+export function hasPendingAuth(serverName: string, runtime: McpOAuthRuntime): boolean {
+  return getRuntimeState(runtime).pendingAuths.has(getPendingAuthKey(serverName));
 }
 
 export function hasAnyPendingAuth(runtime: McpOAuthRuntime): boolean {
@@ -224,13 +198,8 @@ export function hasAnyPendingAuth(runtime: McpOAuthRuntime): boolean {
 }
 
 /** The callback state reserved by a server's pending flow, if it has one. */
-export function pendingAuthState(
-  runtime: McpOAuthRuntime,
-  serverName: string,
-  options: AuthStorageOptions = {},
-): string | undefined {
-  return getRuntimeState(runtime).pendingAuths.get(getPendingAuthKey(serverName, options))
-    ?.callbackState;
+export function pendingAuthState(runtime: McpOAuthRuntime, serverName: string): string | undefined {
+  return getRuntimeState(runtime).pendingAuths.get(getPendingAuthKey(serverName))?.callbackState;
 }
 
 /**
@@ -248,11 +217,10 @@ export async function clearPendingAuth(
   runtime: McpOAuthRuntime,
   identity: AuthIdentity,
   oauthState?: string,
-  fallbackStorageOptions: AuthStorageOptions = {},
 ): Promise<void> {
   const state = getRuntimeState(runtime);
   const { serverName } = identity;
-  const key = getPendingAuthKey(serverName, fallbackStorageOptions);
+  const key = getPendingAuthKey(serverName);
   const pendingAuth = state.pendingAuths.get(key);
   const pendingState = pendingAuth?.callbackState;
   const callerState = oauthState ?? "";
@@ -262,37 +230,28 @@ export async function clearPendingAuth(
     clearTimeout(pendingAuth.cleanupTimer);
     pendingAuth.authProvider.deactivate();
     state.pendingAuths.delete(key);
-    await releaseReservedState(
-      identity,
-      pendingState ?? oauthState,
-      pendingAuth.authStorageOptions,
-    );
+    await releaseReservedState(identity, pendingState ?? oauthState);
     return;
   }
-  await releaseReservedState(identity, oauthState, fallbackStorageOptions);
+  await releaseReservedState(identity, oauthState);
 }
 
 /** Drop the reserved callback and any stored state that still matches the released flow. */
 async function releaseReservedState(
   identity: AuthIdentity,
   stateToRelease: string | undefined,
-  authStorageOptions: AuthStorageOptions,
 ): Promise<void> {
   if (stateToRelease === undefined || stateToRelease === "") {
     return;
   }
   cancelPendingCallback(stateToRelease);
-  await clearMatchingStoredState(identity, stateToRelease, authStorageOptions);
+  await clearMatchingStoredState(identity, stateToRelease);
 }
 
-async function clearMatchingStoredState(
-  identity: AuthIdentity,
-  state: string,
-  options: AuthStorageOptions,
-): Promise<void> {
-  const stored = await getOAuthState(identity, options);
+async function clearMatchingStoredState(identity: AuthIdentity, state: string): Promise<void> {
+  const stored = await getOAuthState(identity);
   if (stored === state) {
-    await clearOAuthState(identity, options);
+    await clearOAuthState(identity);
   }
 }
 
@@ -350,7 +309,7 @@ export async function shutdownOAuth(runtime: McpOAuthRuntime): Promise<void> {
   }
   const results = await Promise.allSettled(
     Array.from(state.pendingAuths.values(), (pendingAuth) =>
-      clearPendingAuth(runtime, pendingAuth, undefined, pendingAuth.authStorageOptions),
+      clearPendingAuth(runtime, pendingAuth),
     ),
   );
   const failures: unknown[] = [];

@@ -13,6 +13,10 @@ on:
         description: Maintained fork commit resolved for this run; blank resolves main
         type: string
         default: ""
+      fork-artifact:
+        description: Prepared fork package artifact from this workflow run; blank builds/caches fork
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -22,18 +26,120 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify pull request scope
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files="$(git diff --name-only "$BASE_SHA" HEAD)"
+          if [[ -z "$files" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          while IFS= read -r file; do
+            if [[ "$file" == "docs/quality-exceptions.md" ]]; then
+              echo "code=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ ! "$file" =~ ^((README|CHANGELOG|OAUTH|AGENTS)\.md|docs/.+\.md|examples/[^/]+/README\.md)$ ]]; then
+              echo "code=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done <<< "$files"
+          echo "code=false" >> "$GITHUB_OUTPUT"
+
   resolve:
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     uses: fitchmultz/.github/.github/workflows/resolve-hosts.yml@main
     with:
       official-version: ${{ inputs.official-version }}
       fork-ref: ${{ inputs.fork-ref }}
 
-  compatibility:
-    needs: resolve
-    if: ${{ !cancelled() }}
-    name: compatibility / compatibility
+  prepare-fork:
+    needs: [changes, resolve]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && inputs.fork-artifact == '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
+    env:
+      npm_config_cache: ${{ github.workspace }}/.npm-cache
+    steps:
+      - name: Require resolved latest hosts
+        env:
+          RESOLVE: ${{ needs.resolve.result }}
+        run: test "$RESOLVE" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fitchmultz/.github
+          ref: ${{ needs.resolve.outputs.automation-ref }}
+          path: automation
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: fork
+        with:
+          repository: fitchmultz/pi
+          ref: ${{ needs.resolve.outputs.fork-ref }}
+          path: fork
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: fork-cache
+        with:
+          path: ${{ runner.temp }}/fork-package
+          key: pi-fork-${{ runner.os }}-${{ runner.arch }}-${{ steps.fork.outputs.commit }}-${{ needs.resolve.outputs.automation-ref }}-${{ hashFiles('fork/package-lock.json') }}
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: steps.fork-cache.outputs.cache-hit != 'true'
+        with:
+          node-version: "24"
+          check-latest: true
+          package-manager-cache: false
+      - name: Use the reviewed npm version
+        if: steps.fork-cache.outputs.cache-hit != 'true'
+        run: |
+          PM="$(jq -er .packageManager automation/package.json)"
+          npm install --global "$PM"
+      - name: Build fork once
+        id: fork-build
+        if: steps.fork-cache.outputs.cache-hit != 'true'
+        working-directory: fork
+        env:
+          FORK_REF: ${{ steps.fork.outputs.commit }}
+          PI_OFFLINE: "1"
+        run: |
+          npm ci --ignore-scripts
+          npm run hydrate:model-data
+          git diff --exit-code
+          npm run build:offline
+          node ../automation/scripts/pack-fork.mjs . "$RUNNER_TEMP/fork-package" "$FORK_REF"
+          git diff --exit-code
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-fork-host-${{ needs.resolve.outputs.fork-ref }}
+          path: ${{ runner.temp }}/fork-package
+          if-no-files-found: error
+          retention-days: 1
+
+  compat-official:
+    needs: [changes, resolve]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+    name: compatibility / official
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       npm_config_cache: ${{ github.workspace }}/.npm-cache
     steps:
@@ -56,10 +162,6 @@ jobs:
           node-version: "24"
           check-latest: true
           package-manager-cache: false
-      - name: Use the reviewed npm version
-        run: |
-          PM="$(jq -er .packageManager automation/package.json)"
-          npm install --global "$PM"
       - name: Configure backup DNS resolvers
         if: runner.os == 'Linux'
         shell: bash
@@ -70,68 +172,178 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y fd-find ripgrep
           sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: fork
-        with:
-          repository: fitchmultz/pi
-          ref: ${{ needs.resolve.outputs.fork-ref }}
-          path: fork
-          persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: fork-cache
-        with:
-          path: ${{ runner.temp }}/fork-package
-          key: pi-fork-${{ runner.os }}-${{ runner.arch }}-${{ steps.fork.outputs.commit }}-${{ needs.resolve.outputs.automation-ref }}-${{ hashFiles('fork/package-lock.json') }}
-      - name: Build fork once
-        id: fork-build
-        if: steps.fork-cache.outputs.cache-hit != 'true'
-        working-directory: fork
-        env:
-          FORK_REF: ${{ steps.fork.outputs.commit }}
-          PI_OFFLINE: "1"
-        run: |
-          npm ci --ignore-scripts
-          npm run hydrate:model-data
-          git diff --exit-code
-          npm run build:offline
-          node ../automation/scripts/pack-fork.mjs . "$RUNNER_TEMP/fork-package" "$FORK_REF"
-          git diff --exit-code
       - name: Use the extension npm version
         id: extension-npm
         run: |
           PM="$(jq -er .packageManager extension/package.json)"
           npm install --global "$PM"
       - name: Qualify official Pi
-        if: ${{ !cancelled() && (steps.fork-cache.outputs.cache-hit == 'true' || steps.fork-build.outcome == 'success') && steps.extension-npm.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.extension-npm.outcome == 'success' }}
         env:
           version: ${{ needs.resolve.outputs.official-version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           node automation/scripts/qualify.mjs --repo pi-mcp-adapter --source "$GITHUB_WORKSPACE/extension" \
             --host official --target "$version" --output "$RUNNER_TEMP/official-evidence"
-      - name: Qualify fork Pi
-        if: ${{ !cancelled() && (steps.fork-cache.outputs.cache-hit == 'true' || steps.fork-build.outcome == 'success') && steps.extension-npm.outcome == 'success' }}
-        env:
-          PI_COMPAT_FORK_REF: ${{ steps.fork.outputs.commit }}
-        run: |
-          node automation/scripts/qualify.mjs --repo pi-mcp-adapter --source "$GITHUB_WORKSPACE/extension" \
-            --host fork --target "$RUNNER_TEMP/fork-package" --output "$RUNNER_TEMP/fork-evidence"
-      - name: Retain qualification evidence
+      - name: Retain official qualification evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: host-qualification
-          path: |
-            ${{ runner.temp }}/official-evidence
-            ${{ runner.temp }}/fork-evidence
+          name: host-qualification-official
+          path: ${{ runner.temp }}/official-evidence
           if-no-files-found: error
           retention-days: 3
+
+  compat-fork:
+    needs: [changes, resolve, prepare-fork]
+    if: >-
+      ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.resolve.result == 'success' &&
+      (inputs.fork-artifact != '' || needs.prepare-fork.result == 'success') }}
+    name: compatibility / fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      npm_config_cache: ${{ github.workspace }}/.npm-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fitchmultz/.github
+          ref: ${{ needs.resolve.outputs.automation-ref }}
+          path: automation
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: extension
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.fork-artifact || format('ci-fork-host-{0}', needs.resolve.outputs.fork-ref) }}
+          path: ${{ runner.temp }}/fork-package
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          check-latest: true
+          package-manager-cache: false
+      - name: Configure backup DNS resolvers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash automation/scripts/setup-linux-dns.sh
+      - name: Install native TUI prerequisites
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.sources
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y fd-find ripgrep
+          sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
+      - name: Use the extension npm version
+        id: extension-npm
+        run: |
+          PM="$(jq -er .packageManager extension/package.json)"
+          npm install --global "$PM"
+      - name: Qualify fork Pi
+        if: ${{ !cancelled() && steps.extension-npm.outcome == 'success' }}
+        env:
+          PI_COMPAT_FORK_REF: ${{ needs.resolve.outputs.fork-ref }}
+        run: |
+          node automation/scripts/qualify.mjs --repo pi-mcp-adapter --source "$GITHUB_WORKSPACE/extension" \
+            --host fork --target "$RUNNER_TEMP/fork-package" --output "$RUNNER_TEMP/fork-evidence"
+      - name: Retain fork qualification evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: host-qualification-fork
+          path: ${{ runner.temp }}/fork-evidence
+          if-no-files-found: error
+          retention-days: 3
+
+  compatibility:
+    needs: [changes, resolve, prepare-fork, compat-official, compat-fork]
+    if: ${{ !cancelled() }}
+    name: compatibility / compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all compatibility lanes
+        id: gate
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          RESOLVE: ${{ needs.resolve.result }}
+          PREPARE_FORK: ${{ needs.prepare-fork.result }}
+          FORK_ARTIFACT: ${{ inputs.fork-artifact }}
+          OFFICIAL: ${{ needs.compat-official.result }}
+          FORK: ${{ needs.compat-fork.result }}
+        run: |
+          test "$CHANGES" = success
+          if [[ "$CODE" != "true" ]]; then
+            echo "Docs-only pull request: host compatibility lanes skipped."
+            exit 0
+          fi
+          test "$RESOLVE" = success
+          if [[ -z "$FORK_ARTIFACT" ]]; then
+            test "$PREPARE_FORK" = success
+          else
+            test "$PREPARE_FORK" = skipped
+          fi
+          test "$OFFICIAL" = success
+          test "$FORK" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: >-
+          ${{ !cancelled() && steps.gate.outcome == 'success' &&
+          github.event_name == 'pull_request' && needs.changes.outputs.code == 'true' &&
+          inputs.fork-artifact == '' }}
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Record the qualified pull request tree and resolved hosts
+        id: receipt
+        if: >-
+          ${{ !cancelled() && steps.gate.outcome == 'success' &&
+          github.event_name == 'pull_request' && needs.changes.outputs.code == 'true' &&
+          inputs.fork-artifact == '' }}
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          OFFICIAL_VERSION: ${{ needs.resolve.outputs.official-version }}
+          FORK_REF: ${{ needs.resolve.outputs.fork-ref }}
+          AUTOMATION_REF: ${{ needs.resolve.outputs.automation-ref }}
+        run: |
+          TESTED_SHA="$(git rev-parse HEAD)"
+          TESTED_TREE="$(git rev-parse 'HEAD^{tree}')"
+          jq -n \
+            --arg testedSha "$TESTED_SHA" \
+            --arg testedTree "$TESTED_TREE" \
+            --arg prHead "$PR_HEAD" \
+            --arg prBase "$PR_BASE" \
+            --arg officialVersion "$OFFICIAL_VERSION" \
+            --arg forkRef "$FORK_REF" \
+            --arg automationRef "$AUTOMATION_REF" \
+            '{
+              testedSha: $testedSha,
+              testedTree: $testedTree,
+              prHead: $prHead,
+              prBase: $prBase,
+              officialVersion: $officialVersion,
+              forkRef: $forkRef,
+              automationRef: $automationRef,
+              lanes: [
+                { os: "ubuntu-latest", host: "official", node: "24" },
+                { os: "ubuntu-latest", host: "fork", node: "24" }
+              ],
+              extra: {}
+            }' > qualification-receipt.json
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() && steps.receipt.outcome == 'success' }}
+        with:
+          name: qualification-receipt
+          path: qualification-receipt.json
+          if-no-files-found: error
+          retention-days: 14
 
   extras:
     defaults:
       run:
         working-directory: extension
-    needs: resolve
+    needs: [changes, resolve]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -139,8 +351,14 @@ jobs:
       - name: Require resolved latest hosts
         working-directory: ${{ github.workspace }}
         env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
           RESOLVE: ${{ needs.resolve.result }}
-        run: test "$RESOLVE" = success
+        run: |
+          test "$CHANGES" = success
+          if [[ "$CODE" == "true" ]]; then
+            test "$RESOLVE" = success
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: extension
@@ -159,6 +377,7 @@ jobs:
           npm install --global "$PM"
       - name: Lockfiles resolve only from the public npm registry
         id: lockfiles
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
         run: |
           failed=0
           for lock in package-lock.json examples/interactive-visualizer/package-lock.json; do
@@ -167,8 +386,11 @@ jobs:
           exit "$failed"
       - name: Install extension
         id: install
-        if: ${{ !cancelled() && steps.lockfiles.outcome != 'skipped' }}
+        if: ${{ !cancelled() && (needs.changes.outputs.code != 'true' || steps.lockfiles.outcome != 'skipped') }}
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Docs-only formatting check
+        if: ${{ !cancelled() && needs.changes.outputs.code != 'true' && steps.install.outcome == 'success' }}
+        run: npm run format:check
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: fitchmultz/.github
@@ -176,7 +398,7 @@ jobs:
           path: automation
           persist-credentials: false
         id: automation
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && steps.install.outcome == 'success' }}
       - name: Select the same latest official graph for extras
         id: host
         if: ${{ !cancelled() && steps.automation.outcome == 'success' }}
@@ -188,7 +410,7 @@ jobs:
             --source "$PWD" --directory "$RUNNER_TEMP/extras-host" --version "$OFFICIAL_VERSION"
       - name: Install interactive visualizer
         id: example-install
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && steps.install.outcome == 'success' }}
         run: npm ci --prefix examples/interactive-visualizer --ignore-scripts --no-audit --no-fund
       - name: Build interactive visualizer
         id: example-build
@@ -211,7 +433,7 @@ jobs:
           npm install --omit=dev --no-audit --no-fund "$RUNNER_TEMP"/fitchmultz-pi-mcp-adapter-*.tgz
           node "$GITHUB_WORKSPACE/extension/scripts/check-consumer-types.mjs" "$PWD/node_modules/@fitchmultz/pi-mcp-adapter"
       - name: Retain compatibility evidence
-        if: always()
+        if: ${{ always() && needs.changes.outputs.code == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: extras-host
@@ -220,9 +442,9 @@ jobs:
             ${{ runner.temp }}/extras-host/package-lock.json
           if-no-files-found: error
           retention-days: 3
-      - name: Interactive visualizer
+      - name: Host-independent and visualizer tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.example-build.outcome == 'success' }}
-        run: npm exec -- vitest run __tests__/interactive-visualizer-*.test.ts
+        run: npm run test:vitest:extras
       - name: Protocol conformance
         if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: npm run test:conformance

@@ -27,9 +27,17 @@ describe("mcp-panel include/exclude tools", () => {
       configHash: computeServerHash(config.mcpServers.docs),
       cachedAt: Date.now(),
       tools: [
-        { name: "search", description: "Search docs" },
-        { name: "app_only", _meta: { ui: { visibility: ["app"] } } },
-        { name: "excluded" },
+        {
+          name: "search",
+          description: "Search docs",
+          inputSchema: { type: "object" as const },
+        },
+        {
+          name: "app_only",
+          inputSchema: { type: "object" as const },
+          _meta: { ui: { visibility: ["app"] } },
+        },
+        { name: "excluded", inputSchema: { type: "object" as const } },
       ],
       resources: [
         { name: "guide", uri: "docs://guide" },
@@ -48,7 +56,7 @@ describe("mcp-panel include/exclude tools", () => {
         getConnectionStatus: () => "connected",
         refreshCacheAfterReconnect: () => ({
           ...entry,
-          tools: [...entry.tools, { name: "details" }],
+          tools: [...entry.tools, { name: "details", inputSchema: { type: "object" as const } }],
         }),
       },
       tui: { requestRender: noop },
@@ -74,19 +82,26 @@ describe("mcp-panel include/exclude tools", () => {
     panel.dispose();
   });
 
-  it("omits resources disabled by policy and preserves legacy cache visibility", () => {
+  it("omits resources disabled by policy and respects cache tool visibility", () => {
     const config = {
       mcpServers: { docs: { command: "node", exposeResources: false } },
     } satisfies McpConfig;
     const panel = createMcpPanel({
       config,
       cache: {
-        version: 1,
+        version: 2,
         servers: {
           docs: {
             configHash: computeServerHash(config.mcpServers.docs),
             cachedAt: Date.now(),
-            tools: [{ name: "search" }, { name: "app_only", uiVisibility: ["app"] }],
+            tools: [
+              { name: "search", inputSchema: { type: "object" } },
+              {
+                name: "app_only",
+                inputSchema: { type: "object" },
+                _meta: { ui: { visibility: ["app"] } },
+              },
+            ],
             resources: [{ name: "guide", uri: "docs://guide" }],
           },
         },
@@ -122,14 +137,14 @@ describe("mcp-panel include/exclude tools", () => {
     } satisfies McpConfig;
 
     const cache: MetadataCache = {
-      version: 1,
+      version: 2,
       servers: {
         figma: {
           configHash: computeServerHash(config.mcpServers.figma),
           cachedAt: Date.now(),
           tools: [
-            { name: "get_screenshot", description: "Screenshot" },
-            { name: "get_nodes", description: "Nodes" },
+            { name: "get_screenshot", description: "Screenshot", inputSchema: { type: "object" } },
+            { name: "get_nodes", description: "Nodes", inputSchema: { type: "object" } },
           ],
           resources: [{ name: "figjam", uri: "ui://figjam", description: "FigJam" }],
         },
@@ -179,14 +194,14 @@ describe("mcp-panel include/exclude tools", () => {
     } satisfies McpConfig;
 
     const cache: MetadataCache = {
-      version: 1,
+      version: 2,
       servers: {
         figma: {
           configHash: computeServerHash(config.mcpServers.figma),
           cachedAt: Date.now(),
           tools: [
-            { name: "get_screenshot", description: "Screenshot" },
-            { name: "get_nodes", description: "Nodes" },
+            { name: "get_screenshot", description: "Screenshot", inputSchema: { type: "object" } },
+            { name: "get_nodes", description: "Nodes", inputSchema: { type: "object" } },
           ],
           resources: [{ name: "figjam", uri: "ui://figjam", description: "FigJam" }],
         },

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createRequire, registerHooks, syncBuiltinESMExports } from "node:module";
 import childProcess from "node:child_process";
@@ -66,7 +66,7 @@ const operations = [
   ["write", () => auth.saveAuthEntry({ serverName: server, serverUrl: url }, entry)],
   ["remove", () => auth.removeAuthEntry({ serverName: server, serverUrl: url })],
 ];
-const legacy = auth.getAuthEntryFilePath(server);
+const legacyDir = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp-oauth");
 const genericStatus =
   "OAuth credential store unavailable. Configure or unlock the OS credential store and retry.";
 const androidMessage = /Android\/Termux.*@napi-rs\/keyring.*native binding.*supported platform/i;
@@ -151,7 +151,7 @@ if (mode === "working") {
   assert.deepEqual(await auth.inspectAuthForUrl({ serverName: server, serverUrl: url }), {
     status: "absent",
   });
-  assert.equal(fs.existsSync(dirname(legacy)), false);
+  assert.equal(fs.existsSync(legacyDir), false);
   const require = createRequire(join(home, "package.json"));
   /** @type {unknown} */
   const binding = require("@napi-rs/keyring-android-arm64");
@@ -162,27 +162,9 @@ if (mode === "working") {
   receipt.nonAndroidRuntimeFailure = await checkFailures(binding.failure);
 } else {
   receipt.emptyStore = await checkFailures();
-  assert.equal(fs.existsSync(dirname(legacy)), false);
-  // A sentinel proves unavailable storage neither imports nor deletes legacy data.
-  fs.mkdirSync(dirname(legacy), { recursive: true });
-  const sentinel = "not credentials; must never be read, imported, replaced or removed";
-  fs.writeFileSync(legacy, sentinel);
-  const read = fs.readFileSync;
-  fs.readFileSync = new Proxy(read, {
-    apply(target, receiver, args) {
-      /** @type {unknown} */
-      const path = args[0];
-      assert.notEqual(String(path), legacy, "unavailable store must not read legacy credentials");
-      /** @type {unknown} */
-      const result = Reflect.apply(target, receiver, args);
-      return result;
-    },
-  });
-  syncBuiltinESMExports();
+  assert.equal(fs.existsSync(legacyDir), false);
   receipt.unavailable = await checkFailures();
-  assert.equal(read(legacy, "utf8"), sentinel);
-  assert.deepEqual(fs.readdirSync(dirname(legacy)), ["tokens.json"]);
-  assert.deepEqual(fs.readdirSync(auth.getAuthBaseDir()), [legacy.split("/").at(-2)]);
+  assert.equal(fs.existsSync(legacyDir), false);
 }
 receipt.passed = true;
 console.log(JSON.stringify(receipt));

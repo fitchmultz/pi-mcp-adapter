@@ -79,7 +79,10 @@ describe("canonical tool catalog", () => {
 
   it("retains distinct identities even when their legacy aliases collide", () => {
     const metadata = buildToolMetadata({
-      tools: [{ name: "find.item" }, { name: "find_item" }],
+      tools: [
+        { name: "find.item", inputSchema: { type: "object" } },
+        { name: "find_item", inputSchema: { type: "object" } },
+      ],
       resources: [
         { name: "Guide", uri: "docs://one" },
         { name: "Guide", uri: "docs://two" },
@@ -139,13 +142,33 @@ describe("canonical tool catalog", () => {
 
   it("applies visibility and configured filters identically to live, cached and pinned tools", async () => {
     const tools = [
-      { name: "visible" },
-      { name: "app_only", _meta: { ui: { visibility: ["app"] } } },
-      { name: "invalid", _meta: { ui: { visibility: ["model", "unknown"] } } },
-      { name: "empty", _meta: { ui: { visibility: [] } } },
-      { name: "malformed", _meta: { ui: { visibility: "model" } } },
-      { name: "both", _meta: { ui: { visibility: ["model", "app"] } } },
-      { name: "excluded" },
+      { name: "visible", inputSchema: { type: "object" as const } },
+      {
+        name: "app_only",
+        inputSchema: { type: "object" as const },
+        _meta: { ui: { visibility: ["app"] } },
+      },
+      {
+        name: "invalid",
+        inputSchema: { type: "object" as const },
+        _meta: { ui: { visibility: ["model", "unknown"] } },
+      },
+      {
+        name: "empty",
+        inputSchema: { type: "object" as const },
+        _meta: { ui: { visibility: [] } },
+      },
+      {
+        name: "malformed",
+        inputSchema: { type: "object" as const },
+        _meta: { ui: { visibility: "model" } },
+      },
+      {
+        name: "both",
+        inputSchema: { type: "object" as const },
+        _meta: { ui: { visibility: ["model", "app"] } },
+      },
+      { name: "excluded", inputSchema: { type: "object" as const } },
     ];
     const definition = { directTools: true, includeTools: ["demo_*"], excludeTools: ["excluded"] };
     const entry = cacheEntry(tools, definition);
@@ -164,47 +187,13 @@ describe("canonical tool catalog", () => {
     });
     expect(rankToolMatches(state, "app only invalid empty malformed")).toEqual([]);
     const config = { mcpServers: { demo: definition } };
-    const cache = { version: 1, servers: { demo: entry } };
+    const cache = { version: 2 as const, servers: { demo: entry } };
     expect(
       (await resolvePinnedTools(config, cache, "server")).map((tool) => tool.originalName),
     ).toEqual(["visible", "both"]);
     expect(await resolvePinnedTools(config, cache, "server", ["demo/app_only"])).toEqual([]);
     definition.directTools = false;
     expect(await resolvePinnedTools(config, cache, "server", ["demo/visible"])).toHaveLength(1);
-  });
-
-  it("reconstructs old flattened UI cache records without exposing app-only tools", async () => {
-    const definition: ServerEntry = { directTools: true };
-    const entry: ServerCacheEntry = {
-      ...cacheEntry([], definition),
-      tools: [
-        {
-          name: "legacy",
-          uiResourceUri: "ui://legacy",
-          uiVisibility: ["model"],
-          uiStreamMode: "eager",
-        },
-        { name: "app_only", uiVisibility: ["app"] },
-        { name: "invalid", uiVisibility: [] },
-        { name: "plain" },
-      ],
-    };
-    const metadata = reconstructToolMetadata("demo", entry, "server", definition);
-    expect(metadata.map((tool) => tool.originalName)).toEqual(["legacy", "plain"]);
-    expect(metadata[0]).toMatchObject({
-      uiResourceUri: "ui://legacy",
-      uiVisibility: ["model"],
-      uiStreamMode: "eager",
-    });
-    expect(
-      (
-        await resolvePinnedTools(
-          { mcpServers: { demo: definition } },
-          { version: 1, servers: { demo: entry } },
-          "server",
-        )
-      ).map((tool) => tool.originalName),
-    ).toEqual(["legacy", "plain"]);
   });
 
   it("keeps resource aliases readable outside tool filters and excludes ui:// app resources", async () => {
@@ -225,7 +214,7 @@ describe("canonical tool catalog", () => {
       { name: "app_bundle", uri: "ui://demo/app.html" },
     ];
     const entry = {
-      ...cacheEntry([{ name: "get_guide" }], definition),
+      ...cacheEntry([{ name: "get_guide", inputSchema: { type: "object" } }], definition),
       resources: serializeResources(resources),
     };
     expect(entry.resources).toEqual(resources);
@@ -266,7 +255,10 @@ describe("canonical tool catalog", () => {
 
   it("finds issue listing from parameter guidance without changing exact identity lookup", () => {
     const metadata = buildToolMetadata({
-      tools: [descriptor, { name: "get_issue", description: "Get an issue" }],
+      tools: [
+        descriptor,
+        { name: "get_issue", description: "Get an issue", inputSchema: { type: "object" } },
+      ],
       resources: [],
       definition: {},
       serverName: "linear",

@@ -16,7 +16,7 @@ type CatalogState = Pick<McpExtensionState, "config" | "toolMetadata">;
 
 function stateWithTools(tools: ToolMetadata[]): CatalogState {
   return {
-    config: { mcpServers: { demo: {} } },
+    config: { settings: { toolPrefix: "server" }, mcpServers: { demo: {} } },
     toolMetadata: new Map([["demo", tools]]),
   };
 }
@@ -186,7 +186,10 @@ describe("search ranking", () => {
 
   it("ranks same-server fuzzy suggestions and drops noise", () => {
     const state: CatalogState = {
-      config: { mcpServers: { datadog: { command: "datadog" } } },
+      config: {
+        settings: { toolPrefix: "server" },
+        mcpServers: { datadog: { command: "datadog" } },
+      },
       toolMetadata: new Map([
         [
           "datadog",
@@ -220,7 +223,7 @@ describe("search ranking", () => {
 
   it("falls back to token ranking for reordered names", () => {
     const state: CatalogState = {
-      config: { mcpServers: { gh: { command: "gh" } } },
+      config: { settings: { toolPrefix: "server" }, mcpServers: { gh: { command: "gh" } } },
       toolMetadata: new Map([
         [
           "gh",
@@ -257,7 +260,7 @@ describe("search ranking", () => {
     const server = "very-long-descriptive-server";
     const prefix = "very_long_descriptive_server";
     const longPrefix: CatalogState = {
-      config: { mcpServers: { [server]: { command: "demo" } } },
+      config: { settings: { toolPrefix: "server" }, mcpServers: { [server]: { command: "demo" } } },
       toolMetadata: new Map([[server, [tool(`${prefix}_foo`, "Foo", "foo")]]]),
     };
     expect(rankSuggestions(longPrefix, `${prefix}_bar`, 5)).toEqual([]);

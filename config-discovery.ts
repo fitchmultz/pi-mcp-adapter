@@ -48,7 +48,7 @@ function readStaticServerNames(filePath: string): string[] {
     if (!isConfigObject(parsed)) {
       return [];
     }
-    const rawServers = parsed.mcpServers ?? parsed["mcp-servers"];
+    const rawServers = parsed.mcpServers;
     return isConfigObject(rawServers) ? Object.keys(rawServers) : [];
   } catch {
     return [];

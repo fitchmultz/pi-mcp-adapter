@@ -102,26 +102,24 @@ it("advertises a flat action schema without redundant allOf and enforces cross-f
   }
 });
 
-it("prepares stored v5 calls without advertising the old precedence schema", () => {
-  expect(prepareGatewayArguments({})).toEqual({ action: "status" });
-  expect(prepareGatewayArguments({ search: "issues", server: "demo" })).toEqual({
-    action: "search",
-    query: "issues",
-    server: "demo",
-  });
-  expect(prepareGatewayArguments({ describe: "demo_find" })).toEqual({
-    action: "describe",
-    tool: "demo_find",
-  });
-  expect(prepareGatewayArguments({ tool: "demo_find", args: '{"query":"q"}' })).toEqual({
+it("prepares explicit gateway actions and rejects omitted or unknown actions", () => {
+  expect(() => prepareGatewayArguments({})).toThrow("Unknown MCP action: undefined");
+  expect(() => prepareGatewayArguments({ search: "issues", server: "demo" })).toThrow(
+    "Unknown MCP action: undefined",
+  );
+  expect(() => prepareGatewayArguments({ describe: "demo_find" })).toThrow(
+    "Unknown MCP action: undefined",
+  );
+  expect(
+    prepareGatewayArguments({ action: "call", tool: "demo_find", args: '{"query":"q"}' }),
+  ).toEqual({
     action: "call",
     tool: "demo_find",
     args: { query: "q" },
   });
-  expect(prepareGatewayArguments({ connect: "demo" })).toEqual({
-    action: "connect",
-    server: "demo",
-  });
+  expect(() => prepareGatewayArguments({ connect: "demo" })).toThrow(
+    "Unknown MCP action: undefined",
+  );
   expect(() => prepareGatewayArguments({ action: "read-resource", server: "demo" })).toThrow("uri");
   expect(() => prepareGatewayArguments({ action: "get-prompt", server: "demo" })).toThrow("prompt");
   expect(() => prepareGatewayArguments({ action: "get-prompt", prompt: "brief" })).toThrow(
@@ -140,8 +138,12 @@ it("prepares stored v5 calls without advertising the old precedence schema", () 
     prompt: "brief",
     args: { topic: "mcp" },
   });
-  expect(() => prepareGatewayArguments({ tool: "demo", args: "[]" })).toThrow("JSON object");
-  expect(() => prepareGatewayArguments({ tool: "demo", args: "null" })).toThrow("JSON object");
+  expect(() => prepareGatewayArguments({ action: "call", tool: "demo", args: "[]" })).toThrow(
+    "JSON object",
+  );
+  expect(() => prepareGatewayArguments({ action: "call", tool: "demo", args: "null" })).toThrow(
+    "JSON object",
+  );
   expect(prepareGatewayArguments({ action: "search", query: "issues", args: null })).toEqual({
     action: "search",
     query: "issues",

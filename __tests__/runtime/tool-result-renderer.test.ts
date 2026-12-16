@@ -46,6 +46,7 @@ const longCallArguments = {
 describe("MCP tool call renderer", () => {
   it("shows proxy tool calls with parsed JSON arguments", () => {
     const display = formatMcpProxyToolCallLines({
+      action: "call",
       tool: "cf-portal_list_worker_tail_events",
       server: "cf-portal",
       args: JSON.stringify({ accountId: "abc", scriptName: "worker" }),
@@ -59,6 +60,7 @@ describe("MCP tool call renderer", () => {
 
   it("shows proxy tool calls with native object arguments", () => {
     const display = formatMcpProxyToolCallLines({
+      action: "call",
       tool: "cf-portal_list_worker_tail_events",
       args: { accountId: "abc", limit: 10 },
     });
@@ -70,14 +72,20 @@ describe("MCP tool call renderer", () => {
   });
 
   it("shows proxy discovery operations", () => {
-    expect(formatMcpProxyToolCallLines({ search: "tail events", server: "cf-portal" })).toEqual([
-      "mcp search tail events @ cf-portal",
-    ]);
-    expect(formatMcpProxyToolCallLines({ connect: "cf-portal" })).toEqual([
+    expect(
+      formatMcpProxyToolCallLines({
+        action: "search",
+        query: "tail events",
+        server: "cf-portal",
+      }),
+    ).toEqual(["mcp search tail events @ cf-portal"]);
+    expect(formatMcpProxyToolCallLines({ action: "connect", server: "cf-portal" })).toEqual([
       "mcp connect cf-portal",
     ]);
-    expect(formatMcpProxyToolCallLines({ server: "cf-portal" })).toEqual(["mcp list cf-portal"]);
-    expect(formatMcpProxyToolCallLines({})).toEqual(["mcp status"]);
+    expect(formatMcpProxyToolCallLines({ action: "list", server: "cf-portal" })).toEqual([
+      "mcp list cf-portal",
+    ]);
+    expect(formatMcpProxyToolCallLines({ action: "status" })).toEqual(["mcp status"]);
   });
 
   it("renders ui-messages with execution precedence", () => {
@@ -110,7 +118,7 @@ describe("MCP collapsed tool call arguments", () => {
       title: "mcp call linear_save_issue @ linear",
       render: () =>
         renderMcpProxyToolCall(
-          { tool: "linear_save_issue", server: "linear", args: longCallArguments },
+          { action: "call", tool: "linear_save_issue", server: "linear", args: longCallArguments },
           plainTheme,
           collapsedCard,
         ),
@@ -158,7 +166,11 @@ describe("MCP collapsed tool call arguments", () => {
   it("shows collapsed arguments whole when they fit in the rows of a collapsed preview", () => {
     const output = rows(
       renderMcpProxyToolCall(
-        { tool: "check_task", args: { taskId: "task-1", wait: true, timeout: 30 } },
+        {
+          action: "call",
+          tool: "check_task",
+          args: { taskId: "task-1", wait: true, timeout: 30 },
+        },
         plainTheme,
         collapsedCard,
       ),
@@ -476,7 +488,7 @@ describe("MCP tool result renderer", () => {
 
 describe("MCP tool call renderers without a theme", () => {
   it("renders proxy calls without a theme", () => {
-    const output = renderMcpProxyToolCall({ tool: "test_tool", server: "demo" })
+    const output = renderMcpProxyToolCall({ action: "call", tool: "test_tool", server: "demo" })
       .render(80)
       .join("\n");
     expect(output).toContain("mcp call test_tool @ demo");

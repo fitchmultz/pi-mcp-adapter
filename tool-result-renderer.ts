@@ -23,9 +23,6 @@ export interface McpProxyToolCallInput {
   tool?: string;
   prompt?: string;
   args?: string | object;
-  connect?: string;
-  describe?: string;
-  search?: string;
   query?: string;
   uri?: string;
   ref?: string;
@@ -239,35 +236,7 @@ export function formatMcpProxyToolCallLines(
   if (hasText(args.action)) {
     return actionCallLines(args, maxInputChars, args.action);
   }
-  if (hasText(args.tool)) {
-    const target = hasText(args.server) ? `${args.tool} @ ${args.server}` : args.tool;
-    const lines = [`mcp call ${target}`];
-    if (args.args !== undefined && args.args !== "") {
-      lines.push(formatJsonish(args.args, maxInputChars));
-    }
-    return lines;
-  }
-  return legacyActionLines(args);
-}
-
-function legacyActionLines(args: McpProxyToolCallInput): string[] {
-  if (hasText(args.connect)) {
-    return [`mcp connect ${args.connect}`];
-  }
-  if (hasText(args.describe)) {
-    return [`mcp describe ${args.describe}`];
-  }
-  if (hasText(args.search)) {
-    let line = `mcp search ${args.search}`;
-    if (hasText(args.server)) {
-      line += ` @ ${args.server}`;
-    }
-    if (args.includeSchemas === false) {
-      line += " (schemas hidden)";
-    }
-    return [line];
-  }
-  return hasText(args.server) ? [`mcp list ${args.server}`] : ["mcp status"];
+  return ["mcp"];
 }
 
 export function formatMcpDirectToolCallLines(

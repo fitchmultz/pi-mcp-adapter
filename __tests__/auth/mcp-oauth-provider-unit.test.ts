@@ -2,7 +2,7 @@
  * Tests for mcp-oauth-provider.ts - OAuth provider implementation
  */
 
-import { describe as nodeDescribe, it as nodeIt, before, after } from "node:test";
+import { describe, it, beforeAll, afterAll } from "vitest";
 import assert from "node:assert";
 import { existsSync, rmSync, mkdirSync } from "fs";
 import { join } from "path";
@@ -11,7 +11,6 @@ import { randomBytes } from "crypto";
 
 // Set up isolated temp directory for tests
 const TEST_DIR = join(tmpdir(), `mcp-oauth-test-${randomBytes(4).toString("hex")}`);
-process.env.FITCH_MCP_OAUTH_DIR = TEST_DIR;
 
 import {
   getOAuthCallbackPath,
@@ -20,20 +19,20 @@ import {
   setOAuthCallbackPath,
   setOAuthCallbackPort,
   type McpOAuthConfig,
-} from "./mcp-oauth-provider.ts";
-import { clearAllCredentials, getAuthForUrl, saveAuthEntry } from "./mcp-auth.ts";
+} from "../../mcp-oauth-provider.ts";
+import { clearAllCredentials, getAuthForUrl, saveAuthEntry } from "../../mcp-auth.ts";
 import {
   UnauthorizedError,
   type OAuthClientInformationFull,
   type OAuthTokens,
 } from "@modelcontextprotocol/client";
 
-nodeDescribe("McpOAuthProvider", () => {
+describe("McpOAuthProvider", () => {
   const serverName = "test-server";
   const serverUrl = "https://api.example.com";
   let redirectCaptured: URL | undefined;
 
-  before(() => {
+  beforeAll(() => {
     // Ensure clean state
     try {
       if (existsSync(TEST_DIR)) {
@@ -45,7 +44,7 @@ nodeDescribe("McpOAuthProvider", () => {
     }
   });
 
-  after(() => {
+  afterAll(() => {
     // Clean up temp directory
     try {
       if (existsSync(TEST_DIR)) {
@@ -70,18 +69,18 @@ nodeDescribe("McpOAuthProvider", () => {
     });
   }
 
-  nodeDescribe("redirectUrl", () => {
-    nodeIt("should return the correct redirect URL", () => {
+  describe("redirectUrl", () => {
+    it("should return the correct redirect URL", () => {
       const provider = createProvider();
       assert.strictEqual(provider.redirectUrl, "http://localhost:19876/callback");
     });
 
-    nodeIt("should use a configured redirect URI", () => {
+    it("should use a configured redirect URI", () => {
       const provider = createProvider({ redirectUri: "http://localhost:3118/slack/callback" });
       assert.strictEqual(provider.redirectUrl, "http://localhost:3118/slack/callback");
     });
 
-    nodeIt("should snapshot generated redirect URI at construction", () => {
+    it("should snapshot generated redirect URI at construction", () => {
       const originalPort = getOAuthCallbackPort();
       const originalPath = getOAuthCallbackPath();
       setOAuthCallbackPort(41234);
@@ -103,8 +102,8 @@ nodeDescribe("McpOAuthProvider", () => {
     });
   });
 
-  nodeDescribe("clientMetadata", () => {
-    nodeIt("should return correct metadata for public client", () => {
+  describe("clientMetadata", () => {
+    it("should return correct metadata for public client", () => {
       const provider = createProvider();
       const metadata = provider.clientMetadata;
 
@@ -116,14 +115,14 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(metadata.token_endpoint_auth_method, "none");
     });
 
-    nodeIt("should return correct metadata for confidential client", () => {
+    it("should return correct metadata for confidential client", () => {
       const provider = createProvider({ clientSecret: "secret" });
       const metadata = provider.clientMetadata;
 
       assert.strictEqual(metadata.token_endpoint_auth_method, "client_secret_post");
     });
 
-    nodeIt("should use configured redirect URI and client metadata", () => {
+    it("should use configured redirect URI and client metadata", () => {
       const provider = createProvider({
         redirectUri: "http://localhost:3118/slack/callback",
         clientName: "Slack MCP",
@@ -136,7 +135,7 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(metadata.client_uri, "https://example.com/slack-mcp");
     });
 
-    nodeIt("should use configured client name for client_credentials", () => {
+    it("should use configured client name for client_credentials", () => {
       const provider = createProvider({
         grantType: "client_credentials",
         clientName: "Service MCP",
@@ -149,8 +148,8 @@ nodeDescribe("McpOAuthProvider", () => {
     });
   });
 
-  nodeDescribe("clientInformation", () => {
-    nodeIt("should return config clientId when provided", async () => {
+  describe("clientInformation", () => {
+    it("should return config clientId when provided", async () => {
       const provider = createProvider({ clientId: "config-client", clientSecret: "config-secret" });
       const info = await provider.clientInformation();
 
@@ -158,7 +157,7 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(info.client_secret, "config-secret");
     });
 
-    nodeIt("should return stored client info when no config", async () => {
+    it("should return stored client info when no config", async () => {
       const provider = createProvider();
 
       // Save client info directly
@@ -180,7 +179,7 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(info.client_secret, "stored-secret");
     });
 
-    nodeIt("should return undefined when URL doesn't match", async () => {
+    it("should return undefined when URL doesn't match", async () => {
       await clearAllCredentials({ serverName, serverUrl });
       const provider = createProvider();
 
@@ -200,7 +199,7 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(info, undefined);
     });
 
-    nodeIt("should return undefined when client secret expired", async () => {
+    it("should return undefined when client secret expired", async () => {
       const provider = createProvider();
 
       // Save client info with expired secret
@@ -220,70 +219,61 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(info, undefined);
     });
 
-    nodeIt(
-      "should not serve a config-pre-registered stub when no config clientId is present",
-      async () => {
-        // Stub written by the config-clientId path of saveClientInformation
-        // (SEP-2352 stamp-and-resave): {clientId, issuer} with the marker.
-        const provider = createProvider();
-        await saveAuthEntry(
-          { serverName, serverUrl },
-          {
-            clientInfo: {
-              clientId: "config-client",
-              issuer: "https://auth.example.com",
-              configPreRegistered: true,
-            },
-            serverUrl,
+    it("should not serve a config-pre-registered stub when no config clientId is present", async () => {
+      // Stub written by the config-clientId path of saveClientInformation
+      // (SEP-2352 stamp-and-resave): {clientId, issuer} with the marker.
+      const provider = createProvider();
+      await saveAuthEntry(
+        { serverName, serverUrl },
+        {
+          clientInfo: {
+            clientId: "config-client",
+            issuer: "https://auth.example.com",
+            configPreRegistered: true,
           },
-        );
+          serverUrl,
+        },
+      );
 
-        assert.strictEqual(await provider.clientInformation(), undefined);
-      },
-    );
+      assert.strictEqual(await provider.clientInformation(), undefined);
+    });
 
-    nodeIt(
-      "should not serve a legacy unmarked {clientId, issuer} stub when no config clientId is present",
-      async () => {
-        const provider = createProvider();
-        await saveAuthEntry(
-          { serverName, serverUrl },
-          {
-            clientInfo: {
-              clientId: "config-client",
-              issuer: "https://auth.example.com",
-            },
-            serverUrl,
+    it("should not serve a legacy unmarked {clientId, issuer} stub when no config clientId is present", async () => {
+      const provider = createProvider();
+      await saveAuthEntry(
+        { serverName, serverUrl },
+        {
+          clientInfo: {
+            clientId: "config-client",
+            issuer: "https://auth.example.com",
           },
-        );
+          serverUrl,
+        },
+      );
 
-        assert.strictEqual(await provider.clientInformation(), undefined);
-      },
-    );
+      assert.strictEqual(await provider.clientInformation(), undefined);
+    });
 
-    nodeIt(
-      "should still serve a dynamically-registered public client (no secret) with registration metadata",
-      async () => {
-        const provider = createProvider();
-        await saveAuthEntry(
-          { serverName, serverUrl },
-          {
-            clientInfo: {
-              clientId: "public-client",
-              clientIdIssuedAt: Math.floor(Date.now() / 1000),
-              redirectUris: ["http://localhost:19876/callback"],
-            },
-            serverUrl,
+    it("should still serve a dynamically-registered public client (no secret) with registration metadata", async () => {
+      const provider = createProvider();
+      await saveAuthEntry(
+        { serverName, serverUrl },
+        {
+          clientInfo: {
+            clientId: "public-client",
+            clientIdIssuedAt: Math.floor(Date.now() / 1000),
+            redirectUris: ["http://localhost:19876/callback"],
           },
-        );
+          serverUrl,
+        },
+      );
 
-        const info = await provider.clientInformation();
-        assert.strictEqual(info?.client_id, "public-client");
-        assert.strictEqual(info.client_secret, undefined);
-      },
-    );
+      const info = await provider.clientInformation();
+      assert.strictEqual(info?.client_id, "public-client");
+      assert.strictEqual(info.client_secret, undefined);
+    });
 
-    nodeIt("should prefer config over stored", async () => {
+    it("should prefer config over stored", async () => {
       const provider = createProvider({ clientId: "config-client" });
 
       // Save different client info
@@ -303,8 +293,8 @@ nodeDescribe("McpOAuthProvider", () => {
     });
   });
 
-  nodeDescribe("saveClientInformation", () => {
-    nodeIt("should save client information", async () => {
+  describe("saveClientInformation", () => {
+    it("should save client information", async () => {
       const provider = createProvider();
       const futureTime = Math.floor(Date.now() / 1000) + 3600;
       const info: OAuthClientInformationFull = {
@@ -326,67 +316,61 @@ nodeDescribe("McpOAuthProvider", () => {
       );
     });
 
-    nodeIt(
-      "should save the current redirect URL when registration omits redirect_uris",
-      async () => {
-        const provider = new McpOAuthProvider({
-          serverName: "redirect-fallback",
+    it("should save the current redirect URL when registration omits redirect_uris", async () => {
+      const provider = new McpOAuthProvider({
+        serverName: "redirect-fallback",
+        serverUrl,
+        config: { redirectUri: "http://localhost:3118/custom" },
+        callbacks: {
+          onRedirect() {
+            throw new Error("Unexpected authorization redirect");
+          },
+        },
+      });
+
+      await provider.saveClientInformation({
+        client_id: "fallback-client",
+        client_secret: "fallback-secret",
+      });
+
+      assert.deepStrictEqual(
+        (await getAuthForUrl({ serverName: "redirect-fallback", serverUrl }))?.clientInfo
+          ?.redirectUris,
+        ["http://localhost:3118/custom"],
+      );
+    });
+
+    it("should return stored dynamic client info even when redirect URIs are stale", async () => {
+      const provider = new McpOAuthProvider({
+        serverName: "stale-redirect-client",
+        serverUrl,
+        config: { redirectUri: "http://localhost:3118/current" },
+        callbacks: {
+          onRedirect() {
+            throw new Error("Unexpected authorization redirect");
+          },
+        },
+      });
+      await saveAuthEntry(
+        { serverName: "stale-redirect-client", serverUrl },
+        {
+          clientInfo: {
+            clientId: "stored-client",
+            clientSecret: "stored-secret",
+            redirectUris: ["http://localhost:19876/callback"],
+          },
           serverUrl,
-          config: { redirectUri: "http://localhost:3118/custom" },
-          callbacks: {
-            onRedirect() {
-              throw new Error("Unexpected authorization redirect");
-            },
-          },
-        });
+        },
+      );
 
-        await provider.saveClientInformation({
-          client_id: "fallback-client",
-          client_secret: "fallback-secret",
-        });
-
-        assert.deepStrictEqual(
-          (await getAuthForUrl({ serverName: "redirect-fallback", serverUrl }))?.clientInfo
-            ?.redirectUris,
-          ["http://localhost:3118/custom"],
-        );
-      },
-    );
-
-    nodeIt(
-      "should return stored dynamic client info even when redirect URIs are stale",
-      async () => {
-        const provider = new McpOAuthProvider({
-          serverName: "stale-redirect-client",
-          serverUrl,
-          config: { redirectUri: "http://localhost:3118/current" },
-          callbacks: {
-            onRedirect() {
-              throw new Error("Unexpected authorization redirect");
-            },
-          },
-        });
-        await saveAuthEntry(
-          { serverName: "stale-redirect-client", serverUrl },
-          {
-            clientInfo: {
-              clientId: "stored-client",
-              clientSecret: "stored-secret",
-              redirectUris: ["http://localhost:19876/callback"],
-            },
-            serverUrl,
-          },
-        );
-
-        const info = await provider.clientInformation();
-        assert.strictEqual(info?.client_id, "stored-client");
-        assert.strictEqual(info.client_secret, "stored-secret");
-      },
-    );
+      const info = await provider.clientInformation();
+      assert.strictEqual(info?.client_id, "stored-client");
+      assert.strictEqual(info.client_secret, "stored-secret");
+    });
   });
 
-  nodeDescribe("tokens / saveTokens", () => {
-    nodeIt("should save and retrieve tokens", async () => {
+  describe("tokens / saveTokens", () => {
+    it("should save and retrieve tokens", async () => {
       const provider = createProvider();
       const tokens: OAuthTokens = {
         access_token: "access-123",
@@ -404,7 +388,7 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(stored.scope, "read write");
     });
 
-    nodeIt("should calculate expires_in from stored expiresAt", async () => {
+    it("should calculate expires_in from stored expiresAt", async () => {
       const provider = createProvider();
 
       await provider.saveTokens({
@@ -419,7 +403,7 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.ok(stored.expires_in <= 3600);
     });
 
-    nodeIt("should return undefined when URL doesn't match", async () => {
+    it("should return undefined when URL doesn't match", async () => {
       await clearAllCredentials({ serverName, serverUrl });
       const provider = createProvider();
 
@@ -438,41 +422,38 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(stored, undefined);
     });
 
-    nodeIt(
-      "should preserve stored refreshToken and scope when a same-issuer refresh omits them",
-      async () => {
-        await clearAllCredentials({ serverName, serverUrl });
-        const provider = createProvider();
+    it("should preserve stored refreshToken and scope when a same-issuer refresh omits them", async () => {
+      await clearAllCredentials({ serverName, serverUrl });
+      const provider = createProvider();
 
-        await provider.saveTokens(
-          {
-            access_token: "access-1",
-            token_type: "Bearer",
-            refresh_token: "refresh-1",
-            expires_in: 3600,
-            scope: "read write",
-          },
-          { issuer: "https://auth.example.com" },
-        );
+      await provider.saveTokens(
+        {
+          access_token: "access-1",
+          token_type: "Bearer",
+          refresh_token: "refresh-1",
+          expires_in: 3600,
+          scope: "read write",
+        },
+        { issuer: "https://auth.example.com" },
+      );
 
-        await provider.saveTokens(
-          {
-            access_token: "access-2",
-            token_type: "Bearer",
-            expires_in: 3600,
-          },
-          { issuer: "https://auth.example.com" },
-        );
+      await provider.saveTokens(
+        {
+          access_token: "access-2",
+          token_type: "Bearer",
+          expires_in: 3600,
+        },
+        { issuer: "https://auth.example.com" },
+      );
 
-        const stored = (await getAuthForUrl({ serverName, serverUrl }))?.tokens;
-        assert.strictEqual(stored?.accessToken, "access-2");
-        assert.strictEqual(stored.refreshToken, "refresh-1");
-        assert.strictEqual(stored.scope, "read write");
-        assert.strictEqual(stored.issuer, "https://auth.example.com");
-      },
-    );
+      const stored = (await getAuthForUrl({ serverName, serverUrl }))?.tokens;
+      assert.strictEqual(stored?.accessToken, "access-2");
+      assert.strictEqual(stored.refreshToken, "refresh-1");
+      assert.strictEqual(stored.scope, "read write");
+      assert.strictEqual(stored.issuer, "https://auth.example.com");
+    });
 
-    nodeIt("should not preserve refreshToken across a different issuer", async () => {
+    it("should not preserve refreshToken across a different issuer", async () => {
       await clearAllCredentials({ serverName, serverUrl });
       const provider = createProvider();
 
@@ -502,8 +483,8 @@ nodeDescribe("McpOAuthProvider", () => {
     });
   });
 
-  nodeDescribe("redirectToAuthorization", () => {
-    nodeIt("should call onRedirect with URL when a flow is in progress", async () => {
+  describe("redirectToAuthorization", () => {
+    it("should call onRedirect with URL when a flow is in progress", async () => {
       const provider = new McpOAuthProvider({
         serverName: "redirect-with-state",
         serverUrl,
@@ -513,7 +494,6 @@ nodeDescribe("McpOAuthProvider", () => {
             redirectCaptured = url;
           },
         },
-        storageOptions: {},
         runtimeSignal: undefined,
         initialState: "state-abc",
       });
@@ -524,7 +504,7 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(redirectCaptured, testUrl);
     });
 
-    nodeIt("should throw UnauthorizedError when no flow is in progress", async () => {
+    it("should throw UnauthorizedError when no flow is in progress", async () => {
       const provider = new McpOAuthProvider({
         serverName: "redirect-no-state",
         serverUrl,
@@ -543,40 +523,37 @@ nodeDescribe("McpOAuthProvider", () => {
       );
     });
 
-    nodeIt(
-      "should ignore OAuth state saved for a different server URL before redirecting",
-      async () => {
-        let redirected = false;
-        const provider = new McpOAuthProvider({
-          serverName: "redirect-url-bound",
-          serverUrl,
-          config: {},
-          callbacks: {
-            onRedirect: async () => {
-              redirected = true;
-            },
+    it("should ignore OAuth state saved for a different server URL before redirecting", async () => {
+      let redirected = false;
+      const provider = new McpOAuthProvider({
+        serverName: "redirect-url-bound",
+        serverUrl,
+        config: {},
+        callbacks: {
+          onRedirect: async () => {
+            redirected = true;
           },
-        });
-        await saveAuthEntry(
-          { serverName: "redirect-url-bound", serverUrl: "https://different.example.com" },
-          {
-            oauthState: "stale-state",
-            serverUrl: "https://different.example.com",
-          },
-        );
+        },
+      });
+      await saveAuthEntry(
+        { serverName: "redirect-url-bound", serverUrl: "https://different.example.com" },
+        {
+          oauthState: "stale-state",
+          serverUrl: "https://different.example.com",
+        },
+      );
 
-        await assert.rejects(
-          async () => provider.redirectToAuthorization(new URL("https://example.com/auth")),
-          (err: unknown) =>
-            err instanceof UnauthorizedError && /Re-authentication required/.test(err.message),
-        );
-        assert.strictEqual(redirected, false);
-      },
-    );
+      await assert.rejects(
+        async () => provider.redirectToAuthorization(new URL("https://example.com/auth")),
+        (err: unknown) =>
+          err instanceof UnauthorizedError && /Re-authentication required/.test(err.message),
+      );
+      assert.strictEqual(redirected, false);
+    });
   });
 
-  nodeDescribe("codeVerifier / saveCodeVerifier", () => {
-    nodeIt("should save and retrieve code verifier", async () => {
+  describe("codeVerifier / saveCodeVerifier", () => {
+    it("should save and retrieve code verifier", async () => {
       const provider = new McpOAuthProvider({
         serverName: "code-verifier-test",
         serverUrl,
@@ -598,7 +575,7 @@ nodeDescribe("McpOAuthProvider", () => {
       );
     });
 
-    nodeIt("should throw when no code verifier", async () => {
+    it("should throw when no code verifier", async () => {
       const provider = new McpOAuthProvider({
         serverName: "code-verifier-throw",
         serverUrl,
@@ -613,7 +590,7 @@ nodeDescribe("McpOAuthProvider", () => {
       await assert.rejects(async () => provider.codeVerifier(), /No code verifier saved/);
     });
 
-    nodeIt("should ignore code verifiers saved for a different server URL", async () => {
+    it("should ignore code verifiers saved for a different server URL", async () => {
       const provider = new McpOAuthProvider({
         serverName: "code-verifier-url-bound",
         serverUrl,
@@ -636,8 +613,8 @@ nodeDescribe("McpOAuthProvider", () => {
     });
   });
 
-  nodeDescribe("state / saveState", () => {
-    nodeIt("should save and retrieve state", async () => {
+  describe("state / saveState", () => {
+    it("should save and retrieve state", async () => {
       const provider = new McpOAuthProvider({
         serverName: "state-test-save",
         serverUrl,
@@ -659,7 +636,7 @@ nodeDescribe("McpOAuthProvider", () => {
       );
     });
 
-    nodeIt("should throw UnauthorizedError when no state is saved", async () => {
+    it("should throw UnauthorizedError when no state is saved", async () => {
       const provider = new McpOAuthProvider({
         serverName: "state-test-throw",
         serverUrl,
@@ -678,7 +655,7 @@ nodeDescribe("McpOAuthProvider", () => {
       );
     });
 
-    nodeIt("should ignore OAuth state saved for a different server URL", async () => {
+    it("should ignore OAuth state saved for a different server URL", async () => {
       const provider = new McpOAuthProvider({
         serverName: "state-url-bound",
         serverUrl,
@@ -705,8 +682,8 @@ nodeDescribe("McpOAuthProvider", () => {
     });
   });
 
-  nodeDescribe("invalidateCredentials", () => {
-    nodeIt("should remove all credentials when type is 'all'", async () => {
+  describe("invalidateCredentials", () => {
+    it("should remove all credentials when type is 'all'", async () => {
       const provider = createProvider();
 
       await provider.saveTokens({
@@ -725,7 +702,7 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(await provider.clientInformation(), undefined);
     });
 
-    nodeIt("should only remove tokens when type is 'tokens'", async () => {
+    it("should only remove tokens when type is 'tokens'", async () => {
       const provider = createProvider();
       const futureTime = Math.floor(Date.now() / 1000) + 3600;
 
@@ -748,7 +725,7 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(clientInfo?.client_id, "client");
     });
 
-    nodeIt("should only remove client info when type is 'client'", async () => {
+    it("should only remove client info when type is 'client'", async () => {
       const provider = createProvider();
       const futureTime = Math.floor(Date.now() / 1000) + 3600;
 
@@ -771,36 +748,33 @@ nodeDescribe("McpOAuthProvider", () => {
       assert.strictEqual(await provider.clientInformation(), undefined);
     });
 
-    nodeIt(
-      "should not wipe newer tokens when invalidateCredentials('tokens') runs after another session refreshed",
-      async () => {
-        await clearAllCredentials({ serverName, serverUrl });
-        const staleProvider = createProvider();
-        const freshProvider = createProvider();
+    it("should not wipe newer tokens when invalidateCredentials('tokens') runs after another session refreshed", async () => {
+      await clearAllCredentials({ serverName, serverUrl });
+      const staleProvider = createProvider();
+      const freshProvider = createProvider();
 
-        await staleProvider.saveTokens({
-          access_token: "stale-access",
-          token_type: "Bearer",
-          refresh_token: "stale-refresh",
-          expires_in: 3600,
-        });
-        assert.strictEqual((await staleProvider.tokens())?.access_token, "stale-access");
+      await staleProvider.saveTokens({
+        access_token: "stale-access",
+        token_type: "Bearer",
+        refresh_token: "stale-refresh",
+        expires_in: 3600,
+      });
+      assert.strictEqual((await staleProvider.tokens())?.access_token, "stale-access");
 
-        // Simulate another session rotating tokens in storage before staleProvider invalidates.
-        await freshProvider.saveTokens({
-          access_token: "fresh-access",
-          token_type: "Bearer",
-          refresh_token: "fresh-refresh",
-          expires_in: 3600,
-        });
+      // Simulate another session rotating tokens in storage before staleProvider invalidates.
+      await freshProvider.saveTokens({
+        access_token: "fresh-access",
+        token_type: "Bearer",
+        refresh_token: "fresh-refresh",
+        expires_in: 3600,
+      });
 
-        await staleProvider.invalidateCredentials("tokens");
+      await staleProvider.invalidateCredentials("tokens");
 
-        const stored = (await getAuthForUrl({ serverName, serverUrl }))?.tokens;
-        assert.strictEqual(stored?.accessToken, "fresh-access");
-        assert.strictEqual(stored.refreshToken, "fresh-refresh");
-        assert.strictEqual((await staleProvider.tokens())?.access_token, "fresh-access");
-      },
-    );
+      const stored = (await getAuthForUrl({ serverName, serverUrl }))?.tokens;
+      assert.strictEqual(stored?.accessToken, "fresh-access");
+      assert.strictEqual(stored.refreshToken, "fresh-refresh");
+      assert.strictEqual((await staleProvider.tokens())?.access_token, "fresh-access");
+    });
   });
 });

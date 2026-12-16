@@ -74,7 +74,7 @@ export function updateNativePolicyTracking(
     if (existing !== undefined && entry.disabled !== undefined) {
       policies.set(name, {
         ...existing,
-        enabled: entry.disabled === false,
+        enabled: !entry.disabled,
       });
     }
   }

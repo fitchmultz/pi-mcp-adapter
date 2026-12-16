@@ -131,7 +131,11 @@ describe("proxy and direct tool call parity", () => {
               undefined,
               host.runner.createToolContext("call-id", controller.signal),
             )
-          : executeCall(state, { toolName: "demo_echo", args: {}, signal: controller.signal });
+          : executeCall(state, {
+              toolName: "mcp__demo__echo",
+              args: {},
+              signal: controller.signal,
+            });
       await started.promise;
       controller.abort(new Error("user cancelled auth"));
       const output = await pending;
@@ -151,7 +155,10 @@ describe("proxy and direct tool call parity", () => {
   it("returns the same details from both paths, including details.mcpResult", async () => {
     const proxyFixture = await proxyRuntimeState({ name: "echo", result: MCP_RESULT });
     const directFixture = await proxyRuntimeState({ name: "echo", result: MCP_RESULT });
-    const proxy = await executeCall(proxyFixture.state, { toolName: "demo_echo", args: { x: 1 } });
+    const proxy = await executeCall(proxyFixture.state, {
+      toolName: "mcp__demo__echo",
+      args: { x: 1 },
+    });
     const direct = await createDirectToolExecutor(
       () => directFixture.state,
       () => null,
@@ -194,7 +201,7 @@ describe("proxy and direct tool call parity", () => {
         throw new Error("input schema formatted on the success path");
       },
     });
-    const result = await executeCall(state, { toolName: "demo_echo", args: { x: 1 } });
+    const result = await executeCall(state, { toolName: "mcp__demo__echo", args: { x: 1 } });
     expect(result.details.error).toBeUndefined();
     expect(result.details.mcpResult).toEqual(MCP_RESULT);
   });
@@ -218,7 +225,7 @@ describe("proxy and direct tool call parity", () => {
     assert.ok(tool);
     tool.inputSchema = { type: "object", properties: { timeout: { type: "number" } } };
 
-    const result = await executeCall(state, { toolName: "demo_echo", args: {} });
+    const result = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
     expect(result).toMatchObject({
       isError: true,
       details: { error: "tool_error", mcpResult: upstream },
@@ -252,7 +259,7 @@ describe("proxy and direct tool call parity", () => {
 
     // Invalid arguments fail locally before connect or approval prompt.
     const rejected = await executeCall(state, {
-      toolName: "demo_echo",
+      toolName: "mcp__demo__echo",
       args: { count: "not-a-number" },
     });
     expect(rejected.isError).toBe(true);
@@ -271,7 +278,7 @@ describe("proxy and direct tool call parity", () => {
     state.config.settings = { ...state.config.settings, approveTools: false };
     getConnection.mockReturnValue(connection);
     const ok = await executeCall(state, {
-      toolName: "demo_echo",
+      toolName: "mcp__demo__echo",
       args: { count: "42", verbose: "true", query: "hello" },
     });
     expect(ok.isError).not.toBe(true);
@@ -299,7 +306,7 @@ describe("proxy and direct tool call parity", () => {
     vi.spyOn(connection.client, "callTool").mockRejectedValueOnce(
       new ProtocolError(ProtocolErrorCode.InvalidParams, "Unknown workspace"),
     );
-    const invalidParams = await executeCall(state, { toolName: "demo_echo", args: {} });
+    const invalidParams = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
     expect(invalidParams.isError).toBe(true);
     expect(firstText(invalidParams)).toContain("Unknown workspace");
     expect(firstText(invalidParams)).toContain("Expected parameters:\n  workspace (string)");
@@ -310,7 +317,7 @@ describe("proxy and direct tool call parity", () => {
         "Tool 'echo' has an invalid outputSchema: unsupported $schema dialect",
       ),
     );
-    const invalidOutputSchema = await executeCall(state, { toolName: "demo_echo", args: {} });
+    const invalidOutputSchema = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
     expect(invalidOutputSchema.isError).toBe(true);
     expect(firstText(invalidOutputSchema)).toContain("invalid outputSchema");
     expect(firstText(invalidOutputSchema)).not.toContain("Expected parameters:");
@@ -322,7 +329,7 @@ describe("proxy and direct tool call parity", () => {
         { type: "text", text: 'Missing required parameter: "workspace"' },
       ],
     });
-    const multiBlock = await executeCall(state, { toolName: "demo_echo", args: {} });
+    const multiBlock = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
     expect(multiBlock.isError).toBe(true);
     expect(
       multiBlock.content.map((block) => (block.type === "text" ? block.text : "")).join("\n"),

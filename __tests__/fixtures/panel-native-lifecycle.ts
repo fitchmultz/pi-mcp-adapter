@@ -142,7 +142,7 @@ try {
   const cachedServer = {
     configHash: computeServerHash(definition),
     cachedAt: Date.now(),
-    tools: [{ name: "echo", description: "Echo input" }],
+    tools: [{ name: "echo", description: "Echo input", inputSchema: { type: "object" } }],
     resources: [],
   };
   await writeFile(cachePath, JSON.stringify({ version: 2, servers: { demo: cachedServer } }));

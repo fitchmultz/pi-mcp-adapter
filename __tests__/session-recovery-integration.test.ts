@@ -181,7 +181,7 @@ describe("session recovery — proxy path (proxy-modes.ts executeCall)", () => {
     { kind: "rate-limited", message: "Too Many Requests", hint: false },
   ] as const)("returns $kind from the wire without reconnect or replay", async (test) => {
     const fixture = await recoveryFixture(test.kind);
-    const result = await executeCall(fixture.state, { toolName: "demo_search", args: {} });
+    const result = await executeCall(fixture.state, { toolName: "mcp__demo__search", args: {} });
 
     expect(fixture.toolCallSessionIds).toEqual(["session-1"]);
     expect(fixture.reconnect).not.toHaveBeenCalled();
@@ -203,7 +203,7 @@ describe("session recovery — proxy path (proxy-modes.ts executeCall)", () => {
   ])("$label", async ({ kind }) => {
     const fixture = await recoveryFixture(kind);
     const result = await executeCall(fixture.state, {
-      toolName: "demo_search",
+      toolName: "mcp__demo__search",
       args: { q: "hello" },
       serverOverride: "demo",
     });
@@ -225,7 +225,7 @@ describe("session recovery — proxy path (proxy-modes.ts executeCall)", () => {
   ])("$label", async ({ kind }) => {
     const fixture = await recoveryFixture(kind, true);
     const result = await executeCall(fixture.state, {
-      toolName: "demo_search",
+      toolName: "mcp__demo__search",
       args: {},
       serverOverride: "demo",
     });

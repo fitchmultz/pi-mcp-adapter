@@ -396,7 +396,6 @@ async function fixture(config: SigningFixtureConfig = {}, pair = key()) {
             browser.open();
           },
         },
-        storageOptions: {},
         runtimeSignal: signal,
         initialState: "fixture-state",
       }),

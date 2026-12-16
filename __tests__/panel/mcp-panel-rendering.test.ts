@@ -72,7 +72,7 @@ function createCache(config: McpConfig): MetadataCache {
     throw new Error("Expected atlassian server in panel test config");
   }
   return {
-    version: 1,
+    version: 2,
     servers: {
       atlassian: {
         configHash: computeServerHash(atlassian),
@@ -82,8 +82,9 @@ function createCache(config: McpConfig): MetadataCache {
             name: "search\u0007issues",
             description:
               "Search\r\n\x1b[31m\x9d8;;https://example.invalid/issues\x1b\\issues\x9d8;;\x1b\\\x1b[0m\tby query\u0000now",
+            inputSchema: { type: "object" },
           },
-          { name: "list_projects", description: "List projects" },
+          { name: "list_projects", description: "List projects", inputSchema: { type: "object" } },
         ],
         resources: [],
       },

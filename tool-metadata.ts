@@ -334,8 +334,7 @@ export function undiscoveredServersHint(state: McpExtensionState, server?: strin
 }
 
 /**
- * Match a tool by exact original name or legacy prefixed alias (`<server>_<tool>`,
- * `<short>_<tool>`, `mcp__<server>__<tool>`, `mcp__<server>_<tool>`) without matching
+ * Match a tool by exact original name or its configured prefixed name without matching
  * hyphen-swapped bare typos.
  */
 export function matchesBackwardCompatibleToolName(

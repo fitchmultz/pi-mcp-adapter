@@ -529,7 +529,6 @@ async function fixture(identity: "secret" | "public" | "private" | "private-cimd
             browser.open();
           },
         },
-        storageOptions: {},
         runtimeSignal: runtime.signal,
       }),
     hold: (stage: Stage) => {
@@ -1330,7 +1329,7 @@ async function callHost(
   host: string,
 ) {
   if (host === "proxy") {
-    return executeCall(state, { toolName: `${f.name}_echo`, args: {}, serverOverride: f.name });
+    return executeCall(state, { toolName: "echo", args: {}, serverOverride: f.name });
   }
   const execute = createDirectToolExecutor(
     () => state,

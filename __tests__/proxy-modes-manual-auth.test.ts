@@ -89,7 +89,6 @@ describe("manual OAuth proxy actions", () => {
       "https://api.example.com/mcp",
       state.config.mcpServers.demo,
       {
-        authStorageOptions: state.authStorageOptions,
         runtime: state.oauthRuntime,
         signal: state.owner.signal,
       },
@@ -126,7 +125,6 @@ describe("manual OAuth proxy actions", () => {
       "demo",
       "http://localhost:19876/callback?code=abc&state=state",
       {
-        authStorageOptions: state.authStorageOptions,
         runtime: state.oauthRuntime,
         signal: state.owner.signal,
       },

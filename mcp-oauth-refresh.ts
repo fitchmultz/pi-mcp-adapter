@@ -10,7 +10,6 @@ import {
   getAuthForUrl,
   getAuthStorageRevision,
   type AuthIdentity,
-  type AuthStorageOptions,
   type StoredTokens,
   type TokenSnapshot,
 } from "./mcp-auth.ts";
@@ -248,12 +247,9 @@ export class ProviderTokenCache {
     return target;
   }
 
-  async reload(
-    identity: AuthIdentity,
-    storageOptions: AuthStorageOptions,
-  ): Promise<StoredTokens | undefined> {
+  async reload(identity: AuthIdentity): Promise<StoredTokens | undefined> {
     this.cached = undefined;
-    const tokens = (await getAuthForUrl(identity, storageOptions))?.tokens;
+    const tokens = (await getAuthForUrl(identity))?.tokens;
     if (tokens) {
       this.record(identity, tokens);
     } else {

@@ -14,12 +14,12 @@ function createCache(config: McpConfig): MetadataCache {
     throw new Error("Expected github server in panel test config");
   }
   return {
-    version: 1,
+    version: 2,
     servers: {
       github: {
         configHash: computeServerHash(github),
         cachedAt: Date.now(),
-        tools: [{ name: "search", description: "Search" }],
+        tools: [{ name: "search", description: "Search", inputSchema: { type: "object" } }],
         resources: [],
       },
     },

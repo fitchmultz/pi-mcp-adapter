@@ -28,7 +28,6 @@ import {
   clearTokensIfMatching,
   type AuthEntry,
   type AuthIdentity,
-  type AuthStorageOptions,
   type StoredTokens,
   type StoredClientInfo,
   type TokenSnapshot,
@@ -82,7 +81,6 @@ interface McpOAuthProviderOptions {
   serverUrl: string;
   config: McpOAuthConfig;
   callbacks: McpOAuthCallbacks;
-  storageOptions?: AuthStorageOptions;
   runtimeSignal?: AbortSignal | undefined;
   initialState?: string;
 }
@@ -117,22 +115,12 @@ export class McpOAuthProvider implements OAuthClientProvider {
   private readonly identity: AuthIdentity;
   private readonly config: McpOAuthConfig;
   private readonly callbacks: McpOAuthCallbacks;
-  private readonly storageOptions: AuthStorageOptions;
 
   constructor(options: McpOAuthProviderOptions) {
-    const {
-      serverName,
-      serverUrl,
-      config,
-      callbacks,
-      storageOptions = {},
-      runtimeSignal,
-      initialState,
-    } = options;
+    const { serverName, serverUrl, config, callbacks, runtimeSignal, initialState } = options;
     this.identity = { serverName, serverUrl };
     this.config = config;
     this.callbacks = callbacks;
-    this.storageOptions = storageOptions;
     validateOAuthClientMetadataUrl(config.clientMetadataUrl);
     validateOAuthPrivateKeyJwt(config);
     validateOAuthCrossAppAccess(config);
@@ -193,7 +181,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   async reloadTokensFromStorage(): Promise<StoredTokens | undefined> {
-    return await this.tokenCache.reload(this.identity, this.storageOptions);
+    return await this.tokenCache.reload(this.identity);
   }
 
   deactivate(): void {
@@ -242,7 +230,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
   ): Promise<StoredOAuthClientInformation | undefined> {
     this.throwIfInactive();
     const issuer = context?.issuer ?? this.discoveredIssuer;
-    const stored = await getAuthForUrl(this.identity, this.storageOptions);
+    const stored = await getAuthForUrl(this.identity);
     this.throwIfInactive();
     this.assertStoredIssuerBindings(stored, issuer);
     // Rejected discovery must not become the runtime's issuer binding.
@@ -270,7 +258,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
       if (issuer !== undefined && issuer !== "" && clientInfo.issuer === undefined) {
         clientInfo.issuer = issuer;
         this.flowClientInfo = clientInfo;
-        await updateClientInfo(this.identity, clientInfo, this.storageOptions);
+        await updateClientInfo(this.identity, clientInfo);
       }
       return storedClientInformation(clientInfo);
     }
@@ -316,11 +304,11 @@ export class McpOAuthProvider implements OAuthClientProvider {
       issuer !== "" &&
       (storedClient?.issuer !== issuer || storedClient.configPreRegistered !== true)
     ) {
-      await updateClientInfo(
-        this.identity,
-        { clientId: clientId, issuer, configPreRegistered: true },
-        this.storageOptions,
-      );
+      await updateClientInfo(this.identity, {
+        clientId: clientId,
+        issuer,
+        configPreRegistered: true,
+      });
     }
   }
 
@@ -338,15 +326,11 @@ export class McpOAuthProvider implements OAuthClientProvider {
       this.config.clientId !== "" &&
       info.client_id === this.config.clientId
     ) {
-      await updateClientInfo(
-        this.identity,
-        {
-          clientId: info.client_id,
-          ...(issuer !== undefined ? { issuer } : {}),
-          configPreRegistered: true,
-        },
-        this.storageOptions,
-      );
+      await updateClientInfo(this.identity, {
+        clientId: info.client_id,
+        ...(issuer !== undefined ? { issuer } : {}),
+        configPreRegistered: true,
+      });
       return;
     }
 
@@ -359,7 +343,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
           ?.client_id_metadata_document_supported === true,
     });
     this.flowClientInfo = clientInfo;
-    await updateClientInfo(this.identity, clientInfo, this.storageOptions);
+    await updateClientInfo(this.identity, clientInfo);
   }
 
   private readCachedTokens(
@@ -387,7 +371,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
       return storedTokenInformation(cached);
     }
     // Use getAuthForUrl to validate tokens are for the current server URL.
-    const entry = await getAuthForUrl(this.identity, this.storageOptions);
+    const entry = await getAuthForUrl(this.identity);
     this.lifetimeSignal.throwIfAborted();
     if (!entry?.tokens) {
       this.tokenCache.clearAll();
@@ -396,7 +380,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
     this.assertStoredIssuerBindings(entry, issuer);
     if (issuer !== undefined && issuer !== "" && entry.tokens.issuer === undefined) {
       entry.tokens.issuer = issuer;
-      await updateTokens(this.identity, entry.tokens, this.storageOptions);
+      await updateTokens(this.identity, entry.tokens);
     }
     this.tokenCache.record(this.identity, entry.tokens, { pin: context !== undefined });
     return storedTokenInformation(entry.tokens);
@@ -423,7 +407,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
       grantType === "refresh_token" ||
       (grantType === undefined && !this.isNonInteractive && this.flowState === undefined);
     this.throwIfInactive();
-    const saved = await updateTokens(this.identity, storedTokens, this.storageOptions, {
+    const saved = await updateTokens(this.identity, storedTokens, {
       preserveOnRefresh,
     });
     this.tokenCache.record(this.identity, saved, { clearPin: grantType !== undefined });
@@ -556,23 +540,23 @@ export class McpOAuthProvider implements OAuthClientProvider {
         this.flowIssuerMismatch = false;
         this.flowState = undefined;
         this.tokenCache.clearAll();
-        await clearAllCredentials(this.identity, this.storageOptions);
+        await clearAllCredentials(this.identity);
         break;
       case "client":
         this.flowClientInfo = undefined;
-        await clearClientInfo(this.identity, this.storageOptions);
+        await clearClientInfo(this.identity);
         break;
       case "tokens": {
         const target = this.tokenCache.takeInvalidationTarget();
         if (target) {
-          await clearTokensIfMatching(this.identity, target, this.storageOptions);
+          await clearTokensIfMatching(this.identity, target);
         } else {
-          await clearTokens(this.identity, this.storageOptions);
+          await clearTokens(this.identity);
         }
         break;
       }
       case "verifier":
-        await clearCodeVerifier(this.identity, this.storageOptions);
+        await clearCodeVerifier(this.identity);
         break;
       case "discovery":
         this.clearDiscoveryState();

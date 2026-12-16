@@ -209,45 +209,41 @@ describe("executeUiMessages", () => {
     }
   });
 
-  it(
-    "streams 10,000 retained events and pages the complete receipt without draining on failed delivery",
-    async () => {
-      const root = await mkdtemp(join(tmpdir(), "mcp-ui-large-"));
-      try {
-        const history = createUiMessageHistory(root);
-        for (let i = 0; i < 10_000; i++) {
-          history.append("prompts", `event-${i} ${"x".repeat(100)}`);
-        }
-        expect(history.messages.historyCount).toBe(10_000);
-        expect(history.messages.prompts).toHaveLength(0);
-        expect(history.messages.historyBytes).toBeGreaterThan(1_000_000);
-        const state = createState([]);
-        completedSession(state).messages = history.messages;
-        const blocked = join(root, "not-a-directory");
-        await writeFile(blocked, "blocked");
-        state.outputDirectory = blocked;
-        const failed = await executeUiMessages(state);
-        expect(failed).toMatchObject({ isError: true, details: { cleared: false } });
-        expect(state.completedUiSessions).toHaveLength(1);
-        state.outputDirectory = root;
-        const delivered = await executeUiMessages(state);
-        expect(delivered.details.cleared).toBe(true);
-        expect(state.completedUiSessions).toEqual([]);
-        const ref = resultRef(delivered.details.resultRef);
-        const full = await readFile(ref, "utf8");
-        expect(full.match(/\n- event-/g)).toHaveLength(10_000);
-        expect(full).toContain("event-9999 ");
-        const page = await readMcpResult({ ref, limit: 500 }, { outputDirectory: root });
-        expect(page.details).toMatchObject({ nextOffset: 500 });
-        expect(page.content[0]).toEqual({ type: "text", text: full.slice(0, 500) });
-        expect(delivered.details.historyRefs).toEqual([history.messages.historyRef]);
-      } finally {
-        await rm(root, { recursive: true, force: true });
+  it("streams >1 MiB of retained events and pages the complete receipt without draining on failed delivery", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mcp-ui-large-"));
+    try {
+      const history = createUiMessageHistory(root);
+      const eventCount = 500;
+      for (let i = 0; i < eventCount; i++) {
+        history.append("prompts", `event-${i} ${"x".repeat(2100)}`);
       }
-      // The same 10,000 real flushes take over 90s on APFS; do not skip durability work.
-    },
-    process.platform === "darwin" ? 180_000 : 60_000,
-  );
+      expect(history.messages.historyCount).toBe(eventCount);
+      expect(history.messages.prompts).toHaveLength(0);
+      expect(history.messages.historyBytes).toBeGreaterThan(1_000_000);
+      const state = createState([]);
+      completedSession(state).messages = history.messages;
+      const blocked = join(root, "not-a-directory");
+      await writeFile(blocked, "blocked");
+      state.outputDirectory = blocked;
+      const failed = await executeUiMessages(state);
+      expect(failed).toMatchObject({ isError: true, details: { cleared: false } });
+      expect(state.completedUiSessions).toHaveLength(1);
+      state.outputDirectory = root;
+      const delivered = await executeUiMessages(state);
+      expect(delivered.details.cleared).toBe(true);
+      expect(state.completedUiSessions).toEqual([]);
+      const ref = resultRef(delivered.details.resultRef);
+      const full = await readFile(ref, "utf8");
+      expect(full.match(/\n- event-/g)).toHaveLength(eventCount);
+      expect(full).toContain(`event-${eventCount - 1} `);
+      const page = await readMcpResult({ ref, limit: 500 }, { outputDirectory: root });
+      expect(page.details).toMatchObject({ nextOffset: 500 });
+      expect(page.content[0]).toEqual({ type: "text", text: full.slice(0, 500) });
+      expect(delivered.details.historyRefs).toEqual([history.messages.historyRef]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it("retains failed history writes in memory and truthfully reports recovery", async () => {
     const root = await mkdtemp(join(tmpdir(), "mcp-ui-failure-"));

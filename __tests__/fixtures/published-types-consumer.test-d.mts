@@ -16,7 +16,6 @@ import {
   authenticate,
   completeAuthFromInput,
   createOAuthRuntime,
-  getAuthStorageOptions,
   getMcpDiscoverySummary,
   getServerProvenance,
   loadMcpConfig,
@@ -28,7 +27,6 @@ import {
   type AuthenticateOptions,
   type AuthIdentity,
   type AuthStatus,
-  type AuthStorageOptions,
   type McpOAuthRuntime,
   type ServerConnection,
 } from "@fitchmultz/pi-mcp-adapter/runtime";
@@ -82,9 +80,8 @@ adapter("invalid host");
 // @ts-expect-error The /types export must retain function return types.
 const invalidPrompt: number = extractUiPromptText({ prompt: "hello" });
 const oauthRuntime: McpOAuthRuntime = createOAuthRuntime();
-const authStorage: AuthStorageOptions = getAuthStorageOptions(undefined, "/tmp");
 const authIdentity: AuthIdentity = { serverName: "atlas", serverUrl: "https://example.com/mcp" };
-const authOpts: AuthenticateOptions = { runtime: oauthRuntime, authStorageOptions: authStorage };
+const authOpts: AuthenticateOptions = { runtime: oauthRuntime };
 const oauthSupported: boolean = supportsOAuth({ url: authIdentity.serverUrl });
 const manager: McpServerManager = new McpServerManager("/tmp");
 const checkRuntimeSurface = (_conn?: ServerConnection, _status?: AuthStatus): void => {
@@ -104,7 +101,6 @@ export {
   provenance,
   invalidPrompt,
   oauthRuntime,
-  authStorage,
   authIdentity,
   authOpts,
   oauthSupported,

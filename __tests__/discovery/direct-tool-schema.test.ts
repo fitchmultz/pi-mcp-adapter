@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeDirectToolInputSchema } from "../../utils.ts";
 import { computeServerHash, type MetadataCache } from "../../metadata-cache.ts";
-import type { McpTool } from "../../types.ts";
 import { resolvePinnedTools } from "../fixtures/pinned-tools.ts";
 
 describe("normalizeDirectToolInputSchema", () => {
@@ -35,9 +34,8 @@ describe("normalizeDirectToolInputSchema", () => {
     });
   });
 
-  it("uses an empty object schema when the MCP tool omits inputSchema", () => {
-    const tool: McpTool = { name: "search" };
-    expect(normalizeDirectToolInputSchema(tool.inputSchema)).toEqual({
+  it("uses an empty object schema when inputSchema is omitted", () => {
+    expect(normalizeDirectToolInputSchema(undefined)).toEqual({
       type: "object",
       properties: {},
     });

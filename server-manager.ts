@@ -16,7 +16,6 @@ import {
 import type { ServerSamplingConfig } from "./sampling-handler.ts";
 import type { ServerElicitationConfig } from "./elicitation-handler.ts";
 import type { McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
-import type { AuthStorageOptions } from "./mcp-auth.ts";
 import { normalizeRequestTimeoutMs } from "./utils.ts";
 import type {
   ServerConnection,
@@ -128,6 +127,10 @@ export class McpServerManager {
     this.lifecycle.runtimeSignal = signal;
   }
 
+  setSubscriptionTiming(timing: { relistenBaseDelayMs?: number; stableOpenMs?: number }): void {
+    this.callbacks.setSubscriptionTiming(timing);
+  }
+
   setDefaultRequestTimeoutMs(timeoutMs: number | undefined): void {
     this.factory.defaultRequestTimeoutMs = normalizeRequestTimeoutMs(timeoutMs);
   }
@@ -144,10 +147,6 @@ export class McpServerManager {
       this.factory.traceSettings = settings;
       this.factory.resetTraceWriter();
     }
-  }
-
-  setAuthStorageOptions(options: AuthStorageOptions): void {
-    this.factory.authStorageOptions = options;
   }
 
   setOAuthRuntime(runtime: McpOAuthRuntime): void {

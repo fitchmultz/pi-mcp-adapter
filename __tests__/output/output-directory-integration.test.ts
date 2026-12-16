@@ -131,7 +131,9 @@ describe("factory output directory", () => {
           const text = `${mode}: π\n`.repeat(10_000);
           const result = await adapter.call(
             mode === "direct" ? "mcp__output__echo" : "mcp",
-            mode === "direct" ? { text } : { tool: "mcp__output__echo", args: { text } },
+            mode === "direct"
+              ? { text }
+              : { action: "call", tool: "mcp__output__echo", args: { text } },
           );
           const details = spillDetails
             .extend({ mcpResult: z.object({ fullResultPath: z.string() }) })
@@ -145,7 +147,10 @@ describe("factory output directory", () => {
             }),
           );
         }
-        const resource = await adapter.call("mcp", { tool: "mcp__output__read_large" });
+        const resource = await adapter.call("mcp", {
+          action: "call",
+          tool: "mcp__output__read_large",
+        });
         const resourceDetails = spillDetails.parse(resource.details);
         await check(
           resourceDetails.resultRef,

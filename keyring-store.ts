@@ -35,10 +35,10 @@ export function getAuthLockDir(): string {
   return join(homedir(), ".fitch-mcp-adapter", "locks");
 }
 
-/** One name's legacy source and URL-scoped records share an OS-user lock. */
+/** Each URL-scoped credential account uses its own OS-user SQLite lock. */
 export async function withAuthSecretLock<T>(
   service: string,
-  legacyAccount: string,
+  account: string,
   action: OAuthCredentialStoreError["operation"],
   operation: () => Promise<T>,
 ): Promise<T> {
@@ -46,7 +46,7 @@ export async function withAuthSecretLock<T>(
     // These stores are process-local; they share no keyring records with other processes.
     return await operation();
   }
-  const key = hash("sha256", JSON.stringify([service, legacyAccount]), "hex");
+  const key = hash("sha256", JSON.stringify([service, account]), "hex");
   const lockPath = join(getAuthLockDir(), `${key}.sqlite`);
   const acquisition = { entered: false };
   try {

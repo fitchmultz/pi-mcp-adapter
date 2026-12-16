@@ -10,12 +10,7 @@ import {
   type McpOAuthRuntime,
 } from "./mcp-oauth-runtime.ts";
 import { hasUsableStoredTokens, matchesTokenSnapshot } from "./mcp-oauth-refresh.ts";
-import {
-  getAuthBaseDir,
-  inspectAuthForUrl,
-  type AuthStorageOptions,
-  type TokenSnapshot,
-} from "./mcp-auth.ts";
+import { inspectAuthForUrl, type TokenSnapshot } from "./mcp-auth.ts";
 import {
   type CachedPriorDiscovery,
   type ServerDefinition,
@@ -88,7 +83,6 @@ async function waitForStdioCallbackPort(waiters: Set<() => void>, signal?: Abort
 }
 
 export class ConnectionFactory {
-  authStorageOptions: AuthStorageOptions = {};
   oauthRuntime: McpOAuthRuntime | undefined;
   defaultRequestTimeoutMs: number | undefined;
   traceSettings: McpTraceSettings | undefined;
@@ -132,7 +126,7 @@ export class ConnectionFactory {
 
   private requiredOAuthScope(name: string, serverUrl: string): string | undefined {
     const request = this.oauthRuntime
-      ? getOAuthRequest(name, serverUrl, getAuthBaseDir(this.authStorageOptions), this.oauthRuntime)
+      ? getOAuthRequest(name, serverUrl, this.oauthRuntime)
       : undefined;
     return request?.challenge?.requiredScope ?? request?.discovered?.scope;
   }
@@ -146,10 +140,7 @@ export class ConnectionFactory {
     if (serverUrl === undefined) {
       return false;
     }
-    const status = await inspectAuthForUrl(
-      { serverName: name, serverUrl },
-      this.authStorageOptions,
-    );
+    const status = await inspectAuthForUrl({ serverName: name, serverUrl });
     const tokens = status.status === "present" ? status.entry.tokens : undefined;
     if (
       !tokens ||
@@ -257,12 +248,8 @@ export class ConnectionFactory {
       const implicitOAuth =
         supportsOAuth(definition) &&
         this.oauthRuntime !== undefined &&
-        runtime.getOAuthRequest(
-          name,
-          resolveServerUrl(definition) ?? "",
-          getAuthBaseDir(this.authStorageOptions),
-          this.oauthRuntime,
-        ) !== undefined;
+        runtime.getOAuthRequest(name, resolveServerUrl(definition) ?? "", this.oauthRuntime) !==
+          undefined;
       assertSingleServerTransport(name, definition);
       const setup = new ConnectionSetup(
         { ...options, factory: this, runtime, trace },
@@ -379,7 +366,6 @@ class ConnectionSetup {
       onAuthChallenge: (error) => {
         this.authError = error;
       },
-      authStorageOptions: factory.authStorageOptions,
       oauthRuntime: factory.oauthRuntime,
       lifecycle: factory.lifecycle,
       signal,

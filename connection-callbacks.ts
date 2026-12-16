@@ -82,6 +82,10 @@ export class ConnectionCallbacks {
     this.subscriptions = new ConnectionSubscriptions(lifecycle);
   }
 
+  setSubscriptionTiming(timing: { relistenBaseDelayMs?: number; stableOpenMs?: number }): void {
+    this.subscriptions.setTiming(timing);
+  }
+
   recordStderrTail(name: string, tail: string): void {
     if (tail.length > 0) {
       this.lastStderrByServer.set(name, tail);

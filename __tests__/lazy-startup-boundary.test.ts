@@ -106,7 +106,7 @@ describe("lazy startup boundary (M4)", () => {
       const mod = await import(${JSON.stringify(distEntry)});
       mod.createMcpAdapter()(mockPi);
       const mcpTool = tools.find((tool) => tool.name === "mcp");
-      const prepared = mcpTool?.prepareArguments?.({ tool: "demo_ping", args: '{"ok":true}' });
+      const prepared = mcpTool?.prepareArguments?.({ action: "call", tool: "demo_ping", args: '{"ok":true}' });
       const resolvedFallback = renderers[0]?.("mcp__demo__ping", () => undefined);
       console.log(JSON.stringify({
         loaded,

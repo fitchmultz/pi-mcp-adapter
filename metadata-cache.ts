@@ -39,7 +39,6 @@ import {
   isCacheEntry,
   readCacheEnvelope,
   reconstructPromptMetadata,
-  restoreCachedTool,
   serializePrompts,
   serializeResources,
   serializeResourceTemplates,
@@ -517,11 +516,7 @@ export function computeServerHash(
   );
 }
 
-function matchesServerHash(
-  configHash: string,
-  definition: ServerEntry,
-  allowGlobalLegacy: boolean,
-): boolean {
+function matchesServerHash(configHash: string, definition: ServerEntry): boolean {
   try {
     const identity = serverHashIdentity(definition);
     const defaultCwd = getServerDefaultCwd(definition);
@@ -529,11 +524,7 @@ function matchesServerHash(
     return (
       configHash === currentServerHash(identity, definition, portable ? undefined : defaultCwd) ||
       // Accept the previous cwd-scoped identity in its original workspace until discovery rewrites it.
-      (portable && configHash === currentServerHash(identity, definition, defaultCwd)) ||
-      (allowGlobalLegacy &&
-        isGlobalServerDefinition(definition) &&
-        // Before 8.0.76 the writer omitted both the default cwd and the protocol key.
-        configHash === hashServerIdentity(identity))
+      (portable && configHash === currentServerHash(identity, definition, defaultCwd))
     );
   } catch {
     return false;
@@ -543,7 +534,7 @@ function matchesServerHash(
 function matchesServerCache(
   entry: unknown,
   definition: ServerEntry,
-  { maxAgeMs, allowGlobalLegacy = false }: { maxAgeMs: number; allowGlobalLegacy?: boolean },
+  { maxAgeMs }: { maxAgeMs: number },
 ): boolean {
   if (!isValidatedCacheEntry(entry)) {
     return false;
@@ -552,7 +543,7 @@ function matchesServerCache(
   return (
     age >= 0 &&
     (maxAgeMs <= 0 || age <= maxAgeMs) &&
-    matchesServerHash(entry.configHash, definition, allowGlobalLegacy)
+    matchesServerHash(entry.configHash, definition)
   );
 }
 
@@ -631,7 +622,7 @@ function canMemoizeUsable(entry: ServerCacheEntry, definition: ServerEntry): boo
 }
 
 /**
- * Age-expired metadata and pre-8.0.76 global metadata can seed deferred discovery.
+ * Age-expired v2 metadata can seed deferred discovery.
  * Pins and prior protocol negotiation require a fresh, exact current identity.
  */
 export function isServerCacheUsable(entry: unknown, definition: ServerEntry): boolean {
@@ -639,7 +630,7 @@ export function isServerCacheUsable(entry: unknown, definition: ServerEntry): bo
     return false;
   }
   if (!canMemoizeUsable(entry, definition)) {
-    return matchesServerCache(entry, definition, { maxAgeMs: 0, allowGlobalLegacy: true });
+    return matchesServerCache(entry, definition, { maxAgeMs: 0 });
   }
   const fields = usableDefinitionFields(definition, getServerDefaultCwd(definition));
   const byDef = usableCacheMemo.get(entry);
@@ -647,7 +638,7 @@ export function isServerCacheUsable(entry: unknown, definition: ServerEntry): bo
   if (cached && fieldsEqual(cached.fields, fields)) {
     return cached.usable;
   }
-  const usable = matchesServerCache(entry, definition, { maxAgeMs: 0, allowGlobalLegacy: true });
+  const usable = matchesServerCache(entry, definition, { maxAgeMs: 0 });
   const nextMap = byDef ?? new WeakMap<ServerEntry, UsableCacheMemoEntry>();
   nextMap.set(definition, { fields, usable });
   if (!byDef) {
@@ -795,7 +786,7 @@ export function reconstructToolMetadata(
     return previous.metadata;
   }
   const metadata = buildToolMetadata({
-    tools: entry.tools.filter((tool) => tool.name !== "").map(restoreCachedTool),
+    tools: entry.tools.filter((tool) => tool.name !== ""),
     resources: entry.resources,
     definition,
     serverName,

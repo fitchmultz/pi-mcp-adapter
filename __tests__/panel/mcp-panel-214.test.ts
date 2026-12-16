@@ -67,8 +67,12 @@ function createSampleCache(config: McpConfig): MetadataCache {
       configHash: computeServerHash(docs),
       cachedAt: Date.now(),
       tools: [
-        { name: "search_docs", description: "Search project documentation cleanly" },
-        { name: "get_page", description: "Fetch page body" },
+        {
+          name: "search_docs",
+          description: "Search project documentation cleanly",
+          inputSchema: { type: "object" },
+        },
+        { name: "get_page", description: "Fetch page body", inputSchema: { type: "object" } },
       ],
       resources: [],
     };
@@ -78,7 +82,13 @@ function createSampleCache(config: McpConfig): MetadataCache {
     servers.locked = {
       configHash: computeServerHash(locked),
       cachedAt: Date.now(),
-      tools: [{ name: "hidden_tool", description: "Should not toggle when disabled" }],
+      tools: [
+        {
+          name: "hidden_tool",
+          description: "Should not toggle when disabled",
+          inputSchema: { type: "object" },
+        },
+      ],
       resources: [],
     };
   }

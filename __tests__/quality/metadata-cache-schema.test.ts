@@ -39,8 +39,8 @@ it("checks generated cache schema freshness without rewriting stale output", () 
     writeFileSync(
       generator,
       original.replace(
-        'z.enum(["eager", "stream-first"])',
-        'z.enum(["eager", "stream-first", "future-mode"])',
+        "configHash: z.string(),",
+        "configHash: z.string(),\n  extraSchemaField: z.boolean().optional(),",
       ),
     );
     const stale = check();

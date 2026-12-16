@@ -11,12 +11,7 @@ import {
   shutdownOAuth,
   getOAuthRequest,
 } from "../../mcp-auth-flow.ts";
-import {
-  clearAllCredentials,
-  getAuthForUrl,
-  getAuthBaseDir,
-  updateTokens,
-} from "../../mcp-auth.ts";
+import { clearAllCredentials, getAuthForUrl, updateTokens } from "../../mcp-auth.ts";
 import { McpServerManager } from "../../server-manager.ts";
 import { executeCall } from "../../proxy-modes.ts";
 import { formatToolName, type McpSettings, type ServerEntry } from "../../types.ts";
@@ -75,7 +70,7 @@ function bindRecoveryFixture(
     requestTimeoutMs: 3000,
   };
   const settings: McpSettings = {};
-  const toolName = (tool: string) => formatToolName(tool, name, "server");
+  const toolName = (tool: string) => formatToolName(tool, name, "mcp");
   const state = createTestState({
     manager,
     oauthRuntime: runtime,
@@ -160,7 +155,7 @@ function bindRecoveryFixture(
         ? { ok: false, error: { code: result.details.error } }
         : { ok: true, data: { content: result.content } };
     },
-    request: () => getOAuthRequest(name, definition.url, getAuthBaseDir(), runtime),
+    request: () => getOAuthRequest(name, definition.url, runtime),
     seed: (scope: string | undefined, refresh = false) =>
       updateTokens(
         { serverName: name, serverUrl: definition.url },

@@ -8,7 +8,6 @@ import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ManagedClient } from "./connection-runtime.ts";
 import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 import { recordOAuthDiscovery, supportsOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
-import { getAuthBaseDir, type AuthStorageOptions } from "./mcp-auth.ts";
 import {
   coordinateOAuthRefresh,
   recordProactiveRefreshOutcome,
@@ -34,7 +33,6 @@ type HttpConnectionOptions = {
   legacySse: boolean;
   implicitOAuth: boolean;
   onAuthChallenge: (error: Error) => void;
-  authStorageOptions: AuthStorageOptions;
   oauthRuntime: McpOAuthRuntime | undefined;
   lifecycle: ConnectionLifecycle;
   signal?: AbortSignal | undefined;
@@ -117,7 +115,6 @@ function extractBearerToken(
 class HttpConnection {
   private readonly generation: number;
   private readonly serverUrl: string;
-  private readonly storageBase: string;
   private issuer: string | undefined;
   private lastResourceMetadataUrl: URL | undefined;
   private readonly responseTokens = new WeakMap<Response, string>();
@@ -135,7 +132,6 @@ class HttpConnection {
     this.generation = options.lifecycle.closeGenerations.get(options.serverName) ?? 0;
     // The caller's validated HTTP branch establishes the URL.
     this.serverUrl = resolveServerUrl(options.definition) ?? "";
-    this.storageBase = getAuthBaseDir(options.authStorageOptions);
     const { runtime, definition, client, legacySse } = this.options;
     const requestInit = initialRequestInit;
     const provider = this.createProvider();
@@ -211,7 +207,6 @@ class HttpConnection {
               {
                 serverName,
                 serverUrl: this.serverUrl,
-                storageBase: this.storageBase,
                 runtime: this.options.oauthRuntime,
               },
               this.issuer,
@@ -219,7 +214,6 @@ class HttpConnection {
           }
         },
       },
-      storageOptions: this.options.authStorageOptions,
       runtimeSignal: this.options.oauthRuntime?.signal,
     });
   }
@@ -365,7 +359,6 @@ class HttpConnection {
               {
                 serverName,
                 serverUrl: this.serverUrl,
-                storageBase: this.storageBase,
                 runtime: oauthRuntime,
               },
               {
@@ -424,7 +417,6 @@ class HttpConnection {
         {
           serverName,
           serverUrl: this.serverUrl,
-          storageBase: this.storageBase,
           runtime: oauthRuntime,
         },
         error,
@@ -437,12 +429,7 @@ class HttpConnection {
   private bindChallengeIssuer(): void {
     const { runtime, serverName, oauthRuntime } = this.options;
     if (oauthRuntime !== undefined && this.issuer !== undefined && this.issuer.length > 0) {
-      const request = runtime.getOAuthRequest(
-        serverName,
-        this.serverUrl,
-        this.storageBase,
-        oauthRuntime,
-      );
+      const request = runtime.getOAuthRequest(serverName, this.serverUrl, oauthRuntime);
       if (request && (request.issuer === undefined || request.issuer.length === 0)) {
         request.issuer = this.issuer;
       }

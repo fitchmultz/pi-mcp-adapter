@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import metadataDocument from "../docs/client-metadata.json" with { type: "json" };
-import { clearAllCredentials, getAuthEntryFilePath, saveAuthEntry } from "../mcp-auth.ts";
+import { clearAllCredentials, saveAuthEntry } from "../mcp-auth.ts";
 import {
   getOAuthCallbackPort,
   loopbackRedirectsMatch,
@@ -16,12 +13,6 @@ import { callbackUri, CimdFixture } from "./fixtures/oauth-cimd.ts";
 const browser = vi.hoisted(() => ({ open: vi.fn<(_url: string) => Promise<void>>() }));
 vi.mock("open", () => ({ default: browser.open }));
 const cleanups: Array<() => Promise<void>> = [];
-let authDir: string;
-
-beforeEach(() => {
-  authDir = mkdtempSync(join(tmpdir(), "pi-mcp-cimd-"));
-  vi.stubEnv("FITCH_MCP_OAUTH_DIR", authDir);
-});
 
 afterEach(async () => {
   try {
@@ -31,7 +22,6 @@ afterEach(async () => {
   } finally {
     cleanups.length = 0;
     browser.open.mockReset();
-    rmSync(authDir, { recursive: true, force: true });
     vi.unstubAllEnvs();
   }
 });
@@ -327,15 +317,12 @@ it.each([
   assert(before !== undefined);
   assert(before.clientInfo !== undefined);
   await clearAllCredentials({ serverName: f.name, serverUrl: f.definition.url });
-  const file = getAuthEntryFilePath(f.name);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(
-    file,
-    JSON.stringify({
+  await saveAuthEntry(
+    { serverName: f.name, serverUrl: f.definition.url },
+    {
       ...before,
       clientInfo: { ...before.clientInfo, redirectUris: redirects },
-    }),
-    { mode: 0o600 },
+    },
   );
   await f.restart();
   expect((await f.start()).authorizationUrl).toBeTruthy();

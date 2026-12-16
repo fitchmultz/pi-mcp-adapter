@@ -148,17 +148,9 @@ export function withServersObject(
   raw: Record<string, unknown>,
   servers: Record<string, unknown>,
 ): Record<string, unknown> {
-  const updated: Record<string, unknown> = { ...raw, mcpServers: servers };
-  delete updated["mcp-servers"];
-  return updated;
+  return { ...raw, mcpServers: servers };
 }
 
-export function getServersKey(raw: Record<string, unknown>): "mcpServers" | "mcp-servers" {
-  if (raw.mcpServers !== undefined) {
-    return "mcpServers";
-  }
-  if (raw["mcp-servers"] !== undefined) {
-    return "mcp-servers";
-  }
+export function getServersKey(_raw: Record<string, unknown>): "mcpServers" {
   return "mcpServers";
 }

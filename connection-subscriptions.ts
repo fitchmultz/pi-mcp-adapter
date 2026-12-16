@@ -45,14 +45,30 @@ interface PreparedSubscription {
   timeout: number | undefined;
 }
 
+export interface SubscriptionTiming {
+  readonly relistenBaseDelayMs?: number;
+  readonly stableOpenMs?: number;
+}
+
 export class ConnectionSubscriptions {
   private readonly watchers = new Map<string, SubscriptionWatcher>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly prepared = new WeakMap<ServerConnection, PreparedSubscription>();
   private readonly lifecycle: ConnectionLifecycle;
+  private relistenBaseDelayMs = SUBSCRIPTION_RELISTEN_BASE_DELAY_MS;
+  private stableOpenMs = SUBSCRIPTION_STABLE_OPEN_MS;
 
   constructor(lifecycle: ConnectionLifecycle) {
     this.lifecycle = lifecycle;
+  }
+
+  setTiming(timing: SubscriptionTiming): void {
+    if (timing.relistenBaseDelayMs !== undefined) {
+      this.relistenBaseDelayMs = timing.relistenBaseDelayMs;
+    }
+    if (timing.stableOpenMs !== undefined) {
+      this.stableOpenMs = timing.stableOpenMs;
+    }
   }
 
   clear(): void {
@@ -166,8 +182,7 @@ export class ConnectionSubscriptions {
         if (reason !== "remote") {
           return;
         }
-        const nextAttempt =
-          Date.now() - state.openedAt >= SUBSCRIPTION_STABLE_OPEN_MS ? 0 : state.attempt;
+        const nextAttempt = Date.now() - state.openedAt >= this.stableOpenMs ? 0 : state.attempt;
         this.scheduleRelisten(serverName, connection, subscription.honoredFilter, {
           ...state,
           attempt: nextAttempt,
@@ -188,7 +203,7 @@ export class ConnectionSubscriptions {
     if (Object.keys(filter).length === 0 || state.attempt >= SUBSCRIPTION_RELISTEN_MAX_ATTEMPTS) {
       return;
     }
-    const delayMs = SUBSCRIPTION_RELISTEN_BASE_DELAY_MS * 2 ** state.attempt;
+    const delayMs = this.relistenBaseDelayMs * 2 ** state.attempt;
     const timer = setTimeout(() => {
       this.timers.delete(serverName);
       if (!this.isLiveOwner(serverName, connection, state.watcher)) {

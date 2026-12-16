@@ -1,26 +1,23 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
 import { openMcpAuthPanel, openMcpPanel } from "../../commands.ts";
-import { getAuthEntryFilePath } from "../../mcp-auth.ts";
+import { getAuthEntryAccount } from "../../credential-payloads.ts";
+import { getAuthSecretStore } from "../../keyring-store.ts";
 import { createPanelHost } from "../fixtures/panel-host.ts";
 import { requireValue } from "../fixtures/extension-lifecycle.ts";
 import { createTestState } from "../test-state.ts";
 
 const hosts: Awaited<ReturnType<typeof createPanelHost>>[] = [];
-const directories: string[] = [];
 beforeAll(() => initTheme());
 afterEach(async () => {
   for (const host of hosts.splice(0)) {
     await host.dispose();
   }
-  for (const directory of directories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
-  }
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  await getAuthSecretStore("fitch-mcp-adapter.oauth").remove(
+    getAuthEntryAccount({ serverName: "oauth", serverUrl: "https://example.test/mcp" }),
+  );
 });
 
 function stripAnsi(input: string): string {
@@ -72,17 +69,20 @@ describe("MCP panels with unreadable OAuth credentials", () => {
   )(
     "opens $command without throwing and presents $message",
     async ({ store, message, openPanel }) => {
-      const directory = mkdtempSync(join(tmpdir(), "pi-mcp-panel-invalid-credentials-"));
-      directories.push(directory);
-      vi.stubEnv("FITCH_MCP_OAUTH_DIR", directory);
       vi.stubEnv("PI_MCP_ADAPTER_TEST_AUTH_STORE", store);
-      const filePath = getAuthEntryFilePath("oauth");
-      const bytes = JSON.stringify({
-        serverUrl: "https://example.test/mcp",
-        tokens: { accessToken: 17 },
-      });
-      mkdirSync(dirname(filePath), { recursive: true });
-      writeFileSync(filePath, bytes);
+      if (store === "memory") {
+        const account = getAuthEntryAccount({
+          serverName: "oauth",
+          serverUrl: "https://example.test/mcp",
+        });
+        await getAuthSecretStore("fitch-mcp-adapter.oauth").write(
+          account,
+          JSON.stringify({
+            serverUrl: "https://example.test/mcp",
+            tokens: { accessToken: 17 },
+          }),
+        );
+      }
       const host = await createPanelHost();
       hosts.push(host);
       const opening = openPanel({
@@ -97,7 +97,6 @@ describe("MCP panels with unreadable OAuth credentials", () => {
       expect(rendered).toContain("failed");
       expect(rendered).not.toContain("needs auth");
       expect(rendered).toContain(message);
-      expect(readFileSync(filePath, "utf8")).toBe(bytes);
     },
   );
 });

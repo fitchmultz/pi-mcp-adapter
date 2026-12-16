@@ -21,7 +21,6 @@ import {
   getOAuthState,
   updateTokens,
   updateClientInfo,
-  getAuthEntryFilePath,
   inspectAuthForUrl,
   getAuthEntry,
   saveAuthEntry,
@@ -35,7 +34,6 @@ const scopedAccount = `v2-sha256-${createHash("sha256")
   .update(JSON.stringify([identity.serverName, identity.serverUrl]))
   .digest("hex")}`;
 const ownedKey = `fitch-mcp-adapter.oauth\0${scopedAccount}`;
-const nameOnlyKey = `fitch-mcp-adapter.oauth\0${account}`;
 const legacyEntry = {
   serverUrl: "https://example.com/mcp",
   tokens: {
@@ -117,42 +115,6 @@ describe("independent OAuth storage", () => {
     expect(storedEntries()).toEqual({ [legacyKey]: JSON.stringify(legacyEntry) });
   });
 
-  it.each(["secure", "plaintext"])(
-    "promotes a current %s grant without changing the retired credential service",
-    async (source) => {
-      const current = {
-        ...legacyEntry,
-        tokens: { accessToken: "CURRENT-GRANT", refreshToken: "CURRENT-REFRESH" },
-      };
-      const stale = { ...legacyEntry, tokens: { accessToken: "STALE-V4-GRANT" } };
-      writeFileSync(storePath, JSON.stringify({ [legacyKey]: JSON.stringify(stale) }));
-      if (source === "secure") {
-        writeFileSync(
-          storePath,
-          JSON.stringify({
-            ...storedEntries(),
-            [nameOnlyKey]: JSON.stringify(current),
-          }),
-        );
-      } else {
-        const path = getAuthEntryFilePath(server);
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, JSON.stringify(current));
-      }
-
-      expect(await getAuthEntry(identity)).toEqual(current);
-      expect(storedEntry(ownedKey)).toEqual(current);
-      expect(storedEntries()[nameOnlyKey]).toBeUndefined();
-      expect(existsSync(getAuthEntryFilePath(server))).toBe(false);
-      await updateTokens(identity, { accessToken: "CURRENT-UPDATED" });
-      expect(await getAuthEntry(identity)).toEqual({
-        ...current,
-        tokens: { accessToken: "CURRENT-UPDATED" },
-      });
-      expect(storedEntry(legacyKey)).toEqual(stale);
-    },
-  );
-
   it("does not import or delete the retired plaintext directory", async () => {
     const legacyFile = join(root, "mcp-oauth", account, "tokens.json");
     mkdirSync(dirname(legacyFile), { recursive: true });
@@ -202,69 +164,5 @@ describe("independent OAuth storage", () => {
     }
     await clearAllCredentials(other);
     expect(storedEntries()).toEqual({ [legacyKey]: JSON.stringify(legacyEntry) });
-  });
-
-  it.each([undefined, "https://different.example/mcp"])(
-    "leaves name-only secure and plaintext records with URL %s untouched",
-    async (serverUrl) => {
-      const entry = {
-        tokens: { accessToken: "unmatched" },
-        ...(serverUrl === undefined ? {} : { serverUrl }),
-      };
-      const payload = JSON.stringify(entry);
-      const source = getAuthEntryFilePath(server);
-      mkdirSync(dirname(source), { recursive: true });
-      writeFileSync(source, payload);
-      writeFileSync(storePath, JSON.stringify({ [nameOnlyKey]: payload, [legacyKey]: payload }));
-      const before = readFileSync(storePath, "utf8");
-      expect(await getAuthEntry(identity)).toBeUndefined();
-      await clearCodeVerifier(identity);
-      await clearOAuthState(identity);
-      await clearClientInfo(identity);
-      await clearTokens(identity);
-      await clearAllCredentials(identity);
-      expect(readFileSync(storePath, "utf8")).toBe(before);
-      expect(readFileSync(source, "utf8")).toBe(payload);
-    },
-  );
-
-  it("consumes matching automatic import sources and cannot resurrect logout", async () => {
-    const source = getAuthEntryFilePath(server);
-    mkdirSync(dirname(source), { recursive: true });
-    writeFileSync(source, JSON.stringify(legacyEntry));
-    writeFileSync(storePath, JSON.stringify({ [nameOnlyKey]: JSON.stringify(legacyEntry) }));
-    expect(await inspectAuthForUrl(identity)).toEqual({ status: "present", entry: legacyEntry });
-    expect(existsSync(source)).toBe(true);
-    expect(storedEntries()[nameOnlyKey]).toBeDefined();
-    expect(await getAuthEntry(identity)).toEqual(legacyEntry);
-    expect(storedEntries()[nameOnlyKey]).toBeUndefined();
-    expect(existsSync(source)).toBe(false);
-    await clearAllCredentials(identity);
-    expect(await getAuthEntry(identity)).toBeUndefined();
-    expect(storedEntries()).toEqual({});
-  });
-
-  it("keeps a scoped record over matching legacy sources, including on logout before a read", async () => {
-    await saveAuthEntry(identity, { tokens: { accessToken: "scoped-wins" } });
-    writeFileSync(
-      storePath,
-      JSON.stringify({ ...storedEntries(), [nameOnlyKey]: JSON.stringify(legacyEntry) }),
-    );
-    expect((await getAuthEntry(identity))?.tokens?.accessToken).toBe("scoped-wins");
-    expect(storedEntries()[nameOnlyKey]).toBe(JSON.stringify(legacyEntry));
-    writeFileSync(
-      storePath,
-      JSON.stringify({ ...storedEntries(), [nameOnlyKey]: JSON.stringify(legacyEntry) }),
-    );
-    await clearAllCredentials(identity);
-    expect(await getAuthEntry(identity)).toBeUndefined();
-    expect(storedEntries()).toEqual({ [legacyKey]: JSON.stringify(legacyEntry) });
-  });
-
-  it("does not consume automatic import sources when the scoped write fails", async () => {
-    writeFileSync(storePath, JSON.stringify({ [nameOnlyKey]: JSON.stringify(legacyEntry) }));
-    vi.stubEnv("FITCH_TEST_FAIL_WRITE", "1");
-    await expect(getAuthEntry(identity)).rejects.toThrow(/Failed to write OAuth credentials/);
-    expect(storedEntries()).toEqual({ [nameOnlyKey]: JSON.stringify(legacyEntry) });
   });
 });

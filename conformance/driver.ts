@@ -2,7 +2,7 @@
  * Conformance client driver.
  *
  * Spawned by `@modelcontextprotocol/conformance` once per scenario (via
- * conformance/driver.sh, which provisions an isolated FITCH_MCP_OAUTH_DIR):
+ * conformance/driver.sh, which selects an isolated process-local auth store):
  *
  *   MCP_CONFORMANCE_SCENARIO=<scenario> node conformance/driver.ts <server-url>
  *
@@ -21,7 +21,6 @@
  * Grading itself is done server-side by the conformance harness.
  */
 
-import { rmSync } from "node:fs";
 import { UnauthorizedError, InsufficientScopeError } from "@modelcontextprotocol/client";
 import { z } from "zod";
 import type { ElicitationUIContext } from "../elicitation-handler.ts";
@@ -36,12 +35,9 @@ import type { ServerEntry } from "../types.ts";
 
 const scenario = process.env.MCP_CONFORMANCE_SCENARIO ?? "";
 const serverUrl = process.argv[2] ?? "";
-const authDir = process.env.FITCH_MCP_OAUTH_DIR ?? "";
 
-if (scenario === "" || serverUrl === "" || authDir === "") {
-  console.error(
-    "Usage: FITCH_MCP_OAUTH_DIR=<tmpdir> MCP_CONFORMANCE_SCENARIO=<scenario> driver.ts <server-url>",
-  );
+if (scenario === "" || serverUrl === "") {
+  console.error("Usage: MCP_CONFORMANCE_SCENARIO=<scenario> driver.ts <server-url>");
   process.exit(1);
 }
 
@@ -338,11 +334,6 @@ try {
   }
   try {
     await shutdownOAuth(oauthRuntime);
-  } catch {
-    // Best-effort cleanup preserves the scenario result.
-  }
-  try {
-    rmSync(authDir, { recursive: true, force: true });
   } catch {
     // Best-effort cleanup preserves the scenario result.
   }

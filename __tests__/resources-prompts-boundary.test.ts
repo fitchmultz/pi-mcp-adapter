@@ -271,7 +271,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     expect(events).toEqual(["before:linear://issue/ENG-123", "after:linear://issue/ENG-123"]);
 
     // resource_link URI from a tool call succeeds and renders PNG blob as native ImageContent.
-    const toolResult = await executeCall(state, { toolName: "linear_find_issue", args: {} });
+    const toolResult = await executeCall(state, { toolName: "mcp__linear__find_issue", args: {} });
     expect(textOf(toolResult)).toContain("linear://attachment/screenshot-9");
     const attachmentRead = await executeResourceRead(state, {
       server: "linear",
@@ -286,7 +286,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     // Approval gates still protect dynamic resource reads and preview the URI.
     const select = vi.fn<typeof host.context.ui.select>().mockResolvedValue("Deny");
     state.ui = { ...host.context.ui, select };
-    state.config.settings = { approveTools: ["linear_read_*"] };
+    state.config.settings = { approveTools: ["mcp__linear__read_*"] };
     const denied = await executeResourceRead(state, {
       server: "linear",
       uri: "linear://issue/ENG-123",
@@ -691,9 +691,6 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     control.origin = await server.listen();
     onTestFinished(() => server.close());
 
-    const authDir = mkdtempSync(join(tmpdir(), "pi-mcp-210-oauth-"));
-    onTestFinished(() => rmSync(authDir, { recursive: true, force: true }));
-    const authStorageOptions = { baseDir: authDir };
     const definition: ServerDefinition = {
       url: `${control.origin}/mcp`,
       protocolVersion: "legacy",
@@ -705,9 +702,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     };
     const state = createTestState({
       config: { settings: { autoAuth: true }, mcpServers: { remote: definition } },
-      authStorageOptions,
     });
-    state.manager.setAuthStorageOptions(authStorageOptions);
     state.manager.setOAuthRuntime(state.oauthRuntime);
     onTestFinished(async () => {
       await state.owner.stop();

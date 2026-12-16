@@ -159,13 +159,6 @@ function normalizeToolName(value: string): string {
   return value.replace(/-/g, "_");
 }
 
-function legacySingleUnderscoreMcpName(toolName: string, serverName: string): string {
-  const raw = `mcp__${sanitizeServerSegment(serverName)}_${sanitizeToolSegment(toolName)}`;
-  return raw.length <= MAX_PROVIDER_TOOL_NAME_LENGTH
-    ? raw
-    : disambiguateToolName(raw, `${serverName}\0${toolName}`);
-}
-
 export function getToolNameCandidates(
   toolName: string,
   serverName: string,
@@ -174,10 +167,6 @@ export function getToolNameCandidates(
   return new Set<string>([
     normalizeToolName(toolName),
     normalizeToolName(formatToolName(toolName, serverName, prefix)),
-    normalizeToolName(formatToolName(toolName, serverName, "server")),
-    normalizeToolName(formatToolName(toolName, serverName, "short")),
-    normalizeToolName(formatToolName(toolName, serverName, "mcp")),
-    normalizeToolName(legacySingleUnderscoreMcpName(toolName, serverName)),
   ]);
 }
 

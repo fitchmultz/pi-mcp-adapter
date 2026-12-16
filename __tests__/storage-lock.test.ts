@@ -255,7 +255,7 @@ describe("synchronous storage locking", () => {
 const cacheEntry = () => ({
   configHash: "storage-lock",
   cachedAt: Date.now(),
-  tools: [{ name: "search" }],
+  tools: [{ name: "search", inputSchema: { type: "object" as const } }],
   resources: [],
 });
 
