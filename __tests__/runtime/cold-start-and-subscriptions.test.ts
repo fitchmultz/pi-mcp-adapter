@@ -15,6 +15,20 @@ import { McpServerManager } from "../../server-manager.ts";
 import { createActivationFixture } from "../fixtures/strict-activation-boundaries.ts";
 import { MachineHttpServer, machineJson, readMachineBody } from "../fixtures/oauth-machine-wire.ts";
 
+const subscriptionTiming = vi.hoisted(() => ({
+  relistenBaseDelayMs: 15,
+  stableOpenMs: 60,
+}));
+
+vi.mock("../../connection-subscription-timing.ts", () => ({
+  get SUBSCRIPTION_RELISTEN_BASE_DELAY_MS() {
+    return subscriptionTiming.relistenBaseDelayMs;
+  },
+  get SUBSCRIPTION_STABLE_OPEN_MS() {
+    return subscriptionTiming.stableOpenMs;
+  },
+}));
+
 interface HttpTestHarness {
   url: string;
   methods: string[];
@@ -351,8 +365,9 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
       const debugSpy = vi.spyOn(logger, "debug");
       const harness = await createHttpHarness();
       cleanups.push(harness.close);
+      subscriptionTiming.relistenBaseDelayMs = 15;
+      subscriptionTiming.stableOpenMs = 60;
       const manager = new McpServerManager();
-      manager.setSubscriptionTiming({ relistenBaseDelayMs: 15, stableOpenMs: 60 });
       cleanups.push(() => manager.closeAll());
 
       const connection = await manager.connect("burst", { url: harness.url, auth: false });
@@ -422,8 +437,9 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
     async () => {
       const harness = await createHttpHarness();
       cleanups.push(harness.close);
+      subscriptionTiming.relistenBaseDelayMs = 15;
+      subscriptionTiming.stableOpenMs = 250;
       const manager = new McpServerManager();
-      manager.setSubscriptionTiming({ relistenBaseDelayMs: 15, stableOpenMs: 250 });
       cleanups.push(() => manager.closeAll());
 
       await manager.connect("flapping", { url: harness.url, auth: false });

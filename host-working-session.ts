@@ -122,7 +122,7 @@ function readBranchOwners(branch: readonly SessionEntry[]) {
       });
     }
   }
-  return { saved, declared, owners: new Map(saved) };
+  return { saved, declared };
 }
 
 function includeMissingSavedTools(
@@ -295,7 +295,7 @@ export class WorkingSessionCoordinator {
     config?: McpExtensionState["config"],
   ): void {
     this.savedToolNames.clear();
-    for (const [name, owner] of branch.owners) {
+    for (const [name, owner] of branch.saved) {
       this.savedToolNames.set(name, owner);
     }
     if (config === undefined) {
@@ -491,7 +491,7 @@ export class WorkingSessionCoordinator {
       : [];
     const hasWrongOwner =
       checkSavedTools && this.includeWrongOwnerTools(surface, pending, activate);
-    const recovery = resolveRecoveryOwners(state.config, pending, branch.owners);
+    const recovery = resolveRecoveryOwners(state.config, pending, branch.saved);
     for (const [name, owner] of recovery) {
       this.savedToolNames.set(name, owner);
     }

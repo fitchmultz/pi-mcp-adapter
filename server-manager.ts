@@ -127,10 +127,6 @@ export class McpServerManager {
     this.lifecycle.runtimeSignal = signal;
   }
 
-  setSubscriptionTiming(timing: { relistenBaseDelayMs?: number; stableOpenMs?: number }): void {
-    this.callbacks.setSubscriptionTiming(timing);
-  }
-
   setDefaultRequestTimeoutMs(timeoutMs: number | undefined): void {
     this.factory.defaultRequestTimeoutMs = normalizeRequestTimeoutMs(timeoutMs);
   }
