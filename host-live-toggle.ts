@@ -524,7 +524,7 @@ export function createHostServices(input: {
   const reconcile = new modules.stateCleanup.HostReconcileCoordinator();
   const tools = new modules.hostTools.McpHostTools(pi, host, options);
   if (startupGatewayTool) {
-    tools.adoptStartupGateway(startupGatewayTool, startupGatewayTool.description);
+    tools.adoptStartupGateway(startupGatewayTool);
   }
   const workingSession = new modules.workingSession.WorkingSessionCoordinator();
   const toolLoader = modules.toolLoader.createToolLoader(pi, {

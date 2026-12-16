@@ -149,6 +149,12 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
     );
     expect(commaBounded.length).toBeLessThanOrEqual(MAX_CODEMODE_SUMMARY_CHARS);
 
+    const shortMultiSentence = mcpCodemodeSummary(
+      undefined,
+      "Welcome. Search deployment logs by service and environment.",
+    );
+    expect(shortMultiSentence).toBe("Welcome. Search deployment logs by service and environment.");
+
     const codeSpanBounded = mcpCodemodeSummary(
       undefined,
       "Search and retrieve public game development documentation across every SDK release using `execute_very_long_tool_name` for lookups",

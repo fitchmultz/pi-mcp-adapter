@@ -158,6 +158,9 @@ export function mcpCodemodeSummary(
   if (raw === "") {
     return "";
   }
+  if (raw.length <= MAX_CODEMODE_SUMMARY_CHARS) {
+    return raw;
+  }
   return truncateSummary(extractFirstSentence(raw), MAX_CODEMODE_SUMMARY_CHARS);
 }
 
