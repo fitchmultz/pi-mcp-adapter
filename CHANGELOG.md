@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.23 - 2026-12-16
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- refactor: retire pre-9.0.22 compat shims, parallelize CI with release coverage reuse, and speed up Vitest (#366) ([844de51](https://github.com/fitchmultz/pi-mcp-adapter/commit/844de519038f5a32c0d1e0c48c8fd97648aab97b))
+
+### What's Changed
+
+- refactor: retire pre-9.0.22 compat shims, parallelize CI with release coverage reuse, and speed up Vitest by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/366
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.22...v9.0.23
+
 ## 9.0.22 - 2026-12-15
 
 <!-- npm-release:unreleased:start -->
