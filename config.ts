@@ -113,7 +113,6 @@ export {
   previewSharedServerEntry,
   writeSharedServerEntry,
   writeDirectToolsConfig,
-  resolveConfiguredOAuthDir,
 } from "./config-writes.ts";
 
 export function getServerProvenance(

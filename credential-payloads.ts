@@ -24,13 +24,6 @@ export function getAuthEntryAccount(identity: AuthIdentity): string {
   return `v2-sha256-${hash("sha256", JSON.stringify([identity.serverName, identity.serverUrl]), "hex")}`;
 }
 
-export function getLegacyAuthEntryAccount(serverName: unknown): string {
-  if (typeof serverName !== "string") {
-    throw new Error(`Invalid MCP server name: ${JSON.stringify(serverName)}`);
-  }
-  return `sha256-${hash("sha256", serverName, "hex")}`;
-}
-
 export function parseJsonPayload(serverName: string, payload: string, source: string): unknown {
   try {
     const value: unknown = JSON.parse(payload);

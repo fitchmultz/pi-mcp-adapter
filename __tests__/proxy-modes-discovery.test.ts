@@ -17,6 +17,7 @@ import type { McpExtensionState } from "../state.ts";
 function createState(): McpExtensionState {
   return createTestState({
     config: {
+      settings: { toolPrefix: "server" },
       mcpServers: {
         demo: { command: "npx", args: ["demo"] },
       },
@@ -603,8 +604,9 @@ describe("proxy discovery", () => {
     expect(firstText(unscopedCall)).toContain("Undiscovered servers: linear");
   });
 
-  it("resolves legacy <server>_<tool> and bare <tool> aliases when unambiguous and surfaces serverInstructions in describe", () => {
+  it("resolves canonical and unambiguous bare names and surfaces serverInstructions in describe", () => {
     const state = createState();
+    state.config.settings = { toolPrefix: "mcp" };
     state.config.mcpServers = {
       demo: { command: "demo" },
       other: { command: "other" },
@@ -638,8 +640,8 @@ describe("proxy discovery", () => {
     ]);
     state.serverInstructions.set("demo", "Always include workspace_id for demo queries.");
 
-    // Legacy <server>_<tool>, legacy single-underscore mcp__<server>_<tool>, and unambiguous bare name resolve.
-    for (const alias of ["demo_get_record", "mcp__demo_get_record", "get_record"]) {
+    // Exact canonical name and unambiguous bare name resolve; legacy aliases do not.
+    for (const alias of ["mcp__demo__get_record", "get_record"]) {
       const described = executeDescribe(state, alias);
       expect(described.details).toMatchObject({ mode: "describe", server: "demo" });
       expect(parsedRecord(firstText(described))).toMatchObject({
@@ -648,6 +650,12 @@ describe("proxy discovery", () => {
         serverInstructions: "Always include workspace_id for demo queries.",
       });
     }
+    expect(executeDescribe(state, "demo_get_record").details).toMatchObject({
+      error: "tool_not_found",
+    });
+    expect(executeDescribe(state, "mcp__demo_get_record").details).toMatchObject({
+      error: "tool_not_found",
+    });
 
     // Ambiguous bare name across two servers fails with ambiguous_tool.
     expect(executeDescribe(state, "ping").details).toMatchObject({ error: "ambiguous_tool" });

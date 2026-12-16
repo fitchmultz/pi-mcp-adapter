@@ -159,7 +159,7 @@ describe("McpServerManager stderr capture", () => {
     });
 
     const result = await executeCall(state, {
-      toolName: "crashy_crash",
+      toolName: "mcp__crashy__crash",
       args: {},
       serverOverride: "crashy",
     });
@@ -234,7 +234,7 @@ describe("McpServerManager stderr capture", () => {
     });
 
     const warnResult = await executeCall(state, {
-      toolName: "crashy_warn",
+      toolName: "mcp__crashy__warn",
       args: {},
       serverOverride: "crashy",
     });

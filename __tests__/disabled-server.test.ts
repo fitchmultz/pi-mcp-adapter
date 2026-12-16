@@ -33,19 +33,19 @@ afterEach(async () => {
 });
 
 const cache: MetadataCache = {
-  version: 1,
+  version: 2,
   servers: {
     disabled: {
       configHash: "disabled-cache",
       cachedAt: Date.now(),
-      tools: [{ name: "search", description: "disabled search" }],
+      tools: [{ name: "search", description: "disabled search", inputSchema: { type: "object" } }],
       resources: [{ name: "doc", uri: "mcp://doc" }],
       instructions: "disabled instructions",
     },
     enabled: {
       configHash: "enabled-cache",
       cachedAt: Date.now(),
-      tools: [{ name: "search", description: "enabled search" }],
+      tools: [{ name: "search", description: "enabled search", inputSchema: { type: "object" } }],
       resources: [],
     },
   },
@@ -69,7 +69,7 @@ async function disabledState() {
 }
 
 describe("disabled MCP servers", () => {
-  it("only literal true disables direct tools and configured bootstrap", async () => {
+  it("ignores malformed non-boolean disabled values and honors literal true", async () => {
     const path = join(host.directory, "literal-disabled.json");
     writeFileSync(
       path,
@@ -83,21 +83,18 @@ describe("disabled MCP servers", () => {
       }),
     );
     const config = loadMcpConfig(path, host.directory);
+    expect(config.mcpServers.string).toBeUndefined();
     const disabledCache = cache.servers.disabled;
     const enabledCache = cache.servers.enabled;
-    const { disabled, string, enabled } = config.mcpServers;
+    const { disabled, enabled } = config.mcpServers;
     assert(disabledCache !== undefined && enabledCache !== undefined);
-    assert(disabled !== undefined && string !== undefined && enabled !== undefined);
+    assert(disabled !== undefined && enabled !== undefined);
     const directCache: MetadataCache = {
       ...cache,
       servers: {
         disabled: {
           ...disabledCache,
           configHash: computeServerHash(disabled),
-        },
-        string: {
-          ...enabledCache,
-          configHash: computeServerHash(string),
         },
         enabled: {
           ...enabledCache,
@@ -110,7 +107,7 @@ describe("disabled MCP servers", () => {
       (await resolvePinnedTools(config, directCache, "server"))
         .map((spec) => spec.serverName)
         .sort(),
-    ).toEqual(["enabled", "string"]);
+    ).toEqual(["enabled"]);
     expect(getMissingConfiguredDirectToolServers(config, directCache)).not.toContain("disabled");
   });
 
@@ -284,32 +281,6 @@ describe("disabled MCP servers", () => {
     expect(loadMcpConfig(undefined, cwd).mcpServers.imported).toMatchObject({
       command: "node",
       disabled: false,
-    });
-  });
-
-  it("preserves the supported raw server-map key while updating an override", () => {
-    const cwd = mkdtempSync(join(host.directory, "pi-mcp-disabled-alias-"));
-    const filePath = join(cwd, ".pi", "fitch-mcp-adapter", "mcp.json");
-    mkdirSync(join(cwd, ".pi", "fitch-mcp-adapter"), { recursive: true });
-    writeFileSync(
-      filePath,
-      JSON.stringify({ "mcp-servers": { alias: { command: "node", args: ["server"] } } }),
-    );
-
-    expect(writeProjectServerDisabledOverride(undefined, cwd, "alias", true)).toMatchObject({
-      changed: true,
-    });
-    const raw: unknown = JSON.parse(readFileSync(filePath, "utf8"));
-    expect(raw).not.toHaveProperty("mcpServers");
-    expect(raw).toHaveProperty(["mcp-servers", "alias"], {
-      command: "node",
-      args: ["server"],
-      disabled: true,
-    });
-    expect(loadMcpConfig(undefined, cwd).mcpServers.alias).toMatchObject({
-      command: "node",
-      args: ["server"],
-      disabled: true,
     });
   });
 

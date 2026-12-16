@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { OAuthClientMetadataSchema } from "@modelcontextprotocol/core";
 import { z } from "zod";
-import { clearAllCredentials, getAuthBaseDir, getAuthForUrl, saveAuthEntry } from "../mcp-auth.ts";
+import { clearAllCredentials, getAuthForUrl, saveAuthEntry } from "../mcp-auth.ts";
 import { startAuth } from "../mcp-auth-flow.ts";
 import {
   createOAuthRuntime,
@@ -848,7 +848,7 @@ describe("OAuth refresh coordination and MCP-204 recovery", () => {
     const connection = await manager.connect("legacy-sse", { url: sseUrl, auth: "oauth" });
     expect(connection.status).toBe("needs-auth");
 
-    const recorded = getOAuthRequest("legacy-sse", sseUrl, getAuthBaseDir(), oauthRuntime);
+    const recorded = getOAuthRequest("legacy-sse", sseUrl, oauthRuntime);
     expect(recorded).toBeDefined();
     expect(recorded?.discovered?.resourceMetadataUrl?.href).toBe(
       `${sseOrigin}/.well-known/oauth-protected-resource`,
@@ -920,9 +920,7 @@ describe("OAuth refresh coordination and MCP-204 recovery", () => {
 
     const initial = await manager.connect("scoped-remote", definition);
     expect(initial.status).toBe("needs-auth");
-    expect(
-      getOAuthRequest("scoped-remote", url, getAuthBaseDir(), oauthRuntime)?.discovered?.scope,
-    ).toBe("write");
+    expect(getOAuthRequest("scoped-remote", url, oauthRuntime)?.discovered?.scope).toBe("write");
 
     const state = createTestState({
       manager,
@@ -963,7 +961,6 @@ describe("OAuth refresh coordination and MCP-204 recovery", () => {
         {
           serverName: "pending-scope",
           serverUrl: url,
-          storageBase: getAuthBaseDir(),
           runtime: oauthRuntime,
         },
         {
@@ -978,7 +975,6 @@ describe("OAuth refresh coordination and MCP-204 recovery", () => {
         {
           serverName: "pending-scope",
           serverUrl: url,
-          storageBase: getAuthBaseDir(),
           runtime: oauthRuntime,
         },
         { scope: "write" },

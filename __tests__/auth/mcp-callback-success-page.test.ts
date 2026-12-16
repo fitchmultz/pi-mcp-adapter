@@ -23,32 +23,42 @@ it("serves a success page whose browser script closes the window after two secon
 
   // Execute the served bytes in jsdom's separate window realm, which has no Node globals.
   const scriptErrors: unknown[] = [];
+  const scheduled: Array<{ fn: () => void; delayMs: number | undefined }> = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on("jsdomError", (error) => scriptErrors.push(error));
   let close: MockInstance<() => void> | undefined;
-  const started = performance.now();
   const dom = new JSDOM(html, {
     runScripts: "dangerously",
     virtualConsole,
     beforeParse(window) {
       close = vi.spyOn(window, "close");
+      vi.spyOn(window, "setTimeout").mockImplementation(((
+        handler: Parameters<typeof window.setTimeout>[0],
+        delayMs?: number,
+      ) => {
+        if (typeof handler !== "function") {
+          throw new TypeError("Expected function callback in setTimeout");
+        }
+        scheduled.push({
+          fn: () => {
+            Reflect.apply(handler, window, []);
+          },
+          delayMs,
+        });
+        return scheduled.length;
+      }) as typeof window.setTimeout);
     },
   });
   try {
     expect(dom.window.document.title).toBe("Pi - Authorization Successful");
+    expect(scriptErrors).toEqual([]);
     expect(close?.mock.calls).toEqual([]);
-    // Settle on the first close or uncaught script error so each failure reports its own cause.
-    await expect
-      .poll(() => (close?.mock.calls.length ?? 0) + scriptErrors.length, {
-        timeout: 4000,
-        interval: 25,
-        message: "the success page script neither closed the window nor failed",
-      })
-      .toBeGreaterThan(0);
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]?.delayMs).toBe(2000);
+    scheduled[0]?.fn();
     expect(scriptErrors).toEqual([]);
     expect(close?.mock.calls).toEqual([[]]);
-    expect(performance.now() - started).toBeGreaterThanOrEqual(1950);
   } finally {
     dom.window.close();
   }
-}, 10_000);
+});

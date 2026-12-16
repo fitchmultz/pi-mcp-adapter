@@ -2,7 +2,7 @@
  * Tests for mcp-auth-flow.ts - OAuth flow using MCP SDK
  */
 
-import { describe as nodeDescribe, it as nodeIt, before, after } from "node:test";
+import { describe, it, beforeAll, afterAll } from "vitest";
 import assert from "node:assert";
 import { existsSync, rmSync, mkdirSync } from "fs";
 import { join } from "path";
@@ -11,7 +11,6 @@ import { randomBytes } from "crypto";
 
 // Set up isolated temp directory for tests
 const TEST_DIR = join(tmpdir(), `mcp-oauth-test-${randomBytes(4).toString("hex")}`);
-process.env.FITCH_MCP_OAUTH_DIR = TEST_DIR;
 
 import {
   authenticate,
@@ -21,15 +20,15 @@ import {
   supportsOAuth,
   extractOAuthConfig,
   shutdownOAuth,
-} from "./mcp-auth-flow.ts";
-import type { McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
-import { getAuthEntry, updateTokens } from "./mcp-auth.ts";
-import type { ServerEntry } from "./types.ts";
+} from "../../mcp-auth-flow.ts";
+import type { McpOAuthRuntime } from "../../mcp-oauth-runtime.ts";
+import { getAuthEntry, updateTokens } from "../../mcp-auth.ts";
+import type { ServerEntry } from "../../types.ts";
 
-nodeDescribe("mcp-auth-flow", () => {
+describe("mcp-auth-flow", () => {
   let runtime: McpOAuthRuntime;
 
-  before(() => {
+  beforeAll(() => {
     runtime = createOAuthRuntime();
     // Ensure clean state
     try {
@@ -42,7 +41,7 @@ nodeDescribe("mcp-auth-flow", () => {
     }
   });
 
-  after(async () => {
+  afterAll(async () => {
     // Shutdown OAuth and clean up
     await shutdownOAuth(runtime);
     try {
@@ -54,15 +53,15 @@ nodeDescribe("mcp-auth-flow", () => {
     }
   });
 
-  nodeDescribe("supportsOAuth", () => {
-    nodeIt("should return true for OAuth HTTP server", () => {
+  describe("supportsOAuth", () => {
+    it("should return true for OAuth HTTP server", () => {
       const definition: ServerEntry = {
         url: "https://api.example.com/mcp",
       };
       assert.strictEqual(supportsOAuth(definition), true);
     });
 
-    nodeIt("should return false for bearer auth", () => {
+    it("should return false for bearer auth", () => {
       const definition: ServerEntry = {
         url: "https://api.example.com/mcp",
         auth: "bearer",
@@ -70,7 +69,7 @@ nodeDescribe("mcp-auth-flow", () => {
       assert.strictEqual(supportsOAuth(definition), false);
     });
 
-    nodeIt("should return false for implicit OAuth when custom headers are configured", () => {
+    it("should return false for implicit OAuth when custom headers are configured", () => {
       const definition: ServerEntry = {
         url: "https://api.example.com/mcp",
         headers: { "X-Goog-Api-Key": "api-key" },
@@ -78,7 +77,7 @@ nodeDescribe("mcp-auth-flow", () => {
       assert.strictEqual(supportsOAuth(definition), false);
     });
 
-    nodeIt("should return true for explicit OAuth even when custom headers are configured", () => {
+    it("should return true for explicit OAuth even when custom headers are configured", () => {
       const definition: ServerEntry = {
         url: "https://api.example.com/mcp",
         auth: "oauth",
@@ -87,7 +86,7 @@ nodeDescribe("mcp-auth-flow", () => {
       assert.strictEqual(supportsOAuth(definition), true);
     });
 
-    nodeIt("should return false for stdio server", () => {
+    it("should return false for stdio server", () => {
       const definition: ServerEntry = {
         command: "npx",
         args: ["-y", "@example/mcp-server"],
@@ -95,14 +94,14 @@ nodeDescribe("mcp-auth-flow", () => {
       assert.strictEqual(supportsOAuth(definition), false);
     });
 
-    nodeIt("should return false when no URL", () => {
+    it("should return false when no URL", () => {
       const definition: ServerEntry = {};
       assert.strictEqual(supportsOAuth(definition), false);
     });
   });
 
-  nodeDescribe("removeAuth", () => {
-    nodeIt("should remove all credentials", async () => {
+  describe("removeAuth", () => {
+    it("should remove all credentials", async () => {
       await updateTokens(
         { serverName: "remove-test", serverUrl: "https://api.example.com/mcp" },
         { accessToken: "token" },
@@ -120,15 +119,15 @@ nodeDescribe("mcp-auth-flow", () => {
     });
   });
 
-  nodeDescribe("authenticate / completeAuth", () => {
-    nodeIt("should throw if no server URL provided", async () => {
+  describe("authenticate / completeAuth", () => {
+    it("should throw if no server URL provided", async () => {
       await assert.rejects(
         async () => await authenticate("no-url-test", "", undefined, { runtime }),
         /Invalid URL/,
       );
     });
 
-    nodeIt("should reject malformed OAuth redirectUri values", async () => {
+    it("should reject malformed OAuth redirectUri values", async () => {
       await assert.rejects(
         async () =>
           await startAuth(
@@ -145,7 +144,7 @@ nodeDescribe("mcp-auth-flow", () => {
       );
     });
 
-    nodeIt("should reject non-local OAuth redirectUri values", async () => {
+    it("should reject non-local OAuth redirectUri values", async () => {
       await assert.rejects(
         async () =>
           await startAuth(
@@ -162,7 +161,7 @@ nodeDescribe("mcp-auth-flow", () => {
       );
     });
 
-    nodeIt("should reject OAuth redirectUri values without an explicit port", async () => {
+    it("should reject OAuth redirectUri values without an explicit port", async () => {
       await assert.rejects(
         async () =>
           await startAuth(
@@ -179,7 +178,7 @@ nodeDescribe("mcp-auth-flow", () => {
       );
     });
 
-    nodeIt("should reject blank OAuth redirectUri values", async () => {
+    it("should reject blank OAuth redirectUri values", async () => {
       await assert.rejects(
         async () =>
           await startAuth(
@@ -196,7 +195,7 @@ nodeDescribe("mcp-auth-flow", () => {
       );
     });
 
-    nodeIt("should reject OAuth redirectUri values with fragments", async () => {
+    it("should reject OAuth redirectUri values with fragments", async () => {
       await assert.rejects(
         async () =>
           await startAuth(
@@ -213,7 +212,7 @@ nodeDescribe("mcp-auth-flow", () => {
       );
     });
 
-    nodeIt("should reject OAuth redirectUri values with username or password", async () => {
+    it("should reject OAuth redirectUri values with username or password", async () => {
       await assert.rejects(
         async () =>
           await startAuth(
@@ -230,7 +229,7 @@ nodeDescribe("mcp-auth-flow", () => {
       );
     });
 
-    nodeIt("should trim OAuth redirectUri and client metadata values", () => {
+    it("should trim OAuth redirectUri and client metadata values", () => {
       const config = extractOAuthConfig({
         url: "https://api.example.com/mcp",
         auth: "oauth",

@@ -354,8 +354,8 @@ describe("excludeTools filtering", () => {
 
     const { metadata } = buildToolMetadata({
       tools: [
-        { name: "get_screenshot", description: "Screenshot" },
-        { name: "get_nodes", description: "Nodes" },
+        { name: "get_screenshot", description: "Screenshot", inputSchema: { type: "object" } },
+        { name: "get_nodes", description: "Nodes", inputSchema: { type: "object" } },
       ],
       resources: [
         { name: "figjam", uri: "ui://figjam", description: "FigJam App" },
@@ -374,8 +374,8 @@ describe("excludeTools filtering", () => {
         configHash: computeServerHash(definition),
         cachedAt: Date.now(),
         tools: [
-          { name: "get_screenshot", description: "Screenshot" },
-          { name: "get_nodes", description: "Nodes" },
+          { name: "get_screenshot", description: "Screenshot", inputSchema: { type: "object" } },
+          { name: "get_nodes", description: "Nodes", inputSchema: { type: "object" } },
         ],
         resources: [
           { name: "figjam", uri: "ui://figjam", description: "FigJam App" },
@@ -398,9 +398,17 @@ describe("excludeTools filtering", () => {
     };
 
     const tools = [
-      { name: "get_screenshot", description: "Screenshot" },
-      { name: "get_nodes", description: "Nodes" },
-      { name: "get_nodes_secret", description: "Secret nodes" },
+      {
+        name: "get_screenshot",
+        description: "Screenshot",
+        inputSchema: { type: "object" as const },
+      },
+      { name: "get_nodes", description: "Nodes", inputSchema: { type: "object" as const } },
+      {
+        name: "get_nodes_secret",
+        description: "Secret nodes",
+        inputSchema: { type: "object" as const },
+      },
     ];
     const resources = [
       { name: "figjam", uri: "figma://figjam", description: "FigJam" },
@@ -437,7 +445,7 @@ describe("excludeTools filtering", () => {
 
   it("honors per-server toolPrefix while building live metadata", () => {
     const { metadata } = buildToolMetadata({
-      tools: [{ name: "search", description: "Search" }],
+      tools: [{ name: "search", description: "Search", inputSchema: { type: "object" } }],
       resources: [],
       definition: { command: "npx", args: ["-y", "github"], toolPrefix: "none" },
       serverName: "github",
@@ -449,7 +457,13 @@ describe("excludeTools filtering", () => {
 
   it("sanitizes registered names while preserving raw MCP names", () => {
     const { metadata } = buildToolMetadata({
-      tools: [{ name: "namespace.tool", description: "Namespaced tool" }],
+      tools: [
+        {
+          name: "namespace.tool",
+          description: "Namespaced tool",
+          inputSchema: { type: "object" },
+        },
+      ],
       resources: [],
       definition: { command: "npx", args: ["-y", "demo"] },
       serverName: "demo",
@@ -467,9 +481,13 @@ describe("excludeTools filtering", () => {
   it("retains distinct raw identities when live metadata aliases collide", () => {
     const { metadata } = buildToolMetadata({
       tools: [
-        { name: "namespace.tool", description: "Dotted" },
-        { name: "namespace_tool", description: "Underscored" },
-        { name: "read_namespace.tool", description: "Tool before colliding resource" },
+        { name: "namespace.tool", description: "Dotted", inputSchema: { type: "object" } },
+        { name: "namespace_tool", description: "Underscored", inputSchema: { type: "object" } },
+        {
+          name: "read_namespace.tool",
+          description: "Tool before colliding resource",
+          inputSchema: { type: "object" },
+        },
       ],
       resources: [
         { name: "namespace.tool", uri: "docs://namespace.tool", description: "Resource" },
@@ -500,9 +518,13 @@ describe("excludeTools filtering", () => {
         configHash: "hash",
         cachedAt: Date.now(),
         tools: [
-          { name: "namespace.tool", description: "Dotted" },
-          { name: "namespace_tool", description: "Underscored" },
-          { name: "read_namespace.tool", description: "Tool before colliding resource" },
+          { name: "namespace.tool", description: "Dotted", inputSchema: { type: "object" } },
+          { name: "namespace_tool", description: "Underscored", inputSchema: { type: "object" } },
+          {
+            name: "read_namespace.tool",
+            description: "Tool before colliding resource",
+            inputSchema: { type: "object" },
+          },
         ],
         resources: [
           { name: "namespace.tool", uri: "docs://namespace.tool", description: "Resource" },
@@ -539,14 +561,18 @@ describe("excludeTools filtering", () => {
     } satisfies McpConfig;
 
     const cache: MetadataCache = {
-      version: 1,
+      version: 2,
       servers: {
         figma: {
           configHash: computeServerHash(config.mcpServers.figma),
           cachedAt: Date.now(),
           tools: [
-            { name: "get_screenshot", description: "Screenshot" },
-            { name: "get_nodes", description: "Nodes" },
+            {
+              name: "get_screenshot",
+              description: "Screenshot",
+              inputSchema: { type: "object" },
+            },
+            { name: "get_nodes", description: "Nodes", inputSchema: { type: "object" } },
           ],
           resources: [{ name: "figjam", uri: "ui://figjam", description: "FigJam" }],
         },
@@ -572,12 +598,12 @@ describe("excludeTools filtering", () => {
     } satisfies McpConfig;
 
     const cache: MetadataCache = {
-      version: 1,
+      version: 2,
       servers: {
         github: {
           configHash: computeServerHash(config.mcpServers.github),
           cachedAt: Date.now(),
-          tools: [{ name: "search", description: "Search" }],
+          tools: [{ name: "search", description: "Search", inputSchema: { type: "object" } }],
           resources: [],
         },
       },
@@ -603,15 +629,23 @@ describe("excludeTools filtering", () => {
     } satisfies McpConfig;
 
     const cache: MetadataCache = {
-      version: 1,
+      version: 2,
       servers: {
         figma: {
           configHash: computeServerHash(config.mcpServers.figma),
           cachedAt: Date.now(),
           tools: [
-            { name: "get_screenshot", description: "Screenshot" },
-            { name: "get_nodes", description: "Nodes" },
-            { name: "get_nodes_secret", description: "Secret nodes" },
+            {
+              name: "get_screenshot",
+              description: "Screenshot",
+              inputSchema: { type: "object" },
+            },
+            { name: "get_nodes", description: "Nodes", inputSchema: { type: "object" } },
+            {
+              name: "get_nodes_secret",
+              description: "Secret nodes",
+              inputSchema: { type: "object" },
+            },
           ],
           resources: [{ name: "figjam", uri: "ui://figjam", description: "FigJam" }],
         },
@@ -631,20 +665,20 @@ describe("excludeTools filtering", () => {
           command: "npx",
           args: ["-y", "my-server"],
           directTools: true,
-          excludeTools: ["mcp__my_server_do_thing"],
+          excludeTools: ["mcp__my_server__do_thing"],
         },
       },
     } satisfies McpConfig;
 
     const cache: MetadataCache = {
-      version: 1,
+      version: 2,
       servers: {
         "my-server": {
           configHash: computeServerHash(config.mcpServers["my-server"]),
           cachedAt: Date.now(),
           tools: [
-            { name: "do_thing", description: "Does a thing" },
-            { name: "other_tool", description: "Another tool" },
+            { name: "do_thing", description: "Does a thing", inputSchema: { type: "object" } },
+            { name: "other_tool", description: "Another tool", inputSchema: { type: "object" } },
           ],
           resources: [],
         },
@@ -656,7 +690,7 @@ describe("excludeTools filtering", () => {
     expect(specs.map((spec) => spec.prefixedName)).toEqual(["mcp__my_server__other_tool"]);
   });
 
-  it("matches prefixed exclusions even when toolPrefix is none", async () => {
+  it("matches raw tool exclusions when toolPrefix is none", async () => {
     const config = {
       settings: { toolPrefix: "none" },
       mcpServers: {
@@ -664,20 +698,24 @@ describe("excludeTools filtering", () => {
           command: "npx",
           args: ["-y", "figma"],
           directTools: true,
-          excludeTools: ["figma_get_screenshot"],
+          excludeTools: ["get_screenshot"],
         },
       },
     } satisfies McpConfig;
 
     const cache: MetadataCache = {
-      version: 1,
+      version: 2,
       servers: {
         figma: {
           configHash: computeServerHash(config.mcpServers.figma),
           cachedAt: Date.now(),
           tools: [
-            { name: "get_screenshot", description: "Screenshot" },
-            { name: "get_nodes", description: "Nodes" },
+            {
+              name: "get_screenshot",
+              description: "Screenshot",
+              inputSchema: { type: "object" },
+            },
+            { name: "get_nodes", description: "Nodes", inputSchema: { type: "object" } },
           ],
           resources: [],
         },
@@ -714,9 +752,9 @@ describe("excludeTools filtering", () => {
     const candidates = getToolNameCandidates("get_issue", "gh-mcp", "mcp");
     expect(candidates).toContain("get_issue");
     expect(candidates).toContain("mcp__gh_mcp__get_issue");
-    expect(candidates).toContain("mcp__gh_mcp_get_issue");
-    expect(candidates).toContain("gh_mcp_get_issue");
-    expect(candidates).toContain("gh_get_issue");
+    expect(candidates).not.toContain("mcp__gh_mcp_get_issue");
+    expect(candidates).not.toContain("gh_mcp_get_issue");
+    expect(candidates).not.toContain("gh_get_issue");
   });
 
   it("normalizes direct-tool inputSchema objects to guarantee type object and properties", () => {

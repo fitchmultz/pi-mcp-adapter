@@ -62,7 +62,7 @@ describe("MCP output schema validation", () => {
 
     const result =
       path === "proxy"
-        ? await executeCall(state, { toolName: `real_${name}`, args: {} })
+        ? await executeCall(state, { toolName: `mcp__real__${name}`, args: {} })
         : await createDirectToolExecutor(
             () => state,
             () => null,
@@ -102,7 +102,7 @@ describe("MCP output schema validation", () => {
 
     const result =
       path === "proxy"
-        ? await executeCall(state, { toolName: `real_${name}`, args: {} })
+        ? await executeCall(state, { toolName: `mcp__real__${name}`, args: {} })
         : await createDirectToolExecutor(
             () => state,
             () => null,

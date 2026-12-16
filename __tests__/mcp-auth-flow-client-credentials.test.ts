@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
 import type * as McpClient from "@modelcontextprotocol/client";
@@ -448,12 +448,7 @@ describe("mcp-auth-flow explicit auth", () => {
     ).not.toBe("old-state");
   });
 
-  it("keeps same-name pending OAuth flows isolated while sharing secure-store credentials by server name", async () => {
-    delete process.env.FITCH_MCP_OAUTH_DIR;
-    const projectA = mkdtempSync(join(tmpdir(), "pi-mcp-auth-flow-a-"));
-    const projectB = mkdtempSync(join(tmpdir(), "pi-mcp-auth-flow-b-"));
-    const authStorageOptionsA = { baseDir: join(projectA, ".pi", "oauth") };
-    const authStorageOptionsB = { baseDir: join(projectB, ".pi", "oauth") };
+  it("keeps same-name pending OAuth flows isolated across runtimes while sharing secure-store credentials", async () => {
     let call = 0;
     mocks.sdkAuth.mockImplementation(async (provider) => {
       call++;
@@ -481,7 +476,7 @@ describe("mcp-auth-flow explicit auth", () => {
         url: "https://api.example.com/mcp",
         auth: "oauth",
       },
-      { authStorageOptions: authStorageOptionsA, runtime: runtimeA },
+      { runtime: runtimeA },
     );
     await startAuth(
       "shared",
@@ -490,47 +485,23 @@ describe("mcp-auth-flow explicit auth", () => {
         url: "https://api.example.com/mcp",
         auth: "oauth",
       },
-      { authStorageOptions: authStorageOptionsB, runtime: runtimeB },
+      { runtime: runtimeB },
     );
 
     expect(
-      await getOAuthState(
-        { serverName: "shared", serverUrl: "https://api.example.com/mcp" },
-        authStorageOptionsA,
-      ),
-    ).toBeUndefined();
-    expect(
-      await getOAuthState(
-        { serverName: "shared", serverUrl: "https://api.example.com/mcp" },
-        authStorageOptionsB,
-      ),
+      await getOAuthState({ serverName: "shared", serverUrl: "https://api.example.com/mcp" }),
     ).toBeUndefined();
 
     await completeAuthFromInput("shared", "code-b", {
-      authStorageOptions: authStorageOptionsB,
       runtime: runtimeB,
     });
 
     expect(
-      (
-        await getAuthForUrl(
-          { serverName: "shared", serverUrl: "https://api.example.com/mcp" },
-          authStorageOptionsA,
-        )
-      )?.tokens?.accessToken,
-    ).toBe("token-b");
-    expect(
-      (
-        await getAuthForUrl(
-          { serverName: "shared", serverUrl: "https://api.example.com/mcp" },
-          authStorageOptionsB,
-        )
-      )?.tokens?.accessToken,
+      (await getAuthForUrl({ serverName: "shared", serverUrl: "https://api.example.com/mcp" }))
+        ?.tokens?.accessToken,
     ).toBe("token-b");
     await shutdownOAuth(runtimeA);
     await shutdownOAuth(runtimeB);
-    rmSync(projectA, { recursive: true, force: true });
-    rmSync(projectB, { recursive: true, force: true });
   });
 
   it("preserves stored dynamic client info when tokens exist", async () => {
@@ -697,12 +668,10 @@ describe("mcp-auth-flow explicit auth", () => {
     });
     const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
     const runtime = createOAuthRuntime();
-    const { getAuthEntryFilePath, getAuthForUrl } = await import("../mcp-auth.ts");
-    const legacyFile = getAuthEntryFilePath("malformed-redirect-metadata");
-    mkdirSync(dirname(legacyFile), { recursive: true });
-    writeFileSync(
-      legacyFile,
-      JSON.stringify({
+    const { getAuthForUrl, saveAuthEntry } = await import("../mcp-auth.ts");
+    await saveAuthEntry(
+      { serverName: "malformed-redirect-metadata", serverUrl: "https://api.example.com/mcp" },
+      {
         serverUrl: "https://api.example.com/mcp",
         clientInfo: {
           clientId: "legacy-client",
@@ -710,7 +679,7 @@ describe("mcp-auth-flow explicit auth", () => {
           redirectUris: "http://localhost:19876/callback",
         },
         tokens: { accessToken: "old-access", refreshToken: "old-refresh" },
-      }),
+      },
     );
 
     const result = await startAuth(

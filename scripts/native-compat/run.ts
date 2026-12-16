@@ -154,7 +154,11 @@ function textOfBlock(
 }
 
 async function verifySavedOutput(native: NativeSession): Promise<void> {
-  const spilled = await native.run("mcp", { tool: "mcp__local__echo", args: { value: "large" } });
+  const spilled = await native.run("mcp", {
+    action: "call",
+    tool: "mcp__local__echo",
+    args: { value: "large" },
+  });
   const ref = savedSchema.parse(spilled.details).resultRef;
   const envelope = z
     .object({ content: z.array(z.object({ text: z.string() })) })

@@ -28,14 +28,7 @@ import {
   type ValidationScope,
 } from "./config-validation-hints.ts";
 
-const TOP_LEVEL_KEYS = new Set([
-  "mcpServers",
-  "mcp-servers",
-  "imports",
-  "settings",
-  "$schema",
-  "extension",
-]);
+const TOP_LEVEL_KEYS = new Set(["mcpServers", "imports", "settings", "$schema", "extension"]);
 const SERVER_KEY_SET = new Set([...Object.keys(serverFields), "extension"]);
 const OAUTH_KEY_SET = new Set([...Object.keys(oauthFields), "extension"]);
 const SETTINGS_KEY_SET = new Set([...Object.keys(settingsFields), "extension"]);
@@ -492,11 +485,7 @@ export function validateConfigWithDiagnostics(
     return { config: { mcpServers: {}, configErrors: errors }, errors };
   }
   collectUnknownKeys({ raw, allowed: TOP_LEVEL_KEYS, scope: "top", filePath, errors });
-  const mcpServers = extractValidatedServers(
-    raw.mcpServers ?? raw["mcp-servers"],
-    filePath,
-    errors,
-  );
+  const mcpServers = extractValidatedServers(raw.mcpServers, filePath, errors);
   const imports = validateImportsField(raw.imports, filePath, errors);
   const settings = validateSettingsObject(raw.settings, filePath, errors);
   return {

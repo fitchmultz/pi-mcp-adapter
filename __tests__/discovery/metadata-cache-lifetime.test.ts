@@ -18,12 +18,10 @@ import assert from "node:assert/strict";
 import { z } from "zod";
 import { PromptSchema, ResourceSchema, ToolSchema } from "@modelcontextprotocol/core";
 import { projectMetadataCache } from "../../metadata-cache-format.ts";
-import { loadMcpConfig } from "../../config.ts";
 import { resolveHostConfig } from "../../host-registered-servers.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 import {
   computeServerHash,
-  getMissingConfiguredDirectToolServers,
   getMetadataCachePath,
   isServerCacheValid,
   isServerCacheUsable,
@@ -41,13 +39,9 @@ const definition = { command: "synthetic-server" };
 const entry = (cachedAt = Date.now()) => ({
   configHash: computeServerHash(definition),
   cachedAt,
-  tools: [{ name: "search" }],
+  tools: [{ name: "search", inputSchema: { type: "object" as const } }],
   resources: [],
 });
-const legacyCacheFixture = new URL(
-  "../fixtures/metadata-cache-v8.0.75.json.fixture",
-  import.meta.url,
-);
 let root: string;
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
 beforeEach(() => {
@@ -115,97 +109,6 @@ describe("metadata cache lifetime", () => {
       await host.dispose();
     }
   });
-  it("retains legacy eligibility only for unchanged same-name definitions after a config transform", async () => {
-    const path = join(root, "test-mcp.json");
-    const project = join(root, "project");
-    mkdirSync(project);
-    writeFileSync(getMetadataCachePath(), readFileSync(legacyCacheFixture));
-    const previous = loadMetadataCache()?.servers["remote-default"];
-    assert.ok(previous);
-    const resolveServer = async (url: string, replace: boolean) => {
-      writeFileSync(path, JSON.stringify({ mcpServers: { "remote-default": { url } } }));
-      const host = await createTestExtensionContext();
-      try {
-        const { config } = resolveHostConfig({
-          pi: host.api,
-          ctx: { ...host.context, cwd: project },
-          sessionConfig: undefined,
-          options: {
-            configPath: path,
-            transformConfig(draft) {
-              const server = draft.mcpServers["remote-default"];
-              assert.ok(server);
-              if (replace) {
-                return { ...draft, mcpServers: { "remote-default": { ...server } } };
-              }
-              server.url = "http://127.0.0.1:2/mcp";
-              return draft;
-            },
-          },
-        });
-        const server = config.mcpServers["remote-default"];
-        assert.ok(server);
-        return isServerCacheUsable(previous, server);
-      } finally {
-        await host.dispose();
-      }
-    };
-    expect.soft(await resolveServer("http://127.0.0.1:1/mcp", false)).toBe(false);
-    expect(await resolveServer("http://127.0.0.1:2/mcp", true)).toBe(true);
-  });
-
-  it("refreshes fresh legacy catalogs for configured pins while expired catalogs stay lazy", () => {
-    const configPath = join(root, "legacy-config.json");
-    const project = join(root, "project");
-    mkdirSync(project);
-    writeFileSync(
-      configPath,
-      JSON.stringify({
-        mcpServers: {
-          "remote-default": { url: "http://127.0.0.1:2/mcp", directTools: ["pinned"] },
-        },
-      }),
-    );
-    writeFileSync(getMetadataCachePath(), readFileSync(legacyCacheFixture));
-    const config = loadMcpConfig(configPath, project);
-    const remote = config.mcpServers["remote-default"];
-    const cache = loadMetadataCache();
-    const previous = cache?.servers["remote-default"];
-    assert.ok(cache && previous && remote);
-    expect(isServerCacheUsable(previous, remote)).toBe(true);
-    const freshLegacy = {
-      ...cache,
-      servers: { "remote-default": { ...previous, cachedAt: Date.now() } },
-    };
-    expect(getMissingConfiguredDirectToolServers(config, freshLegacy)).toEqual(["remote-default"]);
-    expect(getMissingConfiguredDirectToolServers(config, cache)).toEqual([]);
-  });
-
-  it.each([".mcp.json", ".pi/mcp.json", ".pi/fitch-mcp-adapter/mcp.json"])(
-    "rejects fallback from explicit project config alias %s when running in HOME",
-    (path) => {
-      vi.stubEnv("HOME", root);
-      try {
-        writeFileSync(getMetadataCachePath(), readFileSync(legacyCacheFixture));
-        const previous = loadMetadataCache()?.servers.demo;
-        assert.ok(previous);
-        const projectPath = join(root, path);
-        mkdirSync(dirname(projectPath), { recursive: true });
-        writeFileSync(
-          projectPath,
-          JSON.stringify({ mcpServers: { demo: { command: "synthetic-never-started" } } }),
-        );
-        const alias = loadMcpConfig(projectPath, root).mcpServers.demo;
-        assert.ok(alias);
-        expect.soft(isServerCacheUsable(previous, alias)).toBe(false);
-        expect(
-          loadMcpConfig(projectPath, root, { includeProject: false }).mcpServers.demo,
-        ).toBeUndefined();
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    },
-  );
 
   it.each(["", " \t", null])("reuses a command-only cache entry with inactive URL %j", (url) => {
     const cached = entry();
@@ -511,7 +414,10 @@ describe("metadata cache lifetime", () => {
 
     const updatedV2 = {
       ...entry(),
-      tools: [{ name: "search" }, { name: "extra" }],
+      tools: [
+        { name: "search", inputSchema: { type: "object" as const } },
+        { name: "extra", inputSchema: { type: "object" as const } },
+      ],
     };
     const parseSpy = vi.spyOn(JSON, "parse");
     try {
@@ -527,7 +433,10 @@ describe("metadata cache lifetime", () => {
     const after = loadMetadataCache();
     assert.ok(after?.servers.unchanged && after.servers.updated);
     expect(after.servers.unchanged).toBe(before.servers.unchanged);
-    expect(after.servers.updated.tools).toEqual([{ name: "search" }, { name: "extra" }]);
+    expect(after.servers.updated.tools).toEqual([
+      { name: "search", inputSchema: { type: "object" } },
+      { name: "extra", inputSchema: { type: "object" } },
+    ]);
     expect(Object.isFrozen(updatedV2)).toBe(false);
   });
 
@@ -627,7 +536,7 @@ describe("metadata cache lifetime", () => {
           servers: {
             alpha: {
               ...alphaBefore,
-              tools: [{ name: "alpha_external_stale" }],
+              tools: [{ name: "alpha_external_stale", inputSchema: { type: "object" } }],
               cachedAt: Date.now() + 1,
             },
           },

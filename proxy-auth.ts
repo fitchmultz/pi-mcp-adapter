@@ -18,7 +18,7 @@ export function getAuthRequiredMessage(
   defaultMessage = `Server "${serverName}" requires OAuth authentication. Run mcp({ action: "auth-start", server: "${serverName}" }) to get a browser URL, or /mcp-auth ${serverName} in an interactive local session.`,
 ): string {
   const oauth = state.config.mcpServers[serverName]?.oauth;
-  if (typeof oauth === "object" && oauth !== null && oauth.crossAppAccess !== undefined) {
+  if (typeof oauth === "object" && oauth.crossAppAccess !== undefined) {
     return formatAuthRequiredMessage(
       state.config,
       serverName,
@@ -37,7 +37,7 @@ function getAuthFailedMessage(
   const oauth = state.config.mcpServers[serverName]?.oauth;
   if (
     (customGuidance ?? "").length > 0 ||
-    (typeof oauth === "object" && oauth !== null && oauth.crossAppAccess !== undefined)
+    (typeof oauth === "object" && oauth.crossAppAccess !== undefined)
   ) {
     return `OAuth authentication failed for "${serverName}": ${message}. ${getAuthRequiredMessage(state, serverName)}`;
   }
@@ -180,7 +180,6 @@ async function authenticateConnection(
   try {
     const { authenticate } = await import("./mcp-auth-flow.ts");
     await authenticate(serverName, serverUrl, definition, {
-      authStorageOptions: state.authStorageOptions,
       runtime: state.oauthRuntime,
       ...(ui
         ? {
@@ -251,7 +250,6 @@ export async function executeAuthStart(
     }
 
     const { authorizationUrl } = await startAuth(serverName, serverUrl, definition, {
-      authStorageOptions: state.authStorageOptions,
       runtime: state.oauthRuntime,
       ...(ownedSignal ? { signal: ownedSignal } : {}),
     });
@@ -314,7 +312,6 @@ export async function executeAuthComplete(
     const previousConnection = state.manager.getConnection(serverName);
     // Completion either authenticates or throws; there is no partial result to report.
     await completeAuthFromInput(serverName, input, {
-      authStorageOptions: state.authStorageOptions,
       runtime: state.oauthRuntime,
       ...(ownedSignal ? { signal: ownedSignal } : {}),
     });

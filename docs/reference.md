@@ -168,7 +168,6 @@ import {
   authenticate,
   completeAuthFromInput,
   createOAuthRuntime,
-  getAuthStorageOptions,
   getMcpDiscoverySummary,
   getServerProvenance,
   loadMcpConfig,
@@ -180,19 +179,16 @@ import {
   type AuthenticateOptions,
   type AuthIdentity,
   type AuthStatus,
-  type AuthStorageOptions,
   type McpOAuthRuntime,
   type ServerConnection,
 } from "@fitchmultz/pi-mcp-adapter/runtime";
 
 const runtime = createOAuthRuntime();
-const authStorageOptions = getAuthStorageOptions("/srv/my-service/oauth", process.cwd());
 const manager = new McpServerManager(process.cwd());
-manager.setAuthStorageOptions(authStorageOptions);
 manager.setOAuthRuntime(runtime);
 ```
 
-`new McpServerManager(defaultCwd)` sets the default working directory for spawned stdio servers and relative trace files. Callers own the OAuth runtime lifecycle: create a runtime with `createOAuthRuntime()`, pass it explicitly via `AuthenticateOptions.runtime` (and `manager.setOAuthRuntime(runtime)` for managed connections; there is no shared default runtime), and close it with `await shutdownOAuth(runtime)` alongside `await manager.closeAll()`. `getAuthStorageOptions(oauthDir, cwd)` applies the same import path rules as the `oauthDir` setting below.
+`new McpServerManager(defaultCwd)` sets the default working directory for spawned stdio servers and relative trace files. Callers own the OAuth runtime lifecycle: create a runtime with `createOAuthRuntime()`, pass it explicitly via `AuthenticateOptions.runtime` (and `manager.setOAuthRuntime(runtime)` for managed connections; there is no shared default runtime), and close it with `await shutdownOAuth(runtime)` alongside `await manager.closeAll()`.
 
 ### Session configuration
 
@@ -474,7 +470,6 @@ Persistent OAuth is unsupported out of the box on Android/Termux because `@napi-
     "mcpFooterStatus": "compact",
     "hostConfigDiscovery": "off",
     "approveTools": ["github_delete_*", "notion_update_*"],
-    "oauthDir": ".pi/mcp-oauth",
     "trace": {
       "enabled": true,
       "file": ".pi/fitch-mcp-adapter/traces/mcp.jsonl",
@@ -497,7 +492,6 @@ Persistent OAuth is unsupported out of the box on Android/Termux because `@napi-
 | `approveTools`                                | `true` to require approval before every MCP tool call, or an array of glob patterns such as `["github_delete_*", "notion_update_*"]`. Per-server `approveTools` overrides this.                                                                                                                                                                                                                                                                                                                                 |
 | `uiViewer`                                    | Default viewer for MCP App UI: `"auto"` (default: Glimpse on macOS when installed, otherwise browser in interactive sessions; skipped like `"none"` in headless/non-UI sessions such as subagents and `pi -p`), `"browser"`, `"glimpse"`, or `"none"` (disable MCP App UI completely — no UI fetch, local server, window, TUI notification, or result footer). Per-server `uiViewer` overrides this; `MCP_UI_VIEWER` overrides both. Explicit `"browser"` or `"glimpse"` still opens a viewer in headless runs. |
 | `uiToolConsent`                               | Default consent policy for MCP App UI tool calls: `"once-per-server"` (default: prompt once per server in the UI), `"always"` (allow UI tool calls without the UI consent prompt), or `"never"` (reject UI tool calls with HTTP 403). Per-server `uiToolConsent` overrides this. `approveTools` still applies independently.                                                                                                                                                                                    |
-| `oauthDir`                                    | Parent directory for the `fitch-mcp-adapter/` plaintext OAuth import path. Relative paths resolve from the active project cwd. `FITCH_MCP_OAUTH_DIR` overrides the final import path. Persistent credentials live in the OS credential store.                                                                                                                                                                                                                                                                   |
 | `mcpServers.<name>.oauth.authorizationParams` | Extra authorization URL parameters for provider-specific OAuth extensions. Flow-owned parameters such as `client_id`, `redirect_uri`, `scope`, `state`, `code_challenge`, `response_type`, and `resource` cannot be overridden.                                                                                                                                                                                                                                                                                 |
 | `directTools`                                 | Global default for all servers (default: false). Per-server overrides this.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `freezeDirectTools`                           | Keep pinned/active direct tools and the `<mcp_servers>` prompt snapshot frozen after initial sync so automatic reconnects and list-change notifications do not rebuild the system prompt, while still allowing non-active deferred catalog tools to refresh. Use `mcp({ action: "connect", server: "server" })` or `/mcp reconnect <server>` to rediscover deliberately. Default: false.                                                                                                                        |

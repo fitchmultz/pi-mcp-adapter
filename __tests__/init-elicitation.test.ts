@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as configModule from "../config.ts";
@@ -66,25 +66,6 @@ describe("initializeMcp elicitation config", () => {
     assert(connection !== undefined);
     const cwd = await connection.client.callTool({ name: "cwd", arguments: {} });
     expect(cwd.content).toEqual([{ type: "text", text: await realpath(host.context.cwd) }]);
-  });
-
-  it("binds the owned oauthDir import path to the active context cwd", async () => {
-    const authStorage = vi.spyOn(McpServerManager.prototype, "setAuthStorageOptions");
-    const directory = join(host.directory, ".pi", "fitch-mcp-adapter");
-    await mkdir(directory, { recursive: true });
-    await writeFile(
-      join(directory, "mcp.json"),
-      JSON.stringify({ mcpServers: {}, settings: { oauthDir: ".pi/oauth" } }),
-    );
-
-    const state = await host.initialize();
-
-    expect(authStorage).toHaveBeenCalledWith({
-      baseDir: join(host.context.cwd, ".pi/oauth/fitch-mcp-adapter"),
-    });
-    expect(state.authStorageOptions).toEqual({
-      baseDir: join(host.context.cwd, ".pi/oauth/fitch-mcp-adapter"),
-    });
   });
 
   it("enables form and URL elicitation in RPC UI mode", async () => {

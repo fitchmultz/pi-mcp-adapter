@@ -330,7 +330,7 @@ describe("mcpAdapter session lifecycle", () => {
           configHash: computeServerHash(config.mcpServers.demo),
           cachedAt: Date.now(),
           resources: [],
-          tools: [{ name: "search" }],
+          tools: [{ name: "search", inputSchema: { type: "object" } }],
         },
       },
     });
@@ -472,7 +472,11 @@ describe("mcpAdapter session lifecycle", () => {
     expect(argsSchema).toMatchObject({ type: "object", additionalProperties: true });
     expect(schema.required).toContain("action");
     expect(
-      requireValue(proxyTool.prepareArguments)({ tool: "demo_search", args: '{"q":"hello"}' }),
+      requireValue(proxyTool.prepareArguments)({
+        action: "call",
+        tool: "demo_search",
+        args: '{"q":"hello"}',
+      }),
     ).toEqual({
       action: "call",
       tool: "demo_search",
@@ -498,7 +502,11 @@ describe("mcpAdapter session lifecycle", () => {
     const proxyTool = registeredTool("mcp");
     expect(proxyTool).toBeDefined();
 
-    await proxyTool.execute("call-1", { tool: "demo_search", args: { q: "hello", limit: 10 } });
+    await proxyTool.execute("call-1", {
+      action: "call",
+      tool: "demo_search",
+      args: { q: "hello", limit: 10 },
+    });
 
     const getPiTools: unknown = expect.any(Function);
     expect(mocks.executeCall).toHaveBeenCalledWith(state, {
@@ -527,7 +535,7 @@ describe("mcpAdapter session lifecycle", () => {
     await Promise.resolve();
 
     const proxyTool = registeredTool("mcp");
-    await proxyTool.execute("call-1", { server: "demo", limit: 5, offset: 10 });
+    await proxyTool.execute("call-1", { action: "list", server: "demo", limit: 5, offset: 10 });
 
     expect(mocks.executeList).toHaveBeenCalledWith(state, "demo", 5, 10);
   });
@@ -612,7 +620,7 @@ describe("mcpAdapter session lifecycle", () => {
     const controller = new AbortController();
     await proxyTool.execute(
       "call-1",
-      { tool: "demo_search", args: '{"q":"hello"}' },
+      { action: "call", tool: "demo_search", args: '{"q":"hello"}' },
       controller.signal,
     );
 
@@ -905,12 +913,18 @@ describe("mcpAdapter session lifecycle", () => {
     expect(api.getActiveTools()).toEqual(["bash", "mcp"]);
     const proxy = registeredTool("mcp");
     for (const server of ["demo", "other"]) {
-      expect(await proxy.execute(`connect-${server}`, { connect: server })).toEqual({
+      expect(await proxy.execute(`connect-${server}`, { action: "connect", server })).toEqual({
         content: [{ type: "text", text: `Connected ${server}` }],
         details: {},
       });
       await requireValue(state.onToolMetadataUpdated)(server, "tools-list-changed");
-      expect(await proxy.execute(`call-${server}`, { tool: `${server}_search`, server })).toEqual({
+      expect(
+        await proxy.execute(`call-${server}`, {
+          action: "call",
+          tool: `${server}_search`,
+          server,
+        }),
+      ).toEqual({
         content: [{ type: "text", text: "Search result" }],
         details: {},
       });
@@ -1114,7 +1128,7 @@ describe("mcpAdapter session lifecycle", () => {
       const proxyTool = registeredTool("mcp");
       expect(proxyTool).toBeDefined();
 
-      const resultPromise = proxyTool.execute("call-1", { search: "demo" });
+      const resultPromise = proxyTool.execute("call-1", { action: "search", query: "demo" });
       await vi.advanceTimersByTimeAsync(30_000);
       const result = await resultPromise;
 

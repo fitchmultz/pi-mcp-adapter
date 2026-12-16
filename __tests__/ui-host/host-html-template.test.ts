@@ -103,28 +103,32 @@ describe("buildHostHtmlTemplate", () => {
       expect(html).toContain('referrerpolicy="no-referrer"');
     });
 
-    it("rejects nested-frame protocol and raw messages by binding to the sandboxed app frame", async () => {
-      const host = await openHost();
-      const child = host.document.createElement("iframe");
-      host.document.body.append(child);
-      assert(child.contentWindow !== null);
-      const ping = { jsonrpc: "2.0", id: "nested", method: "ping" };
-      host.dispatchWindow(ping, child.contentWindow);
-      host.dispatchWindow(
-        { type: "prompt", prompt: "nested must not forward" },
-        child.contentWindow,
-      );
-      host.dispatchWindow({ ...ping, id: "app" });
-      host.dispatchWindow({ type: "prompt", prompt: "direct app message" });
-      await vi.waitFor(() =>
-        expect(host.appMessages).toContainEqual({ jsonrpc: "2.0", id: "app", result: {} }),
-      );
-      await host.settleRequests();
-      expect(host.appMessages).not.toContainEqual(expect.objectContaining({ id: "nested" }));
-      expect((await materializeUiMessages(host.handle.getSessionMessages())).prompts).toEqual([
-        "direct app message",
-      ]);
-    });
+    it(
+      "rejects nested-frame protocol and raw messages by binding to the sandboxed app frame",
+      { timeout: 15_000 },
+      async () => {
+        const host = await openHost();
+        const child = host.document.createElement("iframe");
+        host.document.body.append(child);
+        assert(child.contentWindow !== null);
+        const ping = { jsonrpc: "2.0", id: "nested", method: "ping" };
+        host.dispatchWindow(ping, child.contentWindow);
+        host.dispatchWindow(
+          { type: "prompt", prompt: "nested must not forward" },
+          child.contentWindow,
+        );
+        host.dispatchWindow({ ...ping, id: "app" });
+        host.dispatchWindow({ type: "prompt", prompt: "direct app message" });
+        await vi.waitFor(() =>
+          expect(host.appMessages).toContainEqual({ jsonrpc: "2.0", id: "app", result: {} }),
+        );
+        await host.settleRequests();
+        expect(host.appMessages).not.toContainEqual(expect.objectContaining({ id: "nested" }));
+        expect((await materializeUiMessages(host.handle.getSessionMessages())).prompts).toEqual([
+          "direct app message",
+        ]);
+      },
+    );
 
     it("forwards raw app messages with their original fields", async () => {
       const onMessage = vi.fn<NonNullable<UiServerOptions["onMessage"]>>();

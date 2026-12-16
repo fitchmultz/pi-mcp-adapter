@@ -9,9 +9,19 @@ import {
 import type { McpTool, ServerCacheEntry } from "../types.ts";
 
 const tools: McpTool[] = [
-  { name: "visible", description: "Visible" },
-  { name: "app_only", description: "App only", _meta: { ui: { visibility: ["app"] } } },
-  { name: "both", description: "Both", _meta: { ui: { visibility: ["model", "app"] } } },
+  { name: "visible", description: "Visible", inputSchema: { type: "object" } },
+  {
+    name: "app_only",
+    description: "App only",
+    inputSchema: { type: "object" },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  {
+    name: "both",
+    description: "Both",
+    inputSchema: { type: "object" },
+    _meta: { ui: { visibility: ["model", "app"] } },
+  },
 ];
 
 describe("MCP Apps tool visibility", () => {
@@ -52,7 +62,13 @@ describe("MCP Apps tool visibility", () => {
     expect(isUiToolCallableByApp(visibility)).toBe(false);
 
     const { metadata } = buildToolMetadata({
-      tools: [{ name: "bad", _meta: { ui: { visibility: ["app", "mdoel"] } } }],
+      tools: [
+        {
+          name: "bad",
+          inputSchema: { type: "object" },
+          _meta: { ui: { visibility: ["app", "mdoel"] } },
+        },
+      ],
       resources: [],
       definition: {},
       serverName: "demo",

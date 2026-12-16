@@ -34,7 +34,11 @@ describe("config discovery", () => {
   });
 
   afterEach(() => {
-    process.env.HOME = originalHome;
+    if (originalHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = originalHome;
+    }
     if (originalAgentDir === undefined) {
       delete process.env.PI_CODING_AGENT_DIR;
     } else {
@@ -266,10 +270,9 @@ describe("config discovery", () => {
     const remote = {
       command: null,
       socket: null,
-      oauth: null,
-      disabled: "true",
+      disabled: true,
       url: "https://example.test/mcp",
-      extension: { retained: [null, "legacy"] },
+      extension: { retained: [null, "custom"] },
     } satisfies ServerEntry & { extension: { retained: (string | null)[] } };
     const original = {
       mcpServers: { remote, absent: { url: "https://example.test/absent" } },
@@ -302,21 +305,20 @@ describe("config discovery", () => {
     process.env.HOME = home;
     const imported = join(home, ".cursor", "mcp.json");
     const entry = { command: "node", extension: { retained: true } };
-    const legacy = {
+    const nullable = {
       command: null,
       socket: null,
-      oauth: null,
-      disabled: "true",
+      disabled: true,
       url: "https://example.test/mcp",
       extension: { retained: true },
     } satisfies ServerEntry & { extension: { retained: boolean } };
     writeJson(imported, {
-      mcpServers: { valid: entry, legacy, invalid: { args: [42] }, primitive: "node" },
+      mcpServers: { valid: entry, nullable, invalid: { args: [42] }, primitive: "node" },
     });
     writeJson(join(project, ".mcp.json"), { imports: ["cursor"], mcpServers: {} });
     const before = readFileSync(imported, "utf-8");
     const { loadMcpConfig } = await import("../config.ts");
-    expect(loadMcpConfig(undefined, project).mcpServers).toEqual({ valid: entry, legacy });
+    expect(loadMcpConfig(undefined, project).mcpServers).toEqual({ valid: entry, nullable });
     expect(readFileSync(imported, "utf-8")).toBe(before);
   });
 
@@ -749,7 +751,7 @@ describe("config discovery", () => {
       join(project, ".pi", "fitch-mcp-adapter", "mcp.json"),
       `{
         // Keep this file easy to hand edit.
-        "mcp-servers": {
+        "mcpServers": {
           "server": {
             "command": "original",
           },
@@ -766,7 +768,7 @@ describe("config discovery", () => {
     expect(
       JSON.parse(readFileSync(join(project, ".pi", "fitch-mcp-adapter", "mcp.json"), "utf-8")),
     ).toEqual({
-      "mcp-servers": {
+      mcpServers: {
         server: {
           command: "original",
           disabled: true,
@@ -795,20 +797,6 @@ describe("config discovery", () => {
     } finally {
       process.umask(originalUmask);
     }
-  });
-
-  it("resolves configured oauthDir against the active project cwd", async () => {
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-oauthdir-project-"));
-    const absolute = mkdtempSync(join(tmpdir(), "pi-mcp-oauthdir-absolute-"));
-
-    const { resolveConfiguredOAuthDir } = await import("../config.ts");
-
-    expect(resolveConfiguredOAuthDir(".pi/oauth", project)).toBe(resolve(project, ".pi/oauth"));
-    expect(resolveConfiguredOAuthDir(absolute, project)).toBe(resolve(absolute));
-    expect(resolveConfiguredOAuthDir("  ", project)).toBeUndefined();
-    expect(() => resolveConfiguredOAuthDir(123, project)).toThrow(
-      /settings\.oauthDir must be a string/,
-    );
   });
 
   it("prefers modern Claude Code config detection over legacy paths", async () => {

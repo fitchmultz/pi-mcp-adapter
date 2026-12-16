@@ -687,7 +687,6 @@ describe("McpOAuthProvider authorization fallback", () => {
           redirected = url;
         },
       },
-      storageOptions: {},
       runtimeSignal: undefined,
       initialState: "state-abc",
     });

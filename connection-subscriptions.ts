@@ -8,12 +8,12 @@ import type { ConnectionLifecycle } from "./connection-lifecycle.ts";
 import type { ServerConnection } from "./server-connection.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import { logger } from "./logger.ts";
+import {
+  SUBSCRIPTION_RELISTEN_BASE_DELAY_MS,
+  SUBSCRIPTION_STABLE_OPEN_MS,
+} from "./connection-subscription-timing.ts";
 
-// Bounded 250ms/500ms/1000ms reconnect backoff (3 attempts) after an unexpected remote SSE stream drop.
-const SUBSCRIPTION_RELISTEN_BASE_DELAY_MS = 250;
 const SUBSCRIPTION_RELISTEN_MAX_ATTEMPTS = 3;
-// Require a subscription to stay open at least one max-backoff window (1s) before resetting retry budget.
-const SUBSCRIPTION_STABLE_OPEN_MS = 1_000;
 
 interface SubscriptionWatcher {
   controller: AbortController;

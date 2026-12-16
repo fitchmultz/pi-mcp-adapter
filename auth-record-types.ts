@@ -55,11 +55,6 @@ export interface AuthIdentity {
   readonly serverUrl: string;
 }
 
-export interface AuthStorageOptions {
-  /** Legacy plaintext import directory. Persistent secrets no longer use this as their store. */
-  baseDir?: string;
-}
-
 export type OAuthCredentialStatus =
   | { status: "present"; entry: AuthEntry }
   | { status: "absent" }

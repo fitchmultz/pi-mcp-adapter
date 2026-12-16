@@ -164,7 +164,7 @@ describe("structuredContent fallback — proxy executeCall", () => {
       name: "get-summary",
     });
     const result = await executeCall(state, {
-      toolName: "demo_get-summary",
+      toolName: "mcp__demo__get-summary",
       args: {},
       serverOverride: "demo",
     });
@@ -178,7 +178,7 @@ describe("structuredContent fallback — proxy executeCall", () => {
       name: "noop",
     });
     const result = await executeCall(state, {
-      toolName: "demo_noop",
+      toolName: "mcp__demo__noop",
       args: {},
       serverOverride: "demo",
     });
@@ -201,7 +201,7 @@ describe("structuredContent fallback — proxy executeCall", () => {
       name: "query",
     });
     const proxy = await executeCall(state, {
-      toolName: "demo_query",
+      toolName: "mcp__demo__query",
       args: {},
       serverOverride: "demo",
     });
@@ -256,7 +256,7 @@ describe("structuredContent fallback — proxy executeCall", () => {
         name: "spec-compat",
       });
       const result = await executeCall(state, {
-        toolName: "demo_spec-compat",
+        toolName: "mcp__demo__spec-compat",
         args: {},
         serverOverride: "demo",
       });
@@ -284,7 +284,7 @@ describe("structuredContent fallback — proxy executeCall", () => {
       name: "big-query",
     });
     const result = await executeCall(state, {
-      toolName: "demo_big-query",
+      toolName: "mcp__demo__big-query",
       args: {},
       serverOverride: "demo",
     });

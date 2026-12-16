@@ -52,6 +52,6 @@ Large text results and app histories can include private data. Remove saved file
 ## More docs
 
 - [Configuration and installation options](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/docs/reference.md#quick-start) · [All commands](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/docs/reference.md#commands) · [OAuth guide](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/OAUTH.md)
-- [Upgrade guide](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/docs/migration.md) · [Development](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/docs/development.md) · [Changelog](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/CHANGELOG.md)
+- [Development](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/docs/development.md) · [Changelog](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/CHANGELOG.md)
 - [Watch the demo](https://github.com/user-attachments/assets/4b7c66ff-e27e-4639-b195-22c3db406a5a) · [Why tool size matters](https://mariozechner.at/posts/2025-11-02-what-if-you-dont-need-mcp/) · [MIT license](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/LICENSE)
 - **For AI agents:** see [AGENTS.md](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/AGENTS.md) for the architecture map, invariants, and verification commands.

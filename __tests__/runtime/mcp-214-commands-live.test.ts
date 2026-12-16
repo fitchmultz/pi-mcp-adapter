@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
@@ -311,16 +311,29 @@ describe("MCP-214 commands routing, live enable/disable, and doctor observabilit
       const { home, project, host } = await bootWorkspaceHost("pi-mcp-214-enable-cache-");
       const adapter = join(home, ".pi", "agent", "fitch-mcp-adapter");
       const projectConfig = join(project, ".pi", "fitch-mcp-adapter", "mcp.json");
+      const demo = { command: "synthetic-never-started", disabled: inheritedDisabled };
       writeJson(join(adapter, "mcp.json"), {
-        mcpServers: { demo: { command: "synthetic-never-started", disabled: inheritedDisabled } },
+        mcpServers: { demo },
       });
       if (!inheritedDisabled) {
         writeJson(projectConfig, { mcpServers: { demo: { disabled: true } } });
       }
-      copyFileSync(
-        new URL("../fixtures/metadata-cache-v8.0.75.json.fixture", import.meta.url),
-        join(adapter, "mcp-cache.json"),
+      const { loadMcpConfig } = await import("../../config.ts");
+      const { computeServerHash } = await import("../../metadata-cache.ts");
+      const resolvedGlobalDemo = requireValue(
+        loadMcpConfig(undefined, project, { includeProject: false }).mcpServers.demo,
       );
+      writeJson(join(adapter, "mcp-cache.json"), {
+        version: 2,
+        servers: {
+          demo: {
+            configHash: computeServerHash(resolvedGlobalDemo),
+            cachedAt: Date.now(),
+            tools: [{ name: "pinned", inputSchema: { type: "object" } }],
+            resources: [],
+          },
+        },
+      });
       const ctx = { cwd: project, isProjectTrusted: () => true };
       await host.handlers.get("session_start")({}, ctx);
       await host.command("mcp").handler("enable demo", ctx);

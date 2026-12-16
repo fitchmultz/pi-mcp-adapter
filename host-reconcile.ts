@@ -2,7 +2,6 @@ import { basename, isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getAuthStorageOptions } from "./mcp-auth.ts";
 import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
 import {
   applyConnectionMetadata,
@@ -424,17 +423,14 @@ class SessionReconciler {
 
   private applyGlobalSettings(): void {
     const { nextConfig, ctx, cwd, cacheEnabled } = this.input;
-    const authStorageOptions = getAuthStorageOptions(nextConfig.settings?.oauthDir, cwd);
     this.state.projectTrusted = ctx.isProjectTrusted();
     this.state.cwd = cwd;
     this.state.config = nextConfig;
     this.input.onConfigApplied?.();
     this.state.metadataCacheEnabled = cacheEnabled;
-    this.state.authStorageOptions = authStorageOptions;
     this.state.manager.setDefaultCwd(cwd);
     this.state.manager.setDefaultRequestTimeoutMs(nextConfig.settings?.requestTimeoutMs);
     this.state.manager.setTraceConfig(nextConfig.settings?.trace);
-    this.state.manager.setAuthStorageOptions(authStorageOptions);
     this.state.lifecycle.setGlobalIdleTimeout(nextConfig.settings?.idleTimeout ?? 10);
     this.state.uiResourceHandler.setConfig(nextConfig);
     configureRequests(this.state.manager, ctx, this.state, { clearWhenDisabled: true });

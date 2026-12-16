@@ -326,9 +326,9 @@ A Node.js HTTP server runs on a loopback callback endpoint and handles the activ
 
 On supported Apple Silicon macOS and Linux hosts, persistent OAuth entries are stored in service `fitch-mcp-adapter.oauth`, with the account `v2-sha256-<SHA-256 of the UTF-8 JSON array [serverName, serverUrl]>`, using macOS Keychain or Linux Secret Service/libsecret through `@napi-rs/keyring`. The stored entry contains tokens, dynamic client information, legacy verifier/state fields when present, and the server URL binding.
 
-Persistent reads, updates, migration, and logout use synchronous SQLite locks under `<OS home>/.fitch-mcp-adapter/locks/`. Each lock is keyed by the credential service and legacy name-based account. All URL-scoped records with the same server name share that lock with their legacy import sources. The lock namespace does not change with `PI_CODING_AGENT_DIR`, `settings.oauthDir`, or `FITCH_MCP_OAUTH_DIR`.
+Persistent reads, updates, and logout use async SQLite locks under `<OS home>/.fitch-mcp-adapter/locks/`. Each lock is keyed by the credential service and URL-scoped account. The lock namespace does not change with `PI_CODING_AGENT_DIR`.
 
-Scoped credential reads and status inspection use shared locks, so concurrent readers can proceed together. Updates, migration, and logout use exclusive locks through the complete read, modification, chunk write, and cleanup. Shared readers and exclusive writers exclude each other, so another process cannot remove chunks while they are being read. Absent scoped reads check for matching legacy sources under the shared read lock first and escalate to an exclusive write lock only when a matching legacy record actually needs migration.
+Scoped credential reads and status inspection use shared locks, so concurrent readers can proceed together. Updates and logout use exclusive locks through the complete read, modification, chunk write, and cleanup. Shared readers and exclusive writers exclude each other, so another process cannot remove chunks while they are being read.
 
 Contended credential locks wait up to 2.5 seconds via Node SQLite's `busy_timeout` before failing closed with "OAuth credential storage is busy in another process. Retry after its operation finishes."
 
@@ -339,8 +339,6 @@ The adapter fails closed when the OS credential store is unavailable. On headles
 Final runtime shutdown joins owned SDK operations, including background GET/reconnect provider work and cancellation tails. Per-server cancellation stays prompt; closing the runtime waits for actual provider promises, not just the cancelled public request. Granted scopes and issuer bindings remain in the native OS credential store. Active browser flows and callback memory are not serialized, and no operation is replayed to recover them. Hosts must preserve and unlock the actual private credential store on replacement compute; a Linux kernel keyring alone does not prove persistent Secret Service storage.
 
 On Linux, if credential access fails because Pi inherited a revoked session keyring, the adapter makes one best-effort retry through `keyctl session - node <packaged helper>`. This lets explicit re-authentication write fresh credentials from a new session keyring without restarting a long-lived tmux or server process. The recovery path requires `keyctl` and `node` on `PATH`; missing, locked, or otherwise unavailable credential stores still fail closed.
-
-Matching name-only entries in the current OS service and matching plaintext credentials in `<Pi agent dir>/fitch-mcp-adapter/mcp-oauth/` import automatically when the stored URL matches exactly. The adapter verifies the URL-scoped copy before removing the source. Existing scoped credentials win; entries with missing or different URLs stay untouched. See [the OAuth import directory setting](docs/reference.md#settings) for path overrides. The adapter does not read pre-v5 credentials.
 
 Logging out removes only the configured name and exact URL's entry and matching automatic-import sources. Other URLs' credentials and unmatched legacy records stay untouched. Sign in again to restore access after logging out.
 

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { hash } from "node:crypto";
 import {
   cpSync,
   copyFileSync,
@@ -6,7 +7,6 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -16,15 +16,15 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
+import { getAuthEntryAccount } from "../../credential-payloads.ts";
+import { getAuthSecretStore } from "../../keyring-store.ts";
 import {
   clearAllCredentials,
   formatOAuthCredentialStoreUnavailable,
   getAuthEntry,
-  getAuthEntryFilePath,
-  getAuthStorageOptions,
   inspectAuthForUrl,
   OAuthCredentialStoreError,
   saveAuthEntry,
@@ -98,10 +98,14 @@ describe("cross-process credential locking", () => {
       HOME: home,
       USERPROFILE: home,
       PI_CODING_AGENT_DIR: join(home, "agent"),
-      FITCH_MCP_OAUTH_DIR: join(home, "oauth"),
-      MCP_OAUTH_DIR: join(home, "old-oauth"),
       PI_MCP_ADAPTER_FAKE_NATIVE_KEYRING: store,
     };
+  }
+
+  function lockPathFor(url = firstUrl): string {
+    const account = getAuthEntryAccount({ serverName: "shared-credential-name", serverUrl: url });
+    const key = hash("sha256", JSON.stringify(["fitch-mcp-adapter.oauth", account]), "hex");
+    return join(home, ".fitch-mcp-adapter", "locks", `${key}.sqlite`);
   }
 
   function run(action: string, url = firstUrl) {
@@ -206,57 +210,7 @@ describe("cross-process credential locking", () => {
   );
 
   it(
-    "rechecks and imports missing scoped credentials only after acquiring an exclusive lock",
-    { timeout: 15_000 },
-    async () => {
-      successful("seed");
-      const { path } = z.object({ path: z.string() }).parse(successful("legacy-source"));
-      const locks = join(home, ".fitch-mcp-adapter", "locks");
-      const files = readdirSync(locks);
-      expect(files).toHaveLength(1);
-      const lockPath = join(locks, z.string().parse(files[0]));
-      const holder = spawn(
-        process.execPath,
-        [
-          fileURLToPath(new URL("../fixtures/storage-lock-worker.ts", import.meta.url)),
-          "lock",
-          lockPath,
-          "read",
-        ],
-        { env: environment(), stdio: ["pipe", "pipe", "pipe"] },
-      );
-      holder.stdout.setEncoding("utf8");
-      const closed = once(holder, "close");
-      try {
-        const ready: unknown = await once(holder.stdout, "data");
-        expect(ready).toEqual(["locked\n"]);
-        const before = readFileSync(store, "utf8");
-        const read = run("read");
-        expect(read.status, read.stderr).toBe(1);
-        const receipt: unknown = JSON.parse(read.stdout);
-        expect(receipt).toMatchObject({ error: { operation: "write", message: busy } });
-        expect(successful("inspect")).toEqual({
-          status: "present",
-          entry: { serverUrl: firstUrl, tokens: { accessToken: "legacy-token" } },
-        });
-        expect(readFileSync(store, "utf8")).toBe(before);
-        expect(existsSync(path)).toBe(true);
-        holder.stdin.end("x");
-        expect(await closed).toEqual([0, null]);
-        expect(successful("read")).toEqual({
-          entry: { serverUrl: firstUrl, tokens: { accessToken: "legacy-token" } },
-          other,
-        });
-        expect(existsSync(path)).toBe(false);
-      } finally {
-        holder.kill("SIGKILL");
-        await closed;
-      }
-    },
-  );
-
-  it(
-    "protects a chunked read from field updates, and other-URL logout, then permits updates after release",
+    "protects a chunked read from field updates and logout, then permits updates after release",
     { timeout: 15_000 },
     async () => {
       expect(successful("seed")).toEqual({ entry: original, other });
@@ -290,8 +244,8 @@ describe("cross-process credential locking", () => {
         const attempts = [
           { action: "update", url: firstUrl, operation: "write" },
           { action: "clear", url: firstUrl, operation: "write" },
-          { action: "client", url: secondUrl, operation: "write" },
-          { action: "logout", url: secondUrl, operation: "remove" },
+          { action: "client", url: firstUrl, operation: "write" },
+          { action: "logout", url: firstUrl, operation: "remove" },
         ];
         const results = await Promise.all(
           attempts.map(async (attempt) => ({
@@ -339,8 +293,7 @@ describe("cross-process credential locking", () => {
     { timeout: 15_000 },
     async () => {
       successful("seed");
-      const locks = join(home, ".fitch-mcp-adapter", "locks");
-      const lockPath = join(locks, z.string().parse(readdirSync(locks)[0]));
+      const lockPath = lockPathFor(firstUrl);
       const holder = spawn(
         process.execPath,
         [
@@ -381,8 +334,7 @@ describe("cross-process credential locking", () => {
     { timeout: 15_000 },
     async () => {
       successful("seed");
-      const locks = join(home, ".fitch-mcp-adapter", "locks");
-      const lockPath = join(locks, z.string().parse(readdirSync(locks)[0]));
+      const lockPath = lockPathFor(firstUrl);
       const holder = spawn(
         process.execPath,
         [
@@ -572,7 +524,6 @@ describe("OAuth credential-store diagnostics", () => {
 
 describe("mcp-auth storage paths", () => {
   const originalEnv = {
-    FITCH_MCP_OAUTH_DIR: process.env.FITCH_MCP_OAUTH_DIR,
     PI_MCP_ADAPTER_TEST_AUTH_STORE: process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE,
     PI_MCP_ADAPTER_TEST_LINUX_KEYRING_RECOVERY:
       process.env.PI_MCP_ADAPTER_TEST_LINUX_KEYRING_RECOVERY,
@@ -581,12 +532,6 @@ describe("mcp-auth storage paths", () => {
     PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER: process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER,
     PI_MCP_ADAPTER_FAKE_KEYRING_STORE: process.env.PI_MCP_ADAPTER_FAKE_KEYRING_STORE,
   };
-  let authDir: string;
-
-  beforeEach(() => {
-    authDir = mkdtempSync(join(tmpdir(), "pi-mcp-auth-storage-"));
-    process.env.FITCH_MCP_OAUTH_DIR = authDir;
-  });
 
   afterEach(() => {
     for (const [key, value] of Object.entries(originalEnv)) {
@@ -596,10 +541,9 @@ describe("mcp-auth storage paths", () => {
         process.env[key] = value;
       }
     }
-    rmSync(authDir, { recursive: true, force: true });
   });
 
-  it("keeps arbitrary configured server names under safe hashed legacy import paths", async () => {
+  it("round-trips arbitrary configured server names in URL-scoped storage", async () => {
     const names = ["Cloudflare Workers", "сервер", "../escape", "@scope/name", ""];
 
     for (const [index, name] of names.entries()) {
@@ -613,174 +557,35 @@ describe("mcp-auth storage paths", () => {
         (await getAuthEntry({ serverName: name, serverUrl: "https://example.com/mcp" }))?.tokens
           ?.accessToken,
       ).toBe(token);
-      const filePath = getAuthEntryFilePath(name);
-      const rel = relative(authDir, filePath);
-      expect(rel.startsWith("..")).toBe(false);
-      expect(isAbsolute(rel)).toBe(false);
-      expect(rel).toMatch(/^sha256-[a-f0-9]{64}\/tokens\.json$/);
-      expect(existsSync(filePath)).toBe(false);
     }
-
-    expect(existsSync(join(authDir, "..", "escape", "tokens.json"))).toBe(false);
-  });
-
-  it.each([undefined, null, 42])("rejects non-string name %s at the storage boundary", (name) => {
-    expect(() => getAuthEntryFilePath(name)).toThrow(/Invalid MCP server name/);
-  });
-
-  it("namespaces the configured oauthDir legacy import source", async () => {
-    delete process.env.FITCH_MCP_OAUTH_DIR;
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-auth-project-"));
-    const options = getAuthStorageOptions(".pi/oauth", project);
-    const filePath = getAuthEntryFilePath("configured", options);
-    mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(
-      filePath,
-      JSON.stringify({
-        tokens: { accessToken: "legacy-token" },
-        serverUrl: "https://example.com/mcp",
-      }),
-      "utf-8",
-    );
-
-    expect(
-      (
-        await getAuthEntry(
-          { serverName: "configured", serverUrl: "https://example.com/mcp" },
-          options,
-        )
-      )?.tokens?.accessToken,
-    ).toBe("legacy-token");
-    expect(filePath.startsWith(join(project, ".pi", "oauth", "fitch-mcp-adapter"))).toBe(true);
-    expect(existsSync(filePath)).toBe(false);
-    expect(
-      (
-        await getAuthEntry(
-          { serverName: "configured", serverUrl: "https://example.com/mcp" },
-          options,
-        )
-      )?.tokens?.accessToken,
-    ).toBe("legacy-token");
-    rmSync(project, { recursive: true, force: true });
-  });
-
-  it("does not migrate legacy credentials during status-only inspection", async () => {
-    const filePath = getAuthEntryFilePath("status-only");
-    mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(
-      filePath,
-      JSON.stringify({
-        tokens: { accessToken: "legacy-token" },
-        serverUrl: "https://example.com/mcp",
-      }),
-      "utf-8",
-    );
-
-    expect(
-      (await inspectAuthForUrl({ serverName: "status-only", serverUrl: "https://example.com/mcp" }))
-        .status,
-    ).toBe("present");
-    expect(existsSync(filePath)).toBe(true);
-
-    expect(
-      (await getAuthEntry({ serverName: "status-only", serverUrl: "https://example.com/mcp" }))
-        ?.tokens?.accessToken,
-    ).toBe("legacy-token");
-    expect(existsSync(filePath)).toBe(false);
   });
 
   it.each([
     { name: "tokens", payload: { tokens: { accessToken: 17 } } },
     { name: "client", payload: { clientInfo: { clientId: 17 } } },
     { name: "record", payload: [] },
-  ])("keeps malformed legacy $name data out of secure storage", async ({ name, payload }) => {
+  ])("rejects malformed stored $name data", async ({ name, payload }) => {
     const serverName = `invalid-${name}`;
-    const filePath = getAuthEntryFilePath(serverName);
-    const bytes = JSON.stringify(payload);
-    mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, bytes);
-
-    await expect(
-      getAuthEntry({ serverName, serverUrl: "https://example.com/mcp" }),
-    ).rejects.toThrow(/Invalid OAuth credential record/);
-    expect(readFileSync(filePath, "utf8")).toBe(bytes);
-    rmSync(filePath);
-    expect(
-      await getAuthEntry({ serverName, serverUrl: "https://example.com/mcp" }),
-    ).toBeUndefined();
+    const identity = { serverName, serverUrl: "https://example.com/mcp" };
+    const account = getAuthEntryAccount(identity);
+    await getAuthSecretStore("fitch-mcp-adapter.oauth").write(account, JSON.stringify(payload));
+    try {
+      await expect(getAuthEntry(identity)).rejects.toThrow(/Invalid OAuth credential record/);
+    } finally {
+      await getAuthSecretStore("fitch-mcp-adapter.oauth").remove(account);
+    }
+    expect(await getAuthEntry(identity)).toBeUndefined();
   });
 
-  it("preserves future JSON fields across legacy import and secure reads", async () => {
+  it("preserves future JSON fields across secure writes and reads", async () => {
     const entry = {
-      tokens: { accessToken: "legacy-token", futureTokenMetadata: { version: 1 } },
+      tokens: { accessToken: "stored-token", futureTokenMetadata: { version: 1 } },
       serverUrl: "https://example.com/mcp",
-      futureEntryMetadata: { origin: "legacy" },
+      futureEntryMetadata: { origin: "future" },
     };
-    const filePath = getAuthEntryFilePath("future-fields");
-    mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, JSON.stringify(entry));
-
-    expect(
-      await getAuthEntry({ serverName: "future-fields", serverUrl: "https://example.com/mcp" }),
-    ).toEqual(entry);
-    expect(existsSync(filePath)).toBe(false);
-    expect(
-      await getAuthEntry({ serverName: "future-fields", serverUrl: "https://example.com/mcp" }),
-    ).toEqual(entry);
-  });
-
-  it("does not use configured oauthDir values as secure-store namespaces", async () => {
-    delete process.env.FITCH_MCP_OAUTH_DIR;
-    const projectA = mkdtempSync(join(tmpdir(), "pi-mcp-auth-project-a-"));
-    const projectB = mkdtempSync(join(tmpdir(), "pi-mcp-auth-project-b-"));
-    const optionsA = getAuthStorageOptions(".pi/oauth", projectA);
-    const optionsB = getAuthStorageOptions(".pi/oauth", projectB);
-
-    await saveAuthEntry(
-      { serverName: "same-server", serverUrl: "https://example.com/mcp" },
-      { tokens: { accessToken: "token-a" } },
-      optionsA,
-    );
-    await saveAuthEntry(
-      { serverName: "same-server", serverUrl: "https://example.com/mcp" },
-      { tokens: { accessToken: "token-b" } },
-      optionsB,
-    );
-
-    expect(
-      (
-        await getAuthEntry(
-          { serverName: "same-server", serverUrl: "https://example.com/mcp" },
-          optionsA,
-        )
-      )?.tokens?.accessToken,
-    ).toBe("token-b");
-    expect(
-      (
-        await getAuthEntry(
-          { serverName: "same-server", serverUrl: "https://example.com/mcp" },
-          optionsB,
-        )
-      )?.tokens?.accessToken,
-    ).toBe("token-b");
-    rmSync(projectA, { recursive: true, force: true });
-    rmSync(projectB, { recursive: true, force: true });
-  });
-
-  it("keeps FITCH_MCP_OAUTH_DIR as the explicit override over settings.oauthDir", async () => {
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-auth-project-"));
-    const options = getAuthStorageOptions(".pi/oauth", project);
-
-    await saveAuthEntry(
-      { serverName: "env-override", serverUrl: "https://example.com/mcp" },
-      { tokens: { accessToken: "token" } },
-      options,
-    );
-
-    const filePath = getAuthEntryFilePath("env-override", options);
-    expect(filePath.startsWith(authDir)).toBe(true);
-    expect(filePath.startsWith(join(project, ".pi", "oauth"))).toBe(false);
-    rmSync(project, { recursive: true, force: true });
+    const identity = { serverName: "future-fields", serverUrl: "https://example.com/mcp" };
+    await saveAuthEntry(identity, entry);
+    expect(await getAuthEntry(identity)).toEqual(entry);
   });
 
   it("round-trips large secure-store entries", async () => {

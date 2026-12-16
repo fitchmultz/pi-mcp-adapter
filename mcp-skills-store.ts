@@ -282,7 +282,10 @@ export function reconcileLiveSkillDiscovery(state: McpExtensionState): void {
   }
 }
 
-async function awaitPromiseWithGrace(promise: Promise<unknown> | null): Promise<void> {
+async function awaitPromiseWithGrace(
+  promise: Promise<unknown> | null,
+  waitMs = STARTUP_SKILLS_DISCOVERY_WAIT_MS,
+): Promise<void> {
   if (!promise) {
     return;
   }
@@ -291,7 +294,7 @@ async function awaitPromiseWithGrace(promise: Promise<unknown> | null): Promise<
       () => null,
       () => null,
     ),
-    delay(STARTUP_SKILLS_DISCOVERY_WAIT_MS, undefined, { ref: false }),
+    delay(waitMs, undefined, { ref: false }),
   ]);
 }
 
@@ -356,6 +359,12 @@ export class HostSkillsTracker {
   private pendingReload = false;
   private lastNotifiedKey = "";
   private activeContext: SkillTrustContext | undefined;
+  private readonly startupDiscoveryWaitMs: number;
+
+  constructor(options?: { startupDiscoveryWaitMs?: number }) {
+    this.startupDiscoveryWaitMs =
+      options?.startupDiscoveryWaitMs ?? STARTUP_SKILLS_DISCOVERY_WAIT_MS;
+  }
 
   reset(): void {
     this.discovered = false;
@@ -369,10 +378,13 @@ export class HostSkillsTracker {
     readHostState: () => HostSkillsStateSnapshot;
     ctx: ExtensionContext;
   }): Promise<ResourcesDiscoverResult | undefined> {
-    await awaitPromiseWithGrace(input.readHostState().startPromise);
+    await awaitPromiseWithGrace(input.readHostState().startPromise, this.startupDiscoveryWaitMs);
     const startup = input.readHostState();
     if (canAnyStartupServerExposeSkills(startup.state, startup.config, startup.hasReloadSkills)) {
-      await awaitPromiseWithGrace(waitForStartupSkills(input.readHostState));
+      await awaitPromiseWithGrace(
+        waitForStartupSkills(input.readHostState),
+        this.startupDiscoveryWaitMs,
+      );
     }
     this.activeContext = { projectTrusted: input.ctx.isProjectTrusted(), cwd: input.ctx.cwd };
     const state = input.readHostState().state;

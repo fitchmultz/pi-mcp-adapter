@@ -445,17 +445,18 @@ describe("commands onboarding", () => {
       currentConnection = undefined;
     });
     const connect = vi.spyOn(manager, "connect").mockImplementation(async () => {
-      currentConnection = {
+      const next: ServerConnection = {
         client,
         transport: new InMemoryTransport(),
         definition,
         status: "connected",
-        tools: [{ name: "search", description: "Search" }],
+        tools: [{ name: "search", description: "Search", inputSchema: { type: "object" } }],
         resources: [],
         prompts: [],
         lastUsedAt: 0,
       };
-      return currentConnection;
+      currentConnection = next;
+      return next;
     });
     vi.spyOn(manager, "getConnection").mockImplementation(() => currentConnection);
     vi.spyOn(manager, "getAllConnections").mockImplementation(

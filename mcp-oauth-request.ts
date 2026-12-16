@@ -24,22 +24,21 @@ export function isOAuthChallenge(
 }
 
 type OAuthRequestBinding = Pick<OAuthRequest, "serverName" | "serverUrl"> & {
-  storageBase: string;
   runtime: McpOAuthRuntime;
 };
 
 /** Observe native challenges only; no credential reads or auth work here. */
 export function recordOAuthChallenge(binding: OAuthRequestBinding, error: unknown): void {
-  const { serverName, serverUrl, storageBase, runtime } = binding;
+  const { serverName, serverUrl, runtime } = binding;
   if (runtime.signal.aborted || !isOAuthChallenge(error)) {
     return;
   }
-  const previous = getOAuthRequest(serverName, serverUrl, storageBase, runtime);
+  const previous = getOAuthRequest(serverName, serverUrl, runtime);
   const request: OAuthRequest = { ...previous, serverName, serverUrl };
   if (error instanceof InsufficientScopeError) {
     request.challenge = scopeChallenge(previous, error);
   }
-  getRuntimeState(runtime).requests.set(JSON.stringify([serverName, storageBase]), request);
+  getRuntimeState(runtime).requests.set(serverName, request);
 }
 
 function scopeChallenge(
@@ -55,8 +54,8 @@ function scopeChallenge(
 }
 
 export function bindOAuthRequestIssuer(binding: OAuthRequestBinding, issuer: string): void {
-  const { serverName, serverUrl, storageBase, runtime } = binding;
-  const request = getOAuthRequest(serverName, serverUrl, storageBase, runtime);
+  const { serverName, serverUrl, runtime } = binding;
+  const request = getOAuthRequest(serverName, serverUrl, runtime);
   if (!request) {
     return;
   }

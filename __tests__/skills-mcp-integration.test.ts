@@ -827,7 +827,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
     const { HostSkillsTracker, getActiveSkillPaths } = await import("../mcp-skills-store.ts");
     const { createTestState } = await import("./test-state.ts");
 
-    const tracker = new HostSkillsTracker();
+    const tracker = new HostSkillsTracker({ startupDiscoveryWaitMs: 40 });
     const hostCtx = await createTestExtensionContext();
     const pendingInit = Promise.withResolvers<never>();
     const initial = await tracker.discover({

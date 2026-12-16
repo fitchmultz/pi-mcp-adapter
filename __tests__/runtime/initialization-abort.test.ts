@@ -80,7 +80,7 @@ async function start() {
   await writeFile(
     join(agentDir, "fitch-mcp-adapter", "mcp-cache.json"),
     JSON.stringify({
-      version: 1,
+      version: 2,
       servers: {
         demo: {
           configHash: computeServerHash(definition),
@@ -160,7 +160,7 @@ function call(name: string, signal?: AbortSignal) {
   if (tool === undefined) {
     throw new Error(`${name} was not registered`);
   }
-  const args = name === "mcp" ? { tool: "mcp__demo__echo", args: {} } : {};
+  const args = name === "mcp" ? { action: "call", tool: "mcp__demo__echo", args: {} } : {};
   const result = tool.execute("init-abort", args, signal);
   pending.push(result);
   return result;

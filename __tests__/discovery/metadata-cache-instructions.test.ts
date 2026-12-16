@@ -34,32 +34,44 @@ describe("metadata cache instructions", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("loads legacy records and writes raw descriptors with a new format version", () => {
-    const entry: ServerCacheEntry = {
-      configHash: "hash",
-      cachedAt: Date.now(),
-      tools: [{ name: "app_only", uiVisibility: ["app"] }],
-      resources: [],
-    };
+  it("rejects legacy v1 cache records and writes v2 raw descriptors", () => {
     const path = getMetadataCachePath();
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify({ version: 1, servers: { legacy: entry } }));
-    const loaded = loadMetadataCache();
-    expect(loaded?.servers.legacy).toEqual(entry);
-    assert.ok(loaded?.servers.legacy);
-    expect(reconstructToolMetadata("legacy", loaded.servers.legacy, "server", {})).toEqual([]);
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        servers: {
+          legacy: {
+            configHash: "hash",
+            cachedAt: Date.now(),
+            tools: [{ name: "app_only", uiVisibility: ["app"] }],
+            resources: [],
+          },
+        },
+      }),
+    );
+    expect(loadMetadataCache()).toBeNull();
 
-    const modern = {
-      ...entry,
-      tools: [{ name: "app_only", _meta: { ui: { visibility: ["app"] } } }],
+    const modern: ServerCacheEntry = {
+      configHash: "hash",
+      cachedAt: Date.now(),
+      tools: [
+        {
+          name: "app_only",
+          inputSchema: { type: "object" },
+          _meta: { ui: { visibility: ["app"] } },
+        },
+      ],
+      resources: [],
     };
-    saveMetadataCache({ version: 1, servers: { modern } });
+    saveMetadataCache({ version: 2, servers: { modern } });
     const stored = z
       .object({ version: z.number(), servers: z.record(z.string(), z.unknown()) })
       .parse(JSON.parse(readFileSync(path, "utf8")));
     expect(stored.version).toBe(2);
     expect(stored.servers.modern).toEqual(modern);
-    expect(loadMetadataCache()?.servers).toEqual({ legacy: entry, modern });
+    expect(loadMetadataCache()?.servers).toEqual({ modern });
     const modernEntry = loadMetadataCache()?.servers.modern;
     assert.ok(modernEntry);
     expect(reconstructToolMetadata("modern", modernEntry, "server", {})).toEqual([]);

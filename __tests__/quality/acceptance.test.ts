@@ -1,72 +1,63 @@
-import { spawnSync } from "cross-spawn";
-import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { runChecks } from "../../scripts/run-checks.mjs";
 
 const roots: string[] = [];
 
-function repository(failing: string): string {
-  const root = mkdtempSync(join(tmpdir(), "adapter-test-acceptance-"));
-  roots.push(root);
-  mkdirSync(join(root, "scripts"));
-  mkdirSync(join(root, "__tests__"));
-  for (const file of [
-    "package.json",
-    "vitest.config.ts",
-    "scripts/check.mjs",
-    "scripts/run-checks.mjs",
-  ]) {
-    copyFileSync(resolve(file), join(root, file));
-  }
-  symlinkSync(resolve("node_modules"), join(root, "node_modules"), "junction");
-  writeFileSync(
-    join(root, "__tests__/probe.test.ts"),
-    `import { expect, it } from "vitest";\nit("actual Vitest assertion", () => { expect(1).toBe(${failing === "vitest" ? 2 : 1}); });\n`,
-  );
-  for (const file of [
-    "mcp-auth.test.ts",
-    "mcp-auth-flow.test.ts",
-    "mcp-callback-server.test.ts",
-    "mcp-oauth-provider.test.ts",
-  ]) {
-    writeFileSync(
-      join(root, file),
-      `import assert from "node:assert/strict";\nimport { it as nodeIt } from "node:test";\nimport { writeFileSync } from "node:fs";\nnodeIt("actual Node assertion", () => { writeFileSync("${file}.ran", process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE ?? "unset"); assert.equal(1, ${failing === "node" ? 2 : 1}); });\n`,
-    );
-  }
-  return root;
+function markerStep(
+  root: string,
+  name: string,
+  exitCode: number,
+  requires: readonly string[] = [],
+) {
+  const marker = join(root, `${name}.ran`);
+  return {
+    name,
+    command: process.execPath,
+    args: [
+      "-e",
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran"); process.exit(${exitCode});`,
+    ],
+    requires,
+  };
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-it.each(["vitest", "node", "neither"])(
-  "propagates %s results through npm test without hiding independent Node assertions",
-  (failing) => {
-    const root = repository(failing);
-    const result = spawnSync("npm", ["test"], { cwd: root, encoding: "utf8" });
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(failing === "neither" ? 0 : 1);
-    expect(result.stdout).toContain("[check] test:vitest: exit");
-    expect(result.stdout).toContain("[check] test:oauth: exit");
-    for (const file of [
-      "mcp-auth.test.ts",
-      "mcp-auth-flow.test.ts",
-      "mcp-callback-server.test.ts",
-      "mcp-oauth-provider.test.ts",
-    ]) {
-      expect(readFileSync(join(root, `${file}.ran`), "utf8")).toBe("memory");
-    }
-  },
-);
+it("runs independent checks without short-circuiting and blocks only unmet prerequisites", () => {
+  const root = mkdtempSync(join(tmpdir(), "adapter-run-checks-"));
+  roots.push(root);
+  const logs: string[] = [];
+  const errors: string[] = [];
+  vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    logs.push(args.map(String).join(" "));
+  });
+  vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  });
+
+  expect(runChecks([markerStep(root, "alpha", 0), markerStep(root, "beta", 0, ["alpha"])])).toBe(0);
+  expect(readFileSync(join(root, "alpha.ran"), "utf8")).toBe("ran");
+  expect(readFileSync(join(root, "beta.ran"), "utf8")).toBe("ran");
+
+  const status = runChecks([
+    markerStep(root, "first", 1),
+    markerStep(root, "dependent", 0, ["first"]),
+    markerStep(root, "independent", 0),
+  ]);
+  expect(status).toBe(1);
+  expect(existsSync(join(root, "first.ran"))).toBe(true);
+  expect(existsSync(join(root, "dependent.ran"))).toBe(false);
+  expect(existsSync(join(root, "independent.ran"))).toBe(true);
+  expect(logs.join("\n")).toContain("[check] first: exit 1");
+  expect(logs.join("\n")).toContain("[check] independent: exit 0");
+  expect(errors.join("\n")).toContain("[check] dependent: blocked by first");
+  expect(errors.join("\n")).toContain("[check] failed or blocked: first, dependent");
+});

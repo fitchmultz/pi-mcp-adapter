@@ -43,7 +43,7 @@ async function createState(
     ...(options.approveTools === undefined ? {} : { approveTools: options.approveTools }),
   };
   const state = createTestState({
-    config: { mcpServers: { demo: definition } },
+    config: { settings: { toolPrefix: "server" }, mcpServers: { demo: definition } },
     toolMetadata: new Map([["demo", [tool]]]),
     ...(options.interactive === false ? {} : { ui: { ...host.context.ui, select } }),
   });
@@ -63,11 +63,17 @@ describe("tool approval", () => {
         meta: tool,
       },
       {
-        config: { mcpServers: { demo: { approveTools: ["demo_search_records"] } } },
+        config: {
+          settings: { toolPrefix: "server" },
+          mcpServers: { demo: { approveTools: ["demo_search_records"] } },
+        },
         meta: tool,
       },
       {
-        config: { mcpServers: { "docs-mcp": {} }, settings: { approveTools: ["docs_read_*"] } },
+        config: {
+          mcpServers: { "docs-mcp": { toolPrefix: "short" } },
+          settings: { approveTools: ["docs_read_*"] },
+        },
         meta: {
           name: "docs_read_handbook",
           originalName: "read_handbook",

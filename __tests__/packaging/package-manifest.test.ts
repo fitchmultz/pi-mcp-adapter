@@ -63,7 +63,6 @@ describe("package.json files", () => {
       "authenticate",
       "completeAuthFromInput",
       "createOAuthRuntime",
-      "getAuthStorageOptions",
       "getMcpDiscoverySummary",
       "getServerProvenance",
       "loadMcpConfig",

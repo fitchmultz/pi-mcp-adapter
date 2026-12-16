@@ -16,7 +16,7 @@ macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is suppo
 
 ## Documentation map
 
-- Human: [README](README.md), [reference and SDK](docs/reference.md), [OAuth](OAUTH.md), [migration](docs/migration.md), [visualizer](examples/interactive-visualizer/README.md).
+- Human: [README](README.md), [reference and SDK](docs/reference.md), [OAuth](OAUTH.md), [visualizer](examples/interactive-visualizer/README.md).
 - Agent (contributor/explorer): [development and releases](docs/development.md), [exception records](docs/quality-exceptions.md). Runtime skills and prompts come from servers, not bundled directories.
 
 ## Invariants and gotchas
@@ -30,5 +30,5 @@ macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is suppo
 ## Verification
 
 - Fast feedback: `npm run format:check` for Markdown, `npm run check:quality` or `npm test` for focused changes.
-- Install with the `packageManager` version in `package.json` (`npm ci --ignore-scripts --no-audit --no-fund` at root and `--prefix examples/interactive-visualizer`), then run `npm run check` as the mandatory local acceptance gate (`scripts/check.mjs all` runs the visualizer build, root `scripts/build.mjs`, quality/typecheck/directive/policy checks, Vitest, OAuth tests, and `test:conformance`). Narrower commands such as `npm run check:quality` and `npm test` are for iteration feedback only and do not substitute for `npm run check`. Never edit source or tests while checks are running in that checkout.
+- Install with the `packageManager` version in `package.json` (`npm ci --ignore-scripts --no-audit --no-fund` at root and `--prefix examples/interactive-visualizer`), then run `npm run check` as the mandatory local acceptance gate (`scripts/check.mjs all` runs the visualizer build, root `scripts/build.mjs`, quality/typecheck/directive/policy checks, Vitest, and `test:conformance`). Narrower commands such as `npm run check:quality` and `npm test` are for iteration feedback only and do not substitute for `npm run check`. Never edit source or tests while checks are running in that checkout.
 - Host qualification and release invariants live in [`docs/development.md`](docs/development.md) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml).

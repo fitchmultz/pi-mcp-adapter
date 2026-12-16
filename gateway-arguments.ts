@@ -151,50 +151,8 @@ export const gatewayParameters = Type.Object(
   { additionalProperties: false },
 );
 
-function legacyAction(value: Record<string, unknown>): GatewayArguments["action"] {
-  const aliases = [
-    { field: "tool", action: "call" },
-    { field: "connect", action: "connect" },
-    { field: "describe", action: "describe" },
-    { field: "instructions", action: "instructions" },
-  ] satisfies Array<{ field: string; action: GatewayArguments["action"] }>;
-  const match = aliases.find(({ field }) => Boolean(value[field]));
-  if (match) {
-    return match.action;
-  }
-  if (value.search !== undefined) {
-    return "search";
-  }
-  const hasServer = Boolean(value.server);
-  return hasServer ? "list" : "status";
-}
-
 function isAction(value: unknown): value is GatewayArguments["action"] {
   return actions.some((action) => action === value);
-}
-
-function migrateLegacy(
-  value: Record<string, unknown>,
-  action: GatewayArguments["action"],
-): Record<string, unknown> {
-  const result: Record<string, unknown> = { ...value };
-  if (value.action === undefined) {
-    const mappings: Partial<Record<GatewayArguments["action"], "server" | "tool" | "query">> = {
-      connect: "server",
-      describe: "tool",
-      instructions: "server",
-      search: "query",
-    };
-    const destination = mappings[action];
-    if (destination !== undefined) {
-      result[destination] = value[action];
-    }
-  }
-  for (const key of ["connect", "describe", "instructions", "search"]) {
-    delete result[key];
-  }
-  result.action = action;
-  return result;
 }
 
 function parseArgs(value: unknown): Record<string, unknown> | undefined {
@@ -212,17 +170,17 @@ function parseArgs(value: unknown): Record<string, unknown> | undefined {
   return record;
 }
 
-/** Migrate stored v5 calls before host validation; the advertised schema stays explicit. */
+/** Normalize gateway arguments before host validation; action must be explicit. */
 export function prepareGatewayArguments(input: unknown): Record<string, unknown> {
   const value = asObjectRecord(input);
   if (value === undefined || Array.isArray(input)) {
     throw new Error("MCP arguments must be an object");
   }
-  const action: unknown = value.action === undefined ? legacyAction(value) : value.action;
+  const { action } = value;
   if (!isAction(action)) {
     throw new Error(`Unknown MCP action: ${String(action)}`);
   }
-  const result = migrateLegacy(value, action);
+  const result: Record<string, unknown> = { ...value };
   if (result.args === null) {
     delete result.args;
   } else if (result.args !== undefined) {

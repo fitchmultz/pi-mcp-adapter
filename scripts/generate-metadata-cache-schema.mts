@@ -28,20 +28,13 @@ const cachedPriorDiscoverySchema = z.discriminatedUnion("kind", [
   }),
 ]);
 
-// Version-1 tools may lack inputSchema and carry flattened UI metadata. Prompts
-// persist only the fields serializePrompts writes. All native fields come from SDK schemas.
+// Prompts persist only the fields serializePrompts writes. All native fields come from SDK schemas.
 const cacheEntrySchema = z.object({
   configHash: z.string(),
   cachedAt: z.number().positive(),
   instructions: z.string().optional(),
   priorDiscovery: cachedPriorDiscoverySchema.optional(),
-  tools: z.array(
-    ToolSchema.partial({ inputSchema: true }).extend({
-      uiResourceUri: z.string().optional(),
-      uiVisibility: z.array(z.enum(["model", "app"])).optional(),
-      uiStreamMode: z.enum(["eager", "stream-first"]).optional(),
-    }),
-  ),
+  tools: z.array(ToolSchema),
   resources: z.array(ResourceSchema),
   resourceTemplates: z.array(ResourceTemplateSchema).optional(),
   prompts: z

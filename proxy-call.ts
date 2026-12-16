@@ -13,7 +13,6 @@ import {
   type ServerEntry,
   type McpOperationContext,
   type McpToolCallIdentity,
-  getServerPrefix,
   getServerToolPrefix,
   isServerDisabled,
   resolveToolPrefix,
@@ -277,17 +276,7 @@ class CallLookup {
       server,
       prefix: getServerToolPrefix(server, resolveToolPrefix(definition, globalPrefix)),
     }));
-    const direct = this.pickPrefixMatch(configured, toolName);
-    if (direct !== undefined) {
-      return direct;
-    }
-    const legacy = enabled
-      .filter(([, definition]) => resolveToolPrefix(definition, globalPrefix) === "mcp")
-      .flatMap(([server]) => [
-        { server, prefix: `${getServerPrefix(server, "mcp")}_` },
-        { server, prefix: getServerToolPrefix(server, "server") },
-      ]);
-    return this.pickPrefixMatch(legacy, toolName);
+    return this.pickPrefixMatch(configured, toolName);
   }
 
   private pickPrefixMatch(

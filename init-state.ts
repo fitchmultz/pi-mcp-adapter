@@ -10,7 +10,6 @@ import { bindServerWorkingDirectories, getMetadataCachePath } from "./metadata-c
 import { McpServerManager } from "./server-manager.ts";
 import { UiResourceHandler } from "./ui-resource-handler.ts";
 import { openUrl } from "./utils.ts";
-import { getAuthStorageOptions } from "./mcp-auth.ts";
 import {
   createOAuthRuntime,
   hasPendingAuth,
@@ -125,16 +124,14 @@ function createConfiguredManager(input: {
   cwd: string;
   owner: McpRuntimeOwner;
   oauthRuntime: McpOAuthRuntime;
-  authStorageOptions: ReturnType<typeof getAuthStorageOptions>;
   config: McpConfig;
 }): McpServerManager {
-  const { cwd, owner, oauthRuntime, authStorageOptions, config } = input;
+  const { cwd, owner, oauthRuntime, config } = input;
   const manager = new McpServerManager(cwd);
   manager.setRuntimeSignal(owner.signal);
   manager.setOAuthRuntime(oauthRuntime);
   manager.setDefaultRequestTimeoutMs(config.settings?.requestTimeoutMs);
   manager.setTraceConfig(config.settings?.trace);
-  manager.setAuthStorageOptions(authStorageOptions);
   return manager;
 }
 
@@ -226,9 +223,8 @@ export function createInitialState(
   const cwd = ctx.cwd;
   const ui = ctx.hasUI ? createOwnedUi(ctx.ui, owner) : undefined;
   const config = bindServerWorkingDirectories(resolveConfig(pi, cwd, options), cwd);
-  const authStorageOptions = getAuthStorageOptions(config.settings?.oauthDir, cwd);
   const oauthRuntime = options.oauthRuntime ?? createOAuthRuntime(owner.signal);
-  const manager = createConfiguredManager({ cwd, owner, oauthRuntime, authStorageOptions, config });
+  const manager = createConfiguredManager({ cwd, owner, oauthRuntime, config });
   const lifecycle = new McpLifecycleManager(manager, (serverName) =>
     hasPendingAuth(serverName, oauthRuntime),
   );
@@ -254,7 +250,6 @@ export function createInitialState(
     programmaticConfig: options.config !== undefined,
     ...(options.outputDirectory !== undefined ? { outputDirectory: options.outputDirectory } : {}),
     oauthRuntime,
-    authStorageOptions,
     metadataCacheEnabled: metadataCacheAllowed(ctx),
     uiResourceHandler: new UiResourceHandler(manager, config),
     consentManager: new ConsentManager(),

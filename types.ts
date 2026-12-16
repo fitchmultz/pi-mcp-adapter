@@ -56,10 +56,7 @@ type SdkResourceTemplate = ListResourceTemplatesResult["resourceTemplates"][numb
 type SdkPrompt = ListPromptsResult["prompts"][number];
 type SdkPromptArgument = NonNullable<SdkPrompt["arguments"]>[number];
 
-// Legacy cache records may omit inputSchema; otherwise retain the native descriptor.
-export interface McpTool extends Omit<SdkTool, "inputSchema"> {
-  inputSchema?: SdkTool["inputSchema"];
-}
+export type McpTool = SdkTool;
 
 export type McpResource = SdkResource;
 export type McpResourceTemplate = SdkResourceTemplate;
@@ -163,10 +160,11 @@ export interface McpAdapterOptions {
 // Alias for clarity
 export type ServerDefinition = ServerEntry;
 
-export interface ToolMetadata extends Omit<McpTool, "name" | "description"> {
+export interface ToolMetadata extends Omit<McpTool, "name" | "description" | "inputSchema"> {
   name: string; // Prefixed tool name (e.g., "xcodebuild_list_sims")
   originalName: string; // Original MCP tool name (e.g., "list_sims")
   description: string;
+  inputSchema?: McpTool["inputSchema"];
   resourceUri?: string; // URI of a resource exposed through a gateway tool name.
   resourceDescriptor?: McpResource;
   uiResourceUri?: string; // For app-enabled tools: the UI resource URI
@@ -199,12 +197,7 @@ export interface McpAuthResult {
   message?: string;
 }
 
-export interface CachedTool extends McpTool {
-  // Version-1 caches stored flattened UI fields instead of the raw _meta.
-  uiResourceUri?: string;
-  uiVisibility?: UiToolVisibility[];
-  uiStreamMode?: UiStreamMode;
-}
+export type CachedTool = McpTool;
 
 export type CachedResource = McpResource;
 export type CachedResourceTemplate = McpResourceTemplate;

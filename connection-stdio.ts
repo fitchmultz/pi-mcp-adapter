@@ -341,9 +341,7 @@ export function resolveConfiguredCallbackPort(definition: ServerDefinition): num
     return extractStdioCallbackPort(definition.command, definition.args ?? []);
   }
   const redirectUri =
-    typeof definition.oauth === "object" && definition.oauth !== null
-      ? definition.oauth.redirectUri
-      : undefined;
+    typeof definition.oauth === "object" ? definition.oauth.redirectUri : undefined;
   if (typeof redirectUri !== "string" || !URL.canParse(redirectUri)) {
     return undefined;
   }

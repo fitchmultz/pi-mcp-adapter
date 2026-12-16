@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Visitor } from "oxc-parser";
 import { z } from "zod";
 
@@ -30,8 +31,8 @@ const siteSchema = z.strictObject({
 });
 const nodeSchema = z.object({ type: z.string(), start: z.number(), end: z.number() });
 
-export function loadExceptionSites() {
-  const file = "quality-exceptions.json";
+export function loadExceptionSites(cwd = process.cwd()) {
+  const file = join(cwd, "quality-exceptions.json");
   if (!existsSync(file)) {
     return [];
   }
@@ -39,7 +40,7 @@ export function loadExceptionSites() {
   if (sites.length === 0) {
     return sites;
   }
-  const record = readFileSync("docs/quality-exceptions.md", "utf8");
+  const record = readFileSync(join(cwd, "docs/quality-exceptions.md"), "utf8");
   const ids = new Set(sites.map((site) => site.id));
   for (const id of ids) {
     if (!record.includes(`## ${id}:`)) {

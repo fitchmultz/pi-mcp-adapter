@@ -3,7 +3,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { McpExtensionState } from "./state.ts";
 import { inspectMcpConfigSnapshot, type LoadMcpConfigOptions } from "./config.ts";
 import { getDefaultMcpLogPath } from "./mcp-log.ts";
-import { getAuthBaseDir, inspectAuthForUrl } from "./mcp-auth.ts";
+import { inspectAuthForUrl } from "./mcp-auth.ts";
 import { authEligibility } from "./mcp-auth-commands.ts";
 import { isProcessLocalAuthStore } from "./keyring-store.ts";
 import { getFailureAgeSeconds, getFailureMessage } from "./init.ts";
@@ -59,10 +59,7 @@ async function formatStoredCredentialStatus(
   name: string,
   url: string,
 ): Promise<string> {
-  const status = await inspectAuthForUrl(
-    { serverName: name, serverUrl: url },
-    state.authStorageOptions,
-  );
+  const status = await inspectAuthForUrl({ serverName: name, serverUrl: url });
   const displayName = sanitizeTerminalText(name);
   if (status.status === "unavailable") {
     return `  • ${displayName}: keyring error — ${sanitizeTerminalText(status.message)}`;
@@ -300,10 +297,9 @@ async function appendCredentialHealthSection(
   state: McpExtensionState,
   targetServer: string | undefined,
 ): Promise<void> {
-  const oauthDir = getAuthBaseDir(state.authStorageOptions);
   const testStore = process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE ?? "";
   const storeMode = isProcessLocalAuthStore() ? `process-local (${testStore})` : "OS keyring";
-  lines.push(`OAuth / Keyring Health (${storeMode}, dir: ${oauthDir}):`);
+  lines.push(`OAuth / Keyring Health (${storeMode}):`);
   const urlServers = Object.entries(state.config.mcpServers).filter(
     ([name, entry]) => !isServerDisabled(entry) && matchesTargetServer(name, targetServer),
   );

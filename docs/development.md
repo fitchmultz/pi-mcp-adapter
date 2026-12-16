@@ -21,8 +21,8 @@ npm ci --prefix examples/interactive-visualizer --ignore-scripts --no-audit --no
 npm run check
 ```
 
-- `npm run check` builds the visualizer example and root `dist/`, then runs `format:check`, full `oxlint --deny-warnings .`, all four TypeScript projects (`typecheck:all`), `check:directives`, `check:policy`, `check:cache-schema`, `check:browser`, Vitest, the four Node OAuth suites, and MCP conformance without stopping early on independent stage failures.
-- `npm run check:quality` runs the non-writing quality, compiler, directive/policy, and bundle/schema freshness gates; `npm test` runs Vitest plus the Node OAuth suites; `npm run check:compat` verifies native SDK/CLI identity, build, typecheck, tests, and packed-consumer loading (`/mcp` and `/mcp-auth` over RPC CLI with runtime-only dependencies).
+- `npm run check` builds the visualizer example and root `dist/`, then runs `format:check`, full `oxlint --deny-warnings .`, all four TypeScript projects (`typecheck:all`), `check:directives`, `check:policy`, `check:cache-schema`, `check:browser`, Vitest, and MCP conformance without stopping early on independent stage failures.
+- `npm run check:quality` runs the non-writing quality, compiler, directive/policy, and bundle/schema freshness gates; `npm test` runs Vitest; `npm run check:compat` verifies native SDK/CLI identity, build, typecheck, host-dependent Vitest suites, and packed-consumer loading (`/mcp` and `/mcp-auth` over RPC CLI with runtime-only dependencies).
 
 ## Pi host qualification and automatic npm releases
 

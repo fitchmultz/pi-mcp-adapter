@@ -321,9 +321,10 @@ function verifyAcceptanceScripts() {
     "check:compat": "node scripts/check.mjs compat",
     test: "node scripts/check.mjs test",
     "test:vitest": "vitest run",
-    "test:vitest:compat": "vitest run --exclude __tests__/interactive-visualizer-server.test.ts",
-    "test:oauth":
-      "PI_MCP_ADAPTER_TEST_AUTH_STORE=memory node --test --test-concurrency=1 mcp-auth.test.ts mcp-auth-flow.test.ts mcp-callback-server.test.ts mcp-oauth-provider.test.ts",
+    "test:vitest:compat":
+      "vitest run --exclude '__tests__/interactive-visualizer-*.test.ts' --exclude '__tests__/quality/**' --exclude '__tests__/ui-host/**'",
+    "test:vitest:extras":
+      "vitest run __tests__/interactive-visualizer-*.test.ts __tests__/quality __tests__/ui-host",
     "test:conformance": "bash conformance/run.sh",
     build: "npm run check:cache-schema && node ./scripts/build.mjs",
     "check:cache-schema": "node scripts/generate-metadata-cache-schema.mts --check",
@@ -354,21 +355,20 @@ function verifyAcceptanceWorkflow() {
     );
   }
   const build = "${{ !cancelled() && steps.build.outcome == 'success' }}";
-  const fork =
-    "${{ !cancelled() && (steps.fork-cache.outputs.cache-hit == 'true' || steps.fork-build.outcome == 'success') && steps.extension-npm.outcome == 'success' }}";
+  const compatReady = "${{ !cancelled() && steps.extension-npm.outcome == 'success' }}";
   /** @type {ReadonlyArray<readonly [string, string]>} */
   const required = [
     ["run: npm run check:quality", "${{ !cancelled() && steps.host.outcome == 'success' }}"],
     ['npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"', build],
     [
-      "run: npm exec -- vitest run __tests__/interactive-visualizer-*.test.ts",
+      "run: npm run test:vitest:extras",
       "${{ !cancelled() && steps.build.outcome == 'success' && steps.example-build.outcome == 'success' }}",
     ],
     ["run: npm run test:conformance", "${{ !cancelled() && steps.host.outcome == 'success' }}"],
-    ['--host official --target "$version" --output "$RUNNER_TEMP/official-evidence"', fork],
+    ['--host official --target "$version" --output "$RUNNER_TEMP/official-evidence"', compatReady],
     [
       '--host fork --target "$RUNNER_TEMP/fork-package" --output "$RUNNER_TEMP/fork-evidence"',
-      fork,
+      compatReady,
     ],
   ];
   for (const [command, condition] of required) {

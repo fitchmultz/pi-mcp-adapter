@@ -2,7 +2,7 @@
  * Tests for mcp-callback-server.ts - OAuth callback server
  */
 
-import { describe as nodeDescribe, it as nodeIt, beforeEach, afterEach } from "node:test";
+import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import assert from "node:assert";
 import { validateAuthorizationResponseIssuer } from "@modelcontextprotocol/client";
 import { createServer } from "node:http";
@@ -16,8 +16,8 @@ import {
   stopCallbackServer,
   releaseCallbackServer,
   takeCallbackResult,
-} from "./mcp-callback-server.ts";
-import { getOAuthCallbackPath, getOAuthCallbackPort } from "./mcp-oauth-provider.ts";
+} from "../../mcp-callback-server.ts";
+import { getOAuthCallbackPath, getOAuthCallbackPort } from "../../mcp-oauth-provider.ts";
 
 async function getFreePort(): Promise<number> {
   const probe = createServer();
@@ -35,7 +35,7 @@ async function getFreePort(): Promise<number> {
   return address.port;
 }
 
-nodeDescribe("mcp-callback-server", () => {
+describe("mcp-callback-server", () => {
   beforeEach(async () => {
     // Stop any running server before each test
     await stopCallbackServer();
@@ -46,8 +46,8 @@ nodeDescribe("mcp-callback-server", () => {
     await stopCallbackServer();
   });
 
-  nodeDescribe("ensureCallbackServer", () => {
-    nodeIt("should reserve callback state atomically with the initial bind", async () => {
+  describe("ensureCallbackServer", () => {
+    it("should reserve callback state atomically with the initial bind", async () => {
       await ensureCallbackServer({ oauthState: "reserved-initial-state", reserveState: true });
 
       await assert.rejects(
@@ -58,7 +58,7 @@ nodeDescribe("mcp-callback-server", () => {
       releaseCallbackServer("reserved-initial-state");
     });
 
-    nodeIt("should not switch callback paths while callback state is reserved", async () => {
+    it("should not switch callback paths while callback state is reserved", async () => {
       await ensureCallbackServer({
         callbackPath: "/first/callback",
         oauthState: "reserved-path-state",
@@ -74,7 +74,7 @@ nodeDescribe("mcp-callback-server", () => {
       releaseCallbackServer("reserved-path-state");
     });
 
-    nodeIt("should release reserved callback state when strict binding fails", async () => {
+    it("should release reserved callback state when strict binding fails", async () => {
       const port = await getFreePort();
       const blocker = createServer((_req, res) => {
         res.writeHead(200);
@@ -108,7 +108,7 @@ nodeDescribe("mcp-callback-server", () => {
       assert.strictEqual(getOAuthCallbackPath(), "/after-failure-switch");
     });
 
-    nodeIt("should bind an explicit strict host, port, and custom callback path", async () => {
+    it("should bind an explicit strict host, port, and custom callback path", async () => {
       const port = await getFreePort();
 
       await ensureCallbackServer({
@@ -133,7 +133,7 @@ nodeDescribe("mcp-callback-server", () => {
       assert.strictEqual((await callbackPromise).code, "ok");
     });
 
-    nodeIt("should reject an occupied explicit strict port", async () => {
+    it("should reject an occupied explicit strict port", async () => {
       const port = await getFreePort();
       const blocker = createServer((_req, res) => {
         res.writeHead(200);
@@ -157,111 +157,99 @@ nodeDescribe("mcp-callback-server", () => {
       }
     });
 
-    nodeIt(
-      "should use an OS-assigned port when the requested non-strict port is occupied",
-      async () => {
-        const requestedPort = await getFreePort();
-        const blocker = createServer((_req, res) => {
-          res.writeHead(200);
-          res.end("blocked");
-        });
+    it("should use an OS-assigned port when the requested non-strict port is occupied", async () => {
+      const requestedPort = await getFreePort();
+      const blocker = createServer((_req, res) => {
+        res.writeHead(200);
+        res.end("blocked");
+      });
 
-        await new Promise<void>((resolve, reject) => {
-          blocker.once("error", reject);
-          blocker.listen(requestedPort, "localhost", resolve);
-        });
+      await new Promise<void>((resolve, reject) => {
+        blocker.once("error", reject);
+        blocker.listen(requestedPort, "localhost", resolve);
+      });
 
-        try {
-          await ensureCallbackServer({ port: requestedPort });
-          const callbackPort = getOAuthCallbackPort();
-          assert.notStrictEqual(callbackPort, requestedPort);
+      try {
+        await ensureCallbackServer({ port: requestedPort });
+        const callbackPort = getOAuthCallbackPort();
+        assert.notStrictEqual(callbackPort, requestedPort);
 
-          const state = "occupied-port-state";
-          const callbackPromise = waitForCallback(state);
-          const response = await fetch(
-            `http://localhost:${callbackPort}/callback?code=ok&state=${state}`,
-          );
-          assert.strictEqual(response.status, 200);
-          assert.strictEqual((await callbackPromise).code, "ok");
-
-          await assert.rejects(
-            async () => await ensureCallbackServer({ strictPort: true, port: requestedPort }),
-            /already in use/,
-          );
-        } finally {
-          await new Promise<void>((resolve) => {
-            blocker.close(() => resolve());
-          });
-        }
-      },
-    );
-
-    nodeIt(
-      "should rebind across loopback hosts on the same strict port after prior callbacks complete",
-      async () => {
-        const port = await getFreePort();
-
-        await ensureCallbackServer({
-          strictPort: true,
-          port,
-          callbackHost: "localhost",
-          callbackPath: "/callback",
-        });
-        const firstCallback = waitForCallback("first-host-state");
-        const firstResponse = await fetch(
-          `http://localhost:${port}/callback?code=first&state=first-host-state`,
+        const state = "occupied-port-state";
+        const callbackPromise = waitForCallback(state);
+        const response = await fetch(
+          `http://localhost:${callbackPort}/callback?code=ok&state=${state}`,
         );
-        assert.strictEqual(firstResponse.status, 200);
-        assert.strictEqual((await firstCallback).code, "first");
+        assert.strictEqual(response.status, 200);
+        assert.strictEqual((await callbackPromise).code, "ok");
 
-        await ensureCallbackServer({
-          strictPort: true,
-          port,
-          callbackHost: "127.0.0.1",
-          callbackPath: "/callback",
-        });
-        assert.strictEqual(getOAuthCallbackPort(), port);
-        const secondCallback = waitForCallback("second-host-state");
-        const secondResponse = await fetch(
-          `http://127.0.0.1:${port}/callback?code=second&state=second-host-state`,
+        await assert.rejects(
+          async () => await ensureCallbackServer({ strictPort: true, port: requestedPort }),
+          /already in use/,
         );
-        assert.strictEqual(secondResponse.status, 200);
-        assert.strictEqual((await secondCallback).code, "second");
-      },
-    );
+      } finally {
+        await new Promise<void>((resolve) => {
+          blocker.close(() => resolve());
+        });
+      }
+    });
+
+    it("should rebind across loopback hosts on the same strict port after prior callbacks complete", async () => {
+      const port = await getFreePort();
+
+      await ensureCallbackServer({
+        strictPort: true,
+        port,
+        callbackHost: "localhost",
+        callbackPath: "/callback",
+      });
+      const firstCallback = waitForCallback("first-host-state");
+      const firstResponse = await fetch(
+        `http://localhost:${port}/callback?code=first&state=first-host-state`,
+      );
+      assert.strictEqual(firstResponse.status, 200);
+      assert.strictEqual((await firstCallback).code, "first");
+
+      await ensureCallbackServer({
+        strictPort: true,
+        port,
+        callbackHost: "127.0.0.1",
+        callbackPath: "/callback",
+      });
+      assert.strictEqual(getOAuthCallbackPort(), port);
+      const secondCallback = waitForCallback("second-host-state");
+      const secondResponse = await fetch(
+        `http://127.0.0.1:${port}/callback?code=second&state=second-host-state`,
+      );
+      assert.strictEqual(secondResponse.status, 200);
+      assert.strictEqual((await secondCallback).code, "second");
+    });
   });
 
-  nodeDescribe("manual callbacks", () => {
-    nodeIt(
-      "retains a validated result for one-shot consumption while keeping the reservation",
-      async () => {
-        const state = "manual-state";
-        const iss = "https://auth.example.com";
-        await ensureCallbackServer({
-          oauthState: state,
-          reserveState: true,
-          validate: (response) =>
-            validateAuthorizationResponseIssuer({
-              iss: response.iss,
-              expectedIssuer: iss,
-              issParameterSupported: true,
-            }),
-        });
-        assert.strictEqual(takeCallbackResult(state), undefined);
-        const callback = `http://localhost:${getOAuthCallbackPort()}/callback?state=${state}&code=manual-code&iss=${encodeURIComponent(iss)}`;
-        assert.strictEqual((await fetch(callback)).status, 200);
-        assert.deepStrictEqual(takeCallbackResult(state), { code: "manual-code", iss });
-        assert.strictEqual(takeCallbackResult(state), undefined);
-        await assert.rejects(
-          ensureCallbackServer({ callbackPath: "/other" }),
-          /cannot be switched/,
-        );
-        releaseCallbackServer(state);
-        assert.strictEqual((await fetch(callback)).status, 400);
-      },
-    );
+  describe("manual callbacks", () => {
+    it("retains a validated result for one-shot consumption while keeping the reservation", async () => {
+      const state = "manual-state";
+      const iss = "https://auth.example.com";
+      await ensureCallbackServer({
+        oauthState: state,
+        reserveState: true,
+        validate: (response) =>
+          validateAuthorizationResponseIssuer({
+            iss: response.iss,
+            expectedIssuer: iss,
+            issParameterSupported: true,
+          }),
+      });
+      assert.strictEqual(takeCallbackResult(state), undefined);
+      const callback = `http://localhost:${getOAuthCallbackPort()}/callback?state=${state}&code=manual-code&iss=${encodeURIComponent(iss)}`;
+      assert.strictEqual((await fetch(callback)).status, 200);
+      assert.deepStrictEqual(takeCallbackResult(state), { code: "manual-code", iss });
+      assert.strictEqual(takeCallbackResult(state), undefined);
+      await assert.rejects(ensureCallbackServer({ callbackPath: "/other" }), /cannot be switched/);
+      releaseCallbackServer(state);
+      assert.strictEqual((await fetch(callback)).status, 400);
+    });
 
-    nodeIt("uses an already captured callback when an interactive waiter takes over", async () => {
+    it("uses an already captured callback when an interactive waiter takes over", async () => {
       await ensureCallbackServer({ oauthState: "manual-to-waiter", reserveState: true });
       const response = await fetch(
         `http://localhost:${getOAuthCallbackPort()}/callback?state=manual-to-waiter&code=ready`,
@@ -272,21 +260,23 @@ nodeDescribe("mcp-callback-server", () => {
     });
   });
 
-  nodeDescribe("waitForCallback / callback handling", () => {
-    nodeIt("does not keep a process alive solely for an unanswered callback", async () => {
-      await promisify(execFile)(
-        process.execPath,
-        [
-          "--input-type=module",
-          "-e",
-          `import { ensureCallbackServer, waitForCallback } from "./mcp-callback-server.ts";
+  describe("waitForCallback / callback handling", () => {
+    it("does not keep a process alive solely for an unanswered callback", async () => {
+      await expect(
+        promisify(execFile)(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `import { ensureCallbackServer, waitForCallback } from "../../mcp-callback-server.ts";
            await ensureCallbackServer();
            void waitForCallback("unanswered").catch(() => {});`,
-        ],
-        { cwd: import.meta.dirname, timeout: 5000 },
-      );
+          ],
+          { cwd: import.meta.dirname, timeout: 5000 },
+        ),
+      ).resolves.toBeDefined();
     });
-    nodeIt("should resolve with code on successful callback", async () => {
+    it("should resolve with code on successful callback", async () => {
       await ensureCallbackServer();
 
       const state = "test-state-123";
@@ -312,7 +302,7 @@ nodeDescribe("mcp-callback-server", () => {
       assert.strictEqual(result.iss, undefined);
     });
 
-    nodeIt("should propagate the RFC 9207 iss parameter when present", async () => {
+    it("should propagate the RFC 9207 iss parameter when present", async () => {
       await ensureCallbackServer();
 
       const state = "test-state-iss";
@@ -333,7 +323,7 @@ nodeDescribe("mcp-callback-server", () => {
       assert.strictEqual(result.iss, expectedIss);
     });
 
-    nodeIt("should reject on error parameter", async () => {
+    it("should reject on error parameter", async () => {
       await ensureCallbackServer({
         oauthState: "test-state-error",
         reserveState: true,
@@ -365,7 +355,7 @@ nodeDescribe("mcp-callback-server", () => {
       await rejection;
     });
 
-    nodeIt("should escape provider-controlled OAuth error details", async () => {
+    it("should escape provider-controlled OAuth error details", async () => {
       await ensureCallbackServer({
         oauthState: "test-state-error-escaping",
         reserveState: true,
@@ -396,7 +386,7 @@ nodeDescribe("mcp-callback-server", () => {
       await rejection;
     });
 
-    nodeIt("should not reflect OAuth error details for invalid state", async () => {
+    it("should not reflect OAuth error details for invalid state", async () => {
       await ensureCallbackServer();
 
       const callbackPort = getOAuthCallbackPort();
@@ -411,7 +401,7 @@ nodeDescribe("mcp-callback-server", () => {
       assert.ok(!html.includes("bad()"));
     });
 
-    nodeIt("should return 400 for missing state", async () => {
+    it("should return 400 for missing state", async () => {
       await ensureCallbackServer();
 
       const callbackPort = getOAuthCallbackPort();
@@ -422,7 +412,7 @@ nodeDescribe("mcp-callback-server", () => {
       assert.ok(html.includes("Missing required state parameter"));
     });
 
-    nodeIt("should return 400 for invalid state", async () => {
+    it("should return 400 for invalid state", async () => {
       await ensureCallbackServer();
 
       // Register a different state
@@ -441,7 +431,7 @@ nodeDescribe("mcp-callback-server", () => {
       await assert.rejects(pendingCallback, /Authorization cancelled/);
     });
 
-    nodeIt("should return 400 for missing code", async () => {
+    it("should return 400 for missing code", async () => {
       await ensureCallbackServer();
 
       const state = "test-state-no-code";
@@ -458,7 +448,7 @@ nodeDescribe("mcp-callback-server", () => {
       await assert.rejects(pendingCallback, /Authorization cancelled/);
     });
 
-    nodeIt("should not switch callback paths while callbacks are pending", async () => {
+    it("should not switch callback paths while callbacks are pending", async () => {
       await ensureCallbackServer({ callbackPath: "/first/callback" });
 
       const state = "pending-path-state";
@@ -474,7 +464,7 @@ nodeDescribe("mcp-callback-server", () => {
       await assert.rejects(callbackPromise, /Authorization cancelled/);
     });
 
-    nodeIt("should return 404 for wrong path", async () => {
+    it("should return 404 for wrong path", async () => {
       await ensureCallbackServer();
 
       const callbackPort = getOAuthCallbackPort();
@@ -483,51 +473,48 @@ nodeDescribe("mcp-callback-server", () => {
       assert.strictEqual(response.status, 404);
     });
 
-    nodeIt(
-      "should return 400 for malformed request targets or Host headers without crashing the server",
-      async () => {
-        await ensureCallbackServer();
-        const port = getOAuthCallbackPort();
+    it("should return 400 for malformed request targets or Host headers without crashing the server", async () => {
+      await ensureCallbackServer();
+      const port = getOAuthCallbackPort();
 
-        const sendRaw = async (rawRequest: string): Promise<string> =>
-          await new Promise<string>((resolve, reject) => {
-            const chunks: Buffer[] = [];
-            const socket = createConnection({ host: "localhost", port }, () => {
-              socket.end(rawRequest);
-            });
-            socket.on("data", (chunk: Buffer) => chunks.push(chunk));
-            socket.on("error", reject);
-            socket.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      const sendRaw = async (rawRequest: string): Promise<string> =>
+        await new Promise<string>((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          const socket = createConnection({ host: "localhost", port }, () => {
+            socket.end(rawRequest);
           });
+          socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+          socket.on("error", reject);
+          socket.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        });
 
-        const missingHost = await sendRaw("GET /callback?code=abc&state=s HTTP/1.0\r\n\r\n");
-        assert.match(missingHost, /^HTTP\/1\.1 400 Bad Request\r\n/);
-        assert.ok(missingHost.includes("Invalid callback request"));
+      const missingHost = await sendRaw("GET /callback?code=abc&state=s HTTP/1.0\r\n\r\n");
+      assert.match(missingHost, /^HTTP\/1\.1 400 Bad Request\r\n/);
+      assert.ok(missingHost.includes("Invalid callback request"));
 
-        const malformedHost = await sendRaw(
-          "GET /callback?code=abc&state=s HTTP/1.1\r\nHost: [bad-host\r\nConnection: close\r\n\r\n",
-        );
-        assert.match(malformedHost, /^HTTP\/1\.1 400 Bad Request\r\n/);
+      const malformedHost = await sendRaw(
+        "GET /callback?code=abc&state=s HTTP/1.1\r\nHost: [bad-host\r\nConnection: close\r\n\r\n",
+      );
+      assert.match(malformedHost, /^HTTP\/1\.1 400 Bad Request\r\n/);
 
-        const malformedTarget = await sendRaw(
-          "GET http://[bad-host/callback HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        );
-        assert.match(malformedTarget, /^HTTP\/1\.1 400 Bad Request\r\n/);
-        assert.ok(malformedTarget.includes("Invalid callback request"));
+      const malformedTarget = await sendRaw(
+        "GET http://[bad-host/callback HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      );
+      assert.match(malformedTarget, /^HTTP\/1\.1 400 Bad Request\r\n/);
+      assert.ok(malformedTarget.includes("Invalid callback request"));
 
-        const state = "still-alive-state";
-        const callbackPromise = waitForCallback(state);
-        const healthy = await fetch(
-          `http://localhost:${port}/callback?code=still-alive&state=${state}`,
-        );
-        assert.strictEqual(healthy.status, 200);
-        assert.strictEqual((await callbackPromise).code, "still-alive");
-      },
-    );
+      const state = "still-alive-state";
+      const callbackPromise = waitForCallback(state);
+      const healthy = await fetch(
+        `http://localhost:${port}/callback?code=still-alive&state=${state}`,
+      );
+      assert.strictEqual(healthy.status, 200);
+      assert.strictEqual((await callbackPromise).code, "still-alive");
+    });
   });
 
-  nodeDescribe("cancelPendingCallback", () => {
-    nodeIt("should reject pending callback", async () => {
+  describe("cancelPendingCallback", () => {
+    it("should reject pending callback", async () => {
       await ensureCallbackServer();
 
       const state = "test-state-cancel";
@@ -539,8 +526,8 @@ nodeDescribe("mcp-callback-server", () => {
     });
   });
 
-  nodeDescribe("stopCallbackServer", () => {
-    nodeIt("should reject all pending callbacks", async () => {
+  describe("stopCallbackServer", () => {
+    it("should reject all pending callbacks", async () => {
       await ensureCallbackServer();
 
       const state1 = "state-1";

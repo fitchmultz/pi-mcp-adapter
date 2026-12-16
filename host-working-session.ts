@@ -11,14 +11,6 @@ const SAVED_TOOL_OWNERS = "mcp-adapter:saved-tool-owners/v1";
 const savedToolOwners = Compile(
   Type.Array(Type.Object({ name: Type.String(), server: Type.String() })),
 );
-const legacyToolResult = Compile(
-  Type.Object({
-    server: Type.String(),
-    tool: Type.String(),
-    mode: Type.Optional(Type.Undefined()),
-    mcpResult: Type.Object({}),
-  }),
-);
 
 export interface WorkingSessionSaveEvent {
   readonly type: "working_session_save";
@@ -54,28 +46,6 @@ function readPendingTools(ctx: SavedToolContext): Set<string> {
   return new Set(ctx.getPendingTools?.() ?? ctx.getPendingMcpTools?.() ?? []);
 }
 
-function readLegacyOwner(
-  message: Extract<SessionEntry, { type: "message" }>["message"],
-  calls: Map<string, string>,
-  isRestoredName: (name: string) => boolean,
-): { name: string; server: string } | undefined {
-  if (message.role === "assistant") {
-    for (const part of message.content) {
-      if (part.type === "toolCall" && isRestoredName(part.name)) {
-        calls.set(part.id, part.name);
-      }
-    }
-  }
-  if (message.role === "toolResult") {
-    const name = calls.get(message.toolCallId);
-    calls.delete(message.toolCallId);
-    if (!message.isError && name === message.toolName && legacyToolResult.Check(message.details)) {
-      return { name, server: message.details.server };
-    }
-  }
-  return;
-}
-
 /** Distinguish an unreadable owner snapshot from an unrelated journal entry. */
 function readSavedOwners(entry: SessionEntry) {
   if (entry.type !== "custom" || entry.customType !== SAVED_TOOL_OWNERS) {
@@ -102,15 +72,10 @@ function entryAffectsSavedOwners(entry: SessionEntry): boolean {
   if (readSavedOwners(entry)) {
     return true;
   }
-  if (entry.type !== "message") {
-    return false;
-  }
-  const { message } = entry;
-  if (message.role === "system") {
-    return changedToolNames(entry).length > 0;
-  }
   return (
-    message.role === "toolResult" && !message.isError && legacyToolResult.Check(message.details)
+    entry.type === "message" &&
+    entry.message.role === "system" &&
+    changedToolNames(entry).length > 0
   );
 }
 
@@ -136,12 +101,9 @@ function branchAffectsSavedOwnersSince(
   return id !== previousLeafId;
 }
 
-function readBranchOwners(branch: readonly SessionEntry[], pending: ReadonlySet<string>) {
+function readBranchOwners(branch: readonly SessionEntry[]) {
   const saved = new Map<string, string | null>();
-  const legacy = new Map<string, string | null>();
-  const calls = new Map<string, string>();
   const declared = new Set<string>();
-  const isRestoredName = (name: string) => pending.has(name) || declared.has(name);
   for (const entry of branch) {
     const snapshot = readSavedOwners(entry);
     if (snapshot) {
@@ -150,27 +112,17 @@ function readBranchOwners(branch: readonly SessionEntry[], pending: ReadonlySet<
         recordOwner(saved, name, server);
       }
     }
-    if (entry.type !== "message") {
-      continue;
-    }
-    const message = entry.message;
-    if (message.role === "system") {
+    if (entry.type === "message" && entry.message.role === "system") {
       for (const name of changedToolNames(entry)) {
         declared.delete(name);
         saved.delete(name);
-        legacy.delete(name);
       }
-      message.toolsAdded?.forEach(({ name }) => {
+      entry.message.toolsAdded?.forEach(({ name }) => {
         declared.add(name);
       });
-    } else {
-      const owner = readLegacyOwner(message, calls, isRestoredName);
-      if (owner) {
-        recordOwner(legacy, owner.name, owner.server);
-      }
     }
   }
-  return { saved, declared, owners: new Map([...legacy, ...saved]) };
+  return { saved, declared };
 }
 
 function includeMissingSavedTools(
@@ -301,7 +253,7 @@ export class WorkingSessionCoordinator {
     this.savedOwnersCheckpoint = null;
     const pending = readPendingTools(ctx);
     const leafId = ctx.sessionManager.getLeafId();
-    const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
+    const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager));
     this.pendingBranch = {
       branch,
       pending,
@@ -328,10 +280,7 @@ export class WorkingSessionCoordinator {
     let current = inspected;
     const leafId = inspected.sessionManager.getLeafId();
     if (branchAffectsSavedOwnersSince(inspected.sessionManager, inspected.leafId, leafId)) {
-      const branch = readBranchOwners(
-        getDeferredBranch(inspected.sessionManager),
-        inspected.pending,
-      );
+      const branch = readBranchOwners(getDeferredBranch(inspected.sessionManager));
       current = { ...inspected, branch, leafId };
       this.pendingBranch = current;
     } else {
@@ -346,7 +295,7 @@ export class WorkingSessionCoordinator {
     config?: McpExtensionState["config"],
   ): void {
     this.savedToolNames.clear();
-    for (const [name, owner] of branch.owners) {
+    for (const [name, owner] of branch.saved) {
       this.savedToolNames.set(name, owner);
     }
     if (config === undefined) {
@@ -503,7 +452,7 @@ export class WorkingSessionCoordinator {
     const inspected = this.pendingBranch;
     const leafId = ctx.sessionManager.getLeafId();
     // A still-pending name can retry recovery without scanning its branch again unless
-    // new tool declarations, owner snapshots, or legacy MCP results landed since.
+    // new tool declarations or owner snapshots landed since.
     if (
       !this.checkSavedTools &&
       inspected !== null &&
@@ -514,7 +463,7 @@ export class WorkingSessionCoordinator {
       inspected.leafId = leafId;
       return inspected.branch;
     }
-    const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager), pending);
+    const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager));
     this.pendingBranch = {
       branch,
       pending: new Set(pending),
@@ -542,7 +491,7 @@ export class WorkingSessionCoordinator {
       : [];
     const hasWrongOwner =
       checkSavedTools && this.includeWrongOwnerTools(surface, pending, activate);
-    const recovery = resolveRecoveryOwners(state.config, pending, branch.owners);
+    const recovery = resolveRecoveryOwners(state.config, pending, branch.saved);
     for (const [name, owner] of recovery) {
       this.savedToolNames.set(name, owner);
     }

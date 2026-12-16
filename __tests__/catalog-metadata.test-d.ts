@@ -42,7 +42,7 @@ const metadataCases: Array<[string, McpTool["_meta"]]> = [
 
 describe("canonical tool catalog", () => {
   it.each(metadataCases)("matches the official UI resource extraction: %s", (_name, meta) => {
-    const tool: McpTool = { name: "ui_tool", _meta: meta };
+    const tool: McpTool = { name: "ui_tool", inputSchema: { type: "object" }, _meta: meta };
     let expectedUri: string | undefined;
     let invalid = false;
     try {

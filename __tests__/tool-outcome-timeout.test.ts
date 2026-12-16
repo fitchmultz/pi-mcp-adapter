@@ -72,7 +72,7 @@ it.each(["stdio", "unix"])(
         serverInstructions: new Map(),
         completedUiSessions: [],
       });
-      const output = await executeCall(state, { toolName: "local_write", args: {} });
+      const output = await executeCall(state, { toolName: "mcp__local__write", args: {} });
       expect(output.details).toMatchObject({
         error: "ambiguous_outcome",
         recovery: { action: "readback" },
@@ -81,7 +81,7 @@ it.each(["stdio", "unix"])(
       expect(output.details.message).toContain('"local"');
       expect(output.details.message).toContain("80ms");
       expect(output.details.message).toContain("requestTimeoutMs");
-      const readback = await executeCall(state, { toolName: "local_readback", args: {} });
+      const readback = await executeCall(state, { toolName: "mcp__local__readback", args: {} });
       expect(readback.content).toEqual([{ type: "text", text: "1" }]);
     } finally {
       await manager.closeAll();
@@ -128,7 +128,7 @@ it.each([false, true])(
         serverInstructions: new Map(),
         completedUiSessions: [],
       });
-      const output = await executeCall(state, { toolName: "local_write", args: {} });
+      const output = await executeCall(state, { toolName: "mcp__local__write", args: {} });
       expect(await readFile(marker, "utf8")).toBe("committed\n");
       expect(output.details).toMatchObject({
         error: "ambiguous_outcome",

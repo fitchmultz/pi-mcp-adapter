@@ -142,7 +142,7 @@ describe("elicitation with the real MCP SDK", () => {
   ] as const)("handles real -32042 errors from a %s", async (_label, spec, adapter) => {
     const { manager } = await createConnectedManager("tui", ["Open"]);
     const metadata: ToolMetadata = {
-      name: `real_${spec.originalName}`,
+      name: `mcp__real__${spec.originalName}`,
       description: "integration test",
       ...spec,
     };

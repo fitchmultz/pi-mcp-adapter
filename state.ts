@@ -2,7 +2,6 @@ import type { ExtensionContext, UsageRecord } from "@earendil-works/pi-coding-ag
 import type { ConsentManager } from "./consent-manager.ts";
 import type { McpLifecycleManager } from "./lifecycle.ts";
 import type { McpServerManager } from "./server-manager.ts";
-import type { AuthStorageOptions } from "./mcp-auth.ts";
 import type { McpConfigValidationError } from "./config-types.ts";
 import type {
   ToolMetadata,
@@ -89,7 +88,6 @@ export interface McpExtensionState {
   outputDirectory?: string;
   onToolCall?: McpAdapterOptions["onToolCall"];
   oauthRuntime: McpOAuthRuntime;
-  authStorageOptions: AuthStorageOptions;
   metadataCacheEnabled: boolean;
   failureTracker: Map<string, number>;
   failureMessages: Map<string, string>;

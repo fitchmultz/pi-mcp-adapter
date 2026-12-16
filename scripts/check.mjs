@@ -13,7 +13,7 @@ const qualityAfterTypecheck = [
   npmCheck("check:browser"),
 ];
 const quality = [...qualityBeforeTypecheck, npmCheck("typecheck:all"), ...qualityAfterTypecheck];
-const tests = [npmCheck("test:vitest"), npmCheck("test:oauth")];
+const tests = [npmCheck("test:vitest")];
 const mode = process.argv[2];
 const plans = {
   test: tests,
@@ -23,7 +23,6 @@ const plans = {
     npmCheck("build"),
     npmCheck("typecheck"),
     npmCheck("test:vitest:compat", ["build"]),
-    npmCheck("test:oauth"),
     {
       name: "packed consumer",
       command: process.execPath,
@@ -46,7 +45,6 @@ const plans = {
     },
     ...qualityAfterTypecheck,
     npmCheck("test:vitest", ["example build", "build"]),
-    npmCheck("test:oauth"),
     npmCheck("test:conformance"),
   ],
 };

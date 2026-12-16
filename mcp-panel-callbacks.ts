@@ -47,7 +47,7 @@ async function inspectPanelCredential(
     ? undefined
     : eligiblePanelCredentialUrl(definition);
   return typeof serverUrl === "string"
-    ? await inspectAuthForUrl({ serverName, serverUrl }, state.authStorageOptions)
+    ? await inspectAuthForUrl({ serverName, serverUrl })
     : undefined;
 }
 

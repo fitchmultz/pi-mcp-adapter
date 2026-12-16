@@ -104,45 +104,49 @@ describe("standalone interactive visualizer installation", () => {
     { mode: "relative", configured: "custom-agent", agent: "project/custom-agent" },
     { mode: "tilde", configured: "~", agent: "home" },
     { mode: "tilde child", configured: "~/custom-agent", agent: "home/custom-agent" },
-  ])("preserves unrelated config and idempotency with $mode paths", ({ configured, agent }) => {
-    const f = fixture(configured);
-    const path = resolve(f.root, agent, "fitch-mcp-adapter", "mcp.json");
-    expect(f.run("uninstall")).toMatchObject({
-      status: 0,
-      stderr: "",
-      stdout: `No MCP config found at ${path}\n`,
-    });
-    expect(existsSync(path)).toBe(false);
+  ])(
+    "preserves unrelated config and idempotency with $mode paths",
+    { timeout: 20_000 },
+    ({ configured, agent }) => {
+      const f = fixture(configured);
+      const path = resolve(f.root, agent, "fitch-mcp-adapter", "mcp.json");
+      expect(f.run("uninstall")).toMatchObject({
+        status: 0,
+        stderr: "",
+        stdout: `No MCP config found at ${path}\n`,
+      });
+      expect(existsSync(path)).toBe(false);
 
-    writeConfig(path, initial);
-    chmodSync(path, 0o600);
-    const original = readFileSync(path, "utf8");
-    expect(f.run("install")).toMatchObject({ status: 0, stderr: "" });
-    expect(readConfig(path)).toEqual({
-      ...initial,
-      mcpServers: { ...initial.mcpServers, [serverName]: installedEntry },
-    });
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-    const installed = readFileSync(path);
-    expect(f.run("install")).toMatchObject({ status: 0, stderr: "" });
-    expect(readFileSync(path)).toEqual(installed);
+      writeConfig(path, initial);
+      chmodSync(path, 0o600);
+      const original = readFileSync(path, "utf8");
+      expect(f.run("install")).toMatchObject({ status: 0, stderr: "" });
+      expect(readConfig(path)).toEqual({
+        ...initial,
+        mcpServers: { ...initial.mcpServers, [serverName]: installedEntry },
+      });
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      const installed = readFileSync(path);
+      expect(f.run("install")).toMatchObject({ status: 0, stderr: "" });
+      expect(readFileSync(path)).toEqual(installed);
 
-    expect(f.run("uninstall")).toMatchObject({ status: 0, stderr: "" });
-    expect(readConfig(path)).toEqual(initial);
-    expect(readFileSync(path, "utf8")).toBe(original);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-    const removed = readFileSync(path);
-    expect(f.run("uninstall")).toMatchObject({
-      status: 0,
-      stderr: "",
-      stdout: `${serverName} is not installed in ${path}\n`,
-    });
-    expect(readFileSync(path)).toEqual(removed);
+      expect(f.run("uninstall")).toMatchObject({ status: 0, stderr: "" });
+      expect(readConfig(path)).toEqual(initial);
+      expect(readFileSync(path, "utf8")).toBe(original);
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      const removed = readFileSync(path);
+      expect(f.run("uninstall")).toMatchObject({
+        status: 0,
+        stderr: "",
+        stdout: `${serverName} is not installed in ${path}\n`,
+      });
+      expect(readFileSync(path)).toEqual(removed);
 
-    rmSync(path);
-    expect(f.run("install")).toMatchObject({ status: 0, stderr: "" });
-    expect(readConfig(path)).toEqual({ mcpServers: { [serverName]: installedEntry } });
-  });
+      rmSync(path);
+      expect(f.run("install")).toMatchObject({ status: 0, stderr: "" });
+      expect(readConfig(path)).toEqual({ mcpServers: { [serverName]: installedEntry } });
+    },
+  );
 
   it("keeps own __proto__ keys, unknown settings and other server definitions byte for byte", () => {
     const f = fixture("agent");

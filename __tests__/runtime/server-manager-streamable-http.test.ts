@@ -79,10 +79,8 @@ afterEach(async () => {
 });
 
 describe("McpServerManager StreamableHTTP transport", () => {
-  it.each([
-    ["omitted", undefined],
-    ["null", null],
-  ])("connects an unauthenticated URL-only server with OAuth %s", async (_name, oauth) => {
+  it("connects an unauthenticated URL-only server with OAuth omitted", async () => {
+    const oauth = undefined;
     await withAuthStore("unavailable", async () => {
       const server = http.createServer(
         handler(async (req, res) => {

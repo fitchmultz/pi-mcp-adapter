@@ -177,7 +177,7 @@ function toToolMetadata(tool: McpTool, uiVisibility: UiToolVisibility[] | undefi
     name: tool.name,
     originalName: tool.name,
     description: tool.description ?? "",
-    ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
+    inputSchema: tool.inputSchema,
     ...(uiVisibility !== undefined ? { uiVisibility } : {}),
   };
 }

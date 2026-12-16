@@ -15,6 +15,20 @@ import { McpServerManager } from "../../server-manager.ts";
 import { createActivationFixture } from "../fixtures/strict-activation-boundaries.ts";
 import { MachineHttpServer, machineJson, readMachineBody } from "../fixtures/oauth-machine-wire.ts";
 
+const subscriptionTiming = vi.hoisted(() => ({
+  relistenBaseDelayMs: 15,
+  stableOpenMs: 60,
+}));
+
+vi.mock("../../connection-subscription-timing.ts", () => ({
+  get SUBSCRIPTION_RELISTEN_BASE_DELAY_MS() {
+    return subscriptionTiming.relistenBaseDelayMs;
+  },
+  get SUBSCRIPTION_STABLE_OPEN_MS() {
+    return subscriptionTiming.stableOpenMs;
+  },
+}));
+
 interface HttpTestHarness {
   url: string;
   methods: string[];
@@ -351,6 +365,8 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
       const debugSpy = vi.spyOn(logger, "debug");
       const harness = await createHttpHarness();
       cleanups.push(harness.close);
+      subscriptionTiming.relistenBaseDelayMs = 15;
+      subscriptionTiming.stableOpenMs = 60;
       const manager = new McpServerManager();
       cleanups.push(() => manager.closeAll());
 
@@ -375,14 +391,14 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
         initialToolsListCalls + 1,
       );
 
-      // Unexpected remote closes reset the retry budget after a stable open (>= 1s),
+      // Unexpected remote closes reset the retry budget after a stable open,
       // so more than 3 independent remote drops over the connection lifetime keep recovering.
       for (let drop = 1; drop <= 3; drop++) {
         harness.dropSubscriptionAbruptly();
         await expect.poll(harness.subscriptionCount, { timeout: 2_500 }).toBe(1 + drop);
       }
       await new Promise<void>((resolve) => {
-        setTimeout(resolve, 1_100);
+        setTimeout(resolve, 90);
       });
       harness.dropSubscriptionAbruptly();
       await expect.poll(harness.subscriptionCount, { timeout: 2_500 }).toBe(5);
@@ -408,7 +424,7 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
         )
         .toBe(true);
       await new Promise<void>((resolve) => {
-        setTimeout(resolve, 400);
+        setTimeout(resolve, 90);
       });
       expect(harness.subscriptionCount()).toBe(5);
       expect(unhandled).toEqual([]);
@@ -421,6 +437,8 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
     async () => {
       const harness = await createHttpHarness();
       cleanups.push(harness.close);
+      subscriptionTiming.relistenBaseDelayMs = 15;
+      subscriptionTiming.stableOpenMs = 250;
       const manager = new McpServerManager();
       cleanups.push(() => manager.closeAll());
 
@@ -435,7 +453,7 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
       // 4th immediate drop without a stable open window must NOT trigger another re-listen.
       harness.dropSubscriptionAbruptly();
       await new Promise<void>((resolve) => {
-        setTimeout(resolve, 1_250);
+        setTimeout(resolve, 150);
       });
       expect(harness.subscriptionCount()).toBe(4);
     },

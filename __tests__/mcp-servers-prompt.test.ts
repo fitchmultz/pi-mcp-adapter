@@ -208,7 +208,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
           configHash: computeServerHash(issues),
           cachedAt: Date.now(),
           resources: [],
-          tools: [{ name: "list" }],
+          tools: [{ name: "list", inputSchema: { type: "object" } }],
           instructions: "Always pass team_id.",
         },
       },
@@ -640,7 +640,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
           configHash: computeServerHash(docs),
           cachedAt: Date.now(),
           resources: [],
-          tools: [{ name: "search", description: "Search docs" }],
+          tools: [{ name: "search", description: "Search docs", inputSchema: { type: "object" } }],
         },
       },
     });
@@ -688,7 +688,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       configHash: computeServerHash(docs),
       cachedAt: Date.now(),
       resources: [],
-      tools: [{ name: "search", description: "Search docs" }],
+      tools: [{ name: "search", description: "Search docs", inputSchema: { type: "object" } }],
     };
     Object.freeze(docsEntry);
     const cache: MetadataCacheModule.MetadataCache = {

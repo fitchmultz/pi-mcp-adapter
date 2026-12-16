@@ -19,8 +19,6 @@ import {
   type AuthIdentity,
   clearAllCredentials,
   getOAuthState,
-  getAuthBaseDir,
-  type AuthStorageOptions,
 } from "./mcp-auth.ts";
 import { isServerDisabled, type ServerEntry } from "./types.ts";
 import { writeTerminalLog, writeTerminalWarn } from "./logger.ts";
@@ -79,10 +77,9 @@ export async function completeAuthFromInput(
   options: AuthenticateOptions,
 ): Promise<AuthStatus> {
   const runtime = useRuntime(options.runtime);
-  const fallbackAuthStorageOptions = options.authStorageOptions ?? {};
   const signal = combineAbortSignals(runtime.signal, options.signal) ?? runtime.signal;
   throwIfAborted(signal);
-  const oauthState = pendingAuthState(runtime, serverName, fallbackAuthStorageOptions);
+  const oauthState = pendingAuthState(runtime, serverName);
   throwIfAborted(signal);
   const parsed =
     input === undefined ? undefined : parseAuthorizationRedirectInput(input, oauthState);
@@ -93,7 +90,6 @@ type CompletionContext = {
   runtime: McpOAuthRuntime;
   serverName: string;
   pendingAuth: PendingAuth;
-  authStorageOptions: AuthStorageOptions;
   oauthState: string | undefined;
   signal: AbortSignal;
 };
@@ -106,10 +102,9 @@ const completions = new WeakMap<
 function completionContext(serverName: string, options: AuthenticateOptions): CompletionContext {
   const runtime = useRuntime(options.runtime);
   const state = getRuntimeState(runtime);
-  const fallback = options.authStorageOptions ?? {};
   const signal = combineAbortSignals(runtime.signal, options.signal) ?? runtime.signal;
   throwIfAborted(signal);
-  const pendingAuth = state.pendingAuths.get(getPendingAuthKey(serverName, fallback));
+  const pendingAuth = state.pendingAuths.get(getPendingAuthKey(serverName));
   if (!pendingAuth) {
     throw new Error(
       `No pending OAuth flow for server: ${serverName}. Run auth-start for this server first.`,
@@ -121,7 +116,6 @@ function completionContext(serverName: string, options: AuthenticateOptions): Co
     runtime,
     serverName,
     pendingAuth,
-    authStorageOptions: pendingAuth.authStorageOptions,
     oauthState,
     signal,
   };
@@ -149,7 +143,7 @@ function completionResponse(
 }
 
 async function clearSatisfiedChallenge(context: CompletionContext): Promise<void> {
-  const { pendingAuth, serverName, runtime, authStorageOptions } = context;
+  const { pendingAuth, serverName, runtime } = context;
   const request = pendingAuth.request;
   if (!request) {
     return;
@@ -158,19 +152,12 @@ async function clearSatisfiedChallenge(context: CompletionContext): Promise<void
   if (
     requiredScope === undefined ||
     requiredScope === "" ||
-    request !==
-      getOAuthRequest(
-        serverName,
-        pendingAuth.serverUrl,
-        getAuthBaseDir(authStorageOptions),
-        runtime,
-      )
+    request !== getOAuthRequest(serverName, pendingAuth.serverUrl, runtime)
   ) {
     return;
   }
-  const issuedScope = (
-    await getAuthForUrl({ serverName, serverUrl: pendingAuth.serverUrl }, authStorageOptions)
-  )?.tokens?.scope;
+  const issuedScope = (await getAuthForUrl({ serverName, serverUrl: pendingAuth.serverUrl }))
+    ?.tokens?.scope;
   if (issuedScope !== undefined && !isStrictScopeSuperset(requiredScope, issuedScope)) {
     delete request.challenge;
   }
@@ -202,12 +189,7 @@ async function cleanupFailedCompletion(
   primary: unknown,
 ): Promise<void> {
   try {
-    await clearPendingAuth(
-      context.runtime,
-      context.pendingAuth,
-      context.oauthState,
-      context.authStorageOptions,
-    );
+    await clearPendingAuth(context.runtime, context.pendingAuth, context.oauthState);
   } catch (cleanupError) {
     if (primary !== undefined) {
       throw new AggregateError([primary, cleanupError], "OAuth completion cleanup failed", {
@@ -273,12 +255,7 @@ async function completeAuthOnce(
     throw error;
   }
   if (!keepPendingForRetry) {
-    await clearPendingAuth(
-      context.runtime,
-      context.pendingAuth,
-      context.oauthState,
-      context.authStorageOptions,
-    );
+    await clearPendingAuth(context.runtime, context.pendingAuth, context.oauthState);
   }
   return "authenticated";
 }
@@ -302,10 +279,9 @@ export async function authenticate(
   }
   const runtime = useRuntime(options.runtime);
   const runtimeState = getRuntimeState(runtime);
-  const authStorageOptions = options.authStorageOptions ?? {};
   const signal = combineAbortSignals(runtime.signal, options.signal) ?? runtime.signal;
   throwIfAborted(signal);
-  const authKey = JSON.stringify([serverName, serverUrl, getAuthBaseDir(authStorageOptions)]);
+  const authKey = JSON.stringify([serverName, serverUrl]);
   const inFlight = runtimeState.pendingAuthentications.get(authKey);
   if (inFlight) {
     return abortable(inFlight, signal);
@@ -347,16 +323,13 @@ async function authenticateBrowserFlow(
   options: AuthenticateOptions,
 ): Promise<AuthStatus> {
   const runtime = useRuntime(options.runtime);
-  const authStorageOptions = options.authStorageOptions ?? {};
   const signal = combineAbortSignals(runtime.signal, options.signal) ?? runtime.signal;
   let pendingAuth: PendingAuth | undefined;
   try {
     // Get the state that was already generated and stored in startAuth().
     // Keep this lookup and its abort check inside the cleanup boundary because
     // startAuth has already reserved callback state at this point.
-    pendingAuth = getRuntimeState(runtime).pendingAuths.get(
-      getPendingAuthKey(serverName, authStorageOptions),
-    );
+    pendingAuth = getRuntimeState(runtime).pendingAuths.get(getPendingAuthKey(serverName));
     throwIfAborted(signal);
     if (!pendingAuth) {
       throw new Error("OAuth state not found - this should not happen");
@@ -390,12 +363,7 @@ async function authenticateBrowserFlow(
       return abortable(completion.operation, signal);
     }
     try {
-      await clearPendingAuth(
-        runtime,
-        { serverName, serverUrl },
-        pendingAuth?.callbackState,
-        authStorageOptions,
-      );
+      await clearPendingAuth(runtime, { serverName, serverUrl }, pendingAuth?.callbackState);
     } catch (cleanupError) {
       throw new AggregateError([error, cleanupError], "OAuth cancellation cleanup failed", {
         cause: cleanupError,
@@ -444,10 +412,7 @@ export async function removeAuth(
   const runtime = useRuntime(options.runtime);
   const signal = combineAbortSignals(runtime.signal, options.signal) ?? runtime.signal;
   throwIfAborted(signal);
-  const authStorageOptions = options.authStorageOptions ?? {};
-  const starting = getRuntimeState(runtime).pendingStarts.get(
-    getPendingAuthKey(serverName, authStorageOptions),
-  );
+  const starting = getRuntimeState(runtime).pendingStarts.get(getPendingAuthKey(serverName));
   if (starting?.serverUrl === serverUrl) {
     starting.controller.abort(new Error("OAuth authorization cancelled"));
     // The start's caller owns its failure; logout owns draining its cleanup
@@ -455,19 +420,19 @@ export async function removeAuth(
     await Promise.allSettled([starting.operation]);
     throwIfAborted(signal);
   }
-  const oauthState = await getOAuthState(identity, authStorageOptions);
+  const oauthState = await getOAuthState(identity);
   throwIfAborted(signal);
   if (oauthState !== undefined && oauthState !== "") {
     cancelPendingCallback(oauthState);
   }
-  await clearPendingAuth(runtime, identity, oauthState, authStorageOptions);
+  await clearPendingAuth(runtime, identity, oauthState);
   throwIfAborted(signal);
   for (const [key, request] of getRuntimeState(runtime).requests) {
     if (request.serverName === serverName && request.serverUrl === serverUrl) {
       getRuntimeState(runtime).requests.delete(key);
     }
   }
-  await clearAllCredentials(identity, authStorageOptions);
+  await clearAllCredentials(identity);
   throwIfAborted(signal);
   writeTerminalLog(`MCP Auth: Removed credentials for ${serverName}`);
 }

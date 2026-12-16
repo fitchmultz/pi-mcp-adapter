@@ -1,8 +1,7 @@
 import { registerHooks } from "node:module";
-import { mkdirSync, readSync, writeFileSync, writeSync } from "node:fs";
+import { readSync, writeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
-import { dirname } from "node:path";
 
 // Even a broken fixture resolution must never reach the user's native keyring.
 process.dlopen = () => {
@@ -72,19 +71,6 @@ async function verifyHttpReads(): Promise<void> {
 try {
   if (action === "http") {
     await verifyHttpReads();
-    process.exit(0);
-  } else if (action === "legacy-source") {
-    await auth.removeAuthEntry(identity);
-    const path = auth.getAuthEntryFilePath(identity.serverName);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(
-      path,
-      JSON.stringify({
-        serverUrl: identity.serverUrl,
-        tokens: { accessToken: "legacy-token" },
-      }),
-    );
-    writeSync(1, JSON.stringify({ path }));
     process.exit(0);
   } else if (action === "seed") {
     await auth.saveAuthEntry(identity, {

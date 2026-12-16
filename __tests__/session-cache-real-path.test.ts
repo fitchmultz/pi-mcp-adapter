@@ -1,17 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { z } from "zod";
-import {
-  cp,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -280,98 +270,6 @@ function liveServers(lifecycle: "eager" | "lazy") {
 }
 
 describe("cached tool surface through Pi SessionManager", () => {
-  it("recovers pre-upgrade global catalogs without activating cached pins or exposing project catalogs", async () => {
-    const projectDefinition = { command: "synthetic-never-started" };
-    const remoteDefinition = { url: "http://127.0.0.1:2/mcp" };
-    // Emitted by computeServerHash and saveMetadataCache from the published 8.0.75 package.
-    const cacheFixture = resolve("__tests__/fixtures/metadata-cache-v8.0.75.json.fixture");
-    vi.setSystemTime(new Date("2026-10-15T12:00:01Z"));
-    try {
-      const h = await harness(undefined, undefined, undefined, async (paths) => {
-        const project = join(paths.root, "project");
-        const globalConfig = join(paths.root, "shared-mcp.json");
-        const cursorConfig = join(paths.root, ".cursor", "mcp.json");
-        const openCodeConfig = join(paths.root, ".config", "opencode", "opencode.json");
-        await mkdir(join(project, ".vscode"), { recursive: true });
-        await mkdir(join(paths.root, ".cursor"));
-        await mkdir(join(paths.root, ".config", "opencode"), { recursive: true });
-        await writeFile(
-          globalConfig,
-          JSON.stringify({ mcpServers: { "imported-global": { url: "http://127.0.0.1:1/mcp" } } }),
-        );
-        await symlink(globalConfig, cursorConfig);
-        await writeFile(
-          openCodeConfig,
-          JSON.stringify({
-            mcp: {
-              "remote-default": { type: "remote", ...remoteDefinition },
-              "opencode-project": { type: "remote", ...remoteDefinition },
-            },
-          }),
-        );
-        await writeFile(
-          join(project, "opencode.json"),
-          JSON.stringify({
-            model: "unrelated/configuration",
-            mcp: { "opencode-project": { enabled: true } },
-          }),
-        );
-        await writeFile(
-          paths.configPath,
-          JSON.stringify({
-            imports: ["cursor", "vscode", "opencode"],
-            mcpServers: {
-              demo: { ...projectDefinition, directTools: true, protocolVersion: "auto" },
-              "imported-global": { directTools: true, protocolVersion: "legacy" },
-            },
-          }),
-        );
-        await writeFile(
-          join(project, ".vscode", "mcp.json"),
-          JSON.stringify({ mcpServers: { "project-only": projectDefinition } }),
-        );
-        await cp(cacheFixture, paths.cachePath);
-        return project;
-      });
-      try {
-        const callable = () =>
-          h.session
-            .getCallableToolNames()
-            .filter((name) => name.startsWith("mcp__"))
-            .sort();
-        expect(callable()).toEqual([
-          "mcp__demo__pinned",
-          "mcp__imported_global__pinned",
-          "mcp__remote_default__pinned",
-        ]);
-        expect(h.session.getActiveToolNames()).toEqual(["mcp"]);
-        expect(h.session.getToolDefinition("mcp__demo__pinned")?.exposure).toBe("deferred");
-        expect(h.session.getToolDefinition("mcp__imported_global__pinned")?.exposure).toBe(
-          "deferred",
-        );
-        const gateway = h.session.agent.state.tools.find((tool) => tool.name === "mcp");
-        assert.ok(gateway);
-        const status = await gateway.execute("status", { action: "status" });
-        expect(resultText(status)).toContain("project-only");
-        expect(resultText(status)).toContain("opencode-project");
-        const projectConfig = join(h.root, "project", ".mcp.json");
-        await writeFile(
-          projectConfig,
-          JSON.stringify({ mcpServers: { "remote-default": remoteDefinition } }),
-        );
-        await h.session.extensionRunner.emit({ type: "mcp_servers_change", servers: [] });
-        expect(callable()).not.toContain("mcp__remote_default__pinned");
-        expect(h.errors).toEqual([]);
-        expect(await readFile(h.cachePath, "utf8")).toBe(await readFile(cacheFixture, "utf8"));
-      } finally {
-        await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-        h.session.dispose();
-      }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("marks connection backoff as an error for direct, plain gateway, structured, and resources calls", async () => {
     const h = await harness();
     try {
@@ -780,7 +678,7 @@ describe("MCP tool cards through Pi's HTML export and terminal card", () => {
               type: "toolCall",
               id: "gateway",
               name: "mcp",
-              arguments: { tool: "pinned", server: "demo", args: cardArguments },
+              arguments: { action: "call", tool: "pinned", server: "demo", args: cardArguments },
             },
           ],
           "toolUse",
