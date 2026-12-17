@@ -231,8 +231,9 @@ export class McpHostCommands {
       case "reload":
         await this.reload(command);
         break;
-      case "doctor":
-        await commands.showDoctor(
+      case "doctor": {
+        const { showDoctor } = await import("./mcp-doctor.ts");
+        await showDoctor(
           state,
           ctx,
           {
@@ -242,6 +243,7 @@ export class McpHostCommands {
           command.target,
         );
         break;
+      }
       default:
         this.notify(ctx, formatMcpUsage(subcommand), "warning");
         break;

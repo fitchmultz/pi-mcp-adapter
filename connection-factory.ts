@@ -9,8 +9,7 @@ import {
   supportsOAuth,
   type McpOAuthRuntime,
 } from "./mcp-oauth-runtime.ts";
-import { hasUsableStoredTokens, matchesTokenSnapshot } from "./mcp-oauth-refresh.ts";
-import { inspectAuthForUrl, type TokenSnapshot } from "./mcp-auth.ts";
+import type { TokenSnapshot } from "./mcp-auth.ts";
 import {
   type CachedPriorDiscovery,
   type ServerDefinition,
@@ -35,7 +34,6 @@ import {
 } from "./mcp-trace.ts";
 import type { ConnectionLifecycle } from "./connection-lifecycle.ts";
 import type { ConnectionCallbacks } from "./connection-callbacks.ts";
-import { createHttpConnection } from "./connection-http.ts";
 import {
   attachStdioDiagnostics,
   createStdioConnection,
@@ -140,6 +138,8 @@ export class ConnectionFactory {
     if (serverUrl === undefined) {
       return false;
     }
+    const [{ inspectAuthForUrl }, { hasUsableStoredTokens, matchesTokenSnapshot }] =
+      await Promise.all([import("./mcp-auth.ts"), import("./mcp-oauth-refresh.ts")]);
     const status = await inspectAuthForUrl({ serverName: name, serverUrl });
     const tokens = status.status === "present" ? status.entry.tokens : undefined;
     if (
@@ -356,6 +356,8 @@ class ConnectionSetup {
 
   private async createHttp(): Promise<Transport> {
     const { factory, runtime, definition, name, signal } = this.options;
+    const { createHttpConnection } = await import("./connection-http.ts");
+    throwIfAborted(signal);
     const result = await createHttpConnection({
       runtime,
       definition,

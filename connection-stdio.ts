@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import type { Stream } from "node:stream";
+import type { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ServerConnection } from "./server-connection.ts";
 import type { ServerDefinition } from "./types.ts";
@@ -33,7 +34,7 @@ const NODE_STREAM_ERROR_CODES = new Set([
 ]);
 
 const connectionDiagnostics = new WeakMap<ServerConnection, StdioDiagnostics>();
-const activeStdioTransports = new Set<ConnectionRuntime.StdioClientTransport>();
+const activeStdioTransports = new Set<StdioClientTransport>();
 let checkSdkTransportError: ((error: unknown) => boolean) | undefined;
 
 function terminateActiveStdioTransports(): void {
@@ -50,7 +51,7 @@ function terminateActiveStdioTransports(): void {
   activeStdioTransports.clear();
 }
 
-function trackStdioTransport(transport: ConnectionRuntime.StdioClientTransport): void {
+function trackStdioTransport(transport: StdioClientTransport): void {
   if (activeStdioTransports.has(transport)) {
     return;
   }
@@ -60,7 +61,7 @@ function trackStdioTransport(transport: ConnectionRuntime.StdioClientTransport):
   activeStdioTransports.add(transport);
 }
 
-function untrackStdioTransport(transport: ConnectionRuntime.StdioClientTransport): void {
+function untrackStdioTransport(transport: StdioClientTransport): void {
   if (activeStdioTransports.delete(transport) && activeStdioTransports.size === 0) {
     process.off("exit", terminateActiveStdioTransports);
   }
@@ -588,16 +589,17 @@ export async function createStdioConnection(
     command: string;
     args: string[];
   },
-): Promise<ConnectionRuntime.StdioClientTransport> {
+): Promise<StdioClientTransport> {
   throwIfAborted(options.signal);
   const cwd = stdioWorkingDirectory(definition, options.defaultCwd);
-  const env = await resolveEnv(definition.env, options.name, options.signal);
+  const [env, sdk] = await Promise.all([
+    resolveEnv(definition.env, options.name, options.signal),
+    import("@modelcontextprotocol/client/stdio"),
+  ]);
   const launch = await resolveStdioCommand(options.command, options.args, { ...options, cwd, env });
   // The SDK probes stdio subclasses in place; its disposable sibling discards the OAuth prompt.
   const transport = new (
-    options.watchBrowserOAuth
-      ? class extends runtime.StdioClientTransport {}
-      : runtime.StdioClientTransport
+    options.watchBrowserOAuth ? class extends sdk.StdioClientTransport {} : sdk.StdioClientTransport
   )({
     command: launch.command,
     // stderr is piped: removing --silent exposes the sign-in prompt only to diagnostics.

@@ -12,7 +12,8 @@ import type { McpExtensionState } from "../state.ts";
 import type * as Glimpse from "../glimpse-ui.ts";
 import type * as Child from "node:child_process";
 import { createDirectToolExecutor } from "../direct-tools.ts";
-import { executeCall, executeUiMessages } from "../proxy-modes.ts";
+import { executeCall } from "../proxy-modes.ts";
+import { executeUiMessages } from "../proxy-ui-messages.ts";
 import { maybeStartUiSession, summarizeUiSessionResult } from "../ui-session.ts";
 import { takeUiModelContextMessage } from "../ui-session-events.ts";
 

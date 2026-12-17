@@ -203,9 +203,7 @@ export class ManagedClient extends Client {
   }
 }
 
-// Loaded only by the manager's connection path. Keep native constructors and
-// synchronous connection setup together, after the one asynchronous import.
-export { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+// Shared connection runtime. Transport-specific modules load in their setup paths.
 export { ConnectionCatalogs } from "./connection-catalogs.ts";
 export {
   SdkHttpError,
@@ -218,14 +216,12 @@ export {
 } from "@modelcontextprotocol/client";
 export { UnixSocketClientTransport } from "./unix-socket-transport.ts";
 export { trackToolTransport, trackToolTransportFailure } from "./tool-transport.ts";
-export { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 export {
-  extractOAuthConfig,
   isOAuthChallenge,
   recordOAuthChallenge,
   getOAuthRequest,
   bindOAuthRequestIssuer,
-} from "./mcp-auth-flow.ts";
+} from "./mcp-oauth-request.ts";
 export { registerSamplingHandler } from "./sampling-handler.ts";
 export { registerElicitationHandler } from "./elicitation-handler.ts";
 export { serverStreamResultPatchNotificationSchema } from "./ui-stream-types.ts";

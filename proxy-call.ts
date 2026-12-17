@@ -22,8 +22,8 @@ import { throwIfAborted } from "./abort.ts";
 import { rankSuggestions } from "./search-ranking.ts";
 import { ensureToolCallApproved } from "./tool-approval.ts";
 import { getAuthRequiredMessage } from "./proxy-auth.ts";
-import { prepareMcpConnection } from "./proxy-connection.ts";
-import { runToolCall } from "./proxy-call-runtime.ts";
+import type { PreparedMcpConnection } from "./proxy-connection.ts";
+import type { runToolCall } from "./proxy-call-runtime.ts";
 import {
   approvalFailure,
   callPreparationError,
@@ -431,7 +431,12 @@ async function executeResolvedCall(
     validatedSchema = cachedTarget.inputSchema;
     validatedArgs = preCheck.args;
   }
-  const prepared = await prepareMcpConnection(state, serverName, ownedSignal, request.onUpdate);
+  const { prepareMcpConnection } = await import("./proxy-connection.ts");
+  throwIfAborted(ownedSignal);
+  const [prepared, runtime] = await Promise.all([
+    prepareMcpConnection(state, serverName, ownedSignal, request.onUpdate),
+    import("./proxy-call-runtime.ts"),
+  ]);
   if (prepared.error) {
     return callPreparationError(
       prepared.error,
@@ -454,7 +459,7 @@ async function executeResolvedCall(
   return dispatchApprovedCall(
     state,
     { ...request, args: validatedArgs },
-    { serverName, toolMeta: target, ownedSignal, prepared },
+    { serverName, toolMeta: target, ownedSignal, prepared, dispatch: runtime.runToolCall },
   );
 }
 async function dispatchApprovedCall(
@@ -465,11 +470,13 @@ async function dispatchApprovedCall(
     toolMeta,
     ownedSignal,
     prepared,
+    dispatch,
   }: {
     serverName: string;
     toolMeta: ToolMetadata;
     ownedSignal: AbortSignal | undefined;
-    prepared: Extract<Awaited<ReturnType<typeof prepareMcpConnection>>, { connection: unknown }>;
+    prepared: Extract<PreparedMcpConnection, { connection: unknown }>;
+    dispatch: typeof runToolCall;
   },
 ): Promise<ProxyToolResult> {
   const { args, identity, beforeDispatch, signal, onUpdate } = request;
@@ -482,7 +489,7 @@ async function dispatchApprovedCall(
   if (!approval.ok) {
     return approvalFailure(approval.reason, serverName, toolMeta);
   }
-  return runToolCall({
+  return dispatch({
     state,
     serverName,
     target: toolMeta,

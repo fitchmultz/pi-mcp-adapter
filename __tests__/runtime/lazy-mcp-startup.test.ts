@@ -19,6 +19,7 @@ const reportSchema = z.object({
   afterCallSdkModules: z.array(z.string()),
   startupZodModules: z.array(z.string()),
   afterCallZodModules: z.array(z.string()),
+  unusedCallModules: z.array(z.string()),
   npmResolverModules: z.array(z.string()),
   eventsBeforeCall: z.array(z.unknown()),
   eventsAfterCall: z.array(z.unknown()),
@@ -191,5 +192,6 @@ describe.each(["index.ts", "dist/index.js"])("native Pi lazy startup: %s", (entr
     expect(report.startupSdkModules).toEqual([]);
     expect(report.startupZodModules).toEqual([]);
     expect(report.npmResolverModules).toEqual([]);
+    expect(report.unusedCallModules).toEqual([]);
   }, 70_000);
 });

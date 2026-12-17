@@ -155,6 +155,9 @@ try {
       afterCallSdkModules: sdkModules(),
       startupZodModules,
       afterCallZodModules: zodModules(),
+      unusedCallModules: loadedModules(
+        /[/\\](?:mcp-panel|mcp-setup-panel|mcp-auth-flow|mcp-oauth-provider|ui-session|ui-server|host-html-template|ui-message-history)\.(?:ts|js)$/,
+      ),
       npmResolverModules: loadedModules(
         /[/\\](?:npx-resolver\.(?:ts|js)|npm-normalize-package-bin[/\\])/,
       ),

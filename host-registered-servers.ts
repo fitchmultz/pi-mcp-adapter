@@ -21,6 +21,7 @@ import {
   getMetadataCachePath,
   isServerCacheUsable,
   loadMetadataCache,
+  type MetadataCache,
 } from "./metadata-cache.ts";
 import { createPromptCommand, resolveCachedPrompts } from "./prompts.ts";
 import type { McpExtensionState } from "./state.ts";
@@ -265,13 +266,13 @@ export class HostPromptRegistry {
     this.active.clear();
   }
 
-  syncCached(config: McpConfig, cacheEnabled: boolean): void {
-    this.syncSpecs(resolveCachedPrompts(config, cacheEnabled));
+  syncCached(config: McpConfig, cache: MetadataCache | null): void {
+    this.syncSpecs(resolveCachedPrompts(config, cache));
   }
 
   syncFromState(config: McpConfig, cacheEnabled: boolean): void {
     const state = this.getState();
-    const cached = resolveCachedPrompts(config, cacheEnabled);
+    const cached = resolveCachedPrompts(config, loadMetadataCache(cacheEnabled));
     if (!state) {
       this.syncSpecs(cached);
       return;

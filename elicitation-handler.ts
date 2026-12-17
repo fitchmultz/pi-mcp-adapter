@@ -7,7 +7,6 @@ import {
   type ElicitRequestURLParams,
   type ElicitResult,
 } from "@modelcontextprotocol/client";
-import open from "open";
 
 import {
   coerceAndValidateFormValues,
@@ -165,7 +164,13 @@ async function openElicitationBrowser(
   url: string,
 ): Promise<boolean> {
   try {
-    await (options.openBrowser ? options.openBrowser(url) : open(url));
+    if (options.openBrowser) {
+      await options.openBrowser(url);
+    } else {
+      const { default: open } = await import("open");
+      options.signal?.throwIfAborted();
+      await open(url);
+    }
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

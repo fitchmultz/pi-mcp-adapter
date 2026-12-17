@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { executeCall, runToolCall } from "../../proxy-modes.ts";
+import { executeCall } from "../../proxy-modes.ts";
+import { runToolCall } from "../../proxy-call-runtime.ts";
 import { createMcpRuntimeOwner, type McpRuntimeOwner } from "../../runtime-owner.ts";
 import { McpServerManager } from "../../server-manager.ts";
 import { createTestState } from "../test-state.ts";
@@ -81,8 +82,7 @@ describe("cancellation while operation-only modules load", () => {
             autoAuthAttempted: () => false,
           },
         });
-        // No timer or mocked loader: the function has reached its first await
-        // import, which yields even when its native module is already cached.
+        // The runtime owns the connection while preparing the operation.
         await cancelOperation(cancel, { controller, owner }, reason);
 
         const result = await pending;
@@ -127,7 +127,7 @@ describe("cancellation while operation-only modules load", () => {
           (result) => ({ result }),
           (error: unknown) => ({ error }),
         );
-        // Connection preparation is suspended at its recovery-module import.
+        // Connection preparation is suspended at its module import.
         await cancelOperation(cancel, { controller, owner }, reason);
 
         expect(await outcome).toEqual({ error: new Error(reason) });
