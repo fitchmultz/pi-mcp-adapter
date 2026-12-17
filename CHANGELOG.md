@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.26 - 2026-12-17
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- docs: reference dotfiles install-typescript-native for Android tsgo (#369) ([0cdd3e5](https://github.com/fitchmultz/pi-mcp-adapter/commit/0cdd3e5df7b21b44e2eef0d76bf2ecd912b290a1))
+
+### What's Changed
+
+- docs: reference dotfiles install-typescript-native for Android tsgo by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/369
+- Defer MCP connections, preserve frozen tools and reuse transport credentials by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/370
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.25...v9.0.26
+
 ## 9.0.25 - 2026-12-17
 
 <!-- npm-release:unreleased:start -->
