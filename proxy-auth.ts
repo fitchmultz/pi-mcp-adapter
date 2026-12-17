@@ -5,7 +5,7 @@ import { formatAuthRequiredMessage, resolveServerUrl } from "./utils.ts";
 import { supportsOAuth } from "./mcp-oauth-runtime.ts";
 import { isAbortError, combineAbortSignals } from "./runtime-owner.ts";
 import { throwIfAborted } from "./abort.ts";
-import { clearFailure, updateStatusBar } from "./init.ts";
+import { clearFailure, updateStatusBar } from "./init-catalog.ts";
 import { resolveConfiguredCallbackPort } from "./connection-stdio.ts";
 type AutoAuthResult =
   | { status: "skipped" }

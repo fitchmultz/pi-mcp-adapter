@@ -11,7 +11,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import type * as Init from "../init.ts";
+import type * as Init from "../init-catalog.ts";
 import type * as MetadataCacheModule from "../metadata-cache.ts";
 import {
   MAX_CODEMODE_SUMMARY_CHARS,
@@ -34,7 +34,7 @@ const mocks = vi.hoisted(() => ({
   updateStatusBar: vi.fn<typeof Init.updateStatusBar>(),
 }));
 
-vi.mock("../init.ts", async (importOriginal) => ({
+vi.mock("../init-catalog.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof Init>()),
   initializeMcp: mocks.initializeMcp,
   flushMetadataCache: mocks.flushMetadataCache,

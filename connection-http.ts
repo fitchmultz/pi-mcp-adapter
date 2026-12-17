@@ -18,6 +18,7 @@ import {
   resolveCommandSecret,
   resolveBearerToken,
 } from "./utils.ts";
+import type { ConnectionSecrets } from "./connection-secrets.ts";
 import type { ConnectionLifecycle } from "./connection-lifecycle.ts";
 import { ownOAuthProvider } from "./connection-oauth-ownership.ts";
 
@@ -31,6 +32,7 @@ type HttpConnectionOptions = {
   onAuthChallenge: (error: Error) => void;
   oauthRuntime: McpOAuthRuntime | undefined;
   lifecycle: ConnectionLifecycle;
+  secrets: ConnectionSecrets | undefined;
   signal?: AbortSignal | undefined;
 };
 
@@ -46,11 +48,12 @@ async function loadOAuthProvider() {
   return { McpOAuthProvider, extractOAuthConfig, refresh };
 }
 
-async function resolveHttpRequestInit(
-  definition: ServerDefinition,
-  serverName: string,
-  signal?: AbortSignal,
-): Promise<Pick<RequestInit, "headers"> | undefined> {
+async function resolveHttpRequestInit({
+  definition,
+  serverName,
+  secrets,
+  signal,
+}: HttpConnectionOptions): Promise<Pick<RequestInit, "headers"> | undefined> {
   const hasCommandHeader = Object.values(definition.headers ?? {}).some(isCommandSecret);
   const commandBearer = isCommandSecret(definition.bearerToken)
     ? definition.bearerToken
@@ -60,19 +63,35 @@ async function resolveHttpRequestInit(
       definition.headers,
       (key) => `MCP server "${serverName}" HTTP header "${key}"`,
       signal,
+      secrets?.resolve,
     ),
-    resolveHttpAuthorization(definition, serverName, commandBearer, signal),
+    resolveHttpAuthorization({ definition, serverName, secrets, signal }, commandBearer),
   ]);
   const headers = resolvedHeaders ?? {};
   if (authorization !== undefined) {
     headers.Authorization = authorization;
   }
-  if (hasCommandHeader || commandBearer !== undefined) {
+  return validateHeaders(
+    headers,
+    serverName,
+    secrets,
+    hasCommandHeader || commandBearer !== undefined,
+  );
+}
+
+function validateHeaders(
+  headers: Record<string, string>,
+  serverName: string,
+  secrets: ConnectionSecrets | undefined,
+  hasCommands: boolean,
+): Pick<RequestInit, "headers"> | undefined {
+  if (hasCommands) {
     try {
       // Native Headers validates command output without exposing its contents.
       const validated = new Headers(headers);
       return Object.keys(headers).length > 0 ? { headers: validated } : undefined;
     } catch {
+      secrets?.invalidate();
       throw new Error(
         `Failed to resolve MCP server "${serverName}" HTTP command secret: command returned an invalid header value`,
       );
@@ -82,17 +101,20 @@ async function resolveHttpRequestInit(
 }
 
 async function resolveHttpAuthorization(
-  definition: ServerDefinition,
-  serverName: string,
+  {
+    definition,
+    serverName,
+    secrets,
+    signal,
+  }: Pick<HttpConnectionOptions, "definition" | "serverName" | "secrets" | "signal">,
   commandBearer: string | undefined,
-  signal?: AbortSignal,
 ): Promise<string | undefined> {
   if (definition.auth !== "bearer") {
     return undefined;
   }
   const token =
     commandBearer !== undefined
-      ? await resolveCommandSecret(
+      ? await (secrets?.resolve ?? resolveCommandSecret)(
           commandBearer,
           `MCP server "${serverName}" HTTP bearer token`,
           signal,
@@ -243,6 +265,7 @@ class HttpConnection {
               }
             : init,
         );
+        this.options.secrets?.observeResponse(response);
         if (bearerToken !== undefined) {
           this.responseTokens.set(response, bearerToken);
         }
@@ -325,7 +348,7 @@ class HttpConnection {
     refresh: typeof OAuthRefresh,
   ): InteractiveAuthProvider | OAuthClientProvider {
     const { client, definition, runtime, serverName, oauthRuntime } = this.options;
-    const owned = ownOAuthProvider(client, provider);
+    const owned = ownOAuthProvider(client, provider, serverName);
     if (isNonInteractiveOAuth(definition.oauth)) {
       return owned;
     }
@@ -468,11 +491,7 @@ export async function createHttpConnection(options: HttpConnectionOptions): Prom
   transport: Transport;
   oauthProvider: boolean;
 }> {
-  const requestInit = await resolveHttpRequestInit(
-    options.definition,
-    options.serverName,
-    options.signal,
-  );
+  const requestInit = await resolveHttpRequestInit(options);
   const { definition, implicitOAuth } = options;
   const oauth =
     supportsOAuth(definition) && (definition.auth === "oauth" || implicitOAuth)

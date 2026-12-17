@@ -2,7 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type McpConfig, type McpAuthResult, type ServerEntry } from "./types.ts";
 import { supportsOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
-import { updateStatusBar } from "./init.ts";
+import { updateStatusBar } from "./init-catalog.ts";
 import { resolveServerUrl, sanitizeTerminalText } from "./utils.ts";
 import { isAbortError } from "./runtime-owner.ts";
 

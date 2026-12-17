@@ -1,4 +1,5 @@
 import type { OAuthClientProvider } from "@modelcontextprotocol/client";
+import { logger } from "./logger.ts";
 import type { ManagedClient } from "./connection-runtime.ts";
 import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 
@@ -6,6 +7,7 @@ import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 export function ownOAuthProvider(
   client: ManagedClient,
   provider: McpOAuthProvider,
+  serverName: string,
 ): OAuthClientProvider {
   const own = <T>(run: () => T | Promise<T>): Promise<T> =>
     client.ownNative(async () => {
@@ -34,9 +36,32 @@ export function ownOAuthProvider(
     // oxlint-disable-next-line typescript/no-deprecated -- QX-024: SDK auth still forwards the issuer for cross-app authorization.
     saveAuthorizationServerUrl: (issuer) => own(() => provider.saveAuthorizationServerUrl(issuer)),
     saveResourceUrl: (...args) => own(() => provider.saveResourceUrl(...args)),
-    state: () => own(() => provider.state()),
+    state: () =>
+      own(() => {
+        // First SDK step before PKCE/redirect, including after a failed refresh.
+        provider.signal.throwIfAborted();
+        return provider.state();
+      }),
     invalidateCredentials: (...args) => own(() => provider.invalidateCredentials(...args)),
     addClientAuthentication: (...args) => own(() => provider.addClientAuthentication(...args)),
     prepareTokenRequest: (...args) => own(() => provider.prepareTokenRequest(...args)),
+    sdkLogger: {
+      warn(message: unknown) {
+        // The SDK treats any non-OAuth refresh exception as a reason to
+        // authorize. Never log its raw cause (which can include credentials).
+        const refresh =
+          typeof message === "string" &&
+          message.startsWith("[mcp-sdk] Could not refresh OAuth tokens");
+        if (refresh && provider.signal.aborted) {
+          logger.debug(`MCP: OAuth request cancelled for ${serverName}`);
+        } else {
+          logger.warn(
+            refresh
+              ? `MCP: OAuth token refresh failed for ${serverName}`
+              : `MCP: OAuth SDK warning for ${serverName}`,
+          );
+        }
+      },
+    },
   };
 }

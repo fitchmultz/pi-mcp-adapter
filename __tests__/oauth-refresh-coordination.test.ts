@@ -5,10 +5,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OAuthClientMetadataSchema } from "@modelcontextprotocol/core";
 import { z } from "zod";
 import { clearAllCredentials, getAuthForUrl, saveAuthEntry } from "../mcp-auth.ts";
+import { McpOAuthProvider } from "../mcp-oauth-provider.ts";
+import { logger } from "../logger.ts";
 import { startAuth } from "../mcp-auth-flow.ts";
 import {
   createOAuthRuntime,
@@ -383,6 +385,69 @@ describe("OAuth refresh coordination and MCP-204 recovery", () => {
     });
   }
 
+  it("does not start interactive auth when a caller disconnects during token refresh", async () => {
+    const { server, url } = await startServer({ tokenDelayMs: 150 });
+    const manager = trackManager();
+    await seedInMemory("cancel-refresh", url, server.origin, {
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const connection = await manager.connect("cancel-refresh", { url, auth: "oauth" });
+    server.config.validAccessTokens.clear();
+    const controller = new AbortController();
+    const warnings = vi.spyOn(console, "warn");
+    const debug = vi.spyOn(logger, "debug");
+    const begin = vi.spyOn(McpOAuthProvider.prototype, "state");
+    try {
+      const result = connection.client.callTool(
+        { name: "echo", arguments: {} },
+        { signal: controller.signal },
+      );
+      const rejected = result.catch((error: unknown) => error);
+      await expect.poll(() => server.tokenRequests.length).toBe(1);
+      controller.abort(new Error("Connection closed"));
+      expect(await rejected).toBeInstanceOf(Error);
+      await manager.closeAll();
+      expect(warnings.mock.calls.flat().join(" ")).not.toContain("Could not refresh OAuth tokens");
+      expect(debug).toHaveBeenCalledWith("MCP: OAuth request cancelled for cancel-refresh");
+      expect(begin).not.toHaveBeenCalled();
+      expect(
+        (await getAuthForUrl({ serverName: "cancel-refresh", serverUrl: url }))?.tokens
+          ?.refreshToken,
+      ).toBe("refresh-1");
+    } finally {
+      warnings.mockRestore();
+      debug.mockRestore();
+      begin.mockRestore();
+    }
+  });
+
+  it("keeps a shared refresh alive when its first waiter disconnects", async () => {
+    const { server, url } = await startServer({ tokenDelayMs: 250 });
+    const manager = trackManager();
+    await seedInMemory("surviving-refresh", url, server.origin, {
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const connection = await manager.connect("surviving-refresh", { url, auth: "oauth" });
+    server.config.validAccessTokens.clear();
+    const controller = new AbortController();
+    const first = connection.client
+      .callTool({ name: "echo", arguments: { req: 1 } }, { signal: controller.signal })
+      .catch((error: unknown) => error);
+    const second = connection.client.callTool({ name: "echo", arguments: { req: 2 } });
+    await expect.poll(() => server.tokenRequests.length).toBe(1);
+    expect(server.unauthorizedCount).toBe(2);
+    controller.abort(new Error("Connection closed"));
+    expect(await first).toBeInstanceOf(Error);
+    await expect(second).resolves.toMatchObject({
+      content: [{ type: "text", text: 'ok:{"req":2}' }],
+    });
+    expect(server.tokenRequests).toHaveLength(1);
+  });
+
   it("coalesces concurrent intra-process 401 refreshes with strict single-use rotating refresh tokens", async () => {
     const { server, url } = await startServer({ tokenDelayMs: 100 });
     const manager = trackManager();
@@ -410,6 +475,25 @@ describe("OAuth refresh coordination and MCP-204 recovery", () => {
       ?.tokens;
     expect(stored?.accessToken).toBe("access-2");
     expect(stored?.refreshToken).toBe("refresh-2");
+  });
+
+  it("still requires authorization when the server rejects a revoked refresh token", async () => {
+    const { server, url } = await startServer({ onTokenRequest: () => "invalid_grant" });
+    const manager = trackManager();
+    await seedInMemory("revoked-refresh", url, server.origin, {
+      accessToken: "access-1",
+      refreshToken: "refresh-1",
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const connection = await manager.connect("revoked-refresh", { url, auth: "oauth" });
+    server.config.validAccessTokens.clear();
+    await expect(connection.client.callTool({ name: "echo", arguments: {} })).rejects.toThrow(
+      /auth/i,
+    );
+    expect(server.invalidGrantCount).toBe(1);
+    expect(
+      (await getAuthForUrl({ serverName: "revoked-refresh", serverUrl: url }))?.tokens,
+    ).toBeUndefined();
   });
 
   it("does not wipe newer tokens on invalid_grant when another session rotated them mid-refresh", async () => {

@@ -1,4 +1,4 @@
-import type { McpExtensionState } from "./state.ts";
+import type { McpCatalog, McpExtensionState } from "./state.ts";
 import type { ServerConnection } from "./server-manager.ts";
 import { isServerDisabled } from "./types.ts";
 import { publishMcpStatusSnapshot } from "./mcp-status.ts";
@@ -76,7 +76,7 @@ export function recordFailure(state: McpExtensionState, serverName: string, mess
   entries.set(serverName, entry);
 }
 
-export function updateStatusBar(state: McpExtensionState): void {
+export function updateStatusBar(state: McpCatalog): void {
   publishMcpStatusSnapshot(state);
   const ui = state.ui;
   if (!ui) {
@@ -89,12 +89,16 @@ export function updateStatusBar(state: McpExtensionState): void {
     ui.setStatus("mcp", undefined);
     return;
   }
-  const connectedCount = [...state.manager.getAllConnections()].filter(([name, connection]) => {
-    const definition = state.config.mcpServers[name];
-    return (
-      connection.status === "connected" && definition !== undefined && !isServerDisabled(definition)
-    );
-  }).length;
+  const connectedCount = state.manager
+    ? [...state.manager.getAllConnections()].filter(([name, connection]) => {
+        const definition = state.config.mcpServers[name];
+        return (
+          connection.status === "connected" &&
+          definition !== undefined &&
+          !isServerDisabled(definition)
+        );
+      }).length
+    : 0;
   const footerStatus = state.config.settings?.mcpFooterStatus ?? "compact";
   if (footerStatus === "off") {
     ui.setStatus("mcp", undefined);

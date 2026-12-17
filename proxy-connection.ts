@@ -25,7 +25,7 @@ import {
   updateStatusBar,
   clearFailure,
   recordFailure,
-} from "./init.ts";
+} from "./init-catalog.ts";
 import { applyServerMetadata } from "./init-metadata.ts";
 import { executeList } from "./proxy-list.ts";
 

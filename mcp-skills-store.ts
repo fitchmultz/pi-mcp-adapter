@@ -32,11 +32,13 @@ interface StateSkillMaps {
   readonly runtimeId: string;
   readonly metadata: Map<string, SkillMetadata[]>;
   readonly paths: Map<string, string[]>;
+  readonly attempted: Set<string>;
   readonly synced: Map<string, VerifiedServerSkillEntry>;
   prunedStaleRuntimes: boolean;
 }
 
 interface SessionSkillTrackers {
+  readonly attempted: Set<string>;
   readonly synced: Map<string, VerifiedServerSkillEntry>;
   readonly fallbackMetadata: Map<string, SkillMetadata[]>;
   readonly fallbackPaths: Map<string, string[]>;
@@ -50,6 +52,7 @@ function getSkillMaps(state: McpExtensionState): StateSkillMaps {
   let tracker = sessionTrackers.get(state);
   if (!tracker) {
     tracker = {
+      attempted: new Set(),
       synced: new Map(),
       fallbackMetadata: new Map(),
       fallbackPaths: new Map(),
@@ -61,6 +64,7 @@ function getSkillMaps(state: McpExtensionState): StateSkillMaps {
     runtimeId: state.skillsRuntimeId ?? tracker.fallbackRuntimeId,
     metadata: state.skillMetadata ?? tracker.fallbackMetadata,
     paths: state.skillPaths ?? tracker.fallbackPaths,
+    attempted: tracker.attempted,
     synced: tracker.synced,
     prunedStaleRuntimes: prunedStates.has(state),
   };
@@ -111,6 +115,7 @@ function materializeAndStoreServerSkills(
     prunedStates.add(state);
     pruneDeadRuntimeDirs(getSkillsRootDir(), maps.runtimeId);
   }
+  maps.attempted.add(serverName);
   const materialized = materializeVerifiedSkills({
     runtimeId: maps.runtimeId,
     serverName,
@@ -125,15 +130,17 @@ function materializeAndStoreServerSkills(
   maps.synced.set(serverName, entry);
 }
 
+function hasStoredSkills(maps: StateSkillMaps, name: string): boolean {
+  return maps.metadata.has(name) || maps.paths.has(name) || maps.synced.has(name);
+}
+
 function hasSkillStateToSync(
   maps: StateSkillMaps,
   serverName: string,
   connection: ServerConnection,
 ): boolean {
   return (
-    maps.metadata.has(serverName) ||
-    maps.paths.has(serverName) ||
-    maps.synced.has(serverName) ||
+    hasStoredSkills(maps, serverName) ||
     // A refresh may keep already exposed files, but cannot republish them after disable.
     (connection.skillDiscoveryFailed === false &&
       (connection.verifiedSkillBundles?.length ?? 0) > 0)
@@ -221,6 +228,18 @@ export function syncConnectedServerSkills(
   tryMaterializeServerSkills(state, maps, serverName, entry);
 }
 
+function needsSkillSync(
+  maps: StateSkillMaps,
+  name: string,
+  connection: ServerConnection | undefined,
+): boolean {
+  return (
+    maps.attempted.has(name) ||
+    hasStoredSkills(maps, name) ||
+    (connection?.status === "connected" && (connection.verifiedSkillBundles?.length ?? 0) > 0)
+  );
+}
+
 function syncSingleServerSkillState(input: {
   state: McpExtensionState;
   maps: StateSkillMaps;
@@ -229,13 +248,16 @@ function syncSingleServerSkillState(input: {
   context: SkillTrustContext | undefined;
 }): void {
   const { state, maps, name, definition, context } = input;
+  const connection = state.manager.getConnection(name);
+  if (!needsSkillSync(maps, name, connection)) {
+    return;
+  }
   if (isServerDisabled(definition) || !canExposeServerSkills(state, name, context)) {
     cleanupServerSkills(state, name);
     return;
   }
-  const connection = state.manager.getConnection(name);
   if (connection?.status === "connected") {
-    if (!maps.metadata.has(name) && (connection.verifiedSkillBundles?.length ?? 0) > 0) {
+    if (!maps.metadata.has(name)) {
       syncConnectedServerSkills(state, name, connection);
     }
     return;

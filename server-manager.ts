@@ -36,6 +36,7 @@ export class McpServerManager {
   private readonly factory: ConnectionFactory;
   private readonly callbacks: ConnectionCallbacks;
   private serverClosedListener: ServerClosedListener | undefined;
+  private readonly clearSecrets = () => this.factory.secrets.clear();
 
   constructor(defaultCwd?: string) {
     this.lifecycle = new ConnectionLifecycle(
@@ -54,7 +55,7 @@ export class McpServerManager {
           this.callbacks.clear();
           this.notifyServerClosed();
         },
-        invalidatePrior: (name) => this.factory.priorDiscovery.invalidate(name),
+        invalidatePrior: (name) => this.invalidatePriorDiscovery(name),
       },
     );
     this.callbacks = new ConnectionCallbacks(this.lifecycle);
@@ -124,7 +125,12 @@ export class McpServerManager {
   setRuntimeSignal(signal: AbortSignal | undefined): void {
     // The manager is constructed before its owning runtime exists; the session signal is
     // bound once the runtime starts and scopes every connection attempt and request.
-    this.lifecycle.runtimeSignal = signal;
+    if (this.lifecycle.runtimeSignal !== signal) {
+      this.lifecycle.runtimeSignal?.removeEventListener("abort", this.clearSecrets);
+      this.clearSecrets();
+      this.lifecycle.runtimeSignal = signal;
+      signal?.addEventListener("abort", this.clearSecrets, { once: true });
+    }
   }
 
   setDefaultRequestTimeoutMs(timeoutMs: number | undefined): void {
@@ -133,6 +139,7 @@ export class McpServerManager {
 
   setDefaultCwd(cwd: string | undefined): void {
     if (this.factory.defaultCwd !== cwd) {
+      this.factory.secrets.clear();
       this.factory.defaultCwd = cwd;
       this.factory.resetTraceWriter();
     }
@@ -158,6 +165,7 @@ export class McpServerManager {
   }
 
   invalidatePriorDiscovery(name: string): void {
+    this.factory.secrets.invalidate(name);
     this.factory.priorDiscovery.invalidate(name);
   }
 
@@ -286,10 +294,15 @@ export class McpServerManager {
   }
 
   async close(name: string, reason?: ServerCloseReason): Promise<void> {
+    if (reason === "reconnect") {
+      this.factory.secrets.invalidate(name);
+    }
     return this.lifecycle.close(name, reason);
   }
 
   async closeAll(): Promise<void> {
+    this.lifecycle.runtimeSignal?.removeEventListener("abort", this.clearSecrets);
+    this.clearSecrets();
     return this.lifecycle.closeAll();
   }
 

@@ -3,7 +3,8 @@ import type {
   McpServerConfig,
   RegisteredMcpServer,
 } from "@earendil-works/pi-coding-agent";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { configPathExists } from "./config-paths.ts";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import stripJsonComments from "strip-json-comments";
@@ -456,7 +457,7 @@ function readNativePiConfigFile(
   filePath: string,
   options: MapEntryOptions,
 ): LoadedNativePiConfig | null {
-  if (!existsSync(filePath)) {
+  if (!configPathExists(filePath)) {
     return null;
   }
   const raw = parseNativeConfigFile(filePath);

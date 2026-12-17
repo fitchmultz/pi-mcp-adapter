@@ -16,7 +16,8 @@ import {
   shutdownOAuth,
   type McpOAuthRuntime,
 } from "./mcp-oauth-runtime.ts";
-import { combineAbortSignals, createOwnedUi, type McpRuntimeOwner } from "./runtime-owner.ts";
+import { configureRequests } from "./init-startup.ts";
+import { createOwnedUi, type McpRuntimeOwner } from "./runtime-owner.ts";
 import {
   updateServerMetadata,
   updateMetadataCache,
@@ -47,50 +48,6 @@ function resolveConfig(
     cwd,
     nativePiConfigOptions(pi),
   );
-}
-
-export function configureRequests(
-  manager: McpServerManager,
-  ctx: ExtensionContext,
-  state: McpExtensionState,
-  options?: { readonly clearWhenDisabled?: boolean },
-): void {
-  const clearWhenDisabled = options?.clearWhenDisabled === true;
-  const { owner, config, ui, recordSamplingUsage } = state;
-  const samplingAutoApprove = config.settings?.samplingAutoApprove === true;
-  if (config.settings?.sampling !== false && (ctx.hasUI || samplingAutoApprove)) {
-    manager.setSamplingConfig({
-      autoApprove: samplingAutoApprove,
-      ...(ui !== undefined ? { ui } : {}),
-      modelRegistry: ctx.modelRegistry,
-      recordUsage: recordSamplingUsage,
-      getCurrentModel: () => (owner.isActive() ? ctx.model : undefined),
-      getSignal: () =>
-        owner.isActive() ? combineAbortSignals(owner.signal, ctx.signal) : owner.signal,
-    });
-  } else if (clearWhenDisabled) {
-    manager.setSamplingConfig(undefined);
-  }
-  manager.setExposeSkills(config.settings?.exposeSkills !== false);
-  configureElicitation(manager, ctx, state, clearWhenDisabled);
-}
-
-function configureElicitation(
-  manager: McpServerManager,
-  ctx: ExtensionContext,
-  { config, owner, ui, openBrowser }: McpExtensionState,
-  clearWhenDisabled: boolean,
-): void {
-  if (config.settings?.elicitation !== false && ctx.hasUI && ui) {
-    manager.setElicitationConfig({
-      ui,
-      allowUrl: ctx.mode === "tui" || ctx.mode === "rpc",
-      openBrowser,
-      signal: owner.signal,
-    });
-  } else if (clearWhenDisabled) {
-    manager.setElicitationConfig(undefined);
-  }
 }
 
 function bindRuntime(state: McpExtensionState, ownsOAuthRuntime: boolean): void {

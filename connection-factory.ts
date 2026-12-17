@@ -32,6 +32,7 @@ import {
   traceTransportKind,
   wrapTransportWithMcpTrace,
 } from "./mcp-trace.ts";
+import { ConnectionSecretCache } from "./connection-secrets.ts";
 import type { ConnectionLifecycle } from "./connection-lifecycle.ts";
 import type { ConnectionCallbacks } from "./connection-callbacks.ts";
 import {
@@ -85,6 +86,7 @@ export class ConnectionFactory {
   defaultRequestTimeoutMs: number | undefined;
   traceSettings: McpTraceSettings | undefined;
   readonly priorDiscovery = new PriorDiscoveryCache();
+  readonly secrets = new ConnectionSecretCache();
   private traceWriter: McpTraceWriter | undefined;
   private readonly needsAuthTokens = new WeakMap<ServerConnection, TokenSnapshot | undefined>();
   private readonly retiredTraceWriters: McpTraceWriter[] = [];
@@ -336,6 +338,7 @@ class ConnectionSetup {
       transport = await createStdioConnection(runtime, definition, this.stderr, {
         name,
         defaultCwd: factory.defaultCwd,
+        secrets: factory.secrets.forServer(name, definition, factory.defaultCwd),
         signal,
         watchBrowserOAuth: this.watchBrowserOAuth,
         command: definition.command,
@@ -362,6 +365,7 @@ class ConnectionSetup {
       runtime,
       definition,
       serverName: name,
+      secrets: factory.secrets.forServer(name, definition, factory.defaultCwd),
       client: this.client,
       legacySse: this.attempt.transport === "legacy-sse",
       implicitOAuth: this.attempt.auth === "implicit-oauth",

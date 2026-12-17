@@ -6,7 +6,7 @@ import { getDefaultMcpLogPath } from "./mcp-log.ts";
 import { inspectAuthForUrl } from "./mcp-auth.ts";
 import { authEligibility } from "./mcp-auth-commands.ts";
 import { isProcessLocalAuthStore } from "./keyring-store.ts";
-import { getFailureAgeSeconds, getFailureMessage } from "./init.ts";
+import { getFailureAgeSeconds, getFailureMessage } from "./init-catalog.ts";
 import { isTokenExpired } from "./auth-record-types.ts";
 import {
   failureAgeSeconds,

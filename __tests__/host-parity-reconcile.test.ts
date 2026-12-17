@@ -399,7 +399,7 @@ describe("Pi host parity reconcile (MCP-212)", () => {
       expect(programmaticHost.runner.hasHandlers("mcp_servers_change")).toBe(false);
 
       await host.handlers.get("session_start")({}, { cwd: projectAllow, hasUI: true, mode: "tui" });
-      await waitFor(() => runtime.state !== null);
+      await runtime.getToolState();
       const state = requireValue(runtime.state);
       const setSampling = vi.spyOn(state.manager, "setSamplingConfig");
       const setElicitation = vi.spyOn(state.manager, "setElicitationConfig");
@@ -649,7 +649,7 @@ describe("Pi host parity reconcile (MCP-212)", () => {
           { reason: "resume" },
           { cwd: project, sessionManager },
         );
-        await waitFor(() => runtime.state !== null);
+        await runtime.getToolState();
         const exposure = () => host.api.getAllTools().find((tool) => tool.name === name)?.exposure;
         expect(exposure()).toBe(lifecycle === "lazy" ? "deferred" : "direct");
         expect(host.api.getActiveTools()).not.toContain(name);
@@ -720,7 +720,7 @@ describe("Pi host parity reconcile (MCP-212)", () => {
     runtime.install();
     try {
       await host.handlers.get("session_start")({}, { cwd: projectA });
-      await waitFor(() => runtime.state !== null);
+      expect(runtime.state).toBeNull();
 
       await host.handlers.emitBeforeAgentStart({ cwd: projectB });
       await waitFor(

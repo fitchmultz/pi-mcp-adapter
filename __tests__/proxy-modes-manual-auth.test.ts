@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createTestState } from "./test-state.ts";
 import { firstText, proxyRuntimeConnection } from "./fixtures/proxy-runtime.ts";
 import type * as Auth from "../mcp-auth-flow.ts";
-import type * as Init from "../init.ts";
+import type * as Init from "../init-catalog.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -26,7 +26,7 @@ vi.mock("../mcp-auth-flow.ts", async (importOriginal) => ({
   supportsOAuth: mocks.supportsOAuth,
 }));
 
-vi.mock("../init.ts", () => ({
+vi.mock("../init-catalog.ts", () => ({
   lazyConnect: mocks.lazyConnect,
   updateServerMetadata: mocks.updateServerMetadata,
   updateMetadataCache: mocks.updateMetadataCache,

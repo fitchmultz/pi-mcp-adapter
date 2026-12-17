@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { parse as parseToml } from "smol-toml";
+import { createRequire } from "node:module";
+import type * as Toml from "smol-toml";
 import stripJsonComments from "strip-json-comments";
 import type { ConfigSourceSpec } from "./config-contracts.ts";
 import type { NativeServerPolicy } from "./config-native-pi-exposure.ts";
@@ -9,7 +10,7 @@ import {
   readNativePiProjectConfig,
   resolveNativeCwd,
 } from "./config-native-pi.ts";
-import { isPathInsideProject, IMPORT_PATHS } from "./config-paths.ts";
+import { configPathExists, isPathInsideProject, IMPORT_PATHS } from "./config-paths.ts";
 import { setGlobalServerDefinition } from "./config-server-scope.ts";
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
 import type {
@@ -34,7 +35,7 @@ function openCodeProjectPath(cwd: string): string {
   let current = start;
   let gitRoot: string | undefined;
   while (true) {
-    if (existsSync(join(current, ".git"))) {
+    if (configPathExists(join(current, ".git"))) {
       gitRoot = current;
       break;
     }
@@ -50,7 +51,7 @@ function openCodeProjectPath(cwd: string): string {
   current = start;
   while (true) {
     const projectConfig = join(current, "opencode.json");
-    if (existsSync(projectConfig) || current === gitRoot) {
+    if (configPathExists(projectConfig) || current === gitRoot) {
       return projectConfig;
     }
     current = dirname(current);
@@ -75,9 +76,21 @@ function resolveImportCandidates(
 export function parseJsonConfig(raw: string): unknown {
   return JSON.parse(stripJsonComments(raw, { trailingCommas: true }));
 }
+function isTomlParser(value: unknown): value is Pick<typeof Toml, "parse"> {
+  return isConfigObject(value) && typeof value.parse === "function";
+}
+
 function readImportedConfig(path: string): unknown {
   const raw = readFileSync(path, "utf-8");
-  return path.endsWith(".toml") ? parseToml(raw) : parseJsonConfig(raw);
+  if (!path.endsWith(".toml")) {
+    return parseJsonConfig(raw);
+  }
+  // Configuration loading is synchronous. Load the parser only for a real TOML source.
+  const toml: unknown = createRequire(import.meta.url)("smol-toml");
+  if (!isTomlParser(toml)) {
+    throw new Error("Missing TOML parser");
+  }
+  return toml.parse(raw);
 }
 
 function isProjectImport(kind: ImportKind, path: string, cwd: string): boolean {
@@ -93,7 +106,7 @@ function loadOpenCodeConfig(
   let highestPrecedencePath: string | undefined;
   const projectServers = new Set<string>();
   for (const path of paths) {
-    if (!existsSync(path)) {
+    if (!configPathExists(path)) {
       continue;
     }
     try {
@@ -129,7 +142,7 @@ export function loadImportedConfig(
     return loadOpenCodeConfig(paths, cwd, warningPrefix);
   }
   for (const path of paths) {
-    if (!existsSync(path)) {
+    if (!configPathExists(path)) {
       continue;
     }
     try {
@@ -150,7 +163,7 @@ export function readValidatedConfigWithDiagnostics(
   path: string,
   label: string,
 ): { config: McpConfig | null; errors: McpConfigValidationError[] } {
-  if (!existsSync(path)) {
+  if (!configPathExists(path)) {
     return { config: null, errors: [] };
   }
   try {

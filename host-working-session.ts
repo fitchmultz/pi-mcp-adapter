@@ -5,6 +5,7 @@ import { lazyConnect } from "./init-status.ts";
 import { hasAnyPendingAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { McpExtensionState } from "./state.ts";
 import { getDeferredBranch, type createToolLoader } from "./tool-loader.ts";
+import type { McpConfig } from "./types.ts";
 import { enabledServerPrefixes, guessOwnerByPrefix } from "./tool-names.ts";
 
 const SAVED_TOOL_OWNERS = "mcp-adapter:saved-tool-owners/v1";
@@ -32,10 +33,34 @@ export interface DeferredToolSurfaceActions {
 }
 
 type SavedToolRecoverySurface = {
+  config: McpConfig;
+  activate: () => Promise<{ state: McpExtensionState } | null>;
   pi: Pick<ExtensionAPI, "getAllTools" | "getActiveTools" | "setActiveTools">;
   serverForTool: ReturnType<typeof createToolLoader>["serverForTool"];
   syncToolSurface: () => void;
 };
+
+async function recoverConnections(
+  state: McpExtensionState | null,
+  servers: string[],
+  surface: SavedToolRecoverySurface,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (servers.length === 0) {
+    return false;
+  }
+  const live = state ?? (await surface.activate())?.state;
+  if (!live) {
+    return false;
+  }
+  live.owner.throwIfInactive();
+  const connected = servers.some(
+    (server) => live.manager.getConnection(server)?.status === "connected",
+  );
+  await Promise.all(servers.map((server) => lazyConnect(live, server, signal)));
+  live.owner.throwIfInactive();
+  return connected;
+}
 
 type SavedToolContext = ExtensionContext & {
   readonly getPendingTools?: () => readonly string[];
@@ -480,26 +505,24 @@ export class WorkingSessionCoordinator {
   ): Promise<void> {
     const pending = readPendingTools(ctx);
     const checkSavedTools = this.checkSavedTools;
-    if (!state || (!checkSavedTools && pending.size === 0)) {
+    const { config } = surface;
+    if (!checkSavedTools && pending.size === 0) {
       return;
     }
     const branch = this.inspectPendingBranch(ctx, pending);
     this.checkSavedTools = false;
-    this.refreshSavedToolNames(branch, pending, state.config);
+    this.refreshSavedToolNames(branch, pending, config);
     const activate = checkSavedTools
       ? includeMissingSavedTools(ctx, surface.pi, branch, pending)
       : [];
     const hasWrongOwner =
       checkSavedTools && this.includeWrongOwnerTools(surface, pending, activate);
-    const recovery = resolveRecoveryOwners(state.config, pending, branch.saved);
+    const recovery = resolveRecoveryOwners(config, pending, branch.saved);
     for (const [name, owner] of recovery) {
       this.savedToolNames.set(name, owner);
     }
     const servers = [...new Set(recovery.values())];
-    const alreadyConnected = servers.some(
-      (server) => state.manager.getConnection(server)?.status === "connected",
-    );
-    await Promise.all(servers.map((server) => lazyConnect(state, server, ctx.signal)));
+    const alreadyConnected = await recoverConnections(state, servers, surface, ctx.signal);
     if (alreadyConnected || hasWrongOwner) {
       surface.syncToolSurface();
     }

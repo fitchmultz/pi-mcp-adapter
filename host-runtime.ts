@@ -381,7 +381,7 @@ export class McpHostRuntime implements McpAdapterHost {
       this.activateCatalogDiscovery();
     });
     this.pi.on("model_select", () => {
-      if (this.state && !this.directToolsFrozen) {
+      if (this.services?.session.hasCatalog === true && !this.directToolsFrozen) {
         this.syncToolSurface();
       } else if (this.state && this.directToolsFrozen) {
         logger.debug("MCP: model_select tool surface sync skipped — directTools frozen");
@@ -391,8 +391,10 @@ export class McpHostRuntime implements McpAdapterHost {
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       await this.ensureBeforeAgentSession(ctx);
       const services = this.services;
-      if (this.envRaw !== "__none__" && services) {
+      if (this.envRaw !== "__none__" && services?.session.hasCatalog === true) {
         await services.workingSession.recoverSavedMcpTools(this.state, ctx, {
+          config: this.state?.config ?? this.config,
+          activate: () => services.session.awaitReadyState(),
           pi: this.pi,
           serverForTool: services.toolLoader.serverForTool,
           syncToolSurface: () =>
@@ -461,7 +463,7 @@ export class McpHostRuntime implements McpAdapterHost {
     }
     this.services.syncToolsForState(
       this.state?.config ?? this.config,
-      this.state?.metadataCacheEnabled ?? false,
+      this.state?.metadataCacheEnabled ?? this.runtimeCacheEnabled ?? false,
     );
     this.activateCatalogDiscovery();
   }
@@ -487,7 +489,7 @@ export class McpHostRuntime implements McpAdapterHost {
     }
     this.services.syncDeferredCatalog(
       this.state?.config ?? this.config,
-      this.state?.metadataCacheEnabled ?? false,
+      this.state?.metadataCacheEnabled ?? this.runtimeCacheEnabled ?? false,
     );
     this.activateCatalogDiscovery();
   }
@@ -574,7 +576,7 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private needsWorkingDirectoryReconcile(ctx: ExtensionContext): boolean {
-    const currentTrust = this.state?.projectTrusted;
+    const currentTrust = this.services?.session.projectTrusted;
     return (
       this.runtimeCwd !== undefined &&
       (ctx.cwd !== this.runtimeCwd ||

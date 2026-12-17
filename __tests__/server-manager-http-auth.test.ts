@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import type { IncomingHttpHeaders } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client, type StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -50,12 +53,16 @@ describe("McpServerManager HTTP bearer auth", () => {
   let manager: McpServerManager;
   let http: MachineHttpServer;
   let url: string;
+  let root: string;
+  let status = 200;
   const requests: { path: string | undefined; headers: IncomingHttpHeaders; method: string }[] = [];
 
   beforeEach(async () => {
     captures.clients.length = 0;
     captures.transports.length = 0;
     requests.length = 0;
+    root = mkdtempSync(join(tmpdir(), "mcp-commands-"));
+    status = 200;
     manager = new McpServerManager();
     http = new MachineHttpServer(async (req, res) => {
       if (req.method !== "POST") {
@@ -64,6 +71,10 @@ describe("McpServerManager HTTP bearer auth", () => {
       }
       const body = machineMessageSchema.parse(JSON.parse(await readMachineBody(req)));
       requests.push({ path: req.url, headers: req.headers, method: body.method });
+      if (status !== 200) {
+        res.writeHead(status).end(`Rejected ${status}`);
+        return;
+      }
       assert("id" in body);
       machineJson(res, {
         jsonrpc: "2.0",
@@ -78,6 +89,7 @@ describe("McpServerManager HTTP bearer auth", () => {
   afterEach(async () => {
     await manager.closeAll();
     await http.close();
+    rmSync(root, { recursive: true, force: true });
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
@@ -89,6 +101,104 @@ describe("McpServerManager HTTP bearer auth", () => {
   function headers(): IncomingHttpHeaders {
     return requireValue(requests.find((request) => request.method === "server/discover")).headers;
   }
+
+  function commandDefinition() {
+    const counter = join(root, "counter");
+    const command = `!node -e "require('node:fs').appendFileSync(process.argv[1], 'x'); console.log('  resolved  ')" "${counter}"`;
+    return {
+      count: () => readFileSync(counter, "utf8").length,
+      definition: {
+        url,
+        auth: "bearer" as const,
+        bearerToken: command,
+        headers: { "X-Token": command, "X-Other": command },
+      },
+    };
+  }
+
+  it("shares successful commands across headers, bearer and connections until reconnect or environment change", async () => {
+    const { count, definition } = commandDefinition();
+    await manager.connect("remote", definition);
+    expect(headers()).toMatchObject({
+      authorization: "Bearer resolved",
+      "x-token": "resolved",
+      "x-other": "resolved",
+    });
+    await manager.close("remote");
+    const next = await manager.connect("remote", definition);
+    expect(count()).toBe(1);
+    await manager.reconnect("remote", definition, next);
+    expect(count()).toBe(2);
+    await manager.close("remote");
+    vi.stubEnv("MCP_COMMAND_TEST", "changed");
+    await manager.connect("remote", definition);
+    expect(count()).toBe(3);
+  });
+
+  it.each([401, 403])("drops credentials rejected by HTTP %i", async (code) => {
+    const { count, definition } = commandDefinition();
+    const connection = await manager.connect("remote", definition);
+    status = code;
+    await expect(connection.client.callTool({ name: "echo", arguments: {} })).rejects.toThrow(
+      `Rejected ${code}`,
+    );
+    status = 200;
+    await manager.close("remote");
+    await manager.connect("remote", definition);
+    expect(count()).toBe(2);
+  });
+
+  it.each([
+    ["process.exit(1)", "command exited"],
+    ["console.log(' ')", "empty output"],
+    ["console.log('private\\nvalue')", "invalid header"],
+  ])("does not retain unsuccessful command output: %s", async (fail, message) => {
+    const marker = join(root, "attempt");
+    const command = `!node -e "const fs=require('node:fs');if(!fs.existsSync(process.argv[1])){fs.writeFileSync(process.argv[1], 'x');${fail}}else{console.log('fresh')}" "${marker}"`;
+    const definition = { url, headers: { "X-Test": command } };
+    await expect(manager.connect("remote", definition)).rejects.toThrow(message);
+    await manager.connect("remote", definition);
+    expect(headers()["x-test"]).toBe("fresh");
+  });
+
+  it("invalidates a running command before a replacement can read its output", async () => {
+    const marker = join(root, "started");
+    const command = `!node -e "const fs=require('node:fs');if(!fs.existsSync(process.argv[1])){fs.writeFileSync(process.argv[1], 'x');setTimeout(()=>console.log('old'), 1000)}else{console.log('fresh')}" "${marker}"`;
+    const definition = { url, headers: { "X-Test": command } };
+    const pending = manager.connect("remote", definition).catch((error: unknown) => error);
+    await expect.poll(() => existsSync(marker)).toBe(true);
+    await manager.close("remote", "reconnect");
+    expect(await pending).toBeInstanceOf(Error);
+    await manager.connect("remote", definition);
+    expect(headers()["x-test"]).toBe("fresh");
+  });
+
+  it("isolates stdio command results by owner and server definition", async () => {
+    const { definition, count } = commandDefinition();
+    const events = join(root, "events");
+    const stdio = {
+      command: process.execPath,
+      args: [resolve("__tests__/fixtures/lazy-startup-mcp-server.mjs")],
+      env: { MCP_STARTUP_FIXTURE_EVENTS: events, MCP_STARTUP_FIXTURE_NAME: definition.bearerToken },
+    };
+    const owner = new AbortController();
+    manager.setRuntimeSignal(owner.signal);
+    for (const name of ["one", "one", "two"]) {
+      await manager.connect(name, stdio);
+      await manager.close(name);
+    }
+    expect(count()).toBe(2);
+    expect(readFileSync(events, "utf8").trim().split("\n")).toEqual(
+      Array.from({ length: 3 }, () => JSON.stringify({ event: "spawn", server: "resolved" })),
+    );
+    await manager.connect("one", { ...stdio, env: { ...stdio.env, CONTEXT: "changed" } });
+    await manager.close("one");
+    expect(count()).toBe(3);
+    owner.abort();
+    manager.setRuntimeSignal(new AbortController().signal);
+    await manager.connect("two", stdio);
+    expect(count()).toBe(4);
+  });
 
   it("interpolates ${VAR} URL placeholders", async () => {
     vi.stubEnv("MCP_TEST_URL", url);

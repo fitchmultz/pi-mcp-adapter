@@ -337,6 +337,7 @@ async function runLockedRefresh(
   baseline: RefreshBaseline,
 ): Promise<"AUTHORIZED" | "REDIRECT"> {
   const afterLock = await options.provider.reloadTokensFromStorage();
+  throwIfAborted(refreshSignal);
   if (adoptFreshToken(afterLock, options, baseline)) {
     return "AUTHORIZED";
   }
@@ -412,6 +413,16 @@ export async function coordinateOAuthRefresh(
   const key = refreshKey(options.identity);
   let existing = inFlightRefreshes.get(key);
   while (existing) {
+    if (existing.controller.signal.aborted) {
+      // A new caller must not inherit the last waiter's cancellation. Let
+      // the old operation drain and release its cross-process lock first.
+      await abortable(
+        existing.promise.catch(() => undefined),
+        options.signal,
+      );
+      existing = inFlightRefreshes.get(key);
+      continue;
+    }
     const outcome = await existing.wait(options.signal);
     const reloaded = await options.provider.reloadTokensFromStorage();
     if (outcome !== "AUTHORIZED" || adoptFreshToken(reloaded, options, baseline)) {

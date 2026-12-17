@@ -2,7 +2,7 @@ import type { McpExtensionState } from "./state.ts";
 import type { ProxyToolResult } from "./proxy-result.ts";
 
 import { isServerDisabled } from "./types.ts";
-import { getFailureAgeSeconds, getFailureMessage } from "./init.ts";
+import { getFailureAgeSeconds, getFailureMessage } from "./init-catalog.ts";
 import { catalogCoverage } from "./tool-metadata.ts";
 import {
   formatFailureSummary,

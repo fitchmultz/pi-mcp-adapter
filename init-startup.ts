@@ -1,4 +1,5 @@
-import type { McpExtensionState } from "./state.ts";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { McpCatalog, McpExtensionState } from "./state.ts";
 import { isServerDisabled, type ServerDefinition, type ToolPrefix } from "./types.ts";
 import {
   loadMetadataCache,
@@ -16,7 +17,7 @@ import {
   formatMcpStatus,
   sanitizeTerminalText,
 } from "./utils.ts";
-import { isAbortError } from "./runtime-owner.ts";
+import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import { logger, writeTerminalError } from "./logger.ts";
 import {
   type MetadataCacheUpdates,
@@ -34,7 +35,82 @@ import {
   updateStatusBar,
   getEffectiveIdleTimeoutMinutes,
 } from "./init-status.ts";
-import type { ServerConnection } from "./server-manager.ts";
+import type { McpServerManager, ServerConnection } from "./server-manager.ts";
+
+function formatStartupConfigErrorLine(error: {
+  severity: string;
+  filePath: string;
+  serverName?: string;
+  field?: string;
+  message: string;
+}): string {
+  const scope = [error.serverName, error.field].filter(Boolean).join(".");
+  const location = scope.length > 0 ? `${error.filePath} (${scope})` : error.filePath;
+  return `  • [${error.severity}] ${location}: ${error.message}`;
+}
+
+export function reportStartupConfigErrors(state: McpCatalog, alreadyReported = false): void {
+  if (alreadyReported || !state.ui) {
+    return;
+  }
+  const definitions = Object.values(state.config.mcpServers);
+  if (definitions.length > 0 && definitions.every(isServerDisabled)) {
+    state.ui.notify(`MCP: All ${definitions.length} server(s) are disabled`, "info");
+  }
+  const errors = state.configErrors;
+  if (!errors || errors.length === 0) {
+    return;
+  }
+  const preview = errors.slice(0, 5).map(formatStartupConfigErrorLine);
+  const overflow =
+    errors.length > 5 ? [`  … and ${errors.length - 5} more (run /mcp doctor for details)`] : [];
+  const header = `MCP configuration validation (${errors.length} ${errors.length === 1 ? "issue" : "issues"}):`;
+  state.ui.notify([header, ...preview, ...overflow].join("\n"), "warning");
+}
+
+export function configureRequests(
+  manager: McpServerManager,
+  ctx: ExtensionContext,
+  state: McpExtensionState,
+  options?: { readonly clearWhenDisabled?: boolean },
+): void {
+  const clearWhenDisabled = options?.clearWhenDisabled === true;
+  const { owner, config, ui, recordSamplingUsage } = state;
+  const samplingAutoApprove = config.settings?.samplingAutoApprove === true;
+  if (config.settings?.sampling !== false && (ctx.hasUI || samplingAutoApprove)) {
+    manager.setSamplingConfig({
+      autoApprove: samplingAutoApprove,
+      ...(ui !== undefined ? { ui } : {}),
+      modelRegistry: ctx.modelRegistry,
+      recordUsage: recordSamplingUsage,
+      getCurrentModel: () => (owner.isActive() ? ctx.model : undefined),
+      getSignal: () =>
+        owner.isActive() ? combineAbortSignals(owner.signal, ctx.signal) : owner.signal,
+    });
+  } else if (clearWhenDisabled) {
+    manager.setSamplingConfig(undefined);
+  }
+  manager.setExposeSkills(config.settings?.exposeSkills !== false);
+  configureElicitation(manager, ctx, state, clearWhenDisabled);
+}
+
+function configureElicitation(
+  manager: McpServerManager,
+  ctx: ExtensionContext,
+  { config, owner, ui, openBrowser }: McpExtensionState,
+  clearWhenDisabled: boolean,
+): void {
+  if (config.settings?.elicitation !== false && ctx.hasUI && ui) {
+    manager.setElicitationConfig({
+      ui,
+      allowUrl: ctx.mode === "tui" || ctx.mode === "rpc",
+      openBrowser,
+      signal: owner.signal,
+    });
+  } else if (clearWhenDisabled) {
+    manager.setElicitationConfig(undefined);
+  }
+}
 
 type ServerEntry = [string, ServerDefinition];
 export interface McpStartup {
@@ -82,7 +158,7 @@ export function registerLifecycle(
   }
 }
 function restoreCachedResources(
-  state: McpExtensionState,
+  state: McpCatalog,
   name: string,
   definition: ServerDefinition,
   cachedEntry: ServerCacheEntry,
@@ -104,7 +180,7 @@ function restoreCachedResources(
   }
 }
 function recordServerCacheFreshness(
-  state: McpExtensionState,
+  state: McpCatalog,
   name: string,
   definition: ServerDefinition,
   cachedEntry: ServerCacheEntry,
@@ -117,7 +193,7 @@ function recordServerCacheFreshness(
 }
 
 export function restoreCachedMetadata(
-  state: McpExtensionState,
+  state: McpCatalog,
   input: {
     name: string;
     definition: ServerDefinition;

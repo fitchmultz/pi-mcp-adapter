@@ -21,7 +21,7 @@ import {
   vi,
 } from "vitest";
 import type * as authTypes from "../../mcp-auth-flow.ts";
-import type * as initTypes from "../../init.ts";
+import type * as initTypes from "../../init-catalog.ts";
 import { applyServerMetadata } from "../../init-metadata.ts";
 import { McpServerManager, type ServerConnection } from "../../server-manager.ts";
 import type { McpExtensionState } from "../../state.ts";
@@ -46,7 +46,7 @@ vi.mock("../../mcp-auth-flow.ts", async (importOriginal) => ({
   authenticate: mocks.authenticate,
   supportsOAuth: mocks.supportsOAuth,
 }));
-vi.mock("../../init.ts", () => ({
+vi.mock("../../init-catalog.ts", () => ({
   lazyConnect: mocks.lazyConnect,
   applyConnectionMetadata: (
     state: McpExtensionState,

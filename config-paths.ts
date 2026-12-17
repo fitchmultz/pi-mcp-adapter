@@ -5,6 +5,48 @@ import { getAdapterPath, getAgentPath } from "./agent-dir.ts";
 import type { ImportKind } from "./config-types.ts";
 import type { ConfigSourceSpec } from "./config-contracts.ts";
 
+// Source discovery is synchronous. Each walk gets a fresh snapshot, including
+// nested reads from a source filter. Never retain paths across trust/cwd changes.
+interface PathSnapshot {
+  readonly exists: Map<string, boolean>;
+  readonly canonical: Map<string, string>;
+  readonly real: Map<string, string>;
+  readonly dirs: Map<string, string[]>;
+  readonly roots: Map<string, string[]>;
+}
+
+let snapshot: PathSnapshot | undefined;
+
+export function withConfigPaths<T>(read: () => T): T {
+  const previous = snapshot;
+  snapshot = {
+    real: new Map(),
+    exists: new Map(),
+    canonical: new Map(),
+    dirs: new Map(),
+    roots: new Map(),
+  };
+  try {
+    return read();
+  } finally {
+    snapshot = previous;
+  }
+}
+
+function memo<T>(cache: Map<string, T> | undefined, path: string, read: (path: string) => T): T {
+  const cached = cache?.get(path);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const value = read(path);
+  cache?.set(path, value);
+  return value;
+}
+
+export function configPathExists(path: string): boolean {
+  return memo(snapshot?.exists, path, existsSync);
+}
+
 export function getGenericGlobalConfigPath(): string {
   return join(homedir(), ".config", "mcp", "mcp.json");
 }
@@ -70,7 +112,7 @@ function walkProjectConfigDirs(cwd: string): string[] {
       break;
     }
     dirs.push(current);
-    if (existsSync(join(current, ".git"))) {
+    if (configPathExists(join(current, ".git"))) {
       return dirs;
     }
     const parent = dirname(current);
@@ -84,16 +126,18 @@ function walkProjectConfigDirs(cwd: string): string[] {
 }
 
 function resolveProjectConfigPath(cwd: string, relativePath: string): string {
-  const dirs = walkProjectConfigDirs(cwd);
+  const dirs = memo(snapshot?.dirs, cwd, walkProjectConfigDirs);
   for (const dir of dirs) {
     const candidate = join(dir, relativePath);
-    if (existsSync(candidate)) {
+    if (configPathExists(candidate)) {
       return candidate;
     }
   }
   const fallbackDir =
-    dirs.find((dir) => PROJECT_CONFIG_MARKERS.some((marker) => existsSync(join(dir, marker)))) ??
-    dirs.find((dir) => existsSync(join(dir, ".git"))) ??
+    dirs.find((dir) =>
+      PROJECT_CONFIG_MARKERS.some((marker) => configPathExists(join(dir, marker))),
+    ) ??
+    dirs.find((dir) => configPathExists(join(dir, ".git"))) ??
     dirs[0] ??
     resolve(cwd);
   return join(fallbackDir, relativePath);
@@ -112,9 +156,12 @@ export function getProjectPiConfigPath(cwd = process.cwd()): string {
 }
 
 function canonicalPath(path: string): string {
-  const resolvedPath = resolve(path);
+  return memo(snapshot?.canonical, resolve(path), resolveCanonicalPath);
+}
+
+function resolveCanonicalPath(resolvedPath: string): string {
   let existingPath = resolvedPath;
-  while (!existsSync(existingPath)) {
+  while (!configPathExists(existingPath)) {
     const parent = dirname(existingPath);
     if (parent === existingPath) {
       return resolvedPath;
@@ -123,7 +170,8 @@ function canonicalPath(path: string): string {
   }
 
   try {
-    return resolve(realpathSync(existingPath), relative(existingPath, resolvedPath));
+    const real = memo(snapshot?.real, existingPath, (path) => realpathSync(path));
+    return resolve(real, relative(existingPath, resolvedPath));
   } catch {
     return resolvedPath;
   }
@@ -322,6 +370,10 @@ export function isHomePath(path: string): boolean {
 }
 
 export function findProjectRoots(cwd = process.cwd()): string[] {
+  return memo(snapshot?.roots, cwd, walkProjectRoots);
+}
+
+function walkProjectRoots(cwd: string): string[] {
   const roots: string[] = [];
   const seen = new Set<string>();
   const startPaths = new Set([resolve(cwd), canonicalPath(cwd)]);
@@ -332,7 +384,7 @@ export function findProjectRoots(cwd = process.cwd()): string[] {
       if (
         !isHomePath(current) &&
         [".git", "package.json", PROJECT_CONFIG_NAME, ".pi"].some((marker) =>
-          existsSync(join(current, marker)),
+          configPathExists(join(current, marker)),
         ) &&
         !seen.has(current)
       ) {

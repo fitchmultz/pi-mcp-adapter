@@ -376,6 +376,11 @@ export async function resolveCommandSecretsRecord(
   values: Record<string, string> | undefined,
   context: (key: string) => string,
   signal?: AbortSignal,
+  resolve: (
+    value: string,
+    label: string,
+    signal: AbortSignal,
+  ) => Promise<string> = resolveCommandSecret,
 ): Promise<Record<string, string> | undefined> {
   if (!values) {
     return undefined;
@@ -385,8 +390,7 @@ export async function resolveCommandSecretsRecord(
   try {
     const entries = await Promise.all(
       Object.entries(values).map(
-        async ([key, value]) =>
-          [key, await resolveCommandSecret(value, context(key), effectiveSignal)] as const,
+        async ([key, value]) => [key, await resolve(value, context(key), effectiveSignal)] as const,
       ),
     );
     return Object.fromEntries(entries);

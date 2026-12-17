@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import type {
   BlockedServerInfo,
   ConfigDiscoverySource,
@@ -16,6 +16,7 @@ import {
   type LoadedSourceConfig,
 } from "./config-imports.ts";
 import {
+  configPathExists,
   getGenericGlobalConfigPath,
   IMPORT_PATHS,
   REPOPROMPT_BINARY_CANDIDATES,
@@ -68,7 +69,7 @@ export function inspectBlockedProjectSources(
   }
   const seenServers = new Set<string>();
   for (const source of allSources) {
-    if (!isProjectConfigSource(source, cwd) || !existsSync(source.readPath)) {
+    if (!isProjectConfigSource(source, cwd) || !configPathExists(source.readPath)) {
       continue;
     }
     const names = readStaticServerNames(source.readPath);
@@ -129,7 +130,7 @@ function buildSingleSourceReport(input: {
     };
   }
   const match = loadedByPath.get(source.readPath);
-  const exists = existsSync(source.readPath);
+  const exists = configPathExists(source.readPath);
   const matchedExclusion = excludedReasons?.get(source.readPath);
   const status = resolveConfigSourceStatus({
     source,
@@ -272,7 +273,9 @@ function detectRepoPrompt(
       }
     }
   }
-  const executablePath = REPOPROMPT_BINARY_CANDIDATES.find((candidate) => existsSync(candidate));
+  const executablePath = REPOPROMPT_BINARY_CANDIDATES.find((candidate) =>
+    configPathExists(candidate),
+  );
   if (executablePath === undefined) {
     return { configured: false };
   }
@@ -358,7 +361,7 @@ export function buildDiscoverySummary(input: {
     id: source.id,
     label: source.label,
     path: source.readPath,
-    exists: existsSync(source.readPath),
+    exists: configPathExists(source.readPath),
     scope: source.scope,
     kind: source.shared ? "shared" : "pi",
     serverCount: loaded ? Object.keys(loaded.config.mcpServers).length : 0,

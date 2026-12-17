@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { McpAdapterOptions, McpConfig, ToolMetadata } from "../types.ts";
 import { startUiServer } from "../ui-server.ts";
 import type { McpExtensionState } from "../state.ts";
-import type * as Init from "../init.ts";
+import type * as Init from "../init-catalog.ts";
 import type * as OAuth from "../mcp-oauth-runtime.ts";
 import type * as Config from "../config.ts";
 import type * as Cache from "../metadata-cache.ts";
@@ -56,7 +56,7 @@ const mocks = vi.hoisted(() => ({
   truncateAtWord: vi.fn<typeof Utils.truncateAtWord>(),
 }));
 
-vi.mock("../init.ts", async (importOriginal) => ({
+vi.mock("../init-catalog.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof Init>()),
   initializeMcp: mocks.initializeMcp,
   updateStatusBar: mocks.updateStatusBar,
@@ -721,7 +721,7 @@ describe("mcpAdapter session lifecycle", () => {
         const tools = spies.registerTool.mock.calls.map(([tool]) => tool);
         expect(tools.map((tool) => tool.name)).toEqual(["mcp"]);
         const state = createState();
-        state.config = requireValue(options?.config ?? options?.resolvedConfig);
+        state.config = requireValue(options.config ?? options.resolvedConfig);
         states.push(state);
         return state;
       });
@@ -798,7 +798,7 @@ describe("mcpAdapter session lifecycle", () => {
     });
     mocks.initializeMcp.mockImplementation(async (_pi, _ctx, _owner, options) => ({
       ...createState(),
-      config: requireValue(options?.resolvedConfig),
+      config: requireValue(options.resolvedConfig),
     }));
     const transformConfig = vi.fn<NonNullable<McpAdapterOptions["transformConfig"]>>(
       (config) => config,
@@ -953,7 +953,7 @@ describe("mcpAdapter session lifecycle", () => {
 
     mocks.initializeMcp.mockImplementation(async (_pi, _ctx, _owner, options) => ({
       ...createState(),
-      config: requireValue(options?.config),
+      config: requireValue(options.config),
     }));
     await firstPi.handlers.get("session_start")({}, {});
     await secondPi.handlers.get("session_start")({}, {});
