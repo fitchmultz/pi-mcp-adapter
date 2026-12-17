@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { IncomingHttpHeaders } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client, type StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -171,6 +172,41 @@ describe("McpServerManager HTTP bearer auth", () => {
     expect(await pending).toBeInstanceOf(Error);
     await manager.connect("remote", definition);
     expect(headers()["x-test"]).toBe("fresh");
+  });
+
+  it("rereads a rejected stdio credential on ordinary retry and reuses it after success", async () => {
+    const token = join(root, "token");
+    const reads = join(root, "reads");
+    const definition = {
+      command: process.execPath,
+      args: [
+        "--input-type=module",
+        "-e",
+        `if (process.env.MCP_TEST_TOKEN !== "fresh") {
+          console.error("credential rejected at startup");
+          process.exit(1);
+        }
+        await import(process.argv[1]);`,
+        pathToFileURL(resolve("__tests__/fixtures/tools-only-server.mjs")).href,
+      ],
+      env: {
+        MCP_TEST_TOKEN: `!node -e "const fs=require('node:fs');fs.appendFileSync(process.argv[2],'x');process.stdout.write(fs.readFileSync(process.argv[1]))" "${token}" "${reads}"`,
+      },
+    };
+    writeFileSync(token, "expired");
+    await expect(manager.connect("local", definition)).rejects.toThrow(
+      "credential rejected at startup",
+    );
+    expect(readFileSync(reads, "utf8")).toBe("x");
+
+    writeFileSync(token, "fresh");
+    const retried = await manager.connect("local", definition);
+    expect(retried.tools.map((tool) => tool.name)).toEqual(["noop"]);
+    expect(readFileSync(reads, "utf8")).toBe("xx");
+    await manager.close("local");
+    const reopened = await manager.connect("local", definition);
+    expect(reopened.tools.map((tool) => tool.name)).toEqual(["noop"]);
+    expect(readFileSync(reads, "utf8")).toBe("xx");
   });
 
   it("isolates stdio command results by owner and server definition", async () => {
