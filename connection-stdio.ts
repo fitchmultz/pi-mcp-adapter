@@ -5,6 +5,7 @@ import { delimiter, join, resolve } from "node:path";
 import type { Stream } from "node:stream";
 import type { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
+import type { ConnectionSecrets } from "./connection-secrets.ts";
 import type { ServerConnection } from "./server-connection.ts";
 import type { ServerDefinition } from "./types.ts";
 import { classifyNpxCommand, parseInvocation } from "./npx-invocation.ts";
@@ -586,6 +587,7 @@ export async function createStdioConnection(
     defaultCwd: string | undefined;
     signal: AbortSignal | undefined;
     watchBrowserOAuth: boolean;
+    secrets: ConnectionSecrets | undefined;
     command: string;
     args: string[];
   },
@@ -593,7 +595,7 @@ export async function createStdioConnection(
   throwIfAborted(options.signal);
   const cwd = stdioWorkingDirectory(definition, options.defaultCwd);
   const [env, sdk] = await Promise.all([
-    resolveEnv(definition.env, options.name, options.signal),
+    resolveEnv(definition.env, options.name, options.signal, options.secrets),
     import("@modelcontextprotocol/client/stdio"),
   ]);
   const launch = await resolveStdioCommand(options.command, options.args, { ...options, cwd, env });
@@ -702,6 +704,7 @@ async function resolveEnv(
   env: Record<string, string> | undefined,
   serverName: string,
   signal?: AbortSignal,
+  secrets?: ConnectionSecrets,
 ): Promise<Record<string, string>> {
   const resolved: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
@@ -713,6 +716,7 @@ async function resolveEnv(
     env,
     (key) => `MCP server "${serverName}" stdio env "${key}"`,
     signal,
+    secrets?.resolve,
   );
   throwIfAborted(signal);
   if (overrides === undefined) {

@@ -32,6 +32,7 @@ import {
   traceTransportKind,
   wrapTransportWithMcpTrace,
 } from "./mcp-trace.ts";
+import { ConnectionSecretCache, type ConnectionSecrets } from "./connection-secrets.ts";
 import type { ConnectionLifecycle } from "./connection-lifecycle.ts";
 import type { ConnectionCallbacks } from "./connection-callbacks.ts";
 import {
@@ -85,6 +86,7 @@ export class ConnectionFactory {
   defaultRequestTimeoutMs: number | undefined;
   traceSettings: McpTraceSettings | undefined;
   readonly priorDiscovery = new PriorDiscoveryCache();
+  readonly secrets = new ConnectionSecretCache();
   private traceWriter: McpTraceWriter | undefined;
   private readonly needsAuthTokens = new WeakMap<ServerConnection, TokenSnapshot | undefined>();
   private readonly retiredTraceWriters: McpTraceWriter[] = [];
@@ -238,6 +240,10 @@ export class ConnectionFactory {
     validateServerProtocolConfig(definition);
     const runtime = await loadConnectionRuntime();
     throwIfAborted(signal);
+    const stdioSecrets =
+      typeof definition.command === "string" && definition.command.length > 0
+        ? this.secrets.forServer(name, definition, this.defaultCwd)
+        : undefined;
     // createClient claims the client into disposal. From here until setup.connect takes over,
     // the factory owns that claim: any failure below must release it, or the never-connected
     // client survives until final closeAll.
@@ -252,7 +258,7 @@ export class ConnectionFactory {
           undefined;
       assertSingleServerTransport(name, definition);
       const setup = new ConnectionSetup(
-        { ...options, factory: this, runtime, trace },
+        { ...options, factory: this, runtime, trace, stdioSecrets },
         client,
         implicitOAuth,
       );
@@ -261,6 +267,7 @@ export class ConnectionFactory {
       // the client, so this catch must only see failures from before connect() starts.
       connect = () => setup.connect(built);
     } catch (error) {
+      stdioSecrets?.invalidate();
       // Release a client claimed for an attempt that failed before connect() took over. The
       // attempt's transport either was never built or failed to build inside prepare(); an
       // unbuilt transport never started and holds nothing to close. Cleanup failures aggregate
@@ -291,6 +298,7 @@ type SetupOptions = ConnectionOptions & {
   factory: ConnectionFactory;
   runtime: typeof ConnectionRuntime;
   trace: McpTraceObserver | undefined;
+  stdioSecrets: ConnectionSecrets | undefined;
 };
 
 /**
@@ -336,6 +344,7 @@ class ConnectionSetup {
       transport = await createStdioConnection(runtime, definition, this.stderr, {
         name,
         defaultCwd: factory.defaultCwd,
+        secrets: this.options.stdioSecrets,
         signal,
         watchBrowserOAuth: this.watchBrowserOAuth,
         command: definition.command,
@@ -362,6 +371,7 @@ class ConnectionSetup {
       runtime,
       definition,
       serverName: name,
+      secrets: factory.secrets.forServer(name, definition, factory.defaultCwd),
       client: this.client,
       legacySse: this.attempt.transport === "legacy-sse",
       implicitOAuth: this.attempt.auth === "implicit-oauth",
@@ -572,6 +582,9 @@ class ConnectionSetup {
 
   private async failSetup(failure: unknown, transport: Transport): Promise<ServerConnection> {
     const { factory, runtime, name, definition } = this.options;
+    // Stdio has no HTTP-style rejection status. A child can reject its
+    // environment simply by exiting before initialization completes.
+    this.options.stdioSecrets?.invalidate();
     const failures = await closeFailedConnectionSetup(this.client, transport, failure, (client) => {
       factory.callbacks.recordStderrTail(name, this.stderr.getTail());
       this.stderr.detach();

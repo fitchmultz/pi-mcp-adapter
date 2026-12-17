@@ -51,7 +51,25 @@ export type McpInitializationOptions = McpAdapterOptions & {
   statusEvents?: McpExtensionState["statusEvents"];
   resolvedConfig?: McpConfig;
   reloadedSkills?: ReloadedServerSkills;
+  catalogPublished?: boolean;
 };
+
+export type McpCatalog = Pick<
+  McpExtensionState,
+  | "config"
+  | "toolMetadata"
+  | "resourceCounts"
+  | "resourceTemplates"
+  | "staleCachedServers"
+  | "promptMetadata"
+  | "serverInstructions"
+  | "failureTracker"
+  | "ui"
+  | "statusEvents"
+  | "configErrors"
+  | "skillMetadata"
+> &
+  Partial<Pick<McpExtensionState, "manager">>;
 
 export interface McpExtensionState {
   owner: McpRuntimeOwner;

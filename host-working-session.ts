@@ -5,6 +5,7 @@ import { lazyConnect } from "./init-status.ts";
 import { hasAnyPendingAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { McpExtensionState } from "./state.ts";
 import { getDeferredBranch, type createToolLoader } from "./tool-loader.ts";
+import type { McpConfig } from "./types.ts";
 import { enabledServerPrefixes, guessOwnerByPrefix } from "./tool-names.ts";
 
 const SAVED_TOOL_OWNERS = "mcp-adapter:saved-tool-owners/v1";
@@ -24,18 +25,35 @@ export interface WorkingSessionReadiness {
   readonly blockers?: string[];
 }
 
-export interface DeferredToolSurfaceActions {
-  readonly settlePins: boolean;
-  readonly toolSync: boolean;
-  readonly activateToolSearch: boolean;
-  readonly promptSync: boolean;
-}
-
 type SavedToolRecoverySurface = {
+  config: McpConfig;
+  activate: () => Promise<{ state: McpExtensionState } | null>;
   pi: Pick<ExtensionAPI, "getAllTools" | "getActiveTools" | "setActiveTools">;
   serverForTool: ReturnType<typeof createToolLoader>["serverForTool"];
   syncToolSurface: () => void;
 };
+
+async function recoverConnections(
+  state: McpExtensionState | null,
+  servers: string[],
+  surface: SavedToolRecoverySurface,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (servers.length === 0) {
+    return false;
+  }
+  const live = state ?? (await surface.activate())?.state;
+  if (!live) {
+    return false;
+  }
+  live.owner.throwIfInactive();
+  const connected = servers.some(
+    (server) => live.manager.getConnection(server)?.status === "connected",
+  );
+  await Promise.all(servers.map((server) => lazyConnect(live, server, signal)));
+  live.owner.throwIfInactive();
+  return connected;
+}
 
 type SavedToolContext = ExtensionContext & {
   readonly getPendingTools?: () => readonly string[];
@@ -199,12 +217,8 @@ function activateRestoredTools(
   }
 }
 
-/**
- * Coordinates with Pi's `working_session_save` hold so managed restarts never race tool
- * registrations or active-tool updates while a working-session snapshot is being captured.
- */
+/** Records and restores tool ownership across branches and reports blockers to the host's save hook. */
 export class WorkingSessionCoordinator {
-  private readonly activeSignals = new Set<AbortSignal>();
   readonly savedToolNames = new Map<string, string | null>();
   private readonly restoredActiveOwners = new Map<string, string>();
   private pendingBranch: {
@@ -220,30 +234,6 @@ export class WorkingSessionCoordinator {
     readonly invalidated: boolean;
   } | null = null;
   private checkSavedTools = true;
-  private deferredSettlePins = false;
-  private deferredToolSync = false;
-  private deferredActivateToolSearch = false;
-  private deferredPromptSync = false;
-
-  isSaving(): boolean {
-    return this.activeSignals.size > 0;
-  }
-
-  deferSettlePins(): void {
-    this.deferredSettlePins = true;
-  }
-
-  deferToolSync(): void {
-    this.deferredToolSync = true;
-  }
-
-  deferActivateToolSearch(): void {
-    this.deferredActivateToolSearch = true;
-  }
-
-  deferPromptSync(): void {
-    this.deferredPromptSync = true;
-  }
 
   restoreBranch(
     ctx: SavedToolContext,
@@ -319,11 +309,6 @@ export class WorkingSessionCoordinator {
     this.savedOwnersCheckpoint = null;
     this.savedToolNames.clear();
     this.restoredActiveOwners.clear();
-    this.activeSignals.clear();
-    this.deferredSettlePins = false;
-    this.deferredToolSync = false;
-    this.deferredActivateToolSearch = false;
-    this.deferredPromptSync = false;
   }
 
   collectBlockers(state: McpExtensionState | null, oauthRuntime: McpOAuthRuntime | null): string[] {
@@ -480,73 +465,29 @@ export class WorkingSessionCoordinator {
   ): Promise<void> {
     const pending = readPendingTools(ctx);
     const checkSavedTools = this.checkSavedTools;
-    if (!state || (!checkSavedTools && pending.size === 0)) {
+    const { config } = surface;
+    if (!checkSavedTools && pending.size === 0) {
       return;
     }
     const branch = this.inspectPendingBranch(ctx, pending);
     this.checkSavedTools = false;
-    this.refreshSavedToolNames(branch, pending, state.config);
+    this.refreshSavedToolNames(branch, pending, config);
     const activate = checkSavedTools
       ? includeMissingSavedTools(ctx, surface.pi, branch, pending)
       : [];
     const hasWrongOwner =
       checkSavedTools && this.includeWrongOwnerTools(surface, pending, activate);
-    const recovery = resolveRecoveryOwners(state.config, pending, branch.saved);
+    const recovery = resolveRecoveryOwners(config, pending, branch.saved);
     for (const [name, owner] of recovery) {
       this.savedToolNames.set(name, owner);
     }
     const servers = [...new Set(recovery.values())];
-    const alreadyConnected = servers.some(
-      (server) => state.manager.getConnection(server)?.status === "connected",
-    );
-    await Promise.all(servers.map((server) => lazyConnect(state, server, ctx.signal)));
+    const alreadyConnected = await recoverConnections(state, servers, surface, ctx.signal);
     if (alreadyConnected || hasWrongOwner) {
       surface.syncToolSurface();
     }
     if (activate.length > 0) {
       activateRestoredTools(surface, activate, recovery);
-    }
-  }
-
-  handleSave(
-    event: WorkingSessionSaveEvent,
-    blockers: string[],
-    onFlush: (actions: DeferredToolSurfaceActions) => void,
-  ): WorkingSessionReadiness {
-    if (!event.signal.aborted) {
-      this.activeSignals.add(event.signal);
-      event.signal.addEventListener(
-        "abort",
-        () => {
-          this.activeSignals.delete(event.signal);
-          if (this.activeSignals.size === 0) {
-            this.flush(onFlush);
-          }
-        },
-        { once: true },
-      );
-    }
-    return { blockers };
-  }
-
-  private flush(onFlush: (actions: DeferredToolSurfaceActions) => void): void {
-    const actions: DeferredToolSurfaceActions = {
-      settlePins: this.deferredSettlePins,
-      toolSync: this.deferredToolSync,
-      activateToolSearch: this.deferredActivateToolSearch,
-      promptSync: this.deferredPromptSync,
-    };
-    this.deferredSettlePins = false;
-    this.deferredToolSync = false;
-    this.deferredActivateToolSearch = false;
-    this.deferredPromptSync = false;
-    if (
-      actions.settlePins ||
-      actions.toolSync ||
-      actions.activateToolSearch ||
-      actions.promptSync
-    ) {
-      onFlush(actions);
     }
   }
 }

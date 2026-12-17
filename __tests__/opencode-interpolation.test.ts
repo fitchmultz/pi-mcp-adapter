@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConnectionSecretCache } from "../connection-secrets.ts";
 import { extractOAuthConfig } from "../mcp-auth-flow.ts";
 import {
   interpolateEnvRecord,
@@ -89,6 +90,36 @@ describe("OpenCode environment interpolation", () => {
     expect(() => resolveServerUrl({ url: "https://{env:MCP_TEST_URL}/mcp" })).toThrow(
       "Missing environment variable in MCP server URL: MCP_TEST_URL",
     );
+  });
+
+  it("shares command work until the last waiter leaves, without caching OAuth helper calls", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mcp-waiters-"));
+    const counter = join(dir, "count");
+    const command = `!node -e "require('node:fs').appendFileSync(process.argv[1], 'x');setTimeout(()=>console.log('fresh'),50)" "${counter}"`;
+    const cache = new ConnectionSecretCache();
+    const scope = cache.forServer("remote", {
+      url: "https://example.test",
+      headers: { token: command },
+    });
+    if (!scope) {
+      throw new Error("Expected command scope");
+    }
+    try {
+      const controller = new AbortController();
+      const first = scope.resolve(command, "header", controller.signal);
+      const second = scope.resolve(command, "header");
+      controller.abort(new Error("one left"));
+      await expect(first).rejects.toThrow("one left");
+      expect(await second).toBe("fresh");
+      expect(await scope.resolve(command, "header")).toBe("fresh");
+      expect(readFileSync(counter, "utf8")).toBe("x");
+      await resolveCommandSecret(command, "OAuth");
+      await resolveCommandSecret(command, "OAuth");
+      expect(readFileSync(counter, "utf8")).toBe("xxx");
+    } finally {
+      cache.clear();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("resolves !command secrets concurrently without blocking the event loop", async () => {

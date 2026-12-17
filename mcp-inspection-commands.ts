@@ -16,7 +16,7 @@ import {
   type ServerProvenance,
 } from "./types.ts";
 import { estimateToolTokens, formatTokenCount } from "./tool-metadata.ts";
-import { getFailureAgeSeconds, getFailureMessage } from "./init.ts";
+import { getFailureAgeSeconds, getFailureMessage } from "./init-catalog.ts";
 import { inspectionStatus, serverStage } from "./server-status.ts";
 import { sanitizeTerminalText } from "./utils.ts";
 import { isMcpToolDemoted, mcpSchemaDemotionNote } from "./mcp-tool-demotion.ts";

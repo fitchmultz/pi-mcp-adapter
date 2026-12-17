@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { readFile } from "node:fs/promises";
-import { createRequire, registerHooks } from "node:module";
+import { createRequire, registerHooks, syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { ExtensionError } from "@earendil-works/pi-coding-agent";
@@ -44,6 +45,13 @@ if (
 ) {
   throw new Error("Missing lazy-startup child harness environment");
 }
+const removals: string[] = [];
+const remove = fs.rmSync;
+fs.rmSync = (path, options) => {
+  removals.push(String(path));
+  remove(path, options);
+};
+syncBuiltinESMExports();
 const sdk = await import("@earendil-works/pi-coding-agent");
 const settingsManager = sdk.SettingsManager.inMemory();
 const eventBus = sdk.createEventBus();
@@ -110,6 +118,7 @@ try {
       "Pi must get an input turn between cached registration and initialization",
     );
   };
+  removals.length = 0;
   await Promise.all([
     session.bindExtensions({
       mode: "print",
@@ -117,6 +126,12 @@ try {
     }),
     observeStartup(),
   ]);
+  const startupRemovals = [...removals];
+  removals.length = 0;
+  await nextTurn();
+  const startupLiveModules = loadedModules(
+    /[/\\](?:smol-toml[/\\]|(?:init|server-manager|connection-factory)\.(?:ts|js)$)/,
+  );
   const tools = session.extensionRunner.getAllRegisteredTools().map(({ definition }) => ({
     name: definition.name,
     description: definition.description,
@@ -143,8 +158,15 @@ try {
   const call = await sdk
     .wrapRegisteredTool(registered, session.extensionRunner)
     .execute("startup-regression", { text: "first use" });
+  // The Pi source transformer can inline local imports; dist uses native ESM.
+  if (adapterPath.endsWith(".js")) {
+    assert(loadedModules(/[/\\]server-manager\.js$/).length > 0, "Live call must load the manager");
+  }
   console.log(
     `LAZY_MCP_STARTUP=${JSON.stringify({
+      startupRemovals,
+      liveSkillRemovals: removals.filter((path) => path.includes("mcp-skills")),
+      startupLiveModules,
       sourceLoaded,
       activeTools,
       errors,

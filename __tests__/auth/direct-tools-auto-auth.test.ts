@@ -15,7 +15,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import type * as initTypes from "../../init.ts";
+import type * as initTypes from "../../init-catalog.ts";
 import type * as authTypes from "../../mcp-auth-flow.ts";
 import { McpServerManager, type ServerConnection } from "../../server-manager.ts";
 import { buildToolMetadata } from "../../tool-metadata.ts";
@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => ({
   supportsOAuth: vi.fn<typeof authTypes.supportsOAuth>(),
 }));
 
-vi.mock("../../init.ts", () => ({
+vi.mock("../../init-catalog.ts", () => ({
   lazyConnect: mocks.lazyConnect,
   getFailureAgeSeconds: mocks.getFailureAgeSeconds,
   clearFailure: mocks.clearFailure,

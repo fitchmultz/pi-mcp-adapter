@@ -7,7 +7,7 @@ import {
   applyConnectionMetadata,
   updateStatusBar,
   recordFailure,
-} from "./init.ts";
+} from "./init-catalog.ts";
 import { parallelLimit, sanitizeTerminalText } from "./utils.ts";
 import { isAbortError } from "./runtime-owner.ts";
 import type { ServerConnection } from "./server-manager.ts";

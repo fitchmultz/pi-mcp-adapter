@@ -9,10 +9,9 @@ import {
   recordFailure,
   updateServerMetadata,
   updateStatusBar,
-} from "./init.ts";
+} from "./init-catalog.ts";
 import { getMetadataCacheUpdates } from "./init-metadata.ts";
-import { configureRequests } from "./init-state.ts";
-import { registerLifecycle, restoreCachedMetadata } from "./init-startup.ts";
+import { configureRequests, registerLifecycle, restoreCachedMetadata } from "./init-startup.ts";
 import { logger } from "./logger.ts";
 import {
   cleanupServerSkills,
@@ -332,6 +331,7 @@ class SessionReconciler {
         ...(prev !== undefined && !isServerDisabled(prev) ? { definition: prev } : {}),
       });
       this.state.lifecycle.unregisterServer(transition.name);
+      this.state.manager.invalidatePriorDiscovery(transition.name);
       try {
         await this.state.manager.close(transition.name);
         this.input.owner.throwIfInactive();

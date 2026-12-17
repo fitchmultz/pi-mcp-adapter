@@ -9,6 +9,9 @@ import { computeServerHash } from "../../metadata-cache.ts";
 import type { McpConfig, ServerCacheEntry } from "../../types.ts";
 
 const reportSchema = z.object({
+  startupRemovals: z.array(z.string()),
+  liveSkillRemovals: z.array(z.string()),
+  startupLiveModules: z.array(z.string()),
   sourceLoaded: z.boolean(),
   activeTools: z.array(z.string()),
   errors: z.array(z.unknown()),
@@ -189,6 +192,9 @@ describe.each(["index.ts", "dist/index.js"])("native Pi lazy startup: %s", (entr
     ).toBe(true);
     expect(report.afterCallZodModules).not.toEqual([]);
     // Keep these last so the baseline also exercises the real first-call boundary.
+    expect.soft(report.startupRemovals).toEqual([]);
+    expect(report.liveSkillRemovals).toEqual([]);
+    expect.soft(report.startupLiveModules).toEqual([]);
     expect(report.startupSdkModules).toEqual([]);
     expect(report.startupZodModules).toEqual([]);
     expect(report.npmResolverModules).toEqual([]);

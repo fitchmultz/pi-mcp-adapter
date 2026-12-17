@@ -11,7 +11,7 @@ import {
   type McpPanelConnectionStatus,
 } from "./types.ts";
 import { resolveServerUrl } from "./utils.ts";
-import { getFailureAgeSeconds, getFailureMessage } from "./init.ts";
+import { getFailureAgeSeconds, getFailureMessage } from "./init-catalog.ts";
 import { reconnectServer } from "./mcp-connection-commands.ts";
 import { panelStatus, serverStage } from "./server-status.ts";
 

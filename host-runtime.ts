@@ -100,7 +100,12 @@ function resolvePreSessionToolRenderers(
   return undefined;
 }
 
-type DeferredSaveAction = "settlePins" | "toolSync" | "activateToolSearch" | "promptSync";
+type DeferredSaveAction =
+  | "settlePins"
+  | "toolSync"
+  | "deferredSync"
+  | "activateToolSearch"
+  | "promptSync";
 
 /**
  * Owns registrations for the host's lifetime. Pi registrations survive session
@@ -249,21 +254,10 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private deferIfSaving(action: DeferredSaveAction): boolean {
-    if (!this.isWorkingSessionSaving()) {
+    if (this.activeSaveSignals.size === 0) {
       return false;
     }
-    const ws = this.services?.workingSession;
-    if (!ws) {
-      this.deferredSaveActions.add(action);
-      return true;
-    }
-    const methods = {
-      settlePins: () => ws.deferSettlePins(),
-      toolSync: () => ws.deferToolSync(),
-      activateToolSearch: () => ws.deferActivateToolSearch(),
-      promptSync: () => ws.deferPromptSync(),
-    };
-    methods[action]();
+    this.deferredSaveActions.add(action);
     return true;
   }
 
@@ -274,13 +268,16 @@ export class McpHostRuntime implements McpAdapterHost {
     }
     pi.on("working_session_save", (event, ctx) => {
       const services = this.services;
-      if (services) {
-        const ws = services.workingSession;
-        ws.saveToolOwners(event, ctx.sessionManager, this.pi, services.toolLoader);
-        return ws.handleSave(event, ws.collectBlockers(this.state, this.oauthRuntime), (actions) =>
-          this.flushDeferredToolSurface(actions),
-        );
-      }
+      services?.workingSession.saveToolOwners(
+        event,
+        ctx.sessionManager,
+        this.pi,
+        services.toolLoader,
+      );
+      const blockers =
+        services?.workingSession.collectBlockers(this.state, this.oauthRuntime) ?? [];
+      // One save can span module loading and cached-to-live activation.
+      // Keep its pending publications with the host for that entire interval.
       if (!event.signal.aborted) {
         this.activeSaveSignals.add(event.signal);
         event.signal.addEventListener(
@@ -288,20 +285,13 @@ export class McpHostRuntime implements McpAdapterHost {
           () => {
             this.activeSaveSignals.delete(event.signal);
             if (this.activeSaveSignals.size === 0 && this.deferredSaveActions.size > 0) {
-              const actions = {
-                settlePins: this.deferredSaveActions.has("settlePins"),
-                toolSync: this.deferredSaveActions.has("toolSync"),
-                activateToolSearch: this.deferredSaveActions.has("activateToolSearch"),
-                promptSync: this.deferredSaveActions.has("promptSync"),
-              };
-              this.deferredSaveActions.clear();
-              this.flushDeferredToolSurface(actions);
+              this.flushDeferredToolSurface();
             }
           },
           { once: true },
         );
       }
-      return { blockers: [] };
+      return { blockers };
     });
   }
 
@@ -381,7 +371,7 @@ export class McpHostRuntime implements McpAdapterHost {
       this.activateCatalogDiscovery();
     });
     this.pi.on("model_select", () => {
-      if (this.state && !this.directToolsFrozen) {
+      if (this.services?.session.hasCatalog === true && !this.directToolsFrozen) {
         this.syncToolSurface();
       } else if (this.state && this.directToolsFrozen) {
         logger.debug("MCP: model_select tool surface sync skipped — directTools frozen");
@@ -391,8 +381,10 @@ export class McpHostRuntime implements McpAdapterHost {
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       await this.ensureBeforeAgentSession(ctx);
       const services = this.services;
-      if (this.envRaw !== "__none__" && services) {
+      if (this.envRaw !== "__none__" && services?.session.hasCatalog === true) {
         await services.workingSession.recoverSavedMcpTools(this.state, ctx, {
+          config: this.state?.config ?? this.config,
+          activate: () => services.session.awaitReadyState(),
           pi: this.pi,
           serverForTool: services.toolLoader.serverForTool,
           syncToolSurface: () =>
@@ -451,17 +443,13 @@ export class McpHostRuntime implements McpAdapterHost {
     this.config = withDirectToolOverrides(this.config, changes, cwd);
   }
 
-  private isWorkingSessionSaving(): boolean {
-    return this.activeSaveSignals.size > 0 || (this.services?.workingSession.isSaving() ?? false);
-  }
-
   syncToolSurface(): void {
     if (this.deferIfSaving("toolSync") || !this.services) {
       return;
     }
     this.services.syncToolsForState(
       this.state?.config ?? this.config,
-      this.state?.metadataCacheEnabled ?? false,
+      this.state?.metadataCacheEnabled ?? this.runtimeCacheEnabled ?? false,
     );
     this.activateCatalogDiscovery();
   }
@@ -482,12 +470,17 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private syncDeferredCatalog(): void {
-    if (this.deferIfSaving("toolSync") || !this.services) {
+    if (!this.services) {
+      return;
+    }
+    if (this.deferIfSaving("deferredSync")) {
+      // Gateway names are local state, not Pi registrations. They must be ready for this call.
+      this.services.toolLoader.syncMetadataNames();
       return;
     }
     this.services.syncDeferredCatalog(
       this.state?.config ?? this.config,
-      this.state?.metadataCacheEnabled ?? false,
+      this.state?.metadataCacheEnabled ?? this.runtimeCacheEnabled ?? false,
     );
     this.activateCatalogDiscovery();
   }
@@ -499,21 +492,20 @@ export class McpHostRuntime implements McpAdapterHost {
     }
   }
 
-  private flushDeferredToolSurface(actions: {
-    readonly settlePins: boolean;
-    readonly toolSync: boolean;
-    readonly activateToolSearch: boolean;
-    readonly promptSync: boolean;
-  }): void {
-    if (actions.settlePins) {
+  private flushDeferredToolSurface(): void {
+    const actions = new Set(this.deferredSaveActions);
+    this.deferredSaveActions.clear();
+    if (actions.has("settlePins")) {
       this.services?.toolLoader.settlePins();
     }
-    if (actions.toolSync) {
+    if (actions.has("toolSync")) {
       this.syncToolSurface();
-    } else if (actions.activateToolSearch) {
+    } else if (actions.has("deferredSync")) {
+      this.syncDeferredCatalog();
+    } else if (actions.has("activateToolSearch")) {
       this.activateCatalogDiscovery();
     }
-    if (actions.promptSync) {
+    if (actions.has("promptSync")) {
       this.syncPromptCommands();
     }
   }
@@ -574,7 +566,7 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private needsWorkingDirectoryReconcile(ctx: ExtensionContext): boolean {
-    const currentTrust = this.state?.projectTrusted;
+    const currentTrust = this.services?.session.projectTrusted;
     return (
       this.runtimeCwd !== undefined &&
       (ctx.cwd !== this.runtimeCwd ||

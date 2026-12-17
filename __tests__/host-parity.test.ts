@@ -615,8 +615,8 @@ describe("Pi host parity (MCP-212)", () => {
               })
             : { ...branchContext, getPendingTools: () => test.pending };
         await host.handlers.get("session_start")({}, context);
-        const state = requireValue(runtime.state);
-        expect([...state.manager.getAllConnections().keys()]).toEqual([]);
+        expect(runtime.state).toBeNull();
+        expect(runtime.initPromise).toBeNull();
         const select = () =>
           host.api
             .getAllTools()
@@ -627,7 +627,8 @@ describe("Pi host parity (MCP-212)", () => {
 
         await host.handlers.emitBeforeAgentStart(context);
         expect(host.errors).toEqual([]);
-        expect([...state.manager.getAllConnections().keys()]).toEqual(
+        expect(runtime.state === null).toBe(test.skipConnect === true);
+        expect([...(runtime.state?.manager.getAllConnections().keys() ?? [])]).toEqual(
           test.skipConnect === true ? [] : [target],
         );
         expect(select().sort()).toEqual(test.skipConnect === true ? [] : [...test.pending].sort());
@@ -720,9 +721,11 @@ describe("Pi host parity (MCP-212)", () => {
             });
           }
           await host.handlers.emitBeforeAgentStart(context);
-          const state = requireValue(runtime.state);
           expect(host.errors).toEqual([]);
-          expect([...state.manager.getAllConnections().keys()]).toEqual(disabled ? [] : [server]);
+          expect(runtime.state === null).toBe(disabled);
+          expect([...(runtime.state?.manager.getAllConnections().keys() ?? [])]).toEqual(
+            disabled ? [] : [server],
+          );
           expect(visibleNames().includes(name)).toBe(!disabled);
           expect(visibleNames()).toContain(otherName);
           const calls = new Map([[otherName, collision]]);
@@ -810,9 +813,11 @@ describe("Pi host parity (MCP-212)", () => {
             otherName,
           ]);
           await host.handlers.emitBeforeAgentStart(context);
-          const state = requireValue(runtime.state);
           expect(host.errors).toEqual([]);
-          expect([...state.manager.getAllConnections().keys()]).toEqual(ambiguous ? [] : [server]);
+          expect(runtime.state === null).toBe(ambiguous);
+          expect([...(runtime.state?.manager.getAllConnections().keys() ?? [])]).toEqual(
+            ambiguous ? [] : [server],
+          );
           expect(visibleNames().includes(name)).toBe(!ambiguous);
           expect(visibleNames()).toContain(otherName);
           const calls = ambiguous ? [] : [[name, server] as const];
@@ -1057,7 +1062,12 @@ describe("Pi host parity (MCP-212)", () => {
         return {
           api: requireValue(api),
           session,
-          state: requireValue(requireValue(runtime).state),
+          runtime: requireValue(runtime),
+          connect: async (target: string) => {
+            const current = requireValue(runtime);
+            await current.getToolState();
+            return lazyConnect(requireValue(current.state), target);
+          },
           pending,
           errors,
           dispose: async () => {
@@ -1103,14 +1113,14 @@ describe("Pi host parity (MCP-212)", () => {
       let baseLeaf: string | undefined;
       try {
         const forkPoint = initial.session.sessionManager.appendCustomEntry("fork-point");
-        expect(await lazyConnect(initial.state, server)).toBe(true);
+        expect(await initial.connect(server)).toBe(true);
         if (navigate) {
           initial.session.setActiveToolsByName([base]);
           await initial.session.prompt("Record the natural name before the collision.");
           await capture(initial.session);
           baseLeaf = requireValue(initial.session.sessionManager.getLeafId());
           await initial.session.navigateTree(forkPoint);
-          await lazyConnect(initial.state, collision);
+          await initial.connect(collision);
         }
         initial.session.setActiveToolsByName([name]);
         if (!navigate && preJournal !== true) {
@@ -1157,7 +1167,7 @@ describe("Pi host parity (MCP-212)", () => {
         expect(exposure()).toBe("deferred");
         await restored.session.navigateTree(requireValue(baseLeaf));
         expect(restored.session.getActiveToolNames()).toContain(base);
-        expect(restored.state.manager.getConnection(server)).toBeUndefined();
+        expect(restored.runtime.state).toBeNull();
         if (changeModel) {
           await restored.session.setModel(otherModel);
         }
@@ -1166,8 +1176,9 @@ describe("Pi host parity (MCP-212)", () => {
         await restored.session.prompt("Restore the selected tool.");
         expect(restored.pending.map(({ names }) => names)).toEqual([[]]);
         expect(restored.errors).toEqual([]);
-        expect(restored.state.manager.getConnection(server)?.status).toBe("connected");
-        expect(restored.state.manager.getConnection(collision)).toBeUndefined();
+        const live = requireValue(restored.runtime.state);
+        expect(live.manager.getConnection(server)?.status).toBe("connected");
+        expect(live.manager.getConnection(collision)).toBeUndefined();
         expect(restored.session.getActiveToolNames()).toContain(base);
       }
 
@@ -1176,7 +1187,7 @@ describe("Pi host parity (MCP-212)", () => {
       ): Promise<void> {
         const setActiveTools = vi.spyOn(restored.api, "setActiveTools");
         if (navigate) {
-          await lazyConnect(restored.state, server);
+          await restored.connect(server);
           await restored.session.navigateTree(savedLeaf);
         }
         const branch = restored.session.sessionManager.getBranch();
@@ -1199,8 +1210,9 @@ describe("Pi host parity (MCP-212)", () => {
         const initialPending = native || navigate ? [name] : [];
         expect(restored.pending.map(({ names }) => names)).toEqual([initialPending]);
         expect(restored.errors).toEqual([]);
-        expect(restored.state.manager.getConnection(server)?.status).toBe("connected");
-        expect(restored.state.manager.getConnection(collision)).toBeUndefined();
+        const live = requireValue(restored.runtime.state);
+        expect(live.manager.getConnection(server)?.status).toBe("connected");
+        expect(live.manager.getConnection(collision)).toBeUndefined();
         expect(restored.session.getActiveToolNames()).toContain(name);
         expect(restored.session.getAllTools().find((tool) => tool.name === base)?.exposure).toBe(
           navigate ? "hidden" : "deferred",
@@ -1235,7 +1247,7 @@ describe("Pi host parity (MCP-212)", () => {
       }
       const restored = await open(snapshotPath);
       try {
-        expect(restored.state.manager.getConnection(server)).toBeUndefined();
+        expect(restored.runtime.state).toBeNull();
         if (lookalike !== undefined) {
           await expectLookalikeRecovery(restored, lookalike === "hidden");
         } else {
@@ -1246,6 +1258,115 @@ describe("Pi host parity (MCP-212)", () => {
       }
     });
   });
+
+  it.each([
+    { changed: false, saving: "none" },
+    { changed: true, saving: "none" },
+    { changed: true, saving: "before discovery" },
+    { changed: true, saving: "after discovery" },
+    { changed: true, saving: "during activation" },
+  ])(
+    "preserves frozen pins and resolves cached names on first live use (changed=$changed, saving=$saving)",
+    async ({ changed, saving }) => {
+      createWorkspace();
+      const fixture = await createTestExtensionContext("builtin");
+      const definition = { url: "https://example.invalid/mcp", directTools: ["pin"] };
+      const runtime = new McpHostRuntime(fixture.api, {
+        config: {
+          settings: { freezeDirectTools: true, toolPrefix: "none" },
+          mcpServers: { docs: definition },
+        },
+      });
+      const cachedTool = (name: string, description: string) => ({
+        name,
+        description,
+        inputSchema: { type: "object" as const },
+      });
+      const cache = (updated: boolean) =>
+        saveMetadataCache({
+          version: 2,
+          servers: {
+            docs: {
+              configHash: computeServerHash(definition),
+              cachedAt: Date.now(),
+              resources: [],
+              tools: serializeTools([
+                cachedTool("pin", updated ? "Changed pin" : "Original pin"),
+                cachedTool("read", "Read docs"),
+                ...(updated ? [cachedTool("added", "New deferred tool")] : []),
+              ]),
+            },
+          },
+        });
+      const hold = new AbortController();
+      try {
+        expect(cache(false)).toBe("saved");
+        runtime.install();
+        if (saving === "after discovery") {
+          await fixture.runner.emitResourcesDiscover(fixture.context.cwd, "startup");
+        }
+        const save = async () => {
+          const callbacks = fixture.resourceLoader
+            .getExtensions()
+            .extensions.flatMap((ext) => ext.handlers.get("working_session_save") ?? []);
+          await requireValue(callbacks[0])(
+            { type: "working_session_save", boundary: "settled", signal: hold.signal },
+            fixture.context,
+          );
+        };
+        const heldAtStart = saving === "before discovery" || saving === "after discovery";
+        if (heldAtStart) {
+          await save();
+        }
+        await fixture.runner.emit({ type: "session_start", reason: "startup" });
+        expect(runtime.state).toBeNull();
+        expect(fixture.api.getActiveTools().includes("pin")).toBe(!heldAtStart);
+        if (heldAtStart) {
+          hold.abort();
+        }
+        const active = fixture.api.getActiveTools();
+        expect(active).toContain("pin");
+        expect(runtime.directToolsFrozen).toBe(true);
+        const publicName = disambiguateToolName("read", "docs\0read");
+        expect(fixture.runner.getToolDefinition(publicName)?.exposure).toBe("deferred");
+        if (changed) {
+          assert.equal(cache(true), "saved");
+        }
+        if (saving === "during activation") {
+          await save();
+        }
+        const register = vi.spyOn(fixture.api, "registerTool");
+        const gateway = requireValue(fixture.runner.getToolDefinition("mcp"));
+        const result = await gateway.execute(
+          "describe",
+          { action: "describe", tool: publicName },
+          undefined,
+          undefined,
+          fixture.runner.createToolContext("describe", undefined),
+        );
+        if (saving === "during activation") {
+          assert.equal(register.mock.calls.length, 0);
+        }
+        hold.abort();
+        expect
+          .soft(result.details)
+          .toMatchObject({ server: "docs", tool: { name: publicName, originalName: "read" } });
+        expect
+          .soft(runtime.state?.toolMetadata.get("docs")?.map((tool) => tool.name))
+          .toContain(publicName);
+        expect(fixture.runner.getToolDefinition("added")?.exposure).toBe(
+          changed ? "deferred" : undefined,
+        );
+        expect(fixture.api.getActiveTools()).toEqual(active);
+        expect(fixture.runner.getToolDefinition("pin")?.description).toContain("Original pin");
+        expect(register.mock.calls.map(([tool]) => tool.name)).not.toContain("pin");
+      } finally {
+        hold.abort();
+        await fixture.runner.emit({ type: "session_shutdown", reason: "quit" });
+        await fixture.dispose();
+      }
+    },
+  );
 
   it("defers tool-surface mutations during working_session_save and reports active blockers truthfully", async () => {
     const { project } = createWorkspace();

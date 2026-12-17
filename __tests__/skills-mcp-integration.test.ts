@@ -1,4 +1,4 @@
-import {
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -8,6 +8,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -22,7 +23,7 @@ import {
   type SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { createMcpAdapter } from "../index.ts";
-import { getMetadataCachePath, loadMetadataCache } from "../metadata-cache.ts";
+import { computeServerHash, getMetadataCachePath, loadMetadataCache } from "../metadata-cache.ts";
 import { MCP_STATUS_EVENT, type McpConfig } from "../types.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import { requireValue } from "./fixtures/extension-lifecycle.ts";
@@ -206,6 +207,67 @@ describe("MCP Skills (SEP-2640) integration", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it.each(["disable", "revoke trust"])(
+    "skips empty cached skill cleanup but removes materialized files on %s",
+    async (action) => {
+      const ws = createWorkspace();
+      const mcpServers = { alpha: skillsServer("valid"), plain: skillsServer("no-skills") };
+      writeJson(join(ws.project, ".mcp.json"), { mcpServers });
+      writeJson(getMetadataCachePath(), {
+        version: 2,
+        servers: Object.fromEntries(
+          Object.entries(mcpServers).map(([name, definition]) => [
+            name,
+            {
+              configHash: computeServerHash(definition, ws.project),
+              cachedAt: Date.now(),
+              tools: [{ name: "echo", inputSchema: { type: "object" } }],
+              resources: [],
+            },
+          ]),
+        ),
+      });
+      const host = await mountAdapter({ cwd: ws.project });
+      const remove = vi.spyOn(fs, "rmSync");
+      syncBuiltinESMExports();
+      try {
+        await host.start();
+        expect((await host.discover()).skillPaths).toEqual([]);
+        expect(host.statuses.at(-1)?.servers.map((server) => server.status)).toEqual([
+          "cached",
+          "cached",
+        ]);
+        const removals = () =>
+          remove.mock.calls
+            .map(([path]) => String(path))
+            .filter((path) => path.startsWith(join(ws.agentDir, "mcp-skills")));
+        expect.soft(removals()).toEqual([]);
+        // Exercise the empty server sync even after the manager becomes live.
+        await host.callMcp({ action: "status" });
+        expect.soft(removals()).toEqual([]);
+        await host.callMcp({ action: "connect", server: "alpha" });
+        await expect
+          .poll(() => listSkillDirNames(ws.agentDir))
+          .toEqual(["alpha-skill", "beta-skill"]);
+        const exposed = await host.discover();
+        const serverDir = dirname(requireValue(exposed.skillPaths[0]).path);
+        expect(existsSync(join(serverDir, "alpha-skill", "SKILL.md"))).toBe(true);
+        remove.mockClear();
+        if (action === "disable") {
+          await host.runMcpCommand("disable alpha");
+        } else {
+          host.setTrusted(false);
+        }
+        expect((await host.discover()).skillPaths).toEqual([]);
+        expect(removals()).toContain(serverDir);
+        expect(existsSync(serverDir)).toBe(false);
+      } finally {
+        remove.mockRestore();
+        syncBuiltinESMExports();
+      }
+    },
+  );
 
   it("auto-exposes verified skills with private permissions into resources_discover and status", async () => {
     const ws = createWorkspace();

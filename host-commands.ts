@@ -117,9 +117,8 @@ export class McpHostCommands {
       return fuzzyCompletions(MCP_SUBCOMMANDS, normalized);
     }
     const [, subcommand, query] = match;
-    const state = this.host.state;
+    const config = this.host.state?.config ?? this.host.config;
     if (
-      !state ||
       subcommand === undefined ||
       query === undefined ||
       !SERVER_COMPLETION_SUBCOMMANDS.has(subcommand)
@@ -130,7 +129,7 @@ export class McpHostCommands {
       import("./types.ts"),
       import("./utils.ts"),
     ]);
-    const servers = Object.entries(state.config.mcpServers)
+    const servers = Object.entries(config.mcpServers)
       .filter(([, definition]) => {
         if (subcommand === "reconnect" || subcommand === "tools") {
           return !isServerDisabled(definition);
@@ -145,16 +144,13 @@ export class McpHostCommands {
   }
 
   private async completeAuth(prefix: string): Promise<AutocompleteItem[] | null> {
-    const state = this.host.state;
-    if (!state) {
-      return null;
-    }
+    const config = this.host.state?.config ?? this.host.config;
     const [{ authEligibility }, { resolveServerUrl }] = await Promise.all([
       import("./mcp-auth-commands.ts"),
       import("./utils.ts"),
     ]);
     const servers: AutocompleteItem[] = [];
-    for (const [name, definition] of Object.entries(state.config.mcpServers)) {
+    for (const [name, definition] of Object.entries(config.mcpServers)) {
       if (authEligibility(definition) !== "eligible") {
         continue;
       }

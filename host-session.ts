@@ -31,6 +31,10 @@ async function awaitWithTimeout<T>(promise: Promise<T>): Promise<T | typeof INIT
   }
 }
 
+function initializationFailure(error: unknown): string {
+  return `MCP initialization failed: ${error instanceof Error ? error.message : String(error)}`;
+}
+
 function unavailableStateMessage(session: HostSession): string {
   const failure = session.failureMessage;
   return failure === null ? "MCP not initialized" : `MCP initialization failed: ${failure}`;
@@ -81,7 +85,7 @@ export function canPreserveFrozenTools(
  * observation, and a failed initialization lost its reason with its promise. Every transition below
  * is the only place those fields change.
  */
-export type HostSessionPhase = "idle" | "starting" | "initializing" | "ready" | "failed";
+export type HostSessionPhase = "idle" | "starting" | "cached" | "initializing" | "ready" | "failed";
 
 export class HostSession {
   private currentPhase: HostSessionPhase = "idle";
@@ -93,6 +97,31 @@ export class HostSession {
     readonly cache: MetadataCache | null;
   } | null = null;
   private failure: string | null = null;
+  private deferred: {
+    start: () => void;
+    cache: MetadataCache | null;
+    trusted: boolean;
+  } | null = null;
+
+  defer(start: () => void, cache: MetadataCache | null, trusted: boolean): void {
+    this.currentPhase = "cached";
+    this.deferred = { start, cache, trusted };
+  }
+
+  get hasCatalog(): boolean {
+    return this.state !== null || this.deferred !== null;
+  }
+
+  get projectTrusted(): boolean | undefined {
+    return this.state?.projectTrusted ?? this.deferred?.trusted;
+  }
+
+  startLive(): Promise<McpExtensionState> | null {
+    if (this.deferred && !this.initialization && this.isLiveOwner(this.owner)) {
+      this.deferred.start();
+    }
+    return this.pendingInitialization;
+  }
 
   get phase(): HostSessionPhase {
     return this.currentPhase;
@@ -112,7 +141,7 @@ export class HostSession {
 
   /** The cache that seeded this session, only until live metadata is available. */
   get startupCache(): MetadataCache | null {
-    return this.state ? null : (this.initialization?.cache ?? null);
+    return this.state ? null : (this.initialization?.cache ?? this.deferred?.cache ?? null);
   }
 
   /** Why the current session's initialization failed, or null. */
@@ -126,6 +155,7 @@ export class HostSession {
     this.currentPhase = "starting";
     this.owner = owner;
     this.state = null;
+    this.deferred = null;
     this.initialization = null;
     this.failure = null;
     return this.generation;
@@ -160,11 +190,13 @@ export class HostSession {
   ready(state: McpExtensionState): void {
     this.state = state;
     this.initialization = null;
+    this.deferred = null;
     this.currentPhase = "ready";
   }
 
   /** Records a rejected initialization for a session that never published a state. */
   fail(message: string): void {
+    this.deferred = null;
     this.currentPhase = "failed";
     this.initialization = null;
     this.failure = message;
@@ -176,6 +208,7 @@ export class HostSession {
     this.currentPhase = "idle";
     this.owner = null;
     this.state = null;
+    this.deferred = null;
     this.initialization = null;
     this.failure = null;
   }
@@ -192,7 +225,7 @@ export class HostSession {
     if (!this.isLiveOwner(owner)) {
       return null;
     }
-    const pending = this.pendingInitialization;
+    const pending = this.startLive();
     if (!this.state && pending) {
       const initialized = await pending.catch(() => null);
       if (!initialized || !this.isLiveOwner(owner)) {
@@ -207,7 +240,10 @@ export class HostSession {
     owner: McpRuntimeOwner | null,
     ctx: ExtensionContext,
   ): Promise<McpExtensionState | null> {
-    const pending = this.pendingInitialization;
+    if (owner !== this.owner) {
+      return null;
+    }
+    const pending = this.startLive();
     if (!this.state && pending) {
       try {
         const initialized = await pending;
@@ -217,10 +253,7 @@ export class HostSession {
         this.adopt(initialized);
       } catch (error) {
         if (this.isLiveOwner(owner) && ctx.hasUI) {
-          ctx.ui.notify(
-            `MCP initialization failed: ${error instanceof Error ? error.message : String(error)}`,
-            "error",
-          );
+          ctx.ui.notify(initializationFailure(error), "error");
         }
         return null;
       }
@@ -233,7 +266,7 @@ export class HostSession {
 
   async getToolState(signal?: AbortSignal): ReturnType<McpAdapterHost["getToolState"]> {
     const owner = this.owner;
-    const pending = this.pendingInitialization;
+    const pending = this.startLive();
     if (!this.state && pending) {
       try {
         const initialized = await awaitWithTimeout(abortable(pending, signal));
@@ -246,6 +279,9 @@ export class HostSession {
           };
         }
         owner?.throwIfInactive();
+        if (owner !== this.owner) {
+          throw new Error("MCP session replaced");
+        }
         this.adopt(initialized);
       } catch (error) {
         if (cancelled(owner, signal, error)) {

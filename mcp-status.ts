@@ -1,4 +1,4 @@
-import type { McpExtensionState } from "./state.ts";
+import type { McpCatalog, McpExtensionState } from "./state.ts";
 import type { McpStatusEventBus } from "./mcp-status-events.ts";
 export type { McpStatusEventBus } from "./mcp-status-events.ts";
 import {
@@ -16,7 +16,7 @@ import {
 } from "./server-status.ts";
 
 function getCatalogCounts(
-  state: McpExtensionState,
+  state: McpCatalog,
   name: string,
   connection: ReturnType<McpExtensionState["manager"]["getConnection"]>,
 ): {
@@ -42,12 +42,12 @@ function getCatalogCounts(
   };
 }
 
-function getServerSnapshot(state: McpExtensionState, name: string): McpServerStatusSnapshot {
+function getServerSnapshot(state: McpCatalog, name: string): McpServerStatusSnapshot {
   const definition = state.config.mcpServers[name];
   if (isServerDisabled(definition)) {
     return { name, status: "disabled", toolCount: 0, catalogKnown: false, disabled: true };
   }
-  const connection = state.manager.getConnection(name);
+  const connection = state.manager?.getConnection(name);
   const { toolCount, resourceCount, skillCount, catalogKnown } = getCatalogCounts(
     state,
     name,
@@ -79,7 +79,7 @@ function getServerSnapshot(state: McpExtensionState, name: string): McpServerSta
 }
 
 /** Build a sanitized snapshot without connecting or querying any MCP server. */
-export function createMcpStatusSnapshot(state: McpExtensionState): McpStatusSnapshot {
+export function createMcpStatusSnapshot(state: McpCatalog): McpStatusSnapshot {
   const servers = Object.keys(state.config.mcpServers).map((name) =>
     getServerSnapshot(state, name),
   );
@@ -95,10 +95,7 @@ export function createMcpStatusSnapshot(state: McpExtensionState): McpStatusSnap
   };
 }
 
-export function publishMcpStatusSnapshot(
-  state: McpExtensionState,
-  snapshot?: McpStatusSnapshot,
-): void {
+export function publishMcpStatusSnapshot(state: McpCatalog, snapshot?: McpStatusSnapshot): void {
   const events = state.statusEvents;
   if (!events) {
     return;

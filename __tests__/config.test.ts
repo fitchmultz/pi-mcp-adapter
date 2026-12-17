@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { syncBuiltinESMExports } from "node:module";
 import type { McpConfig, ServerEntry } from "../config-types.ts";
 import { isConfigObject } from "../config-validation.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdtempSync,
@@ -61,6 +62,32 @@ describe("config discovery", () => {
     });
     const { loadMcpConfig } = await import("../config.ts");
     expect(loadMcpConfig().mcpServers).toEqual({});
+  });
+
+  it("shares project probes only within one discovery and observes new configs on the next", async () => {
+    const root = mkdtempSync(join(tmpdir(), "mcp-snapshot-"));
+    process.env.HOME = join(root, "home");
+    const repo = join(root, "repo");
+    const nested = join(repo, "nested");
+    const git = join(repo, ".git");
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(git);
+    const { loadMcpConfig } = await import("../config.ts");
+    const exists = vi.spyOn(fs, "existsSync");
+    syncBuiltinESMExports();
+    try {
+      expect(loadMcpConfig(undefined, nested).mcpServers).toEqual({});
+      expect(exists.mock.calls.filter(([path]) => path === git)).toHaveLength(1);
+      writeJson(join(repo, ".mcp.json"), { mcpServers: { newServer: { command: "new" } } });
+      expect(loadMcpConfig(undefined, nested).mcpServers.newServer).toMatchObject({
+        command: "new",
+      });
+      expect(loadMcpConfig(undefined, nested, { includeProject: false }).mcpServers).toEqual({});
+    } finally {
+      exists.mockRestore();
+      syncBuiltinESMExports();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("loads standard MCP files first, then Pi overrides", async () => {

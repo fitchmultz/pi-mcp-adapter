@@ -49,6 +49,30 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
     expect(state.manager.getConnection("demo")).toBeUndefined();
   });
 
+  it("shares first-use initialization and discards a live import after shutdown", async () => {
+    const runtime = new McpHostRuntime(host.api, {
+      config: { mcpServers: { lazy: { command: "unused" } } },
+    });
+    runtime.install();
+    await host.runner.emit({ type: "session_start", reason: "startup" });
+    expect(runtime.initPromise).toBeNull();
+    expect(runtime.state).toBeNull();
+    const first = runtime.getToolState();
+    const opening = requireValue(runtime.initPromise);
+    const second = runtime.ensureCommandState(runtime.owner, host.context);
+    expect(runtime.initPromise).toBe(opening);
+    const state = await first;
+    expect(await second).toBe(state);
+    expect(runtime.state).toBe(state);
+    expect(runtime.initPromise).toBeNull();
+    await host.runner.emit({ type: "session_start", reason: "new" });
+    const owner = requireValue(runtime.owner);
+    const stale = runtime.getToolState().catch((error: unknown) => error);
+    await owner.stop("session ended during live import");
+    expect(await stale).toBeInstanceOf(Error);
+    expect(runtime.state).toBeNull();
+  });
+
   it("abandons /mcp status blocked on previous-session cleanup before discovery starts", async () => {
     const runtime = new McpHostRuntime(host.api, { config: { mcpServers: {} } });
     runtime.install();

@@ -35,6 +35,7 @@ import {
 import {
   IMPORT_PATHS,
   getConfigSources,
+  withConfigPaths,
   getPiGlobalWriteTarget,
   isProjectConfigSource,
 } from "./config-paths.ts";
@@ -428,6 +429,10 @@ function applyDiscoveredHostLayerIfEnabled(
 }
 
 export function mergeConfigLayers(options: MergeConfigLayersOptions = {}): MergeConfigLayersResult {
+  return withConfigPaths(() => readConfigLayers(options));
+}
+
+function readConfigLayers(options: MergeConfigLayersOptions): MergeConfigLayersResult {
   const cwd = options.cwd ?? process.cwd();
   const loadOptions = options.loadOptions ?? {};
   const includeProject = loadOptions.includeProject !== false;
@@ -472,7 +477,16 @@ export function inspectMcpConfigSnapshot(
   options: LoadMcpConfigOptions = {},
   baseConfig?: McpConfig,
 ): McpConfigSnapshot {
-  const merged = mergeConfigLayers({
+  return withConfigPaths(() => inspectSnapshot(overridePath, cwd, options, baseConfig));
+}
+
+function inspectSnapshot(
+  overridePath: string | undefined,
+  cwd: string,
+  options: LoadMcpConfigOptions,
+  baseConfig: McpConfig | undefined,
+): McpConfigSnapshot {
+  const merged = readConfigLayers({
     overridePath,
     cwd,
     loadOptions: options,

@@ -12,7 +12,7 @@ import * as HostSessionMod from "./host-session.ts";
 import * as HostStateCleanupMod from "./host-state-cleanup.ts";
 import * as HostToolsMod from "./host-tools.ts";
 import * as HostWorkingSessionMod from "./host-working-session.ts";
-import * as Init from "./init.ts";
+import * as Init from "./init-catalog.ts";
 import * as OAuthRuntimeMod from "./mcp-oauth-runtime.ts";
 import * as ServersPromptMod from "./mcp-servers-prompt.ts";
 import * as SkillsReloadMod from "./mcp-skills-reload.ts";
@@ -281,15 +281,17 @@ export async function completeHostInitialization(input: {
   input.owner.throwIfInactive();
   input.syncPrompts();
   input.syncSkills(state);
-  if (!input.isFrozen()) {
-    if (shouldSkipStartupToolSync(input, state)) {
-      input.syncMetadataNames?.();
-    } else {
-      input.syncTools();
-    }
+  if (input.isFrozen()) {
+    input.init.updateStatusBar(state);
+    return;
+  }
+  if (shouldSkipStartupToolSync(input, state)) {
+    input.syncMetadataNames?.();
+  } else {
+    input.syncTools();
   }
   input.init.updateStatusBar(state);
-  if (!input.isFrozen() && state.config.settings?.freezeDirectTools === true) {
+  if (state.config.settings?.freezeDirectTools === true) {
     input.markFrozen();
     logger.debug(
       'MCP: direct tools frozen after initial sync — reconnects won\'t rebuild the system prompt; use mcp({ action: "connect", server: "server" }) to rediscover',
@@ -318,37 +320,28 @@ export async function rejectHostInitialization(input: {
   await stopRejectedInitialization(owner, oauthRuntime);
 }
 
-function launchHostInitialization(input: {
-  pi: ExtensionAPI;
-  onInvalidated: () => Promise<void>;
-  init: typeof Init;
-  ctx: ExtensionContext;
-  owner: McpRuntimeOwner;
-  session: HostSession;
-  oauthRuntime: McpOAuthRuntime;
-  runtimeConfig: McpConfig;
-  startupCache: MetadataCache | null;
-  configPath: string | undefined;
-  programmaticConfig: boolean;
-  options: McpAdapterOptions;
-  generation: number;
-  isFrozen: () => boolean;
-  markFrozen: () => void;
-  syncPrompts: () => void;
-  syncSkills: (state: McpExtensionState) => void;
-  syncTools: () => void;
-  syncDeferred?: () => void;
-  didPreSync?: boolean;
-  isSyncedWithState?: (state: McpExtensionState) => boolean;
-  syncMetadataNames?: () => void;
-  reloadedSkills?: ReloadedServerSkills | undefined;
-}): Promise<void> {
+function launchHostInitialization(
+  input: Parameters<typeof completeHostInitialization>[0] & {
+    pi: ExtensionAPI;
+    onInvalidated: () => Promise<void>;
+    ctx: ExtensionContext;
+    oauthRuntime: McpOAuthRuntime;
+    runtimeConfig: McpConfig;
+    startupCache: MetadataCache | null;
+    missingDirectTools: boolean;
+    configPath: string | undefined;
+    programmaticConfig: boolean;
+    options: McpAdapterOptions;
+    generation: number;
+    syncDeferred: () => void;
+    reloadedSkills?: ReloadedServerSkills | undefined;
+  },
+): Promise<void> {
   const { init, ctx, owner, session, oauthRuntime, runtimeConfig, generation } = input;
-  const promise = init.initializeMcp(
-    input.pi,
-    ctx,
-    owner,
-    buildHostInitOptions({
+  const result = init.initializeMcp(input.pi, ctx, owner, {
+    startupCache: input.startupCache,
+    missingDirectTools: input.missingDirectTools,
+    ...buildHostInitOptions({
       programmaticConfig: input.programmaticConfig,
       runtimeConfig,
       configPath: input.configPath,
@@ -357,45 +350,54 @@ function launchHostInitialization(input: {
       statusEvents: input.pi.events,
       ...(input.reloadedSkills !== undefined ? { reloadedSkills: input.reloadedSkills } : {}),
     }),
-  );
-  session.initialize(generation, promise, input.startupCache);
-  return promise
-    .then(async (state) => {
-      if (session.currentOwner === owner && !isPiRuntimeActive(input.pi)) {
-        await input.onInvalidated();
-        return;
-      }
-      if (!session.owns(owner, generation)) {
-        await stopStaleInitState(state, init.flushMetadataCache);
-        return;
-      }
-      session.ready(state);
-      bindHostMetadataUpdates({
-        session,
-        owner,
-        syncPrompts: input.syncPrompts,
-        syncSkills: input.syncSkills,
-        syncTools: input.syncTools,
-        ...(input.syncDeferred ? { syncDeferred: input.syncDeferred } : {}),
-        isFrozen: input.isFrozen,
-      });
-      await completeHostInitialization({
-        ...input,
-        init,
-        owner,
-        session,
-      });
-      return;
-    })
-    .catch((error: unknown) =>
-      rejectHostInitialization({
-        session,
-        owner,
-        generation,
-        oauthRuntime,
-        error,
-      }),
+  });
+  const launch = (promise: Promise<McpExtensionState>) => {
+    session.initialize(generation, promise, input.startupCache);
+    return promise
+      .then(async (state) => {
+        if (session.currentOwner === owner && !isPiRuntimeActive(input.pi)) {
+          await input.onInvalidated();
+          return;
+        }
+        if (!session.owns(owner, generation)) {
+          await stopStaleInitState(state, init.flushMetadataCache);
+          return;
+        }
+        session.ready(state);
+        bindHostMetadataUpdates(input);
+        if (typeof result === "function" && input.isFrozen()) {
+          // Pins were frozen before live state existed. Reconcile the deferred
+          // catalog and its public names without registering those pins again.
+          input.syncDeferred();
+        }
+        return completeHostInitialization(input);
+      })
+      .catch((error: unknown) =>
+        rejectHostInitialization({
+          session,
+          owner,
+          generation,
+          oauthRuntime,
+          error,
+        }),
+      );
+  };
+  if (typeof result !== "function") {
+    return launch(result);
+  }
+  if (session.owns(owner, generation)) {
+    session.defer(
+      () => {
+        launch(result()).catch((error: unknown) => writeTerminalError(formatTerminalError(error)));
+      },
+      input.startupCache,
+      ctx.isProjectTrusted(),
     );
+    if (runtimeConfig.settings?.freezeDirectTools === true) {
+      input.markFrozen();
+    }
+  }
+  return Promise.resolve();
 }
 
 export interface LoadedHostModules {
@@ -526,7 +528,7 @@ export function createHostServices(input: {
   const workingSession = new modules.workingSession.WorkingSessionCoordinator();
   const toolLoader = modules.toolLoader.createToolLoader(pi, {
     getState: () => session.currentState,
-    getInitPromise: () => session.pendingInitialization,
+    getInitPromise: () => session.startLive(),
     beforeExecute: options.beforeExecute,
     syncWorkingDirectory: (ctx) => host.syncWorkingDirectory(ctx),
     prepareSavedToolNames: (config) => workingSession.reserveForConfig(config),
@@ -539,7 +541,11 @@ export function createHostServices(input: {
   const prompts = new modules.registeredServers.HostPromptRegistry(
     pi,
     () => session.currentState,
-    (ctx) => host.syncWorkingDirectory(ctx),
+    async (ctx) => {
+      const resolved = await host.syncWorkingDirectory(ctx);
+      await session.awaitReadyState();
+      return resolved;
+    },
   );
   const skillsTracker = new modules.skillsStore.HostSkillsTracker();
   const serversPrompt = new modules.serversPrompt.McpServersPromptState();
@@ -762,7 +768,14 @@ async function runOwnedBootstrap(input: {
   if (!(await resume())) {
     return { initialization: undefined };
   }
+  const missingDirectTools = modules.stateCleanup.shouldAwaitDirectToolBootstrap({
+    envRaw: host.envRaw,
+    envDirectToolOverride: host.envDirectToolOverride,
+    config: resolved.config,
+    cache: resolved.loaded,
+  });
   const initialization = launchHostInitialization({
+    missingDirectTools,
     ...host,
     init: modules.init,
     ctx,
@@ -778,14 +791,7 @@ async function runOwnedBootstrap(input: {
     didPreSync,
   });
   return {
-    initialization: modules.stateCleanup.shouldAwaitDirectToolBootstrap({
-      envRaw: host.envRaw,
-      envDirectToolOverride: host.envDirectToolOverride,
-      config: resolved.config,
-      cache: resolved.loaded,
-    })
-      ? initialization
-      : undefined,
+    initialization: missingDirectTools ? initialization : undefined,
   };
 }
 

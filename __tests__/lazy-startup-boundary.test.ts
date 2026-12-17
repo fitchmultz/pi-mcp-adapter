@@ -8,7 +8,7 @@ import { z } from "zod";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type * as Config from "../config.ts";
 import type * as HostLiveToggle from "../host-live-toggle.ts";
-import type * as Init from "../init.ts";
+import type * as Init from "../init-catalog.ts";
 import { createTestState } from "./test-state.ts";
 import { createLifecycleHost } from "./fixtures/extension-lifecycle.ts";
 
@@ -73,7 +73,7 @@ describe("lazy startup boundary (M4)", () => {
   afterEach(() => {
     vi.doUnmock("../host-gateway.ts");
     vi.doUnmock("../host-live-toggle.ts");
-    vi.doUnmock("../init.ts");
+    vi.doUnmock("../init-catalog.ts");
     vi.doUnmock("../config.ts");
     vi.restoreAllMocks();
   });
@@ -211,7 +211,7 @@ describe("lazy startup boundary (M4)", () => {
     const updateStatusBar = vi.fn<typeof Init.updateStatusBar>();
     const flushMetadataCache = vi.fn<typeof Init.flushMetadataCache>();
 
-    vi.doMock("../init.ts", async (importOriginal) => {
+    vi.doMock("../init-catalog.ts", async (importOriginal) => {
       await importGate.promise;
       const actual = await importOriginal<typeof Init>();
       return {
@@ -309,7 +309,7 @@ describe("lazy startup boundary (M4)", () => {
     state.config = { mcpServers: { docs: { url: "https://docs.example.test/mcp" } } };
     state.owner.addCleanup(() => state.lifecycle.gracefulShutdown());
 
-    vi.doMock("../init.ts", async (importOriginal) => {
+    vi.doMock("../init-catalog.ts", async (importOriginal) => {
       await importGate.promise;
       const actual = await importOriginal<typeof Init>();
       return {
@@ -392,7 +392,7 @@ describe("lazy startup boundary (M4)", () => {
         },
       };
     });
-    vi.doMock("../init.ts", async (importOriginal) => {
+    vi.doMock("../init-catalog.ts", async (importOriginal) => {
       const actual = await importOriginal<typeof Init>();
       return {
         ...actual,
@@ -450,7 +450,7 @@ describe("lazy startup boundary (M4)", () => {
       .mockResolvedValueOnce(firstState)
       .mockResolvedValueOnce(secondState);
 
-    vi.doMock("../init.ts", async (importOriginal) => {
+    vi.doMock("../init-catalog.ts", async (importOriginal) => {
       const actual = await importOriginal<typeof Init>();
       return {
         ...actual,
