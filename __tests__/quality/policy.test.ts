@@ -188,7 +188,7 @@ describe("quality policy", () => {
       expect(combined).toContain("Unclassified nested quality configuration");
       expect(result.stdout).toContain("[check] lint: exit 1");
       expect(result.stdout).toContain("[check] typecheck:all: exit 1");
-      expect(result.stdout).toContain("[check] build: exit 1");
+      expect(result.stdout).toContain("[check] build: exit 2");
       expect(result.stdout).toContain("[check] format:check: exit 1");
       expect(result.stdout).toContain("[check] check:policy: exit 1");
       expect(result.stdout).toContain("[check] check:directives: exit 0");
@@ -216,6 +216,11 @@ describe("quality policy", () => {
   );
 
   it.each([
+    [
+      "bulk suppressions",
+      (root: string) => write(root, "oxlint-suppressions.json", "{}\n"),
+      "Bulk lint suppressions are not permitted",
+    ],
     [
       "disabled type-aware lint",
       (root: string) => {

@@ -58,14 +58,6 @@ MCP SDK `Client` / `Protocol` and `Transport` expose `onerror`, `onclose`, and `
 
 Node's ESM loader cannot `import()` `.node` addons directly, so `keyring-store.ts:loadKeyringNativeBindingFallback` and `mcp-keyring-helper.cjs:loadKeyringEntryClass` type `createRequire` loads of resolved `@napi-rs/keyring` platform binaries against its published declarations.
 
-## QX-022: Preserve the published positional filtering API
-
-`isToolAllowed(toolName, serverName, prefix, includeTools?, excludeTools?)` in `tool-names.ts` is part of the published `/types` API surface and retains its 5-parameter positional signature above production `max-params: 4`.
-
-## QX-025: Implement Pi's five-position tool callbacks
-
-`createDirectToolExecutor` (`direct-tools.ts`) and `executeMcpGateway` (`host-tools.ts`) implement Pi's 5-parameter `ToolDefinition.execute(toolCallId, params, signal, onUpdate, ctx)` signature directly so `ctx` reaches `beforeExecute` without rest-tuple indirection.
-
 ## QX-024: Retain supported native SDK operations
 
 `connection-runtime.ts`, `connection-http.ts`, `connection-callbacks.ts`, and `connection-oauth-ownership.ts` retain supported `@modelcontextprotocol/client` compatibility hooks: legacy `SSEClientTransport` fallback after HTTP 404/405/406/415, `ManagedClient.setLoggingLevel` operation tracking, and `saveAuthorizationServerUrl` issuer forwarding for cross-app OAuth.

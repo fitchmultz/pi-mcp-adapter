@@ -2,12 +2,12 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
-// npm TypeScript has no Android binary; use Termux's Android-native compiler.
-const termux = process.platform === "android";
+// TypeScript 7.1 ships an Android binary for arm64 only.
+const useSystemCompiler = process.platform === "android" && process.arch !== "arm64";
 const result = spawnSync(
-  termux ? "tsgo" : process.execPath,
+  useSystemCompiler ? "tsgo" : process.execPath,
   [
-    ...(termux ? [] : [join(process.cwd(), "node_modules/typescript/bin/tsc")]),
+    ...(useSystemCompiler ? [] : [join(process.cwd(), "node_modules/typescript/bin/tsc")]),
     ...process.argv.slice(2),
   ],
   { stdio: "inherit" },

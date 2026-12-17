@@ -77,9 +77,10 @@ function renderContent(value: unknown): ContentBlock {
         type: "text",
         text: `[Audio content: ${stringProperty(block, "mimeType", "audio/*")}; not rendered]`,
       };
-    default:
+    default: {
       const rendered: unknown = JSON.stringify(value);
       return { type: "text", text: typeof rendered === "string" ? rendered : String(value) };
+    }
   }
 }
 

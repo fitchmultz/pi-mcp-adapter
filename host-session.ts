@@ -213,7 +213,7 @@ export class HostSession {
     this.failure = null;
   }
 
-  isLiveOwner(owner: McpRuntimeOwner | null): owner is McpRuntimeOwner {
+  isLiveOwner(owner: McpRuntimeOwner | null): boolean {
     return owner !== null && owner === this.owner && owner.isActive();
   }
 
@@ -222,7 +222,7 @@ export class HostSession {
     readonly owner: McpRuntimeOwner;
   } | null> {
     const owner = this.owner;
-    if (!this.isLiveOwner(owner)) {
+    if (owner === null || !this.isLiveOwner(owner)) {
       return null;
     }
     const pending = this.startLive();

@@ -100,11 +100,15 @@ export class McpHostTools {
   private registerProxyTool(): void {
     const beforeExecute = this.options.beforeExecute;
     const { pi, host, options } = this;
-    const execute: HostToolExecute<Record<string, unknown>> =
-      // oxlint-disable-next-line eslint/max-params -- QX-025: preserve Pi's native five-position execute callback.
-      async function executeMcpGateway(toolCallId, rawParams, signal, onUpdate, ctx) {
-        return executeGateway(pi, host, options, [toolCallId, rawParams, signal, onUpdate, ctx]);
-      };
+    const execute: HostToolExecute<Record<string, unknown>> = async function executeMcpGateway(
+      toolCallId,
+      rawParams,
+      signal,
+      onUpdate,
+      ctx,
+    ) {
+      return executeGateway(pi, host, options, [toolCallId, rawParams, signal, onUpdate, ctx]);
+    };
     this.registerHostTool({
       ...(beforeExecute ? { executionMode: "sequential" as const } : {}),
       name: "mcp",

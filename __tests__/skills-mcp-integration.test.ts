@@ -815,23 +815,26 @@ describe("MCP Skills (SEP-2640) integration", () => {
     const { discoverServerSkills } = await import("../mcp-skills.ts");
     const { logger } = await import("../logger.ts");
 
-    const server = new McpServer({ name: "skills-oversized", version: "1.0.0" });
-    server.registerTool(
-      "ping",
-      { description: "Health ping tool", inputSchema: z.object({}) },
-      async () => ({ content: [{ type: "text" as const, text: "pong:oversized-main" }] }),
-    );
     const prefix = "---\nname: oversized-skill\ndescription: Too large.\n---\n";
     const oversized = `${prefix}${"a".repeat(16 * 1024 * 1024 + 64 - Buffer.byteLength(prefix, "utf8"))}`;
     const skill = await skillEntry("oversized-skill", { "SKILL.md": oversized });
-    new SkillsExtension({
+    const skills = new SkillsExtension({
       source: {
         list: async () => ({ skills: [skill] }),
         get: async (uri) => (uri === skill.uri ? skill : undefined),
         read: async (uri) =>
           uri === skill.uri ? { text: oversized, mimeType: "text/markdown" } : undefined,
       },
-    }).attach(server);
+    });
+    const server = new McpServer(
+      { name: "skills-oversized", version: "1.0.0" },
+      { extensions: [skills] },
+    );
+    server.registerTool(
+      "ping",
+      { description: "Health ping tool", inputSchema: z.object({}) },
+      async () => ({ content: [{ type: "text" as const, text: "pong:oversized-main" }] }),
+    );
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test-client", version: "1.0.0" });
@@ -954,8 +957,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
     let templates = [{ name: "t1", uriTemplate: "docs://v1/{id}" }];
     let failTemplates = false;
 
-    const server = new McpServer({ name: "skills-list-changed-race", version: "1.0.0" });
-    new SkillsExtension({
+    const skills = new SkillsExtension({
       source: {
         list: async () => ({ skills: [currentSkill] }),
         get: async (uri) => (uri === currentSkill.uri ? currentSkill : undefined),
@@ -973,7 +975,11 @@ describe("MCP Skills (SEP-2640) integration", () => {
           return { text: v1Main };
         },
       },
-    }).attach(server);
+    });
+    const server = new McpServer(
+      { name: "skills-list-changed-race", version: "1.0.0" },
+      { extensions: [skills] },
+    );
     server.server.registerCapabilities({ tools: {}, resources: { listChanged: true } });
     server.server.setRequestHandler("tools/list", () => ({ tools: [] }));
     server.server.setRequestHandler("resources/list", () => ({ resources }));
@@ -1387,8 +1393,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
     }
 
     debugSpy.mockClear();
-    const failingServer = new McpServer({ name: "broken-skills", version: "1.0.0" });
-    new SkillsExtension({
+    const skills = new SkillsExtension({
       source: {
         list: async () => {
           throw new Error("skills backend unavailable");
@@ -1400,7 +1405,11 @@ describe("MCP Skills (SEP-2640) integration", () => {
           return;
         },
       },
-    }).attach(failingServer);
+    });
+    const failingServer = new McpServer(
+      { name: "broken-skills", version: "1.0.0" },
+      { extensions: [skills] },
+    );
     const [clientTransportB, serverTransportB] = InMemoryTransport.createLinkedPair();
     const clientB = new Client({ name: "test-client", version: "1.0.0" });
     await Promise.all([failingServer.connect(serverTransportB), clientB.connect(clientTransportB)]);

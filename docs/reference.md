@@ -260,7 +260,7 @@ In the configuration examples below, `30000` is illustrative only. If `requestTi
 
 ### Transport compatibility
 
-The adapter uses official split MCP SDK 2.5.0. HTTP connections automatically negotiate protocol `2026-07-28` and fall back to older revisions using the SDK's native rules. Successful HTTP negotiations cache SDK `PriorDiscovery` verdicts in memory and `mcp-cache.json` (24-hour TTL for legacy verdicts so upgraded servers are re-probed; 7-day TTL for modern verdicts, invalidated automatically on failure, logout, or explicit reconnect) to skip redundant `server/discover` round trips on repeat connects. The SDK generates protocol metadata, method/name headers, and schema-driven `Mcp-Param-*` headers. Modern HTTP supports streamed POST responses without opening a legacy standalone GET stream. Catalog `list_changed` notifications are debounced (250 ms) before refreshing, and unexpected remote drops on modern subscription streams trigger bounded re-subscription. Deprecated SSE is tried only when the Streamable HTTP handshake rejects the endpoint with HTTP 404, 405, 406, or 415—not after a timeout, network failure, or authentication failure.
+The adapter uses official split MCP SDK 2.6.0. HTTP connections automatically negotiate protocol `2026-07-28` and fall back to older revisions using the SDK's native rules. Successful HTTP negotiations cache SDK `PriorDiscovery` verdicts in memory and `mcp-cache.json` (24-hour TTL for legacy verdicts so upgraded servers are re-probed; 7-day TTL for modern verdicts, invalidated automatically on failure, logout, or explicit reconnect) to skip redundant `server/discover` round trips on repeat connects. The SDK generates protocol metadata, method/name headers, and schema-driven `Mcp-Param-*` headers. Modern HTTP supports streamed POST responses without opening a legacy standalone GET stream. Catalog `list_changed` notifications are debounced (250 ms) before refreshing, and unexpected remote drops on modern subscription streams trigger bounded re-subscription. Deprecated SSE is tried only when the Streamable HTTP handshake rejects the endpoint with HTTP 404, 405, 406, or 415—not after a timeout, network failure, or authentication failure.
 
 Native catalog discovery follows changing pages even when their opaque cursor repeats. Catalogs exceeding 1,024 pages fail explicitly instead of publishing a partial list or walking indefinitely; this also bounds automatic catalog refreshes.
 
@@ -449,7 +449,7 @@ You can also pass only the `code` query parameter with `args: { code: "..." }`. 
 
 New scope requirements are retained within the current runtime for the next permitted OAuth flow. URL-only servers also activate OAuth when their first protected catalog or tool is reached; valid saved tokens do not require another sign-in. Token scopes remain exactly what the authorization server issued. See [OAuth permission recovery](../OAUTH.md#newly-required-permissions) for consent, cancellation, and transport limits.
 
-Persistent OAuth is unsupported out of the box on Android/Termux because `@napi-rs/keyring` 2.1.2 ships no Android native binding. Use a supported platform with an OS credential store for OAuth; there is no plaintext fallback. Unauthenticated, header-token, and stdio servers remain available. See [Android/Termux OAuth limits](../OAUTH.md#android--termux).
+Persistent OAuth is unsupported out of the box on Android/Termux because `@napi-rs/keyring` 2.1.3 ships no Android native binding. Use a supported platform with an OS credential store for OAuth; there is no plaintext fallback. Unauthenticated, header-token, and stdio servers remain available. See [Android/Termux OAuth limits](../OAUTH.md#android--termux).
 
 ### Lifecycle Modes
 
@@ -786,7 +786,7 @@ Scaffolding creates a new file only. If `.mcp.json` already exists when the writ
 
 ### MCP UI Integration
 
-MCP servers can ship interactive UIs via [MCP Apps](https://github.com/modelcontextprotocol/ext-apps). The adapter uses MCP Apps 2.0.4. When you call a tool that has a UI resource, the adapter opens it in a native macOS window via [Glimpse](https://github.com/hazat/glimpse) if available, otherwise falls back to the browser.
+MCP servers can ship interactive UIs via [MCP Apps](https://github.com/modelcontextprotocol/ext-apps). The adapter uses MCP Apps 2.2.0. When you call a tool that has a UI resource, the adapter opens it in a native macOS window via [Glimpse](https://github.com/hazat/glimpse) if available, otherwise falls back to the browser.
 
 **How it works:**
 

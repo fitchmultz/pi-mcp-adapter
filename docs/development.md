@@ -32,4 +32,4 @@ Merged user-facing changes on `main` publish automatically via the [shared relea
 
 ## Android/Termux source builds
 
-On **Android/Termux**, Git/source installs and type checks require an Android-native TypeScript 7 compiler as `tsgo` on `PATH` because npm's TypeScript package ships no Android binary. Published npm packages ship precompiled `dist/` and need no compiler at runtime.
+On **Android/Termux arm64**, Git/source installs and type checks use the Android binary supplied by the locked TypeScript package. Other Android architectures still require an Android-native TypeScript compiler as `tsgo` on `PATH`. Published npm packages ship precompiled `dist/` and need no compiler at runtime.

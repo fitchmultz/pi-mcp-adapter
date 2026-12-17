@@ -11,20 +11,24 @@ import {
 import { z } from "zod";
 
 const mode = process.argv[2] ?? "valid";
-const mcp = new McpServer({ name: `skills-${mode}`, version: "1.0.0" });
+function createServer(extensions: SkillsExtension[]): McpServer {
+  const mcp = new McpServer({ name: `skills-${mode}`, version: "1.0.0" }, { extensions });
 
-mcp.registerTool(
-  "ping",
-  {
-    description: "Health ping tool",
-    inputSchema: z.object({}),
-  },
-  async () => ({ content: [{ type: "text" as const, text: `pong:${mode}` }] }),
-);
+  mcp.registerTool(
+    "ping",
+    {
+      description: "Health ping tool",
+      inputSchema: z.object({}),
+    },
+    async () => ({ content: [{ type: "text" as const, text: `pong:${mode}` }] }),
+  );
 
-async function attachSkillsExtension(server: McpServer, selectedMode: string): Promise<void> {
+  return mcp;
+}
+
+async function buildServer(selectedMode: string): Promise<McpServer> {
   if (selectedMode === "no-skills") {
-    return;
+    return createServer([]);
   }
   if (selectedMode === "valid") {
     const catalog = await SkillsExtension.load(
@@ -36,8 +40,7 @@ async function attachSkillsExtension(server: McpServer, selectedMode: string): P
           "---\nname: beta-skill\ndescription: Beta verified skill.\n---\nBeta steps.\n",
       }),
     );
-    catalog.attach(server);
-    return;
+    return createServer([catalog]);
   }
   if (selectedMode === "updated") {
     const catalog = await SkillsExtension.load(
@@ -46,18 +49,15 @@ async function attachSkillsExtension(server: McpServer, selectedMode: string): P
           "---\nname: gamma-skill\ndescription: Gamma updated skill.\n---\nGamma steps.\n",
       }),
     );
-    catalog.attach(server);
-    return;
+    return createServer([catalog]);
   }
   if (selectedMode === "controlled") {
-    await attachControlledSkills(server);
-    return;
+    return buildControlledServer();
   }
-  const mixed = await buildMixedSkillsExtension();
-  mixed.attach(server);
+  return createServer([await buildMixedSkillsExtension()]);
 }
 
-async function attachControlledSkills(server: McpServer): Promise<void> {
+async function buildControlledServer(): Promise<McpServer> {
   const entries = new Map<string, { skill: Skill; text: string }>();
   const reference = "Verified reference for the controlled skill.\n";
   for (const name of ["v1-skill", "v2-skill", "v3-skill"]) {
@@ -81,7 +81,7 @@ async function attachControlledSkills(server: McpServer): Promise<void> {
   let started = 0;
   let completed = 0;
 
-  new SkillsExtension({
+  const skills = new SkillsExtension({
     source: {
       list: async () => {
         started += 1;
@@ -113,7 +113,8 @@ async function attachControlledSkills(server: McpServer): Promise<void> {
         return hit ? { text: hit.text, mimeType: "text/markdown" } : undefined;
       },
     },
-  }).attach(server);
+  });
+  const server = createServer([skills]);
   server.server.registerCapabilities({ resources: { listChanged: true } });
   server.server.setRequestHandler("resources/templates/list", () => {
     if (failTemplates) {
@@ -185,6 +186,7 @@ async function attachControlledSkills(server: McpServer): Promise<void> {
       return { content: [{ type: "text" as const, text: "released" }] };
     },
   );
+  return server;
 }
 
 interface MixedSkillsData {
@@ -290,5 +292,5 @@ function buildMixedFileMap(input: MixedSkillsData): Map<string, SkillReadResult>
   return files;
 }
 
-await attachSkillsExtension(mcp, mode);
+const mcp = await buildServer(mode);
 await mcp.connect(new StdioServerTransport());

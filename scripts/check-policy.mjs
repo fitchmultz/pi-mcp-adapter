@@ -23,6 +23,8 @@ const ignorePatterns = new Set([
 ]);
 const compilerMinimum = {
   strict: true,
+  noUnusedLocals: true,
+  noUnusedParameters: true,
   noImplicitReturns: true,
   noFallthroughCasesInSwitch: true,
   noImplicitOverride: true,
@@ -109,6 +111,9 @@ function verifySamplingAllowance(rootRules, overrides) {
 
 /** @param {string[]} files */
 function verifyLintCoverage(files) {
+  if (existsSync(join(root, "oxlint-suppressions.json"))) {
+    throw new Error("Bulk lint suppressions are not permitted");
+  }
   // Let Oxlint load and resolve its own config, including JSONC and extends.
   const { options, rules, overrides } = z
     .object({

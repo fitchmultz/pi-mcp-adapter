@@ -36,18 +36,18 @@ const config: McpConfig = { mcpServers: {} };
 const options: McpAdapterOptions = {
   config,
   transformConfig: (resolved, ctx) => {
-    const _cwd: string = ctx.cwd;
+    ctx.cwd satisfies string;
     return resolved;
   },
   beforeExecute: async (toolCallId, ctx, operation) => {
-    const _id: string = toolCallId;
-    const _trusted: boolean | undefined = operation?.annotationsTrusted;
-    const _cwd: string = ctx.cwd;
+    toolCallId satisfies string;
+    operation?.annotationsTrusted satisfies boolean | undefined;
+    ctx.cwd satisfies string;
   },
   onToolCall: async (event: McpToolCallEvent) => {
-    const _phase: "before" | "after" = event.phase;
+    event.phase satisfies "before" | "after";
     // @ts-expect-error Call phases must remain a typed union.
-    const _invalidPhase: "pending" = event.phase;
+    event.phase satisfies "pending";
   },
 };
 const extension: (pi: ExtensionAPI) => void = createMcpAdapter(options);
@@ -86,7 +86,7 @@ const oauthSupported: boolean = supportsOAuth({ url: authIdentity.serverUrl });
 const manager: McpServerManager = new McpServerManager("/tmp");
 const checkRuntimeSurface = (_conn?: ServerConnection, _status?: AuthStatus): void => {
   // @ts-expect-error The /runtime authenticate export must require an explicit OAuth runtime.
-  const _opts: Parameters<typeof authenticate>[3] = {};
+  ({}) satisfies Parameters<typeof authenticate>[3];
 };
 export {
   extension,
