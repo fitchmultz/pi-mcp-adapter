@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.25 - 2026-12-17
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- perf: slim startup module graph and defer cold gateway helpers (#368) ([30a20bf](https://github.com/fitchmultz/pi-mcp-adapter/commit/30a20bffb3edb2d45dedbde62f5250d80bf47ab4))
+
+### What's Changed
+
+- perf: slim startup module graph and defer cold gateway helpers by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/368
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.24...v9.0.25
+
 ## 9.0.24 - 2026-12-16
 
 <!-- npm-release:unreleased:start -->
