@@ -25,13 +25,6 @@ export interface WorkingSessionReadiness {
   readonly blockers?: string[];
 }
 
-export interface DeferredToolSurfaceActions {
-  readonly settlePins: boolean;
-  readonly toolSync: boolean;
-  readonly activateToolSearch: boolean;
-  readonly promptSync: boolean;
-}
-
 type SavedToolRecoverySurface = {
   config: McpConfig;
   activate: () => Promise<{ state: McpExtensionState } | null>;
@@ -224,12 +217,8 @@ function activateRestoredTools(
   }
 }
 
-/**
- * Coordinates with Pi's `working_session_save` hold so managed restarts never race tool
- * registrations or active-tool updates while a working-session snapshot is being captured.
- */
+/** Records and restores tool ownership across branches and reports blockers to the host's save hook. */
 export class WorkingSessionCoordinator {
-  private readonly activeSignals = new Set<AbortSignal>();
   readonly savedToolNames = new Map<string, string | null>();
   private readonly restoredActiveOwners = new Map<string, string>();
   private pendingBranch: {
@@ -245,30 +234,6 @@ export class WorkingSessionCoordinator {
     readonly invalidated: boolean;
   } | null = null;
   private checkSavedTools = true;
-  private deferredSettlePins = false;
-  private deferredToolSync = false;
-  private deferredActivateToolSearch = false;
-  private deferredPromptSync = false;
-
-  isSaving(): boolean {
-    return this.activeSignals.size > 0;
-  }
-
-  deferSettlePins(): void {
-    this.deferredSettlePins = true;
-  }
-
-  deferToolSync(): void {
-    this.deferredToolSync = true;
-  }
-
-  deferActivateToolSearch(): void {
-    this.deferredActivateToolSearch = true;
-  }
-
-  deferPromptSync(): void {
-    this.deferredPromptSync = true;
-  }
 
   restoreBranch(
     ctx: SavedToolContext,
@@ -344,11 +309,6 @@ export class WorkingSessionCoordinator {
     this.savedOwnersCheckpoint = null;
     this.savedToolNames.clear();
     this.restoredActiveOwners.clear();
-    this.activeSignals.clear();
-    this.deferredSettlePins = false;
-    this.deferredToolSync = false;
-    this.deferredActivateToolSearch = false;
-    this.deferredPromptSync = false;
   }
 
   collectBlockers(state: McpExtensionState | null, oauthRuntime: McpOAuthRuntime | null): string[] {
@@ -528,48 +488,6 @@ export class WorkingSessionCoordinator {
     }
     if (activate.length > 0) {
       activateRestoredTools(surface, activate, recovery);
-    }
-  }
-
-  handleSave(
-    event: WorkingSessionSaveEvent,
-    blockers: string[],
-    onFlush: (actions: DeferredToolSurfaceActions) => void,
-  ): WorkingSessionReadiness {
-    if (!event.signal.aborted) {
-      this.activeSignals.add(event.signal);
-      event.signal.addEventListener(
-        "abort",
-        () => {
-          this.activeSignals.delete(event.signal);
-          if (this.activeSignals.size === 0) {
-            this.flush(onFlush);
-          }
-        },
-        { once: true },
-      );
-    }
-    return { blockers };
-  }
-
-  private flush(onFlush: (actions: DeferredToolSurfaceActions) => void): void {
-    const actions: DeferredToolSurfaceActions = {
-      settlePins: this.deferredSettlePins,
-      toolSync: this.deferredToolSync,
-      activateToolSearch: this.deferredActivateToolSearch,
-      promptSync: this.deferredPromptSync,
-    };
-    this.deferredSettlePins = false;
-    this.deferredToolSync = false;
-    this.deferredActivateToolSearch = false;
-    this.deferredPromptSync = false;
-    if (
-      actions.settlePins ||
-      actions.toolSync ||
-      actions.activateToolSearch ||
-      actions.promptSync
-    ) {
-      onFlush(actions);
     }
   }
 }

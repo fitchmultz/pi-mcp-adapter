@@ -100,7 +100,12 @@ function resolvePreSessionToolRenderers(
   return undefined;
 }
 
-type DeferredSaveAction = "settlePins" | "toolSync" | "activateToolSearch" | "promptSync";
+type DeferredSaveAction =
+  | "settlePins"
+  | "toolSync"
+  | "deferredSync"
+  | "activateToolSearch"
+  | "promptSync";
 
 /**
  * Owns registrations for the host's lifetime. Pi registrations survive session
@@ -249,21 +254,10 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private deferIfSaving(action: DeferredSaveAction): boolean {
-    if (!this.isWorkingSessionSaving()) {
+    if (this.activeSaveSignals.size === 0) {
       return false;
     }
-    const ws = this.services?.workingSession;
-    if (!ws) {
-      this.deferredSaveActions.add(action);
-      return true;
-    }
-    const methods = {
-      settlePins: () => ws.deferSettlePins(),
-      toolSync: () => ws.deferToolSync(),
-      activateToolSearch: () => ws.deferActivateToolSearch(),
-      promptSync: () => ws.deferPromptSync(),
-    };
-    methods[action]();
+    this.deferredSaveActions.add(action);
     return true;
   }
 
@@ -274,13 +268,16 @@ export class McpHostRuntime implements McpAdapterHost {
     }
     pi.on("working_session_save", (event, ctx) => {
       const services = this.services;
-      if (services) {
-        const ws = services.workingSession;
-        ws.saveToolOwners(event, ctx.sessionManager, this.pi, services.toolLoader);
-        return ws.handleSave(event, ws.collectBlockers(this.state, this.oauthRuntime), (actions) =>
-          this.flushDeferredToolSurface(actions),
-        );
-      }
+      services?.workingSession.saveToolOwners(
+        event,
+        ctx.sessionManager,
+        this.pi,
+        services.toolLoader,
+      );
+      const blockers =
+        services?.workingSession.collectBlockers(this.state, this.oauthRuntime) ?? [];
+      // One save can span module loading and cached-to-live activation.
+      // Keep its pending publications with the host for that entire interval.
       if (!event.signal.aborted) {
         this.activeSaveSignals.add(event.signal);
         event.signal.addEventListener(
@@ -288,20 +285,13 @@ export class McpHostRuntime implements McpAdapterHost {
           () => {
             this.activeSaveSignals.delete(event.signal);
             if (this.activeSaveSignals.size === 0 && this.deferredSaveActions.size > 0) {
-              const actions = {
-                settlePins: this.deferredSaveActions.has("settlePins"),
-                toolSync: this.deferredSaveActions.has("toolSync"),
-                activateToolSearch: this.deferredSaveActions.has("activateToolSearch"),
-                promptSync: this.deferredSaveActions.has("promptSync"),
-              };
-              this.deferredSaveActions.clear();
-              this.flushDeferredToolSurface(actions);
+              this.flushDeferredToolSurface();
             }
           },
           { once: true },
         );
       }
-      return { blockers: [] };
+      return { blockers };
     });
   }
 
@@ -453,10 +443,6 @@ export class McpHostRuntime implements McpAdapterHost {
     this.config = withDirectToolOverrides(this.config, changes, cwd);
   }
 
-  private isWorkingSessionSaving(): boolean {
-    return this.activeSaveSignals.size > 0 || (this.services?.workingSession.isSaving() ?? false);
-  }
-
   syncToolSurface(): void {
     if (this.deferIfSaving("toolSync") || !this.services) {
       return;
@@ -484,7 +470,12 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private syncDeferredCatalog(): void {
-    if (this.deferIfSaving("toolSync") || !this.services) {
+    if (!this.services) {
+      return;
+    }
+    if (this.deferIfSaving("deferredSync")) {
+      // Gateway names are local state, not Pi registrations. They must be ready for this call.
+      this.services.toolLoader.syncMetadataNames();
       return;
     }
     this.services.syncDeferredCatalog(
@@ -501,21 +492,20 @@ export class McpHostRuntime implements McpAdapterHost {
     }
   }
 
-  private flushDeferredToolSurface(actions: {
-    readonly settlePins: boolean;
-    readonly toolSync: boolean;
-    readonly activateToolSearch: boolean;
-    readonly promptSync: boolean;
-  }): void {
-    if (actions.settlePins) {
+  private flushDeferredToolSurface(): void {
+    const actions = new Set(this.deferredSaveActions);
+    this.deferredSaveActions.clear();
+    if (actions.has("settlePins")) {
       this.services?.toolLoader.settlePins();
     }
-    if (actions.toolSync) {
+    if (actions.has("toolSync")) {
       this.syncToolSurface();
-    } else if (actions.activateToolSearch) {
+    } else if (actions.has("deferredSync")) {
+      this.syncDeferredCatalog();
+    } else if (actions.has("activateToolSearch")) {
       this.activateCatalogDiscovery();
     }
-    if (actions.promptSync) {
+    if (actions.has("promptSync")) {
       this.syncPromptCommands();
     }
   }

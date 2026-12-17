@@ -333,7 +333,7 @@ function launchHostInitialization(
     programmaticConfig: boolean;
     options: McpAdapterOptions;
     generation: number;
-    syncDeferred?: () => void;
+    syncDeferred: () => void;
     reloadedSkills?: ReloadedServerSkills | undefined;
   },
 ): Promise<void> {
@@ -365,6 +365,11 @@ function launchHostInitialization(
         }
         session.ready(state);
         bindHostMetadataUpdates(input);
+        if (typeof result === "function" && input.isFrozen()) {
+          // Pins were frozen before live state existed. Reconcile the deferred
+          // catalog and its public names without registering those pins again.
+          input.syncDeferred();
+        }
         return completeHostInitialization(input);
       })
       .catch((error: unknown) =>
