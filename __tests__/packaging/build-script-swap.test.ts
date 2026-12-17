@@ -28,10 +28,10 @@ function makeFixture(): string {
   const dir = mkdtempSync(join(tmpdir(), "build swap-"));
   mkdirSync(join(dir, "node_modules", "typescript", "bin"), { recursive: true });
   copyFileSync(tscStub, join(dir, "node_modules", "typescript", "bin", "tsc"));
-  if (process.platform === "android") {
+  if (process.platform === "android" && process.arch !== "arm64") {
     writeFileSync(
       join(dir, "node_modules/typescript/bin/tsc"),
-      'throw new Error("npm has no Android compiler");\n',
+      'throw new Error("npm has no compiler for this Android architecture");\n',
     );
     mkdirSync(join(dir, "bin"));
     writeFileSync(

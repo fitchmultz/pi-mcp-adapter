@@ -31,10 +31,10 @@ function extractCsp(
   meta: Record<string, unknown>,
   ui: Record<string, unknown> | undefined,
 ): UiResourceCsp | undefined {
-  const openAiCsp = hasOwnProperty(meta, "openai/widgetCSP")
+  const openAiCsp = Object.hasOwn(meta, "openai/widgetCSP")
     ? normalizeOpenAiWidgetCsp(meta["openai/widgetCSP"])
     : undefined;
-  const hasStandardCsp = ui !== undefined && hasOwnProperty(ui, "csp");
+  const hasStandardCsp = ui !== undefined && Object.hasOwn(ui, "csp");
   const standardCspValue = hasStandardCsp ? ui.csp : undefined;
   if (hasStandardCsp && !isUiJsonObject(standardCspValue)) {
     // A declared canonical container takes precedence even when malformed.
@@ -57,7 +57,7 @@ function mergeCanonicalCsp(
     return csp;
   }
   for (const [, field] of OPENAI_CSP_FIELD_MAPPINGS) {
-    if (hasOwnProperty(standardCspValue, field) && !copyStringArray(standardCspValue[field])) {
+    if (Object.hasOwn(standardCspValue, field) && !copyStringArray(standardCspValue[field])) {
       delete csp[field];
     }
   }
@@ -100,8 +100,4 @@ function copyStringArray(value: unknown): string[] | undefined {
   return entries.every((entry): entry is string => typeof entry === "string")
     ? [...entries]
     : undefined;
-}
-
-function hasOwnProperty(record: Record<string, unknown>, property: string): boolean {
-  return Object.prototype.hasOwnProperty.call(record, property);
 }

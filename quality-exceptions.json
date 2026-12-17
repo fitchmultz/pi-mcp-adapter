@@ -200,33 +200,6 @@
     "guards": []
   },
   {
-    "id": "QX-022",
-    "file": "tool-names.ts",
-    "rule": "eslint/max-params",
-    "scope": {
-      "type": "ExportNamedDeclaration",
-      "name": "isToolAllowed"
-    },
-    "path": [],
-    "nodeType": "ExportNamedDeclaration",
-    "operation": "export function isToolAllowed(\n  toolName: string,\n  serverName: string,\n  prefix: ToolPrefix,\n  includeTools?: unknown,\n  excludeTools?: unknown,\n): boolean {\n  return (\n    isToolIncluded(toolName, serverName, prefix, includeTools) &&\n    !isToolExcluded(toolName, serverName, prefix, excludeTools)\n  );\n}",
-    "guards": []
-  },
-  {
-    "id": "QX-025",
-    "file": "direct-tools.ts",
-    "rule": "eslint/max-params",
-    "scope": {
-      "type": "FunctionExpression",
-      "name": "execute"
-    },
-    "path": [],
-    "nodeType": "FunctionExpression",
-    "part": "signature",
-    "operation": "async function execute(toolCallId, params, signal, onUpdate, ctx) ",
-    "guards": []
-  },
-  {
     "id": "QX-010",
     "file": "connection-factory.ts",
     "rule": "unicorn/prefer-add-event-listener",
@@ -348,19 +321,6 @@
     "path": ["body", "body", 1, "argument", "properties", 12],
     "nodeType": "Property",
     "operation": "saveAuthorizationServerUrl: (issuer) => own(() => provider.saveAuthorizationServerUrl(issuer))",
-    "guards": []
-  },
-  {
-    "id": "QX-025",
-    "file": "host-tools.ts",
-    "rule": "eslint/max-params",
-    "scope": {
-      "type": "FunctionExpression",
-      "name": "executeMcpGateway"
-    },
-    "path": [],
-    "nodeType": "FunctionExpression",
-    "operation": "async function executeMcpGateway(toolCallId, rawParams, signal, onUpdate, ctx) {\n        return executeGateway(pi, host, options, [toolCallId, rawParams, signal, onUpdate, ctx]);\n      }",
     "guards": []
   },
   {

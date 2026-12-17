@@ -39,7 +39,6 @@ function eligiblePanelCredentialUrl(
 }
 
 async function inspectPanelCredential(
-  state: McpExtensionState,
   serverName: string,
   definition: McpConfig["mcpServers"][string] | undefined,
 ): Promise<OAuthCredentialStatus | undefined> {
@@ -52,12 +51,11 @@ async function inspectPanelCredential(
 }
 
 async function inspectAllPanelCredentials(
-  state: McpExtensionState,
   config: McpConfig,
 ): Promise<Map<string, OAuthCredentialStatus>> {
   const results = await Promise.all(
     Object.entries(config.mcpServers).map(async ([serverName, definition]) => {
-      const status = await inspectPanelCredential(state, serverName, definition);
+      const status = await inspectPanelCredential(serverName, definition);
       return status === undefined ? undefined : ([serverName, status] as const);
     }),
   );
@@ -93,9 +91,9 @@ export async function buildMcpPanelCallbacks(
   config: McpConfig,
   ctx: ExtensionContext,
 ): Promise<McpPanelCallbacks> {
-  const credentialStatuses = await inspectAllPanelCredentials(state, config);
+  const credentialStatuses = await inspectAllPanelCredentials(config);
   const refreshCredential = async (serverName: string): Promise<void> => {
-    const status = await inspectPanelCredential(state, serverName, config.mcpServers[serverName]);
+    const status = await inspectPanelCredential(serverName, config.mcpServers[serverName]);
     if (status === undefined) {
       credentialStatuses.delete(serverName);
     } else {

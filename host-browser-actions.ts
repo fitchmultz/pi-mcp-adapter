@@ -133,7 +133,7 @@ export class HostBrowserActions {
           ...payloadFields(payload),
         });
         return;
-      default:
+      default: {
         if (type.startsWith("ui-lifecycle-") || type.startsWith("ui-message-")) {
           return;
         }
@@ -143,6 +143,7 @@ export class HostBrowserActions {
           intent: type,
           params: hasPayload ? payload : {},
         });
+      }
     }
   }
 }

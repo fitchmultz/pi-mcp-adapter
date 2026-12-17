@@ -17,7 +17,7 @@ macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is suppo
 ## Documentation map
 
 - Human: [README](README.md), [reference and SDK](docs/reference.md), [OAuth](OAUTH.md), [visualizer](examples/interactive-visualizer/README.md).
-- Agent (contributor/explorer): [development and releases](docs/development.md), [exception records](docs/quality-exceptions.md). Runtime skills and prompts come from servers, not bundled directories.
+- Agent (contributor/explorer): [development and releases](docs/development.md), [strict quality adoption and coverage](docs/development.md#strict-quality-adoption), [exception records](docs/quality-exceptions.md). Runtime skills and prompts come from servers, not bundled directories.
 
 ## Invariants and gotchas
 

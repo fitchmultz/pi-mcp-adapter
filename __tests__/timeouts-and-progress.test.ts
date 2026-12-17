@@ -481,7 +481,7 @@ describe("MCP request timeouts and progress streaming (MCP-205)", () => {
     vi.spyOn(manager, "getConnection").mockImplementation((name) =>
       name === "secure" ? currentConnection : originalGetConnection(name),
     );
-    vi.spyOn(manager, "reconnect").mockImplementation(async (name, def, stale, signal) => {
+    vi.spyOn(manager, "reconnect").mockImplementation(async (name, def, _stale, signal) => {
       reconnectCalls += 1;
       if (reconnectCalls === 1) {
         currentConnection = needsAuth;

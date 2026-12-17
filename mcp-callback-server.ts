@@ -5,7 +5,7 @@
  * Uses Node.js http module for compatibility.
  */
 
-import { createServer, type Server, type IncomingMessage, type ServerResponse } from "http";
+import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import {
   DEFAULT_OAUTH_CALLBACK_PATH,
   getConfiguredOAuthCallbackPort,

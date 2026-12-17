@@ -21,7 +21,6 @@ const execFile = promisify(execFileCallback);
 const RM_OPTIONS = { force: true, maxRetries: 5, recursive: true, retryDelay: 100 };
 const RENAME_RETRY_LIMIT = 50;
 const RENAME_RETRY_MS = 50;
-// The shared launcher selects native tsgo on Termux, package-local tsc elsewhere.
 const tscPath = fileURLToPath(new URL("./tsc.mjs", import.meta.url));
 // Runtime siblings resolved relative to the compiled module directory
 // (mcp-auth.ts, ui-server.ts). `npm run build:bridge` regenerates the bridge bundle.

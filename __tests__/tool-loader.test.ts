@@ -77,9 +77,11 @@ describe("MCP catalog registration", () => {
     const h = await host();
     const loader = createToolLoader(h.api, { getState: () => null, getInitPromise: () => null });
     const pins: DirectToolSpec[][] = [];
-    expect(loader.sync(config, cache(), undefined, (specs) => void pins.push(specs))).toHaveLength(
-      1,
-    );
+    expect(
+      loader.sync(config, cache(), undefined, (specs) => {
+        pins.push(specs);
+      }),
+    ).toHaveLength(1);
     expect(pins[0]?.map((spec) => spec.prefixedName)).toEqual(["mcp__demo__pinned"]);
     expect(h.definitions.size).toBe(3);
     expect(h.active()).toEqual([{ name: "mcp" }, { name: "read" }, { name: "mcp__demo__pinned" }]);

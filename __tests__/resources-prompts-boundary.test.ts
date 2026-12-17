@@ -1005,7 +1005,6 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     let listChangedNotifications = 0;
     let templateAttempts = 0;
     let skillListAttempts = 0;
-    const retryServer = new Server({ name: "template-retry", version: "1.0.0" });
     const oldSkillText = "---\nname: old-skill\ndescription: Original skill.\n---\nOld.\n";
     const currentSkillText =
       "---\nname: current-skill\ndescription: Current skill.\n---\nCurrent.\n";
@@ -1016,7 +1015,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     onTestFinished(() => {
       releaseOldSkill.resolve(undefined);
     });
-    new SkillsExtension({
+    const retrySkills = new SkillsExtension({
       source: {
         list: async () => {
           skillListAttempts += 1;
@@ -1032,7 +1031,11 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
           return uri === currentSkill.uri ? { text: currentSkillText } : undefined;
         },
       },
-    }).attach(retryServer);
+    });
+    const retryServer = new Server(
+      { name: "template-retry", version: "1.0.0" },
+      { extensions: [retrySkills] },
+    );
     retryServer.server.registerCapabilities({ tools: {}, resources: { listChanged: true } });
     retryServer.server.setRequestHandler("tools/list", () => ({ tools: [] }));
     retryServer.server.setRequestHandler("resources/list", () => ({

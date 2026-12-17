@@ -54,11 +54,7 @@ function formatTransportSummary(entry: ServerEntry): string {
   return "override/unspecified";
 }
 
-async function formatStoredCredentialStatus(
-  state: McpExtensionState,
-  name: string,
-  url: string,
-): Promise<string> {
+async function formatStoredCredentialStatus(name: string, url: string): Promise<string> {
   const status = await inspectAuthForUrl({ serverName: name, serverUrl: url });
   const displayName = sanitizeTerminalText(name);
   if (status.status === "unavailable") {
@@ -73,11 +69,7 @@ async function formatStoredCredentialStatus(
   return `  • ${displayName}: authenticated`;
 }
 
-async function formatCredentialHealthLine(
-  state: McpExtensionState,
-  name: string,
-  entry: ServerEntry,
-): Promise<string> {
+async function formatCredentialHealthLine(name: string, entry: ServerEntry): Promise<string> {
   if (authEligibility(entry) !== "eligible") {
     return `  • ${name}: ${entry.auth === "bearer" ? "bearer token auth" : "non-OAuth"}`;
   }
@@ -91,7 +83,7 @@ async function formatCredentialHealthLine(
   if (url === undefined || url.length === 0) {
     return `  • ${name}: OAuth URL unavailable`;
   }
-  return formatStoredCredentialStatus(state, name, url);
+  return formatStoredCredentialStatus(name, url);
 }
 
 function appendValidationErrorsSection(
@@ -308,7 +300,7 @@ async function appendCredentialHealthSection(
     return;
   }
   const healthLines = await Promise.all(
-    urlServers.map(([name, entry]) => formatCredentialHealthLine(state, name, entry)),
+    urlServers.map(([name, entry]) => formatCredentialHealthLine(name, entry)),
   );
   lines.push(...healthLines);
   appendSharedCallbackPortLines(lines, state, targetServer);

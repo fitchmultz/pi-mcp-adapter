@@ -74,37 +74,34 @@ export function createDirectToolExecutor(
   const beforeExecute = typeof options === "function" ? options : options?.beforeExecute;
   const syncWorkingDirectory =
     typeof options === "function" ? undefined : options?.syncWorkingDirectory;
-  return (
-    // oxlint-disable-next-line eslint/max-params -- QX-025: Pi supplies context in the fifth callback position.
-    async function execute(toolCallId, params, signal, onUpdate, ctx) {
-      throwIfAborted(signal);
-      const resolvedCtx = syncWorkingDirectory
-        ? await abortable(syncWorkingDirectory(ctx), signal)
-        : ctx;
-      const ready = await resolveDirectToolState(getState, getInitPromise, signal);
-      if ("content" in ready) {
-        return ready;
-      }
-
-      const { executeCall } = await import("./proxy-call.ts");
-      const result = await executeCall(ready, {
-        toolName: spec.originalName,
-        args: params,
-        serverOverride: spec.serverName,
-        signal,
-        onUpdate,
-        identity: { toolCallId },
-        beforeDispatch: beforeExecute
-          ? (callSignal, operation) =>
-              beforeExecute(toolCallId, { ...resolvedCtx, signal: callSignal }, operation)
-          : undefined,
-        options: {
-          exactOriginalName: true,
-          ...((spec.resourceUri ?? "").length > 0 ? { resourceUri: spec.resourceUri } : {}),
-        },
-      });
-      const { mode: _mode, ...details } = result.details;
-      return nativeMcpResult(result, details);
+  return async function execute(toolCallId, params, signal, onUpdate, ctx) {
+    throwIfAborted(signal);
+    const resolvedCtx = syncWorkingDirectory
+      ? await abortable(syncWorkingDirectory(ctx), signal)
+      : ctx;
+    const ready = await resolveDirectToolState(getState, getInitPromise, signal);
+    if ("content" in ready) {
+      return ready;
     }
-  );
+
+    const { executeCall } = await import("./proxy-call.ts");
+    const result = await executeCall(ready, {
+      toolName: spec.originalName,
+      args: params,
+      serverOverride: spec.serverName,
+      signal,
+      onUpdate,
+      identity: { toolCallId },
+      beforeDispatch: beforeExecute
+        ? (callSignal, operation) =>
+            beforeExecute(toolCallId, { ...resolvedCtx, signal: callSignal }, operation)
+        : undefined,
+      options: {
+        exactOriginalName: true,
+        ...((spec.resourceUri ?? "").length > 0 ? { resourceUri: spec.resourceUri } : {}),
+      },
+    });
+    const { mode: _mode, ...details } = result.details;
+    return nativeMcpResult(result, details);
+  };
 }

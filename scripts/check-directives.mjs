@@ -46,7 +46,7 @@ function typeDirectiveFailure(file, comment) {
     comment.type === "Line"
       ? comment.value.replace(/^\/+/u, "").trim()
       : (comment.value.split("\n").at(-1) ?? "").trim().replace(/^[/*]*\s*/u, "");
-  if (/^@ts-(?:ignore|nocheck)/u.test(typeValue)) {
+  if (/^@ts-(?:ignore|nocheck)/iu.test(typeValue)) {
     return "TypeScript error suppression is not permitted";
   }
   if (!typeValue.startsWith("@ts-expect-error")) {
@@ -82,7 +82,7 @@ function directiveFailure(context, usedSites) {
 function commentLine(source, comment, reason) {
   const directiveOffset = reason.startsWith("lint")
     ? comment.value.search(/\S/u)
-    : comment.value.lastIndexOf("@ts-");
+    : comment.value.toLowerCase().lastIndexOf("@ts-");
   return (
     source.slice(0, comment.start).split("\n").length +
     comment.value.slice(0, directiveOffset).split("\n").length -

@@ -5,6 +5,8 @@
     "moduleResolution": "NodeNext",
     "lib": ["ES2024"],
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true,
     "noImplicitOverride": true,

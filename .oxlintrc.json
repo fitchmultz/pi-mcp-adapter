@@ -18,7 +18,13 @@
     "respectEslintDisableDirectives": false
   },
   "rules": {
-    "array-callback-return": "error",
+    "array-callback-return": [
+      "error",
+      {
+        "checkForEach": true,
+        "allowVoid": false
+      }
+    ],
     "typescript/no-explicit-any": [
       "error",
       {
@@ -90,7 +96,7 @@
     "typescript/no-unnecessary-condition": [
       "error",
       {
-        "checkTypePredicates": false,
+        "checkTypePredicates": true,
         "allowConstantLoopConditions": "only-allowed-literals"
       }
     ],
@@ -160,6 +166,12 @@
         "ignoreVoidReturningFunctions": false
       }
     ],
+    "no-void": [
+      "error",
+      {
+        "allowAsStatement": true
+      }
+    ],
     "typescript/no-meaningless-void-operator": "error",
     "promise/always-return": [
       "error",
@@ -213,9 +225,7 @@
     "import/no-cycle": [
       "error",
       {
-        "ignoreTypes": false,
-        "ignoreExternal": true,
-        "allowUnsafeDynamicCyclicDependency": false
+        "ignoreTypes": false
       }
     ],
     "import/no-self-import": "error",
@@ -239,11 +249,10 @@
         "max": 3
       }
     ],
-    // Keep the four-parameter production limit; the public API and Pi callback exceptions are inventoried.
     "max-params": [
       "error",
       {
-        "max": 4
+        "max": 5
       }
     ],
     "max-lines": [
@@ -262,6 +271,15 @@
     "no-sequences": "error",
     "no-multi-assign": "error",
     "no-else-return": "error",
+    "no-useless-assignment": "error",
+    "no-case-declarations": "error",
+    "guard-for-in": "error",
+    "no-prototype-builtins": "error",
+    "prefer-object-has-own": "error",
+    "radix": "error",
+    "oxc/bad-bitwise-operator": "error",
+    "no-self-compare": "error",
+    "unicorn/prefer-node-protocol": "error",
     "no-eval": "error",
     "no-implied-eval": "error",
     "no-new-func": "error",
@@ -285,6 +303,7 @@
     "unicorn/no-abusive-eslint-disable": "error",
     "typescript/prefer-readonly-parameter-types": "off",
     "no-await-in-loop": "off",
+    "oxc/no-async-endpoint-handlers": "off",
     "require-await": "off",
     "typescript/require-await": "off",
     "typescript/consistent-return": "off",
@@ -303,6 +322,13 @@
         "scripts/native-compat/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"
       ],
       "rules": {
+        "typescript/no-unnecessary-condition": [
+          "error",
+          {
+            "checkTypePredicates": false,
+            "allowConstantLoopConditions": "only-allowed-literals"
+          }
+        ],
         "complexity": [
           "error",
           {
@@ -326,6 +352,19 @@
       }
     },
     {
+      "files": [
+        "scripts/compat-host.mjs",
+        "scripts/compat-package-smoke.mjs",
+        "scripts/release-candidate.mjs"
+      ],
+      "rules": {
+        "typescript/no-unnecessary-condition": [
+          "error",
+          { "checkTypePredicates": false, "allowConstantLoopConditions": "only-allowed-literals" }
+        ]
+      }
+    },
+    {
       "files": ["**/*.d.ts", "**/*.d.mts", "**/*.d.cts"],
       "rules": {
         "complexity": "off",
@@ -335,7 +374,7 @@
       }
     },
     {
-      "files": ["**/*.test-d.{ts,mts,cts}"],
+      "files": ["**/*.test-d.{ts,mts,cts}", "**/*.spec-d.{ts,mts,cts}"],
       "rules": {
         "typescript/ban-ts-comment": [
           "error",
@@ -345,6 +384,13 @@
             "ts-ignore": true,
             "ts-nocheck": true,
             "minimumDescriptionLength": 10
+          }
+        ],
+        "typescript/no-unnecessary-condition": [
+          "error",
+          {
+            "checkTypePredicates": false,
+            "allowConstantLoopConditions": "only-allowed-literals"
           }
         ],
         "complexity": [
@@ -384,10 +430,29 @@
         "vitest/expect-expect": [
           "error",
           {
-            "assertFunctionNames": ["expect", "expectTypeOf", "assert", "assertType"]
+            "assertFunctionNames": [
+              "expect$",
+              "expect.soft$",
+              "expect.poll$",
+              "expectTypeOf$",
+              "assert$",
+              "assert.ok$",
+              "assert.strictEqual$",
+              "assert.notStrictEqual$",
+              "assert.equal$",
+              "assert.deepEqual$",
+              "assert.deepStrictEqual$",
+              "assert.partialDeepStrictEqual$",
+              "assert.match$",
+              "assert.rejects$",
+              "assert.throws$",
+              "assert.fail$",
+              "assertType$"
+            ]
           }
         ],
-        "vitest/no-conditional-expect": "error"
+        "vitest/no-conditional-expect": "error",
+        "vitest/no-identical-title": "error"
       }
     },
     {

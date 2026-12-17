@@ -181,7 +181,8 @@ async function fixture(identity: "secret" | "public" | "private" | "private-cimd
     const row: (typeof idpRequests)[number] = { path, headers: req.headers };
     idpRequests.push(row);
     if (path === "/.well-known/oauth-authorization-server") {
-      return void res.writeHead(404).end();
+      res.writeHead(404).end();
+      return;
     }
     if (path === "/.well-known/openid-configuration") {
       await holds.get("idp-discovery")?.hold(res);
@@ -279,7 +280,8 @@ async function fixture(identity: "secret" | "public" | "private" | "private-cimd
   const asServer = new MachineHttpServer(async (req, res) => {
     if ((req.url ?? "/").startsWith("/.well-known/")) {
       if (!metadata) {
-        return void res.writeHead(404).end();
+        res.writeHead(404).end();
+        return;
       }
       json(res, {
         issuer: wrongIssuer ? "https://wrong-as.example" : as,
@@ -312,7 +314,8 @@ async function fixture(identity: "secret" | "public" | "private" | "private-cimd
       return;
     }
     if (req.url !== "/token") {
-      return void res.writeHead(404).end();
+      res.writeHead(404).end();
+      return;
     }
     exchanges.push({ headers: req.headers, form });
     await holds.get("mcp-token")?.hold(res);
@@ -399,7 +402,8 @@ async function fixture(identity: "secret" | "public" | "private" | "private-cimd
       return;
     }
     if (req.method !== "POST") {
-      return void res.writeHead(405).end();
+      res.writeHead(405).end();
+      return;
     }
     const message = machineMessageSchema.parse(JSON.parse(await body(req)));
     requests.push({ ...message, headers: req.headers });
@@ -418,10 +422,12 @@ async function fixture(identity: "secret" | "public" | "private" | "private-cimd
     if (message.method === "notifications/cancelled") {
       cancelledWork = true;
       heldTool?.release();
-      return void res.writeHead(202).end();
+      res.writeHead(202).end();
+      return;
     }
     if (message.method === "notifications/initialized") {
-      return void res.writeHead(202).end();
+      res.writeHead(202).end();
+      return;
     }
     if (await handleTool(message.method, res)) {
       return;
