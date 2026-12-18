@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.28 - 2026-12-18
+
+<!-- npm-release:unreleased:start -->
+
 - The adapter builds against Pi hosts with native audio, video and document attachments. MCP sampling remains text-only.
+
+<!-- npm-release:unreleased:end -->
+
+- Keep the MCP adapter compatible with Pi hosts that accept media attachments (#372) ([897d3e0](https://github.com/fitchmultz/pi-mcp-adapter/commit/897d3e05c360b964eb6b21bd57c1964b187b8671))
+
+### What's Changed
+
+- Keep the MCP adapter compatible with Pi hosts that accept media attachments by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/372
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.27...v9.0.28
 
 ## 9.0.27 - 2026-12-17
 
