@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The adapter builds against Pi hosts with native audio, video and document attachments. MCP sampling remains text-only.
+
 ## 9.0.27 - 2026-12-17
 
 <!-- npm-release:unreleased:start -->

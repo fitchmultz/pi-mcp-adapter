@@ -3,6 +3,7 @@ import type { JsonValue } from "@earendil-works/pi-ai";
 import { Type, type Static, type TUnsafe } from "typebox";
 import { toolErrorOverride } from "./error-signal.ts";
 import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
+import type { ProxyToolResult } from "./proxy-result.ts";
 
 /**
  * MCP content blocks as one compact schema covering the fields codemode scripts inspect most,
@@ -370,9 +371,7 @@ function buildAdapterReceipt(
   };
 }
 
-export function withMcpScriptOutput(
-  result: AgentToolResult<Record<string, unknown>>,
-): AgentToolResult<Record<string, unknown>> {
+export function withMcpScriptOutput(result: ProxyToolResult): ProxyToolResult {
   const payload = inlinePayload(rawMcpResults.get(result) ?? result.details.mcpResult);
   const isError = result.isError === true || toolErrorOverride(result.details) !== undefined;
   return {
