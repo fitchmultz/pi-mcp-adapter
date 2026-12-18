@@ -314,7 +314,16 @@ describe("sampling handler", () => {
       createOptions({ autoApprove: false, ui }),
       createSamplingRequest({
         systemPrompt: "Translate tersely.",
-        messages: [{ role: "user", content: { type: "text", text: "Hello" } }],
+        messages: [
+          { role: "user", content: { type: "text", text: "Hello" } },
+          {
+            role: "assistant",
+            content: [
+              { type: "text", text: "French:" },
+              { type: "text", text: "Bonjour" },
+            ],
+          },
+        ],
         maxTokens: 50,
       }),
     );
@@ -323,6 +332,7 @@ describe("sampling handler", () => {
     expect(requireValue(ui.confirm.mock.calls[0])[0]).toBe("Approve MCP sampling request");
     expect(requireValue(ui.confirm.mock.calls[0])[1]).toContain("System: Translate tersely.");
     expect(requireValue(ui.confirm.mock.calls[0])[1]).toContain("1. user: Hello");
+    expect(requireValue(ui.confirm.mock.calls[0])[1]).toContain("2. assistant: French:\nBonjour");
     expect(requireValue(ui.confirm.mock.calls[1])[0]).toBe("Return MCP sampling response");
     expect(requireValue(ui.confirm.mock.calls[1])[1]).toContain("Bonjour");
   });

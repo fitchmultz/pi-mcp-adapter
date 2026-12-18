@@ -1,4 +1,3 @@
-import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import type { GetPromptResult } from "@modelcontextprotocol/client";
 import type { McpExtensionState } from "./state.ts";
 import type { SessionRecoveryDeps } from "./session-recovery.ts";
@@ -74,7 +73,7 @@ export async function executePromptList(
     offset?: number | undefined;
     signal?: AbortSignal | undefined;
   },
-): Promise<AgentToolResult<Record<string, unknown>>> {
+): Promise<ProxyToolResult> {
   throwIfAborted(combineAbortSignals(state.owner.signal, signal));
   if (server !== undefined && server.length > 0) {
     return executeServerPromptList(state, { server, limit, offset, signal });
@@ -102,7 +101,7 @@ async function executeServerPromptList(
     offset: number;
     signal: AbortSignal | undefined;
   },
-): Promise<AgentToolResult<Record<string, unknown>>> {
+): Promise<ProxyToolResult> {
   const definition = state.config.mcpServers[server];
   if (!definition || isServerDisabled(definition)) {
     return unavailablePromptResult("prompts", server, definition !== undefined);

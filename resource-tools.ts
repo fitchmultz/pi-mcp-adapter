@@ -1,7 +1,6 @@
 import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/client";
-import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import type { McpExtensionState } from "./state.ts";
-import type { ProxyToolUpdateCallback } from "./proxy-result.ts";
+import type { ProxyToolResult, ProxyToolUpdateCallback } from "./proxy-result.ts";
 import {
   isServerDisabled,
   type McpOperationContext,
@@ -30,7 +29,7 @@ export async function executeResourceList(
     signal?: AbortSignal | undefined;
     onUpdate?: ProxyToolUpdateCallback | undefined;
   },
-): Promise<AgentToolResult<Record<string, unknown>>> {
+): Promise<ProxyToolResult> {
   throwIfAborted(combineAbortSignals(state.owner.signal, signal));
   const definition = state.config.mcpServers[server];
   if (!definition || isServerDisabled(definition)) {
@@ -112,10 +111,7 @@ async function refreshStaleResourceTemplates(
   }
 }
 
-function unavailableResourceList(
-  server: string,
-  configured: boolean,
-): AgentToolResult<Record<string, unknown>> {
+function unavailableResourceList(server: string, configured: boolean): ProxyToolResult {
   return {
     content: [
       {

@@ -178,7 +178,7 @@ function formatRequestApproval(
   serverName: string,
   modelName: string,
   systemPrompt: string | undefined,
-  messages: Message[],
+  messages: ReturnType<typeof convertSamplingMessage>[],
 ): string {
   const lines = [
     `${serverName} wants to sample ${messages.length} message${messages.length === 1 ? "" : "s"} with ${modelName}.`,
@@ -187,7 +187,8 @@ function formatRequestApproval(
     lines.push(`System: ${truncateAtWord(systemPrompt, 400)}`);
   }
   for (const [index, message] of messages.entries()) {
-    lines.push(`${index + 1}. ${message.role}: ${truncateAtWord(messageText(message), 400)}`);
+    const text = message.content.map((block) => block.text).join("\n");
+    lines.push(`${index + 1}. ${message.role}: ${truncateAtWord(text, 400)}`);
   }
   return lines.join("\n\n");
 }
@@ -196,26 +197,6 @@ function formatResponseApproval(serverName: string, response: CreateMessageResul
   const text =
     response.content.type === "text" ? response.content.text : `[${response.content.type} content]`;
   return `${serverName} will receive this response from ${response.model}:\n\n${truncateAtWord(text, 1000)}`;
-}
-
-function messageText(message: Message): string {
-  if (typeof message.content === "string") {
-    return message.content;
-  }
-  return message.content
-    .map((block) => {
-      if (block.type === "text") {
-        return block.text;
-      }
-      if (block.type === "image") {
-        return `[image: ${block.mimeType}]`;
-      }
-      if (block.type === "thinking") {
-        return "[thinking]";
-      }
-      return `[tool call: ${block.name}]`;
-    })
-    .join("\n");
 }
 
 interface PreferenceBounds {
@@ -400,14 +381,14 @@ async function confirmSampling(
   }
 }
 
-function convertSamplingMessage(message: SamplingMessage): Message {
+function convertSamplingMessage(message: SamplingMessage) {
   const blocks = Array.isArray(message.content) ? message.content : [message.content];
   if (message.role === "user") {
     return {
       role: "user",
       content: blocks.map(convertUserContent),
       timestamp: Date.now(),
-    };
+    } satisfies Message;
   }
 
   return {
@@ -419,7 +400,7 @@ function convertSamplingMessage(message: SamplingMessage): Message {
     usage: zeroUsage(),
     stopReason: "stop",
     timestamp: Date.now(),
-  };
+  } satisfies Message;
 }
 
 function convertUserContent(block: SamplingMessageContentBlock): TextContent {

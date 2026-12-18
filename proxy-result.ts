@@ -2,13 +2,17 @@ import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/p
 import {
   formatToolName,
   resolveToolPrefix,
+  type ContentBlock,
   type ServerEntry,
   type ToolMetadata,
   type ToolPrefix,
 } from "./types.ts";
 import { sanitizeTerminalText } from "./utils.ts";
 
-export type ProxyToolResult = AgentToolResult<Record<string, unknown>>;
+export interface ProxyToolResult extends AgentToolResult<Record<string, unknown>> {
+  content: ContentBlock[];
+}
+
 export type ProxyToolUpdateCallback = AgentToolUpdateCallback<Record<string, unknown>>;
 
 export function emitProxyUpdate(
