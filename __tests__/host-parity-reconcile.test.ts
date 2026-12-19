@@ -539,7 +539,7 @@ describe("Pi host parity reconcile (MCP-212)", () => {
         });
         onTestFinished(async () => {
           await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-          session.dispose();
+          await Promise.try(() => session.dispose());
         });
         await session.bindExtensions({ mode: "print" });
         return session;
@@ -911,7 +911,7 @@ describe("Pi host parity reconcile (MCP-212)", () => {
       writeJson(join(otherProject, ".mcp.json"), { mcpServers: {} });
       expect(loadMcpConfig(undefined, otherProject).mcpServers["ext-pin"]).toBeUndefined();
     } finally {
-      session.dispose();
+      await Promise.try(() => session.dispose());
     }
   }, 15_000);
 
@@ -1336,7 +1336,7 @@ describe("Pi host parity reconcile (MCP-212)", () => {
         session.getAllTools().find((tool) => tool.name === "mcp__beta__hidden"),
       ).toBeUndefined();
     } finally {
-      session.dispose();
+      await Promise.try(() => session.dispose());
     }
   }, 15_000);
 

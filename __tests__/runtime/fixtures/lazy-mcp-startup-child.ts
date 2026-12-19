@@ -192,7 +192,7 @@ try {
   try {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
   } finally {
-    session.dispose();
+    await Promise.try(() => session.dispose());
     unsubscribe();
     hooks.deregister();
   }

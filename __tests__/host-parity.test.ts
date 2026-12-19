@@ -159,7 +159,7 @@ describe("Pi host parity (MCP-212)", () => {
         expect(inactive.mcp_servers).toContain("- cold");
       } finally {
         await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-        session.dispose();
+        await Promise.try(() => session.dispose());
       }
     },
   );
@@ -298,7 +298,7 @@ describe("Pi host parity (MCP-212)", () => {
       expect(readStartCount(keepStartLog)).toBe(1);
       expect(runnerErrors).toEqual([]);
     } finally {
-      session.dispose();
+      await Promise.try(() => session.dispose());
     }
   }, 15_000);
 
@@ -348,7 +348,7 @@ describe("Pi host parity (MCP-212)", () => {
       expect(session.getAllTools().map((tool) => tool.name)).not.toContain("global_native_noop");
       expect(readStartCount(globalStartLog)).toBe(1);
     } finally {
-      session.dispose();
+      await Promise.try(() => session.dispose());
     }
   }, 15_000);
 
@@ -419,7 +419,7 @@ describe("Pi host parity (MCP-212)", () => {
         session.extensionRunner.resolveToolRenderers("custom_non_mcp_tool", noBase),
       ).toBeUndefined();
     } finally {
-      session.dispose();
+      await Promise.try(() => session.dispose());
     }
   });
 
@@ -1072,7 +1072,7 @@ describe("Pi host parity (MCP-212)", () => {
           errors,
           dispose: async () => {
             await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-            session.dispose();
+            await Promise.try(() => session.dispose());
           },
         };
       }

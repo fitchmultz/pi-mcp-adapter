@@ -57,7 +57,7 @@ export class NativeSession {
 
   async close(): Promise<void> {
     await this.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    this.session.dispose();
+    await Promise.try(() => this.session.dispose());
   }
 }
 

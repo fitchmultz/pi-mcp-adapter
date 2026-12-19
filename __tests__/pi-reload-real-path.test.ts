@@ -259,7 +259,7 @@ describe("Pi registered extension reload real path", () => {
           }
         }
       }
-      harness.session.dispose();
+      await Promise.try(() => harness.session.dispose());
     }
   }, 20_000);
 
@@ -371,7 +371,7 @@ describe("Pi registered extension reload real path", () => {
       if (pid !== undefined && isAlive(pid)) {
         process.kill(pid, "SIGTERM");
       }
-      session.dispose();
+      await Promise.try(() => session.dispose());
     }
   }, 20_000);
 });

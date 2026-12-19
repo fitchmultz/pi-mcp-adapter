@@ -77,13 +77,13 @@ export async function createTestExtensionContext(
         runner: session.extensionRunner,
         resourceLoader,
         dispose: async () => {
-          session.dispose();
+          await Promise.try(() => session.dispose());
           restoreAgentDir();
           await rm(directory, { recursive: true, force: true });
         },
       };
     } catch (error) {
-      session.dispose();
+      await Promise.try(() => session.dispose());
       throw error;
     }
   } catch (error) {
