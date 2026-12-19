@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.29 - 2026-12-19
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Wait for Pi session cleanup and preserve tool deselections across hosts (#373) ([f06f42b](https://github.com/fitchmultz/pi-mcp-adapter/commit/f06f42b9835ac25fc8905445c74e59e21adde777))
+
+### What's Changed
+
+- Wait for Pi session cleanup and preserve tool deselections across hosts by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/373
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.28...v9.0.29
+
 ## 9.0.28 - 2026-12-18
 
 <!-- npm-release:unreleased:start -->
