@@ -303,7 +303,7 @@ describe("cached tool surface through Pi SessionManager", () => {
       });
     } finally {
       await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      h.session.dispose();
+      await Promise.try(() => h.session.dispose());
     }
     // Gateway resources on an uncached server also preserves server_backoff isError through present().
     const uncached = await harness(Date.now(), resolve("index.ts"), {
@@ -329,7 +329,7 @@ describe("cached tool surface through Pi SessionManager", () => {
       expect(resultText(resources)).toContain("No call was dispatched.");
     } finally {
       await uncached.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      uncached.session.dispose();
+      await Promise.try(() => uncached.session.dispose());
     }
   }, 15000);
 
@@ -368,7 +368,7 @@ describe("cached tool surface through Pi SessionManager", () => {
       expect(await miss()).toBeUndefined();
     } finally {
       await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      h.session.dispose();
+      await Promise.try(() => h.session.dispose());
     }
   });
 
@@ -401,7 +401,7 @@ describe("cached tool surface through Pi SessionManager", () => {
       expect(h.errors).toEqual([]);
     } finally {
       await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      h.session.dispose();
+      await Promise.try(() => h.session.dispose());
     }
     expect((await readStoredCache(h.cachePath)).servers.demo?.tools?.[1]?.description).toBe(
       "updated",
@@ -462,7 +462,7 @@ describe("cached tool surface through Pi SessionManager", () => {
       expect(h.errors).toEqual([]);
     } finally {
       await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      h.session.dispose();
+      await Promise.try(() => h.session.dispose());
     }
   });
 
@@ -513,8 +513,9 @@ describe("cached tool surface through Pi SessionManager", () => {
       fs.renameSync = originalRename;
       syncBuiltinESMExports();
       if (h) {
-        await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-        h.session.dispose();
+        const { session } = h;
+        await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+        await Promise.try(() => session.dispose());
       }
     }
   }, 30_000);
@@ -592,7 +593,7 @@ describe("cached tool surface through Pi SessionManager", () => {
       if (!shutdown) {
         await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
       }
-      h.session.dispose();
+      await Promise.try(() => h.session.dispose());
     }
   }, 30_000);
 
@@ -604,7 +605,7 @@ describe("cached tool surface through Pi SessionManager", () => {
       expect(h.errors).toEqual([]);
     } finally {
       await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      h.session.dispose();
+      await Promise.try(() => h.session.dispose());
     }
   });
 });
@@ -705,7 +706,7 @@ describe("MCP tool cards through Pi's HTML export and terminal card", () => {
       expect(h.errors).toEqual([]);
     } finally {
       await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      h.session.dispose();
+      await Promise.try(() => h.session.dispose());
     }
   });
 
@@ -745,7 +746,7 @@ describe("MCP tool cards through Pi's HTML export and terminal card", () => {
       expect(h.errors).toEqual([]);
     } finally {
       await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      h.session.dispose();
+      await Promise.try(() => h.session.dispose());
     }
   });
 });
@@ -824,7 +825,7 @@ describe("live catalog through Pi and MCP stdio", () => {
       expect(await readFile(h.callsPath, "utf8")).toBe(callsBeforeDenial);
     } finally {
       await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      h.session.dispose();
+      await Promise.try(() => h.session.dispose());
     }
     expect(h.errors).toEqual([]);
   }, 30000);

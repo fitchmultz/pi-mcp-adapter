@@ -140,7 +140,7 @@ afterEach(async () => {
   release?.();
   await Promise.allSettled(pending);
   await session?.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-  session?.dispose();
+  await Promise.try(() => session?.dispose());
   await server?.close();
   vi.useRealTimers();
   vi.restoreAllMocks();

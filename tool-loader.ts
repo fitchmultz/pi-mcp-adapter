@@ -154,7 +154,7 @@ function withdrawnExposure(
 
 /** Fitch Pi also reports deselections that haven't reached the branch history yet. */
 function isDeactivated(tool: ToolInfo): boolean {
-  return "deactivated" in tool && tool.deactivated === true;
+  return Reflect.get(tool, "deactivated") === true;
 }
 
 /** A deliberate deselection settles the decision; a missing discovery tool can register later. */

@@ -666,7 +666,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
 
         await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
       } finally {
-        session.dispose();
+        await Promise.try(() => session.dispose());
       }
     } finally {
       await rm(directory, { recursive: true, force: true });

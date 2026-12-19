@@ -223,8 +223,9 @@ try {
 } finally {
   try {
     if (session !== undefined) {
-      await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      session.dispose();
+      const activeSession = session;
+      await activeSession.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+      await Promise.try(() => activeSession.dispose());
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

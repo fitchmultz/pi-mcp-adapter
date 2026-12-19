@@ -267,7 +267,7 @@ async function createPiTestSession(
   await session.extensionRunner.emit({ type: "session_start", reason: "startup" });
   cleanups.push(async () => {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    session.dispose();
+    await Promise.try(() => session.dispose());
   });
   const runTool = async (name: string, args: JsonObject): Promise<ToolResultMessage> => {
     let issued = false;

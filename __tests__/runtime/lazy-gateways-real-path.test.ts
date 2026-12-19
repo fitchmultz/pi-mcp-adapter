@@ -104,7 +104,7 @@ async function harness(
   });
   cleanups.push(async () => {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    session.dispose();
+    await Promise.try(() => session.dispose());
   });
   await session.bindExtensions({
     mode: "print",

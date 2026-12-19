@@ -698,7 +698,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       expect(readStartCount(startLog)).toBe(1);
       expect(readStartCount(disabledLog)).toBe(0);
     } finally {
-      session.dispose();
+      await Promise.try(() => session.dispose());
     }
   });
 
@@ -764,7 +764,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       expect(session.getAllTools().map((tool) => tool.name)).not.toContain("native_direct_noop");
       expect(readStartCount(startLog)).toBe(1);
     } finally {
-      session.dispose();
+      await Promise.try(() => session.dispose());
     }
   }, 15_000);
 
@@ -827,7 +827,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       expect(session.getActiveToolNames()).not.toContain("mcp__native_direct__noop");
       expect(readStartCount(startLog)).toBe(0);
     } finally {
-      session.dispose();
+      await Promise.try(() => session.dispose());
     }
   });
 

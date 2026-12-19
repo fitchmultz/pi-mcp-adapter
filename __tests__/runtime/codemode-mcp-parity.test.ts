@@ -363,7 +363,7 @@ async function createCodemodeSession(options?: {
   });
   cleanups.push(async () => {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    session.dispose();
+    await Promise.try(() => session.dispose());
     await rm(root, { recursive: true, force: true });
   });
 
