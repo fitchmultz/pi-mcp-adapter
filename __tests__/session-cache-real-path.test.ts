@@ -3,14 +3,14 @@ import { setImmediate } from "node:timers/promises";
 import { z } from "zod";
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
-import MiniSearch from "minisearch";
+import type MiniSearch from "minisearch";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
@@ -753,7 +753,8 @@ describe("MCP tool cards through Pi's HTML export and terminal card", () => {
 
 describe("live catalog through Pi and MCP stdio", () => {
   it("keeps repeated calls and searches current across list changes, reconnect and config reload", async () => {
-    const add = vi.spyOn(MiniSearch.prototype, "add");
+    const requireSearch: (name: "minisearch") => typeof MiniSearch = createRequire(import.meta.url);
+    const add = vi.spyOn(requireSearch("minisearch").prototype, "add");
     const h = await liveCatalogHarness();
     const search = (query: string) => h.run("mcp", { action: "search", query, server: "demo" });
     const resources = () => h.run("mcp", { action: "resources", server: "demo" });

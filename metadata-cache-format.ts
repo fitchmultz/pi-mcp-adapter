@@ -1,3 +1,4 @@
+import { Compile } from "typebox/compile";
 import {
   formatPromptCommandName,
   resolveToolPrefix,
@@ -19,7 +20,7 @@ import {
   type ToolPrefix,
 } from "./types.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
-import { cacheEntryValidator } from "./metadata-cache-validator.ts";
+import { cacheEntrySchema } from "./metadata-cache-validator.ts";
 
 export { CACHE_MAX_AGE_MS } from "./metadata-cache-constants.ts";
 
@@ -27,9 +28,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return asObjectRecord(value) !== undefined && !Array.isArray(value);
 }
 
-// Check preserves raw records without loading SDK/Zod or stripping extensions.
-export const isCacheEntry: (entry: unknown) => entry is ServerCacheEntry =
-  cacheEntryValidator.Check.bind(cacheEntryValidator);
+// JSON.parse already guarantees recursive JSON values except numeric overflow,
+// checked while freezing. Keep every typed descriptor constraint in both paths.
+const parsedValidator = Compile({
+  ...cacheEntrySchema,
+  $defs: { ...cacheEntrySchema.$defs, JSONValue: {} },
+});
+export function isParsedCacheEntry(entry: unknown): entry is ServerCacheEntry {
+  return parsedValidator.Check(entry);
+}
+
+let strictValidator: { Check: (entry: unknown) => boolean } | undefined;
+export function isCacheEntry(entry: unknown): entry is ServerCacheEntry {
+  strictValidator ??= Compile(cacheEntrySchema);
+  return strictValidator.Check(entry);
+}
 
 export function readCacheEnvelope(
   raw: unknown,

@@ -308,6 +308,22 @@ describe("metadata cache lifetime", () => {
     expect(stored.servers.malformed).toEqual(malformed);
   });
 
+  it("keeps parsed schema trees immutable and rejects nested JSON number overflow per server", () => {
+    const inputSchema = { type: "object", properties: { count: { enum: [42] } } };
+    const valid = { ...entry(), tools: [{ name: "search", inputSchema }] };
+    const encoded = JSON.stringify(valid);
+    writeFileSync(
+      getMetadataCachePath(),
+      `{"version":2,"servers":{"invalid":${encoded.replace("[42]", "[1e999]")},"valid":${encoded}}}`,
+    );
+    const loaded = loadMetadataCache();
+    expect(loaded?.servers).toEqual({ valid });
+    const count = loaded?.servers.valid?.tools[0]?.inputSchema.properties?.count;
+    assert.ok(count !== null && typeof count === "object" && "enum" in count);
+    expect(Object.isFrozen(count)).toBe(true);
+    expect(Object.isFrozen(count.enum)).toBe(true);
+  });
+
   it("retains raw schemas, reference fields and extensions through disk validation", () => {
     const raw = {
       ...entry(),

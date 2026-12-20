@@ -130,7 +130,7 @@ try {
   removals.length = 0;
   await nextTurn();
   const startupLiveModules = loadedModules(
-    /[/\\](?:smol-toml[/\\]|(?:init|server-manager|connection-factory)\.(?:ts|js)$)/,
+    /[/\\](?:(?:minisearch|smol-toml)[/\\]|(?:init|server-manager|connection-factory)\.(?:ts|js)$)/,
   );
   const tools = session.extensionRunner.getAllRegisteredTools().map(({ definition }) => ({
     name: definition.name,
@@ -160,7 +160,7 @@ try {
     .execute("startup-regression", { text: "first use" });
   // The Pi source transformer can inline local imports; dist uses native ESM.
   if (adapterPath.endsWith(".js")) {
-    assert(loadedModules(/[/\\]server-manager\.js$/).length > 0, "Live call must load the manager");
+    assert(loadedModules(/[/\\]init\.js$/).length > 0, "Live call must load initialization");
   }
   console.log(
     `LAZY_MCP_STARTUP=${JSON.stringify({
@@ -178,7 +178,7 @@ try {
       startupZodModules,
       afterCallZodModules: zodModules(),
       unusedCallModules: loadedModules(
-        /[/\\](?:mcp-panel|mcp-setup-panel|mcp-auth-flow|mcp-oauth-provider|ui-session|ui-server|host-html-template|ui-message-history)\.(?:ts|js)$/,
+        /[/\\](?:minisearch[/\\]|(?:mcp-panel|mcp-setup-panel|mcp-auth-flow|mcp-oauth-provider|ui-session|ui-server|host-html-template|ui-message-history)\.(?:ts|js)$)/,
       ),
       npmResolverModules: loadedModules(
         /[/\\](?:npx-resolver\.(?:ts|js)|npm-normalize-package-bin[/\\])/,

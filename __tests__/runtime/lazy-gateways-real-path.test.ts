@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -198,6 +198,12 @@ describe("lazy MCP gateways through real Pi SDK", () => {
       throw new Error("Missing app URL");
     }
     const view = new URL(uiUrl);
+    const html = await fetch(view);
+    expect(html.status).toBe(200);
+    expect(await html.text()).toContain(await readFile("host-browser.bundle.js", "utf8"));
+    const bridge = await fetch(new URL("/app-bridge.bundle.js", view));
+    expect(bridge.status).toBe(200);
+    expect(await bridge.text()).toBe(await readFile("app-bridge.bundle.js", "utf8"));
     const endpoint = new URL("/proxy/ui/context", view);
     const postSelection = async (selection: string) => {
       const response = await fetch(endpoint, {
