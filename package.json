@@ -1,6 +1,6 @@
 {
   "name": "@fitchmultz/pi-mcp-adapter",
-  "version": "9.0.29",
+  "version": "9.0.30",
   "description": "Token-efficient MCP adapter for the Pi coding agent",
   "keywords": [
     "ai",

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.30 - 2026-12-20
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- Bundle MCP startup modules and skip redundant cache validation (#374) ([f9b58d7](https://github.com/fitchmultz/pi-mcp-adapter/commit/f9b58d7605c8a5f16027b92decd86b97b76c4303))
+
+### What's Changed
+
+- Bundle MCP startup modules and skip redundant cache validation by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/374
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.29...v9.0.30
+
 ## 9.0.29 - 2026-12-19
 
 <!-- npm-release:unreleased:start -->
