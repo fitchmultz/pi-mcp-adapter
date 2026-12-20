@@ -36,6 +36,7 @@ function makeFixture(): string {
     "mcp-oauth-runtime.ts",
     "mcp-callback-server.ts",
     "mcp-oauth-callback-config.ts",
+    "mcp-script-output.ts",
   ]) {
     writeFileSync(join(dir, file), "export const built = true;\n");
   }

@@ -86,9 +86,14 @@ async function reapStrandedStaging(cwd) {
 
 /** @param {string} stagingDir */
 async function bundleRuntime(stagingDir) {
-  // During an in-place update a new flow must still use the running session's
-  // runtime registry, callback server and port, even across unbundled → bundled.
-  const owners = ["mcp-oauth-runtime.ts", "mcp-callback-server.ts", "mcp-oauth-callback-config.ts"];
+  // After an in-place update, newly loaded flows and calls must still share the
+  // running session's OAuth state and the gateway's untruncated result registry.
+  const owners = [
+    "mcp-oauth-runtime.ts",
+    "mcp-callback-server.ts",
+    "mcp-oauth-callback-config.ts",
+    "mcp-script-output.ts",
+  ];
   const options = /** @satisfies {import("esbuild").BuildOptions} */ ({
     bundle: true,
     format: "esm",
@@ -99,7 +104,7 @@ async function bundleRuntime(stagingDir) {
     outdir: stagingDir,
     plugins: [
       {
-        name: "native-oauth-owners",
+        name: "native-session-owners",
         setup(builder) {
           builder.onResolve({ filter: /^\.\/mcp-.*\.ts$/ }, ({ path, kind }) => {
             if (kind !== "entry-point" && owners.includes(path.slice(2))) {

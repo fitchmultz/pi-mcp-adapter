@@ -38,6 +38,12 @@ function hasBuildDependencies() {
 async function runNpm(args) {
   const npmExecPath = process.env.npm_execpath;
   const lifecycle = npmExecPath !== undefined && npmExecPath !== "";
+  // Windows npm.cmd cannot be launched by execFile without a shell.
+  if (!lifecycle && process.platform === "win32") {
+    throw new Error(
+      'npm_execpath is not set; run "npm run prepare" instead of invoking Node directly.',
+    );
+  }
   // No shell: process.execPath runs npm's cli.js directly, which is safe for paths
   // containing spaces on every platform (shell:true concatenates args unescaped).
   await execFile(lifecycle ? process.execPath : "npm", lifecycle ? [npmExecPath, ...args] : args, {
