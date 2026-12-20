@@ -26,6 +26,19 @@ const faultPreload = fileURLToPath(
 
 function makeFixture(): string {
   const dir = mkdtempSync(join(tmpdir(), "build swap-"));
+  mkdirSync(join(dir, "docs"));
+  writeFileSync(join(dir, "docs/client-metadata.json"), "{}");
+  for (const file of [
+    "index.ts",
+    "public-runtime.ts",
+    "public-types.ts",
+    "config-file.ts",
+    "mcp-oauth-runtime.ts",
+    "mcp-callback-server.ts",
+    "mcp-oauth-callback-config.ts",
+  ]) {
+    writeFileSync(join(dir, file), "export const built = true;\n");
+  }
   mkdirSync(join(dir, "node_modules", "typescript", "bin"), { recursive: true });
   copyFileSync(tscStub, join(dir, "node_modules", "typescript", "bin", "tsc"));
   if (process.platform === "android" && process.arch !== "arm64") {

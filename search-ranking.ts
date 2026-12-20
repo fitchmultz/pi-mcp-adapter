@@ -1,4 +1,6 @@
-import MiniSearch, { type SearchOptions, type SearchResult } from "minisearch";
+import { createRequire } from "node:module";
+import type MiniSearch from "minisearch";
+import type { SearchOptions, SearchResult } from "minisearch";
 import type { McpExtensionState } from "./state.ts";
 import {
   type ServerEntry,
@@ -109,6 +111,9 @@ interface CatalogIndex {
 }
 
 const indexes = new WeakMap<ToolCatalog, CatalogIndex>();
+// Pagination and ordinary calls don't need a search engine. Keep the synchronous
+// ranking API and resolve the package only when building the first index.
+const requireSearch: (name: "minisearch") => typeof MiniSearch = createRequire(import.meta.url);
 
 function getIndex(state: ToolCatalog): CatalogIndex {
   const cached = indexes.get(state);
@@ -121,7 +126,8 @@ function getIndex(state: ToolCatalog): CatalogIndex {
     return cached;
   }
 
-  const index = new MiniSearch<SearchDocument>({
+  const Search = requireSearch("minisearch");
+  const index = new Search<SearchDocument>({
     fields: ["serverName", "name", "originalName", "description", "schema"],
     processTerm: stemTerm,
     searchOptions: {

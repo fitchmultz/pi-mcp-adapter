@@ -9,16 +9,15 @@ import { throwIfAborted } from "./abort.ts";
 
 function readAdapterVersion(): string {
   // Source modules sit beside package.json; compiled modules sit one level down in dist/.
-  for (const path of ["./package.json", "../package.json"]) {
-    try {
-      const raw: unknown = JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
-      const manifest = asObjectRecord(raw);
-      if (manifest?.name === "@fitchmultz/pi-mcp-adapter" && typeof manifest.version === "string") {
-        return manifest.version;
-      }
-    } catch {
-      // Continue from source to the compiled-layout manifest, then use the fallback version.
+  const path = import.meta.filename.endsWith(".ts") ? "./package.json" : "../package.json";
+  try {
+    const raw: unknown = JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
+    const manifest = asObjectRecord(raw);
+    if (manifest?.name === "@fitchmultz/pi-mcp-adapter" && typeof manifest.version === "string") {
+      return manifest.version;
     }
+  } catch {
+    // Standalone copies without a readable package manifest use the fallback.
   }
   return "0.0.0";
 }

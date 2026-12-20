@@ -1,5 +1,6 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
-import MiniSearch from "minisearch";
+import { createRequire } from "node:module";
+import type MiniSearch from "minisearch";
 import { paginate, rankSuggestions, rankToolMatches } from "../search-ranking.ts";
 import type { McpExtensionState } from "../state.ts";
 import type { ToolMetadata } from "../types.ts";
@@ -143,7 +144,8 @@ describe("search ranking", () => {
   });
 
   it("builds the index on demand and rebuilds after catalog replacement, addition and removal", () => {
-    const add = vi.spyOn(MiniSearch.prototype, "add");
+    const requireSearch: (name: "minisearch") => typeof MiniSearch = createRequire(import.meta.url);
+    const add = vi.spyOn(requireSearch("minisearch").prototype, "add");
     const state = stateWithTools([tool("old_tool", "Old guidance")]);
     expect(add).not.toHaveBeenCalled();
     expect(rankToolMatches(state, "old")).toHaveLength(1);

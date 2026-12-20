@@ -62,6 +62,33 @@ describe("SDK subpath packaging guarantees", () => {
     ).toBe(false);
   });
 
+  it("links a newly installed auth flow to an already loaded OAuth runtime", () => {
+    const runtimeUrl = pathToFileURL(resolve("dist/mcp-oauth-runtime.js")).href;
+    const sourceUrl = pathToFileURL(resolve("mcp-oauth-runtime.ts")).href;
+    const flowUrl = pathToFileURL(resolve("dist/mcp-auth-flow.js")).href;
+    // Simulate an older, unbundled owner at the same URL without modifying dist.
+    const probe = `
+      import { registerHooks } from "node:module";
+      import assert from "node:assert/strict";
+      const hooks = registerHooks({
+        load(url, context, next) {
+          if (url !== ${JSON.stringify(runtimeUrl)}) return next(url, context);
+          return { format: "module", shortCircuit: true, source: ${JSON.stringify(`export * from ${JSON.stringify(sourceUrl)};`)} };
+        },
+      });
+      const owner = await import(${JSON.stringify(runtimeUrl)});
+      const runtime = owner.createOAuthRuntime();
+      hooks.deregister();
+      const flow = await import(${JSON.stringify(flowUrl)});
+      await flow.shutdownOAuth(runtime);
+      assert(runtime.signal.aborted);
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", probe], {
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+  });
+
   it("imports built @fitchmultz/pi-mcp-adapter/runtime in a cold Node process without optional host peers", () => {
     const distRuntimeUrl = pathToFileURL(resolve("dist/public-runtime.js")).href;
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-sdk-standalone-runtime-"));

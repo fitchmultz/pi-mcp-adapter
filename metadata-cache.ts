@@ -37,6 +37,7 @@ import { hasDirectToolExposure } from "./tool-names.ts";
 import {
   CACHE_MAX_AGE_MS,
   isCacheEntry,
+  isParsedCacheEntry,
   readCacheEnvelope,
   reconstructPromptMetadata,
   serializePrompts,
@@ -71,14 +72,30 @@ function cacheRevision(statInfo: BigIntStats): string {
   return `${statInfo.dev}:${statInfo.ino}:${statInfo.size}:${statInfo.mtimeNs}:${statInfo.ctimeNs}`;
 }
 
-function freezeMetadata<T>(value: T): T {
-  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
-    for (const child of Object.values(value)) {
-      freezeMetadata(child);
-    }
-    Object.freeze(value);
+function freezeMetadata(value: unknown): boolean {
+  const record = asObjectRecord(value);
+  if (!record) {
+    // A valid JSON number such as 1e999 can still overflow in JavaScript.
+    return typeof value !== "number" || Number.isFinite(value);
   }
-  return value;
+  if (Object.isFrozen(record)) {
+    return true;
+  }
+  if (Array.isArray(record)) {
+    for (const child of record) {
+      if (!freezeMetadata(child)) {
+        return false;
+      }
+    }
+  } else {
+    for (const key in record) {
+      if (Object.hasOwn(record, key) && !freezeMetadata(record[key])) {
+        return false;
+      }
+    }
+  }
+  Object.freeze(record);
+  return true;
 }
 
 function isValidatedCacheEntry(entry: unknown): entry is ServerCacheEntry {
@@ -91,6 +108,7 @@ function isValidatedCacheEntry(entry: unknown): entry is ServerCacheEntry {
 function projectFrozenEnvelope(
   envelope: RawCacheEnvelope,
   existingFrozen?: Readonly<Record<string, ServerCacheEntry>>,
+  validate = isValidatedCacheEntry,
 ): MetadataCache {
   const servers: Array<[string, ServerCacheEntry]> = [];
   for (const [name, entry] of Object.entries(envelope.servers)) {
@@ -99,10 +117,9 @@ function projectFrozenEnvelope(
       servers.push([name, reused]);
       continue;
     }
-    if (isValidatedCacheEntry(entry)) {
-      const frozen = freezeMetadata(entry);
-      validatedFrozenEntries.add(frozen);
-      servers.push([name, frozen]);
+    if (validate(entry) && freezeMetadata(entry)) {
+      validatedFrozenEntries.add(entry);
+      servers.push([name, entry]);
     }
   }
   return Object.freeze({
@@ -144,7 +161,9 @@ export function loadMetadataCache(enabled = true): MetadataCache | null {
     }
     const raw: unknown = JSON.parse(readFileSync(cachePath, "utf-8"));
     const rawEnvelope = readCacheEnvelope(raw);
-    const cache = rawEnvelope ? projectFrozenEnvelope(rawEnvelope) : null;
+    const cache = rawEnvelope
+      ? projectFrozenEnvelope(rawEnvelope, undefined, isParsedCacheEntry)
+      : null;
     // A concurrent rename must not associate the old bytes with the new file's revision.
     snapshot =
       cacheRevision(statSync(cachePath, { bigint: true })) === revision
@@ -792,8 +811,8 @@ export function reconstructToolMetadata(
     serverName,
     prefix: effectivePrefix,
   }).metadata;
-  if (Object.isFrozen(entry)) {
-    toolProjections.set(entry, { key, metadata: freezeMetadata(metadata) });
+  if (Object.isFrozen(entry) && freezeMetadata(metadata)) {
+    toolProjections.set(entry, { key, metadata });
   }
   return metadata;
 }

@@ -20,6 +20,7 @@ const execFile = promisify(execFileCallback);
 // several @earendil-works packages expose import-only "exports" maps and throw
 // ERR_PACKAGE_PATH_NOT_EXPORTED even when installed.
 const REQUIRED_SOURCE_BUILD_MODULES = [
+  "esbuild",
   "typescript",
   "typebox",
   "@earendil-works/pi-ai",
@@ -36,14 +37,10 @@ function hasBuildDependencies() {
 /** @param {string[]} args */
 async function runNpm(args) {
   const npmExecPath = process.env.npm_execpath;
-  if (npmExecPath === undefined || npmExecPath === "") {
-    throw new Error(
-      `npm_execpath is not set; run "npm ${args.join(" ")}" manually in ${process.cwd()} and retry.`,
-    );
-  }
+  const lifecycle = npmExecPath !== undefined && npmExecPath !== "";
   // No shell: process.execPath runs npm's cli.js directly, which is safe for paths
   // containing spaces on every platform (shell:true concatenates args unescaped).
-  await execFile(process.execPath, [npmExecPath, ...args], {
+  await execFile(lifecycle ? process.execPath : "npm", lifecycle ? [npmExecPath, ...args] : args, {
     cwd: process.cwd(),
     maxBuffer: 20 * 1024 * 1024,
   });
