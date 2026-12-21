@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Android/Termux can now save OAuth logins with Android Keystore through Termux:API. OAuth startup cleanup errors now include guidance for resolving credential storage failures.
+
 ## 9.0.30 - 2026-12-20
 
 <!-- npm-release:unreleased:start -->

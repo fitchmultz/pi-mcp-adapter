@@ -4,8 +4,8 @@ export class OAuthCredentialStoreError extends Error {
 
   constructor(message: string, operation: "read" | "write" | "remove", cause: unknown) {
     super(
-      isAndroidKeyringLoadFailure(cause)
-        ? `${message}. Android/Termux: @napi-rs/keyring could not load a native binding. Persistent OAuth requires a supported platform with an OS credential store; no plaintext fallback is used.`
+      isAndroidStorageFailure(cause)
+        ? `${message}. Android/Termux: install the termux-api package and the matching Termux:API app, then check that termux-keystore list works. Alternatively, configure a supported OS credential store. No plaintext fallback is used.`
         : message,
       { cause },
     );
@@ -35,10 +35,10 @@ export function causeChainContains(error: unknown, pattern: RegExp): boolean {
   return false;
 }
 
-function isAndroidKeyringLoadFailure(error: unknown): boolean {
+function isAndroidStorageFailure(error: unknown): boolean {
   return (
     process.platform === "android" &&
-    causeChainContains(error, /^Failed to load @napi-rs\/keyring;/)
+    causeChainContains(error, /^(?:Failed to load @napi-rs\/keyring;|AndroidKeystoreError$)/)
   );
 }
 
@@ -46,7 +46,7 @@ export function formatOAuthCredentialStoreUnavailable(error: OAuthCredentialStor
   if (causeChainContains(error, /database is locked|SQLITE_BUSY/)) {
     return "OAuth credential storage is busy in another process. Retry after its operation finishes.";
   }
-  if (isAndroidKeyringLoadFailure(error)) {
+  if (isAndroidStorageFailure(error)) {
     return error.message;
   }
   if (

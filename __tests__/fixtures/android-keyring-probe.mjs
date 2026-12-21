@@ -69,7 +69,8 @@ const operations = [
 const legacyDir = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp-oauth");
 const genericStatus =
   "OAuth credential store unavailable. Configure or unlock the OS credential store and retry.";
-const androidMessage = /Android\/Termux.*@napi-rs\/keyring.*native binding.*supported platform/i;
+const androidMessage =
+  /Android\/Termux.*termux-api.*Termux:API.*termux-keystore list.*OS credential store.*no plaintext fallback/i;
 
 /** @param {unknown} error @returns {Error} */
 function asError(error) {

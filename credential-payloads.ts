@@ -159,9 +159,14 @@ export async function writeSecureAuthEntryToStore(
   entry: AuthEntry,
 ): Promise<void> {
   const payload = JSON.stringify(entry);
-  const previousManifest = await readExistingChunkManifest(store, serverName, account);
+  const previousManifest =
+    store.singleRecord === true
+      ? undefined
+      : await readExistingChunkManifest(store, serverName, account);
   const manifest =
-    payload.length > AUTH_SECRET_CHUNK_SIZE ? createChunkManifest(payload) : undefined;
+    store.singleRecord !== true && payload.length > AUTH_SECRET_CHUNK_SIZE
+      ? createChunkManifest(payload)
+      : undefined;
 
   try {
     if (manifest) {
@@ -209,7 +214,10 @@ export async function readSecureAuthPayloadFromStore(
   if (payload === undefined) {
     return undefined;
   }
-  const manifest = readChunkManifestFromPayload(serverName, payload, "OS secure credential store");
+  const manifest =
+    store.singleRecord === true
+      ? undefined
+      : readChunkManifestFromPayload(serverName, payload, "OS secure credential store");
   return manifest
     ? {
         payload: await readChunkedAuthPayload(store, serverName, account, manifest),
@@ -224,7 +232,7 @@ export async function removeAuthEntryFromStore(
   account: string,
 ): Promise<void> {
   try {
-    const payload = await store.read(account);
+    const payload = store.singleRecord === true ? undefined : await store.read(account);
     const manifest =
       payload === undefined
         ? undefined

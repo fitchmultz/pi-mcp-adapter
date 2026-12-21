@@ -98,6 +98,7 @@ describe("mcp-auth", () => {
       `;
       const env = { ...process.env };
       delete env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
+      delete env.PREFIX;
       const result = await promisify(execFile)(
         process.execPath,
         ["--input-type=module", "-e", script],

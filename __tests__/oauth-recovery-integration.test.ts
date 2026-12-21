@@ -17,11 +17,13 @@ import {
   removeAuth,
 } from "../mcp-auth-flow.ts";
 import { McpOAuthProvider } from "../mcp-oauth-provider.ts";
+import { executeAuthStart } from "../proxy-modes.ts";
 import type { ServerEntry } from "../types.ts";
 import { requireValue } from "./fixtures/extension-lifecycle.ts";
 import {
   createOAuthRecoveryFixture,
   content,
+  resultText,
   scopes,
   settled,
   denialCallback,
@@ -58,6 +60,22 @@ async function fixture(era: RecoveryEra = "legacy", name = `recovery-${crypto.ra
 }
 
 describe("OAuth permission recovery through native HTTP and production hosts", () => {
+  it("reports credential store guidance when auth-start lookup and cleanup both fail", async () => {
+    const f = await fixture();
+    vi.stubEnv("PI_MCP_ADAPTER_TEST_AUTH_STORE", "unavailable");
+    try {
+      const result = await executeAuthStart(f.state, f.name);
+      expect(result.details.error).toBe("auth_start_failed");
+      expect(result.details.message).toContain("Configure or unlock the OS credential store");
+      expect(resultText(result)).toContain("Configure or unlock the OS credential store");
+      expect(resultText(result)).toContain("OAuth startup cleanup failed");
+      expect(JSON.stringify(result)).not.toContain("simulated secure credential store unavailable");
+      expect(hasPendingAuth(f.name, f.runtime)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("retains ordered errors and the cleanup cause when callback binding and startup cleanup fail", async () => {
     const f = await fixture();
     const occupied = createServer();

@@ -15,7 +15,8 @@ afterEach(async () => {
   }
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  await getAuthSecretStore("fitch-mcp-adapter.oauth").remove(
+  const store = await getAuthSecretStore("fitch-mcp-adapter.oauth");
+  await store.remove(
     getAuthEntryAccount({ serverName: "oauth", serverUrl: "https://example.test/mcp" }),
   );
 });
@@ -75,7 +76,8 @@ describe("MCP panels with unreadable OAuth credentials", () => {
           serverName: "oauth",
           serverUrl: "https://example.test/mcp",
         });
-        await getAuthSecretStore("fitch-mcp-adapter.oauth").write(
+        const credentials = await getAuthSecretStore("fitch-mcp-adapter.oauth");
+        await credentials.write(
           account,
           JSON.stringify({
             serverUrl: "https://example.test/mcp",
