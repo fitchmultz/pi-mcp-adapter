@@ -5,6 +5,10 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      automation-ref:
+        description: Shared automation revision selected by the release plan
+        type: string
+        default: ""
       official-version:
         description: Official stable version resolved for this run; blank resolves latest
         type: string
@@ -35,7 +39,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ github.event_name == 'pull_request' }}
         with:
-          fetch-depth: 0
+          # The PR merge commit and both parents include the base used below.
+          fetch-depth: 2
           persist-credentials: false
       - name: Classify pull request scope
         id: detect
@@ -65,10 +70,9 @@ jobs:
           echo "code=false" >> "$GITHUB_OUTPUT"
 
   resolve:
-    needs: changes
-    if: ${{ needs.changes.outputs.code == 'true' }}
     uses: fitchmultz/.github/.github/workflows/resolve-hosts.yml@main
     with:
+      automation-ref: ${{ inputs.automation-ref }}
       official-version: ${{ inputs.official-version }}
       fork-ref: ${{ inputs.fork-ref }}
 
@@ -161,7 +165,8 @@ jobs:
         with:
           node-version: "24"
           check-latest: true
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
       - name: Configure backup DNS resolvers
         if: runner.os == 'Linux'
         shell: bash
@@ -221,9 +226,10 @@ jobs:
           path: ${{ runner.temp }}/fork-package
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: "24"
+          node-version: "26"
           check-latest: true
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
       - name: Configure backup DNS resolvers
         if: runner.os == 'Linux'
         shell: bash
@@ -327,7 +333,7 @@ jobs:
               automationRef: $automationRef,
               lanes: [
                 { os: "ubuntu-latest", host: "official", node: "24" },
-                { os: "ubuntu-latest", host: "fork", node: "24" }
+                { os: "ubuntu-latest", host: "fork", node: "26" }
               ],
               extra: {}
             }' > qualification-receipt.json
