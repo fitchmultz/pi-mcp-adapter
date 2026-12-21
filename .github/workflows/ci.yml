@@ -142,6 +142,8 @@ jobs:
     needs: [changes, resolve]
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
     name: compatibility / official
+    outputs:
+      node-major: ${{ steps.qualify.outputs.node-major }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -183,11 +185,13 @@ jobs:
           PM="$(jq -er .packageManager extension/package.json)"
           npm install --global "$PM"
       - name: Qualify official Pi
+        id: qualify
         if: ${{ !cancelled() && steps.extension-npm.outcome == 'success' }}
         env:
           version: ${{ needs.resolve.outputs.official-version }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          node -p "'node-major=' + process.versions.node.split('.')[0]" >> "$GITHUB_OUTPUT"
           node automation/scripts/qualify.mjs --repo pi-mcp-adapter --source "$GITHUB_WORKSPACE/extension" \
             --host official --target "$version" --output "$RUNNER_TEMP/official-evidence"
       - name: Retain official qualification evidence
@@ -205,6 +209,8 @@ jobs:
       ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.resolve.result == 'success' &&
       (inputs.fork-artifact != '' || needs.prepare-fork.result == 'success') }}
     name: compatibility / fork
+    outputs:
+      node-major: ${{ steps.qualify.outputs.node-major }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -246,10 +252,12 @@ jobs:
           PM="$(jq -er .packageManager extension/package.json)"
           npm install --global "$PM"
       - name: Qualify fork Pi
+        id: qualify
         if: ${{ !cancelled() && steps.extension-npm.outcome == 'success' }}
         env:
           PI_COMPAT_FORK_REF: ${{ needs.resolve.outputs.fork-ref }}
         run: |
+          node -p "'node-major=' + process.versions.node.split('.')[0]" >> "$GITHUB_OUTPUT"
           node automation/scripts/qualify.mjs --repo pi-mcp-adapter --source "$GITHUB_WORKSPACE/extension" \
             --host fork --target "$RUNNER_TEMP/fork-package" --output "$RUNNER_TEMP/fork-evidence"
       - name: Retain fork qualification evidence
@@ -312,6 +320,8 @@ jobs:
           OFFICIAL_VERSION: ${{ needs.resolve.outputs.official-version }}
           FORK_REF: ${{ needs.resolve.outputs.fork-ref }}
           AUTOMATION_REF: ${{ needs.resolve.outputs.automation-ref }}
+          OFFICIAL_NODE_MAJOR: ${{ needs.compat-official.outputs.node-major }}
+          FORK_NODE_MAJOR: ${{ needs.compat-fork.outputs.node-major }}
         run: |
           TESTED_SHA="$(git rev-parse HEAD)"
           TESTED_TREE="$(git rev-parse 'HEAD^{tree}')"
@@ -323,6 +333,8 @@ jobs:
             --arg officialVersion "$OFFICIAL_VERSION" \
             --arg forkRef "$FORK_REF" \
             --arg automationRef "$AUTOMATION_REF" \
+            --arg officialNode "$OFFICIAL_NODE_MAJOR" \
+            --arg forkNode "$FORK_NODE_MAJOR" \
             '{
               testedSha: $testedSha,
               testedTree: $testedTree,
@@ -332,8 +344,8 @@ jobs:
               forkRef: $forkRef,
               automationRef: $automationRef,
               lanes: [
-                { os: "ubuntu-latest", host: "official", node: "24" },
-                { os: "ubuntu-latest", host: "fork", node: "26" }
+                { os: "ubuntu-latest", host: "official", node: $officialNode },
+                { os: "ubuntu-latest", host: "fork", node: $forkNode }
               ],
               extra: {}
             }' > qualification-receipt.json
