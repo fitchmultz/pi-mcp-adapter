@@ -45,7 +45,7 @@ Servers can also share files, prompts, skills and interactive apps. Run `/mcp pr
 
 Tested on macOS, Linux and Android/Termux. Windows support is best-effort. On Android, prefer the npm package; [source builds](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/docs/development.md#androidtermux-source-builds) need a native compiler.
 
-OAuth requires an unlocked OS credential store. Android and Termux don't support persistent OAuth by default. Servers that use headers, local commands or no authentication still work.
+OAuth requires an unlocked OS credential store. On Android/Termux, [set up Termux:API](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/OAUTH.md#android--termux) to save logins with Android Keystore. No MCP configuration changes are needed. Unauthenticated, header-token and stdio servers work without Keystore.
 
 Large text results and app histories can include private data. Remove saved files when you no longer need them. If Pi can't save an app's history, retrieve pending messages before reloading or exiting.
 

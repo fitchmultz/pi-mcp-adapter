@@ -8,7 +8,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ensureCallbackServer, waitForCallback } from "../mcp-callback-server.ts";
 import { openMcpAuthPanel } from "../commands.ts";
+import { getAuthEntryAccount } from "../credential-payloads.ts";
 import { createMcpAdapter } from "../index.ts";
+import { getAuthSecretStore } from "../keyring-store.ts";
 import {
   startAuth,
   completeAuthFromInput,
@@ -327,6 +329,21 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     expect(result).toHaveProperty("status", "rejected");
     expect(await completing).toEqual({ status: "fulfilled", value: "authenticated" });
     expect(f.exchanges).toHaveLength(1);
+  });
+
+  it("logs out and releases the pending callback even when the credential record is damaged", async () => {
+    const f = await fixture();
+    const callback = await f.authorize((await f.start()).authorizationUrl);
+    const identity = { serverName: f.name, serverUrl: f.definition.url };
+    const store = await getAuthSecretStore("fitch-mcp-adapter.oauth");
+    const account = getAuthEntryAccount(identity);
+    await store.write(account, JSON.stringify({ tokens: null }));
+    await expect(f.stored()).rejects.toThrow("Invalid OAuth credential record");
+
+    await removeAuth(identity, { runtime: f.runtime });
+    expect(await store.read(account)).toBeUndefined();
+    expect(hasPendingAuth(f.name, f.runtime)).toBe(false);
+    expect((await fetch(callback)).status).toBe(400);
   });
 
   it("cancels an unpublished start before logout removes its credentials", async () => {

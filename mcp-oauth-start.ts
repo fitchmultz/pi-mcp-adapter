@@ -14,6 +14,8 @@ import {
   clearTokens,
   clearCodeVerifier,
   clearOAuthState,
+  formatOAuthCredentialStoreUnavailable,
+  OAuthCredentialStoreError,
   type AuthEntry,
 } from "./mcp-auth.ts";
 import { isServerDisabled, isNonInteractiveOAuth, type ServerEntry } from "./types.ts";
@@ -140,6 +142,17 @@ function issuerBinding(context: StartContext) {
 }
 type IssuerBinding = ReturnType<typeof issuerBinding>;
 
+function startupCleanupFailure(error: unknown, cleanupError: unknown): AggregateError {
+  const errors = [error, cleanupError];
+  const storeError = errors.find((failure) => failure instanceof OAuthCredentialStoreError);
+  const message = "OAuth startup cleanup failed";
+  return new AggregateError(
+    errors,
+    storeError ? `${formatOAuthCredentialStoreUnavailable(storeError)} ${message}` : message,
+    { cause: cleanupError },
+  );
+}
+
 async function reserveCallback(
   context: StartContext,
   oauthState: string,
@@ -167,9 +180,7 @@ async function reserveCallback(
     try {
       await clearOAuthState({ serverName, serverUrl });
     } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], "OAuth startup cleanup failed", {
-        cause: cleanupError,
-      });
+      throw startupCleanupFailure(error, cleanupError);
     }
     throw error;
   }
@@ -334,9 +345,7 @@ async function startInteractive(
     try {
       await clearPendingAuth(context.runtime, context, oauthState);
     } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], "OAuth startup cleanup failed", {
-        cause: cleanupError,
-      });
+      throw startupCleanupFailure(error, cleanupError);
     }
     throw error;
   }

@@ -449,7 +449,9 @@ You can also pass only the `code` query parameter with `args: { code: "..." }`. 
 
 New scope requirements are retained within the current runtime for the next permitted OAuth flow. URL-only servers also activate OAuth when their first protected catalog or tool is reached; valid saved tokens do not require another sign-in. Token scopes remain exactly what the authorization server issued. See [OAuth permission recovery](../OAUTH.md#newly-required-permissions) for consent, cancellation, and transport limits.
 
-Persistent OAuth is unsupported out of the box on Android/Termux because `@napi-rs/keyring` 2.1.3 ships no Android native binding. Use a supported platform with an OS credential store for OAuth; there is no plaintext fallback. Unauthenticated, header-token, and stdio servers remain available. See [Android/Termux OAuth limits](../OAUTH.md#android--termux).
+On Android/Termux, persistent OAuth uses Android Keystore when the native keyring binding cannot load. Install the matching Termux:API app unless your build already includes the API. Run `pkg install termux-api`, then check access with `termux-keystore list`. No global or per-server configuration changes are needed. See [Android/Termux OAuth setup and storage](../OAUTH.md#android--termux).
+
+Unauthenticated, header-token and stdio servers work without Keystore. Public HTTP servers defer credential-store access until an OAuth challenge.
 
 ### Lifecycle Modes
 

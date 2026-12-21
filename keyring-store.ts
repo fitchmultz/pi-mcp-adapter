@@ -1,6 +1,7 @@
 import type * as keyring from "@napi-rs/keyring";
+import { access, constants } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
 import { hash } from "node:crypto";
 import { withAsyncStorageLock } from "./storage-lock.ts";
@@ -18,6 +19,7 @@ type KeyringEntryConstructor = typeof keyring.AsyncEntry;
 type KeyringModule = Pick<typeof keyring, "AsyncEntry">;
 
 export interface AuthSecretStore {
+  readonly singleRecord?: true;
   read: (account: string) => Promise<string | undefined>;
   write: (account: string, payload: string) => Promise<void>;
   remove: (account: string) => Promise<void>;
@@ -89,34 +91,40 @@ function memoryAuthSecretStore(service: string): AuthSecretStore {
   };
 }
 
-function keyringAuthSecretStore(service: string): AuthSecretStore {
+function keyringUnavailable(cause: unknown): Error {
+  return new Error(
+    "OAuth secure credential storage is unavailable. Configure the OS credential store and retry authentication.",
+    { cause },
+  );
+}
+
+function keyringAuthSecretStore(service: string, Entry: KeyringEntryConstructor): AuthSecretStore {
+  function entry(account: string): keyring.AsyncEntry {
+    try {
+      return new Entry(service, account);
+    } catch (error) {
+      throw keyringUnavailable(error);
+    }
+  }
   return {
     async read(account) {
-      const entry = await getKeyringEntry(account, service);
-      return (await entry.getPassword()) ?? undefined;
+      return (await entry(account).getPassword()) ?? undefined;
     },
     async write(account, payload) {
-      const entry = await getKeyringEntry(account, service);
-      await entry.setPassword(payload);
+      await entry(account).setPassword(payload);
     },
     async remove(account) {
-      const entry = await getKeyringEntry(account, service);
-      await entry.deleteCredential();
+      await entry(account).deleteCredential();
     },
   };
 }
 
-const unavailableAuthSecretStore: AuthSecretStore = {
-  async read() {
-    throw new Error("simulated secure credential store unavailable");
-  },
-  async write() {
-    throw new Error("simulated secure credential store unavailable");
-  },
-  async remove() {
-    throw new Error("simulated secure credential store unavailable");
-  },
-};
+function unavailableAuthSecretStore(error: Error): AuthSecretStore {
+  async function fail(): Promise<never> {
+    throw error;
+  }
+  return { read: fail, write: fail, remove: fail };
+}
 
 function createKeyRevokedTestError(): Error {
   return new Error("Couldn't access platform storage: KeyRevoked", {
@@ -124,41 +132,43 @@ function createKeyRevokedTestError(): Error {
   });
 }
 
-const keyRevokedAuthSecretStore: AuthSecretStore = {
-  async read() {
-    throw createKeyRevokedTestError();
-  },
-  async write() {
-    throw createKeyRevokedTestError();
-  },
-  async remove() {
-    throw createKeyRevokedTestError();
-  },
-};
+async function termuxKeystoreCommand(): Promise<string | undefined> {
+  const prefix = process.env.PREFIX ?? "";
+  const customBinding = process.env.NAPI_RS_NATIVE_LIBRARY_PATH ?? "";
+  if (process.platform !== "android" || customBinding !== "" || !isAbsolute(prefix)) {
+    return undefined;
+  }
+  const command = join(prefix, "bin", "termux-keystore");
+  try {
+    await access(command, constants.X_OK);
+    return command;
+  } catch {
+    return undefined;
+  }
+}
 
-export function getAuthSecretStore(service: string): AuthSecretStore {
+export async function getAuthSecretStore(service: string): Promise<AuthSecretStore> {
   if (process.env[TEST_AUTH_STORE_ENV] === "memory") {
     return memoryAuthSecretStore(service);
   }
   if (process.env[TEST_AUTH_STORE_ENV] === "unavailable") {
-    return unavailableAuthSecretStore;
+    return unavailableAuthSecretStore(new Error("simulated secure credential store unavailable"));
   }
   if (process.env[TEST_AUTH_STORE_ENV] === "keyrevoked") {
-    return keyRevokedAuthSecretStore;
+    return unavailableAuthSecretStore(createKeyRevokedTestError());
   }
-  return keyringAuthSecretStore(service);
-}
-
-async function getKeyringEntry(account: string, service: string): Promise<keyring.AsyncEntry> {
   try {
     KeyringEntryClass ??= await loadKeyringEntryClass();
-    return new KeyringEntryClass(service, account);
   } catch (error) {
-    throw new Error(
-      "OAuth secure credential storage is unavailable. Configure the OS credential store and retry authentication.",
-      { cause: error },
-    );
+    const command = await termuxKeystoreCommand();
+    if (command !== undefined) {
+      const { androidKeystoreStore } = await import("./android-keystore.ts");
+      return androidKeystoreStore(service, command);
+    }
+    // Let the payload layer attach the server and operation to the original loader failure.
+    return unavailableAuthSecretStore(keyringUnavailable(error));
   }
+  return keyringAuthSecretStore(service, KeyringEntryClass);
 }
 
 async function loadKeyringEntryClass(): Promise<KeyringEntryConstructor> {

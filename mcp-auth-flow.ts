@@ -18,13 +18,14 @@ import {
   getAuthForUrl,
   type AuthIdentity,
   clearAllCredentials,
-  getOAuthState,
+  inspectAuthForUrl,
 } from "./mcp-auth.ts";
 import { isServerDisabled, type ServerEntry } from "./types.ts";
 import { writeTerminalLog, writeTerminalWarn } from "./logger.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import {
+  cancelPendingAuth,
   clearPendingAuth,
   getPendingAuthKey,
   getRuntimeState,
@@ -420,17 +421,17 @@ export async function removeAuth(
     await Promise.allSettled([starting.operation]);
     throwIfAborted(signal);
   }
-  const oauthState = await getOAuthState(identity);
+  // A stored callback can outlive its local flow. Unreadable credentials are still removable.
+  const stored = await inspectAuthForUrl(identity);
   throwIfAborted(signal);
-  if (oauthState !== undefined && oauthState !== "") {
-    cancelPendingCallback(oauthState);
+  const storedState = stored.status === "present" ? stored.entry.oauthState : undefined;
+  const localState = cancelPendingAuth(runtime, identity);
+  if (storedState !== undefined && storedState !== "" && storedState !== localState) {
+    cancelPendingCallback(storedState);
   }
-  await clearPendingAuth(runtime, identity, oauthState);
   throwIfAborted(signal);
-  for (const [key, request] of getRuntimeState(runtime).requests) {
-    if (request.serverName === serverName && request.serverUrl === serverUrl) {
-      getRuntimeState(runtime).requests.delete(key);
-    }
+  if (getOAuthRequest(serverName, serverUrl, runtime)) {
+    getRuntimeState(runtime).requests.delete(serverName);
   }
   await clearAllCredentials(identity);
   throwIfAborted(signal);

@@ -23,7 +23,7 @@ The Fitch MCP Adapter uses the official MCP SDK's built-in OAuth implementation,
 - ✅ **Auto-Discovery** - Discovers OAuth endpoints from server metadata
 - ✅ **Automatic Token Refresh** - SDK handles expired tokens automatically
 - ✅ **State Parameter Validation** - CSRF protection
-- ✅ **Secure Token Storage** - Persistent OAuth entries are stored in the operating system credential store
+- ✅ **Secure Token Storage** - The operating system credential store protects saved OAuth logins
 
 ## Configuration
 
@@ -179,7 +179,7 @@ The outer `clientId` and `privateKeyJwt` (or `clientSecret`) authenticate to the
 
 All four nested strings support `${VAR}`, `$env:VAR`, `{env:VAR}`, `!command` and `!!` conventions and are resolved only when acquiring an ID-JAG, not during config inspection or discovery-only probing. Obtain and renew the OIDC ID token outside the adapter. No initial enterprise login, SAML exchange, IdP refresh-token flow, IdP private-key/basic authentication, scheduler, key provisioning or separate credential store is provided. The native IdP helper uses public or `client_secret_post` authentication.
 
-Omit `grantType`; explicitly combining it with `crossAppAccess` is an error. The SDK selects the MCP authorization-server issuer (or its selected AS URL when metadata is absent) and validates the protected-resource URL before the IdP exchange. There is no user-supplied audience/resource override. IdP discovery is strict and requires valid OAuth/OIDC metadata; `skipIssuerMetadataValidation` does not relax the IdP check. Resource-server headers and MCP client credentials are not forwarded to the IdP. Only the final MCP tokens and normal client registration enter the existing credential store.
+Omit `grantType`; explicitly combining it with `crossAppAccess` is an error. The SDK selects the MCP authorization-server issuer (or its selected AS URL when metadata is absent) and validates the protected-resource URL before the IdP exchange. There is no user-supplied audience/resource override. IdP discovery is strict and requires valid OAuth/OIDC metadata; `skipIssuerMetadataValidation` does not relax the IdP check. Resource-server headers and MCP client credentials are not forwarded to the IdP. The adapter saves only the final MCP tokens and normal client registration.
 
 This flow opens no browser and binds no callback, including through `auth-start`, `/mcp-auth`, and headless proxy/direct tools. Native scope precedence and retry bounds remain unchanged. An IdP/source failure gives a safe setup error without erasing the MCP login or entering browser consent. Cancellation aborts IdP and MCP token HTTP requests; stopping one request does not stop concurrent requests sharing the connection, in either protocol profile. Auth-only connection retirement still drains accepted operations.
 
@@ -336,7 +336,7 @@ Active connections cache valid tokens in memory and proactively refresh tokens w
 
 The adapter fails closed when the OS credential store is unavailable. On headless Linux, configure an unlocked Secret Service-compatible keyring before using persistent OAuth; the adapter does not silently fall back to plaintext token files.
 
-Final runtime shutdown joins owned SDK operations, including background GET/reconnect provider work and cancellation tails. Per-server cancellation stays prompt; closing the runtime waits for actual provider promises, not just the cancelled public request. Granted scopes and issuer bindings remain in the native OS credential store. Active browser flows and callback memory are not serialized, and no operation is replayed to recover them. Hosts must preserve and unlock the actual private credential store on replacement compute; a Linux kernel keyring alone does not prove persistent Secret Service storage.
+Final runtime shutdown joins owned SDK operations, including background GET/reconnect provider work and cancellation tails. Per-server cancellation stays prompt; closing the runtime waits for actual provider promises, not just the cancelled public request. Granted scopes and issuer bindings remain part of the saved OAuth record. Active browser flows and callback memory are not serialized, and no operation is replayed to recover them. On Linux, preserve and unlock the private credential store when replacing a host; a Linux kernel keyring alone does not prove persistent Secret Service storage.
 
 On Linux, if credential access fails because Pi inherited a revoked session keyring, the adapter makes one best-effort retry through `keyctl session - node <packaged helper>`. This lets explicit re-authentication write fresh credentials from a new session keyring without restarting a long-lived tmux or server process. The recovery path requires `keyctl` and `node` on `PATH`; missing, locked, or otherwise unavailable credential stores still fail closed.
 
@@ -346,7 +346,17 @@ Credential reads, writes, field clears, and logout use an explicit `{ serverName
 
 ### Android / Termux
 
-Persistent OAuth is unsupported out of the box on Android/Termux: the published `@napi-rs/keyring` 2.1.3 package has no Android native binding. When native loading fails, authentication and credential status explain this limitation rather than suggesting that unlocking a Linux keyring will fix it. Use a supported platform with a working OS credential store for persistent OAuth; there is no plaintext fallback. Unauthenticated servers, header-token authentication, and stdio servers remain available. Public HTTP servers still defer credential-store access until an OAuth challenge.
+The adapter prefers a working `@napi-rs/keyring` binding, but the published package ships none for Android. When it cannot load on Android, the adapter uses `$PREFIX/bin/termux-keystore` automatically. No global or per-server MCP settings need to change.
+
+Unauthenticated, header-token and stdio servers work without Keystore. Public HTTP servers access the credential store only after an OAuth challenge.
+
+1. Install the [Termux:API app](https://github.com/termux/termux-api) from the same source as Termux. If your Termux build already includes the API, skip this step.
+2. If `termux-keystore` is missing, run `pkg install termux-api` to install the [command-line tools](https://github.com/termux/termux-api-package).
+3. Run `termux-keystore list` in Termux to check access, then sign in as usual. An empty list is fine before your first login.
+
+Each server name and exact URL gets its own non-exportable RSA key in [Android Keystore](https://developer.android.com/privacy-and-security/keystore). The adapter asks the CLI to sign only local challenges specific to OAuth storage (`SHA256withRSA` with fixed PKCS#1 v1.5 padding). It never sends the OAuth record to the CLI. Node.js uses HKDF-SHA256 to derive a key from the signature and AES-256-GCM to encrypt and authenticate the complete record.
+
+The encrypted record lives at `~/.fitch-mcp-adapter/android/<digest>.v1` (file mode `0600`, directory mode `0700`). There is no plaintext fallback. Logins are device-local: sign in again on a new device rather than copying files. If the saved record is damaged or its device key is lost, run `/mcp logout <server>` and sign in again. Logout removes only that login's record and key.
 
 ## Security Considerations
 
@@ -360,7 +370,7 @@ A cryptographically secure random state parameter is generated for each flow and
 
 ### OS Credential Store
 
-Persistent OAuth credentials are written to the OS credential store. Normal legacy imports remove their plaintext source after successful import; the explicit v4 migration leaves all old sources untouched. On Linux, revoked session-keyring errors can be retried once through a fresh `keyctl session` helper during explicit re-authentication.
+Persistent OAuth credentials are stored in the OS credential store or encrypted with its help on [Android/Termux](#android--termux). Normal legacy imports remove their plaintext source after successful import; the explicit v4 migration leaves all old sources untouched. On Linux, revoked session-keyring errors can be retried once through a fresh `keyctl session` helper during explicit re-authentication.
 
 ### URL Validation
 

@@ -6,8 +6,10 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -407,6 +409,80 @@ describe("cross-process credential locking", () => {
   );
 });
 
+describe("Android OAuth storage with Termux:API", () => {
+  const worker = resolve("__tests__/fixtures/android-keystore-worker.ts");
+  const cli = readFileSync(new URL("../fixtures/termux-keystore.cjs", import.meta.url), "utf8");
+  let home: string;
+  let keys: string;
+  let records: string;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "pi-mcp-android-keystore-"));
+    keys = join(home, "keys");
+    records = join(home, ".fitch-mcp-adapter", "android");
+    mkdirSync(keys);
+    mkdirSync(join(home, "bin"));
+    writeFileSync(join(home, "bin", "termux-keystore"), `#!${process.execPath}\n${cli}`, {
+      mode: 0o700,
+    });
+  });
+
+  afterEach(() => {
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  type Damage = "tampered" | "lost-key";
+  function run(phase: "seed" | "read-and-logout" | Damage | "short-signature"): void {
+    const result = spawnSync(process.execPath, [worker, phase], {
+      cwd: home,
+      env: {
+        HOME: home,
+        USERPROFILE: home,
+        PREFIX: home,
+        PATH: home,
+        TMPDIR: home,
+        PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+      },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+  }
+
+  it(
+    "persists encrypted records across processes and logs out only the exact URL",
+    { timeout: 15_000 },
+    () => {
+      run("seed");
+      const [file] = z.tuple([z.string().regex(/^[a-f0-9]{64}\.v1$/)]).parse(readdirSync(records));
+      const path = join(records, file);
+      expect(statSync(records).mode & 0o777).toBe(0o700);
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      expect(readFileSync(path).includes("synthetic-token-")).toBe(false);
+      expect(readdirSync(keys)).toHaveLength(1);
+
+      run("read-and-logout");
+      expect(existsSync(path)).toBe(false);
+      expect(readdirSync(keys)).toHaveLength(1);
+    },
+  );
+
+  it.each<Damage>(["tampered", "lost-key"])(
+    "reports an unavailable credential and recovers through OAuth logout: %s",
+    { timeout: 15_000 },
+    (phase) => {
+      run(phase);
+      expect(readdirSync(keys)).toHaveLength(1);
+      expect(readdirSync(records)).toHaveLength(1);
+    },
+  );
+
+  it("rejects a truncated signature before saving any credential", () => {
+    writeFileSync(join(home, "bin", "short-signature"), "");
+    run("short-signature");
+    expect(existsSync(records) ? readdirSync(records) : []).toEqual([]);
+  });
+});
+
 describe("OAuth credential-store diagnostics", () => {
   // Real adapter + published loader, simulated platform only; never an OS keychain.
   it.each(["missing", "unloadable", "working"])("diagnoses Android binding: %s", (mode) => {
@@ -419,6 +495,7 @@ describe("OAuth credential-store diagnostics", () => {
         "credential-payloads.ts",
         "credential-store-errors.ts",
         "keyring-store.ts",
+        "android-keystore.ts",
         "storage-lock.ts",
         "keyring-recovery.ts",
         "agent-dir.ts",
@@ -568,11 +645,12 @@ describe("mcp-auth storage paths", () => {
     const serverName = `invalid-${name}`;
     const identity = { serverName, serverUrl: "https://example.com/mcp" };
     const account = getAuthEntryAccount(identity);
-    await getAuthSecretStore("fitch-mcp-adapter.oauth").write(account, JSON.stringify(payload));
+    const store = await getAuthSecretStore("fitch-mcp-adapter.oauth");
+    await store.write(account, JSON.stringify(payload));
     try {
       await expect(getAuthEntry(identity)).rejects.toThrow(/Invalid OAuth credential record/);
     } finally {
-      await getAuthSecretStore("fitch-mcp-adapter.oauth").remove(account);
+      await store.remove(account);
     }
     expect(await getAuthEntry(identity)).toBeUndefined();
   });

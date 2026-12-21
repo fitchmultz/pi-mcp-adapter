@@ -131,7 +131,8 @@ async function withLinuxRecovery<T>(
   operation: (store: AuthSecretStore) => Promise<T>,
 ): Promise<T> {
   try {
-    return await operation(getAuthSecretStore(service));
+    const store = await getAuthSecretStore(service);
+    return await operation(store);
   } catch (error) {
     if (!shouldAttemptLinuxKeyringRecovery(error)) {
       throw error;
