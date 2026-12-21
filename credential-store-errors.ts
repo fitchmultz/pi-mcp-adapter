@@ -1,14 +1,28 @@
+export class AndroidKeystoreRecordError extends Error {
+  constructor() {
+    super(
+      "Android Keystore cannot decrypt the saved login. Run /mcp logout <server> and sign in again.",
+    );
+    this.name = "AndroidKeystoreRecordError";
+  }
+}
+
+function credentialStoreMessage(message: string, cause: unknown): string {
+  if (cause instanceof AndroidKeystoreRecordError) {
+    return `${message}. ${cause.message}`;
+  }
+  if (isAndroidStorageFailure(cause)) {
+    return `${message}. Android/Termux: install the termux-api package and the matching Termux:API app, then check that termux-keystore list works. Alternatively, configure a supported OS credential store. No plaintext fallback is used.`;
+  }
+  return message;
+}
+
 export class OAuthCredentialStoreError extends Error {
   readonly code = "OAUTH_CREDENTIAL_STORE_UNAVAILABLE";
   readonly operation: "read" | "write" | "remove";
 
   constructor(message: string, operation: "read" | "write" | "remove", cause: unknown) {
-    super(
-      isAndroidStorageFailure(cause)
-        ? `${message}. Android/Termux: install the termux-api package and the matching Termux:API app, then check that termux-keystore list works. Alternatively, configure a supported OS credential store. No plaintext fallback is used.`
-        : message,
-      { cause },
-    );
+    super(credentialStoreMessage(message, cause), { cause });
     this.operation = operation;
     this.name = "OAuthCredentialStoreError";
   }
@@ -38,7 +52,8 @@ export function causeChainContains(error: unknown, pattern: RegExp): boolean {
 function isAndroidStorageFailure(error: unknown): boolean {
   return (
     process.platform === "android" &&
-    causeChainContains(error, /^(?:Failed to load @napi-rs\/keyring;|AndroidKeystoreError$)/)
+    ((error instanceof Error && error.name === "AndroidKeystoreError") ||
+      causeChainContains(error, /^Failed to load @napi-rs\/keyring;/))
   );
 }
 
@@ -46,7 +61,7 @@ export function formatOAuthCredentialStoreUnavailable(error: OAuthCredentialStor
   if (causeChainContains(error, /database is locked|SQLITE_BUSY/)) {
     return "OAuth credential storage is busy in another process. Retry after its operation finishes.";
   }
-  if (isAndroidStorageFailure(error)) {
+  if (error.cause instanceof AndroidKeystoreRecordError || isAndroidStorageFailure(error.cause)) {
     return error.message;
   }
   if (

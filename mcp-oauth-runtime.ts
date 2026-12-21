@@ -217,7 +217,7 @@ export function pendingAuthState(runtime: McpOAuthRuntime, serverName: string): 
 }
 
 /**
- * Clear a server's pending flow, or release only the caller's own reservation.
+ * Cancel a local flow or just the caller's reservation, returning the released state.
  *
  * A caller whose state differs from the pending flow's state owns a different
  * flow — a failed start that reserved a callback before an older flow was
@@ -227,42 +227,42 @@ export function pendingAuthState(runtime: McpOAuthRuntime, serverName: string): 
  * shutdown. Callers with no state of their own clear whichever flow is
  * pending.
  */
+export function cancelPendingAuth(
+  runtime: McpOAuthRuntime,
+  identity: AuthIdentity,
+  oauthState?: string,
+): string | undefined {
+  const state = getRuntimeState(runtime);
+  const { serverName } = identity;
+  const key = getPendingAuthKey(serverName);
+  const pendingAuth = state.pendingAuths.get(key);
+  let stateToRelease = oauthState;
+  if (
+    pendingAuth?.serverUrl === identity.serverUrl &&
+    (oauthState === undefined || oauthState === "" || pendingAuth.callbackState === oauthState)
+  ) {
+    clearTimeout(pendingAuth.cleanupTimer);
+    pendingAuth.authProvider.deactivate();
+    state.pendingAuths.delete(key);
+    stateToRelease = pendingAuth.callbackState;
+  }
+  if (stateToRelease === undefined || stateToRelease === "") {
+    return undefined;
+  }
+  cancelPendingCallback(stateToRelease);
+  return stateToRelease;
+}
+
+/** Clear stored state only if it still belongs to the flow we just released. */
 export async function clearPendingAuth(
   runtime: McpOAuthRuntime,
   identity: AuthIdentity,
   oauthState?: string,
 ): Promise<void> {
-  const state = getRuntimeState(runtime);
-  const { serverName } = identity;
-  const key = getPendingAuthKey(serverName);
-  const pendingAuth = state.pendingAuths.get(key);
-  const pendingState = pendingAuth?.callbackState;
-  const callerState = oauthState ?? "";
-  const callerOwnsPending =
-    callerState === "" || pendingState === undefined || pendingState === callerState;
-  if (pendingAuth && pendingAuth.serverUrl === identity.serverUrl && callerOwnsPending) {
-    clearTimeout(pendingAuth.cleanupTimer);
-    pendingAuth.authProvider.deactivate();
-    state.pendingAuths.delete(key);
-    await releaseReservedState(identity, pendingState ?? oauthState);
+  const state = cancelPendingAuth(runtime, identity, oauthState);
+  if (state === undefined) {
     return;
   }
-  await releaseReservedState(identity, oauthState);
-}
-
-/** Drop the reserved callback and any stored state that still matches the released flow. */
-async function releaseReservedState(
-  identity: AuthIdentity,
-  stateToRelease: string | undefined,
-): Promise<void> {
-  if (stateToRelease === undefined || stateToRelease === "") {
-    return;
-  }
-  cancelPendingCallback(stateToRelease);
-  await clearMatchingStoredState(identity, stateToRelease);
-}
-
-async function clearMatchingStoredState(identity: AuthIdentity, state: string): Promise<void> {
   const { getOAuthState, clearOAuthState } = await import("./mcp-auth.ts");
   const stored = await getOAuthState(identity);
   if (stored === state) {

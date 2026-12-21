@@ -431,7 +431,8 @@ describe("Android OAuth storage with Termux:API", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  function run(phase: "seed" | "read-and-logout" | "recover" | "short-signature"): void {
+  type Damage = "tampered" | "lost-key";
+  function run(phase: "seed" | "read-and-logout" | Damage | "short-signature"): void {
     const result = spawnSync(process.execPath, [worker, phase], {
       cwd: home,
       env: {
@@ -465,11 +466,11 @@ describe("Android OAuth storage with Termux:API", () => {
     },
   );
 
-  it(
-    "reports tampering and lost keys as unavailable and recovers after logout",
+  it.each<Damage>(["tampered", "lost-key"])(
+    "reports an unavailable credential and recovers through OAuth logout: %s",
     { timeout: 15_000 },
-    () => {
-      run("recover");
+    (phase) => {
+      run(phase);
       expect(readdirSync(keys)).toHaveLength(1);
       expect(readdirSync(records)).toHaveLength(1);
     },

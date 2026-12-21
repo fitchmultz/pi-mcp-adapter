@@ -38,23 +38,36 @@ if (phase === "seed") {
     serverUrl: other.serverUrl,
     tokens: otherTokens,
   });
-} else if (phase === "recover") {
+} else if (phase === "tampered" || phase === "lost-key") {
   await auth.saveAuthEntry(identity, { tokens });
   const path = onlyFile(records);
-  const original = readFileSync(path);
-  const tampered = Buffer.from(original);
-  tampered[tampered.length - 1] = tampered.readUInt8(tampered.length - 1) ^ 1;
-  writeFileSync(path, tampered);
-  assert.equal((await auth.inspectAuthForUrl(identity)).status, "unavailable");
+  const record = readFileSync(path);
+  if (phase === "tampered") {
+    record[record.length - 1] = record.readUInt8(record.length - 1) ^ 1;
+    writeFileSync(path, record);
+  } else {
+    rmSync(onlyFile("keys"));
+  }
 
-  writeFileSync(path, original);
-  rmSync(onlyFile("keys"));
-  assert.equal((await auth.inspectAuthForUrl(identity)).status, "unavailable");
-  assert.deepEqual(readdirSync("keys"), []);
-  assert.deepEqual(readFileSync(path), original);
+  const status = await auth.inspectAuthForUrl(identity);
+  assert(status.status === "unavailable");
+  assert.doesNotMatch(status.message, /synthetic-token-/);
+  if (phase === "tampered") {
+    assert.match(status.message, /\/mcp logout/);
+  } else {
+    assert.deepEqual(readdirSync("keys"), []);
+  }
+  assert.deepEqual(readFileSync(path), record);
 
-  await auth.clearAllCredentials(identity);
+  const { createOAuthRuntime, removeAuth, shutdownOAuth } = await import("../../mcp-auth-flow.ts");
+  const runtime = createOAuthRuntime();
+  try {
+    await removeAuth(identity, { runtime });
+  } finally {
+    await shutdownOAuth(runtime);
+  }
   assert.equal(existsSync(path), false);
+  assert.deepEqual(readdirSync("keys"), []);
   const replacement = { accessToken: "replacement-token" };
   await auth.saveAuthEntry(identity, { tokens: replacement });
   assert.deepEqual(await auth.getAuthEntry(identity), {
@@ -66,5 +79,6 @@ if (phase === "seed") {
   await assert.rejects(auth.saveAuthEntry(identity, { tokens }), {
     code: "OAUTH_CREDENTIAL_STORE_UNAVAILABLE",
     operation: "write",
+    message: /termux-keystore list/i,
   });
 }

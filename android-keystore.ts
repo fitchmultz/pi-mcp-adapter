@@ -10,6 +10,7 @@ import {
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { AndroidKeystoreRecordError } from "./credential-store-errors.ts";
 import type { AuthSecretStore } from "./keyring-store.ts";
 
 const CHALLENGE_BYTES = 32;
@@ -72,10 +73,7 @@ function missing(error: unknown): undefined {
   throw new AndroidKeystoreError();
 }
 
-async function ensureKey(command: string, { path, alias }: RecordLocation): Promise<void> {
-  if (await stat(path).catch(missing)) {
-    return;
-  }
+async function hasKey(command: string, alias: string): Promise<boolean> {
   const entries: unknown = JSON.parse((await keystore(command, ["list"])).toString());
   if (!Array.isArray(entries)) {
     throw new AndroidKeystoreError();
@@ -91,7 +89,11 @@ async function ensureKey(command: string, { path, alias }: RecordLocation): Prom
     }
     return entry.alias;
   });
-  if (!aliases.includes(alias)) {
+  return aliases.includes(alias);
+}
+
+async function ensureKey(command: string, { path, alias }: RecordLocation): Promise<void> {
+  if (!(await stat(path).catch(missing)) && !(await hasKey(command, alias))) {
     await keystore(command, ["generate", alias, "-a", "RSA", "-s", "2048"]);
   }
 }
@@ -123,9 +125,15 @@ async function unseal(command: string, record: RecordLocation): Promise<string |
     return undefined;
   }
   if (data.length < DATA_OFFSET) {
-    throw new AndroidKeystoreError();
+    throw new AndroidKeystoreRecordError();
   }
-  const key = await deriveKey(command, record, data.subarray(0, CHALLENGE_BYTES));
+  const challenge = data.subarray(0, CHALLENGE_BYTES);
+  const key = await deriveKey(command, record, challenge).catch(async () => {
+    if (await hasKey(command, record.alias)) {
+      throw new AndroidKeystoreError();
+    }
+    throw new AndroidKeystoreRecordError();
+  });
   const decipher = createDecipheriv(
     "aes-256-gcm",
     key,
@@ -133,7 +141,12 @@ async function unseal(command: string, record: RecordLocation): Promise<string |
     { authTagLength: TAG_BYTES },
   );
   decipher.setAuthTag(data.subarray(TAG_OFFSET, DATA_OFFSET));
-  return Buffer.concat([decipher.update(data.subarray(DATA_OFFSET)), decipher.final()]).toString();
+  const plaintext = decipher.update(data.subarray(DATA_OFFSET));
+  try {
+    return Buffer.concat([plaintext, decipher.final()]).toString();
+  } catch {
+    throw new AndroidKeystoreRecordError();
+  }
 }
 
 async function seal(command: string, record: RecordLocation, payload: string): Promise<void> {
@@ -157,7 +170,10 @@ async function seal(command: string, record: RecordLocation, payload: string): P
 }
 
 // Subprocess and parser errors can include their input or output. Never forward them.
-function storageFailure(): never {
+function storageFailure(error: unknown): never {
+  if (error instanceof AndroidKeystoreRecordError) {
+    throw error;
+  }
   throw new AndroidKeystoreError();
 }
 

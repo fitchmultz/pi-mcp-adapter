@@ -356,7 +356,7 @@ Unauthenticated, header-token and stdio servers work without Keystore. Public HT
 
 Each server name and exact URL gets its own non-exportable RSA key in [Android Keystore](https://developer.android.com/privacy-and-security/keystore). The adapter asks the CLI to sign only local challenges specific to OAuth storage (`SHA256withRSA` with fixed PKCS#1 v1.5 padding). It never sends the OAuth record to the CLI. Node.js uses HKDF-SHA256 to derive a key from the signature and AES-256-GCM to encrypt and authenticate the complete record.
 
-The encrypted record lives at `~/.fitch-mcp-adapter/android/<digest>.v1` (file mode `0600`, directory mode `0700`). There is no plaintext fallback. Logins are device-local: sign in again on a new device rather than copying files. `/mcp logout <server>` deletes only that login's record and key.
+The encrypted record lives at `~/.fitch-mcp-adapter/android/<digest>.v1` (file mode `0600`, directory mode `0700`). There is no plaintext fallback. Logins are device-local: sign in again on a new device rather than copying files. If the saved record is damaged or its device key is lost, run `/mcp logout <server>` and sign in again. Logout removes only that login's record and key.
 
 ## Security Considerations
 

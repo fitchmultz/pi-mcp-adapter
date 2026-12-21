@@ -9,22 +9,14 @@ import {
 } from "@modelcontextprotocol/client";
 import open from "open";
 import { isDeepStrictEqual } from "node:util";
-import {
-  waitForCallback,
-  cancelPendingCallback,
-  takeCallbackResult,
-} from "./mcp-callback-server.ts";
-import {
-  getAuthForUrl,
-  type AuthIdentity,
-  clearAllCredentials,
-  getOAuthState,
-} from "./mcp-auth.ts";
+import { waitForCallback, takeCallbackResult } from "./mcp-callback-server.ts";
+import { getAuthForUrl, type AuthIdentity, clearAllCredentials } from "./mcp-auth.ts";
 import { isServerDisabled, type ServerEntry } from "./types.ts";
 import { writeTerminalLog, writeTerminalWarn } from "./logger.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import {
+  cancelPendingAuth,
   clearPendingAuth,
   getPendingAuthKey,
   getRuntimeState,
@@ -420,12 +412,8 @@ export async function removeAuth(
     await Promise.allSettled([starting.operation]);
     throwIfAborted(signal);
   }
-  const oauthState = await getOAuthState(identity);
-  throwIfAborted(signal);
-  if (oauthState !== undefined && oauthState !== "") {
-    cancelPendingCallback(oauthState);
-  }
-  await clearPendingAuth(runtime, identity, oauthState);
+  // Logout removes the entire record, even when it can no longer be decrypted.
+  cancelPendingAuth(runtime, identity);
   throwIfAborted(signal);
   for (const [key, request] of getRuntimeState(runtime).requests) {
     if (request.serverName === serverName && request.serverUrl === serverUrl) {
