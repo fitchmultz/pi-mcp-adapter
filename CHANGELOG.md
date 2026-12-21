@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.31 - 2026-12-21
+
+<!-- npm-release:unreleased:start -->
+
 - Android/Termux can now save OAuth logins with Android Keystore through Termux:API. OAuth startup cleanup errors now include guidance for resolving credential storage failures.
+
+<!-- npm-release:unreleased:end -->
+
+- ci: fix release coverage Node 26 mismatch and parallelize host resolution (#375) ([bbda795](https://github.com/fitchmultz/pi-mcp-adapter/commit/bbda795b65019cf6d2be64b29dcf26581c9c2da1))
+
+### What's Changed
+
+- ci: fix release coverage Node 26 mismatch and parallelize host resolution by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/375
+- Save MCP OAuth logins with Android Keystore in Termux by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/376
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.30...v9.0.31
 
 ## 9.0.30 - 2026-12-20
 
