@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.32 - 2026-12-21
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix(working-session): defer entry media when walking saved owners (#377) ([49eaa11](https://github.com/fitchmultz/pi-mcp-adapter/commit/49eaa11ddc85820baaadc8c5ee0c24e622dfd4fe))
+
+### What's Changed
+
+- fix(working-session): defer entry media when walking saved owners by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/377
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.31...v9.0.32
+
 ## 9.0.31 - 2026-12-21
 
 <!-- npm-release:unreleased:start -->
