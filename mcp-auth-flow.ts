@@ -9,8 +9,17 @@ import {
 } from "@modelcontextprotocol/client";
 import open from "open";
 import { isDeepStrictEqual } from "node:util";
-import { waitForCallback, takeCallbackResult } from "./mcp-callback-server.ts";
-import { getAuthForUrl, type AuthIdentity, clearAllCredentials } from "./mcp-auth.ts";
+import {
+  waitForCallback,
+  cancelPendingCallback,
+  takeCallbackResult,
+} from "./mcp-callback-server.ts";
+import {
+  getAuthForUrl,
+  type AuthIdentity,
+  clearAllCredentials,
+  inspectAuthForUrl,
+} from "./mcp-auth.ts";
 import { isServerDisabled, type ServerEntry } from "./types.ts";
 import { writeTerminalLog, writeTerminalWarn } from "./logger.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
@@ -412,13 +421,17 @@ export async function removeAuth(
     await Promise.allSettled([starting.operation]);
     throwIfAborted(signal);
   }
-  // Logout removes the entire record, even when it can no longer be decrypted.
-  cancelPendingAuth(runtime, identity);
+  // A stored callback can outlive its local flow. Unreadable credentials are still removable.
+  const stored = await inspectAuthForUrl(identity);
   throwIfAborted(signal);
-  for (const [key, request] of getRuntimeState(runtime).requests) {
-    if (request.serverName === serverName && request.serverUrl === serverUrl) {
-      getRuntimeState(runtime).requests.delete(key);
-    }
+  const storedState = stored.status === "present" ? stored.entry.oauthState : undefined;
+  const localState = cancelPendingAuth(runtime, identity);
+  if (storedState !== undefined && storedState !== "" && storedState !== localState) {
+    cancelPendingCallback(storedState);
+  }
+  throwIfAborted(signal);
+  if (getOAuthRequest(serverName, serverUrl, runtime)) {
+    getRuntimeState(runtime).requests.delete(serverName);
   }
   await clearAllCredentials(identity);
   throwIfAborted(signal);
