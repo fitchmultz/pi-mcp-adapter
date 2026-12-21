@@ -95,8 +95,19 @@ type DeferredBranchManager = {
   getBranch: (fromId?: string, options?: { images: "defer" }) => SessionEntry[];
 };
 
+type DeferredEntryManager = {
+  getEntry: (id: string, options?: { images: "defer" }) => SessionEntry | undefined;
+};
+
 export function getDeferredBranch(manager: DeferredBranchManager): SessionEntry[] {
   return manager.getBranch(undefined, { images: "defer" });
+}
+
+export function getDeferredEntry(
+  manager: DeferredEntryManager,
+  id: string,
+): SessionEntry | undefined {
+  return manager.getEntry(id, { images: "defer" });
 }
 
 /** Replays the branch's recorded tool loadout (Pi docs/session-format.md) for one tool. */

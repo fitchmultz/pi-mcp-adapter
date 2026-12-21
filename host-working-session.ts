@@ -4,7 +4,7 @@ import { Compile } from "typebox/compile";
 import { lazyConnect } from "./init-status.ts";
 import { hasAnyPendingAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { McpExtensionState } from "./state.ts";
-import { getDeferredBranch, type createToolLoader } from "./tool-loader.ts";
+import { getDeferredBranch, getDeferredEntry, type createToolLoader } from "./tool-loader.ts";
 import type { McpConfig } from "./types.ts";
 import { enabledServerPrefixes, guessOwnerByPrefix } from "./tool-names.ts";
 
@@ -107,7 +107,7 @@ function branchAffectsSavedOwnersSince(
   }
   let id = currentLeafId;
   while (id !== null && id !== previousLeafId) {
-    const entry = manager.getEntry(id);
+    const entry = getDeferredEntry(manager, id);
     if (!entry) {
       return true;
     }
@@ -351,7 +351,7 @@ export class WorkingSessionCoordinator {
           checkpoint.invalidated || [...changedAfter].some((name) => checkpoint.previous.has(name));
         return { previous: checkpoint.previous, invalidated };
       }
-      const entry = manager.getEntry(id);
+      const entry = getDeferredEntry(manager, id);
       if (!entry) {
         break;
       }

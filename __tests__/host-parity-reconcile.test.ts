@@ -43,6 +43,7 @@ import { computeServerHash, saveMetadataCache, serializeTools } from "../metadat
 import { CACHE_MAX_AGE_MS } from "../metadata-cache-constants.ts";
 import type { UiServerHandle } from "../ui-server-contracts.ts";
 import { createLifecycleHost, requireValue } from "./fixtures/extension-lifecycle.ts";
+import { createTestExtensionContext } from "./test-extension-context.ts";
 import { fixtureProvider } from "../scripts/native-compat/model.ts";
 
 function writeJson(path: string, value: unknown): void {
@@ -1564,5 +1565,61 @@ describe("Pi host parity reconcile (MCP-212)", () => {
     expect(appended).toHaveLength(2);
     expect(appended[1]?.data).toEqual([]);
     expect(getBranchSpy).not.toHaveBeenCalled();
+  });
+
+  it("defers entry media when walking saved owner entries in WorkingSessionCoordinator", async () => {
+    const testHost = await createTestExtensionContext();
+    try {
+      const manager = testHost.context.sessionManager;
+      const coordinator = new WorkingSessionCoordinator();
+      const active = ["mcp__demo__ping"];
+      const pi = {
+        getAllTools: () => [],
+        getActiveTools: () => active,
+        setActiveTools: vi.fn<(toolNames: string[]) => void>(),
+      };
+      const loader = {
+        serverForTool: (name: string) => (name === "mcp__demo__ping" ? "demo" : undefined),
+      };
+      const appendEntry = (customType: string, data: unknown) => {
+        testHost.api.appendEntry(customType, data);
+      };
+      const controller = new AbortController();
+      const getEntrySpy = vi.spyOn(manager, "getEntry");
+
+      coordinator.saveToolOwners(
+        { type: "working_session_save", boundary: "turn", signal: controller.signal, appendEntry },
+        manager,
+        pi,
+        loader,
+      );
+      const savedId = requireValue(manager.getLeafId());
+      testHost.api.appendEntry("unrelated:turn", { n: 1 });
+      const turnId = requireValue(manager.getLeafId());
+
+      getEntrySpy.mockClear();
+      coordinator.saveToolOwners(
+        { type: "working_session_save", boundary: "turn", signal: controller.signal, appendEntry },
+        manager,
+        pi,
+        loader,
+      );
+      expect(getEntrySpy.mock.calls).toEqual([
+        [turnId, { images: "defer" }],
+        [savedId, { images: "defer" }],
+      ]);
+
+      coordinator.restoreBranch(testHost.context, {
+        pi,
+        serverForTool: loader.serverForTool,
+      });
+      testHost.api.appendEntry("unrelated:turn", { n: 2 });
+      const nextTurnId = requireValue(manager.getLeafId());
+      getEntrySpy.mockClear();
+      coordinator.reserveForConfig({ mcpServers: {} });
+      expect(getEntrySpy.mock.calls).toEqual([[nextTurnId, { images: "defer" }]]);
+    } finally {
+      await testHost.dispose();
+    }
   });
 });
