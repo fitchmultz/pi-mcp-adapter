@@ -56,8 +56,9 @@ describe("CLI init discovery", () => {
     writeJson(join(repoRoot, "opencode.json"), {
       mcp: { repoOpenCode: { type: "local", command: ["echo", "hi"] } },
     });
+    const globalOpenCode = join(home, ".config", "opencode", "opencode.json");
     if (dir !== ".") {
-      writeJson(join(home, ".config", "opencode", "opencode.json"), { mcp: {} });
+      writeJson(globalOpenCode, { mcp: { globalOpenCode: { type: "local", command: ["echo"] } } });
       writeJson(join(repoRoot, dir, "opencode.json"), {
         mcp: { packageOpenCode: { type: "local", command: ["echo", "package"] } },
       });
@@ -69,7 +70,13 @@ describe("CLI init discovery", () => {
 
     const result = spawnSync(process.execPath, [resolve("cli.js"), "init", "--dry-run"], {
       cwd: nestedCwd,
-      env: { ...process.env, HOME: home, PI_CODING_AGENT_DIR: agentDir },
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        APPDATA: join(home, "AppData", "Roaming"),
+        PI_CODING_AGENT_DIR: agentDir,
+      },
       encoding: "utf8",
     });
 
@@ -80,7 +87,12 @@ describe("CLI init discovery", () => {
     expect(result.stdout).toContain(
       `Project native Pi MCP: ${join(realRepoRoot, ".pi", "mcp.json")}`,
     );
-    expect(result.stdout).toContain(`opencode: ${join(realRepoRoot, dir, "opencode.json")}`);
+    const expectedPaths = dir === "." ? [] : [globalOpenCode];
+    expectedPaths.push(join(realRepoRoot, dir, "opencode.json"));
+    expect(result.stdout.split("\n").filter((line) => line.startsWith("✓ opencode: "))).toEqual(
+      expectedPaths.map((path) => `✓ opencode: ${path}`),
+    );
+    expect(result.stdout).toMatch(/^Detected host configs to import into Pi: opencode$/m);
     expect(result.stdout).not.toContain(join(realOuterDir, "opencode.json"));
   });
 });

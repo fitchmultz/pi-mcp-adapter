@@ -167,7 +167,7 @@ function loadPiConfig() {
   };
 }
 
-/** @param {(line: string) => void} log @param {{ kind: string; path: string }[]} imports */
+/** @param {(line: string) => void} log @param {{ kind: string; paths: string[] }[]} imports */
 function printDiscovery(log, imports) {
   log("Config discovery:\n");
 
@@ -185,7 +185,9 @@ function printDiscovery(log, imports) {
   }
 
   for (const entry of imports) {
-    log(`✓ ${entry.kind}: ${entry.path}`);
+    for (const source of entry.paths) {
+      log(`✓ ${entry.kind}: ${source}`);
+    }
   }
 }
 

@@ -74,16 +74,22 @@ function resolveImportCandidates(
 }
 
 /** Locate host files for CLI init without parsing their contents. */
-export function findAvailableImports(cwd = process.cwd()): { kind: ImportKind; path: string }[] {
+export function findAvailableImports(cwd = process.cwd()): { kind: ImportKind; paths: string[] }[] {
   const found = [];
   for (const kind of Object.keys(IMPORT_PATHS).filter(isImportKind)) {
-    const candidates = resolveImportCandidates(kind, cwd, true);
-    const path =
-      kind === "opencode"
-        ? candidates.findLast(configPathExists)
-        : candidates.find(configPathExists);
-    if (path !== undefined) {
-      found.push({ kind, path });
+    const paths = [];
+    for (const path of new Set(resolveImportCandidates(kind, cwd, true))) {
+      if (!configPathExists(path)) {
+        continue;
+      }
+      paths.push(path);
+      // Only OpenCode merges all sources rather than picking the first match.
+      if (kind !== "opencode") {
+        break;
+      }
+    }
+    if (paths.length > 0) {
+      found.push({ kind, paths });
     }
   }
   return found;
