@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.34 - 2026-12-25
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix: handle init --help without writing config, share host discovery paths, and update docs (#379) ([2b0c851](https://github.com/fitchmultz/pi-mcp-adapter/commit/2b0c851c8f92ad4b8a4d2562826d329c82fd309c))
+
+### What's Changed
+
+- fix: handle init --help without writing config, share host discovery paths, and update docs by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/379
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.33...v9.0.34
+
 ## 9.0.33 - 2026-12-21
 
 <!-- npm-release:unreleased:start -->
