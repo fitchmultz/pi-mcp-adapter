@@ -14,6 +14,8 @@ import { isConfigObject } from "./config-validation.ts";
 import type { ConfigWritePreview } from "./config-contracts.ts";
 import { withStorageLock } from "./storage-lock.ts";
 
+export { findAvailableImports } from "./config-imports.ts";
+
 /** Hold the same persistent lock across every read, merge and replacement of a config file. */
 export function withConfigWrite<T>(filePath: string, operation: () => T): T {
   return withStorageLock(`${resolve(filePath)}.lock.sqlite`, operation);

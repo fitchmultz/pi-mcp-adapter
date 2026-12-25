@@ -28,21 +28,6 @@ const GENERIC_GLOBAL_CONFIG_PATH = path.join(HOME, ".config", "mcp", "mcp.json")
 const AGENTS_GLOBAL_CONFIG_PATH = path.join(HOME, ".agents", "mcp.json");
 const AGENTS_NESTED_GLOBAL_CONFIG_PATH = path.join(HOME, ".agents", "mcp", "mcp.json");
 
-/** @param {string} cwd @returns {string | null} */
-function findGitRoot(cwd) {
-  let dir = path.resolve(cwd);
-  for (;;) {
-    if (fs.existsSync(path.join(dir, ".git"))) {
-      return dir;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      return null;
-    }
-    dir = parent;
-  }
-}
-
 const PROJECT_DISCOVERY_MARKERS = [".mcp.json", ".pi/mcp.json", ".pi/fitch-mcp-adapter/mcp.json"];
 
 /** @param {string} cwd @returns {string[]} */
@@ -105,40 +90,20 @@ function getDiscoveryPaths(cwd = process.cwd()) {
   };
 }
 
-/** @param {string} [cwd] @returns {Record<string, string[]>} */
-function getImportPaths(cwd = process.cwd()) {
-  const resolvedCwd = path.resolve(cwd);
-  const gitRoot = findGitRoot(resolvedCwd);
-  const openCodeCandidates = [
-    path.join(HOME, ".config", "opencode", "opencode.json"),
-    path.resolve(resolvedCwd, "opencode.json"),
-    ...(gitRoot !== null && gitRoot !== resolvedCwd ? [path.join(gitRoot, "opencode.json")] : []),
-  ];
-  return {
-    cursor: [path.join(HOME, ".cursor", "mcp.json")],
-    "claude-code": [
-      path.join(HOME, ".claude", "mcp.json"),
-      path.join(HOME, ".claude.json"),
-      path.join(HOME, ".claude", "claude_desktop_config.json"),
-    ],
-    "claude-desktop": [
-      path.join(HOME, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
-    ],
-    codex: [path.join(HOME, ".codex", "config.toml"), path.join(HOME, ".codex", "config.json")],
-    opencode: [...new Set(openCodeCandidates)],
-    windsurf: [path.join(HOME, ".windsurf", "mcp.json")],
-    vscode: [path.resolve(resolvedCwd, ".vscode", "mcp.json")],
-  };
-}
+const NPX_INIT = "npx --package @fitchmultz/pi-mcp-adapter fitch-mcp-adapter init";
 
 function printHelp(log = console.log) {
   log("Fitch MCP Adapter helper\n");
   log("Install the package with:");
   log("  pi install npm:@fitchmultz/pi-mcp-adapter\n");
-  log("Then optionally run:");
-  log("  fitch-mcp-adapter init       Detect host configs and scaffold Pi imports");
-  log("  fitch-mcp-adapter init --dry-run");
-  log("  fitch-mcp-adapter init --discover-host-configs  Opt in to host config fallback discovery");
+  log("Preview missing host config imports, then add them to Pi:");
+  log(`  ${NPX_INIT} --dry-run`);
+  log(`  ${NPX_INIT}\n`);
+  log("With a global npm install, use fitch-mcp-adapter init instead.\n");
+  log("Options:");
+  log("  --dry-run                Preview changes without writing config.");
+  log("  --discover-host-configs  Add missing explicit imports and enable fallback discovery.");
+  log('For fallback discovery alone, set settings.hostConfigDiscovery to "on" in the Pi config.');
 }
 
 // Init edits only imports and the discovery setting. Keep other config values
@@ -202,20 +167,7 @@ function loadPiConfig() {
   };
 }
 
-function findAvailableImports(cwd = process.cwd()) {
-  const found = [];
-
-  for (const [kind, candidates] of Object.entries(getImportPaths(cwd))) {
-    const existing = candidates.find((candidate) => fs.existsSync(candidate));
-    if (existing !== undefined) {
-      found.push({ kind, path: existing });
-    }
-  }
-
-  return found;
-}
-
-/** @param {(line: string) => void} log @param {{ kind: string; path: string }[]} imports */
+/** @param {(line: string) => void} log @param {{ kind: string; paths: string[] }[]} imports */
 function printDiscovery(log, imports) {
   log("Config discovery:\n");
 
@@ -233,7 +185,9 @@ function printDiscovery(log, imports) {
   }
 
   for (const entry of imports) {
-    log(`✓ ${entry.kind}: ${entry.path}`);
+    for (const source of entry.paths) {
+      log(`✓ ${entry.kind}: ${source}`);
+    }
   }
 }
 
@@ -254,6 +208,8 @@ function extendPiConfig(config, importsToAdd, discoverHostConfigs) {
 async function runInit(argv, log = console.log) {
   const dryRun = argv.includes("--dry-run");
   const discoverHostConfigs = argv.includes("--discover-host-configs");
+  const { findAvailableImports, withConfigWrite, writeRawConfigObject } =
+    await import("./dist/config-file.js");
   const foundImports = findAvailableImports();
   const existingConfig = loadPiConfig();
   const existingImports = new Set(existingConfig.imports);
@@ -278,7 +234,7 @@ async function runInit(argv, log = console.log) {
   }
   if (discoverySettingChanged) {
     log(
-      "Opting in to host-specific fallback discovery (standard and Pi-owned configs still take precedence).",
+      "Opting in to host-specific fallback discovery in addition to any explicit imports. Standard and Pi-owned configs take precedence over fallback results.",
     );
   }
 
@@ -287,7 +243,6 @@ async function runInit(argv, log = console.log) {
     return 0;
   }
 
-  const { withConfigWrite, writeRawConfigObject } = await import("./dist/config-file.js");
   withConfigWrite(PI_CONFIG_PATH, () => {
     const current = loadPiConfig();
     const currentImports = new Set(current.imports);
@@ -327,10 +282,14 @@ export async function main(argv = process.argv.slice(2), log = console.log, erro
     case "install":
       error("The custom downloader has been retired.");
       error(
-        "Use `pi install npm:@fitchmultz/pi-mcp-adapter` instead, then optionally run `fitch-mcp-adapter init`.",
+        `Use \`pi install npm:@fitchmultz/pi-mcp-adapter\` instead, then preview imports with \`${NPX_INIT} --dry-run\`.`,
       );
       return 1;
     case "init":
+      if (rest.includes("--help") || rest.includes("-h")) {
+        printHelp(log);
+        return 0;
+      }
       return runInit(rest, log);
     default:
       error(`Unknown command: ${command}`);

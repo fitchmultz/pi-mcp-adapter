@@ -20,7 +20,7 @@ import type {
   ImportKind,
 } from "./config-types.ts";
 import type { ServerProvenance } from "./types.ts";
-import { isConfigObject, isServerEntry } from "./config-validation.ts";
+import { isConfigObject, isImportKind, isServerEntry } from "./config-validation.ts";
 import { mergeOpenCodeConfigs, mapOpenCodeEntry } from "./config-opencode.ts";
 import { writeTerminalWarn } from "./logger.ts";
 
@@ -71,6 +71,28 @@ function resolveImportCandidates(
       return candidate.startsWith(".") ? resolve(cwd, candidate) : candidate;
     })
     .filter((candidate) => includeProject || !isPathInsideProject(candidate, cwd));
+}
+
+/** Locate host files for CLI init without parsing their contents. */
+export function findAvailableImports(cwd = process.cwd()): { kind: ImportKind; paths: string[] }[] {
+  const found = [];
+  for (const kind of Object.keys(IMPORT_PATHS).filter(isImportKind)) {
+    const paths = [];
+    for (const path of new Set(resolveImportCandidates(kind, cwd, true))) {
+      if (!configPathExists(path)) {
+        continue;
+      }
+      paths.push(path);
+      // Only OpenCode merges all sources rather than picking the first match.
+      if (kind !== "opencode") {
+        break;
+      }
+    }
+    if (paths.length > 0) {
+      found.push({ kind, paths });
+    }
+  }
+  return found;
 }
 
 export function parseJsonConfig(raw: string): unknown {
