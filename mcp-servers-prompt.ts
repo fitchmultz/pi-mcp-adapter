@@ -202,9 +202,9 @@ function omittedLine(count: number): string[] {
 }
 
 /**
- * Render a cache-stable `<mcp_servers>` prompt section listing enabled servers in sorted order
- * with their one-line description or concise instructions summary. Excludes volatile connection
- * status, tool counts, and timestamps so prompt prefixes stay stable across turns and reconnects.
+ * Render a cache-stable `<mcp_servers>` prompt section listing enabled servers not already
+ * represented by active codemode namespaces. Sort by name and show a one-line description or
+ * instructions summary. Omit connection status, tool counts, and timestamps.
  */
 export function renderMcpServersSection(
   config: McpConfig,

@@ -20,7 +20,7 @@ import type {
   ImportKind,
 } from "./config-types.ts";
 import type { ServerProvenance } from "./types.ts";
-import { isConfigObject, isServerEntry } from "./config-validation.ts";
+import { isConfigObject, isImportKind, isServerEntry } from "./config-validation.ts";
 import { mergeOpenCodeConfigs, mapOpenCodeEntry } from "./config-opencode.ts";
 import { writeTerminalWarn } from "./logger.ts";
 
@@ -71,6 +71,22 @@ function resolveImportCandidates(
       return candidate.startsWith(".") ? resolve(cwd, candidate) : candidate;
     })
     .filter((candidate) => includeProject || !isPathInsideProject(candidate, cwd));
+}
+
+/** Locate host files for CLI init without parsing their contents. */
+export function findAvailableImports(cwd = process.cwd()): { kind: ImportKind; path: string }[] {
+  const found = [];
+  for (const kind of Object.keys(IMPORT_PATHS).filter(isImportKind)) {
+    const candidates = resolveImportCandidates(kind, cwd, true);
+    const path =
+      kind === "opencode"
+        ? candidates.findLast(configPathExists)
+        : candidates.find(configPathExists);
+    if (path !== undefined) {
+      found.push({ kind, path });
+    }
+  }
+  return found;
 }
 
 export function parseJsonConfig(raw: string): unknown {
