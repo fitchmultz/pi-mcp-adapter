@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.35 - 2026-12-25
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- chore: sync Pi and pi-mcp dependencies to 1.12.0 (PIF-447) (#380) ([864ba85](https://github.com/fitchmultz/pi-mcp-adapter/commit/864ba852ff7d0968f06bff8d1b063303368f7f55))
+
+### What's Changed
+
+- chore: sync Pi and pi-mcp dependencies to 1.12.0 (PIF-447) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/380
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.34...v9.0.35
+
 ## 9.0.34 - 2026-12-25
 
 <!-- npm-release:unreleased:start -->
