@@ -271,9 +271,9 @@ export class HostPromptRegistry {
     this.syncSpecs(resolveCachedPrompts(config, cache));
   }
 
-  syncFromState(config: McpConfig, cacheEnabled: boolean): void {
+  syncFromState(config: McpConfig, cache: MetadataCache | null): void {
     const state = this.getState();
-    const cached = resolveCachedPrompts(config, loadMetadataCache(cacheEnabled, config));
+    const cached = resolveCachedPrompts(config, cache);
     if (!state) {
       this.syncSpecs(cached);
       return;

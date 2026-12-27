@@ -234,6 +234,10 @@ export interface CachedSkill {
 
 export interface ServerCacheEntry {
   configHash: string;
+  toolsFetchedAt?: number;
+  toolsTtlMs?: number;
+  toolsCacheScope?: "public" | "private";
+  authContextHash?: string;
   tools: CachedTool[];
   resources: CachedResource[];
   resourceTemplates?: CachedResourceTemplate[];

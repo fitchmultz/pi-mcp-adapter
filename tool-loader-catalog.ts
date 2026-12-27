@@ -214,8 +214,8 @@ export function catalogNamespace(
   serverName: string,
   description: string | undefined,
   instructions: string | undefined,
+  summary = mcpCodemodeSummary(description, instructions),
 ): NonNullable<ToolDefinition["namespace"]> {
-  const summary = mcpCodemodeSummary(description, instructions);
   const aliases = [serverName];
   Object.freeze(aliases);
   return Object.freeze({

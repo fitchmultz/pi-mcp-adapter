@@ -55,8 +55,8 @@ function bindRuntime(state: McpExtensionState, ownsOAuthRuntime: boolean): void 
   if (ownsOAuthRuntime) {
     owner.addCleanup(() => shutdownOAuth(oauthRuntime));
   }
-  manager.setMetadataListChangedListener((serverName, reason) => {
-    if (!owner.isActive()) {
+  manager.setMetadataListChangedListener((serverName, reason, source) => {
+    if (!owner.isActive() || source === "unchanged") {
       return;
     }
     updateServerMetadata(state, serverName);
@@ -197,6 +197,7 @@ export function createInitialState(
     ...(configErrors !== undefined ? { configErrors } : {}),
     recentStderr: new Map(),
     toolMetadata: new Map(),
+    toolCatalogs: new Map(),
     resourceCounts: new Map(),
     resourceTemplates: new Map(),
     promptMetadata: new Map(),

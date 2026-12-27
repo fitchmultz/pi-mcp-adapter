@@ -8,8 +8,7 @@ import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 import { cancelPendingCallback, stopCallbackServer } from "./mcp-callback-server.ts";
 import type { AuthIdentity } from "./mcp-auth.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
-import type { ServerEntry } from "./types.ts";
-import { hasServerUrl } from "./utils.ts";
+export { supportsOAuth } from "./utils.ts";
 
 /** A completed authorization. Failures reject; there is no partial success to report. */
 export type AuthStatus = "authenticated";
@@ -268,39 +267,6 @@ export async function clearPendingAuth(
   if (stored === state) {
     await clearOAuthState(identity);
   }
-}
-
-/**
- * Check if OAuth is supported for a server configuration.
- * OAuth is supported for HTTP servers unless explicitly disabled.
- *
- * @param definition - The server definition
- * @returns True if OAuth is supported
- */
-export function supportsOAuth(definition: ServerEntry): boolean {
-  // OAuth requires a URL
-  if (!hasServerUrl(definition)) {
-    return false;
-  }
-
-  // Explicitly disabled via auth: false or oauth: false
-  if (definition.auth === false) {
-    return false;
-  }
-  if (definition.oauth === false) {
-    return false;
-  }
-  if (definition.auth === "oauth") {
-    return true;
-  }
-
-  // Configured custom headers take precedence over implicit OAuth auto-detection.
-  if (definition.headers && Object.keys(definition.headers).length > 0) {
-    return false;
-  }
-
-  // OAuth is enabled when auth is not specified (auto-detect)
-  return definition.auth === undefined;
 }
 
 /**

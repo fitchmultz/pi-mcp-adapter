@@ -195,9 +195,20 @@ function prepareCacheWritePlan(options: {
   incoming: MetadataCache["servers"];
   selectedServers: Iterable<string>;
 }): CacheWritePlan | undefined {
-  const { cachePath, existing, incoming, selectedServers } = options;
+  const { cachePath, existing, selectedServers } = options;
   const existingServers = existing?.envelope.servers ?? {};
   const now = Date.now();
+  // Check under the writer lock: another session may have published while our save was queued.
+  const incoming = Object.fromEntries(
+    Object.entries(options.incoming).filter(([name, entry]) => {
+      const current = existingServers[name];
+      return (
+        entry.toolsFetchedAt === undefined ||
+        !isValidatedCacheEntry(current) ||
+        (current.toolsFetchedAt ?? current.cachedAt) <= entry.toolsFetchedAt
+      );
+    }),
+  );
   const { servers, pruned } = mergeCacheServers({
     existingServers,
     incoming,

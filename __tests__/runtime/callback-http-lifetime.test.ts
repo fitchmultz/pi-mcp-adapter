@@ -438,11 +438,14 @@ it("refreshes native catalog subscriptions without replaying effects", async () 
   await expect.poll(f.streamReady).toBe(true);
   const metadataUpdated = vi.fn<NonNullable<typeof state.onToolMetadataUpdated>>();
   state.onToolMetadataUpdated = metadataUpdated;
+  f.updateCatalogs("new_tool");
   f.delay("tools/list");
   f.notify("notifications/tools/list_changed", {});
   await expect.poll(f.started).toBe(true);
+  expect(state.manager.getConnection(f.name)?.toolsInvalidated).toBe(true);
   f.release();
   await expect.poll(() => metadataUpdated).toHaveBeenCalledWith(f.name, "tools-list-changed");
+  expect(state.toolMetadata.get(f.name)?.[0]?.originalName).toBe("new_tool");
   expect(f.calls()).toBe(0);
 });
 

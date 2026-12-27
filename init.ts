@@ -8,6 +8,8 @@ import {
   type McpRuntimeOwner,
 } from "./runtime-owner.ts";
 import { createInitialState, type McpInitializationOptions } from "./init-state.ts";
+import { verifiedCatalogCache } from "./host-catalog.ts";
+import { loadMetadataCache } from "./metadata-cache.ts";
 import {
   reportStartupConfigErrors,
   type McpStartup,
@@ -80,13 +82,21 @@ export async function initializeMcp(
     publishMcpStatusSnapshot(state);
     return state;
   }
-  registerServers(state, serverEntries);
+  const cache = await verifiedCatalogCache(
+    state.config,
+    options.catalogCache === undefined
+      ? loadMetadataCache(state.metadataCacheEnabled, state.config)
+      : options.catalogCache,
+  );
+  owner.throwIfInactive();
+  registerServers(state, serverEntries, cache);
   if (options.reloadedSkills && options.reloadedSkills.size > 0) {
     restoreReloadedServerSkills(state, options.reloadedSkills);
   }
   const startupServers = serverEntries.filter(([, definition]) => startsAtBoot(definition));
   if (options.catalogPublished !== true) {
     await connectInitialServers(state, startupServers, {
+      cache,
       initial: initialSignal,
       runtime: runtimeSignal,
       isCurrent: () => owner.isActive() && isPiRuntimeActive(pi),

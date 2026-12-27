@@ -16,7 +16,7 @@ import {
 import type { ServerSamplingConfig } from "./sampling-handler.ts";
 import type { ServerElicitationConfig } from "./elicitation-handler.ts";
 import type { McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
-import { normalizeRequestTimeoutMs } from "./utils.ts";
+import { normalizeRequestTimeoutMs, normalizeServerTarget } from "./utils.ts";
 import type {
   ServerConnection,
   UiStreamListener,
@@ -68,6 +68,20 @@ export class McpServerManager {
 
   setMetadataListChangedListener(listener: MetadataListChangedListener | undefined): void {
     this.callbacks.metadataListChangedListener = listener;
+  }
+
+  /** Revalidate tools in place. A cancelled waiter does not cancel other discovery requests. */
+  refreshCatalogs(
+    name: string,
+    options: { force?: boolean; signal?: AbortSignal | undefined } = {},
+  ): Promise<void> {
+    return this.callbacks.refreshCatalogs(name, options);
+  }
+
+  async refreshStaleCatalogs(signal?: AbortSignal, server?: string): Promise<void> {
+    const target = normalizeServerTarget(server);
+    const names = target === undefined ? [...this.getAllConnections().keys()] : [target];
+    await Promise.all(names.map((name) => this.refreshCatalogs(name, { signal })));
   }
 
   setServerClosedListener(listener: ServerClosedListener | undefined): void {

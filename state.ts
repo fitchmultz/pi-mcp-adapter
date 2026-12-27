@@ -8,6 +8,7 @@ import type {
   PromptMetadata,
   SkillMetadata,
   McpConfig,
+  MetadataCache,
   McpAdapterOptions,
   UiModelContextUpdate,
   McpResourceTemplate,
@@ -52,12 +53,14 @@ export type McpInitializationOptions = McpAdapterOptions & {
   resolvedConfig?: McpConfig;
   reloadedSkills?: ReloadedServerSkills;
   catalogPublished?: boolean;
+  catalogCache?: MetadataCache | null | undefined;
 };
 
 export type McpCatalog = Pick<
   McpExtensionState,
   | "config"
   | "toolMetadata"
+  | "toolCatalogs"
   | "resourceCounts"
   | "resourceTemplates"
   | "staleCachedServers"
@@ -77,6 +80,7 @@ export interface McpExtensionState {
   manager: McpServerManager;
   lifecycle: McpLifecycleManager;
   toolMetadata: Map<string, ToolMetadata[]>;
+  toolCatalogs?: Map<string, { fetchedAt: number; source: "disk" | "live" }>;
   /** Native resource counts, separate from callable tools. */
   resourceCounts: Map<string, number>;
   /** Discovered or cached MCP resource URI templates per server. */

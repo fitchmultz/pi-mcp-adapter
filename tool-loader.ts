@@ -241,6 +241,7 @@ class Loader implements ToolLoader {
   private readonly pi: ExtensionAPI;
   private readonly dependencies: LoaderDependencies;
   private readonly registered = new Map<string, Registration>();
+  private readonly namespaceSummaries = new Map<string, string>();
   private readonly ownedToolNames = new Set<string>();
   private readonly toolToServer = new Map<string, string>();
   /** Pins decided since the last session boundary, so a later live deselection is not undone. */
@@ -310,7 +311,13 @@ class Loader implements ToolLoader {
     }
     const instructions = this.instructionsFor(serverName, pass.cache);
     const instructionsHash = instructions === undefined ? "" : hash("sha256", instructions, "hex");
-    const namespace = catalogNamespace(serverName, item.description, instructions);
+    const namespace = catalogNamespace(
+      serverName,
+      item.description,
+      instructions,
+      this.namespaceSummaries.get(serverName),
+    );
+    this.namespaceSummaries.set(serverName, namespace.description ?? "");
     const created: ServerRegistrationContext = {
       instructions,
       instructionsHash,
@@ -595,6 +602,7 @@ class Loader implements ToolLoader {
   };
 
   sync: ToolLoader["sync"] = (config, cache, env, registerGateways) => {
+    this.namespaceSummaries.clear();
     const { specs, pendingPinServers, serverTools } = collectCatalog(
       config,
       cache,

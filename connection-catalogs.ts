@@ -8,12 +8,40 @@ import {
 
 import { roundTripsThroughJson } from "./mcp-output-values.ts";
 
+export interface ToolCatalogSnapshot {
+  result: ReturnType<typeof ListToolsResultSchema.parse>;
+  fetchedAt?: number;
+  authContextHash?: string | undefined;
+}
+
 /** Read only catalogs the native SDK accepted into its generation-guarded cache. */
 export class ConnectionCatalogs extends InMemoryResponseCacheStore {
   private readonly keys = new Map<string, CacheKey>();
+  startupToolsInvalidated = false;
+  invalidateTools?: () => void;
+  authContext?: () => string | undefined;
+  private toolSnapshot: { fetchedAt: number; authContextHash: string | undefined } | undefined;
+
+  override delete(key: CacheKey): void {
+    super.delete(key);
+    if (key.method === "tools/list") {
+      const tools = this.keys.get(key.method);
+      if (tools && !this.get(tools)) {
+        this.keys.delete(key.method);
+      }
+      if (this.invalidateTools) {
+        this.invalidateTools();
+      } else {
+        this.startupToolsInvalidated = true;
+      }
+    }
+  }
 
   override set(...args: Parameters<InMemoryResponseCacheStore["set"]>): number {
     const stamp = super.set(...args);
+    if (args[0].method === "tools/list") {
+      this.toolSnapshot = { fetchedAt: Date.now(), authContextHash: this.authContext?.() };
+    }
     if (
       ["tools/list", "resources/list", "resources/templates/list", "prompts/list"].includes(
         args[0].method,
@@ -38,11 +66,11 @@ export class ConnectionCatalogs extends InMemoryResponseCacheStore {
     return JSON.parse(entry.value);
   }
 
-  tools(
-    discovered?: readonly unknown[],
-  ): ReturnType<typeof ListToolsResultSchema.parse>["tools"] | undefined {
+  tools(discovered?: readonly unknown[]): ToolCatalogSnapshot | undefined {
     const value = this.read("tools/list", discovered ? { tools: discovered } : undefined);
-    return value === undefined ? undefined : ListToolsResultSchema.parse(value).tools;
+    return value === undefined
+      ? undefined
+      : { result: ListToolsResultSchema.parse(value), ...this.toolSnapshot };
   }
 
   resources(

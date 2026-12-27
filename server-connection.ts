@@ -17,6 +17,15 @@ export interface ServerConnection {
   transport: Transport;
   definition: ServerDefinition;
   tools: McpTool[];
+  toolsFetchedAt?: number;
+  toolsTtlMs?: number | undefined;
+  toolsCacheScope?: "public" | "private" | undefined;
+  toolsSubscriptionActive?: boolean;
+  toolsInvalidated?: boolean;
+  /** Advances on each eviction, subscription gap, and observed catalog version change. */
+  toolsEpoch?: number;
+  catalogVersion?: string | undefined;
+  authContextHash?: string | undefined;
   resources: McpResource[];
   /** Refreshed resources held until resourceTemplates refresh completes atomically. */
   pendingResources?: McpResource[] | undefined;
@@ -49,6 +58,12 @@ export type UiStreamListener = (
   serverName: string,
   notification: ServerStreamResultPatchNotification["params"],
 ) => void;
-export type MetadataListChangedListener = (serverName: string, reason: string) => void;
+/** Tools notifications preserve their original two arguments. Synthetic updates and unchanged
+ * upstream pushes can be distinguished without replaying either as a new change. */
+export type MetadataListChangedListener = (
+  serverName: string,
+  reason: string,
+  source?: "refresh" | "unchanged",
+) => void;
 export type ServerCloseReason = "disconnect" | "reconnect";
 export type ServerClosedListener = (serverName?: string, reason?: ServerCloseReason) => void;

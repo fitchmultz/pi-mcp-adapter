@@ -5,8 +5,15 @@ import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import type { McpAdapterHost } from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
 import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
-import type { McpConfig } from "./types.ts";
-import { getServerDefaultCwd, type MetadataCache } from "./metadata-cache.ts";
+import { isServerDisabled, type McpConfig } from "./types.ts";
+import {
+  getServerDefaultCwd,
+  isServerCacheValid,
+  loadMetadataCache,
+  type MetadataCache,
+} from "./metadata-cache.ts";
+import { canAdoptTools, isSharedCatalog } from "./catalog-auth.ts";
+import { restoreCachedMetadata } from "./host-catalog.ts";
 
 /** Hooks passed into `reconcileSessionState` without creating a static import cycle. */
 export interface ReconcileRetryHooks {
@@ -70,6 +77,10 @@ export class HostReconcileCoordinator {
 
 const INIT_WAIT_TIMEOUT_MS = 30_000;
 const INIT_WAIT_TIMED_OUT = Symbol("init-wait-timed-out");
+
+function fetchedAt(entry: MetadataCache["servers"][string] | undefined): number {
+  return entry?.toolsFetchedAt ?? entry?.cachedAt ?? 0;
+}
 
 type ToolStateUnavailable = {
   content: Array<{ type: "text"; text: string }>;
@@ -172,6 +183,10 @@ export class HostSession {
     return this.state !== null || this.deferred !== null;
   }
 
+  private canAdoptCatalog(owner: McpRuntimeOwner | null): boolean {
+    return this.isLiveOwner(owner) && this.hasCatalog && this.phase !== "initializing";
+  }
+
   get projectTrusted(): boolean | undefined {
     return this.state?.projectTrusted ?? this.deferred?.trusted;
   }
@@ -202,6 +217,135 @@ export class HostSession {
   /** The cache that seeded this session, only until live metadata is available. */
   get startupCache(): MetadataCache | null {
     return this.state ? null : (this.initialization?.cache ?? this.deferred?.cache ?? null);
+  }
+
+  private get hasTrackedCatalog(): boolean {
+    return this.state?.toolCatalogs !== undefined || this.deferred !== null;
+  }
+
+  /** Synchronous surface rebuilds may also see newly cached unauthenticated servers. */
+  surfaceCache(config: McpConfig, enabled: boolean): MetadataCache | null {
+    const disk = loadMetadataCache(enabled, config);
+    if (!disk || !this.hasTrackedCatalog) {
+      return disk;
+    }
+    const servers = { ...this.startupCache?.servers };
+    for (const [name, definition] of Object.entries(config.mcpServers)) {
+      const entry = disk.servers[name];
+      if (!entry || servers[name] || this.state?.toolMetadata.has(name) === true) {
+        continue;
+      }
+      if (isSharedCatalog(name, definition, entry)) {
+        servers[name] = entry;
+      }
+    }
+    return Object.freeze({ version: disk.version, servers: Object.freeze(servers) });
+  }
+
+  private catalogConfig(fallback: McpConfig): McpConfig {
+    return this.state?.config ?? fallback;
+  }
+
+  private async diskCandidates(config: McpConfig, disk: MetadataCache) {
+    const prefix = config.settings?.toolPrefix;
+    return Promise.all(
+      Object.entries(config.mcpServers).map(async ([name, definition]) => {
+        const entry = disk.servers[name];
+        if (
+          !entry ||
+          isServerDisabled(definition) ||
+          !this.isNewer(name, entry) ||
+          !isServerCacheValid(entry, definition)
+        ) {
+          return;
+        }
+        if (this.state?.manager.getConnection(name)?.status === "connected") {
+          return "retry" as const;
+        }
+        const permitted = await canAdoptTools(name, definition, entry);
+        if (permitted === undefined) {
+          return "retry" as const;
+        }
+        return permitted ? { name, definition, cachedEntry: entry, prefix } : undefined;
+      }),
+    );
+  }
+
+  /** Retry the same revision when a connection, credentials or config blocked adoption. */
+  async adoptDiskCatalog(
+    fallback: McpConfig,
+  ): Promise<{ changed: boolean; complete: boolean } | undefined> {
+    const owner = this.owner;
+    if (!this.canAdoptCatalog(owner)) {
+      return;
+    }
+    const config = this.catalogConfig(fallback);
+    const disk = loadMetadataCache(true, config);
+    if (!disk) {
+      return { changed: false, complete: true };
+    }
+    const candidates = await this.diskCandidates(config, disk);
+    if (!this.canAdoptCatalog(owner)) {
+      return;
+    }
+    if (this.catalogConfig(fallback) !== config) {
+      return { changed: false, complete: false };
+    }
+    let changed = false;
+    let complete = true;
+    for (const candidate of candidates) {
+      if (candidate === undefined) {
+        continue;
+      }
+      if (candidate === "retry" || !this.canPublish(candidate.name, candidate.definition)) {
+        complete = false;
+        continue;
+      }
+      if (this.isNewer(candidate.name, candidate.cachedEntry)) {
+        this.publishCandidate(candidate, disk.version);
+        changed = true;
+      }
+    }
+    return { changed, complete };
+  }
+
+  private publishCandidate(
+    candidate: {
+      name: string;
+      definition: McpConfig["mcpServers"][string];
+      cachedEntry: MetadataCache["servers"][string];
+      prefix: Parameters<typeof restoreCachedMetadata>[1]["prefix"];
+    },
+    version: number,
+  ): void {
+    if (this.state) {
+      restoreCachedMetadata(this.state, candidate);
+      this.state.promptMetadataLive.delete(candidate.name);
+    } else if (this.deferred) {
+      this.deferred.cache = Object.freeze({
+        version,
+        servers: Object.freeze({
+          ...this.deferred.cache?.servers,
+          [candidate.name]: candidate.cachedEntry,
+        }),
+      });
+    }
+  }
+
+  private canPublish(name: string, definition: McpConfig["mcpServers"][string]): boolean {
+    return (
+      !this.state ||
+      (this.state.config.mcpServers[name] === definition &&
+        !isServerDisabled(definition) &&
+        this.state.manager.getConnection(name)?.status !== "connected")
+    );
+  }
+
+  private isNewer(name: string, entry: MetadataCache["servers"][string]): boolean {
+    if (!this.state) {
+      return fetchedAt(entry) > fetchedAt(this.startupCache?.servers[name]);
+    }
+    return fetchedAt(entry) > (this.state.toolCatalogs?.get(name)?.fetchedAt ?? 0);
   }
 
   /** Why the current session's initialization failed, or null. */

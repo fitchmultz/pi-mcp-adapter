@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type ServerDefinition, type ToolPrefix } from "./types.ts";
 import type { ServerConnection } from "./server-manager.ts";
+import { liveCatalog } from "./connection-discovery.ts";
 import { buildToolMetadata, isUiResourceUri, preserveResolvedToolNames } from "./tool-metadata.ts";
 import {
   computeServerHash,
@@ -57,6 +58,7 @@ export function updateServerMetadata(state: McpExtensionState, serverName: strin
   if (isServerDisabled(definition)) {
     state.staleCachedServers?.delete(serverName);
     state.toolMetadata.delete(serverName);
+    state.toolCatalogs?.delete(serverName);
     state.resourceCounts.delete(serverName);
     state.resourceTemplates.delete(serverName);
     state.promptMetadata.delete(serverName);
@@ -106,6 +108,9 @@ function syncServerInstructions(
 
 const CATALOG_SNAPSHOT_KEYS = [
   "tools",
+  "toolsTtlMs",
+  "toolsCacheScope",
+  "authContextHash",
   "resources",
   "resourceTemplates",
   "prompts",
@@ -149,6 +154,9 @@ function captureConnectionCatalog(connection: ServerConnection): ConnectionCatal
   return {
     connection,
     tools: connection.tools,
+    toolsTtlMs: connection.toolsTtlMs,
+    toolsCacheScope: connection.toolsCacheScope,
+    authContextHash: connection.authContextHash,
     resources: connection.resources,
     resourceTemplates: connection.resourceTemplates,
     prompts: connection.prompts,
@@ -262,6 +270,7 @@ export function applyServerMetadata(
     return cached.skippedCount;
   }
   const { serverName, connection, definition } = input;
+  state.toolCatalogs?.set(serverName, liveCatalog(connection));
   state.staleCachedServers?.delete(serverName);
   const prefix = state.config.settings?.toolPrefix;
 
@@ -587,6 +596,16 @@ function cacheSkills(
   return skills.length > 0 ? skills : undefined;
 }
 
+function cacheToolPolicy(connection: ServerConnection) {
+  const { toolsFetchedAt, toolsTtlMs, toolsCacheScope, authContextHash } = connection;
+  return {
+    ...(toolsFetchedAt !== undefined ? { toolsFetchedAt } : {}),
+    ...(toolsTtlMs !== undefined ? { toolsTtlMs } : {}),
+    ...(toolsCacheScope !== undefined ? { toolsCacheScope } : {}),
+    ...(authContextHash !== undefined ? { authContextHash } : {}),
+  };
+}
+
 function cacheEntry(
   {
     connection,
@@ -625,6 +644,7 @@ function cacheEntry(
 
   const entry: ServerCacheEntry = {
     configHash,
+    ...cacheToolPolicy(connection),
     tools,
     resources,
     resourceTemplates,

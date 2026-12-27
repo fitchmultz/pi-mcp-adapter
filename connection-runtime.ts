@@ -7,6 +7,7 @@ import {
   SdkErrorCode,
 } from "@modelcontextprotocol/client";
 import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
+import type { ToolCatalogSnapshot } from "./connection-catalogs.ts";
 import { clientOperations, type ClientOperation } from "./client-operations.ts";
 import { throwIfAborted } from "./abort.ts";
 
@@ -29,6 +30,10 @@ export function isSdkTransportError(error: unknown): boolean {
 export class ManagedClient extends Client {
   serverName = "";
   oauthProvider: McpOAuthProvider | undefined;
+  observeCatalogVersion?: (meta: unknown, source: "list" | "call") => void;
+  currentToolsEpoch?: () => number;
+  authContext?: () => string | undefined;
+  readonly listSnapshots = new WeakMap<object, ToolCatalogSnapshot & { epoch: number }>();
 
   private record(operation: Promise<unknown>, kind: ClientOperation): void {
     let pending = clientOperations.get(this);
@@ -99,10 +104,11 @@ export class ManagedClient extends Client {
   }
 
   override callTool(...args: Parameters<Client["callTool"]>): ReturnType<Client["callTool"]> {
-    return this.track(
-      (signal) => super.callTool(args[0], { ...args[1], ...(signal ? { signal } : {}) }),
-      args[1]?.signal,
-    );
+    return this.track(async (signal) => {
+      const result = await super.callTool(args[0], { ...args[1], ...(signal ? { signal } : {}) });
+      this.observeCatalogVersion?.(result._meta, "call");
+      return result;
+    }, args[1]?.signal);
   }
 
   override readResource(
@@ -122,10 +128,20 @@ export class ManagedClient extends Client {
   }
 
   override listTools(...args: Parameters<Client["listTools"]>): ReturnType<Client["listTools"]> {
-    return this.track(
-      (signal) => super.listTools(args[0], { ...args[1], ...(signal ? { signal } : {}) }),
-      args[1]?.signal,
-    );
+    return this.track(async (signal) => {
+      const epoch = this.currentToolsEpoch?.() ?? 0;
+      const result = await super.listTools(args[0], { ...args[1], ...(signal ? { signal } : {}) });
+      this.listSnapshots.set(result.tools, {
+        epoch,
+        result,
+        fetchedAt: Date.now(),
+        authContextHash: this.authContext?.(),
+      });
+      if (epoch === this.currentToolsEpoch?.()) {
+        this.observeCatalogVersion?.(result._meta, "list");
+      }
+      return result;
+    }, args[1]?.signal);
   }
 
   override listResources(

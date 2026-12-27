@@ -4,10 +4,45 @@ import {
   type KeybindingHints,
   type Theme,
   type ToolRenderResultOptions,
+  type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Text } from "@earendil-works/pi-tui";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { sanitizeTerminalText } from "./utils.ts";
+import { getServerPrefix, resolveToolPrefix, type McpConfig } from "./types.ts";
+
+const NATIVE_MCP_TOOL_PATTERN = /^mcp__(.+?)__(.+)$/;
+
+function matchesConfiguredPrefix(toolName: string, config: McpConfig): boolean {
+  const globalPrefix = config.settings?.toolPrefix;
+  return Object.entries(config.mcpServers).some(([serverName, def]) => {
+    const prefix = getServerPrefix(serverName, resolveToolPrefix(def, globalPrefix));
+    return (
+      prefix !== "" && toolName.startsWith(`${prefix}_`) && toolName.length > prefix.length + 1
+    );
+  });
+}
+
+export function resolvePreSessionToolRenderers(
+  toolName: string,
+  config: McpConfig,
+): ToolRenderers | undefined {
+  if (toolName === "mcp") {
+    return {
+      renderCall: (args, theme, ctx) =>
+        renderMcpProxyToolCall(asObjectRecord(args) ?? {}, theme, ctx),
+      renderResult: renderMcpToolResult,
+    };
+  }
+  if (NATIVE_MCP_TOOL_PATTERN.test(toolName) || matchesConfiguredPrefix(toolName, config)) {
+    const renderDirectCall = createMcpDirectToolCallRenderer(toolName);
+    return {
+      renderCall: (args, theme, ctx) => renderDirectCall(asObjectRecord(args) ?? {}, theme, ctx),
+      renderResult: renderMcpToolResult,
+    };
+  }
+  return undefined;
+}
 
 type McpToolResultDetails = Record<string, unknown> & { error?: unknown };
 type McpToolContentBlock = AgentToolResult<McpToolResultDetails>["content"][number];

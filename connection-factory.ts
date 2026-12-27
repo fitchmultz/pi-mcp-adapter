@@ -555,6 +555,7 @@ class ConnectionSetup {
       signal,
       isOAuthChallenge: runtime.isOAuthChallenge,
       getAuthError: () => this.authError,
+      authContext: () => this.client.authContext?.(),
     });
     const priorDiscovery = this.recordPriorDiscovery();
     if (priorDiscovery !== undefined) {

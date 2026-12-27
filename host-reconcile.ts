@@ -19,6 +19,7 @@ import {
   syncAllStateSkills,
 } from "./mcp-skills-store.ts";
 import { publishMcpStatusSnapshot } from "./mcp-status.ts";
+import { verifiedCatalogCache } from "./host-catalog.ts";
 import { loadMetadataCache, type MetadataCache } from "./metadata-cache.ts";
 import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpExtensionState } from "./state.ts";
@@ -269,10 +270,10 @@ class SessionReconciler {
   private readonly missingDirectTools: Set<string>;
   private readonly serversToConnect: Array<[string, ServerEntry]> = [];
 
-  constructor(input: ReconcileSessionInput) {
+  constructor(input: ReconcileSessionInput, cache: MetadataCache | null) {
     this.state = input.state;
     this.input = input;
-    this.cache = loadMetadataCache(input.cacheEnabled);
+    this.cache = cache;
     this.missingDirectTools = new Set(
       input.envRaw === "__none__"
         ? []
@@ -513,6 +514,7 @@ class SessionReconciler {
   private clearCachedMetadata(name: string): void {
     this.state.staleCachedServers?.delete(name);
     this.state.toolMetadata.delete(name);
+    this.state.toolCatalogs?.delete(name);
     this.state.resourceCounts.delete(name);
     this.state.promptMetadata.delete(name);
     this.state.promptMetadataLive.delete(name);
@@ -612,7 +614,12 @@ class SessionReconciler {
 }
 
 export async function reconcileSessionState(input: ReconcileSessionInput): Promise<void> {
-  await new SessionReconciler(input).run();
+  const cache = await verifiedCatalogCache(
+    input.nextConfig,
+    loadMetadataCache(input.cacheEnabled, input.nextConfig),
+  );
+  input.owner.throwIfInactive();
+  await new SessionReconciler(input, cache).run();
   reconcileLiveSkillDiscovery(input.state);
   syncAllStateSkills(input.state);
 }
