@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { once } from "node:events";
 import http from "node:http";
+import { Socket } from "node:net";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { materializeUiMessages } from "../ui-message-history.ts";
+import { parseBody } from "../ui-http.ts";
 import { startUiServer, type UiServerOptions, type UiServerHandle } from "../ui-server.ts";
 import { ConsentManager } from "../consent-manager.ts";
 import type { McpServerManager } from "../server-manager.ts";
@@ -1766,6 +1769,30 @@ describe("UiServer", () => {
   });
 
   describe("body parsing", () => {
+    it.each(["close", "end"])(
+      "rejects incomplete HTTP requests and releases listeners on premature %s without an error",
+      async (event) => {
+        const req = new http.IncomingMessage(new Socket());
+        const res = new http.ServerResponse(req);
+        const parsed = parseBody(req, res);
+        const received = once(req, "data");
+        req.push(Buffer.from('{"token":"valid-json"}'));
+        await received;
+
+        const closed = once(req, "close");
+        if (event === "close") {
+          req.destroy();
+        } else {
+          req.push(null);
+        }
+        await closed;
+
+        expect(req.eventNames()).toEqual([]);
+        expect(await parsed).toBeNull();
+        expect(res.statusCode).toBe(400);
+      },
+    );
+
     it("rejects non-JSON body", async () => {
       handle = await startUiServer(createServerOptions());
 
