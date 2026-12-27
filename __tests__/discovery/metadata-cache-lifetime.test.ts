@@ -460,6 +460,51 @@ describe("metadata cache lifetime", () => {
     expect(stored).toEqual({ version: 2, servers: { raw } });
   });
 
+  it("projects matching enabled identities without losing the other raw catalogs on save", async () => {
+    const other = { url: "https://other.example.test/mcp" };
+    const servers = {
+      current: entry(),
+      disabled: entry(),
+      stale: { ...entry(), configHash: computeServerHash(other) },
+      invalid: { ...entry(), tools: "not an array" },
+    };
+    writeFileSync(getMetadataCachePath(), JSON.stringify({ version: 2, servers }));
+    const selected = loadMetadataCache(true, {
+      mcpServers: {
+        current: definition,
+        disabled: { ...definition, disabled: true },
+        stale: definition,
+        invalid: definition,
+      },
+    });
+    assert.ok(selected?.servers.current);
+    expect(Object.keys(selected.servers)).toEqual(["current"]);
+    expect(Object.isFrozen(selected.servers.current.tools)).toBe(true);
+    const next = { ...selected.servers.current, instructions: "changed" };
+    saveMetadataCache({ version: 2, servers: { current: next } });
+    const serialize = vi.spyOn(JSON, "stringify");
+    try {
+      await saveMetadataCacheAsync({
+        version: 2,
+        servers: { current: { ...next, instructions: "again" } },
+      });
+      expect(serialize.mock.calls.map(([value]): unknown => value)).not.toContainEqual(
+        servers.stale,
+      );
+    } finally {
+      serialize.mockRestore();
+    }
+    const persisted: unknown = JSON.parse(readFileSync(getMetadataCachePath(), "utf8"));
+    expect(persisted).toEqual({
+      version: 2,
+      servers: { ...servers, current: { ...next, instructions: "again" } },
+    });
+    const switched = loadMetadataCache(true, { mcpServers: { stale: other } });
+    expect(switched?.servers).toEqual({ stale: servers.stale });
+    expect(Object.isFrozen(switched?.servers.stale?.tools)).toBe(true);
+    expect(loadMetadataCache()?.servers.disabled).toEqual(servers.disabled);
+  });
+
   it("reuses unchanged frozen server entries without reparsing the whole cache on save and supports async saves", async () => {
     const unchanged = entry(Date.now() - 1000);
     const updatedV1 = entry(Date.now() - week);
@@ -532,6 +577,16 @@ describe("metadata cache lifetime", () => {
       flushMetadataCache(state);
       expect(statSync(cachePath, { bigint: true }).ino).toBe(firstInode);
       expect(loadMetadataCache()?.servers.demo?.cachedAt).toBe(firstCachedAt);
+
+      // Same-turn background notifications collapse; explicit shutdown still drains immediately.
+      connection.tools = [{ name: "temporary", inputSchema: { type: "object" } }];
+      updateMetadataCache(state, "demo", { coalesce: true });
+      connection.tools = [{ name: "last", inputSchema: { type: "object" } }];
+      updateMetadataCache(state, "demo", { coalesce: true });
+      expect(statSync(cachePath, { bigint: true }).ino).toBe(firstInode);
+      await Promise.resolve();
+      expect(loadMetadataCache()?.servers.demo?.tools[0]?.name).toBe("last");
+      updateMetadataCache(state, "demo", { coalesce: true });
 
       // Replacing connection tools invalidates the saved snapshot and flushes to disk.
       connection.tools = [{ name: "pong", inputSchema: { type: "object" } }];

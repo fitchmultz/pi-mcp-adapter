@@ -95,6 +95,23 @@ describe("MCP catalog registration", () => {
     expect(definition(h, "mcp__other__search").exposure).toBe("deferred");
   });
 
+  it("isolates published parameter and result schemas from mutable catalog descriptors", async () => {
+    const h = await host();
+    const loader = createToolLoader(h.api, { getState: () => null, getInitPromise: () => null });
+    const entries = cache();
+    const inputSchema = structuredClone(schema);
+    const outputSchema = { type: "object" as const, properties: { count: { type: "number" } } };
+    requireEntry(entries, "other").tools = [{ name: "search", inputSchema, outputSchema }];
+    loader.sync(config, entries);
+    inputSchema.properties.query.enum.push("third");
+    outputSchema.properties.count.type = "string";
+    const published = definition(h, "mcp__other__search");
+    expect(published.parameters).toEqual(schema);
+    expect(published.outputSchema).toMatchObject({
+      properties: { structuredContent: { properties: { count: { type: "number" } } } },
+    });
+  });
+
   it("serializes guarded calls at the public execution boundary", async () => {
     const guardedHost = await host();
     const guarded = createToolLoader(guardedHost.api, {

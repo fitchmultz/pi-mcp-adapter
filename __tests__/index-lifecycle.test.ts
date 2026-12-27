@@ -7,6 +7,19 @@ import type { McpAdapterOptions, McpConfig, ToolMetadata } from "../types.ts";
 import { startUiServer } from "../ui-server.ts";
 import type { McpExtensionState } from "../state.ts";
 import type * as Init from "../init-catalog.ts";
+import type * as HostCatalog from "../host-catalog.ts";
+
+// These fixtures supply a live initialization promise regardless of configured lifecycle.
+vi.mock("../host-catalog.ts", async (original) => {
+  const catalog = await original<typeof HostCatalog>();
+  return {
+    ...catalog,
+    startupMode: (...args: Parameters<typeof HostCatalog.startupMode>) => ({
+      ...catalog.startupMode(...args),
+      deferred: false,
+    }),
+  };
+});
 import type * as OAuth from "../mcp-oauth-runtime.ts";
 import type * as Config from "../config.ts";
 import type * as Cache from "../metadata-cache.ts";

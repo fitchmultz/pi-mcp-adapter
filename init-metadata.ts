@@ -353,10 +353,26 @@ export class MetadataCacheUpdates {
   private lastSavedDiskRevision: string | undefined;
   private existing: MetadataCache | null | undefined;
   private inFlightSave: Promise<void> | undefined;
+  private scheduled = false;
+
+  schedule(state: Readonly<McpExtensionState>): void {
+    if (this.scheduled) {
+      return;
+    }
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.scheduled = false;
+      try {
+        this.save(state);
+      } catch (error) {
+        logger.warn(`MCP: metadata cache update failed: ${String(error)}`);
+      }
+    });
+  }
 
   getExisting(state: Readonly<McpExtensionState>): MetadataCache | null {
     if (this.existing === undefined) {
-      this.existing = loadMetadataCache(state.metadataCacheEnabled);
+      this.existing = loadMetadataCache(state.metadataCacheEnabled, state.config);
     }
     return this.existing;
   }
@@ -530,7 +546,8 @@ export function collectMetadataCacheUpdate(
 
   const exposeSkillsGlobal = state.config.settings?.exposeSkills !== false;
   const configHash = computeServerHash(definition);
-  const existingEntry = updates.getExisting(state)?.servers[serverName];
+  const existingEntry =
+    updates.entries.get(serverName) ?? updates.getExisting(state)?.servers[serverName];
 
   updates.entries.set(
     serverName,
@@ -626,11 +643,15 @@ function cacheEntry(
 export function updateMetadataCache(
   state: McpExtensionState,
   serverName: string,
-  options: { preserveEmptyResources?: boolean } = {},
+  options: { preserveEmptyResources?: boolean; coalesce?: boolean } = {},
 ): void {
   const updates = getMetadataCacheUpdates(state);
   collectMetadataCacheUpdate(state, serverName, updates, options);
-  updates.save(state);
+  if (options.coalesce === true) {
+    updates.schedule(state);
+  } else {
+    updates.save(state);
+  }
 }
 
 export function notifyToolMetadataUpdated(

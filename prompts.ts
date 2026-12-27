@@ -5,14 +5,10 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { GetPromptResult } from "@modelcontextprotocol/client";
 import type { McpExtensionState } from "./state.ts";
-import { isServerDisabled, type McpConfig, type PromptMetadata } from "./types.ts";
-import {
-  isServerCacheUsable,
-  loadMetadataCache,
-  reconstructPromptMetadata,
-} from "./metadata-cache.ts";
+import { isServerDisabled, type PromptMetadata } from "./types.ts";
+import { buildCommandDescription } from "./prompt-catalog.ts";
+export { resolveCachedPrompts } from "./prompt-catalog.ts";
 import { logger } from "./logger.ts";
-import { truncateAtWord } from "./utils.ts";
 import type { PreparedMcpConnection } from "./proxy-connection.ts";
 import { parsePromptArgs, resolvePromptArgs } from "./prompt-args.ts";
 import { formatPromptContent } from "./prompt-content.ts";
@@ -21,38 +17,6 @@ import { createPromptArgumentCompleter } from "./prompt-completions.ts";
 export { parsePromptArgs, resolvePromptArgs, type ResolvedPromptArgs } from "./prompt-args.ts";
 export { formatPromptContent, formatPromptResult } from "./prompt-content.ts";
 
-/**
- * Resolve prompt metadata for slash-command registration at extension load
- * time. Like typed tool registration, reads the persistent metadata cache so
- * commands are available before any server connects.
- */
-export function resolveCachedPrompts(
-  config: McpConfig,
-  cache = loadMetadataCache(),
-): PromptMetadata[] {
-  if (!cache) {
-    return [];
-  }
-
-  const prefix = config.settings?.toolPrefix;
-  const specs: PromptMetadata[] = [];
-
-  for (const [serverName, entry] of Object.entries(cache.servers)) {
-    const definition = config.mcpServers[serverName];
-    if (!definition || entry.prompts === undefined || !isServerCacheUsable(entry, definition)) {
-      continue;
-    }
-    specs.push(...reconstructPromptMetadata(serverName, entry.prompts, prefix, definition));
-  }
-
-  return specs;
-}
-
-/**
- * Build the pi command definition for a single MCP prompt. Registered once
- * per prompt at extension load time from the metadata cache; the same
- * factory is reused by tests to invoke the handler without a running pi.
- */
 function resolveActivePromptTarget(
   state: McpExtensionState,
   metadata: PromptMetadata,
@@ -242,14 +206,4 @@ function findLivePromptMetadata(
   originalName: string,
 ): PromptMetadata | undefined {
   return state.promptMetadata.get(serverName)?.find((p) => p.originalName === originalName);
-}
-
-function buildCommandDescription(metadata: PromptMetadata): string {
-  const fallback = `MCP prompt from ${metadata.serverName}`;
-  const base = metadata.description !== "" ? metadata.description : metadata.title;
-  const description = truncateAtWord(
-    `MCP: ${base === undefined || base === "" ? fallback : base}`,
-    120,
-  );
-  return description !== "" ? description : fallback;
 }

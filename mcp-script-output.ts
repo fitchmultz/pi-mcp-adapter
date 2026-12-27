@@ -1,6 +1,7 @@
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { Type, type Static, type TUnsafe } from "typebox";
+import { snapshotSchema } from "./metadata-freeze.ts";
 import { toolErrorOverride } from "./error-signal.ts";
 import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
 import type { ProxyToolResult } from "./proxy-result.ts";
@@ -152,10 +153,30 @@ function relocateSchema(schema: unknown, scope: RelocateScope): unknown {
   return Object.fromEntries(entries);
 }
 
-function relocateRootSchema(schema: Record<string, unknown>): {
+function needsRelocation(schema: unknown): boolean {
+  const record = asObjectRecord(schema);
+  if (!record) {
+    return false;
+  }
+  for (const key in record) {
+    if (
+      Object.hasOwn(record, key) &&
+      (key === "$id" || key === "$ref" || key === "$dynamicRef" || needsRelocation(record[key]))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function relocateRootSchema(source: Record<string, unknown>): {
   readonly hoistedId: string | undefined;
   readonly structuredContent: unknown;
 } {
+  const schema = snapshotSchema(source);
+  if (!needsRelocation(schema)) {
+    return { hoistedId: undefined, structuredContent: schema };
+  }
   let hoistedId: string | undefined;
   let rootDoc = DEFAULT_ROOT_BASE;
   let rootAnchor: string | undefined;

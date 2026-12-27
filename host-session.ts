@@ -8,6 +8,66 @@ import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpConfig } from "./types.ts";
 import { getServerDefaultCwd, type MetadataCache } from "./metadata-cache.ts";
 
+/** Hooks passed into `reconcileSessionState` without creating a static import cycle. */
+export interface ReconcileRetryHooks {
+  readonly interruptedServers: ReadonlyMap<string, boolean>;
+  readonly onReconcileInterrupted: (name: string, wasConnected: boolean) => void;
+  readonly onSurfaceChanged: () => void;
+}
+
+/** Coordinates serialized live session reconciliation and interrupted-close retries. */
+export class HostReconcileCoordinator {
+  private queue: Promise<void> = Promise.resolve();
+  private pendingRetry = false;
+  private readonly interruptedServers = new Map<string, boolean>();
+
+  get retryPending(): boolean {
+    return this.pendingRetry;
+  }
+
+  reset(): void {
+    this.pendingRetry = false;
+    this.interruptedServers.clear();
+  }
+
+  enqueue(task: () => Promise<void>): Promise<void> {
+    const next = this.queue.then(task, task);
+    this.queue = next.catch(() => {
+      // Keep the reconcile queue alive after an individual reconciliation failure.
+    });
+    return next;
+  }
+
+  async execute(
+    runReconcile: (hooks: ReconcileRetryHooks) => Promise<void>,
+    onSurfaceChanged: () => void,
+    isStillCurrent: () => boolean,
+  ): Promise<void> {
+    if (!isStillCurrent()) {
+      return;
+    }
+    try {
+      await runReconcile({
+        interruptedServers: this.interruptedServers,
+        onReconcileInterrupted: (name, wasConnected) => {
+          const prior = this.interruptedServers.get(name) === true;
+          this.interruptedServers.set(name, prior || wasConnected);
+        },
+        onSurfaceChanged: () => {
+          this.pendingRetry = false;
+          this.interruptedServers.clear();
+          onSurfaceChanged();
+        },
+      });
+    } catch (error) {
+      if (isStillCurrent()) {
+        this.pendingRetry = true;
+      }
+      throw error;
+    }
+  }
+}
+
 const INIT_WAIT_TIMEOUT_MS = 30_000;
 const INIT_WAIT_TIMED_OUT = Symbol("init-wait-timed-out");
 

@@ -23,7 +23,8 @@ import {
   loadMetadataCache,
   type MetadataCache,
 } from "./metadata-cache.ts";
-import { createPromptCommand, resolveCachedPrompts } from "./prompts.ts";
+import type * as Prompts from "./prompts.ts";
+import { buildCommandDescription, resolveCachedPrompts } from "./prompt-catalog.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
   createMcpDirectToolCallRenderer,
@@ -185,7 +186,7 @@ function matchesUnprefixedCachedTool(
   if (unprefixedServers.length === 0) {
     return false;
   }
-  const cache = loadMetadataCache(cacheEnabled);
+  const cache = loadMetadataCache(cacheEnabled, config);
   if (!cache) {
     return false;
   }
@@ -272,7 +273,7 @@ export class HostPromptRegistry {
 
   syncFromState(config: McpConfig, cacheEnabled: boolean): void {
     const state = this.getState();
-    const cached = resolveCachedPrompts(config, loadMetadataCache(cacheEnabled));
+    const cached = resolveCachedPrompts(config, loadMetadataCache(cacheEnabled, config));
     if (!state) {
       this.syncSpecs(cached);
       return;
@@ -304,18 +305,26 @@ export class HostPromptRegistry {
     }
     for (const [commandName, spec] of nextActive) {
       this.active.set(commandName, spec);
-      const command = createPromptCommand(this.pi, this.getState, spec, () =>
-        this.active.get(commandName),
-      );
-      if (this.registeredDescriptions.get(commandName) !== command.description) {
+      const description = buildCommandDescription(spec);
+      if (this.registeredDescriptions.get(commandName) !== description) {
+        let command: ReturnType<typeof Prompts.createPromptCommand> | undefined;
+        const loadCommand = async () => {
+          const { createPromptCommand } = await import("./prompts.ts");
+          command ??= createPromptCommand(this.pi, this.getState, spec, () =>
+            this.active.get(commandName),
+          );
+          return command;
+        };
         this.pi.registerCommand(commandName, {
-          ...command,
+          description,
+          getArgumentCompletions: async (prefix) =>
+            (await loadCommand()).getArgumentCompletions?.(prefix) ?? null,
           handler: async (args, ctx) => {
             await this.syncWorkingDirectory(ctx);
-            await command.handler(args, ctx);
+            await (await loadCommand()).handler(args, ctx);
           },
         });
-        this.registeredDescriptions.set(commandName, command.description);
+        this.registeredDescriptions.set(commandName, description);
       }
     }
   }

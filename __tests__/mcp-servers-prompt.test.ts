@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -12,6 +12,19 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type * as Init from "../init-catalog.ts";
+import type * as HostCatalog from "../host-catalog.ts";
+
+// These fixtures supply a live initialization promise regardless of configured lifecycle.
+vi.mock("../host-catalog.ts", async (original) => {
+  const catalog = await original<typeof HostCatalog>();
+  return {
+    ...catalog,
+    startupMode: (...args: Parameters<typeof HostCatalog.startupMode>) => ({
+      ...catalog.startupMode(...args),
+      deferred: false,
+    }),
+  };
+});
 import type * as MetadataCacheModule from "../metadata-cache.ts";
 import {
   MAX_CODEMODE_SUMMARY_CHARS,
@@ -739,15 +752,23 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       resources: [],
       tools: [{ name: "search", description: "Search docs", inputSchema: { type: "object" } }],
     };
-    Object.freeze(docsEntry);
-    const cache: MetadataCacheModule.MetadataCache = {
-      version: 2,
-      servers: { docs: docsEntry },
-    };
+    // A shallow freeze cannot establish ownership of the nested descriptors. Use the
+    // real cache boundary so both startup phases read the same immutable projection.
+    const directory = await mkdtemp(join(tmpdir(), "pi-mcp-cached-start-"));
+    vi.stubEnv("PI_CODING_AGENT_DIR", directory);
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      mocks.loadMetadataCache.mockReset();
+      await rm(directory, { recursive: true, force: true });
+    });
+    const disk = await vi.importActual<typeof MetadataCacheModule>("../metadata-cache.ts");
+    expect(disk.saveMetadataCache({ version: 2, servers: { docs: docsEntry } })).toBe("saved");
+    const entry = disk.loadMetadataCache(true, config)?.servers.docs;
+    assert.ok(entry);
     const state = createTestState({ config });
-    state.toolMetadata.set("docs", reconstructToolMetadata("docs", docsEntry, undefined, docs));
+    state.toolMetadata.set("docs", reconstructToolMetadata("docs", entry, undefined, docs));
     const init = Promise.withResolvers<typeof state>();
-    mocks.loadMetadataCache.mockReturnValue(cache);
+    mocks.loadMetadataCache.mockImplementation(disk.loadMetadataCache);
     mocks.initializeMcp.mockReturnValue(init.promise);
 
     const host = await createTestExtensionContext("builtin", createMcpAdapter({ config }));
@@ -759,8 +780,10 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       // completeHostInitialization must skip the duplicate syncTools() pass.
       const loadCacheCallsBeforeSettle = mocks.loadMetadataCache.mock.calls.length;
       const getAllToolsSpy = vi.spyOn(host.api, "getAllTools");
+      const settled = Promise.withResolvers<undefined>();
+      mocks.updateStatusBar.mockImplementationOnce(() => settled.resolve(undefined));
       init.resolve(state);
-      await delay(20);
+      await settled.promise;
       expect(getAllToolsSpy).not.toHaveBeenCalled();
       // Only syncPrompts reads cache; syncTools did not run again.
       expect(

@@ -1,8 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Compile } from "typebox/compile";
-import { lazyConnect } from "./init-status.ts";
-import { hasAnyPendingAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { McpExtensionState } from "./state.ts";
 import { getDeferredBranch, getDeferredEntry, type createToolLoader } from "./tool-loader.ts";
 import type { McpConfig } from "./types.ts";
@@ -50,6 +48,7 @@ async function recoverConnections(
   const connected = servers.some(
     (server) => live.manager.getConnection(server)?.status === "connected",
   );
+  const { lazyConnect } = await import("./init-catalog.ts");
   await Promise.all(servers.map((server) => lazyConnect(live, server, signal)));
   live.owner.throwIfInactive();
   return connected;
@@ -311,9 +310,9 @@ export class WorkingSessionCoordinator {
     this.restoredActiveOwners.clear();
   }
 
-  collectBlockers(state: McpExtensionState | null, oauthRuntime: McpOAuthRuntime | null): string[] {
+  collectBlockers(state: McpExtensionState | null, authPending: boolean): string[] {
     const blockers: string[] = [];
-    if (oauthRuntime && hasAnyPendingAuth(oauthRuntime)) {
+    if (authPending) {
       blockers.push("MCP OAuth authentication is in progress");
     }
     if (state) {

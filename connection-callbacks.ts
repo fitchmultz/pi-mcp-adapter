@@ -37,21 +37,24 @@ const LOGGING_MESSAGE_PARAMS_SCHEMA = {
 
 function buildPublishedCatalogPatch(
   catalogs: ConnectionCatalogs,
+  connection: ServerConnection,
 ): Partial<ServerConnection> | null {
   const patch: Partial<ServerConnection> = {};
-  const tools = catalogs.tools();
+  const tools = catalogs.tools(connection.tools);
   if (tools !== undefined) {
     patch.tools = tools;
   }
-  const resources = catalogs.resources();
+  const resources = catalogs.resources(connection.resources);
   if (resources !== undefined) {
     patch.resources = resources;
   }
-  const resourceTemplates = catalogs.resourceTemplates();
+  const resourceTemplates = catalogs.resourceTemplates(connection.resourceTemplates);
   if (resourceTemplates !== undefined) {
     patch.resourceTemplates = resourceTemplates;
   }
-  const prompts = catalogs.prompts();
+  const prompts = catalogs.prompts(
+    connection.promptDiscoveryFailed === true ? undefined : connection.prompts,
+  );
   if (prompts !== undefined) {
     patch.prompts = prompts;
     patch.promptDiscoveryFailed = false;
@@ -98,7 +101,7 @@ export class ConnectionCallbacks {
     if (!catalogs) {
       return;
     }
-    const patch = buildPublishedCatalogPatch(catalogs);
+    const patch = buildPublishedCatalogPatch(catalogs, connection);
     if (patch) {
       Object.assign(connection, patch);
     }

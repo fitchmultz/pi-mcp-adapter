@@ -9,6 +9,8 @@ import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type * as Config from "../config.ts";
 import type * as HostLiveToggle from "../host-live-toggle.ts";
 import type * as Init from "../init-catalog.ts";
+import type * as HostCatalog from "../host-catalog.ts";
+
 import { createTestState } from "./test-state.ts";
 import { createLifecycleHost } from "./fixtures/extension-lifecycle.ts";
 
@@ -68,9 +70,20 @@ function extractNodePackageName(url: string): string | undefined {
 describe("lazy startup boundary (M4)", () => {
   beforeEach(() => {
     vi.resetModules();
+    vi.doMock("../host-catalog.ts", async (original) => {
+      const catalog = await original<typeof HostCatalog>();
+      return {
+        ...catalog,
+        startupMode: (...args: Parameters<typeof HostCatalog.startupMode>) => ({
+          ...catalog.startupMode(...args),
+          deferred: false,
+        }),
+      };
+    });
   });
 
   afterEach(() => {
+    vi.doUnmock("../host-catalog.ts");
     vi.doUnmock("../host-gateway.ts");
     vi.doUnmock("../host-live-toggle.ts");
     vi.doUnmock("../init-catalog.ts");
@@ -171,33 +184,47 @@ describe("lazy startup boundary (M4)", () => {
     );
   }, 15_000);
 
-  it("warms the gateway after session_start without waiting for it", async () => {
+  it("defers revision pinning until after startup settles", async () => {
+    vi.doUnmock("../host-catalog.ts");
     const gatewayGate = Promise.withResolvers<undefined>();
-    const gatewayStarted = vi.fn<() => void>();
-    const commandsStarted = vi.fn<() => void>();
-    vi.doMock("../host-gateway.ts", async (importOriginal) => {
-      gatewayStarted();
-      await gatewayGate.promise;
-      return importOriginal();
-    });
-    vi.doMock("../commands.ts", async (importOriginal) => {
-      commandsStarted();
-      return importOriginal();
-    });
-
+    const loaded = vi.fn<(name: string) => void>();
+    const modules = [
+      "../host-gateway.ts",
+      "../commands.ts",
+      "../host-reconcile.ts",
+      "../prompt-tools.ts",
+      "../prompts.ts",
+      "../mcp-skills-reload.ts",
+      "../init-catalog.ts",
+      "../mcp-skills-store.ts",
+      "../host-state-cleanup.ts",
+      "../mcp-oauth-runtime.ts",
+    ];
+    for (const path of modules) {
+      vi.doMock(path, async (original) => {
+        loaded(path);
+        if (path === "../host-gateway.ts") {
+          await gatewayGate.promise;
+        }
+        return original();
+      });
+    }
     const { createMcpAdapter } = await import("../index.ts");
     const host = await createLifecycleHost();
     try {
       createMcpAdapter({ config: { mcpServers: {} } })(host.api);
       await host.handlers.get("session_start")({}, { cwd: "/workspace" });
-      await expect.poll(() => gatewayStarted.mock.calls.length).toBe(1);
-      await expect.poll(() => commandsStarted.mock.calls.length).toBe(1);
+      expect(loaded).not.toHaveBeenCalled();
+      await expect
+        .poll(() => loaded.mock.calls.flat(), { timeout: 4000 })
+        .toEqual(expect.arrayContaining(modules));
     } finally {
       gatewayGate.resolve(undefined);
-      if (gatewayStarted.mock.calls.length > 0) {
-        await import("../host-gateway.ts");
-      }
+      await import("../host-gateway.ts");
       await host.dispose();
+      for (const path of modules) {
+        vi.doUnmock(path);
+      }
     }
   });
 

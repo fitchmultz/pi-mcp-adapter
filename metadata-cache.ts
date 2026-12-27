@@ -47,6 +47,7 @@ import {
   serializeSkills,
   serializeTools,
 } from "./metadata-cache-format.ts";
+import { freezeMetadata } from "./metadata-freeze.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import {
   interpolateEnvRecord,
@@ -62,10 +63,11 @@ type RawCacheEnvelope = { version: number; servers: Record<string, unknown> };
 interface CacheSnapshot {
   path: string;
   revision: string;
-  cache: MetadataCache | null;
   rawEnvelope: RawCacheEnvelope | null;
 }
 let snapshot: CacheSnapshot | undefined;
+// Only private JSON.parse results enter this map. Caller-owned descriptors can mutate.
+const serializedEntries = new WeakMap<object, string>();
 const validatedFrozenEntries = new WeakSet<object>();
 const toolProjections = new WeakMap<ServerCacheEntry, { key: string; metadata: ToolMetadata[] }>();
 
@@ -73,52 +75,32 @@ function cacheRevision(statInfo: BigIntStats): string {
   return `${statInfo.dev}:${statInfo.ino}:${statInfo.size}:${statInfo.mtimeNs}:${statInfo.ctimeNs}`;
 }
 
-function freezeMetadata(value: unknown): boolean {
-  const record = asObjectRecord(value);
-  if (!record) {
-    // A valid JSON number such as 1e999 can still overflow in JavaScript.
-    return typeof value !== "number" || Number.isFinite(value);
-  }
-  if (Object.isFrozen(record)) {
-    return true;
-  }
-  if (Array.isArray(record)) {
-    for (const child of record) {
-      if (!freezeMetadata(child)) {
-        return false;
-      }
-    }
-  } else {
-    for (const key in record) {
-      if (Object.hasOwn(record, key) && !freezeMetadata(record[key])) {
-        return false;
-      }
-    }
-  }
-  Object.freeze(record);
-  return true;
+function isFrozenCacheEntry(entry: unknown): entry is ServerCacheEntry {
+  return typeof entry === "object" && entry !== null && validatedFrozenEntries.has(entry);
 }
 
 function isValidatedCacheEntry(entry: unknown): entry is ServerCacheEntry {
+  return isFrozenCacheEntry(entry) || isCacheEntry(entry);
+}
+
+function matchesConfiguredServer(config: McpConfig, name: string, entry: unknown): boolean {
+  const definition = config.mcpServers[name];
+  const hashValue = asObjectRecord(entry)?.configHash;
   return (
-    (typeof entry === "object" && entry !== null && validatedFrozenEntries.has(entry)) ||
-    isCacheEntry(entry)
+    definition !== undefined &&
+    !isServerDisabled(definition) &&
+    typeof hashValue === "string" &&
+    matchesServerHash(hashValue, definition)
   );
 }
 
-function projectFrozenEnvelope(
-  envelope: RawCacheEnvelope,
-  existingFrozen?: Readonly<Record<string, ServerCacheEntry>>,
-  validate = isValidatedCacheEntry,
-): MetadataCache {
+function projectFrozenEnvelope(envelope: RawCacheEnvelope, config?: McpConfig): MetadataCache {
   const servers: Array<[string, ServerCacheEntry]> = [];
   for (const [name, entry] of Object.entries(envelope.servers)) {
-    const reused = existingFrozen?.[name];
-    if (reused !== undefined && reused === entry) {
-      servers.push([name, reused]);
+    if (config && !matchesConfiguredServer(config, name, entry)) {
       continue;
     }
-    if (validate(entry) && freezeMetadata(entry)) {
+    if (isFrozenCacheEntry(entry) || (isParsedCacheEntry(entry) && freezeMetadata(entry))) {
       validatedFrozenEntries.add(entry);
       servers.push([name, entry]);
     }
@@ -150,7 +132,7 @@ export function getMetadataCacheDiskRevision(): string | undefined {
   }
 }
 
-export function loadMetadataCache(enabled = true): MetadataCache | null {
+export function loadMetadataCache(enabled = true, config?: McpConfig): MetadataCache | null {
   if (!enabled) {
     return null;
   }
@@ -158,17 +140,15 @@ export function loadMetadataCache(enabled = true): MetadataCache | null {
   try {
     const revision = cacheRevision(statSync(cachePath, { bigint: true }));
     if (snapshot?.path === cachePath && snapshot.revision === revision) {
-      return snapshot.cache;
+      return snapshot.rawEnvelope ? projectFrozenEnvelope(snapshot.rawEnvelope, config) : null;
     }
     const raw: unknown = JSON.parse(readFileSync(cachePath, "utf-8"));
     const rawEnvelope = readCacheEnvelope(raw);
-    const cache = rawEnvelope
-      ? projectFrozenEnvelope(rawEnvelope, undefined, isParsedCacheEntry)
-      : null;
+    const cache = rawEnvelope ? projectFrozenEnvelope(rawEnvelope, config) : null;
     // A concurrent rename must not associate the old bytes with the new file's revision.
     snapshot =
       cacheRevision(statSync(cachePath, { bigint: true })) === revision
-        ? { path: cachePath, revision, cache, rawEnvelope }
+        ? { path: cachePath, revision, rawEnvelope }
         : undefined;
     return cache;
   } catch {
@@ -180,43 +160,33 @@ export function loadMetadataCache(enabled = true): MetadataCache | null {
 interface ExistingCacheForSave {
   revision: string;
   envelope: RawCacheEnvelope;
-  cachedServers: Readonly<Record<string, ServerCacheEntry>> | undefined;
 }
 
 interface CacheWritePlan {
   serialized: string;
-  cache: MetadataCache;
   rawEnvelope: RawCacheEnvelope;
 }
 
-function isCacheWriteNoOp(options: {
-  cachePath: string;
-  existing: ExistingCacheForSave | undefined;
-  incoming: MetadataCache["servers"];
-  pruned: boolean;
-  now: number;
-}): boolean {
-  const { cachePath, existing, incoming, pruned, now } = options;
-  const existingServers = existing?.envelope.servers;
-  if (
-    pruned ||
-    existing?.envelope.version !== CACHE_VERSION ||
-    !existingServers ||
-    !Object.entries(incoming).every(([name, entry]) =>
-      matchesFreshEntry(existingServers[name], entry, now),
-    )
-  ) {
-    return false;
+function serializeEntry(entry: unknown): string {
+  if (entry === null || typeof entry !== "object") {
+    return JSON.stringify(entry);
   }
-  if (snapshot?.path !== cachePath || snapshot.revision !== existing.revision) {
-    snapshot = {
-      path: cachePath,
-      revision: existing.revision,
-      cache: projectFrozenEnvelope(existing.envelope, existing.cachedServers),
-      rawEnvelope: existing.envelope,
-    };
+  let serialized = serializedEntries.get(entry);
+  if (serialized === undefined) {
+    serialized = JSON.stringify(entry);
+    serializedEntries.set(entry, serialized);
   }
-  return true;
+  return serialized;
+}
+
+// Serialize once and retain a private JSON-normalized snapshot, never the caller's object.
+function snapshotIncomingEntry(entry: ServerCacheEntry): unknown {
+  const serialized = JSON.stringify(entry);
+  const copy: unknown = JSON.parse(serialized);
+  if (typeof copy === "object" && copy !== null) {
+    serializedEntries.set(copy, serialized);
+  }
+  return copy;
 }
 
 function prepareCacheWritePlan(options: {
@@ -234,19 +204,28 @@ function prepareCacheWritePlan(options: {
     selectedServers,
     now,
   });
-  if (isCacheWriteNoOp({ cachePath, existing, incoming, pruned, now })) {
+  if (
+    existing &&
+    !pruned &&
+    Object.entries(incoming).every(([name, entry]) =>
+      matchesFreshEntry(existingServers[name], entry, now),
+    )
+  ) {
+    snapshot = { path: cachePath, revision: existing.revision, rawEnvelope: existing.envelope };
     return undefined;
   }
-  const nextRawServers: Record<string, unknown> = { ...servers };
-  for (const [name, incomingEntry] of Object.entries(incoming)) {
-    // Clone only updated incoming entries so caller objects stay unfrozen and JSON-normalized.
-    nextRawServers[name] = JSON.parse(JSON.stringify(incomingEntry));
+  for (const [name, entry] of Object.entries(incoming)) {
+    if (entry === existingServers[name] && validatedFrozenEntries.has(entry)) {
+      continue;
+    }
+    servers[name] = snapshotIncomingEntry(entry);
   }
-  const rawEnvelope: RawCacheEnvelope = { version: CACHE_VERSION, servers: nextRawServers };
+  const members = Object.entries(servers).map(
+    ([name, entry]) => `${JSON.stringify(name)}:${serializeEntry(entry)}`,
+  );
   return {
-    serialized: JSON.stringify(rawEnvelope),
-    cache: projectFrozenEnvelope(rawEnvelope, existing?.cachedServers),
-    rawEnvelope,
+    serialized: `{"version":${CACHE_VERSION},"servers":{${members.join(",")}}}`,
+    rawEnvelope: { version: CACHE_VERSION, servers },
   };
 }
 
@@ -355,10 +334,11 @@ function mergeCacheServers(options: {
   const protectedServers = new Set([...selectedServers, ...Object.keys(incoming)]);
   let pruned = false;
   for (const [name, entry] of Object.entries(servers)) {
-    if (protectedServers.has(name) || !isValidatedCacheEntry(entry)) {
+    if (protectedServers.has(name)) {
       continue;
     }
-    if (entry.cachedAt > now) {
+    const cachedAt = asObjectRecord(entry)?.cachedAt;
+    if (typeof cachedAt === "number" && cachedAt > now && isValidatedCacheEntry(entry)) {
       delete servers[name];
       pruned = true;
     }
@@ -367,12 +347,20 @@ function mergeCacheServers(options: {
 }
 
 function matchesFreshEntry(existing: unknown, incoming: ServerCacheEntry, now: number): boolean {
-  if (!isValidatedCacheEntry(existing) || existing.cachedAt > now) {
+  const record = asObjectRecord(existing);
+  if (
+    !record ||
+    record.configHash !== incoming.configHash ||
+    record.instructions !== incoming.instructions ||
+    !isValidatedCacheEntry(existing) ||
+    existing.cachedAt > now
+  ) {
     return false;
   }
   return (
     now - existing.cachedAt <= CACHE_MAX_AGE_MS / 2 &&
-    isDeepStrictEqual(existing, { ...incoming, cachedAt: existing.cachedAt })
+    (existing === incoming ||
+      isDeepStrictEqual(existing, { ...incoming, cachedAt: existing.cachedAt }))
   );
 }
 
@@ -393,12 +381,7 @@ function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
     }
     // Read the renamed file's own revision even if another writer replaces the path.
     const revision = cacheRevision(fstatSync(fd, { bigint: true }));
-    snapshot = {
-      path: cachePath,
-      revision,
-      cache: plan.cache,
-      rawEnvelope: plan.rawEnvelope,
-    };
+    snapshot = { path: cachePath, revision, rawEnvelope: plan.rawEnvelope };
     return revision;
   } finally {
     closeSync(fd);
@@ -421,12 +404,7 @@ async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan):
       throw error;
     }
     const revision = cacheRevision(await handle.stat({ bigint: true }));
-    snapshot = {
-      path: cachePath,
-      revision,
-      cache: plan.cache,
-      rawEnvelope: plan.rawEnvelope,
-    };
+    snapshot = { path: cachePath, revision, rawEnvelope: plan.rawEnvelope };
     return revision;
   } finally {
     await handle.close();
@@ -687,7 +665,7 @@ export function isServerCacheUsable(entry: unknown, definition: ServerEntry): bo
 
 function existingFromSnapshot(path: string, revision: string): ExistingCacheForSave | undefined {
   return snapshot?.path === path && snapshot.revision === revision && snapshot.rawEnvelope
-    ? { revision, envelope: snapshot.rawEnvelope, cachedServers: snapshot.cache?.servers }
+    ? { revision, envelope: snapshot.rawEnvelope }
     : undefined;
 }
 
@@ -699,7 +677,7 @@ function readCacheForSave(path: string): ExistingCacheForSave | undefined {
       return cached;
     }
     const envelope = readCacheEnvelope(JSON.parse(readFileSync(path, "utf-8")));
-    return envelope ? { revision, envelope, cachedServers: undefined } : undefined;
+    return envelope ? { revision, envelope } : undefined;
   } catch {
     return undefined;
   }
@@ -713,7 +691,7 @@ async function readCacheForSaveAsync(path: string): Promise<ExistingCacheForSave
       return cached;
     }
     const envelope = readCacheEnvelope(JSON.parse(await readFile(path, "utf-8")));
-    return envelope ? { revision, envelope, cachedServers: undefined } : undefined;
+    return envelope ? { revision, envelope } : undefined;
   } catch {
     return undefined;
   }
@@ -820,7 +798,7 @@ export function reconstructToolMetadata(
     definition.disabled,
   ]);
   const previous = toolProjections.get(entry);
-  if (Object.isFrozen(entry) && previous?.key === key) {
+  if (validatedFrozenEntries.has(entry) && previous?.key === key) {
     return previous.metadata;
   }
   const metadata = buildToolMetadata({
@@ -830,7 +808,7 @@ export function reconstructToolMetadata(
     serverName,
     prefix: effectivePrefix,
   }).metadata;
-  if (Object.isFrozen(entry) && freezeMetadata(metadata)) {
+  if (validatedFrozenEntries.has(entry) && freezeMetadata(metadata)) {
     toolProjections.set(entry, { key, metadata });
   }
   return metadata;

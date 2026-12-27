@@ -8,6 +8,7 @@ import {
   type ServerCapabilitiesSchema,
 } from "@modelcontextprotocol/core";
 import type { z } from "zod";
+import { ConnectionCatalogs } from "../../connection-catalogs.ts";
 import { logger } from "../../logger.ts";
 import { loadMetadataCache } from "../../metadata-cache.ts";
 import { PRIOR_DISCOVERY_LEGACY_TTL_MS } from "../../prior-discovery.ts";
@@ -252,6 +253,18 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
       await cleanup();
     }
     vi.restoreAllMocks();
+  });
+
+  it("only skips publication when discovery still matches the SDK accepted document", () => {
+    const cache = new ConnectionCatalogs();
+    const key = { method: "tools/list" };
+    const tools = [{ name: "first", inputSchema: { type: "object" } }];
+    cache.set(key, { value: JSON.stringify({ tools }) });
+    expect(cache.tools(tools)).toBeUndefined();
+    const refreshed = [{ name: "second", inputSchema: { type: "object" } }];
+    cache.set(key, { value: JSON.stringify({ tools: refreshed }) });
+    expect(cache.tools(tools)).toEqual(refreshed);
+    expect(cache.tools()).toEqual(refreshed);
   });
 
   it("skips redundant server/discover RTT across reconnects and sessions while retaining list_changed", async () => {
