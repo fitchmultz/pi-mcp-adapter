@@ -711,7 +711,6 @@ describe("mcpAdapter session lifecycle", () => {
           inputs.push(structuredClone(config));
           // Hosts may modify their input clone and return objects shared with their own config.
           assert(config.mcpServers.docs?.env !== undefined);
-          // oxlint-disable-next-line eslint/no-param-reassign -- QX-012: exercise the adapter-owned input snapshot.
           config.mcpServers.docs.env.ORIGINAL = "transformed";
           return {
             ...config,

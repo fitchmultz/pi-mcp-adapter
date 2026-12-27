@@ -39,7 +39,6 @@ function buildTemplateRepository(): string {
     ".oxlintrc.json",
     ".oxfmtrc.json",
     "package.json",
-    ".github/workflows/ci.yml",
     "tsconfig.json",
     "tsconfig.build.json",
     "tsconfig.declarations.json",
@@ -61,6 +60,12 @@ function buildTemplateRepository(): string {
     "ui-session-timing.ts",
     "ui-link-url.ts",
     ...readdirSync(source).filter((name) => /^host-browser-.*\.ts$/u.test(name)),
+    ...readdirSync(join(source, "conformance"))
+      .filter((name) => name.endsWith(".sh"))
+      .map((name) => `conformance/${name}`),
+    ...readdirSync(join(source, ".github/workflows"))
+      .filter((name) => name.endsWith(".yml"))
+      .map((name) => `.github/workflows/${name}`),
   ]) {
     const destination = join(root, file);
     mkdirSync(dirname(destination), { recursive: true });
@@ -192,6 +197,7 @@ describe("quality policy", () => {
       expect(result.stdout).toContain("[check] format:check: exit 1");
       expect(result.stdout).toContain("[check] check:policy: exit 1");
       expect(result.stdout).toContain("[check] check:directives: exit 0");
+      expect(result.stdout).toContain("[check] lint:shell: exit 0");
       expect(result.stdout).toContain("[check] interactive-visualizer: exit 0");
       expect(result.stdout).toContain("[check] declarations: exit 0");
       expect(result.stdout).toContain("[check] check:cache-schema: exit 0");
@@ -488,6 +494,33 @@ describe("quality policy", () => {
           };
         }),
       "Use tsrs as the only type-aware lint backend",
+    ],
+    [
+      "missing installed tsrs-lint backend artifact",
+      (root: string) => {
+        const nodeModules = join(root, "node_modules");
+        const sourceModules = join(source, "node_modules");
+        rmSync(nodeModules, { recursive: true, force: true });
+        mkdirSync(nodeModules, { recursive: true });
+        for (const entry of readdirSync(sourceModules)) {
+          if (entry !== ".bin") {
+            symlinkSync(join(sourceModules, entry), join(nodeModules, entry), "junction");
+          }
+        }
+        mkdirSync(join(nodeModules, ".bin"), { recursive: true });
+      },
+      "Missing installed tsrs lint backend artifact: node_modules/.bin/tsrs-lint",
+    ],
+    [
+      "unverified npx lockfile-lint in CI",
+      (root: string) => {
+        const file = join(root, ".github/workflows/ci.yml");
+        writeFileSync(
+          file,
+          `${readFileSync(file, "utf8")}\n          npx -y lockfile-lint@5.1.1 --path package-lock.json\n`,
+        );
+      },
+      "CI workflow must not download unverified lockfile-lint via npx -y",
     ],
   ])("rejects %s", { timeout: SUBPROCESS_TEST_TIMEOUT_MS }, async (_name, mutate, diagnostic) => {
     const root = repository();

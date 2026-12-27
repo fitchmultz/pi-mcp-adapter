@@ -333,9 +333,6 @@ const site = {
 const directive =
   "// oxlint-disable-next-line typescript/only-throw-error -- QX-009: preserve the captured failure.";
 const forward = `export function forward(error: unknown): never {\n${directive}\nthrow error;\n}\n`;
-const sendDirective =
-  "// oxlint-disable-next-line eslint/no-param-reassign -- QX-001: observe native sends.";
-const transportSource = `export function forward(transport: { send: (value: number) => number; close: (value: number) => number }): typeof transport {\n${sendDirective}\ntransport.send = (value) => value + 1;\nreturn transport;\n}\n`;
 const clientDirective =
   "// oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: the SDK exposes a callback.";
 const clientSource = [
@@ -410,17 +407,6 @@ const captures = [
     operation,
   },
 }));
-const transformSource = [
-  'import assert from "node:assert/strict";',
-  'import type { McpConfig } from "./adapter/types.ts";',
-  "export const transform = function transformsSuppliedConfig(config: McpConfig): McpConfig {",
-  "assert(config.mcpServers.docs?.env !== undefined);",
-  "// oxlint-disable-next-line eslint/no-param-reassign -- QX-012: exercise the adapter-owned input snapshot.",
-  'config.mcpServers.docs.env.ORIGINAL = "transformed";',
-  "return config;",
-  "};",
-  "",
-].join("\n");
 const capabilitySource = [
   'import assert from "node:assert/strict";',
   'import { McpServer } from "@modelcontextprotocol/server";',
@@ -788,24 +774,6 @@ describe("operation-bound exceptions", () => {
         "forward.ts:6:7: Expected an error object to be thrown. [Error/typescript(only-throw-error)]",
     },
     {
-      name: "transport send assignment",
-      source: transportSource,
-      authorized: {
-        ...site,
-        id: "QX-001",
-        rule: "eslint/no-param-reassign",
-        path: ["body", "body", 0, "expression", "left"],
-        nodeType: "MemberExpression",
-        operation: "transport.send",
-      },
-      neighbor: transportSource.replace(
-        "return transport;",
-        "transport.close = (value) => value + 1;\nreturn transport;",
-      ),
-      diagnostic:
-        "forward.ts:4:1: Assignment to property of function parameter 'transport'. [Error/eslint(no-param-reassign)]",
-    },
-    {
       name: "native client error callback",
       source: clientSource,
       authorized: clientSite,
@@ -853,25 +821,6 @@ describe("operation-bound exceptions", () => {
         "forward.ts:7:15: `getClientVersion` is deprecated.",
         "[Error/typescript(no-deprecated)]",
       ],
-    },
-    {
-      name: "mutating configuration hook",
-      source: transformSource,
-      authorized: {
-        ...site,
-        id: "QX-012",
-        rule: "eslint/no-param-reassign",
-        scope: { type: "FunctionExpression", name: "transformsSuppliedConfig" },
-        path: ["body", "body", 1, "expression", "left"],
-        nodeType: "MemberExpression",
-        operation: "config.mcpServers.docs.env.ORIGINAL",
-      },
-      neighbor: transformSource.replace(
-        "return config;",
-        "config.settings = { directTools: false };\nreturn config;",
-      ),
-      diagnostic:
-        "forward.ts:7:1: Assignment to property of function parameter 'config'. [Error/eslint(no-param-reassign)]",
     },
     {
       name: "legacy elicitation initialized capabilities",

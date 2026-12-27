@@ -22,10 +22,6 @@
 
 `__tests__/catalog-metadata.test.ts` tests round-tripping of a JSON Schema 2020-12 `if`/`then` object literal (not a callable Promise thenable), which `unicorn/no-thenable` flags unconditionally.
 
-## QX-001: Observe the native transport in place
-
-`wrapTransportWithMcpTrace` in `mcp-trace.ts` wraps `transport.send` on the concrete SDK `StdioClientTransport` instance because the SDK checks the transport's immediate prototype during disposable-sibling version negotiation.
-
 ## QX-007: Read initialized capabilities on native legacy stdio
 
 `__tests__/fixtures/oauth-cross-app-stdio.ts` and `__tests__/runtime/fixtures/elicitation-server.mjs` read `getClientCapabilities()` on legacy `initialize`-negotiated stdio connections where per-request capability envelopes are `undefined`.
@@ -37,10 +33,6 @@
 ## QX-010: Observe native MCP callbacks
 
 MCP SDK `Client` / `Protocol` and `Transport` expose `onerror`, `onclose`, and `onmessage` callback slots rather than `EventTarget.addEventListener` in `connection-*.ts`, `tool-transport.ts`, and transport lifetime tests.
-
-## QX-012: Exercise mutation of the supplied configuration snapshot
-
-`__tests__/index-lifecycle.test.ts` mutates the `config` argument passed into `transformConfig` to prove `createMcpAdapter` supplies an isolated clone to host hooks.
 
 ## QX-013: Preserve the primary native keyring load failure
 

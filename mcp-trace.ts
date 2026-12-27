@@ -440,7 +440,6 @@ export function wrapTransportWithMcpTrace(
   // The SDK requires the native stdio prototype for sibling probing and reads
   // HTTP hasPerRequestStream for cancellation. Compose callbacks in place.
   const send = transport.send.bind(transport);
-  // oxlint-disable-next-line eslint/no-param-reassign -- QX-001: SDK invokes this member on the instance it holds.
   transport.send = wrapTransportSend({
     send,
     ...traceContext,

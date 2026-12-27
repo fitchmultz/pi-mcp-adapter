@@ -123,6 +123,7 @@ function verifyLintCoverage(files) {
     })
     .parse(JSON.parse(oxlint(["--print-config"])));
   requireEqual("Oxlint options.typeAware", options.typeAware, true);
+  requireEqual("Oxlint options.denyWarnings", options.denyWarnings, true);
   requireEqual(
     "Oxlint options.reportUnusedDisableDirectives",
     options.reportUnusedDisableDirectives,
@@ -337,6 +338,9 @@ function verifyAcceptanceScripts() {
     typecheck: "node ./scripts/tsc.mjs --noEmit",
     "typecheck:all": "node ./scripts/typecheck-all.mjs",
     lint: "oxlint --deny-warnings .",
+    "lint:shell": "shellcheck conformance/*.sh",
+    "lint:workflows":
+      "bash -euo pipefail -c 'sc=\"$(command -v shellcheck)\"; exec actionlint -shellcheck \"$sc\" -ignore '\\''unexpected key \"queue\" for \"concurrency\" section'\\'' .github/workflows/*.yml'",
     "format:check": "oxfmt --check .",
     "check:directives": "node scripts/check-directives.mjs",
     "check:policy": "node scripts/check-policy.mjs",
@@ -364,6 +368,7 @@ function verifyAcceptanceWorkflow() {
   /** @type {ReadonlyArray<readonly [string, string]>} */
   const required = [
     ["run: npm run check:quality", "${{ !cancelled() && steps.host.outcome == 'success' }}"],
+    ["run: npm run lint:workflows", "${{ !cancelled() && steps.actionlint.outcome == 'success' }}"],
     ['npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"', build],
     [
       "run: npm run test:vitest:extras",
@@ -386,6 +391,12 @@ function verifyAcceptanceWorkflow() {
     ) {
       throw new Error(`Required independent CI step is missing or changed: ${command}`);
     }
+  }
+  if (!workflow.includes("sha256sum --check -")) {
+    throw new Error("CI workflow must verify downloaded actionlint archive checksum");
+  }
+  if (/npx\s+-y\s+lockfile-lint/u.test(workflow)) {
+    throw new Error("CI workflow must not download unverified lockfile-lint via npx -y");
   }
   if (/^\s+continue-on-error:/mu.test(workflow)) {
     throw new Error("Required CI failures must not use continue-on-error");
@@ -410,9 +421,6 @@ function verifyToolchainBackend() {
   }
   if (deps["oxlint-tsgolint"] !== undefined) {
     throw new Error("Use tsrs as the only type-aware lint backend");
-  }
-  if (!existsSync(join(root, "node_modules"))) {
-    return;
   }
   for (const artifact of ["node_modules/tsrs/package.json", "node_modules/.bin/tsrs-lint"]) {
     if (!existsSync(join(root, artifact))) {

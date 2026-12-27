@@ -9,6 +9,7 @@ const qualityBeforeTypecheck = [npmCheck("format:check"), npmCheck("lint")];
 const qualityAfterTypecheck = [
   npmCheck("check:directives"),
   npmCheck("check:policy"),
+  npmCheck("lint:shell"),
   npmCheck("check:cache-schema"),
   npmCheck("check:browser"),
 ];
@@ -45,6 +46,7 @@ const plans = {
       args: ["scripts/typecheck-all.mjs", "--skip-build"],
     },
     ...qualityAfterTypecheck,
+    npmCheck("lint:workflows"),
     npmCheck("test:vitest", ["example build", "build"]),
     npmCheck("test:conformance"),
   ],

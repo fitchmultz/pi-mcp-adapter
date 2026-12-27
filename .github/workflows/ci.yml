@@ -397,14 +397,98 @@ jobs:
         id: lockfiles
         if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
         run: |
-          failed=0
-          for lock in package-lock.json examples/interactive-visualizer/package-lock.json; do
-            npx -y lockfile-lint@5.1.1 --type npm --allowed-hosts npm --validate-https --path "$lock" || failed=1
-          done
-          exit "$failed"
+          node --input-type=module - <<'EOF'
+          import { readFileSync } from "node:fs";
+
+          const lockfiles = ["package-lock.json", "examples/interactive-visualizer/package-lock.json"];
+          function assertRegistryUrl(file, location, resolved) {
+            if (typeof resolved !== "string") {
+              throw new Error(`${file}: ${location} resolved must be a string`);
+            }
+            const url = new URL(resolved);
+            if (
+              url.protocol !== "https:" ||
+              url.host !== "registry.npmjs.org" ||
+              url.username !== "" ||
+              url.password !== ""
+            ) {
+              throw new Error(`${file}: ${location} uses disallowed resolved URL: ${resolved}`);
+            }
+          }
+          function checkDependencies(file, prefix, deps) {
+            if (deps === null || typeof deps !== "object") {
+              return;
+            }
+            for (const [name, entry] of Object.entries(deps)) {
+              if (entry === null || typeof entry !== "object") {
+                continue;
+              }
+              const location = `${prefix}.${name}`;
+              if (Object.hasOwn(entry, "resolved")) {
+                assertRegistryUrl(file, location, entry.resolved);
+              }
+              if (Object.hasOwn(entry, "dependencies")) {
+                checkDependencies(file, `${location}.dependencies`, entry.dependencies);
+              }
+            }
+          }
+          for (const file of lockfiles) {
+            const lock = JSON.parse(readFileSync(file, "utf8"));
+            if (lock.lockfileVersion !== 2 && lock.lockfileVersion !== 3) {
+              throw new Error(`${file}: unexpected lockfileVersion ${String(lock.lockfileVersion)}`);
+            }
+            if (lock.packages === null || typeof lock.packages !== "object") {
+              throw new Error(`${file}: missing packages map`);
+            }
+            for (const [pkgPath, entry] of Object.entries(lock.packages)) {
+              if (entry !== null && typeof entry === "object" && Object.hasOwn(entry, "resolved")) {
+                assertRegistryUrl(file, `packages[${JSON.stringify(pkgPath)}]`, entry.resolved);
+              }
+            }
+            if (Object.hasOwn(lock, "dependencies")) {
+              checkDependencies(file, "dependencies", lock.dependencies);
+            }
+          }
+          EOF
+      - name: Install checksum-verified actionlint
+        id: actionlint
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+        run: |
+          set -euo pipefail
+          command -v shellcheck >/dev/null
+          case "$(uname -m)" in
+            x86_64)
+              arch="amd64"
+              sha256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+              ;;
+            aarch64|arm64)
+              arch="arm64"
+              sha256="325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"
+              ;;
+            *)
+              echo "Unsupported architecture for actionlint: $(uname -m)" >&2
+              exit 1
+              ;;
+          esac
+          version="1.7.12"
+          archive="actionlint_${version}_linux_${arch}.tar.gz"
+          tmp_dir="$(mktemp -d "${RUNNER_TEMP}/actionlint.XXXXXX")"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          curl --fail --silent --show-error --location \
+            --retry 3 --retry-delay 2 --retry-all-errors \
+            --output "$tmp_dir/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}"
+          printf '%s  %s\n' "$sha256" "$tmp_dir/$archive" | sha256sum --check -
+          install_dir="${RUNNER_TEMP}/actionlint-bin"
+          mkdir -p "$install_dir"
+          tar -xzf "$tmp_dir/$archive" -C "$install_dir" actionlint
+          chmod 0755 "$install_dir/actionlint"
+          echo "$install_dir" >> "$GITHUB_PATH"
       - name: Install extension
         id: install
-        if: ${{ !cancelled() && (needs.changes.outputs.code != 'true' || steps.lockfiles.outcome != 'skipped') }}
+        if: ${{ !cancelled() && (needs.changes.outputs.code != 'true' || steps.lockfiles.outcome == 'success') }}
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Docs-only formatting check
         if: ${{ !cancelled() && needs.changes.outputs.code != 'true' && steps.install.outcome == 'success' }}
@@ -441,6 +525,9 @@ jobs:
       - name: Quality acceptance
         if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         run: npm run check:quality
+      - name: Workflow lint
+        if: ${{ !cancelled() && steps.actionlint.outcome == 'success' }}
+        run: npm run lint:workflows
       - name: Published types resolve from the packed tarball
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
