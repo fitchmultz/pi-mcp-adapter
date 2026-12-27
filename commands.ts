@@ -17,7 +17,8 @@ import {
   writeSharedServerEntry,
   writeStarterProjectConfig,
 } from "./config.ts";
-import { loadMetadataCache, type MetadataCache } from "./metadata-cache.ts";
+import type { MetadataCache } from "./metadata-cache.ts";
+import { loadLiveMetadataCache } from "./init-metadata.ts";
 import {
   loadOnboardingState,
   markSetupCompleted as persistSetupCompleted,
@@ -292,7 +293,7 @@ export async function openMcpPanel(input: {
   }
 
   const config = state.config;
-  const cache = loadMetadataCache(state.metadataCacheEnabled);
+  const cache = loadLiveMetadataCache(state);
   const discoveryOptions = nativePiConfigOptions(pi);
   const snapshot = inspectMcpConfigSnapshot(configOverridePath, ctx.cwd, {
     ...discoveryOptions,
@@ -363,7 +364,7 @@ export async function openMcpAuthPanel(
     return { configChanged: false };
   }
 
-  const cache = loadMetadataCache(state.metadataCacheEnabled);
+  const cache = loadLiveMetadataCache(state);
   const configPath = configOverridePath;
   const provenanceMap = withFallbackServerProvenance(
     config,

@@ -1,4 +1,4 @@
-import { basename, isAbsolute } from "node:path";
+import { hasCwdSafeSshArgs, isAbsoluteLocalPath, isSshBinary } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -30,144 +30,14 @@ import {
   type McpConfig,
   type ServerEntry,
 } from "./types.ts";
-import {
-  MAX_CONCURRENT_SERVER_CONNECTS,
-  parallelLimit,
-  resolveConfigPath,
-  sanitizeTerminalText,
-} from "./utils.ts";
-
-const SSH_LOCAL_PATH_FLAGS = new Set(["-E", "-F", "-I", "-S", "-i"]);
-const SSH_NONE_ALLOWED_FLAGS = new Set(["-F", "-S"]);
-const SSH_FLAGS_WITH_VALUE = new Set([
-  "-B",
-  "-D",
-  "-E",
-  "-F",
-  "-I",
-  "-J",
-  "-L",
-  "-O",
-  "-P",
-  "-Q",
-  "-R",
-  "-S",
-  "-W",
-  "-b",
-  "-c",
-  "-e",
-  "-i",
-  "-l",
-  "-m",
-  "-o",
-  "-p",
-  "-w",
-]);
-const SSH_LOCAL_PATH_OPTIONS = new Set([
-  "certificatefile",
-  "controlpath",
-  "globalknownhostsfile",
-  "identityagent",
-  "identityfile",
-  "include",
-  "knownhostscommand",
-  "localcommand",
-  "proxycommand",
-  "userknownhostsfile",
-]);
-const SSH_COMMAND_OPTIONS = new Set(["knownhostscommand", "localcommand", "proxycommand"]);
-
-function isAbsoluteLocalPath(value: string): boolean {
-  const resolved = resolveConfigPath(value);
-  return resolved !== undefined && isAbsolute(resolved);
-}
-
-function isSshBinary(command: string): boolean {
-  if (!isAbsolute(command) && (command.includes("/") || command.includes("\\"))) {
-    return false;
-  }
-  const base = basename(command.replace(/\\/g, "/")).toLowerCase();
-  return base === "ssh" || base === "ssh.exe";
-}
-
-function isCwdSafeSshOption(option: string): boolean {
-  const match = /^\s*([a-zA-Z]+)(?:\s*=\s*|\s+)(.*)$/.exec(option);
-  if (!match) {
-    return false;
-  }
-  const key = (match[1] ?? "").toLowerCase();
-  if (!SSH_LOCAL_PATH_OPTIONS.has(key)) {
-    return true;
-  }
-  const rawValue = (match[2] ?? "").trim().replace(/^"(.*)"$/, "$1");
-  if (rawValue.toLowerCase() === "none") {
-    return true;
-  }
-  return !SSH_COMMAND_OPTIONS.has(key) && isAbsoluteLocalPath(rawValue);
-}
-
-function isCwdSafeSshFlagValue(flag: string, value: string): boolean {
-  if (flag === "-o") {
-    return isCwdSafeSshOption(value);
-  }
-  if (!SSH_LOCAL_PATH_FLAGS.has(flag)) {
-    return true;
-  }
-  return (
-    (SSH_NONE_ALLOWED_FLAGS.has(flag) && value.toLowerCase() === "none") ||
-    isAbsoluteLocalPath(value)
-  );
-}
-
-function parseSshOptionArg(
-  arg: string,
-  args: readonly string[],
-  index: number,
-): { readonly ok: boolean; readonly nextIndex: number } {
-  for (let j = 1; j < arg.length; j += 1) {
-    const flag = `-${arg[j] ?? ""}`;
-    if (!SSH_FLAGS_WITH_VALUE.has(flag)) {
-      continue;
-    }
-    const inline = j + 1 < arg.length;
-    const value = inline ? arg.slice(j + 1) : args[index + 1];
-    if (value === undefined || !isCwdSafeSshFlagValue(flag, value)) {
-      return { ok: false, nextIndex: index };
-    }
-    return { ok: true, nextIndex: inline ? index : index + 1 };
-  }
-  return { ok: true, nextIndex: index };
-}
-
-function hasCwdSafeSshArgs(args: readonly string[]): boolean {
-  let sawDestination = false;
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i] ?? "";
-    if (arg === "--") {
-      return true;
-    }
-    if (arg === "-" || !arg.startsWith("-")) {
-      if (sawDestination) {
-        return true;
-      }
-      sawDestination = true;
-      continue;
-    }
-    const parsed = parseSshOptionArg(arg, args, i);
-    if (!parsed.ok) {
-      return false;
-    }
-    i = parsed.nextIndex;
-  }
-  return true;
-}
+import { MAX_CONCURRENT_SERVER_CONNECTS, parallelLimit, sanitizeTerminalText } from "./utils.ts";
 
 function isCwdIndependentSshServer(definition: ServerEntry): boolean {
   return (
     isGlobalServerDefinition(definition) &&
     typeof definition.command === "string" &&
     isSshBinary(definition.command) &&
-    hasCwdSafeSshArgs(definition.args ?? [])
+    hasCwdSafeSshArgs(definition.args ?? [], definition.env)
   );
 }
 

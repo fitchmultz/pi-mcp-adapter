@@ -99,13 +99,18 @@ describe("lazy-keep-alive initializeMcp integration", () => {
   let connectionChangeListener: (() => void) | undefined;
   let connect: MockInstance<McpServerManager["connect"]>;
 
-  async function initialize(context: Partial<ExtensionContext> = {}) {
+  async function initialize(context: Partial<ExtensionContext> = {}, backgroundEager = false) {
     const { initializeMcp } = await import("../../init.ts");
-    const state = await initializeMcp(host.api, {
-      ...host.context,
-      cwd: tempDir,
-      ...context,
-    });
+    const state = await initializeMcp(
+      host.api,
+      {
+        ...host.context,
+        cwd: tempDir,
+        ...context,
+      },
+      undefined,
+      { backgroundEager },
+    );
     states.push(state);
     return state;
   }
@@ -205,21 +210,26 @@ describe("lazy-keep-alive initializeMcp integration", () => {
     expect(state.failureMessages.get("srv")).toBe("bootstrap failed");
   });
 
-  it("clears stale startup diagnostics when direct-tool bootstrap recovers", async () => {
-    mkdirSync(tempDir, { recursive: true });
-    writeFileSync(mocks.cachePath, JSON.stringify({ version: 1, servers: {} }));
-    mocks.state.config = {
-      settings: {},
-      mcpServers: { srv: { command: "demo", lifecycle: "keep-alive", directTools: true } },
-    };
-    mocks.getMissingConfiguredDirectToolServers.mockReturnValue(["srv"]);
-    connect.mockRejectedValueOnce(new Error("startup failed"));
-    const state = await initialize();
+  it.each([false, true])(
+    "clears stale startup diagnostics when direct-tool bootstrap recovers (background: %s)",
+    async (backgroundEager) => {
+      mkdirSync(tempDir, { recursive: true });
+      writeFileSync(mocks.cachePath, JSON.stringify({ version: 1, servers: {} }));
+      mocks.state.config = {
+        settings: {},
+        mcpServers: { srv: { command: "demo", lifecycle: "keep-alive", directTools: true } },
+      };
+      mocks.getMissingConfiguredDirectToolServers.mockReturnValue(["srv"]);
+      connect.mockRejectedValueOnce(new Error("startup failed"));
+      const notify = vi.spyOn(host.context.ui, "notify");
+      const state = await initialize({ hasUI: true, mode: "tui" }, backgroundEager);
 
-    expect(connect).toHaveBeenCalledTimes(2);
-    expect(state.failureTracker.has("srv")).toBe(false);
-    expect(state.failureMessages.has("srv")).toBe(false);
-  });
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(notify).toHaveBeenCalledWith(expect.stringContaining("1 servers connected"), "info");
+      expect(state.failureTracker.has("srv")).toBe(false);
+      expect(state.failureMessages.has("srv")).toBe(false);
+    },
+  );
 
   it("sanitizes captured diagnostics in startup notifications without writing raw console output in TUI mode", async () => {
     mkdirSync(tempDir, { recursive: true });

@@ -57,9 +57,22 @@ async function requestTool(server: UiServerHandle) {
 describe("UiServer /proxy/tools/call session recovery", () => {
   it("recovers a terminated Streamable HTTP session transparently, when config is supplied", async () => {
     const fixture = await setup();
+    const counts: number[] = [];
+    fixture.wire.beforeOperationReply = () => {
+      const live = fixture.manager.getConnection("test-server");
+      assert(live);
+      counts.push(
+        fixture.manager.inFlightCount(fixture.stale),
+        fixture.manager.inFlightCount(live),
+      );
+    };
     handle = await startUiServer(fixture.options);
     const res = await requestTool(handle);
     expect(res.status).toBe(200);
+    expect(counts).toEqual([0, 1]);
+    const recovered = fixture.manager.getConnection("test-server");
+    assert(recovered);
+    expect(fixture.manager.inFlightCount(recovered)).toBe(0);
     expect(res.body).toEqual({
       ok: true,
       result: { content: [{ type: "text", text: "tool result" }] },

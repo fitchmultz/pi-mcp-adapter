@@ -4,7 +4,13 @@ import { abortable } from "./abort.ts";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import type { McpAdapterHost } from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
-import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
+import {
+  INIT_WAIT_TIMED_OUT,
+  INIT_WAIT_TIMEOUT_MS,
+  isAbortError,
+  type McpRuntimeOwner,
+  waitForInitialization,
+} from "./runtime-owner.ts";
 import { isServerDisabled, type McpConfig } from "./types.ts";
 import {
   getServerDefaultCwd,
@@ -75,28 +81,10 @@ export class HostReconcileCoordinator {
   }
 }
 
-const INIT_WAIT_TIMEOUT_MS = 30_000;
-const INIT_WAIT_TIMED_OUT = Symbol("init-wait-timed-out");
-
 type ToolStateUnavailable = {
   content: Array<{ type: "text"; text: string }>;
   details: { error: string; message?: string; timeoutMs?: number };
 };
-
-async function awaitWithTimeout<T>(promise: Promise<T>): Promise<T | typeof INIT_WAIT_TIMED_OUT> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<typeof INIT_WAIT_TIMED_OUT>((resolve) => {
-        timer = setTimeout(() => resolve(INIT_WAIT_TIMED_OUT), INIT_WAIT_TIMEOUT_MS);
-        timer.unref();
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 function initializationFailure(error: unknown): string {
   return `MCP initialization failed: ${error instanceof Error ? error.message : String(error)}`;
@@ -162,6 +150,7 @@ export class HostSession {
   private initialization: {
     readonly promise: Promise<McpExtensionState>;
     readonly cache: MetadataCache | null;
+    toolWait?: Promise<McpExtensionState | typeof INIT_WAIT_TIMED_OUT>;
   } | null = null;
   private failure: string | null = null;
   private deferred: {
@@ -471,12 +460,22 @@ export class HostSession {
     return this.state;
   }
 
+  private startToolWait(): Promise<McpExtensionState | typeof INIT_WAIT_TIMED_OUT> | null {
+    const pending = this.startLive();
+    if (this.state || !pending || !this.initialization) {
+      return null;
+    }
+    // One startup budget per session. A caller only cancels its own wait.
+    this.initialization.toolWait ??= waitForInitialization(pending);
+    return this.initialization.toolWait;
+  }
+
   async getToolState(signal?: AbortSignal): ReturnType<McpAdapterHost["getToolState"]> {
     const owner = this.owner;
-    const pending = this.startLive();
-    if (!this.state && pending) {
+    const pending = this.startToolWait();
+    if (pending) {
       try {
-        const initialized = await awaitWithTimeout(abortable(pending, signal));
+        const initialized = await abortable(pending, signal);
         if (initialized === INIT_WAIT_TIMED_OUT) {
           return {
             content: [

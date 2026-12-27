@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createActivationFixture } from "./fixtures/strict-activation-boundaries.ts";
 import { McpHostRuntime } from "../host-runtime.ts";
+import { bootstrapDirectTools, connectStartupServers } from "../init-startup.ts";
 import { McpServerManager } from "../server-manager.ts";
 import { requireValue } from "./fixtures/extension-lifecycle.ts";
 
@@ -14,6 +15,75 @@ afterEach(async () => {
 });
 
 describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
+  it("does not publish a lazy pin timeout when the owner stops at the deadline", async () => {
+    const wire = await host.wire({ legacy: true });
+    wire.delay("initialize");
+    const state = host.state({ config: { mcpServers: { cold: wire.definition } } });
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    const pending = bootstrapDirectTools(state, ["cold"], {
+      runtime: state.owner.signal,
+      initial: undefined,
+      isCurrent: state.owner.isActive,
+    });
+    const outcome = Promise.allSettled([pending]);
+    try {
+      await expect.poll(wire.started).toBe(true);
+      deadline.abort();
+      await state.owner.stop("session replaced");
+      expect(await outcome).toMatchObject([
+        { status: "rejected", reason: { message: "session replaced" } },
+      ]);
+      expect(state.failureMessages.size).toBe(0);
+      expect(state.failureTracker.size).toBe(0);
+    } finally {
+      wire.release();
+    }
+  });
+
+  it("joins every eager handshake's cancellation cleanup before rejecting startup", async () => {
+    const wire = await host.wire({ legacy: true });
+    wire.delay("initialize");
+    const state = host.state({
+      config: { mcpServers: { first: wire.definition, last: wire.definition } },
+    });
+    const release: PromiseWithResolvers<void> = Promise.withResolvers();
+    const connect = state.manager.connect.bind(state.manager);
+    const unwinding = new Set<string>();
+    vi.spyOn(state.manager, "connect").mockImplementation(async (name, definition, signal) => {
+      try {
+        return await connect(name, definition, signal);
+      } finally {
+        unwinding.add(name);
+        if (name === "last") {
+          await release.promise;
+        }
+      }
+    });
+    const settled = vi.fn<() => void>();
+    const startup = connectStartupServers(state, Object.entries(state.config.mcpServers), {
+      runtime: state.owner.signal,
+      initial: undefined,
+      isCurrent: state.owner.isActive,
+    }).completion.finally(settled);
+    const outcome = Promise.allSettled([startup]);
+    try {
+      await expect
+        .poll(() => wire.methods.filter((method) => method === "initialize").length)
+        .toBe(2);
+      await state.owner.stop("session replaced");
+      await expect.poll(() => unwinding.size).toBe(2);
+      expect(settled).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      wire.release();
+    }
+    expect(await outcome).toMatchObject([
+      { status: "rejected", reason: { message: "session replaced" } },
+    ]);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     {
       name: "does not reject once the session is disposed mid-connect — it should abandon quietly",

@@ -4,7 +4,17 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 
 const [mode, port] = process.argv.slice(2);
-if (mode === "hold-pipes" || mode === "no-read") {
+if (mode === "tree") {
+  const keeper = spawn(
+    process.execPath,
+    [fileURLToPath(import.meta.url), "hold-pipes", port ?? ""],
+    {
+      stdio: "ignore",
+    },
+  );
+  keeper.unref();
+  await import("./delayed-mcp-server.mjs");
+} else if (mode === "hold-pipes" || mode === "no-read") {
   const socket = connect(Number(port), "127.0.0.1");
   socket.once("data", () => {
     socket.end();

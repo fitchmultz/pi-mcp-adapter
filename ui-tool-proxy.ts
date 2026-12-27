@@ -145,30 +145,19 @@ export class UiToolProxy {
     args: UiToolCall,
     res: ServerResponse,
   ): Promise<void> {
-    const options = this.options;
-    try {
-      options.manager.touch(options.serverName);
-      options.manager.incrementInFlight(connection);
-      const result = options.config
-        ? await withSessionRecovery(
-            {
-              manager: options.manager,
-              config: options.config,
-              ...(options.onNeedsAuth ? { onNeedsAuth: options.onNeedsAuth } : {}),
-            },
-            options.serverName,
-            (conn) =>
-              conn.client.callTool(args, options.manager.getRequestOptions(options.serverName)),
-          )
-        : await connection.client.callTool(
-            args,
-            options.manager.getRequestOptions(options.serverName),
-          );
-      sendJson(res, 200, { ok: true, result });
-    } finally {
-      options.manager.decrementInFlight(connection);
-      options.manager.touch(options.serverName);
-    }
+    const { manager, serverName, config, onNeedsAuth } = this.options;
+    const dispatch = (live: ServerConnection) =>
+      manager.withInFlight(serverName, live, () =>
+        live.client.callTool(args, manager.getRequestOptions(serverName)),
+      );
+    const result = config
+      ? await withSessionRecovery(
+          { manager, config, ...(onNeedsAuth ? { onNeedsAuth } : {}) },
+          serverName,
+          dispatch,
+        )
+      : await dispatch(connection);
+    sendJson(res, 200, { ok: true, result });
   }
 }
 

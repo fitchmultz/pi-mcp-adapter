@@ -53,6 +53,7 @@ export type McpInitializationOptions = McpAdapterOptions & {
   resolvedConfig?: McpConfig;
   reloadedSkills?: ReloadedServerSkills;
   catalogPublished?: boolean;
+  backgroundEager?: boolean;
   catalogCache?: MetadataCache | null | undefined;
 };
 

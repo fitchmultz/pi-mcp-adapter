@@ -1,9 +1,11 @@
+import { hash } from "node:crypto";
 import type * as Zod from "zod";
 
 async function createAuthRecordSchemas() {
   const { z } = await import("zod");
   const tokens = z.looseObject({
     accessToken: z.string(),
+    catalogGrantId: z.string().exactOptional(),
     refreshToken: z.string().exactOptional(),
     expiresAt: z.number().exactOptional(), // Unix timestamp in seconds
     scope: z.string().exactOptional(),
@@ -36,6 +38,16 @@ type AuthRecordSchemas = Awaited<ReturnType<typeof createAuthRecordSchemas>>;
 let schemas: AuthRecordSchemas | undefined;
 
 export type StoredTokens = Zod.infer<AuthRecordSchemas["tokens"]>;
+
+/** Older credentials have no grant ID. Carry their initial binding through refresh rotation. */
+export function catalogGrantId(tokens: StoredTokens): string {
+  return (
+    tokens.catalogGrantId ??
+    (tokens.refreshToken !== undefined && tokens.refreshToken !== ""
+      ? hash("sha256", tokens.refreshToken)
+      : hash("sha256", `legacy-access:${tokens.accessToken}`))
+  );
+}
 export type StoredClientInfo = Zod.infer<AuthRecordSchemas["clientInfo"]>;
 export type AuthEntry = Zod.infer<AuthRecordSchemas["entry"]>;
 

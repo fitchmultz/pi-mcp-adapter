@@ -236,7 +236,7 @@ class ToolCallRuntime {
             },
             serverName,
             async (connection) => {
-              this.activeConnection = connection;
+              this.trackConnection(connection);
               const sameConnectionRetry = lastConnection === connection;
               const remainingTimeoutMs =
                 sameConnectionRetry && !sawProgress
@@ -297,7 +297,7 @@ class ToolCallRuntime {
       const requestOptions = this.requestOptionsFor(onprogress);
       return this.captureDispatch(call, () =>
         recovery.withSessionRecovery(deps, serverName, (connection) => {
-          this.activeConnection = connection;
+          this.trackConnection(connection);
           return abortable(
             connection.client.readResource({ uri: resourceUri }, requestOptions),
             signal,
@@ -309,17 +309,24 @@ class ToolCallRuntime {
     this.uiSession?.sendToolResult(result);
     return result;
   }
+  private trackConnection(connection: ServerConnection | undefined): void {
+    if (connection === this.activeConnection) {
+      return;
+    }
+    const { manager } = this.request.state;
+    if (this.activeConnection) {
+      manager.decrementInFlight(this.activeConnection);
+    }
+    this.activeConnection = connection;
+    if (connection) {
+      manager.incrementInFlight(connection);
+    }
+  }
   async run(): Promise<ProxyToolResult> {
     const { state, serverName, target, options } = this.request;
-    // Count on the connection this call will dispatch on, if one exists yet; a call that
-    // recovery later migrates keeps its count on the connection it started on.
-    const connection = state.manager.getConnection(serverName);
-    this.activeConnection = connection;
+    this.trackConnection(state.manager.getConnection(serverName));
     try {
       state.manager.touch(serverName);
-      if (connection !== undefined) {
-        state.manager.incrementInFlight(connection);
-      }
       throwIfAborted(this.callerSignal);
       const operation = await this.prepareOperation();
       const result = await this.dispatch(operation);
@@ -338,9 +345,7 @@ class ToolCallRuntime {
       if (this.uiSession?.reused === true) {
         this.uiSession.close();
       }
-      if (connection !== undefined) {
-        state.manager.decrementInFlight(connection);
-      }
+      this.trackConnection(undefined);
       state.manager.touch(serverName);
     }
   }

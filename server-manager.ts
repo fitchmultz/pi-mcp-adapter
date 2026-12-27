@@ -324,6 +324,11 @@ export class McpServerManager {
     return this.lifecycle.getConnection(name);
   }
 
+  /** Per-server fence bumped whenever a pending connection is closed. */
+  getCloseGeneration(name: string): number {
+    return this.lifecycle.closeGenerations.get(name) ?? 0;
+  }
+
   getStderrTail(name: string): string {
     const live = this.lifecycle.getConnection(name)?.getStderrTail?.() ?? "";
     return live.length > 0 ? live : this.callbacks.getLastStderrTail(name);
@@ -335,6 +340,21 @@ export class McpServerManager {
 
   touch(name: string): void {
     this.lifecycle.touch(name);
+  }
+
+  async withInFlight<T>(
+    name: string,
+    connection: ServerConnection,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    this.touch(name);
+    this.incrementInFlight(connection);
+    try {
+      return await operation();
+    } finally {
+      this.decrementInFlight(connection);
+      this.touch(name);
+    }
   }
 
   incrementInFlight(connection: ServerConnection): void {

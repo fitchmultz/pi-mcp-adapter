@@ -14,6 +14,7 @@ import type { ServerConnection } from "../server-manager.ts";
 import { executeCall } from "../proxy-modes.ts";
 import { createDirectToolExecutor } from "../direct-tools.ts";
 import { withSessionRecovery } from "../session-recovery.ts";
+import { WorkingSessionCoordinator } from "../host-working-session.ts";
 import { createTestState } from "./test-state.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import { firstText } from "./fixtures/proxy-runtime.ts";
@@ -36,6 +37,7 @@ afterAll(async () => {
 async function recoveryFixture(
   kind: "terminated" | "uninitialized" | "invalid-arguments" | "rate-limited",
   repeat = false,
+  onRetry: () => Promise<void> = () => Promise.resolve(),
 ) {
   let sessions = 0;
   const toolCallSessionIds: string[] = [];
@@ -83,6 +85,7 @@ async function recoveryFixture(
         }
         return;
       }
+      await onRetry();
       machineJson(response, {
         jsonrpc: "2.0",
         id: message.id,
@@ -160,6 +163,33 @@ function assertRecoveryArguments(fixture: Awaited<ReturnType<typeof recoveryFixt
 }
 
 describe("session recovery — Streamable HTTP wire path", () => {
+  it("moves the active request's idle and restart veto to the recovered connection", async () => {
+    const started: PromiseWithResolvers<void> = Promise.withResolvers();
+    const release: PromiseWithResolvers<void> = Promise.withResolvers();
+    const { state, stale } = await recoveryFixture("terminated", false, () => {
+      started.resolve();
+      return release.promise;
+    });
+    const call = executeCall(state, { toolName: "mcp__demo__search", args: {} });
+    await started.promise;
+    const fresh = state.manager.getConnection("demo");
+    const coordinator = new WorkingSessionCoordinator();
+    try {
+      assert.ok(fresh && fresh !== stale);
+      expect.soft(state.manager.inFlightCount(stale)).toBe(0);
+      expect.soft(state.manager.inFlightCount(fresh)).toBe(1);
+      expect.soft(state.manager.isIdle("demo", 0)).toBe(false);
+      expect
+        .soft(coordinator.collectBlockers(state, false))
+        .toEqual(["MCP requests to demo are in progress"]);
+    } finally {
+      release.resolve();
+      await call;
+    }
+    expect(state.manager.inFlightCount(fresh)).toBe(0);
+    expect(coordinator.collectBlockers(state, false)).toEqual([]);
+  });
+
   it("recovers a JSON-RPC server-not-initialized response from the SDK transport", async () => {
     const fixture = await recoveryFixture("uninitialized");
     const result = await withSessionRecovery(

@@ -371,12 +371,12 @@ describe("cache read/merge/write exclusion", () => {
     const worker = startWorker("lock", `${getMetadataCachePath()}.lock.sqlite`);
     try {
       await worker.ready;
-      const connected = await connectStartupServers(
-        state,
-        Object.entries(state.config.mcpServers),
-        { initial: undefined, runtime: undefined, isCurrent: state.owner.isActive },
-      );
-      expect([...connected]).toEqual(["first", "last"]);
+      const { completion } = connectStartupServers(state, Object.entries(state.config.mcpServers), {
+        initial: undefined,
+        runtime: undefined,
+        isCurrent: state.owner.isActive,
+      });
+      await completion;
       expect(state.failureMessages.get("broken")).toBeDefined();
       expect(notify).toHaveBeenCalledWith(
         expect.stringContaining("Failed to connect to broken"),
