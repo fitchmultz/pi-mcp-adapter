@@ -162,6 +162,7 @@ describe("package.json dependency policy", () => {
       packageJson.devDependencies?.["@modelcontextprotocol/server"],
     );
     expect(example.dependencies["@modelcontextprotocol/sdk"]).toBeUndefined();
+    expect(example.dependencies["chart.js"]).toBe(packageJson.devDependencies?.["chart.js"]);
     expect(example.dependencies.zod).toBe(packageJson.dependencies?.zod);
     expect(example.devDependencies.esbuild).toBe(packageJson.devDependencies?.esbuild);
   });

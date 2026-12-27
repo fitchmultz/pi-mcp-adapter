@@ -134,6 +134,7 @@
     "@modelcontextprotocol/server": "2.6.0",
     "@types/jsdom": "30.0.0",
     "@types/node": "24.19.5",
+    "chart.js": "4.6.3",
     "esbuild": "0.28.2",
     "jsdom": "31.3.0",
     "oxc-parser": "0.163.0",

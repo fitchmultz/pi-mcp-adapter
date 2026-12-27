@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { finished } from "node:stream/promises";
 import type { UiProxyResult } from "./types.ts";
 import { isUiJsonObject } from "./ui-json.ts";
 
@@ -65,32 +66,31 @@ export async function parseBody(
   }
 }
 
-function readBody(req: IncomingMessage): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: unknown) => {
-      if (!Buffer.isBuffer(chunk)) {
-        req.destroy();
-        reject(new Error("Invalid request body chunk"));
-        return;
-      }
-      size += chunk.length;
-      if (size > MAX_BODY_SIZE) {
-        req.destroy();
-        reject(new Error("Request body too large"));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on("end", () => {
-      try {
-        const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
-        resolve(body);
-      } catch (error) {
-        reject(error);
-      }
-    });
-    req.on("error", reject);
-  });
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  function onData(chunk: unknown): void {
+    if (!Buffer.isBuffer(chunk)) {
+      req.destroy(new Error("Invalid request body chunk"));
+      return;
+    }
+    size += chunk.length;
+    if (size > MAX_BODY_SIZE) {
+      req.destroy(new Error("Request body too large"));
+      return;
+    }
+    chunks.push(chunk);
+  }
+
+  req.on("data", onData);
+  try {
+    await finished(req, { cleanup: true });
+  } finally {
+    req.off("data", onData);
+  }
+  if (!req.complete) {
+    throw new Error("Incomplete request body");
+  }
+  const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+  return body;
 }

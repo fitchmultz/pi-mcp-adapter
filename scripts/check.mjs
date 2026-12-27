@@ -21,6 +21,7 @@ const plans = {
   compat: [
     { name: "host identity", command: process.execPath, args: ["scripts/compat-host.mjs"] },
     npmCheck("build"),
+    ...qualityBeforeTypecheck,
     npmCheck("typecheck"),
     npmCheck("test:vitest:compat", ["build"]),
     {
