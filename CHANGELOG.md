@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.36 - 2026-12-27
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- ci: batch automatic npm versioning daily (PIF-450) (#381) ([702c6dd](https://github.com/fitchmultz/pi-mcp-adapter/commit/702c6dd43a89cd690e3a1bd271422d0d4ed8a2ac))
+
+### What's Changed
+
+- ci: batch automatic npm versioning daily (PIF-450) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/381
+- fix(cache): clean up staging temp files on metadata write or rename failure (PIF-453) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/382
+- fix: handle premature HTTP client aborts in ui-http readBody and align strict TS/compat checks (PIF-455) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/383
+- perf: publish cached MCP catalogs before loading live services by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/384
+- Add live MCP catalog freshness, catalogVersion detection, and private peer adoption by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/385
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.35...v9.0.36
+
 ## 9.0.35 - 2026-12-25
 
 <!-- npm-release:unreleased:start -->
