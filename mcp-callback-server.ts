@@ -501,7 +501,7 @@ async function ensureCallbackServerLocked(
 }
 
 export function releaseCallbackServer(oauthState: string): void {
-  callbacks.delete(oauthState);
+  cancelPendingCallback(oauthState);
 }
 
 /** Consume a validated manual callback without releasing the flow's reservation. */
@@ -521,7 +521,13 @@ export function takeCallbackResult(oauthState: string): CallbackOutcome | undefi
  * authorization server sends one, the RFC 9207 `iss` parameter.
  */
 export function waitForCallback(oauthState: string): Promise<OAuthCallbackResult> {
+  if (stoppingPromise) {
+    return Promise.reject(new Error("OAuth callback server stopped"));
+  }
   const reserved = callbacks.get(oauthState);
+  if (reserved?.phase === "awaiting-callback") {
+    return Promise.reject(new Error("OAuth callback already pending"));
+  }
   callbacks.delete(oauthState);
   const outcome = reserved?.phase === "reserved" ? reserved.outcome : undefined;
   if (outcome) {
@@ -562,6 +568,13 @@ export function stopCallbackServer(): Promise<void> {
   }
 
   callbackGeneration += 1;
+  for (const entry of callbacks.values()) {
+    if (entry.phase === "awaiting-callback") {
+      clearTimeout(entry.timeout);
+      entry.reject(new Error("OAuth callback server stopped"));
+    }
+  }
+  callbacks.clear();
   const cleanup = (async () => {
     for (let binding = bindingPromise; binding; binding = bindingPromise) {
       try {
@@ -580,15 +593,8 @@ export function stopCallbackServer(): Promise<void> {
     callbackServerHost = DEFAULT_OAUTH_CALLBACK_HOST;
     setOAuthCallbackPath(DEFAULT_OAUTH_CALLBACK_PATH);
 
-    // Reject all waiters (defer to allow any pending operations to complete)
-    const waiting = [...callbacks.values()].filter((entry) => entry.phase === "awaiting-callback");
+    // A bind already in progress may have reserved a state before settling.
     callbacks.clear();
-    setTimeout(() => {
-      for (const entry of waiting) {
-        clearTimeout(entry.timeout);
-        entry.reject(new Error("OAuth callback server stopped"));
-      }
-    }, 0);
   })();
 
   const operation = cleanup.finally(() => {

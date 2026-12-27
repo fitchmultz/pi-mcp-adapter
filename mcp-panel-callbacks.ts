@@ -2,7 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { McpExtensionState } from "./state.ts";
 import { inspectAuthForUrl, type OAuthCredentialStatus } from "./mcp-auth.ts";
 import { authenticateServer, authEligibility } from "./mcp-auth-commands.ts";
-import { loadMetadataCache } from "./metadata-cache.ts";
+import { loadLiveMetadataCache } from "./init-metadata.ts";
 import {
   isNonInteractiveOAuth,
   isServerDisabled,
@@ -154,7 +154,7 @@ export async function buildMcpPanelCallbacks(
       return credentials?.failureMessage ?? getFailureMessage(state, serverName);
     },
     refreshCacheAfterReconnect: (serverName: string) => {
-      const freshCache = loadMetadataCache(state.metadataCacheEnabled);
+      const freshCache = loadLiveMetadataCache(state);
       return freshCache?.servers[serverName] ?? null;
     },
   };

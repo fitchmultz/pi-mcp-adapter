@@ -1,5 +1,5 @@
 import { hash } from "node:crypto";
-import type { StoredTokens } from "./auth-record-types.ts";
+import { catalogGrantId, type StoredTokens } from "./auth-record-types.ts";
 import type { ServerCacheEntry, ServerDefinition } from "./types.ts";
 import { freezeMetadata } from "./metadata-freeze.ts";
 import { hasServerUrl, interpolateEnvRecord, resolveBearerToken, supportsOAuth } from "./utils.ts";
@@ -30,7 +30,14 @@ export function catalogAuthHash(
   }
   return hash(
     "sha256",
-    JSON.stringify([name, serverUrl, headers, bearer, tokens?.issuer, tokens?.accessToken]),
+    JSON.stringify([
+      name,
+      serverUrl,
+      headers,
+      bearer,
+      tokens?.issuer,
+      tokens && { grant: catalogGrantId(tokens), scope: tokens.scope },
+    ]),
   );
 }
 

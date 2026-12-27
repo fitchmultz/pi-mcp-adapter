@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import fs, { writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { McpHostRuntime } from "../../host-runtime.ts";
+import { bootstrapDirectTools, connectStartupServers } from "../../init-startup.ts";
+import { MAX_CONCURRENT_SERVER_CONNECTS } from "../../utils.ts";
 import { HostSession } from "../../host-session.ts";
 import { reconcileSessionState } from "../../host-reconcile.ts";
 import * as authStore from "../../mcp-auth.ts";
@@ -237,6 +241,679 @@ it("rechecks a disk-only miss on one connection before dispatching", async () =>
   expect(loadMetadataCache()?.servers.demo?.tools[0]?.name).toBe("echo");
 });
 
+it.each([1500.5, Number.MAX_VALUE])(
+  "connects an eager server with timeout %s without rejecting peer discovery",
+  async (requestTimeoutMs) => {
+    const host = await createActivationFixture();
+    cleanups.push(() => host.dispose());
+    const first = await host.wire();
+    const second = await host.wire();
+    const state = await host.initialize({
+      config: {
+        mcpServers: {
+          first: { ...first.definition, lifecycle: "eager", requestTimeoutMs },
+          second: { ...second.definition, lifecycle: "eager" },
+        },
+      },
+    });
+    expect(state.toolMetadata.get("first")?.[0]?.originalName).toBe("echo");
+    expect(state.toolMetadata.get("second")?.[0]?.originalName).toBe("echo");
+    expect(state.failureTracker.size).toBe(0);
+  },
+);
+
+it("waits past the fast window for cold eager pins without waiting for cached peers", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const cold = await fixture.wire();
+  const cached = await fixture.wire();
+  cold.delay("tools/list");
+  cached.delay("tools/list");
+  const warm = { ...cached.definition, lifecycle: "eager" as const, directTools: ["pinned"] };
+  const host = await session({
+    mcpServers: {
+      cold: { ...cold.definition, lifecycle: "eager", directTools: ["echo"] },
+      warm,
+    },
+    settings: { freezeDirectTools: true },
+  });
+  saveMetadataCache({ version: 2, servers: { warm: entry(warm, "cached", Date.now()) } });
+  cleanups.push(async () => {
+    cold.release();
+    cached.release();
+  });
+  const start = host.start();
+  await expect.poll(() => cold.started() && cached.started()).toBe(true);
+  await delay(1100);
+  cold.release();
+  await start;
+  expect(host.runtime.directToolsFrozen).toBe(true);
+  expect(host.api.getActiveTools()).toContain("mcp__cold__echo");
+  expect(host.api.getActiveTools()).toContain("mcp__warm__pinned");
+  expect(cold.methods.filter((method) => method === "tools/list")).toHaveLength(1);
+});
+
+it.each(["eager", "lazy"] as const)(
+  "gives cold %s pins only one host startup budget even with a longer RPC timeout",
+  async (lifecycle) => {
+    const fixture = await createActivationFixture();
+    cleanups.push(() => fixture.dispose());
+    const cold = await fixture.wire();
+    cold.delay("tools/list");
+    const host = await session({
+      mcpServers: {
+        cold: { ...cold.definition, lifecycle, directTools: true, requestTimeoutMs: 60_000 },
+      },
+      settings: { freezeDirectTools: true },
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const start = host.start();
+      await expect.poll(cold.started).toBe(true);
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(host.runtime.directToolsFrozen).toBe(false);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(host.runtime.directToolsFrozen).toBe(true);
+      await start;
+      for (const toolName of ["tool_search", "codemode"]) {
+        await host.runner.emitToolCall({
+          type: "tool_call",
+          toolCallId: toolName,
+          toolName,
+          input: {},
+        });
+        const ready = await host.runtime.getToolState();
+        assert.ok(!("content" in ready));
+      }
+      expect(cold.methods.filter((method) => method === "tools/list")).toHaveLength(1);
+    } finally {
+      cold.release();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("shares one foreground startup deadline across queued lazy pins", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire();
+  const queued = await fixture.wire();
+  slow.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let i = 0; i < MAX_CONCURRENT_SERVER_CONNECTS; i++) {
+    mcpServers[`slow${i}`] = {
+      ...slow.definition,
+      lifecycle: "lazy",
+      directTools: true,
+      requestTimeoutMs: 60_000,
+    };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "lazy", directTools: true };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const settled = vi.fn<() => void>();
+  const start = fixture
+    .initialize({ config: { mcpServers }, backgroundEager: false })
+    .finally(settled);
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(queued.methods).not.toContain("tools/list");
+  } finally {
+    vi.useRealTimers();
+    slow.release();
+    await start;
+  }
+  const state = await start;
+  await expect.poll(() => state.toolMetadata.get("queued")?.[0]?.originalName).toBe("echo");
+});
+
+it.each(["remove", "disable", "reconfigure"] as const)(
+  "skips queued lazy pins superseded by reconciliation: %s",
+  async (scenario) => {
+    const fixture = await createActivationFixture();
+    cleanups.push(() => fixture.dispose());
+    const slow = await fixture.wire();
+    const queued = await fixture.wire();
+    const replacement = await fixture.wire();
+    slow.delay("tools/list");
+    const mcpServers: McpConfig["mcpServers"] = {};
+    for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+      mcpServers[`slow${index}`] = {
+        ...slow.definition,
+        lifecycle: "lazy",
+        directTools: true,
+      };
+    }
+    mcpServers.queued = { ...queued.definition, lifecycle: "lazy", directTools: true };
+    const state = fixture.state({ config: { mcpServers }, metadataCacheEnabled: false });
+    const pending = bootstrapDirectTools(state, Object.keys(mcpServers), {
+      runtime: state.owner.signal,
+      initial: undefined,
+      isCurrent: state.owner.isActive,
+    });
+    let reconcile: Promise<void> | undefined;
+    try {
+      await expect
+        .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+        .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+      expect(queued.methods).toEqual([]);
+      const nextServers = { ...mcpServers };
+      if (scenario === "remove") {
+        delete nextServers.queued;
+      } else if (scenario === "disable") {
+        nextServers.queued = {
+          ...queued.definition,
+          lifecycle: "lazy",
+          directTools: true,
+          disabled: true,
+        };
+      } else {
+        nextServers.queued = {
+          ...replacement.definition,
+          lifecycle: "lazy",
+          directTools: false,
+        };
+      }
+      const nextConfig: McpConfig = { mcpServers: nextServers, settings: {} };
+      reconcile = reconcileSessionState({
+        state,
+        ctx: fixture.context,
+        previousConfig: state.config,
+        nextConfig,
+        cwdChanged: false,
+        cwd: fixture.context.cwd,
+        cacheEnabled: false,
+        envRaw: undefined,
+        envDirectToolOverride: undefined,
+        owner: state.owner,
+        onSurfaceChanged: vi.fn<() => void>(),
+      });
+      await expect.poll(() => state.config === nextConfig).toBe(true);
+      slow.release();
+      queued.release();
+      replacement.release();
+      await Promise.all([pending, reconcile]);
+      expect(queued.methods).not.toContain("initialize");
+      expect(queued.methods).not.toContain("tools/list");
+      expect(replacement.methods).not.toContain("initialize");
+      expect(replacement.methods).not.toContain("tools/list");
+      expect(state.manager.getConnection("queued")).toBeUndefined();
+      expect(state.failureMessages.has("queued")).toBe(false);
+      expect(state.failureTracker.has("queued")).toBe(false);
+      expect(state.toolMetadata.has("queued")).toBe(false);
+    } finally {
+      slow.release();
+      queued.release();
+      replacement.release();
+      await Promise.allSettled(reconcile === undefined ? [pending] : [pending, reconcile]);
+    }
+  },
+);
+
+it("does not apply an in-flight lazy pin after reconciliation supersedes it", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const wire = await fixture.wire({ legacy: true });
+  wire.delay("initialize");
+  const state = fixture.state({
+    config: {
+      mcpServers: { pin: { ...wire.definition, lifecycle: "lazy", directTools: true } },
+    },
+    metadataCacheEnabled: false,
+  });
+  const pending = bootstrapDirectTools(state, ["pin"], {
+    runtime: state.owner.signal,
+    initial: undefined,
+    isCurrent: state.owner.isActive,
+  });
+  try {
+    await expect.poll(wire.started).toBe(true);
+    const nextConfig: McpConfig = {
+      mcpServers: {
+        pin: { ...wire.definition, lifecycle: "lazy", directTools: false },
+      },
+      settings: {},
+    };
+    const reconcile = reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig,
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    await reconcile;
+    wire.release();
+    await Promise.all([pending, reconcile]);
+    expect(state.failureMessages.has("pin")).toBe(false);
+    expect(state.failureTracker.has("pin")).toBe(false);
+    expect(state.toolMetadata.has("pin")).toBe(false);
+    expect(state.toolCatalogs?.has("pin") ?? false).toBe(false);
+    expect(state.serverInstructions.has("pin")).toBe(false);
+  } finally {
+    wire.release();
+    await Promise.allSettled([pending]);
+  }
+});
+
+it("keeps queued and in-flight eager discovery across metadata-only reconciliation", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire();
+  const inFlight = await fixture.wire();
+  const queued = await fixture.wire();
+  slow.delay("tools/list");
+  inFlight.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS - 1; index++) {
+    mcpServers[`slow${index}`] = { ...slow.definition, lifecycle: "eager" };
+  }
+  const inFlightDefinition = { ...inFlight.definition, lifecycle: "eager" as const };
+  const queuedDefinition = { ...queued.definition, lifecycle: "eager" as const };
+  mcpServers.inflight = inFlightDefinition;
+  mcpServers.queued = queuedDefinition;
+  const state = fixture.state({ config: { mcpServers }, metadataCacheEnabled: false });
+  const startup = connectStartupServers(state, Object.entries(mcpServers), {
+    runtime: state.owner.signal,
+    initial: undefined,
+    isCurrent: state.owner.isActive,
+  });
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS - 1);
+    await expect.poll(() => inFlight.methods).toContain("tools/list");
+    expect(queued.methods).toEqual([]);
+    const nextConfig: McpConfig = {
+      mcpServers: {
+        ...mcpServers,
+        inflight: { ...inFlightDefinition, includeTools: ["echo"] },
+        queued: { ...queuedDefinition, includeTools: ["echo"] },
+      },
+      settings: {},
+    };
+    await reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig,
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    slow.release();
+    inFlight.release();
+    await startup.completion;
+    for (const [name, wire] of [
+      ["inflight", inFlight],
+      ["queued", queued],
+    ] as const) {
+      expect(wire.methods.filter((method) => method === "tools/list")).toHaveLength(1);
+      expect(state.toolMetadata.get(name)?.[0]?.originalName).toBe("echo");
+      expect(state.manager.getConnection(name)?.definition.includeTools).toEqual(["echo"]);
+    }
+  } finally {
+    slow.release();
+    inFlight.release();
+    queued.release();
+    await startup.completion.catch(() => undefined);
+  }
+});
+
+it("records a cold lazy pin timeout without waiting for the host deadline", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const cold = await fixture.wire({ legacy: true });
+  cold.delay("initialize");
+  const host = await session({
+    mcpServers: {
+      cold: { ...cold.definition, lifecycle: "lazy", directTools: true, requestTimeoutMs: 500 },
+    },
+  });
+  const startup = host.start();
+  try {
+    await expect.poll(cold.started).toBe(true);
+    await expect
+      .poll(() => host.runtime.state?.failureMessages.get("cold"), { timeout: 2000 })
+      .toMatch(/timed out after 500 ms/);
+    expect(cold.methods.filter((method) => method === "initialize")).toHaveLength(1);
+  } finally {
+    cold.release();
+    await startup;
+  }
+});
+
+it("serves healthy eager tools while a peer stalls and records only that peer's timeout", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const slow = await host.wire({ legacy: true });
+  const fast = await host.wire();
+  slow.delay("initialize");
+  const runtime = new McpHostRuntime(host.api, {
+    config: {
+      mcpServers: {
+        slow: { ...slow.definition, lifecycle: "eager", requestTimeoutMs: 2000 },
+        fast: { ...fast.definition, lifecycle: "eager" },
+      },
+    },
+  });
+  runtime.install();
+  cleanups.push(async () => {
+    slow.release();
+    await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+  });
+  await host.runner.emit({ type: "session_start", reason: "startup" });
+  await expect.poll(slow.started).toBe(true);
+  await expect
+    .poll(() => host.runner.getToolDefinition("mcp__fast__echo")?.exposure, {
+      timeout: 1200,
+    })
+    .toBe("deferred");
+  await expect
+    .poll(() => loadMetadataCache()?.servers.fast?.tools[0]?.name, { timeout: 2000 })
+    .toBe("echo");
+  for (const toolName of ["tool_search", "codemode"]) {
+    await host.runner.emitToolCall({
+      type: "tool_call",
+      toolCallId: toolName,
+      toolName,
+      input: {},
+    });
+    const ready = await runtime.getToolState();
+    assert.ok(!("content" in ready));
+    expect(ready.failureTracker.has("slow")).toBe(false);
+    const call = await executeCall(ready, { serverOverride: "fast", toolName: "echo", args: {} });
+    expect(call.details.error).toBeUndefined();
+  }
+  expect(fast.calls()).toBe(2);
+  await expect.poll(() => runtime.state?.failureTracker.has("slow"), { timeout: 3000 }).toBe(true);
+  expect(runtime.state?.failureTracker.has("fast")).toBe(false);
+  expect(slow.methods.filter((method) => method === "initialize")).toHaveLength(1);
+});
+
+it.each([
+  ["omitted", undefined],
+  ["false", false],
+] as const)(
+  "persists foreground eager catalogs when background eager is %s",
+  async (_label, backgroundEager) => {
+    const host = await createActivationFixture();
+    cleanups.push(() => host.dispose());
+    const first = await host.wire();
+    const second = await host.wire();
+    const config: McpConfig = {
+      mcpServers: {
+        first: { ...first.definition, lifecycle: "eager" },
+        second: { ...second.definition, lifecycle: "eager" },
+      },
+    };
+    const cachePath = getMetadataCachePath();
+    const originalRename = fs.renameSync;
+    let tracking = true;
+    let replacements = 0;
+    fs.renameSync = (from, to) => {
+      if (tracking && String(to) === cachePath) {
+        replacements++;
+      }
+      originalRename(from, to);
+    };
+    syncBuiltinESMExports();
+    try {
+      const state = await host.initialize(
+        backgroundEager === undefined ? { config } : { config, backgroundEager },
+      );
+      expect(state.toolMetadata.get("first")?.[0]?.originalName).toBe("echo");
+      expect(state.toolMetadata.get("second")?.[0]?.originalName).toBe("echo");
+      const stored = loadMetadataCache()?.servers;
+      expect(stored?.first?.tools[0]?.name).toBe("echo");
+      expect(stored?.second?.tools[0]?.name).toBe("echo");
+      expect(replacements).toBe(1);
+    } finally {
+      tracking = false;
+      fs.renameSync = originalRename;
+      syncBuiltinESMExports();
+    }
+  },
+);
+
+it("persists eager metadata immediately when startup has no cache window", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire({ legacy: true });
+  const fast = await fixture.wire();
+  slow.delay("initialize");
+  const mcpServers: McpConfig["mcpServers"] = {
+    slow: { ...slow.definition, lifecycle: "eager" },
+    fast: { ...fast.definition, lifecycle: "eager" },
+  };
+  const state = fixture.state({
+    config: { mcpServers, settings: {} },
+    metadataCacheEnabled: true,
+  });
+  const startup = connectStartupServers(state, Object.entries(mcpServers), {
+    initial: undefined,
+    runtime: state.owner.signal,
+    isCurrent: state.owner.isActive,
+  });
+  try {
+    await expect
+      .poll(() => loadMetadataCache()?.servers.fast?.tools[0]?.name, { timeout: 2000 })
+      .toBe("echo");
+    expect(loadMetadataCache()?.servers.slow).toBeUndefined();
+  } finally {
+    slow.release();
+    fast.release();
+    await startup.completion.catch(() => undefined);
+  }
+});
+
+it("coalesces a background eager cohort and persists late catalogs", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const fastA = await host.wire();
+  const fastB = await host.wire();
+  const fastC = await host.wire();
+  const late = await host.wire();
+  const stalled = await host.wire({ legacy: true });
+  late.delay("tools/list");
+  stalled.delay("initialize");
+  const runtime = new McpHostRuntime(host.api, {
+    config: {
+      mcpServers: {
+        fastA: { ...fastA.definition, lifecycle: "eager" },
+        fastB: { ...fastB.definition, lifecycle: "eager" },
+        fastC: { ...fastC.definition, lifecycle: "eager" },
+        late: { ...late.definition, lifecycle: "eager" },
+        stalled: { ...stalled.definition, lifecycle: "eager", requestTimeoutMs: 60_000 },
+      },
+    },
+  });
+  runtime.install();
+  cleanups.push(async () => {
+    stalled.release();
+    late.release();
+    await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+  });
+  const cachePath = getMetadataCachePath();
+  const originalRename = fs.renameSync;
+  let tracking = true;
+  let replacements = 0;
+  fs.renameSync = (from, to) => {
+    if (tracking && String(to) === cachePath) {
+      replacements++;
+    }
+    originalRename(from, to);
+  };
+  syncBuiltinESMExports();
+  try {
+    await host.runner.emit({ type: "session_start", reason: "startup" });
+    await expect.poll(stalled.started).toBe(true);
+    await expect
+      .poll(
+        () => {
+          const servers = loadMetadataCache()?.servers;
+          return ["fastA", "fastB", "fastC"].map((name) => servers?.[name]?.tools[0]?.name);
+        },
+        { timeout: 2000 },
+      )
+      .toEqual(["echo", "echo", "echo"]);
+    expect(loadMetadataCache()?.servers.late).toBeUndefined();
+    expect(replacements).toBe(1);
+    late.release();
+    await expect
+      .poll(() => loadMetadataCache()?.servers.late?.tools[0]?.name, { timeout: 2000 })
+      .toBe("echo");
+    expect(replacements).toBe(2);
+    expect(loadMetadataCache()?.servers.stalled).toBeUndefined();
+    expect(loadMetadataCache()?.servers.fastA?.tools[0]?.name).toBe("echo");
+  } finally {
+    tracking = false;
+    fs.renameSync = originalRename;
+    syncBuiltinESMExports();
+  }
+});
+
+it("bounds eager launches until an occupied slot is released", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const slow = await host.wire({ legacy: true });
+  slow.delay("initialize");
+  const queued = await host.wire({ legacy: true });
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`slow${index}`] = {
+      ...slow.definition,
+      lifecycle: "eager",
+      requestTimeoutMs: 60_000,
+    };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "eager" };
+  const initialization = host.initialize({ config: { mcpServers } });
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "initialize").length, {
+        timeout: 10_000,
+      })
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    await delay(50);
+    expect(queued.methods).not.toContain("initialize");
+    expect(queued.methods).not.toContain("tools/list");
+    slow.release();
+    const state = await initialization;
+    expect(queued.methods.filter((method) => method === "initialize")).toHaveLength(1);
+    expect(queued.methods).toContain("tools/list");
+    expect(state.toolMetadata.get("queued")?.[0]?.originalName).toBe("echo");
+    expect(state.failureTracker.size).toBe(0);
+  } finally {
+    slow.release();
+    await initialization.catch(() => undefined);
+  }
+}, 20_000);
+
+it("releases an occupied eager slot when a per-server deadline fires", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const slow = await host.wire({ legacy: true });
+  slow.delay("initialize");
+  const queued = await host.wire({ legacy: true });
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`slow${index}`] = {
+      ...slow.definition,
+      lifecycle: "eager",
+      requestTimeoutMs: 60_000,
+    };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "eager" };
+  const deadlines = Array.from(
+    { length: MAX_CONCURRENT_SERVER_CONNECTS },
+    () => new AbortController(),
+  );
+  let deadlineIndex = 0;
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((timeoutMs) => {
+    const controller = deadlines[deadlineIndex++];
+    return controller?.signal ?? realTimeout(timeoutMs);
+  });
+  const initialization = host.initialize({ config: { mcpServers } });
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "initialize").length, {
+        timeout: 10_000,
+      })
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    expect(queued.methods).not.toContain("initialize");
+    for (const deadline of deadlines) {
+      deadline.abort();
+    }
+    const state = await initialization;
+    expect(queued.methods).toContain("initialize");
+    expect(queued.methods).toContain("tools/list");
+    expect(state.toolMetadata.get("queued")?.[0]?.originalName).toBe("echo");
+    expect(state.failureTracker.has("queued")).toBe(false);
+    for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+      expect(state.failureMessages.get(`slow${index}`)).toMatch(/timed out after 60000 ms/);
+    }
+  } finally {
+    timeout.mockRestore();
+    slow.release();
+    await initialization.catch(() => undefined);
+  }
+}, 20_000);
+
+it("prioritizes cold pins ahead of queued warm eager servers", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const slow = await host.wire({ legacy: true });
+  slow.delay("initialize");
+  const cold = await host.wire();
+  cold.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`warm${index}`] = {
+      ...slow.definition,
+      lifecycle: "eager",
+      requestTimeoutMs: 60_000,
+    };
+  }
+  mcpServers.cold = {
+    ...cold.definition,
+    lifecycle: "eager",
+    directTools: ["echo"],
+  };
+  const initialization = host.initialize({ config: { mcpServers } });
+  try {
+    await expect.poll(() => cold.methods, { timeout: 10_000 }).toContain("tools/list");
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "initialize").length, {
+        timeout: 10_000,
+      })
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS - 1);
+    cold.release();
+    slow.release();
+    const state = await initialization;
+    expect(state.toolMetadata.get("cold")?.[0]?.originalName).toBe("echo");
+  } finally {
+    cold.release();
+    slow.release();
+    await initialization.catch(() => undefined);
+  }
+}, 20_000);
+
 it("does not consume a peer revision while initial live discovery is blocked", async () => {
   const host = await createActivationFixture();
   const wire = await host.wire();
@@ -346,6 +1023,27 @@ it("shares a private HTTP list across matching static headers without an OAuth g
   ).toBeUndefined();
 });
 
+it("reopens a private catalog for the same legacy access-only credential, but not another one", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const wire = await host.wire({ oauth: true });
+  const identity = { serverName: wire.name, serverUrl: wire.url };
+  const original = (await authStore.getAuthEntry(identity))?.tokens;
+  assert.ok(original);
+  await authStore.saveAuthEntry(identity, { tokens: { accessToken: original.accessToken } });
+  await host.initialize({
+    config: { mcpServers: { [wire.name]: { ...wire.definition, lifecycle: "eager" } } },
+  });
+  const cached = loadMetadataCache()?.servers[wire.name];
+  assert.ok(cached);
+  expect(cached.toolsCacheScope).toBe("private");
+  const reopened = await host.initialize({ config: wire.config });
+  expect(reopened.manager.getAllConnections().size).toBe(0);
+  expect(reopened.toolMetadata.get(wire.name)?.[0]?.originalName).toBe("echo");
+  await authStore.saveAuthEntry(identity, { tokens: { accessToken: "different" } });
+  expect(await verifiedCatalogEntry(wire.name, wire.definition, cached)).toBeUndefined();
+});
+
 it("binds private OAuth catalogs to the signed-in identity and stops sharing after sign-out", async () => {
   const host = await createActivationFixture();
   cleanups.push(() => host.dispose());
@@ -356,6 +1054,12 @@ it("binds private OAuth catalogs to the signed-in identity and stops sharing aft
   assert.ok(cached);
   expect(cached.authContextHash).toMatch(/^[a-f0-9]{64}$/);
   expect(await verifiedCatalogEntry(wire.name, definition, cached)).toBe(cached);
+  const identity = { serverName: wire.name, serverUrl: wire.url };
+  const refreshed = { issuer: wire.origin, accessToken: "renewed", refreshToken: "rotated" };
+  await authStore.updateTokens(identity, refreshed, { preserveOnRefresh: true });
+  expect.soft(await verifiedCatalogEntry(wire.name, definition, cached)).toBe(cached);
+  await authStore.updateTokens(identity, { ...refreshed, accessToken: "new-login" });
+  expect(await verifiedCatalogEntry(wire.name, definition, cached)).toBeUndefined();
   const implicit = { url: wire.url };
   const legacy = entry(implicit, "legacy", Date.now());
   expect(await verifiedCatalogEntry(wire.name, implicit, legacy)).toBeUndefined();

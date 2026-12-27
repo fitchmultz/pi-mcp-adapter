@@ -82,31 +82,22 @@ export class UiResourceHandler {
       throw new Error(`MCP server "${serverName}" is disabled`);
     }
     const { withSessionRecovery } = await import("./session-recovery.ts");
-    this.manager.touch(serverName);
-    const counted = this.manager.getConnection(serverName);
-    if (!counted) {
-      throw new Error(`Server "${serverName}" is not connected`);
-    }
-    this.manager.incrementInFlight(counted);
-    try {
-      return await withSessionRecovery(
-        {
-          manager: this.manager,
-          config,
-          ...(options.signal ? { signal: options.signal } : {}),
-          ...(options.onNeedsAuth ? { onNeedsAuth: options.onNeedsAuth } : {}),
-        },
-        serverName,
-        (connection) =>
+    return withSessionRecovery(
+      {
+        manager: this.manager,
+        config,
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.onNeedsAuth ? { onNeedsAuth: options.onNeedsAuth } : {}),
+      },
+      serverName,
+      (connection) =>
+        this.manager.withInFlight(serverName, connection, () =>
           connection.client.readResource(
             { uri },
             this.manager.getRequestOptions(serverName, options.signal),
           ),
-      );
-    } finally {
-      this.manager.decrementInFlight(counted);
-      this.manager.touch(serverName);
-    }
+        ),
+    );
   }
 
   private getListResourceMeta(

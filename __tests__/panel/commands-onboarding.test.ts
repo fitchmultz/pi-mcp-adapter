@@ -119,6 +119,42 @@ describe("commands onboarding", () => {
     expect(diagnostics[0]).toBe(diagnostics[1]);
   });
 
+  it("opens /mcp with pending metadata cache updates before disk persistence", async () => {
+    vi.stubEnv("HOME", temporaryDirectory("pi-mcp-commands-home-"));
+    const definition = { url: "https://example.test/mcp", directTools: true };
+    const state = await createState({
+      config: { mcpServers: { docs: definition } },
+      metadataCacheEnabled: true,
+    });
+    const [{ computeServerHash }, { getMetadataCacheUpdates }] = await Promise.all([
+      import("../../metadata-cache.ts"),
+      import("../../init-metadata.ts"),
+    ]);
+    getMetadataCacheUpdates(state).entries.set("docs", {
+      configHash: computeServerHash(definition),
+      cachedAt: Date.now(),
+      tools: [{ name: "search", description: "Search docs", inputSchema: { type: "object" } }],
+      resources: [],
+    });
+    const native = await vi.importActual<typeof PanelModule>("../../mcp-panel.ts");
+    let observedCache: Parameters<typeof native.createMcpPanel>[0]["cache"] | undefined;
+    mocks.createMcpPanel.mockImplementationOnce((input) => {
+      observedCache = input.cache;
+      const panel = native.createMcpPanel(input);
+      panel.dispose();
+      input.done(panelResult);
+      return panel;
+    });
+    const { openMcpPanel } = await import("../../commands.ts");
+    await openMcpPanel({
+      state,
+      pi: host.api,
+      ctx: { ...host.context, cwd: process.cwd() },
+    });
+    expect(mocks.createMcpPanel).toHaveBeenCalledTimes(1);
+    expect(observedCache?.servers.docs?.tools.map((tool) => tool.name)).toEqual(["search"]);
+  });
+
   it("opens setup mode when no MCP servers are configured", async () => {
     vi.stubEnv("HOME", temporaryDirectory("pi-mcp-commands-home-"));
     const { openMcpPanel } = await import("../../commands.ts");

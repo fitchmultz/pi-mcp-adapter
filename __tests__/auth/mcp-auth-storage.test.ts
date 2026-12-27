@@ -280,8 +280,21 @@ describe("cross-process credential locking", () => {
       }
       const { codeVerifier: _removed, ...cleared } = original;
       expect(successful("clear")).toEqual({ entry: cleared, other });
-      expect(successful("update")).toEqual({
-        entry: { ...cleared, tokens: { accessToken: "updated-token" } },
+      const updated = successful("update");
+      const updatedTokens = z
+        .object({
+          entry: z.object({
+            tokens: z
+              .object({
+                accessToken: z.literal("updated-token"),
+                catalogGrantId: z.string().min(1),
+              })
+              .strict(),
+          }),
+        })
+        .parse(updated).entry.tokens;
+      expect(updated).toEqual({
+        entry: { ...cleared, tokens: updatedTokens },
         other,
       });
       expect(Object.keys(readRecoveryStore(store)).some((key) => key.includes(".chunk."))).toBe(

@@ -44,8 +44,12 @@ describe("UiResourceHandler", () => {
         assert(stale);
         const staleRead = vi.spyOn(stale.client, "readResource");
         const reconnect = vi.spyOn(manager, "reconnect");
-        const increment = vi.spyOn(manager, "incrementInFlight");
-        const decrement = vi.spyOn(manager, "decrementInFlight");
+        const counts: number[] = [];
+        wire.beforeOperationReply = () => {
+          const live = manager.getConnection("server");
+          assert(live);
+          counts.push(manager.inFlightCount(stale), manager.inFlightCount(live));
+        };
         const config = { mcpServers: { server: wire.definition() } };
         wire.expired = true;
         const handler = new UiResourceHandler(manager);
@@ -57,8 +61,10 @@ describe("UiResourceHandler", () => {
           { method: "resources/read", session: "session-2" },
         ]);
         expect(reconnect).toHaveBeenCalledWith("server", config.mcpServers.server, stale);
-        expect(increment).toHaveBeenCalledWith(stale);
-        expect(decrement).toHaveBeenCalledWith(stale);
+        expect(counts).toEqual([0, 1]);
+        const recovered = manager.getConnection("server");
+        assert(recovered);
+        expect(manager.inFlightCount(recovered)).toBe(0);
       } finally {
         await manager.closeAll();
         await wire.close();

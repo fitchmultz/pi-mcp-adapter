@@ -2,6 +2,27 @@ import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { writeTerminalError } from "./logger.ts";
 import { formatTerminalError } from "./utils.ts";
 
+export const INIT_WAIT_TIMEOUT_MS = 30_000;
+export const INIT_WAIT_TIMED_OUT = Symbol("init-wait-timed-out");
+
+export async function waitForInitialization<T>(
+  promise: Promise<T>,
+  timeoutMs = INIT_WAIT_TIMEOUT_MS,
+): Promise<T | typeof INIT_WAIT_TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<typeof INIT_WAIT_TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(INIT_WAIT_TIMED_OUT), timeoutMs);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface McpRuntimeOwner {
   readonly signal: AbortSignal;
   isActive: () => boolean;

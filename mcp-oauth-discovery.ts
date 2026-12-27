@@ -184,7 +184,7 @@ export async function probeAuthDiscovery(
 ): Promise<AuthDiscovery> {
   const headers = discoveryHeaders(definition);
   const timeout = normalizeRequestTimeoutMs(definition?.requestTimeoutMs) ?? 5000;
-  const discoverySignal = combineAbortSignals(signal, AbortSignal.timeout(Math.ceil(timeout)));
+  const discoverySignal = combineAbortSignals(signal, AbortSignal.timeout(timeout));
   let discovery: AuthDiscovery = {};
   const client = new Client(
     { name: "pi-mcp-auth-discovery", version: ADAPTER_VERSION },

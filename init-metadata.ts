@@ -371,11 +371,18 @@ export class MetadataCacheUpdates {
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
-      try {
-        this.save(state);
-      } catch (error) {
-        logger.warn(`MCP: metadata cache update failed: ${String(error)}`);
+      const flush = () => {
+        try {
+          this.save(state);
+        } catch (error) {
+          logger.warn(`MCP: metadata cache update failed: ${String(error)}`);
+        }
+      };
+      if (this.inFlightSave) {
+        void this.inFlightSave.then(flush, flush);
+        return;
       }
+      flush();
     });
   }
 
@@ -535,6 +542,19 @@ export function getMetadataCacheUpdates(state: Readonly<McpExtensionState>): Met
     metadataCacheUpdates.set(state, updates);
   }
   return updates;
+}
+
+/** Disk cache overlaid with completed updates that are still queued for persistence. */
+export function loadLiveMetadataCache(state: Readonly<McpExtensionState>): MetadataCache | null {
+  const cache = loadMetadataCache(state.metadataCacheEnabled);
+  const entries = getMetadataCacheUpdates(state).entries;
+  if (!state.metadataCacheEnabled || entries.size === 0) {
+    return cache;
+  }
+  return {
+    version: cache?.version ?? 1,
+    servers: { ...cache?.servers, ...Object.fromEntries(entries) },
+  };
 }
 
 export function collectMetadataCacheUpdate(

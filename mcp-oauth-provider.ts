@@ -378,12 +378,12 @@ export class McpOAuthProvider implements OAuthClientProvider {
       return undefined;
     }
     this.assertStoredIssuerBindings(entry, issuer);
-    if (issuer !== undefined && issuer !== "" && entry.tokens.issuer === undefined) {
-      entry.tokens.issuer = issuer;
-      await updateTokens(this.identity, entry.tokens);
-    }
-    this.tokenCache.record(this.identity, entry.tokens, { pin: context !== undefined });
-    return storedTokenInformation(entry.tokens);
+    const saved =
+      issuer !== undefined && issuer !== "" && entry.tokens.issuer === undefined
+        ? await updateTokens(this.identity, { ...entry.tokens, issuer })
+        : entry.tokens;
+    this.tokenCache.record(this.identity, saved, { pin: context !== undefined });
+    return storedTokenInformation(saved);
   }
 
   private clearDiscoveryState(): void {

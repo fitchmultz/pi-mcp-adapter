@@ -4,6 +4,7 @@ import type { ManagedClient } from "./connection-runtime.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { drainClientCallbacks } from "./client-operations.ts";
 import { cleanupFailures } from "./connection-disposal.ts";
+import { withStdioProcessGroup } from "./connection-stdio.ts";
 import type { ServerDefinition } from "./types.ts";
 import { hasServerUrl } from "./utils.ts";
 
@@ -80,7 +81,10 @@ export class ConnectionHandshake {
     };
     signal?.addEventListener("abort", closeTransport, { once: true });
     try {
-      await abortable(client.connect(this.transport, connectOptions), signal);
+      await abortable(
+        withStdioProcessGroup(this.transport, () => client.connect(this.transport, connectOptions)),
+        signal,
+      );
       await abortCleanup;
     } catch (error) {
       if (abortCleanup) {

@@ -1,4 +1,6 @@
+import { ChildProcess } from "node:child_process";
 import { hash } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { readFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -35,36 +37,81 @@ const NODE_STREAM_ERROR_CODES = new Set([
 ]);
 
 const connectionDiagnostics = new WeakMap<ServerConnection, StdioDiagnostics>();
-const activeStdioTransports = new Set<StdioClientTransport>();
+const activeStdioChildren = new Set<ChildProcess>();
+const stdioCommands = new WeakMap<object, string>();
 let checkSdkTransportError: ((error: unknown) => boolean) | undefined;
 
-function terminateActiveStdioTransports(): void {
-  for (const transport of activeStdioTransports) {
-    const pid = transport.pid;
-    if (pid !== null && pid > 0) {
-      try {
-        process.kill(pid, "SIGTERM");
-      } catch {
-        // Child may already have exited before the process exit handler ran.
-      }
-    }
-  }
-  activeStdioTransports.clear();
-}
-
-function trackStdioTransport(transport: StdioClientTransport): void {
-  if (activeStdioTransports.has(transport)) {
+function killStdioTree(child: ChildProcess): void {
+  const { pid } = child;
+  if (pid === undefined) {
     return;
   }
-  if (activeStdioTransports.size === 0) {
-    process.on("exit", terminateActiveStdioTransports);
+  try {
+    if (process.platform === "win32") {
+      child.kill();
+    } else {
+      process.kill(-pid, "SIGKILL");
+    }
+  } catch {
+    // The group normally exits when the SDK closes stdin.
   }
-  activeStdioTransports.add(transport);
 }
 
-function untrackStdioTransport(transport: StdioClientTransport): void {
-  if (activeStdioTransports.delete(transport) && activeStdioTransports.size === 0) {
-    process.off("exit", terminateActiveStdioTransports);
+function terminateActiveStdioTransports(): void {
+  for (const child of activeStdioChildren) {
+    killStdioTree(child);
+  }
+}
+
+function trackStdioChild(child: ChildProcess): void {
+  if (activeStdioChildren.has(child)) {
+    return;
+  }
+  if (activeStdioChildren.size === 0) {
+    process.on("exit", terminateActiveStdioTransports);
+  }
+  activeStdioChildren.add(child);
+  let timer: NodeJS.Timeout | undefined;
+  const finish = () => {
+    if (!activeStdioChildren.delete(child)) {
+      return;
+    }
+    clearTimeout(timer);
+    killStdioTree(child);
+    if (activeStdioChildren.size === 0) {
+      process.off("exit", terminateActiveStdioTransports);
+    }
+  };
+  child.once("exit", () => {
+    // A grandchild can hold the leader's pipes open and prevent "close".
+    timer = setTimeout(finish, 1000);
+  });
+  child.once("close", finish);
+}
+
+// SDK 2.6 does not expose spawn options. Both its disposable probe (connect)
+// and session (start) spawn synchronously. Scope the Node pre-spawn channel
+// to that call only, never across an await or around non-stdio transports.
+export function withStdioProcessGroup<T>(transport: object, start: () => T): T {
+  const command = stdioCommands.get(transport);
+  if (command === undefined) {
+    return start();
+  }
+  const spawning = channel("tracing:child_process.spawn:start");
+  const prepare = (event: unknown) => {
+    const message = asObjectRecord(event);
+    const options = asObjectRecord(message?.options);
+    const child = message?.process;
+    if (options && options.file === command && child instanceof ChildProcess) {
+      options.detached = process.platform !== "win32";
+      child.once("spawn", () => trackStdioChild(child));
+    }
+  };
+  spawning.subscribe(prepare);
+  try {
+    return start();
+  } finally {
+    spawning.unsubscribe(prepare);
   }
 }
 
@@ -617,25 +664,12 @@ export async function createStdioConnection(
   const onclose = transport.onclose;
   // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: native Transport exposes a callback, not EventTarget.
   transport.onclose = () => {
-    untrackStdioTransport(transport);
     closed.abort(new Error("MCP stdio transport closed"));
     onclose?.();
   };
   const start = transport.start.bind(transport);
-  transport.start = async () => {
-    await start();
-    if (transport.pid !== null) {
-      trackStdioTransport(transport);
-    }
-  };
-  const close = transport.close.bind(transport);
-  transport.close = async () => {
-    try {
-      await close();
-    } finally {
-      untrackStdioTransport(transport);
-    }
-  };
+  stdioCommands.set(transport, launch.command);
+  transport.start = () => withStdioProcessGroup(transport, start);
   const send = transport.send.bind(transport);
   transport.send = async (message) => {
     closed.signal.throwIfAborted();

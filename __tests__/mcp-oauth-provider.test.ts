@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { UnauthorizedError } from "@modelcontextprotocol/client";
 import { McpOAuthProvider } from "../mcp-oauth-provider.ts";
+import { catalogAuthHash } from "../catalog-auth.ts";
 import { getAuthForUrl, saveAuthEntry } from "../mcp-auth.ts";
 
 describe("McpOAuthProvider clientMetadata scope", () => {
@@ -369,10 +370,15 @@ describe("McpOAuthProvider discovery state", () => {
       access_token: "legacy-access",
       issuer: "https://auth.example.com",
     });
-    expect(await getAuthForUrl({ serverName: "legacy-binding", serverUrl })).toMatchObject({
+    const persisted = await getAuthForUrl({ serverName: "legacy-binding", serverUrl });
+    expect(persisted).toMatchObject({
       clientInfo: { issuer: "https://auth.example.com" },
       tokens: { issuer: "https://auth.example.com" },
     });
+    expect(persisted?.tokens?.catalogGrantId).toBeTruthy();
+    expect(
+      catalogAuthHash("legacy-binding", { url: serverUrl }, provider.currentCachedTokens),
+    ).toBe(catalogAuthHash("legacy-binding", { url: serverUrl }, persisted?.tokens));
   });
 
   it("rejects stored credentials when the issuer changes before refresh", async () => {

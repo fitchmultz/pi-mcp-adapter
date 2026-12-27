@@ -23,9 +23,10 @@ let discoverySignal: AbortSignal;
 let pending: Promise<unknown>[] = [];
 let calls: string[] = [];
 let discoveries: number;
+let pendingBinding: Promise<void> | undefined;
 const originalDirectTools = process.env.MCP_DIRECT_TOOLS;
 
-async function start() {
+async function start(options: { pendingDirectToolStartup?: boolean } = {}) {
   root = await mkdtemp(join(tmpdir(), "pi-mcp-init-abort-"));
   const agentDir = join(root, "agent");
   await mkdir(join(agentDir, "fitch-mcp-adapter"), { recursive: true });
@@ -35,6 +36,7 @@ async function start() {
   pending = [];
   calls = [];
   discoveries = 0;
+  pendingBinding = undefined;
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
@@ -81,14 +83,17 @@ async function start() {
     join(agentDir, "fitch-mcp-adapter", "mcp-cache.json"),
     JSON.stringify({
       version: 2,
-      servers: {
-        demo: {
-          configHash: computeServerHash(definition),
-          tools,
-          resources: [],
-          cachedAt: Date.now(),
-        },
-      },
+      servers:
+        options.pendingDirectToolStartup === true
+          ? {}
+          : {
+              demo: {
+                configHash: computeServerHash(definition),
+                tools,
+                resources: [],
+                cachedAt: Date.now(),
+              },
+            },
     }),
   );
   const settingsManager = SettingsManager.inMemory();
@@ -124,14 +129,22 @@ async function start() {
     }),
     noTools: "builtin",
   }));
-  await session.bindExtensions({
+  const binding = session.bindExtensions({
     mode: "print",
     onError: (error) => {
       throw new Error(error.error);
     },
   });
   await discovering;
-  expect(session.getActiveToolNames()).toContain("mcp");
+  let startedTool: boolean;
+  if (options.pendingDirectToolStartup === true) {
+    pendingBinding = binding;
+    startedTool = session.agent.state.tools.some((tool) => tool.name === "mcp");
+  } else {
+    await binding;
+    startedTool = session.getActiveToolNames().includes("mcp");
+  }
+  expect(startedTool).toBe(true);
   expect(calls).toEqual([]);
   expect(discoveries).toBe(1);
 }
@@ -139,6 +152,8 @@ async function start() {
 afterEach(async () => {
   release?.();
   await Promise.allSettled(pending);
+  await pendingBinding?.catch(() => undefined);
+  pendingBinding = undefined;
   await session?.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
   await Promise.try(() => session?.dispose());
   await server?.close();
@@ -216,17 +231,23 @@ describe.each(["mcp", "mcp__demo__echo"])("native registered %s initialization",
 });
 
 it("keeps the gateway 30-second initialization timeout", async () => {
-  await start();
-  vi.useFakeTimers();
+  await start({ pendingDirectToolStartup: true });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   let settled = false;
   const waiting = call("mcp").then((result) => {
     settled = true;
     return result;
   });
+  for (const deadline = Date.now() + 4000; vi.getTimerCount() === 0;) {
+    if (Date.now() >= deadline) {
+      throw new Error("Gateway did not start waiting for initialization");
+    }
+    await setImmediate();
+  }
   await vi.advanceTimersByTimeAsync(29_999);
   expect(settled).toBe(false);
   await vi.advanceTimersByTimeAsync(1);
   expect((await waiting).details).toMatchObject({ error: "init_timeout", timeoutMs: 30_000 });
   expect(discoverySignal.aborted).toBe(false);
   expect(calls).toEqual([]);
-});
+}, 10_000);

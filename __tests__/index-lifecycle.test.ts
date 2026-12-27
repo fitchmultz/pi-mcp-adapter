@@ -1136,6 +1136,10 @@ describe("mcpAdapter session lifecycle", () => {
       const result = await resultPromise;
 
       expect(result.details).toEqual({ error: "init_timeout", timeoutMs: 30_000 });
+      const again = proxyTool.execute("call-2", { action: "search", query: "demo" });
+      await vi.advanceTimersByTimeAsync(0);
+      const immediate = await Promise.race([again, Promise.resolve(null)]);
+      expect(immediate?.details).toEqual(result.details);
       expect(mocks.executeSearch).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();

@@ -5,6 +5,7 @@
  * information in the operating system credential store.
  */
 
+import { randomUUID } from "node:crypto";
 import { getAuthSecretStore, withAuthSecretLock, type AuthSecretStore } from "./keyring-store.ts";
 import {
   linuxKeyringRecoveryAuthSecretStore,
@@ -19,6 +20,7 @@ export {
   formatOAuthCredentialStoreUnavailable,
 } from "./credential-store-errors.ts";
 import {
+  catalogGrantId,
   validateAuthEntry,
   type AuthEntry,
   type AuthIdentity,
@@ -87,6 +89,7 @@ function mergeRefreshedTokens(
     return incoming;
   }
   const merged: StoredTokens = { ...incoming };
+  merged.catalogGrantId = catalogGrantId(existing);
   const refreshToken = nonEmpty(incoming.refreshToken) ?? nonEmpty(existing.refreshToken);
   const scope = nonEmpty(incoming.scope) ?? nonEmpty(existing.scope);
   if (refreshToken !== undefined) {
@@ -231,9 +234,9 @@ export async function updateTokens(
       updateOptions?.preserveOnRefresh === true
         ? mergeRefreshedTokens(entry.tokens, tokens)
         : tokens;
-    entry.tokens = nextTokens;
+    entry.tokens = { ...nextTokens, catalogGrantId: nextTokens.catalogGrantId ?? randomUUID() };
     await writeAuthEntry(identity, entry);
-    return nextTokens;
+    return entry.tokens;
   });
 }
 

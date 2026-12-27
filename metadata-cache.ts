@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
+import { hasCwdSafeSshArgs, isSshBinary } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
 import { getAdapterPath } from "./agent-dir.ts";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
@@ -489,6 +490,7 @@ function hashServerIdentity(identity: ReturnType<typeof serverHashIdentity>): st
 }
 
 function isRelativeStdioPath(value: string): boolean {
+  // Direct stdio launches have no shell to expand "~". SSH interprets its own arguments below.
   return (
     !isAbsolute(value) &&
     !URL.canParse(value) &&
@@ -505,13 +507,15 @@ function usesPortableStdioCache(definition: ServerEntry): boolean {
     cwd === undefined &&
     isGlobalServerDefinition(definition) &&
     !isRelativeStdioPath(command) &&
-    args?.some((arg) => {
-      if (!arg.startsWith("-")) {
-        return isRelativeStdioPath(arg);
-      }
-      const equals = arg.indexOf("=");
-      return equals !== -1 && isRelativeStdioPath(arg.slice(equals + 1));
-    }) !== true
+    (isSshBinary(command)
+      ? hasCwdSafeSshArgs(args ?? [], definition.env)
+      : args?.some((arg) => {
+          if (!arg.startsWith("-")) {
+            return isRelativeStdioPath(arg);
+          }
+          const equals = arg.indexOf("=");
+          return equals !== -1 && isRelativeStdioPath(arg.slice(equals + 1));
+        }) !== true)
   );
 }
 

@@ -61,6 +61,70 @@ describe("McpServerManager connection close ownership", () => {
   });
 
   const __dirname = fileURLToPath(new URL("./fixtures/delayed-mcp-server.mjs", import.meta.url));
+  it.skipIf(process.platform === "win32")(
+    "closes the stdio process group even after the leader exits",
+    async () => {
+      const peer = Promise.withResolvers<Socket>();
+      const server = createServer((socket) => peer.resolve(socket));
+      await new Promise<void>((resolve) => {
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const address = server.address();
+      assert(address !== null && typeof address !== "string");
+      const manager = new McpServerManager();
+      let socket: Socket | undefined;
+      try {
+        await manager.connect("tree", {
+          command: process.execPath,
+          args: [
+            fileURLToPath(new URL("./fixtures/stdio-exit-pipes.ts", import.meta.url)),
+            "tree",
+            String(address.port),
+          ],
+          protocolVersion: "legacy",
+        });
+        socket = await peer.promise;
+        await manager.closeAll();
+        await expect.poll(() => socket?.destroyed, { timeout: 1500 }).toBe(true);
+      } finally {
+        socket?.end("release");
+        await manager.closeAll();
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+        });
+      }
+    },
+  );
+
+  it("bounds retirement and reports a stuck native operation at final shutdown", async () => {
+    const manager = new McpServerManager();
+    const connection = await manager.connect("hung", definition);
+    assert(connection.client instanceof ManagedClient);
+    const tail: PromiseWithResolvers<void> = Promise.withResolvers();
+    const pending = connection.client.ownNative(() => tail.promise);
+    const close = vi.spyOn(connection.client, "close");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      manager.retire("hung", connection);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect.soft(close).toHaveBeenCalledTimes(1);
+      const finished = vi.fn<() => void>();
+      const result = Promise.allSettled([manager.closeAll()]).then(([outcome]) => {
+        finished();
+        return outcome;
+      });
+      await expect.poll(() => connection.client.transport).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(finished).toHaveBeenCalledTimes(1);
+      expect(await result).toMatchObject({ status: "rejected" });
+    } finally {
+      vi.useRealTimers();
+      tail.resolve();
+      await pending;
+      await manager.closeAll();
+    }
+  });
+
   it("closes a connected stdio transport exactly once via client.close", async () => {
     const manager = new McpServerManager(join(__dirname, ".."));
 

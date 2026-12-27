@@ -15,6 +15,7 @@ export class UiBoundaryWire {
   origin = "";
   session = 0;
   expired = false;
+  beforeOperationReply?: () => void;
   toolError = false;
   resultText = "tool result";
   tools: McpTool[] = [{ name: "some_tool", inputSchema: { type: "object" } }];
@@ -119,9 +120,11 @@ export class UiBoundaryWire {
         this.reply(res, message.id, { resources: [] });
         return;
       case "resources/read":
+        this.beforeOperationReply?.();
         this.reply(res, message.id, this.resourceResult);
         return;
       case "tools/call":
+        this.beforeOperationReply?.();
         if (this.toolError) {
           res.writeHead(500).end("MCP server error");
         } else {

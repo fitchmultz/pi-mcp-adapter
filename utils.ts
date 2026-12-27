@@ -28,8 +28,10 @@ export const ADAPTER_VERSION = readAdapterVersion();
 export const MAX_CONCURRENT_SERVER_CONNECTS = 10;
 
 export function normalizeRequestTimeoutMs(timeoutMs: number | undefined): number | undefined {
+  // Node timers convert delays above 2^31 - 1 to 1 ms. Use the same safe
+  // integer for the SDK's timers and AbortSignal.timeout at startup.
   return typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
-    ? timeoutMs
+    ? Math.min(2_147_483_647, Math.max(1, Math.ceil(timeoutMs)))
     : undefined;
 }
 

@@ -1,11 +1,7 @@
 import type { Client } from "@modelcontextprotocol/client";
 import type { ManagedClient } from "./connection-runtime.ts";
 import type { ServerConnection } from "./server-connection.ts";
-import {
-  clientOperations,
-  drainClientCallbacks,
-  drainClientOperations,
-} from "./client-operations.ts";
+import { drainClientCallbacks, drainClientOperations } from "./client-operations.ts";
 import { logger } from "./logger.ts";
 import { detachStdioDiagnostics } from "./connection-stdio.ts";
 
@@ -61,7 +57,7 @@ export class ConnectionDisposal {
     if (!this.ownedClients.has(client)) {
       return;
     }
-    drainClientOperations(client)
+    drainClientOperations(client, "release")
       .then(() => {
         this.ownedClients.delete(client);
       })
@@ -96,15 +92,7 @@ export class ConnectionDisposal {
     connection: ServerConnection,
     retired: Set<ServerConnection>,
   ): Promise<void> {
-    for (;;) {
-      const pending = [...(clientOperations.get(connection.client) ?? [])]
-        .filter(([, kind]) => kind !== "subscription")
-        .map(([operation]) => operation);
-      if (pending.length === 0) {
-        break;
-      }
-      await Promise.allSettled(pending);
-    }
+    await drainClientOperations(connection.client, "retire");
     await this.dispose(connection);
     retired.delete(connection);
     if (retired.size === 0 && this.retired.get(name) === retired) {
@@ -148,6 +136,8 @@ export class ConnectionDisposal {
   }
 
   async drain(): Promise<void> {
-    await Promise.all([...this.ownedClients].map((client) => drainClientOperations(client)));
+    await Promise.all(
+      [...this.ownedClients].map((client) => drainClientOperations(client, "shutdown")),
+    );
   }
 }

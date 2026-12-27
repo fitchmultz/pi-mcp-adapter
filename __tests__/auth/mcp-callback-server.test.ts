@@ -533,13 +533,18 @@ describe("mcp-callback-server", () => {
       const state1 = "state-1";
       const state2 = "state-2";
 
-      const promise1 = waitForCallback(state1);
-      const promise2 = waitForCallback(state2);
+      const promise1 = assert.rejects(waitForCallback(state1), /OAuth callback server stopped/);
+      const promise2 = assert.rejects(waitForCallback(state2), /OAuth callback server stopped/);
+      let settled = false;
+      const both = Promise.all([promise1, promise2]).then(() => {
+        settled = true;
+        return null;
+      });
 
       await stopCallbackServer();
-
-      await assert.rejects(promise1, /OAuth callback server stopped/);
-      await assert.rejects(promise2, /OAuth callback server stopped/);
+      await Promise.resolve();
+      expect.soft(settled).toBe(true);
+      await both;
     });
   });
 });

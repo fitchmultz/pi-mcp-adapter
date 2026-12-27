@@ -367,7 +367,11 @@ export class ConnectionLifecycle {
     const results = await Promise.allSettled([...names].map((name) => this.close(name)));
     const failures = cleanupFailures(results);
     this.callbacks.closeAll();
-    await this.disposal.drain();
+    try {
+      await this.disposal.drain();
+    } catch (error) {
+      failures.push(error);
+    }
     try {
       await this.flushTrace();
     } catch (error) {

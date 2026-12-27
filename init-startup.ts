@@ -1,8 +1,14 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isDeepStrictEqual } from "node:util";
 import { restoreCachedMetadata } from "./host-catalog.ts";
 export { restoreCachedMetadata, reportStartupConfigErrors } from "./host-catalog.ts";
 import type { McpExtensionState } from "./state.ts";
-import { isServerDisabled, type MetadataCache, type ServerDefinition } from "./types.ts";
+import {
+  isServerDisabled,
+  startsAtBoot,
+  type MetadataCache,
+  type ServerDefinition,
+} from "./types.ts";
 import { sharedCatalogEntry } from "./catalog-auth.ts";
 import {
   loadMetadataCache,
@@ -10,8 +16,10 @@ import {
   getMissingConfiguredDirectToolServers,
 } from "./metadata-cache.ts";
 import { totalToolCount } from "./tool-metadata.ts";
+import { parseEnvDirectToolOverride } from "./tool-names.ts";
 import {
   parallelLimit,
+  normalizeRequestTimeoutMs,
   MAX_CONCURRENT_SERVER_CONNECTS,
   formatMcpStatus,
   sanitizeTerminalText,
@@ -86,6 +94,12 @@ export interface McpStartup {
   readonly initial: AbortSignal | undefined;
   readonly runtime: AbortSignal | undefined;
   readonly isCurrent: () => boolean;
+  readonly cacheWindow?: StartupCacheWindow;
+}
+
+export interface StartupCacheWindow {
+  isExpired: () => boolean;
+  expire: () => void;
 }
 
 type StartupResult = {
@@ -93,7 +107,50 @@ type StartupResult = {
   definition: ServerDefinition;
   connection: ServerConnection | null;
   error: string | null;
+  timedOut?: boolean;
 };
+
+type StartupRequest = {
+  readonly name: string;
+  readonly definition: ServerDefinition;
+  readonly closeGeneration: number;
+  readonly policy: "boot" | "lazy-pin";
+};
+
+type StartupTask = StartupRequest & {
+  readonly coldPin: boolean;
+  readonly deferred: PromiseWithResolvers<StartupResult>;
+};
+
+type DirectToolTask = {
+  readonly name: string;
+  readonly definition: ServerDefinition | undefined;
+  readonly closeGeneration: number;
+};
+
+function skippedStartupResult(name: string, definition: ServerDefinition): StartupResult {
+  return { name, definition, connection: null, error: null };
+}
+
+function currentStartupDefinition(
+  state: McpExtensionState,
+  request: StartupRequest,
+): ServerDefinition | undefined {
+  if (state.manager.getCloseGeneration(request.name) !== request.closeGeneration) {
+    return undefined;
+  }
+  const current = state.config.mcpServers[request.name];
+  if (!current || isServerDisabled(current)) {
+    return undefined;
+  }
+  if (request.policy === "boot") {
+    if (startsAtBoot(request.definition) && !startsAtBoot(current)) {
+      return undefined;
+    }
+    return current;
+  }
+  return isDeepStrictEqual(current, request.definition) ? current : undefined;
+}
 
 function sharedCatalogCache(state: McpExtensionState): MetadataCache | null {
   const disk = loadMetadataCache(state.metadataCacheEnabled, state.config);
@@ -142,18 +199,37 @@ export function registerLifecycle(
     state.lifecycle.markKeepAlive(name, definition);
   }
 }
+function startupTimeoutMs(state: McpExtensionState, definition: ServerDefinition): number {
+  return (
+    normalizeRequestTimeoutMs(
+      definition.requestTimeoutMs ?? state.config.settings?.requestTimeoutMs,
+    ) ?? 30_000
+  );
+}
+
 async function connectStartup(
   state: McpExtensionState,
-  entry: ServerEntry,
+  request: StartupRequest,
   startup: McpStartup,
 ): Promise<StartupResult> {
-  const [name, definition] = entry;
+  const { name } = request;
   if (!startup.isCurrent()) {
-    return { name, definition, connection: null, error: null };
+    return skippedStartupResult(name, request.definition);
+  }
+  const definition = currentStartupDefinition(state, request);
+  if (!definition) {
+    return skippedStartupResult(name, request.definition);
   }
   const runtimeSignal = startup.runtime;
+  const timeoutMs = startupTimeoutMs(state, definition);
+  let deadline: AbortSignal | undefined;
   try {
-    const connection = await state.manager.connect(name, definition, runtimeSignal);
+    deadline = AbortSignal.timeout(timeoutMs);
+    const connection = await state.manager.connect(
+      name,
+      definition,
+      combineAbortSignals(runtimeSignal, deadline),
+    );
     if (connection.status === "needs-auth") {
       return {
         name,
@@ -164,6 +240,15 @@ async function connectStartup(
     }
     return { name, definition, connection, error: null };
   } catch (error) {
+    if (deadline?.aborted === true) {
+      return {
+        name,
+        definition,
+        connection: null,
+        error: `Startup timed out after ${timeoutMs} ms`,
+        timedOut: true,
+      };
+    }
     if (isAbortError(error, runtimeSignal)) {
       if (state.owner.signal.aborted) {
         throw error;
@@ -197,38 +282,182 @@ function acceptStartupResult(
   }
   const failedToolCount = updateServerMetadataFromConnection(state, result);
   collectMetadataCacheUpdate(state, name, cache);
+  scheduleStartupCache(state, startup, cache);
   notifyToolMetadataUpdated(state, name, "startup");
   markKeepAliveAfterConnect(state, name);
   if (failedToolCount > 0 && ui && startup.isCurrent()) {
-    cache.save(state);
     ui.notify(`MCP: ${name} - ${failedToolCount} tools skipped`, "warning");
   }
 }
 
-export async function connectStartupServers(
+interface StartupCacheDrain {
+  requested: boolean;
+  inFlight: Promise<void> | undefined;
+}
+
+const startupCacheDrains = new WeakMap<McpStartup, StartupCacheDrain>();
+
+/** Cohort windows batch startup writes; callers without a window or past its expiry persist per server. */
+function scheduleStartupCache(
+  state: McpExtensionState,
+  startup: McpStartup,
+  cache: MetadataCacheUpdates,
+): void {
+  if (startup.cacheWindow === undefined || startup.cacheWindow.isExpired()) {
+    requestStartupCacheDrain(state, startup, cache);
+  }
+}
+
+function requestStartupCacheDrain(
+  state: McpExtensionState,
+  startup: McpStartup,
+  cache: MetadataCacheUpdates,
+): void {
+  if (cache.entries.size === 0) {
+    return;
+  }
+  let drain = startupCacheDrains.get(startup);
+  if (!drain) {
+    drain = { requested: false, inFlight: undefined };
+    startupCacheDrains.set(startup, drain);
+  }
+  const activeDrain = drain;
+  activeDrain.requested = true;
+  if (activeDrain.inFlight) {
+    return;
+  }
+  const run = (async () => {
+    await Promise.resolve();
+    try {
+      while (activeDrain.requested) {
+        activeDrain.requested = false;
+        if (cache.entries.size === 0) {
+          continue;
+        }
+        await cache.saveAsync(state);
+      }
+    } catch (error) {
+      logger.warn(`MCP: metadata cache update failed: ${String(error)}`);
+    } finally {
+      activeDrain.inFlight = undefined;
+    }
+  })();
+  activeDrain.inFlight = run;
+  state.owner.addCleanup(() => run);
+}
+
+export function connectStartupServers(
   state: McpExtensionState,
   startupServers: ServerEntry[],
   startup: McpStartup,
-): Promise<Set<string>> {
+): {
+  coldPins: Promise<StartupResult>[];
+  lazyPins: string[];
+  completion: Promise<void>;
+} {
   if (state.ui && startupServers.length > 0) {
     state.ui.setStatus(
       "mcp",
       formatMcpStatus(state.config, `connecting to ${startupServers.length} servers...`),
     );
   }
-  const results = await parallelLimit(startupServers, MAX_CONCURRENT_SERVER_CONNECTS, (entry) =>
-    connectStartup(state, entry, startup),
-  );
-  state.owner.throwIfInactive();
   const cache = getMetadataCacheUpdates(state);
-  try {
-    for (const result of results) {
-      acceptStartupResult(state, result, cache, startup);
+  const env = process.env.MCP_DIRECT_TOOLS;
+  const missing = new Set(
+    env === "__none__" || startup.initial?.aborted === true
+      ? []
+      : getMissingConfiguredDirectToolServers(
+          state.config,
+          startup.cache ?? null,
+          parseEnvDirectToolOverride(env),
+        ),
+  );
+  const coldPins: Promise<StartupResult>[] = [];
+  const tasks: StartupTask[] = startupServers.map(([name, definition]) => {
+    const coldPin = missing.delete(name);
+    const deferred = Promise.withResolvers<StartupResult>();
+    const task: StartupTask = {
+      name,
+      definition,
+      closeGeneration: state.manager.getCloseGeneration(name),
+      policy: "boot",
+      coldPin,
+      deferred,
+    };
+    if (coldPin) {
+      coldPins.push(deferred.promise);
     }
-  } finally {
-    if (cache.entries.size > 0) {
-      await cache.saveAsync(state);
+    return task;
+  });
+  const pending = tasks.map((task) => task.deferred.promise);
+  const completion = finishStartup(state, pending, cache, startup);
+  async function discover(task: StartupTask): Promise<StartupResult> {
+    const request: StartupRequest = task;
+    const result = await connectStartup(state, request, startup);
+    state.owner.throwIfInactive();
+    const current = currentStartupDefinition(state, {
+      ...request,
+      definition: result.definition,
+    });
+    if (!current) {
+      return skippedStartupResult(task.name, result.definition);
     }
+    if (result.connection && state.manager.getConnection(task.name) !== result.connection) {
+      return skippedStartupResult(task.name, current);
+    }
+    const settled = { ...result, definition: current };
+    if (settled.connection) {
+      settled.connection.definition = current;
+    }
+    acceptStartupResult(state, settled, cache, startup);
+    const final =
+      task.coldPin && startup.isCurrent() && currentStartupDefinition(state, request) !== undefined
+        ? await retryFailedPin(state, settled, startup)
+        : settled;
+    // The host paints its initial status when it binds metadata updates.
+    if (state.onToolMetadataUpdated && startup.isCurrent()) {
+      updateStatusBar(state);
+    }
+    return final;
+  }
+  // Cold pins go first so a full warm queue cannot starve direct-tool discovery.
+  const ordered = [
+    ...tasks.filter((task) => task.coldPin),
+    ...tasks.filter((task) => !task.coldPin),
+  ];
+  const execution = parallelLimit(ordered, MAX_CONCURRENT_SERVER_CONNECTS, async (task) => {
+    try {
+      task.deferred.resolve(await discover(task));
+    } catch (error) {
+      task.deferred.reject(error);
+    }
+  });
+  // Task errors settle the per-server promises joined by finishStartup.
+  void execution.catch(() => undefined);
+  return {
+    coldPins,
+    lazyPins: [...missing],
+    completion,
+  };
+}
+
+async function finishStartup(
+  state: McpExtensionState,
+  pending: Promise<StartupResult>[],
+  cache: MetadataCacheUpdates,
+  startup: McpStartup,
+): Promise<void> {
+  const settled = await Promise.allSettled(pending);
+  // Keep every unwinding handshake owned before propagating a startup failure.
+  const results = settled.map((result) => {
+    if (result.status === "rejected") {
+      const reason: unknown = result.reason;
+      throw reason instanceof Error ? reason : new Error(String(reason));
+    }
+    return result.value;
+  });
+  if (cache.entries.size > 0) {
+    await cache.saveAsync(state);
   }
   const connected = results.filter((result) => result.connection !== null);
   const failedCount = results.filter(
@@ -236,83 +465,131 @@ export async function connectStartupServers(
   ).length;
   if (state.ui && connected.length > 0 && startup.isCurrent()) {
     const count =
-      failedCount > 0 ? `${connected.length}/${startupServers.length}` : String(connected.length);
+      failedCount > 0 ? `${connected.length}/${pending.length}` : String(connected.length);
     state.ui.notify(`MCP: ${count} servers connected (${totalToolCount(state)} tools)`, "info");
   }
-  return new Set(connected.map((result) => result.name));
+}
+
+async function retryFailedPin(
+  state: McpExtensionState,
+  result: StartupResult,
+  startup: McpStartup,
+): Promise<StartupResult> {
+  // Complete each server's follow-up independently, even after the host's
+  // initial wait ends. Never enqueue a second attempt for a timed-out peer.
+  if (result.error !== null && result.timedOut !== true && startup.initial?.aborted !== true) {
+    const [recovered] = await bootstrapDirectTools(state, [result.name], startup);
+    return recovered ?? result;
+  }
+  return result;
 }
 
 export async function bootstrapDirectTools(
   state: McpExtensionState,
-  includeServer: (name: string) => boolean,
+  missingCacheServers: string[],
   startup: McpStartup,
-): Promise<void> {
-  const { config, manager, owner, ui } = state;
+): Promise<StartupResult[]> {
+  const { owner, ui } = state;
   const runtimeSignal = startup.runtime;
-  const envDirect = process.env.MCP_DIRECT_TOOLS;
-  if (envDirect !== "__none__") {
-    const envDirectToolOverride = envDirect
-      ?.split(",")
-      .map((selector) => selector.trim())
-      .filter(Boolean);
-    const missingCacheServers = getMissingConfiguredDirectToolServers(
-      config,
-      startup.cache ?? null,
-      envDirectToolOverride,
-    ).filter(includeServer);
-
-    if (missingCacheServers.length > 0) {
-      const bootstrapResults = await parallelLimit(
-        missingCacheServers,
-        MAX_CONCURRENT_SERVER_CONNECTS,
-        async (name) => {
-          if (!startup.isCurrent()) {
-            return { name, ok: false };
-          }
-          try {
-            const definition = config.mcpServers[name];
-            if (!definition) {
-              throw new Error(`MCP server "${name}" is not configured`);
-            }
-            const connection = await manager.connect(name, definition, runtimeSignal);
-            if (connection.status === "needs-auth") {
-              return { name, ok: false };
-            }
-            applyConnectionMetadata(state, {
-              serverName: name,
-              connection,
-              definition,
-              reason: "direct-tools-bootstrap",
-              deferCacheSave: true,
-            });
-            return { name, ok: true };
-          } catch (error) {
-            if (isAbortError(error, runtimeSignal)) {
-              if (owner.signal.aborted) {
-                throw error;
-              }
-              return { name, ok: false };
-            }
-            const message = error instanceof Error ? error.message : String(error);
-            recordFailure(state, name, message);
-            logger.debug(
-              `MCP: direct-tools bootstrap failed for ${name}: ${sanitizeTerminalText(message)}`,
-            );
-            return { name, ok: false };
-          }
-        },
-      );
-      const updates = getMetadataCacheUpdates(state);
-      if (updates.entries.size > 0) {
-        await updates.saveAsync(state);
-      }
-      const bootstrapped = bootstrapResults.filter((r) => r.ok).map((r) => r.name);
-      owner.throwIfInactive();
-      if (bootstrapped.length > 0 && ui && startup.isCurrent()) {
-        ui.notify(`MCP: tools discovered for ${bootstrapped.join(", ")}`, "info");
-      }
+  if (missingCacheServers.length > 0) {
+    const tasks: DirectToolTask[] = missingCacheServers.map((name) => ({
+      name,
+      definition: state.config.mcpServers[name],
+      closeGeneration: state.manager.getCloseGeneration(name),
+    }));
+    const bootstrapResults = await parallelLimit(tasks, MAX_CONCURRENT_SERVER_CONNECTS, (task) =>
+      bootstrapServer(state, task, startup, runtimeSignal),
+    );
+    const updates = getMetadataCacheUpdates(state);
+    if (updates.entries.size > 0) {
+      await updates.saveAsync(state);
     }
+    const bootstrapped = bootstrapResults.filter((result) => result !== null);
+    owner.throwIfInactive();
+    if (bootstrapped.length > 0 && ui && startup.isCurrent()) {
+      ui.notify(
+        `MCP: tools discovered for ${bootstrapped.map((result) => result.name).join(", ")}`,
+        "info",
+      );
+    }
+    return bootstrapped;
   }
+  return [];
+}
+
+function reportBootstrapFailure(state: McpExtensionState, name: string, message: string): void {
+  recordFailure(state, name, message);
+  logger.debug(`MCP: direct-tools bootstrap failed for ${name}: ${sanitizeTerminalText(message)}`);
+}
+
+async function bootstrapServer(
+  state: McpExtensionState,
+  task: DirectToolTask,
+  startup: McpStartup,
+  runtimeSignal: AbortSignal | undefined,
+): Promise<StartupResult | null> {
+  const { name, definition, closeGeneration } = task;
+  if (!definition) {
+    if (startup.isCurrent()) {
+      reportBootstrapFailure(state, name, `MCP server "${name}" is not configured`);
+    }
+    return null;
+  }
+  const request: StartupRequest = {
+    name,
+    definition,
+    closeGeneration,
+    policy: "lazy-pin",
+  };
+  try {
+    const result = await connectStartup(state, request, startup);
+    return acceptBootstrapResult(state, request, result, startup);
+  } catch (error) {
+    if (!startup.isCurrent() || isAbortError(error, runtimeSignal)) {
+      // Let all workers unwind before propagating owner shutdown below.
+      return null;
+    }
+    if (currentStartupDefinition(state, request) === undefined) {
+      return null;
+    }
+    reportBootstrapFailure(state, name, error instanceof Error ? error.message : String(error));
+    return null;
+  }
+}
+
+function acceptBootstrapResult(
+  state: McpExtensionState,
+  request: StartupRequest,
+  result: StartupResult,
+  startup: McpStartup,
+): StartupResult | null {
+  if (!startup.isCurrent()) {
+    return null;
+  }
+  const current = currentStartupDefinition(state, {
+    ...request,
+    definition: result.definition,
+  });
+  if (!current) {
+    return null;
+  }
+  if (!result.connection) {
+    if (result.error !== null) {
+      recordFailure(state, request.name, result.error);
+    }
+    return null;
+  }
+  if (state.manager.getConnection(request.name) !== result.connection) {
+    return null;
+  }
+  applyConnectionMetadata(state, {
+    serverName: request.name,
+    connection: result.connection,
+    definition: current,
+    reason: "direct-tools-bootstrap",
+    deferCacheSave: true,
+  });
+  return { ...result, definition: current };
 }
 
 export function bindLifecycle(state: McpExtensionState, runtimeSignal?: AbortSignal): void {
