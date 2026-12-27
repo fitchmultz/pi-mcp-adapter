@@ -1,3 +1,4 @@
+import { diskCatalog, verifiedCatalogEntry } from "./catalog-auth.ts";
 import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
 import type { ReloadedServerSkills } from "./mcp-skills.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -20,6 +21,32 @@ import {
 import { isUiResourceUri } from "./tool-metadata.ts";
 import { formatMcpStatus } from "./utils.ts";
 import { publishMcpStatusSnapshot } from "./mcp-status.ts";
+
+/** Verify identities before exposing cached definitions or deciding which pins need discovery. */
+export async function verifiedCatalogCache(
+  config: McpConfig,
+  cache: MetadataCache | null,
+): Promise<MetadataCache | null> {
+  if (!cache) {
+    return null;
+  }
+  const entries = await Promise.all(
+    Object.entries(config.mcpServers).map(async ([name, definition]) => {
+      const entry = cache.servers[name];
+      if (!entry || !isServerCacheUsable(entry, definition)) {
+        return;
+      }
+      const verified = await verifiedCatalogEntry(name, definition, entry);
+      return verified !== undefined && verified !== "retry"
+        ? ([name, verified] as const)
+        : undefined;
+    }),
+  );
+  return Object.freeze({
+    version: cache.version,
+    servers: Object.freeze(Object.fromEntries(entries.filter((item) => item !== undefined))),
+  });
+}
 
 // Publish an idle catalog without linking any live session or transport owners.
 function canDefer(config: McpConfig): boolean {
@@ -135,6 +162,7 @@ function recordServerCacheFreshness(
   definition: ServerDefinition,
   cachedEntry: ServerCacheEntry,
 ): void {
+  state.toolCatalogs?.set(name, diskCatalog(cachedEntry));
   if (isServerCacheValid(cachedEntry, definition)) {
     state.staleCachedServers?.delete(name);
   } else {
@@ -163,9 +191,13 @@ export function restoreCachedMetadata(
       name,
       reconstructPromptMetadata(name, cachedEntry.prompts ?? [], prefix, definition),
     );
+  } else {
+    state.promptMetadata.delete(name);
   }
   if (cachedEntry.instructions !== undefined && cachedEntry.instructions.length > 0) {
     state.serverInstructions.set(name, cachedEntry.instructions);
+  } else {
+    state.serverInstructions.delete(name);
   }
 }
 

@@ -10,7 +10,14 @@ import {
 import type { z } from "zod";
 import { ConnectionCatalogs } from "../../connection-catalogs.ts";
 import { logger } from "../../logger.ts";
-import { loadMetadataCache } from "../../metadata-cache.ts";
+import {
+  getMetadataCacheDiskRevision,
+  loadMetadataCache,
+  saveMetadataCache,
+} from "../../metadata-cache.ts";
+import { McpHostRuntime } from "../../host-runtime.ts";
+import { executeCall } from "../../proxy-call.ts";
+import { flushMetadataCache } from "../../init-metadata.ts";
 import { PRIOR_DISCOVERY_LEGACY_TTL_MS } from "../../prior-discovery.ts";
 import { McpServerManager } from "../../server-manager.ts";
 import { createActivationFixture } from "../fixtures/strict-activation-boundaries.ts";
@@ -49,6 +56,9 @@ async function createHttpHarness(options?: {
   failResourcesList?: boolean;
   dropFirstListenImmediately?: boolean;
   toolsListDelayMs?: number;
+  onList?: (send: () => void) => void;
+  ttlMs?: number;
+  catalog?: { version?: string; required?: string; fail?: boolean; scope?: string };
 }): Promise<HttpTestHarness> {
   const methods: string[] = [];
   let mode: "modern" | "legacy" = "modern";
@@ -56,6 +66,16 @@ async function createHttpHarness(options?: {
   let failResourcesList = options?.failResourcesList === true;
   const dropFirstListenImmediately = options?.dropFirstListenImmediately === true;
   const toolsListDelayMs = options?.toolsListDelayMs ?? 0;
+  const sendList =
+    options?.onList ??
+    ((send: () => void) => {
+      if (toolsListDelayMs > 0) {
+        setTimeout(send, toolsListDelayMs);
+      } else {
+        send();
+      }
+    });
+  const catalog = options?.catalog ?? {};
   const capabilities: z.infer<typeof ServerCapabilitiesSchema> = options?.capabilities ?? {
     tools: { listChanged: true },
     resources: {},
@@ -74,7 +94,17 @@ async function createHttpHarness(options?: {
       case "tools/list":
         return {
           ...complete,
-          tools: toolNames.map((name) => ({ name, inputSchema: { type: "object" } })),
+          ...(mode === "modern"
+            ? { ttlMs: options?.ttlMs ?? 1000, cacheScope: catalog.scope ?? "private" }
+            : {}),
+          _meta: { "example.org/catalogVersion": catalog.version },
+          tools: toolNames.map((name) => ({
+            name,
+            inputSchema: {
+              type: "object",
+              ...(catalog.required !== undefined ? { required: [catalog.required] } : {}),
+            },
+          })),
         };
       case "resources/list":
         return { ...complete, resources: [] };
@@ -83,6 +113,7 @@ async function createHttpHarness(options?: {
       default:
         return {
           ...(mode === "modern" ? { resultType: "complete" } : {}),
+          _meta: { catalogVersion: catalog.version },
           content: [{ type: "text", text: "ok" }],
         };
     }
@@ -145,18 +176,23 @@ async function createHttpHarness(options?: {
       return;
     }
     if (body.method === "tools/list") {
+      if (catalog.fail === true) {
+        machineJson(response, {
+          jsonrpc: "2.0",
+          id: body.id,
+          error: { code: -32603, message: "temporarily unavailable" },
+        });
+        return;
+      }
       if (dropFirstListenImmediately && !droppedFirstListen && activeStream) {
         droppedFirstListen = true;
         const stream = activeStream;
         activeStream = undefined;
         stream.destroy();
       }
-      if (toolsListDelayMs > 0) {
-        setTimeout(() => {
-          machineJson(response, { jsonrpc: "2.0", id: body.id, result: buildResult(body.method) });
-        }, toolsListDelayMs);
-        return;
-      }
+      const result = buildResult(body.method);
+      sendList(() => machineJson(response, { jsonrpc: "2.0", id: body.id, result }));
+      return;
     }
     if (body.method === "resources/list" && failResourcesList) {
       machineJson(response, {
@@ -263,8 +299,432 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
     expect(cache.tools(tools)).toBeUndefined();
     const refreshed = [{ name: "second", inputSchema: { type: "object" } }];
     cache.set(key, { value: JSON.stringify({ tools: refreshed }) });
-    expect(cache.tools(tools)).toEqual(refreshed);
-    expect(cache.tools()).toEqual(refreshed);
+    expect(cache.tools(tools)?.result.tools).toEqual(refreshed);
+    expect(cache.tools()?.result.tools).toEqual(refreshed);
+  });
+
+  it("retains cache hints, coalesces overlapping refreshes only and skips unchanged writes", async () => {
+    const catalog = { version: "stable", scope: "public" };
+    const harness = await createHttpHarness({ catalog, ttlMs: 0, capabilities: { tools: {} } });
+    cleanups.push(harness.close);
+    const host = await createActivationFixture();
+    cleanups.push(() => host.dispose());
+    const state = await host.initialize({
+      config: { mcpServers: { demo: { url: harness.url, auth: false, lifecycle: "eager" } } },
+    });
+    const connection = state.manager.getConnection("demo");
+    assert.ok(connection);
+    const original = connection.tools;
+    expect(loadMetadataCache()?.servers.demo).toMatchObject({
+      toolsTtlMs: 0,
+      toolsCacheScope: "public",
+      toolsFetchedAt: connection.toolsFetchedAt,
+    });
+    const revision = getMetadataCacheDiskRevision();
+    const updated = vi.fn<() => void>();
+    state.onToolMetadataUpdated = updated;
+    const verifiedAt = Date.now() + 100;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(verifiedAt);
+    await Promise.all([
+      state.manager.refreshCatalogs("demo"),
+      state.manager.refreshCatalogs("demo"),
+    ]);
+    expect(harness.methods.filter((method) => method === "tools/list")).toHaveLength(2);
+    expect(connection.tools).toBe(original);
+    expect(state.toolCatalogs?.get("demo")?.fetchedAt).toBe(verifiedAt);
+    clock.mockReturnValue(verifiedAt - 1);
+    await state.manager.refreshCatalogs("demo");
+    expect(harness.methods.filter((method) => method === "tools/list")).toHaveLength(3);
+    clock.mockReturnValue(verifiedAt + 1);
+    expect(updated).not.toHaveBeenCalled();
+    expect(getMetadataCacheDiskRevision()).toBe(revision);
+    catalog.scope = "private";
+    await state.manager.refreshCatalogs("demo");
+    expect(connection.tools).toBe(original);
+    expect(loadMetadataCache()?.servers.demo?.toolsCacheScope).toBe("private");
+    expect(updated).toHaveBeenCalledTimes(1);
+    updated.mockClear();
+    harness.toolNames = ["added"];
+    await state.manager.refreshCatalogs("demo");
+    expect(updated).toHaveBeenCalledTimes(1);
+    expect(state.manager.getConnection("demo")).toBe(connection);
+    expect(loadMetadataCache()?.servers.demo?.tools[0]?.name).toBe("added");
+    expect(harness.methods.filter((method) => method === "server/discover")).toHaveLength(1);
+  });
+
+  it.each(["call", "notification", "relisten", "drop", "drop then call"])(
+    "does not lose an in-flight invalidation from a %s",
+    async (source) => {
+      const catalog = { version: "one" };
+      const held = Promise.withResolvers<() => void>();
+      let lists = 0;
+      const harness = await createHttpHarness({
+        catalog,
+        onList(send) {
+          lists++;
+          if (lists === 2) {
+            held.resolve(send);
+          } else {
+            send();
+          }
+        },
+      });
+      cleanups.push(harness.close);
+      const manager = new McpServerManager();
+      cleanups.push(() => manager.closeAll());
+      const connection = await manager.connect("demo", { url: harness.url, auth: false });
+      if (source === "drop then call") {
+        catalog.version = "two";
+      }
+      const refresh = manager.refreshCatalogs("demo", { force: true });
+      const release = await held.promise;
+      harness.toolNames = ["latest"];
+      if (source === "call") {
+        catalog.version = "two";
+        await connection.client.callTool({ name: "initial_tool" });
+      } else if (source === "relisten") {
+        harness.dropSubscriptionAbruptly();
+        await vi.waitFor(() => {
+          assert.equal(harness.subscriptionCount(), 2);
+          assert.equal(connection.toolsSubscriptionActive, true);
+          assert.equal(connection.toolsInvalidated, true);
+        });
+      } else if (source.startsWith("drop")) {
+        harness.closeSubscriptionGracefully();
+        await vi.waitFor(() => assert.equal(connection.toolsSubscriptionActive, false));
+        if (source === "drop then call") {
+          await connection.client.callTool({ name: "initial_tool" });
+        }
+      } else {
+        harness.notifyToolsListChanged();
+        await vi.waitFor(() => assert.equal(connection.toolsInvalidated, true));
+      }
+      release();
+      await refresh;
+      expect(connection.tools[0]?.name).toBe("latest");
+      expect(lists).toBe(3);
+      expect(connection.toolsInvalidated).toBe(false);
+    },
+  );
+
+  it.each(["drop", "version", "second eviction"])(
+    "fences an SDK notification refresh across a %s",
+    async (source) => {
+      const catalog = { version: "one" };
+      const held = Promise.withResolvers<() => void>();
+      let lists = 0;
+      const harness = await createHttpHarness({
+        catalog,
+        ttlMs: 60_000,
+        onList(send) {
+          lists++;
+          if (lists === 2) {
+            held.resolve(send);
+          } else {
+            send();
+          }
+        },
+      });
+      cleanups.push(harness.close);
+      const manager = new McpServerManager();
+      cleanups.push(() => manager.closeAll());
+      const connection = await manager.connect("demo", { url: harness.url, auth: false });
+      const observed: string[] = [];
+      manager.setMetadataListChangedListener(() => observed.push(connection.tools[0]?.name ?? ""));
+      const clientLists = vi.spyOn(connection.client, "listTools");
+      harness.toolNames = ["stale"];
+      harness.notifyToolsListChanged();
+      const release = await held.promise;
+      try {
+        harness.toolNames = ["latest"];
+        if (source === "drop") {
+          harness.closeSubscriptionGracefully();
+          await vi.waitFor(() => assert.equal(connection.toolsSubscriptionActive, false));
+        } else if (source === "version") {
+          catalog.version = "two";
+          await connection.client.callTool({ name: "initial_tool" });
+          await vi.waitFor(() => assert.equal(connection.tools[0]?.name, "latest"));
+        } else {
+          const epoch = connection.toolsEpoch;
+          harness.notifyToolsListChanged();
+          await vi.waitFor(() => assert.notEqual(connection.toolsEpoch, epoch));
+        }
+      } finally {
+        release();
+      }
+      await clientLists.mock.results[0]?.value;
+      await expect.poll(() => lists).toBeGreaterThanOrEqual(3);
+      await expect.poll(() => connection.tools[0]?.name).toBe("latest");
+      expect(observed).not.toContain("stale");
+      expect(connection.catalogVersion).toBe(catalog.version);
+    },
+  );
+
+  it("refreshes on a changed call version and catches up on relisten without another notification", async () => {
+    const catalog: { version?: string } = { version: "one" };
+    const harness = await createHttpHarness({ catalog, ttlMs: 86_400_000 });
+    cleanups.push(harness.close);
+    const manager = new McpServerManager();
+    cleanups.push(() => manager.closeAll());
+    const changes = vi.fn<(name: string, reason: string, source?: string) => void>();
+    manager.setMetadataListChangedListener(changes);
+    const connection = await manager.connect("demo", { url: harness.url, auth: false });
+    await manager.refreshCatalogs("demo");
+    await connection.client.callTool({ name: "initial_tool" });
+    expect(harness.methods.filter((method) => method === "tools/list")).toHaveLength(1);
+    catalog.version = "two";
+    harness.toolNames = ["on_call"];
+    await connection.client.callTool({ name: "initial_tool" });
+    await expect.poll(() => connection.tools[0]?.name).toBe("on_call");
+    expect(connection.catalogVersion).toBe("two");
+    expect(changes).toHaveBeenCalledWith("demo", "tools-list-changed", "refresh");
+    delete catalog.version;
+    harness.notifyToolsListChanged();
+    await expect
+      .poll(() => changes)
+      .toHaveBeenCalledWith("demo", "tools-list-changed", "unchanged");
+    expect(connection.catalogVersion).toBeUndefined();
+    catalog.version = "three";
+    harness.toolNames = ["on_list"];
+    await connection.client.listTools(undefined, { cacheMode: "refresh" });
+    await expect.poll(() => connection.tools[0]?.name).toBe("on_list");
+    expect(connection.catalogVersion).toBe("three");
+    harness.dropSubscriptionAbruptly();
+    harness.toolNames = ["missed"];
+    await expect.poll(() => connection.tools[0]?.name).toBe("missed");
+    expect(harness.subscriptionCount()).toBe(2);
+    expect(manager.getConnection("demo")).toBe(connection);
+  });
+
+  it.each([
+    { mode: "legacy" as const, listChanged: false, lifetime: 300_000 },
+    { mode: "legacy" as const, listChanged: true, lifetime: 900_000 },
+    { mode: "modern" as const, listChanged: true, lifetime: 86_400_000 },
+    { mode: "modern" as const, listChanged: false, lifetime: 3_000 },
+  ])(
+    "expires $mode discovery after $lifetime ms (listChanged: $listChanged)",
+    async ({ mode, listChanged, lifetime }) => {
+      const harness = await createHttpHarness({
+        capabilities: { tools: { listChanged } },
+        ttlMs: listChanged ? 172_800_000 : lifetime,
+      });
+      harness.mode = mode;
+      cleanups.push(harness.close);
+      const manager = new McpServerManager();
+      cleanups.push(() => manager.closeAll());
+      const connection = await manager.connect("demo", { url: harness.url, auth: false });
+      const fetchedAt = connection.toolsFetchedAt;
+      assert.ok(fetchedAt !== undefined);
+      const now = vi.spyOn(Date, "now").mockReturnValue(fetchedAt + lifetime - 1);
+      harness.toolNames = ["after_expiry"];
+      await manager.refreshCatalogs("demo");
+      expect(connection.tools[0]?.name).toBe("initial_tool");
+      now.mockReturnValue(fetchedAt + lifetime);
+      await manager.refreshCatalogs("demo");
+      expect(connection.tools[0]?.name).toBe("after_expiry");
+      now.mockReturnValue(fetchedAt - 1);
+      harness.toolNames = ["after_clock_step"];
+      await manager.refreshCatalogs("demo");
+      expect(connection.tools[0]?.name).toBe("after_clock_step");
+    },
+  );
+
+  it("expires a live list after five elapsed minutes despite a partial wall-clock rollback", async () => {
+    const harness = await createHttpHarness({ ttlMs: 300_000, capabilities: { tools: {} } });
+    cleanups.push(harness.close);
+    const manager = new McpServerManager();
+    cleanups.push(() => manager.closeAll());
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const connection = await manager.connect("demo", { url: harness.url, auth: false });
+      const start = Date.now();
+      harness.toolNames = ["after_expiry"];
+      vi.advanceTimersByTime(240_000);
+      vi.setSystemTime(Date.now() - 180_000);
+      vi.advanceTimersByTime(59_999);
+      await manager.refreshCatalogs("demo");
+      expect(connection.tools[0]?.name).toBe("initial_tool");
+      vi.advanceTimersByTime(1);
+      expect(Date.now() - start).toBe(120_000);
+      await manager.refreshCatalogs("demo");
+      expect(connection.tools[0]?.name).toBe("after_expiry");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["", "   "])(
+    "treats server %j like an omitted server during search and negative recovery",
+    async (server) => {
+      const harness = await createHttpHarness({ ttlMs: 0, capabilities: { tools: {} } });
+      cleanups.push(harness.close);
+      const host = await createActivationFixture();
+      cleanups.push(() => host.dispose());
+      const runtime = new McpHostRuntime(host.api, {
+        config: { mcpServers: { demo: { url: harness.url, auth: false, lifecycle: "eager" } } },
+      });
+      runtime.install();
+      cleanups.push(async () => {
+        await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+      });
+      await host.runner.emit({ type: "session_start", reason: "startup" });
+      const ready = await runtime.getToolState();
+      assert.ok(!("content" in ready));
+      const gateway = host.runner.getToolDefinition("mcp");
+      assert.ok(gateway);
+      harness.toolNames = ["fresh"];
+      const result = await gateway.execute(
+        "search",
+        { action: "search", server, query: "fresh" },
+        undefined,
+        undefined,
+        host.runner.createToolContext("search", undefined),
+      );
+      expect(JSON.stringify(result.details)).toContain("fresh");
+      expect(ready.toolMetadata.get("demo")?.[0]?.originalName).toBe("fresh");
+      harness.toolNames = ["after_search"];
+      await ready.manager.refreshStaleCatalogs(undefined, server);
+      expect(ready.toolMetadata.get("demo")?.[0]?.originalName).toBe("after_search");
+      harness.toolNames = ["new_tool"];
+      const call = await executeCall(ready, {
+        toolName: "mcp__demo__new_tool",
+        serverOverride: server,
+        args: {},
+      });
+      expect(call.details.error).toBeUndefined();
+      expect(harness.methods.filter((method) => method === "tools/call")).toHaveLength(1);
+    },
+  );
+
+  it("refreshes silent servers through native discovery hooks and gateway, falling back on errors", async () => {
+    const catalog = { version: "v1", fail: false };
+    const harness = await createHttpHarness({ catalog, ttlMs: 0, capabilities: { tools: {} } });
+    cleanups.push(harness.close);
+    const host = await createActivationFixture();
+    cleanups.push(() => host.dispose());
+    const runtime = new McpHostRuntime(host.api, {
+      config: {
+        mcpServers: { demo: { url: harness.url, auth: false, lifecycle: "eager" } },
+        settings: { toolPrefix: "none" },
+      },
+    });
+    runtime.install();
+    cleanups.push(async () => {
+      await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+    });
+    await host.runner.emit({ type: "session_start", reason: "startup" });
+    await runtime.getToolState();
+    for (const toolName of ["tool_search", "codemode"]) {
+      const name = `after_${toolName}`;
+      harness.toolNames = [name];
+      await host.runner.emitToolCall({
+        type: "tool_call",
+        toolName,
+        toolCallId: "discovery",
+        input: {},
+      });
+      expect(host.runner.getToolDefinition(name)?.exposure).toBe("deferred");
+    }
+    const gateway = host.runner.getToolDefinition("mcp");
+    assert.ok(gateway);
+    for (const action of ["list", "search", "describe", "instructions"]) {
+      const name = `after_${action}`;
+      harness.toolNames = [name];
+      const params = {
+        action,
+        server: "demo",
+        ...(action === "search" ? { query: name } : {}),
+        ...(action === "describe" ? { tool: name } : {}),
+      };
+      await gateway.execute(
+        action,
+        params,
+        undefined,
+        undefined,
+        host.runner.createToolContext(action, undefined),
+      );
+      expect(runtime.state?.toolMetadata.get("demo")?.[0]?.originalName).toBe(name);
+    }
+    catalog.fail = true;
+    const stale = await gateway.execute(
+      "fallback",
+      { action: "list", server: "demo" },
+      undefined,
+      undefined,
+      host.runner.createToolContext("fallback", undefined),
+    );
+    expect(JSON.stringify(stale)).toContain("after_instructions");
+    expect(harness.methods.filter((method) => method === "tools/list")).toHaveLength(8);
+    expect(harness.methods.filter((method) => method === "server/discover")).toHaveLength(1);
+  });
+
+  it.each(["initial_tool", "new_tool"])(
+    "rechecks %s if live preparation first exposes an outdated list",
+    async (toolName) => {
+      const catalog = { required: "old" };
+      const harness = await createHttpHarness({ catalog, capabilities: { tools: {} } });
+      cleanups.push(harness.close);
+      const host = await createActivationFixture();
+      cleanups.push(() => host.dispose());
+      const definition = { url: harness.url, auth: false as const };
+      const state = await host.initialize({ config: { mcpServers: { demo: definition } } });
+      const connection = await state.manager.connect("demo", definition);
+      expect(state.toolMetadata.has("demo")).toBe(false);
+      harness.toolNames = [toolName];
+      catalog.required = "new";
+      const result = await executeCall(state, {
+        serverOverride: "demo",
+        toolName,
+        args: { new: "value" },
+      });
+      expect(result.details.error).toBeUndefined();
+      expect(state.manager.getConnection("demo")).toBe(connection);
+      expect(harness.methods.filter((method) => method === "tools/list")).toHaveLength(2);
+      expect(harness.methods.filter((method) => method === "tools/call")).toHaveLength(1);
+    },
+  );
+
+  it("rechecks missing names and rejected arguments before a single dispatch, and protects newer disk tools at shutdown", async () => {
+    const catalog = { version: "v1", required: "old" };
+    const harness = await createHttpHarness({ catalog, capabilities: { tools: {} } });
+    cleanups.push(harness.close);
+    const host = await createActivationFixture();
+    cleanups.push(() => host.dispose());
+    const state = await host.initialize({
+      config: { mcpServers: { demo: { url: harness.url, auth: false, lifecycle: "eager" } } },
+    });
+    harness.toolNames = ["new_tool"];
+    const call = (key: string) =>
+      executeCall(state, {
+        serverOverride: "demo",
+        toolName: "new_tool",
+        args: { [key]: "value" },
+      });
+    expect((await call("old")).details.error).toBeUndefined();
+    catalog.required = "new";
+    expect((await call("new")).details.error).toBeUndefined();
+    expect(harness.methods.filter((method) => method === "tools/call")).toHaveLength(2);
+    expect(harness.methods.filter((method) => method === "tools/list")).toHaveLength(3);
+    const entry = loadMetadataCache()?.servers.demo;
+    assert.ok(entry?.toolsFetchedAt !== undefined);
+    const now = entry.toolsFetchedAt + 100;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    saveMetadataCache({
+      version: 2,
+      servers: {
+        demo: {
+          ...entry,
+          cachedAt: now,
+          toolsFetchedAt: now,
+          tools: [{ name: "peer", inputSchema: { type: "object" } }],
+        },
+      },
+    });
+    const revision = getMetadataCacheDiskRevision();
+    clock.mockReturnValue(now - 200);
+    flushMetadataCache(state);
+    expect(loadMetadataCache()?.servers.demo?.tools[0]?.name).toBe("peer");
+    expect(getMetadataCacheDiskRevision()).toBe(revision);
   });
 
   it("skips redundant server/discover RTT across reconnects and sessions while retaining list_changed", async () => {

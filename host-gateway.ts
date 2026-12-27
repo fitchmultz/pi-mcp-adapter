@@ -21,6 +21,7 @@ import {
   readMcpResult,
 } from "./mcp-output-guard.ts";
 import { withMcpScriptOutput } from "./mcp-script-output.ts";
+import { normalizeServerTarget } from "./utils.ts";
 
 type GatewayResult = Awaited<ReturnType<typeof Proxy.executeCall>>;
 type Dispatch = {
@@ -154,14 +155,19 @@ async function dispatchGateway(
     return executeUiMessages(ready);
   }
   const proxy = await import("./proxy-modes.ts");
+  const discovering = ["list", "search", "describe", "instructions"].includes(params.action);
+  if (discovering) {
+    await ready.manager.refreshStaleCatalogs(signal, params.server);
+  }
   if (
     params.server !== undefined &&
     params.server.length > 0 &&
-    ["list", "search", "describe", "instructions"].includes(params.action) &&
+    discovering &&
     !ready.toolMetadata.has(params.server)
   ) {
     const discovery = await proxy.executeConnect(ready, {
       serverName: params.server,
+      interactive: false,
       signal,
       onUpdate,
     });
@@ -279,6 +285,12 @@ export async function executeGateway(
 ): Promise<GatewayResult> {
   const ctx = withResolvedExecutionCwd(pi, rawCtx);
   const params = parseGatewayArguments(prepareGatewayArguments(rawParams));
+  const target = normalizeServerTarget(params.server);
+  if (target === undefined) {
+    delete params.server;
+  } else {
+    params.server = target;
+  }
   const ready = await prepareGatewayState(host, options, {
     id: toolCallId,
     action: params.action,
@@ -300,7 +312,11 @@ export async function executeGateway(
     toolCallId,
     getPiTools: () => pi.getAllTools(),
     beforeDispatch,
-    sync: () => host.syncToolSurface(),
+    sync: () => {
+      if (!host.directToolsFrozen) {
+        host.syncToolSurface();
+      }
+    },
   });
   return formatGatewayResult(params, result);
 }

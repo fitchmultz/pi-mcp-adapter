@@ -195,22 +195,26 @@ async function connectAuthentication(
     definition,
     ownedSignal,
     onUpdate,
+    interactive,
   }: {
     serverName: string;
     connection: ServerConnection;
     definition: ServerDefinition;
     ownedSignal: AbortSignal | undefined;
     onUpdate?: ProxyToolUpdateCallback | undefined;
+    interactive: boolean;
   },
 ): Promise<
   { error: ProxyToolResult; connection?: never } | { error?: never; connection: ServerConnection }
 > {
   let connection = initialConnection;
   if (connection.status === "needs-auth") {
-    const autoAuth = await attemptAutoAuth(state, serverName, ownedSignal, () => {
-      emitProxyUpdate(onUpdate, `Authenticating with ${serverName}…`, { server: serverName });
-    });
-    if (autoAuth.status === "failed") {
+    const autoAuth = interactive
+      ? await attemptAutoAuth(state, serverName, ownedSignal, () => {
+          emitProxyUpdate(onUpdate, `Authenticating with ${serverName}…`, { server: serverName });
+        })
+      : undefined;
+    if (autoAuth?.status === "failed") {
       return {
         error: {
           content: [{ type: "text" as const, text: autoAuth.message }],
@@ -223,7 +227,7 @@ async function connectAuthentication(
         },
       };
     }
-    if (autoAuth.status === "success") {
+    if (autoAuth?.status === "success") {
       throwIfAborted(ownedSignal);
       emitProxyUpdate(onUpdate, `Connecting to ${serverName}…`, { server: serverName });
       connection = await state.manager.reconnect(serverName, definition, connection, ownedSignal);
@@ -261,12 +265,14 @@ export async function executeConnect(
     onUpdate,
     limit,
     offset,
+    interactive = true,
   }: {
     serverName: string;
     signal?: AbortSignal | undefined;
     onUpdate?: ProxyToolUpdateCallback | undefined;
     limit?: number | undefined;
     offset?: number | undefined;
+    interactive?: boolean;
   },
 ): Promise<ProxyToolResult> {
   const ownedSignal = combineAbortSignals(state.owner.signal, signal);
@@ -299,6 +305,7 @@ export async function executeConnect(
       definition,
       ownedSignal,
       onUpdate,
+      interactive,
     });
     if (authenticated.error) {
       return authenticated.error;

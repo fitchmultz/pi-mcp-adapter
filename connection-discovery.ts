@@ -1,15 +1,91 @@
 import type { Client, RequestOptions } from "@modelcontextprotocol/client";
 import type { ManagedClient } from "./connection-runtime.ts";
+import { toolSnapshotStamp, type ToolCatalogSnapshot } from "./catalog-snapshot.ts";
 import type { ServerConnection } from "./server-connection.ts";
-import type { McpPrompt, McpResource, McpResourceTemplate, McpTool } from "./types.ts";
+import type { McpPrompt, McpResource, McpResourceTemplate } from "./types.ts";
 import { throwIfAborted } from "./abort.ts";
 import { logger } from "./logger.ts";
+import { isDeepStrictEqual } from "node:util";
+
+// State keeps this small record after an idle disconnect, not the retired client or transport.
+type LiveCatalog = { source: "live"; fetchedAt: number };
+const liveCatalogs = new WeakMap<ServerConnection, LiveCatalog>();
+
+export function liveCatalog(connection: ServerConnection): LiveCatalog {
+  let record = liveCatalogs.get(connection);
+  if (!record) {
+    record = { source: "live", fetchedAt: connection.toolsFetchedAt ?? Date.now() };
+    liveCatalogs.set(connection, record);
+  }
+  return record;
+}
+
+export function catalogVersion(meta: unknown): string | undefined {
+  if (typeof meta === "object" && meta !== null) {
+    for (const [key, value] of Object.entries(meta)) {
+      if (
+        (key === "catalogVersion" || key.endsWith("/catalogVersion")) &&
+        typeof value === "string"
+      ) {
+        return value;
+      }
+    }
+  }
+  return undefined;
+}
+
+function validTtl(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function acceptTools(connection: ServerConnection, snapshot: ToolCatalogSnapshot): boolean {
+  const { result, authContextHash, fetchedAt, monotonicAt } = snapshot;
+  const { tools, ttlMs, cacheScope } = result;
+  const toolsChanged = !isDeepStrictEqual(connection.tools, tools);
+  const toolsTtlMs = validTtl(ttlMs);
+  const toolsCacheScope =
+    cacheScope === "public" || cacheScope === "private" ? cacheScope : undefined;
+  const changed =
+    toolsChanged ||
+    connection.authContextHash !== authContextHash ||
+    connection.toolsTtlMs !== toolsTtlMs ||
+    connection.toolsCacheScope !== toolsCacheScope;
+  const version = catalogVersion(result._meta);
+  Object.assign(connection, {
+    ...(toolsChanged ? { tools } : {}),
+    toolsFetchedAt: fetchedAt,
+    toolsMonotonicAt: monotonicAt,
+    authContextHash,
+    toolsTtlMs,
+    toolsCacheScope,
+    toolsInvalidated: false,
+    catalogVersion: version,
+  });
+  liveCatalog(connection).fetchedAt = fetchedAt;
+  return changed;
+}
+
+export function toolsAreStale(connection: ServerConnection): boolean {
+  const { toolsFetchedAt, toolsMonotonicAt, toolsTtlMs } = connection;
+  const now = Date.now();
+  const legacyTtl = (connection.toolsSubscriptionActive === true ? 15 : 5) * 60_000;
+  const ttl = Math.min(toolsTtlMs ?? legacyTtl, 86_400_000);
+  return (
+    ttl === 0 ||
+    connection.toolsInvalidated === true ||
+    toolsFetchedAt === undefined ||
+    now < toolsFetchedAt ||
+    now >= toolsFetchedAt + ttl ||
+    toolsMonotonicAt === undefined ||
+    performance.now() >= toolsMonotonicAt + ttl
+  );
+}
 
 export async function fetchAllTools(
   client: Client,
   requestOptions?: RequestOptions,
-): Promise<McpTool[]> {
-  return (await client.listTools(undefined, { ...requestOptions, cacheMode: "refresh" })).tools;
+): Promise<ToolCatalogSnapshot["result"]> {
+  return client.listTools(undefined, { ...requestOptions, cacheMode: "refresh" });
 }
 
 export async function fetchAllPrompts(
@@ -86,10 +162,14 @@ export async function populateConnectionCatalogs(input: {
   readonly signal: AbortSignal | undefined;
   readonly isOAuthChallenge: (error: unknown) => boolean;
   readonly getAuthError: () => Error | undefined;
+  readonly authContext: () => string | undefined;
 }): Promise<void> {
   const { client, connection, requestOptions, signal, isOAuthChallenge, getAuthError } = input;
   const catalogs = [
-    fetchAllTools(client, requestOptions),
+    fetchAllTools(client, requestOptions).then((result) => ({
+      result,
+      ...toolSnapshotStamp(input.authContext()),
+    })),
     fetchAllResources(client, requestOptions),
     fetchAllResourceTemplates(client, requestOptions),
     fetchAllPrompts(client, requestOptions),
@@ -105,7 +185,7 @@ export async function populateConnectionCatalogs(input: {
     throw authError;
   }
   const [tools, resources, resourceTemplates, promptResult] = await Promise.all(catalogs);
-  connection.tools = tools;
+  acceptTools(connection, tools);
   connection.resources = resources;
   connection.resourceTemplates = resourceTemplates;
   connection.prompts = promptResult.prompts;

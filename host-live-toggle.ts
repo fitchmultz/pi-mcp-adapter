@@ -9,7 +9,7 @@ import type { TUnsafe } from "typebox";
 import * as ConfigMod from "./config.ts";
 import * as HostRegisteredServersMod from "./host-registered-servers.ts";
 import * as HostSessionMod from "./host-session.ts";
-import { startupMode, publishCatalog } from "./host-catalog.ts";
+import { startupMode, publishCatalog, verifiedCatalogCache } from "./host-catalog.ts";
 import { publishMcpStatusShutdown } from "./mcp-status.ts";
 import * as HostToolsMod from "./host-tools.ts";
 import * as HostWorkingSessionMod from "./host-working-session.ts";
@@ -314,6 +314,7 @@ function launchHostInitialization(
     input.applyPatch({ oauthRuntime });
     return init.initializeMcp(input.pi, ctx, owner, {
       catalogPublished: input.deferred,
+      catalogCache: input.startupCache,
       ...init.buildHostInitOptions({
         programmaticConfig: input.programmaticConfig,
         runtimeConfig,
@@ -529,13 +530,9 @@ export function createHostServices(input: {
     tools,
     syncToolsSurface,
     syncToolsForState: (config, cacheEnabled) =>
-      syncToolsSurface(config, modules.metadataCache.loadMetadataCache(cacheEnabled, config)),
+      syncToolsSurface(config, session.surfaceCache(config, cacheEnabled)),
     syncDeferredCatalog: (config, cacheEnabled) =>
-      toolLoader.syncDeferred(
-        config,
-        modules.metadataCache.loadMetadataCache(cacheEnabled, config),
-        directOverride,
-      ),
+      toolLoader.syncDeferred(config, session.surfaceCache(config, cacheEnabled), directOverride),
     reset: () => {
       session.end();
       reconcile.reset();
@@ -623,7 +620,7 @@ export interface HostBootstrapContext {
   readonly syncMetadataNames: () => void;
 }
 
-function resolveBootstrapConfig(input: {
+async function resolveBootstrapConfig(input: {
   readonly modules: LoadedHostModules;
   readonly pi: ExtensionAPI;
   readonly ctx: ExtensionContext;
@@ -636,13 +633,8 @@ function resolveBootstrapConfig(input: {
     readonly cacheEnabled: boolean | undefined;
   };
 }) {
-  const { modules, pi, ctx, options, sessionConfig, wasFrozen, previous } = input;
-  const resolved = modules.registeredServers.resolveHostConfig({
-    pi,
-    ctx,
-    options,
-    sessionConfig,
-  });
+  const { modules, ctx, wasFrozen, previous } = input;
+  const resolved = modules.registeredServers.resolveHostConfig(input);
   const cacheEnabled =
     ctx.isProjectTrusted() ||
     !modules.config.isPathInsideProject(modules.metadataCache.getMetadataCachePath(), ctx.cwd);
@@ -656,7 +648,10 @@ function resolveBootstrapConfig(input: {
     configPath: resolved.configPath,
     cacheEnabled,
     directToolsFrozen,
-    loaded: modules.metadataCache.loadMetadataCache(cacheEnabled, resolved.config),
+    loaded: await verifiedCatalogCache(
+      resolved.config,
+      modules.metadataCache.loadMetadataCache(cacheEnabled, resolved.config),
+    ),
   };
 }
 
@@ -703,8 +698,10 @@ async function runOwnedBootstrap(
   await stopPrevious(input);
   // Let the TUI drain input before registering cached tools and connecting
   // servers. Recheck ownership after each yield.
-  const resume = async () => {
-    await nextTurn();
+  const resume = async (yieldTurn = true) => {
+    if (yieldTurn) {
+      await nextTurn();
+    }
     if (!host.isCurrentStart() || !session.owns(owner, generation)) {
       return false;
     }
@@ -717,19 +714,18 @@ async function runOwnedBootstrap(
   if (!(await resume())) {
     return { initialization: undefined };
   }
-  const resolved = resolveBootstrapConfig({
+  const resolved = await resolveBootstrapConfig({
     modules,
     pi: host.pi,
     ctx,
     options: host.options,
     sessionConfig: host.sessionConfig,
     wasFrozen,
-    previous: {
-      config: snap.config,
-      configPath: snap.configPath,
-      cacheEnabled: snap.cacheEnabled,
-    },
+    previous: snap,
   });
+  if (!(await resume(false))) {
+    return { initialization: undefined };
+  }
   host.applyPatch({
     config: resolved.config,
     configPath: resolved.configPath,
@@ -750,7 +746,7 @@ async function runOwnedBootstrap(
       ...host,
       owner,
       runtimeConfig: resolved.config,
-      startupCache: resolved.loaded,
+      startupCache: deferred ? session.startupCache : resolved.loaded,
       generation,
       reloadedSkills,
       configPath: resolved.configPath,
@@ -758,7 +754,7 @@ async function runOwnedBootstrap(
       didPreSync,
       deferred,
     });
-  if (deferred) {
+  const defer = () => {
     publishCatalog(resolved.config, ctx, {
       startupCache: resolved.loaded,
       statusEvents: host.pi.events,
@@ -773,6 +769,9 @@ async function runOwnedBootstrap(
     if (resolved.config.settings?.freezeDirectTools === true) {
       host.applyPatch({ directToolsFrozen: true });
     }
+  };
+  if (deferred) {
+    defer();
     return { initialization: undefined };
   }
   modules.init ??= await import("./init-catalog.ts");

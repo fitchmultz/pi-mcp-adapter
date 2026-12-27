@@ -32,6 +32,10 @@ const cachedPriorDiscoverySchema = z.discriminatedUnion("kind", [
 // Prompts persist only the fields serializePrompts writes. All native fields come from SDK schemas.
 const cacheEntrySchema = z.object({
   configHash: z.string(),
+  toolsFetchedAt: z.number().positive().optional(),
+  toolsTtlMs: z.number().int().nonnegative().optional(),
+  toolsCacheScope: z.enum(["public", "private"]).optional(),
+  authContextHash: z.string().optional(),
   cachedAt: z.number().positive(),
   instructions: z.string().optional(),
   priorDiscovery: cachedPriorDiscoverySchema.optional(),

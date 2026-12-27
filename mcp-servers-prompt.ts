@@ -567,7 +567,7 @@ function resolveCodemodeNamespaces(
  */
 export class McpServersPromptState {
   private readonly surfaced = new Set<string>();
-  private frozenSnapshot: { namespaces: string; section: string | undefined } | undefined;
+  private frozenSnapshot: { section: string | undefined } | undefined;
 
   clearSurfaced(): void {
     this.surfaced.clear();
@@ -603,8 +603,7 @@ export class McpServersPromptState {
     context: PromptContext & { readonly frozen: boolean },
     represented: ReadonlySet<string>,
   ): string | undefined {
-    const namespaces = JSON.stringify([...represented].toSorted());
-    if (context.frozen && this.frozenSnapshot?.namespaces === namespaces) {
+    if (context.frozen && this.frozenSnapshot) {
       return this.frozenSnapshot.section;
     }
     const section = renderMcpServersSection(
@@ -614,7 +613,7 @@ export class McpServersPromptState {
       represented,
     );
     if (context.frozen) {
-      this.frozenSnapshot = { namespaces, section };
+      this.frozenSnapshot = { section };
     }
     return section;
   }

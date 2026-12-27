@@ -50,9 +50,17 @@ export class ConnectionSubscriptions {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly prepared = new WeakMap<ServerConnection, PreparedSubscription>();
   private readonly lifecycle: ConnectionLifecycle;
+  private readonly invalidateTools: (connection: ServerConnection) => void;
+  private readonly catchUp: (name: string) => void;
 
-  constructor(lifecycle: ConnectionLifecycle) {
+  constructor(
+    lifecycle: ConnectionLifecycle,
+    invalidateTools: (connection: ServerConnection) => void,
+    catchUp: (name: string) => void,
+  ) {
     this.lifecycle = lifecycle;
+    this.invalidateTools = invalidateTools;
+    this.catchUp = catchUp;
   }
 
   clear(): void {
@@ -95,6 +103,11 @@ export class ConnectionSubscriptions {
   activate(serverName: string, connection: ServerConnection): void {
     const entry = this.prepared.get(connection);
     if (!entry) {
+      Object.assign(connection, {
+        toolsSubscriptionActive:
+          connection.client.getProtocolEra() === "legacy" &&
+          connection.client.getServerCapabilities()?.tools?.listChanged === true,
+      });
       return;
     }
     this.prepared.delete(connection);
@@ -157,9 +170,19 @@ export class ConnectionSubscriptions {
     subscription: McpSubscription,
     state: SubscriptionRelistenState,
   ): void {
+    Object.assign(connection, {
+      toolsSubscriptionActive: subscription.honoredFilter.toolsListChanged === true,
+    });
     subscription.closed
       .then((reason) => {
-        if (reason === "local" || !this.isLiveOwner(serverName, connection, state.watcher)) {
+        if (!this.isLiveOwner(serverName, connection, state.watcher)) {
+          return;
+        }
+        if (connection.toolsSubscriptionActive === true) {
+          Object.assign(connection, { toolsSubscriptionActive: false });
+          this.invalidateTools(connection);
+        }
+        if (reason === "local") {
           return;
         }
         logger.debug(`MCP: ${serverName} list_changed subscription closed (${reason})`);
@@ -228,6 +251,8 @@ export class ConnectionSubscriptions {
           attempt: state.attempt + 1,
           openedAt: Date.now(),
         });
+        this.invalidateTools(connection);
+        this.catchUp(serverName);
       })
       .catch((error: unknown) => {
         if (!this.isLiveOwner(serverName, connection, state.watcher)) {

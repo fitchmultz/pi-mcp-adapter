@@ -2,7 +2,8 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { restoreCachedMetadata } from "./host-catalog.ts";
 export { restoreCachedMetadata, reportStartupConfigErrors } from "./host-catalog.ts";
 import type { McpExtensionState } from "./state.ts";
-import { isServerDisabled, type ServerDefinition } from "./types.ts";
+import { isServerDisabled, type MetadataCache, type ServerDefinition } from "./types.ts";
+import { sharedCatalogEntry } from "./catalog-auth.ts";
 import {
   loadMetadataCache,
   isServerCacheValid,
@@ -81,6 +82,7 @@ function configureElicitation(
 
 type ServerEntry = [string, ServerDefinition];
 export interface McpStartup {
+  readonly cache?: MetadataCache | null;
   readonly initial: AbortSignal | undefined;
   readonly runtime: AbortSignal | undefined;
   readonly isCurrent: () => boolean;
@@ -93,10 +95,26 @@ type StartupResult = {
   error: string | null;
 };
 
-export function registerServers(state: McpExtensionState, serverEntries: ServerEntry[]): void {
+function sharedCatalogCache(state: McpExtensionState): MetadataCache | null {
+  const disk = loadMetadataCache(state.metadataCacheEnabled, state.config);
+  if (!disk) {
+    return null;
+  }
+  const servers = Object.entries(disk.servers).flatMap(([name, entry]) => {
+    const definition = state.config.mcpServers[name];
+    const shared = definition && sharedCatalogEntry(name, definition, entry);
+    return shared ? [[name, shared] as const] : [];
+  });
+  return { version: disk.version, servers: Object.fromEntries(servers) };
+}
+
+export function registerServers(
+  state: McpExtensionState,
+  serverEntries: ServerEntry[],
+  cache = sharedCatalogCache(state),
+): void {
   const { config } = state;
   state.lifecycle.setGlobalIdleTimeout(config.settings?.idleTimeout ?? 10);
-  const cache = loadMetadataCache(state.metadataCacheEnabled, state.config);
   const prefix = config.settings?.toolPrefix;
   for (const [name, definition] of serverEntries) {
     registerLifecycle(state, name, definition);
@@ -233,14 +251,13 @@ export async function bootstrapDirectTools(
   const runtimeSignal = startup.runtime;
   const envDirect = process.env.MCP_DIRECT_TOOLS;
   if (envDirect !== "__none__") {
-    const currentCache = loadMetadataCache(state.metadataCacheEnabled, state.config);
     const envDirectToolOverride = envDirect
       ?.split(",")
       .map((selector) => selector.trim())
       .filter(Boolean);
     const missingCacheServers = getMissingConfiguredDirectToolServers(
       config,
-      currentCache,
+      startup.cache ?? null,
       envDirectToolOverride,
     ).filter(includeServer);
 

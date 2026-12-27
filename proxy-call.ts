@@ -21,6 +21,8 @@ import { combineAbortSignals } from "./runtime-owner.ts";
 import { throwIfAborted } from "./abort.ts";
 import { rankSuggestions } from "./search-ranking.ts";
 import { ensureToolCallApproved } from "./tool-approval.ts";
+import { lazyConnect } from "./init-status.ts";
+import { normalizeServerTarget } from "./utils.ts";
 import { getAuthRequiredMessage } from "./proxy-auth.ts";
 import type { PreparedMcpConnection } from "./proxy-connection.ts";
 import type { runToolCall } from "./proxy-call-runtime.ts";
@@ -68,6 +70,10 @@ export async function executeCall(
 ): Promise<ProxyToolResult> {
   const input = {
     ...request,
+    serverOverride:
+      typeof request.serverOverride === "string"
+        ? normalizeServerTarget(request.serverOverride)
+        : request.serverOverride,
     identity: request.identity ?? {},
     options: request.options ?? {},
   };
@@ -106,7 +112,7 @@ class CallLookup {
   resolve(): string | ProxyToolResult {
     const { state } = this;
     const { serverOverride } = this.request;
-    const inferred = (serverOverride ?? "").length > 0 ? serverOverride : this.inferServer();
+    const inferred = serverOverride ?? this.inferServer();
     if (typeof inferred === "object") {
       return inferred;
     }
@@ -143,13 +149,7 @@ class CallLookup {
     if (matched.length > 1) {
       return this.ambiguous(serverName);
     }
-    // Misspellings in a known catalog do not cause connection churn or guessed execution.
-    if (
-      cached &&
-      matched.length === 0 &&
-      options.exactOriginalName !== true &&
-      options.resourceUri === undefined
-    ) {
+    if (cached && matched.length === 0 && options.resourceUri === undefined) {
       return this.missing(serverName);
     }
 
@@ -405,32 +405,100 @@ function resolveTarget(
   }
   return lookup.missing(serverName);
 }
+async function recheckCatalog(
+  state: McpExtensionState,
+  name: string,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (state.manager.getConnection(name)?.status === "connected") {
+    await state.manager.refreshCatalogs(name, { force: true, signal });
+    return true;
+  }
+  return state.toolCatalogs?.has(name) === true && (await lazyConnect(state, name, signal));
+}
+
+async function recheckMiss(
+  state: McpExtensionState,
+  request: CallRequest,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  const inferred = request.serverOverride ?? new CallLookup(state, request).inferServer();
+  if (typeof inferred === "string") {
+    return recheckCatalog(state, inferred, signal);
+  }
+  const names = [...(state.toolCatalogs?.keys() ?? [])].filter(
+    (name) => !isServerDisabled(state.config.mcpServers[name]),
+  );
+  if (names.length === 1 && names[0] !== undefined) {
+    return recheckCatalog(state, names[0], signal);
+  }
+  // A bare miss must not wake every lazy server or guess a target.
+  const connected = names.filter(
+    (name) => state.manager.getConnection(name)?.status === "connected",
+  );
+  await Promise.all(connected.map((name) => recheckCatalog(state, name, signal)));
+  return connected.length > 0;
+}
+
+function preflightCall(state: McpExtensionState, request: CallRequest) {
+  const lookup = new CallLookup(state, request);
+  const serverName = lookup.resolve();
+  if (typeof serverName !== "string") {
+    return serverName;
+  }
+  const cachedTarget =
+    request.options.resourceUri === undefined
+      ? singleMatchedTarget(lookup.matches(state.toolMetadata.get(serverName), serverName))
+      : undefined;
+  const validation = cachedTarget
+    ? validateCallTargetArguments(serverName, cachedTarget, request.args)
+    : undefined;
+  if (validation && !validation.ok) {
+    return validation.error;
+  }
+  return { lookup, serverName, cachedTarget, args: validation ? validation.args : request.args };
+}
+
+type CheckedCall = Exclude<ReturnType<typeof preflightCall>, ProxyToolResult>;
+
+function checkLiveTarget(state: McpExtensionState, request: CallRequest, checked: CheckedCall) {
+  const { lookup, serverName, cachedTarget } = checked;
+  const target = resolveTarget(state, request, lookup, serverName);
+  if ("content" in target) {
+    return target;
+  }
+  if (
+    request.options.resourceUri !== undefined ||
+    target.inputSchema === cachedTarget?.inputSchema
+  ) {
+    return { target, args: checked.args };
+  }
+  const validation = validateCallTargetArguments(serverName, target, request.args);
+  return validation.ok ? { target, args: validation.args } : validation.error;
+}
+
+function needsRecheck(checked: ReturnType<typeof preflightCall | typeof checkLiveTarget>): boolean {
+  return (
+    "content" in checked &&
+    (checked.details.error === "tool_not_found" || checked.details.error === "invalid_arguments")
+  );
+}
+
 async function executeResolvedCall(
   state: McpExtensionState,
   request: CallRequest,
   ownedSignal: AbortSignal | undefined,
 ): Promise<ProxyToolResult> {
-  const { toolName } = request;
-  const lookup = new CallLookup(state, request);
-  const resolved = lookup.resolve();
-  if (typeof resolved !== "string") {
-    return resolved;
+  let checked = preflightCall(state, request);
+  const rechecked = needsRecheck(checked) && (await recheckMiss(state, request, ownedSignal));
+  if (rechecked) {
+    checked = preflightCall(state, request);
   }
-  const serverName = resolved;
-  const cachedTarget =
-    request.options.resourceUri === undefined
-      ? singleMatchedTarget(lookup.matches(state.toolMetadata.get(serverName), serverName))
-      : undefined;
-  let validatedSchema: ToolMetadata["inputSchema"];
-  let validatedArgs = request.args;
-  if (cachedTarget) {
-    const preCheck = validateCallTargetArguments(serverName, cachedTarget, request.args);
-    if (!preCheck.ok) {
-      return preCheck.error;
-    }
-    validatedSchema = cachedTarget.inputSchema;
-    validatedArgs = preCheck.args;
+  if ("content" in checked) {
+    return checked;
   }
+  const { serverName, cachedTarget } = checked;
+  const previous = state.manager.getConnection(serverName);
   const { prepareMcpConnection } = await import("./proxy-connection.ts");
   throwIfAborted(ownedSignal);
   const [prepared, runtime] = await Promise.all([
@@ -441,25 +509,22 @@ async function executeResolvedCall(
     return callPreparationError(
       prepared.error,
       cachedTarget,
-      toolName,
+      request.toolName,
       request.options.resourceUri,
     );
   }
-  const target = resolveTarget(state, request, lookup, serverName);
-  if ("content" in target) {
-    return target;
+  let live = checkLiveTarget(state, request, checked);
+  if (!rechecked && previous === prepared.connection && needsRecheck(live)) {
+    await state.manager.refreshCatalogs(serverName, { force: true, signal: ownedSignal });
+    live = checkLiveTarget(state, request, checked);
   }
-  if (request.options.resourceUri === undefined && target.inputSchema !== validatedSchema) {
-    const liveCheck = validateCallTargetArguments(serverName, target, request.args);
-    if (!liveCheck.ok) {
-      return liveCheck.error;
-    }
-    validatedArgs = liveCheck.args;
+  if ("content" in live) {
+    return live;
   }
   return dispatchApprovedCall(
     state,
-    { ...request, args: validatedArgs },
-    { serverName, toolMeta: target, ownedSignal, prepared, dispatch: runtime.runToolCall },
+    { ...request, args: live.args },
+    { serverName, toolMeta: live.target, ownedSignal, prepared, dispatch: runtime.runToolCall },
   );
 }
 async function dispatchApprovedCall(

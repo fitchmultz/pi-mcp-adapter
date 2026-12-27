@@ -20,9 +20,18 @@ import { ADAPTER_VERSION, hasServerUrl } from "./utils.ts";
 import { logger } from "./logger.ts";
 import { McpServerLog, getDefaultMcpLogPath } from "./mcp-log.ts";
 import type { ConnectionCatalogs } from "./connection-catalogs.ts";
+import { toolSnapshotStamp, type ToolCatalogSnapshot } from "./catalog-snapshot.ts";
 import { ConnectionSubscriptions } from "./connection-subscriptions.ts";
 import { discoverServerSkills, hasAdvertisedSkillsExtension } from "./mcp-skills.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
+import {
+  acceptTools,
+  catalogVersion,
+  fetchAllTools,
+  toolsAreStale,
+} from "./connection-discovery.ts";
+import { abortable } from "./abort.ts";
+import { catalogAuthHash } from "./catalog-auth.ts";
 
 // Coalesce burst list_changed notifications into one catalog refresh without noticeable UI/agent lag.
 const LIST_CHANGED_DEBOUNCE_MS = 250;
@@ -40,10 +49,6 @@ function buildPublishedCatalogPatch(
   connection: ServerConnection,
 ): Partial<ServerConnection> | null {
   const patch: Partial<ServerConnection> = {};
-  const tools = catalogs.tools(connection.tools);
-  if (tools !== undefined) {
-    patch.tools = tools;
-  }
   const resources = catalogs.resources(connection.resources);
   if (resources !== undefined) {
     patch.resources = resources;
@@ -70,6 +75,11 @@ export class ConnectionCallbacks {
   private readonly acceptedUrlElicitations = new Map<string, Set<string>>();
   private readonly uiStreamListeners = new Map<string, UiStreamListener>();
   private readonly catalogs = new WeakMap<Client, ConnectionCatalogs>();
+  private readonly pendingNotifications = new WeakSet<ServerConnection>();
+  private readonly refreshes = new WeakMap<ServerConnection, Promise<void>>();
+  /** A version observed during a fetch, or null for an unconditional list_changed eviction. */
+  private readonly invalidations = new WeakMap<ServerConnection, string | null>();
+  private readonly lastVersions = new WeakMap<Client, string>();
   private readonly subscriptions: ConnectionSubscriptions;
   private readonly skillDiscoveries = new WeakMap<
     ServerConnection,
@@ -82,7 +92,21 @@ export class ConnectionCallbacks {
 
   constructor(lifecycle: ConnectionLifecycle) {
     this.lifecycle = lifecycle;
-    this.subscriptions = new ConnectionSubscriptions(lifecycle);
+    this.subscriptions = new ConnectionSubscriptions(
+      lifecycle,
+      (connection) => this.invalidateTools(connection),
+      (name) => this.requestRefresh(name),
+    );
+  }
+
+  private invalidateTools(connection: ServerConnection, version: string | null = null): void {
+    Object.assign(connection, {
+      toolsInvalidated: true,
+      toolsEpoch: (connection.toolsEpoch ?? 0) + 1,
+    });
+    if (this.refreshes.has(connection) && this.invalidations.get(connection) !== null) {
+      this.invalidations.set(connection, version);
+    }
   }
 
   recordStderrTail(name: string, tail: string): void {
@@ -101,6 +125,16 @@ export class ConnectionCallbacks {
     if (!catalogs) {
       return;
     }
+    const tools = catalogs.tools(catalogs.startupToolsInvalidated ? undefined : connection.tools);
+    if (tools) {
+      acceptTools(connection, tools);
+      if (connection.catalogVersion !== undefined) {
+        this.lastVersions.set(connection.client, connection.catalogVersion);
+      }
+    } else if (catalogs.startupToolsInvalidated) {
+      this.invalidateTools(connection);
+    }
+    catalogs.invalidateTools = () => this.invalidateTools(connection);
     const patch = buildPublishedCatalogPatch(catalogs, connection);
     if (patch) {
       Object.assign(connection, patch);
@@ -133,6 +167,10 @@ export class ConnectionCallbacks {
 
   activate(serverName: string, connection: ServerConnection): void {
     this.subscriptions.activate(serverName, connection);
+    // Publication runs before the lifecycle installs this connection in its lookup map.
+    if (connection.toolsInvalidated === true) {
+      this.requestRefresh(serverName);
+    }
     this.refreshSkills(serverName, connection);
   }
 
@@ -259,8 +297,12 @@ export class ConnectionCallbacks {
         listChanged: {
           tools: {
             debounceMs: LIST_CHANGED_DEBOUNCE_MS,
-            onChanged: (error: Error | null) => {
-              this.handleToolsListChanged(serverName, client, error);
+            onChanged: (error: Error | null, tools: object | null) => {
+              if (!catalogs.invalidateTools) {
+                catalogs.startupToolsInvalidated = true;
+                return;
+              }
+              this.handleToolNotification(serverName, client, error, tools);
             },
           },
           resources: {
@@ -284,6 +326,12 @@ export class ConnectionCallbacks {
       },
     );
     client.serverName = serverName;
+    client.currentToolsEpoch = () => this.lifecycle.getConnection(serverName)?.toolsEpoch ?? 0;
+    catalogs.authContext = () =>
+      catalogAuthHash(serverName, definition, client.oauthProvider?.currentCachedTokens);
+    client.authContext = catalogs.authContext;
+    client.observeCatalogVersion = (meta, source) =>
+      this.observeVersion(serverName, client, meta, source);
     this.catalogs.set(client, catalogs);
     // The client is claimed into disposal here. ConnectionFactory releases the claim if the
     // attempt fails before connect; after that, ConnectionDisposal owns the release.
@@ -340,22 +388,157 @@ export class ConnectionCallbacks {
     });
   }
 
-  private handleToolsListChanged(serverName: string, client: Client, error: Error | null): void {
+  private observeVersion(
+    name: string,
+    client: Client,
+    meta: unknown,
+    source: "list" | "call",
+  ): void {
+    const version = catalogVersion(meta);
+    const connection = this.lifecycle.getConnection(name);
+    if (
+      version === undefined ||
+      connection?.client !== client ||
+      connection.status !== "connected" ||
+      (source === "list" && this.invalidations.has(connection))
+    ) {
+      return;
+    }
+    this.recordVersion(name, connection, version);
+  }
+
+  private recordVersion(name: string, connection: ServerConnection, version: string): void {
+    const { client } = connection;
+    const previous = this.lastVersions.get(client) ?? connection.catalogVersion;
+    this.lastVersions.set(client, version);
+    Object.assign(connection, { catalogVersion: version });
+    if (previous !== undefined && previous !== version) {
+      this.invalidateTools(connection, version);
+      if (this.refreshes.has(connection)) {
+        return;
+      }
+      this.requestRefresh(name);
+    }
+  }
+
+  private requestRefresh(name: string): void {
+    this.refreshCatalogs(name, { force: true }).catch(() => {
+      logger.debug(`MCP: background catalog refresh failed for ${name}`);
+    });
+  }
+
+  refreshCatalogs(
+    name: string,
+    options: { force?: boolean; signal?: AbortSignal | undefined },
+  ): Promise<void> {
+    const connection = this.lifecycle.getConnection(name);
+    if (
+      connection?.status !== "connected" ||
+      this.lifecycle.stopped ||
+      this.lifecycle.runtimeSignal?.aborted === true
+    ) {
+      return Promise.resolve();
+    }
+    let pending = this.refreshes.get(connection);
+    if (!pending && (options.force === true || toolsAreStale(connection))) {
+      pending = this.refreshTools(name, connection).finally(() => {
+        this.refreshes.delete(connection);
+      });
+      this.refreshes.set(connection, pending);
+    }
+    return pending ? abortable(pending, options.signal) : Promise.resolve();
+  }
+
+  private async refreshTools(name: string, connection: ServerConnection): Promise<void> {
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(2_000),
+      ...(this.lifecycle.runtimeSignal ? [this.lifecycle.runtimeSignal] : []),
+    ]);
+    this.lifecycle.incrementInFlight(connection);
+    try {
+      while (
+        this.lifecycle.getConnection(name) === connection &&
+        connection.status === "connected"
+      ) {
+        this.invalidations.delete(connection);
+        const result = await abortable(fetchAllTools(connection.client, { signal }), signal);
+        signal.throwIfAborted();
+        const expected = this.invalidations.get(connection);
+        if (expected === undefined || expected === catalogVersion(result._meta)) {
+          this.publishTools(
+            name,
+            connection,
+            {
+              result,
+              ...toolSnapshotStamp(this.catalogs.get(connection.client)?.authContext?.()),
+            },
+            this.pendingNotifications.delete(connection) ? undefined : "refresh",
+          );
+          break;
+        }
+      }
+    } catch {
+      logger.debug(`MCP: keeping last known tools for ${name} after discovery failed`);
+    } finally {
+      this.invalidations.delete(connection);
+      this.lifecycle.decrementInFlight(connection);
+    }
+  }
+
+  private handleToolNotification(
+    serverName: string,
+    client: ManagedClient,
+    error: Error | null,
+    tools: object | null,
+  ): void {
     if (error) {
       logger.debug(`MCP: tools/list_changed refresh failed for ${serverName}: ${error.message}`);
       return;
     }
-    const tools = this.catalogs.get(client)?.tools();
-    if (!tools) {
-      return;
-    }
     const connection = this.lifecycle.getConnection(serverName);
-    // Re-check identity after the refresh await: a replaced connection's refresh is dropped.
-    if (!connection || connection.client !== client || connection.status !== "connected") {
+    if (
+      !connection ||
+      connection.client !== client ||
+      connection.status !== "connected" ||
+      !tools
+    ) {
       return;
     }
-    connection.tools = tools;
-    this.metadataListChangedListener?.(serverName, "tools-list-changed");
+    const snapshot = client.listSnapshots.get(tools);
+    if (snapshot?.epoch !== (connection.toolsEpoch ?? 0) || this.refreshes.has(connection)) {
+      this.pendingNotifications.add(connection);
+      this.requestRefresh(serverName);
+      return;
+    }
+    this.publishTools(serverName, connection, snapshot);
+  }
+
+  private publishTools(
+    serverName: string,
+    connection: ServerConnection,
+    tools: ToolCatalogSnapshot,
+    source?: "refresh",
+  ): void {
+    if (
+      this.lifecycle.getConnection(serverName) !== connection ||
+      connection.status !== "connected"
+    ) {
+      return;
+    }
+    const changed = acceptTools(connection, tools);
+    this.notifyToolsChanged(serverName, changed, source);
+  }
+
+  private notifyToolsChanged(serverName: string, changed: boolean, source?: "refresh"): void {
+    if (source === "refresh") {
+      if (changed) {
+        this.metadataListChangedListener?.(serverName, "tools-list-changed", source);
+      }
+    } else if (changed) {
+      this.metadataListChangedListener?.(serverName, "tools-list-changed");
+    } else {
+      this.metadataListChangedListener?.(serverName, "tools-list-changed", "unchanged");
+    }
   }
 
   private handlePromptsListChanged(serverName: string, client: Client, error: Error | null): void {
