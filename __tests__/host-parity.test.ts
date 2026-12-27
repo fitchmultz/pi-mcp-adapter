@@ -25,6 +25,7 @@ import { McpHostRuntime } from "../host-runtime.ts";
 import { createMcpAdapter } from "../index.ts";
 import { lazyConnect } from "../init-status.ts";
 import { computeServerHash, saveMetadataCache, serializeTools } from "../metadata-cache.ts";
+import { catalogAuthHash } from "../catalog-auth.ts";
 import { disambiguateToolName, formatToolName } from "../tool-names.ts";
 import { createLifecycleHost, requireValue } from "./fixtures/extension-lifecycle.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
@@ -1288,6 +1289,7 @@ describe("Pi host parity (MCP-212)", () => {
           servers: {
             docs: {
               configHash: computeServerHash(definition),
+              authContextHash: requireValue(catalogAuthHash("docs", definition)),
               cachedAt: Date.now(),
               resources: [],
               tools: serializeTools([

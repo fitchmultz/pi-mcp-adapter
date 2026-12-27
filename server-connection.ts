@@ -18,6 +18,7 @@ export interface ServerConnection {
   definition: ServerDefinition;
   tools: McpTool[];
   toolsFetchedAt?: number;
+  toolsMonotonicAt?: number;
   toolsTtlMs?: number | undefined;
   toolsCacheScope?: "public" | "private" | undefined;
   toolsSubscriptionActive?: boolean;

@@ -12,7 +12,7 @@ import {
   loadMetadataCache,
   type MetadataCache,
 } from "./metadata-cache.ts";
-import { canAdoptTools, isSharedCatalog } from "./catalog-auth.ts";
+import { diskCatalog, verifiedCatalogEntry, sharedCatalogEntry } from "./catalog-auth.ts";
 import { restoreCachedMetadata } from "./host-catalog.ts";
 
 /** Hooks passed into `reconcileSessionState` without creating a static import cycle. */
@@ -77,10 +77,6 @@ export class HostReconcileCoordinator {
 
 const INIT_WAIT_TIMEOUT_MS = 30_000;
 const INIT_WAIT_TIMED_OUT = Symbol("init-wait-timed-out");
-
-function fetchedAt(entry: MetadataCache["servers"][string] | undefined): number {
-  return entry?.toolsFetchedAt ?? entry?.cachedAt ?? 0;
-}
 
 type ToolStateUnavailable = {
   content: Array<{ type: "text"; text: string }>;
@@ -219,15 +215,11 @@ export class HostSession {
     return this.state ? null : (this.initialization?.cache ?? this.deferred?.cache ?? null);
   }
 
-  private get hasTrackedCatalog(): boolean {
-    return this.state?.toolCatalogs !== undefined || this.deferred !== null;
-  }
-
-  /** Synchronous surface rebuilds may also see newly cached unauthenticated servers. */
+  /** Synchronous rebuilds may use verified startup entries or shareable disk metadata. */
   surfaceCache(config: McpConfig, enabled: boolean): MetadataCache | null {
     const disk = loadMetadataCache(enabled, config);
-    if (!disk || !this.hasTrackedCatalog) {
-      return disk;
+    if (!disk) {
+      return null;
     }
     const servers = { ...this.startupCache?.servers };
     for (const [name, definition] of Object.entries(config.mcpServers)) {
@@ -235,8 +227,9 @@ export class HostSession {
       if (!entry || servers[name] || this.state?.toolMetadata.has(name) === true) {
         continue;
       }
-      if (isSharedCatalog(name, definition, entry)) {
-        servers[name] = entry;
+      const shared = sharedCatalogEntry(name, definition, entry);
+      if (shared) {
+        servers[name] = shared;
       }
     }
     return Object.freeze({ version: disk.version, servers: Object.freeze(servers) });
@@ -262,11 +255,10 @@ export class HostSession {
         if (this.state?.manager.getConnection(name)?.status === "connected") {
           return "retry" as const;
         }
-        const permitted = await canAdoptTools(name, definition, entry);
-        if (permitted === undefined) {
-          return "retry" as const;
-        }
-        return permitted ? { name, definition, cachedEntry: entry, prefix } : undefined;
+        const cachedEntry = await verifiedCatalogEntry(name, definition, entry);
+        return cachedEntry !== undefined && cachedEntry !== "retry"
+          ? { name, definition, cachedEntry, prefix }
+          : cachedEntry;
       }),
     );
   }
@@ -292,7 +284,10 @@ export class HostSession {
       return { changed: false, complete: false };
     }
     let changed = false;
-    let complete = true;
+    let complete = candidates.every(
+      (candidate) =>
+        typeof candidate !== "object" || !diskCatalog(candidate.cachedEntry).authPending,
+    );
     for (const candidate of candidates) {
       if (candidate === undefined) {
         continue;
@@ -342,10 +337,18 @@ export class HostSession {
   }
 
   private isNewer(name: string, entry: MetadataCache["servers"][string]): boolean {
-    if (!this.state) {
-      return fetchedAt(entry) > fetchedAt(this.startupCache?.servers[name]);
+    const cached = this.startupCache?.servers[name];
+    const current = cached ? diskCatalog(cached) : this.state?.toolCatalogs?.get(name);
+    if (!current) {
+      return true;
     }
-    return fetchedAt(entry) > (this.state.toolCatalogs?.get(name)?.fetchedAt ?? 0);
+    const incoming = diskCatalog(entry);
+    return (
+      incoming.fetchedAt > current.fetchedAt ||
+      (incoming.fetchedAt === current.fetchedAt &&
+        current.authPending === true &&
+        !incoming.authPending)
+    );
   }
 
   /** Why the current session's initialization failed, or null. */

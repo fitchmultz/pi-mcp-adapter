@@ -7,7 +7,7 @@ import {
   SdkErrorCode,
 } from "@modelcontextprotocol/client";
 import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
-import type { ToolCatalogSnapshot } from "./connection-catalogs.ts";
+import { toolSnapshotStamp, type ToolCatalogSnapshot } from "./catalog-snapshot.ts";
 import { clientOperations, type ClientOperation } from "./client-operations.ts";
 import { throwIfAborted } from "./abort.ts";
 
@@ -134,8 +134,7 @@ export class ManagedClient extends Client {
       this.listSnapshots.set(result.tools, {
         epoch,
         result,
-        fetchedAt: Date.now(),
-        authContextHash: this.authContext?.(),
+        ...toolSnapshotStamp(this.authContext?.()),
       });
       if (epoch === this.currentToolsEpoch?.()) {
         this.observeCatalogVersion?.(result._meta, "list");

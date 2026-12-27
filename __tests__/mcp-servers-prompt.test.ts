@@ -258,7 +258,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
   });
 
   it("surfaces cached tool instructions on the first turn before initialization finishes", async () => {
-    const issues = { url: "https://issues.example.test/mcp" };
+    const issues = { url: "https://issues.example.test/mcp", auth: false as const };
     const config: McpConfig = { mcpServers: { issues }, settings: { disableProxyTool: true } };
     const state = createTestState({ config });
     const init = Promise.withResolvers<typeof state>();
@@ -390,7 +390,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
   );
 
   it("keeps the startup catalog snapshot while eager discovery is pending", async () => {
-    const endpoint = { url: "https://example.test/mcp" };
+    const endpoint = { url: "https://example.test/mcp", auth: false as const };
     const config: McpConfig = {
       mcpServers: {
         empty: endpoint,
@@ -687,7 +687,11 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
   });
 
   it("avoids scanning pi.getAllTools() on every before_agent_start turn when codemode is active", async () => {
-    const docs = { url: "https://docs.example.test/mcp", description: "Docs catalog" };
+    const docs = {
+      url: "https://docs.example.test/mcp",
+      description: "Docs catalog",
+      auth: false as const,
+    };
     const remote = { url: "https://remote.example.test/mcp", description: "Remote catalog" };
     const config: McpConfig = {
       mcpServers: { docs, remote },
@@ -744,7 +748,11 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
   });
 
   it("skips duplicate startup syncTools in completeHostInitialization when cached lazy startup connects zero servers", async () => {
-    const docs: ServerEntry = { url: "https://docs.example.test/mcp", description: "Docs catalog" };
+    const docs: ServerEntry = {
+      url: "https://docs.example.test/mcp",
+      description: "Docs catalog",
+      auth: false,
+    };
     const config: McpConfig = { mcpServers: { docs } };
     const docsEntry: MetadataCacheModule.ServerCacheEntry = {
       configHash: computeServerHash(docs),

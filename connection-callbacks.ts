@@ -19,7 +19,8 @@ import { supportsOAuth } from "./mcp-oauth-runtime.ts";
 import { ADAPTER_VERSION, hasServerUrl } from "./utils.ts";
 import { logger } from "./logger.ts";
 import { McpServerLog, getDefaultMcpLogPath } from "./mcp-log.ts";
-import type { ConnectionCatalogs, ToolCatalogSnapshot } from "./connection-catalogs.ts";
+import type { ConnectionCatalogs } from "./connection-catalogs.ts";
+import { toolSnapshotStamp, type ToolCatalogSnapshot } from "./catalog-snapshot.ts";
 import { ConnectionSubscriptions } from "./connection-subscriptions.ts";
 import { discoverServerSkills, hasAdvertisedSkillsExtension } from "./mcp-skills.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
@@ -27,7 +28,7 @@ import {
   acceptTools,
   catalogVersion,
   fetchAllTools,
-  toolsFreshUntil,
+  toolsAreStale,
 } from "./connection-discovery.ts";
 import { abortable } from "./abort.ts";
 import { catalogAuthHash } from "./catalog-auth.ts";
@@ -439,7 +440,7 @@ export class ConnectionCallbacks {
       return Promise.resolve();
     }
     let pending = this.refreshes.get(connection);
-    if (!pending && (options.force === true || Date.now() >= toolsFreshUntil(connection))) {
+    if (!pending && (options.force === true || toolsAreStale(connection))) {
       pending = this.refreshTools(name, connection).finally(() => {
         this.refreshes.delete(connection);
       });
@@ -469,8 +470,7 @@ export class ConnectionCallbacks {
             connection,
             {
               result,
-              fetchedAt: Date.now(),
-              authContextHash: this.catalogs.get(connection.client)?.authContext?.(),
+              ...toolSnapshotStamp(this.catalogs.get(connection.client)?.authContext?.()),
             },
             this.pendingNotifications.delete(connection) ? undefined : "refresh",
           );

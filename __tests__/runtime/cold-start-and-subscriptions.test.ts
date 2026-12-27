@@ -529,6 +529,30 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
     },
   );
 
+  it("expires a live list after five elapsed minutes despite a partial wall-clock rollback", async () => {
+    const harness = await createHttpHarness({ ttlMs: 300_000, capabilities: { tools: {} } });
+    cleanups.push(harness.close);
+    const manager = new McpServerManager();
+    cleanups.push(() => manager.closeAll());
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const connection = await manager.connect("demo", { url: harness.url, auth: false });
+      const start = Date.now();
+      harness.toolNames = ["after_expiry"];
+      vi.advanceTimersByTime(240_000);
+      vi.setSystemTime(Date.now() - 180_000);
+      vi.advanceTimersByTime(59_999);
+      await manager.refreshCatalogs("demo");
+      expect(connection.tools[0]?.name).toBe("initial_tool");
+      vi.advanceTimersByTime(1);
+      expect(Date.now() - start).toBe(120_000);
+      await manager.refreshCatalogs("demo");
+      expect(connection.tools[0]?.name).toBe("after_expiry");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["", "   "])(
     "treats server %j like an omitted server during search and negative recovery",
     async (server) => {

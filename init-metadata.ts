@@ -623,7 +623,11 @@ function cacheEntry(
   options: { preserveEmptyResources?: boolean },
 ): ServerCacheEntry {
   const tools = serializeTools(connection.tools);
-  const matchingEntry = existingEntry?.configHash === configHash ? existingEntry : undefined;
+  const matchingEntry =
+    existingEntry?.configHash === configHash &&
+    existingEntry.authContextHash === connection.authContextHash
+      ? existingEntry
+      : undefined;
   const resources = cacheResources(
     definition,
     connection,

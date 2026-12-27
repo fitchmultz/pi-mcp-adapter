@@ -14,7 +14,7 @@ import {
   saveMetadataCache,
 } from "../../metadata-cache.ts";
 import { executeCall } from "../../proxy-call.ts";
-import { catalogAuthHash, canAdoptTools } from "../../catalog-auth.ts";
+import { catalogAuthHash, verifiedCatalogEntry } from "../../catalog-auth.ts";
 import type { McpConfig, ServerCacheEntry, ServerDefinition } from "../../types.ts";
 import { createActivationFixture } from "../fixtures/strict-activation-boundaries.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
@@ -149,7 +149,7 @@ it("ignores a mismatched private identity, invalid configuration and unresolved 
     toolsCacheScope: "private" as const,
     authContextHash: "different",
   };
-  expect(await canAdoptTools("missing", missing, privateEntry)).toBe(false);
+  expect(await verifiedCatalogEntry("missing", missing, privateEntry)).toBeUndefined();
   saveMetadataCache({
     version: 2,
     servers: {
@@ -251,7 +251,12 @@ it("does not consume a peer revision while initial live discovery is blocked", a
   try {
     const started = host.runner.emit({ type: "session_start", reason: "startup" });
     await held.started;
-    saveMetadataCache({ version: 2, servers: { docs: entry(docs, "during", Date.now()) } });
+    const authContextHash = catalogAuthHash("docs", docs);
+    assert.ok(authContextHash !== undefined);
+    saveMetadataCache({
+      version: 2,
+      servers: { docs: { ...entry(docs, "during", Date.now()), authContextHash } },
+    });
     const discover = () =>
       host.runner.emitToolCall({
         type: "tool_call",
@@ -332,13 +337,13 @@ it("shares a private HTTP list across matching static headers without an OAuth g
   const cached = loadMetadataCache()?.servers.demo;
   assert.ok(cached);
   expect(cached.authContextHash).toMatch(/^[a-f0-9]{64}$/);
-  expect(await canAdoptTools("demo", definition, cached)).toBe(true);
-  expect(await canAdoptTools("demo", definition, entry(definition, "legacy", Date.now()))).toBe(
-    false,
-  );
+  expect(await verifiedCatalogEntry("demo", definition, cached)).toBe(cached);
   expect(
-    await canAdoptTools("demo", { ...definition, headers: { "X-Group": "other" } }, cached),
-  ).toBe(false);
+    await verifiedCatalogEntry("demo", definition, entry(definition, "legacy", Date.now())),
+  ).toBeUndefined();
+  expect(
+    await verifiedCatalogEntry("demo", { ...definition, headers: { "X-Group": "other" } }, cached),
+  ).toBeUndefined();
 });
 
 it("binds private OAuth catalogs to the signed-in identity and stops sharing after sign-out", async () => {
@@ -350,13 +355,102 @@ it("binds private OAuth catalogs to the signed-in identity and stops sharing aft
   const cached = loadMetadataCache()?.servers[wire.name];
   assert.ok(cached);
   expect(cached.authContextHash).toMatch(/^[a-f0-9]{64}$/);
-  expect(await canAdoptTools(wire.name, definition, cached)).toBe(true);
+  expect(await verifiedCatalogEntry(wire.name, definition, cached)).toBe(cached);
   const implicit = { url: wire.url };
   const legacy = entry(implicit, "legacy", Date.now());
-  expect(await canAdoptTools(wire.name, implicit, legacy)).toBe(false);
+  expect(await verifiedCatalogEntry(wire.name, implicit, legacy)).toBeUndefined();
   await clearTokens({ serverName: wire.name, serverUrl: wire.url });
-  expect(await canAdoptTools(wire.name, definition, cached)).toBe(false);
-  expect(await canAdoptTools(wire.name, implicit, legacy)).toBe(true);
+  expect(await verifiedCatalogEntry(wire.name, definition, cached)).toBeUndefined();
+  expect(await verifiedCatalogEntry(wire.name, implicit, legacy)).toBeUndefined();
+  expect(await verifiedCatalogEntry(wire.name, definition, legacy)).toBeUndefined();
+});
+
+it("rejects unmarked pre-upgrade catalogs after sign-out and can reuse a new anonymous discovery", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const wire = await host.wire();
+  const identity = { serverName: wire.name, serverUrl: wire.url };
+  const implicit = { url: wire.url };
+  const config = { mcpServers: { [wire.name]: implicit } };
+  await authStore.updateTokens(identity, { accessToken: "synthetic-grant" });
+  saveMetadataCache({
+    version: 2,
+    servers: { [wire.name]: entry(implicit, "private_tool", Date.now() - 1000) },
+  });
+  await clearTokens(identity);
+  const signedOut = await host.initialize({ config });
+  expect.soft(signedOut.toolMetadata.has(wire.name)).toBe(false);
+  expect.soft(signedOut.serverInstructions.has(wire.name)).toBe(false);
+  await host.initialize({
+    config: { mcpServers: { [wire.name]: { ...implicit, lifecycle: "eager" } } },
+  });
+  const anonymous = loadMetadataCache()?.servers[wire.name];
+  expect(anonymous?.authContextHash).toMatch(/^[a-f0-9]{64}$/);
+  const reopened = await host.initialize({ config });
+  expect(reopened.toolMetadata.get(wire.name)?.[0]?.originalName).toBe("echo");
+  expect(reopened.manager.getAllConnections().size).toBe(0);
+});
+
+it("shares only public tools across OAuth grants at startup and during peer adoption", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const wire = await host.wire({ oauth: true });
+  const { name, definition, config } = wire;
+  const identity = { serverName: name, serverUrl: wire.url };
+  const current = (await authStore.getAuthEntry(identity))?.tokens;
+  assert.ok(current);
+  const prior = await authStore.updateTokens(identity, { accessToken: "synthetic-prior" });
+  const authContextHash = catalogAuthHash(name, definition, prior);
+  assert.ok(authContextHash !== undefined);
+  const publish = (tool: string, cachedAt: number) =>
+    saveMetadataCache({
+      version: 2,
+      servers: {
+        [name]: {
+          ...entry(definition, tool, cachedAt),
+          authContextHash,
+          toolsCacheScope: "public",
+          prompts: [{ name: "private_prompt", description: "Private prompt" }],
+          resources: [{ name: "private_resource", uri: "file:///private" }],
+          resourceTemplates: [{ name: "private_template", uriTemplate: "file:///private/{id}" }],
+        },
+      },
+    });
+  const now = Date.now() - 1000;
+  publish("shared", now);
+  const matching = await host.initialize({ config });
+  expect(matching.promptMetadata.get(name)).toHaveLength(1);
+  expect(matching.resourceCounts.get(name)).toBe(1);
+  expect(matching.resourceTemplates.get(name)).toHaveLength(1);
+  expect(matching.serverInstructions.get(name)).toBe("Instructions for shared.");
+
+  await authStore.updateTokens(identity, current);
+  const state = await host.initialize({ config });
+  const sessionState = new HostSession();
+  const generation = sessionState.begin(state.owner);
+  sessionState.initialize(generation, Promise.resolve(state), null);
+  const pending = sessionState.surfaceCache(config, true)?.servers[name];
+  expect(pending?.tools[2]?.name).toBe("shared");
+  expect(pending?.instructions).toBeUndefined();
+  expect(pending?.prompts).toEqual([]);
+  expect(pending?.resources).toEqual([]);
+  sessionState.ready(state);
+  const expectToolsOnly = (tool: string) => {
+    expect(state.toolMetadata.get(name)?.[2]?.originalName).toBe(tool);
+    expect.soft(state.promptMetadata.has(name)).toBe(false);
+    expect.soft(state.resourceCounts.get(name)).toBe(0);
+    expect.soft(state.resourceTemplates.get(name)).toEqual([]);
+    expect.soft(state.serverInstructions.has(name)).toBe(false);
+  };
+  expectToolsOnly("shared");
+  publish("updated", now + 1);
+  await sessionState.adoptDiskCatalog(config);
+  expectToolsOnly("updated");
+  await executeCall(state, { serverOverride: name, toolName: "echo", args: {} });
+  const refreshed = loadMetadataCache()?.servers[name];
+  expect(refreshed?.tools[0]?.name).toBe("echo");
+  expect(refreshed?.resources).toEqual([]);
+  expect(refreshed?.resourceTemplates).toEqual([]);
 });
 
 it("retains the grant hash when a push evicts tools before startup publication", async () => {
@@ -382,7 +476,7 @@ it("retains the grant hash when a push evicts tools before startup publication",
     assert.ok(cached);
     expect(cached.authContextHash).toMatch(/^[a-f0-9]{64}$/);
     expect(state.manager.getConnection(wire.name)?.authContextHash).toBe(cached.authContextHash);
-    expect(await canAdoptTools(wire.name, definition, cached)).toBe(true);
+    expect(await verifiedCatalogEntry(wire.name, definition, cached)).toBe(cached);
     await expect
       .poll(() => state.toolMetadata.get(wire.name)?.[0]?.originalName)
       .toBe("after_startup");
@@ -447,7 +541,46 @@ it("never publishes the prior OAuth grant's private tools at startup or reconcil
   expect(empty.toolMetadata.has(wire.name)).toBe(false);
 });
 
-it.each(["connected", "auth unavailable"])(
+it("keeps public tools usable through a credential outage spanning cold start and activation", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const { name, url, definition, config } = await host.wire({ oauth: true });
+  const tokens = (await authStore.getAuthEntry({ serverName: name, serverUrl: url }))?.tokens;
+  assert.ok(tokens);
+  const authContextHash = catalogAuthHash(name, definition, tokens);
+  assert.ok(authContextHash !== undefined);
+  saveMetadataCache({
+    version: 2,
+    servers: {
+      [name]: {
+        ...entry(definition, "shared", Date.now()),
+        authContextHash,
+        toolsCacheScope: "public",
+      },
+    },
+  });
+  const offline = vi.spyOn(authStore, "inspectAuthForUrl").mockResolvedValue({
+    status: "unavailable",
+    message: "offline",
+  });
+  const runtime = new McpHostRuntime(host.api, { config });
+  runtime.install();
+  cleanups.push(async () => {
+    await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+  });
+  await host.runner.emit({ type: "session_start", reason: "startup" });
+  expect(host.runner.getToolDefinition("shared")?.exposure).toBe("deferred");
+  const state = await runtime.getToolState();
+  assert.ok(!("content" in state));
+  expect(state.toolMetadata.get(name)?.[2]?.originalName).toBe("shared");
+  expect(state.serverInstructions.has(name)).toBe(false);
+  offline.mockRestore();
+  await runtime.getToolState();
+  expect(state.serverInstructions.get(name)).toBe("Instructions for shared.");
+  expect(state.manager.getAllConnections().size).toBe(0);
+});
+
+it.each(["connected", "auth unavailable", "public tools during auth outage"])(
   "revisits the same peer revision after %s",
   async (reason) => {
     const host = await createActivationFixture();
@@ -464,6 +597,7 @@ it.each(["connected", "auth unavailable"])(
     await executeCall(ready, { serverOverride: wire.name, toolName: "echo", args: {} });
     const initial = loadMetadataCache()?.servers[wire.name];
     assert.ok(initial?.toolsFetchedAt !== undefined);
+    const isPublic = reason === "public tools during auth outage";
     const now = initial.toolsFetchedAt + 500;
     vi.spyOn(Date, "now").mockReturnValue(now);
     saveMetadataCache({
@@ -473,11 +607,13 @@ it.each(["connected", "auth unavailable"])(
           ...initial,
           cachedAt: now,
           toolsFetchedAt: now,
+          toolsCacheScope: isPublic ? "public" : "private",
+          instructions: "Grant-specific instructions",
           tools: [{ name: "peer", inputSchema: { type: "object" } }],
         },
       },
     });
-    if (reason === "auth unavailable") {
+    if (reason !== "connected") {
       await ready.manager.close(wire.name);
       vi.spyOn(authStore, "inspectAuthForUrl").mockResolvedValueOnce({
         status: "unavailable",
@@ -485,10 +621,12 @@ it.each(["connected", "auth unavailable"])(
       });
     }
     await runtime.getToolState();
-    expect(ready.toolMetadata.get(wire.name)?.[0]?.originalName).toBe("echo");
+    expect(ready.toolMetadata.get(wire.name)?.[0]?.originalName).toBe(isPublic ? "peer" : "echo");
+    expect(ready.serverInstructions.has(wire.name)).toBe(false);
     await ready.manager.close(wire.name);
     await runtime.getToolState();
     expect(ready.toolMetadata.get(wire.name)?.[0]?.originalName).toBe("peer");
+    expect(ready.serverInstructions.get(wire.name)).toBe("Grant-specific instructions");
   },
 );
 

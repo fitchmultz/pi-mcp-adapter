@@ -1,4 +1,4 @@
-import { canAdoptTools } from "./catalog-auth.ts";
+import { diskCatalog, verifiedCatalogEntry } from "./catalog-auth.ts";
 import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
 import type { ReloadedServerSkills } from "./mcp-skills.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -33,14 +33,13 @@ export async function verifiedCatalogCache(
   const entries = await Promise.all(
     Object.entries(config.mcpServers).map(async ([name, definition]) => {
       const entry = cache.servers[name];
-      if (
-        entry &&
-        isServerCacheUsable(entry, definition) &&
-        (await canAdoptTools(name, definition, entry)) === true
-      ) {
-        return [name, entry] as const;
+      if (!entry || !isServerCacheUsable(entry, definition)) {
+        return;
       }
-      return;
+      const verified = await verifiedCatalogEntry(name, definition, entry);
+      return verified !== undefined && verified !== "retry"
+        ? ([name, verified] as const)
+        : undefined;
     }),
   );
   return Object.freeze({
@@ -163,10 +162,7 @@ function recordServerCacheFreshness(
   definition: ServerDefinition,
   cachedEntry: ServerCacheEntry,
 ): void {
-  state.toolCatalogs?.set(name, {
-    fetchedAt: cachedEntry.toolsFetchedAt ?? cachedEntry.cachedAt,
-    source: "disk",
-  });
+  state.toolCatalogs?.set(name, diskCatalog(cachedEntry));
   if (isServerCacheValid(cachedEntry, definition)) {
     state.staleCachedServers?.delete(name);
   } else {

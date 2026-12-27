@@ -3,7 +3,7 @@ import { restoreCachedMetadata } from "./host-catalog.ts";
 export { restoreCachedMetadata, reportStartupConfigErrors } from "./host-catalog.ts";
 import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type MetadataCache, type ServerDefinition } from "./types.ts";
-import { isSharedCatalog } from "./catalog-auth.ts";
+import { sharedCatalogEntry } from "./catalog-auth.ts";
 import {
   loadMetadataCache,
   isServerCacheValid,
@@ -100,9 +100,10 @@ function sharedCatalogCache(state: McpExtensionState): MetadataCache | null {
   if (!disk) {
     return null;
   }
-  const servers = Object.entries(disk.servers).filter(([name, entry]) => {
+  const servers = Object.entries(disk.servers).flatMap(([name, entry]) => {
     const definition = state.config.mcpServers[name];
-    return definition !== undefined && isSharedCatalog(name, definition, entry);
+    const shared = definition && sharedCatalogEntry(name, definition, entry);
+    return shared ? [[name, shared] as const] : [];
   });
   return { version: disk.version, servers: Object.fromEntries(servers) };
 }

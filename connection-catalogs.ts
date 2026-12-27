@@ -7,12 +7,11 @@ import {
 } from "@modelcontextprotocol/core";
 
 import { roundTripsThroughJson } from "./mcp-output-values.ts";
-
-export interface ToolCatalogSnapshot {
-  result: ReturnType<typeof ListToolsResultSchema.parse>;
-  fetchedAt?: number;
-  authContextHash?: string | undefined;
-}
+import {
+  toolSnapshotStamp,
+  type ToolCatalogSnapshot,
+  type ToolSnapshotStamp,
+} from "./catalog-snapshot.ts";
 
 /** Read only catalogs the native SDK accepted into its generation-guarded cache. */
 export class ConnectionCatalogs extends InMemoryResponseCacheStore {
@@ -20,7 +19,7 @@ export class ConnectionCatalogs extends InMemoryResponseCacheStore {
   startupToolsInvalidated = false;
   invalidateTools?: () => void;
   authContext?: () => string | undefined;
-  private toolSnapshot: { fetchedAt: number; authContextHash: string | undefined } | undefined;
+  private toolSnapshot: ToolSnapshotStamp | undefined;
 
   override delete(key: CacheKey): void {
     super.delete(key);
@@ -40,7 +39,7 @@ export class ConnectionCatalogs extends InMemoryResponseCacheStore {
   override set(...args: Parameters<InMemoryResponseCacheStore["set"]>): number {
     const stamp = super.set(...args);
     if (args[0].method === "tools/list") {
-      this.toolSnapshot = { fetchedAt: Date.now(), authContextHash: this.authContext?.() };
+      this.toolSnapshot = toolSnapshotStamp(this.authContext?.());
     }
     if (
       ["tools/list", "resources/list", "resources/templates/list", "prompts/list"].includes(
@@ -68,7 +67,7 @@ export class ConnectionCatalogs extends InMemoryResponseCacheStore {
 
   tools(discovered?: readonly unknown[]): ToolCatalogSnapshot | undefined {
     const value = this.read("tools/list", discovered ? { tools: discovered } : undefined);
-    return value === undefined
+    return value === undefined || !this.toolSnapshot
       ? undefined
       : { result: ListToolsResultSchema.parse(value), ...this.toolSnapshot };
   }

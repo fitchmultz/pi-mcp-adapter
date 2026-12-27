@@ -1,13 +1,11 @@
 import type { Client, RequestOptions } from "@modelcontextprotocol/client";
 import type { ManagedClient } from "./connection-runtime.ts";
-import type { ToolCatalogSnapshot } from "./connection-catalogs.ts";
+import { toolSnapshotStamp, type ToolCatalogSnapshot } from "./catalog-snapshot.ts";
 import type { ServerConnection } from "./server-connection.ts";
 import type { McpPrompt, McpResource, McpResourceTemplate } from "./types.ts";
 import { throwIfAborted } from "./abort.ts";
 import { logger } from "./logger.ts";
 import { isDeepStrictEqual } from "node:util";
-
-type ToolsResult = Awaited<ReturnType<Client["listTools"]>>;
 
 // State keeps this small record after an idle disconnect, not the retired client or transport.
 type LiveCatalog = { source: "live"; fetchedAt: number };
@@ -41,7 +39,7 @@ function validTtl(value: unknown): number | undefined {
 }
 
 export function acceptTools(connection: ServerConnection, snapshot: ToolCatalogSnapshot): boolean {
-  const { result, authContextHash, fetchedAt = Date.now() } = snapshot;
+  const { result, authContextHash, fetchedAt, monotonicAt } = snapshot;
   const { tools, ttlMs, cacheScope } = result;
   const toolsChanged = !isDeepStrictEqual(connection.tools, tools);
   const toolsTtlMs = validTtl(ttlMs);
@@ -56,6 +54,7 @@ export function acceptTools(connection: ServerConnection, snapshot: ToolCatalogS
   Object.assign(connection, {
     ...(toolsChanged ? { tools } : {}),
     toolsFetchedAt: fetchedAt,
+    toolsMonotonicAt: monotonicAt,
     authContextHash,
     toolsTtlMs,
     toolsCacheScope,
@@ -66,23 +65,26 @@ export function acceptTools(connection: ServerConnection, snapshot: ToolCatalogS
   return changed;
 }
 
-export function toolsFreshUntil(connection: ServerConnection): number {
-  if (
-    connection.toolsTtlMs === 0 ||
-    connection.toolsInvalidated === true ||
-    connection.toolsFetchedAt === undefined ||
-    Date.now() < connection.toolsFetchedAt
-  ) {
-    return 0;
-  }
+export function toolsAreStale(connection: ServerConnection): boolean {
+  const { toolsFetchedAt, toolsMonotonicAt, toolsTtlMs } = connection;
+  const now = Date.now();
   const legacyTtl = (connection.toolsSubscriptionActive === true ? 15 : 5) * 60_000;
-  return connection.toolsFetchedAt + Math.min(connection.toolsTtlMs ?? legacyTtl, 86_400_000);
+  const ttl = Math.min(toolsTtlMs ?? legacyTtl, 86_400_000);
+  return (
+    ttl === 0 ||
+    connection.toolsInvalidated === true ||
+    toolsFetchedAt === undefined ||
+    now < toolsFetchedAt ||
+    now >= toolsFetchedAt + ttl ||
+    toolsMonotonicAt === undefined ||
+    performance.now() >= toolsMonotonicAt + ttl
+  );
 }
 
 export async function fetchAllTools(
   client: Client,
   requestOptions?: RequestOptions,
-): Promise<ToolsResult> {
+): Promise<ToolCatalogSnapshot["result"]> {
   return client.listTools(undefined, { ...requestOptions, cacheMode: "refresh" });
 }
 
@@ -166,8 +168,7 @@ export async function populateConnectionCatalogs(input: {
   const catalogs = [
     fetchAllTools(client, requestOptions).then((result) => ({
       result,
-      fetchedAt: Date.now(),
-      authContextHash: input.authContext(),
+      ...toolSnapshotStamp(input.authContext()),
     })),
     fetchAllResources(client, requestOptions),
     fetchAllResourceTemplates(client, requestOptions),

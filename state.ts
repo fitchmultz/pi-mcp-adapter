@@ -80,7 +80,7 @@ export interface McpExtensionState {
   manager: McpServerManager;
   lifecycle: McpLifecycleManager;
   toolMetadata: Map<string, ToolMetadata[]>;
-  toolCatalogs?: Map<string, { fetchedAt: number; source: "disk" | "live" }>;
+  toolCatalogs?: Map<string, { fetchedAt: number; source: "disk" | "live"; authPending?: boolean }>;
   /** Native resource counts, separate from callable tools. */
   resourceCounts: Map<string, number>;
   /** Discovered or cached MCP resource URI templates per server. */
