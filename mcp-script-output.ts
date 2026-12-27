@@ -152,10 +152,29 @@ function relocateSchema(schema: unknown, scope: RelocateScope): unknown {
   return Object.fromEntries(entries);
 }
 
+function needsRelocation(schema: unknown): boolean {
+  const record = asObjectRecord(schema);
+  if (!record) {
+    return false;
+  }
+  for (const key in record) {
+    if (
+      Object.hasOwn(record, key) &&
+      (key === "$id" || key === "$ref" || key === "$dynamicRef" || needsRelocation(record[key]))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function relocateRootSchema(schema: Record<string, unknown>): {
   readonly hoistedId: string | undefined;
   readonly structuredContent: unknown;
 } {
+  if (!needsRelocation(schema)) {
+    return { hoistedId: undefined, structuredContent: schema };
+  }
   let hoistedId: string | undefined;
   let rootDoc = DEFAULT_ROOT_BASE;
   let rootAnchor: string | undefined;

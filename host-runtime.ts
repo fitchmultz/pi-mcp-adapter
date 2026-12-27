@@ -275,7 +275,11 @@ export class McpHostRuntime implements McpAdapterHost {
         services.toolLoader,
       );
       const blockers =
-        services?.workingSession.collectBlockers(this.state, this.oauthRuntime) ?? [];
+        services?.workingSession.collectBlockers(
+          this.state,
+          this.oauthRuntime !== null &&
+            this.modules?.init?.hasAnyPendingAuth(this.oauthRuntime) === true,
+        ) ?? [];
       // One save can span module loading and cached-to-live activation.
       // Keep its pending publications with the host for that entire interval.
       if (!event.signal.aborted) {
@@ -339,7 +343,7 @@ export class McpHostRuntime implements McpAdapterHost {
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       this.sessionManager = ctx.sessionManager;
       this.services?.serversPrompt.clearSurfaced();
-      this.services?.skillsTracker.reset();
+      this.services?.skillsTracker?.reset();
       this.settlePinsOrDefer();
       const resolvedCtx = this.resolveContextCwd(ctx);
       return this.trackSessionStart(this.startSession(resolvedCtx, false, event));
@@ -347,7 +351,8 @@ export class McpHostRuntime implements McpAdapterHost {
     this.pi.on("resources_discover", async (_event, ctx) => {
       const resolvedCtx = this.resolveContextCwd(ctx);
       const { services } = await this.ensureModulesAndServices();
-      return services.skillsTracker.discover({
+      const tracker = await services.loadSkillsTracker();
+      return tracker.discover({
         readHostState: () => ({
           initPromise: this.initPromise,
           startPromise: this.startSessionPromise,
@@ -543,8 +548,7 @@ export class McpHostRuntime implements McpAdapterHost {
         event?.reason === "reload";
       this.resetShutdownFields();
       if (needsCleanup) {
-        const stateCleanup =
-          this.modules?.stateCleanup ?? (await import("./host-state-cleanup.ts"));
+        const stateCleanup = this.modules?.init ?? (await import("./host-state-cleanup.ts"));
         await stateCleanup.finalizeRuntimeShutdown({
           events: this.pi.events,
           event,
@@ -553,8 +557,7 @@ export class McpHostRuntime implements McpAdapterHost {
           state,
           owner,
           oauthRuntime,
-          skillsReload: this.modules?.skillsReload,
-          flush: this.modules?.init.flushMetadataCache,
+          flush: this.modules?.init?.flushMetadataCache,
         });
       } else {
         const { publishMcpStatusShutdown } = await import("./mcp-status.ts");
@@ -686,13 +689,13 @@ export class McpHostRuntime implements McpAdapterHost {
 
   private refreshToggleSurface(state: McpExtensionState | null): void {
     this.syncPromptCommands();
-    this.services?.skillsTracker.handleStateUpdate(state);
+    this.services?.skillsTracker?.handleStateUpdate(state);
     this.syncToolSurface();
   }
 
   private onReconciledSurface(): void {
     this.syncPromptCommands();
-    this.services?.skillsTracker.handleStateUpdate(this.state);
+    this.services?.skillsTracker?.handleStateUpdate(this.state);
     this.services?.serversPrompt.resetFrozen(this.directToolsFrozen);
     if (!this.directToolsFrozen) {
       this.syncToolSurface();
@@ -753,7 +756,7 @@ export class McpHostRuntime implements McpAdapterHost {
       syncCatalog: (config, cache) => this.syncCatalog(config, cache),
       isFrozen: () => this.directToolsFrozen,
       syncPrompts: () => this.syncPromptCommands(),
-      syncSkills: (state) => services.skillsTracker.handleStateUpdate(state),
+      syncSkills: (state) => services.skillsTracker?.handleStateUpdate(state),
       syncTools: () => this.syncToolSurface(),
       syncDeferred: () => this.syncDeferredCatalog(),
       isSyncedWithState: (state) => services.toolLoader.isSyncedWithState(state),
@@ -799,6 +802,11 @@ export class McpHostRuntime implements McpAdapterHost {
           import("./commands.ts"),
           import("./host-gateway.ts"),
           import("./prompt-tools.ts"),
+          import("./prompts.ts"),
+          import("./init-catalog.ts"),
+          import("./mcp-skills-store.ts"),
+          import("./mcp-skills-reload.ts"),
+          import("./host-state-cleanup.ts"),
         ]).catch((error: unknown) => {
           logger.debug(`MCP: Deferred module warmup failed: ${String(error)}`);
         });
@@ -830,7 +838,7 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   consumePendingSkillReload(): boolean {
-    return this.services?.skillsTracker.consumePendingReload() ?? false;
+    return this.services?.skillsTracker?.consumePendingReload() ?? false;
   }
 
   async getToolState(signal?: AbortSignal): ReturnType<McpAdapterHost["getToolState"]> {

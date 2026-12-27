@@ -1,16 +1,14 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { McpCatalog, McpExtensionState } from "./state.ts";
-import { isServerDisabled, type ServerDefinition, type ToolPrefix } from "./types.ts";
+import { restoreCachedMetadata } from "./host-catalog.ts";
+export { restoreCachedMetadata, reportStartupConfigErrors } from "./host-catalog.ts";
+import type { McpExtensionState } from "./state.ts";
+import { isServerDisabled, type ServerDefinition } from "./types.ts";
 import {
   loadMetadataCache,
-  isServerCacheUsable,
   isServerCacheValid,
-  reconstructToolMetadata,
-  reconstructPromptMetadata,
   getMissingConfiguredDirectToolServers,
-  type ServerCacheEntry,
 } from "./metadata-cache.ts";
-import { isUiResourceUri, totalToolCount } from "./tool-metadata.ts";
+import { totalToolCount } from "./tool-metadata.ts";
 import {
   parallelLimit,
   MAX_CONCURRENT_SERVER_CONNECTS,
@@ -36,37 +34,6 @@ import {
   getEffectiveIdleTimeoutMinutes,
 } from "./init-status.ts";
 import type { McpServerManager, ServerConnection } from "./server-manager.ts";
-
-function formatStartupConfigErrorLine(error: {
-  severity: string;
-  filePath: string;
-  serverName?: string;
-  field?: string;
-  message: string;
-}): string {
-  const scope = [error.serverName, error.field].filter(Boolean).join(".");
-  const location = scope.length > 0 ? `${error.filePath} (${scope})` : error.filePath;
-  return `  • [${error.severity}] ${location}: ${error.message}`;
-}
-
-export function reportStartupConfigErrors(state: McpCatalog, alreadyReported = false): void {
-  if (alreadyReported || !state.ui) {
-    return;
-  }
-  const definitions = Object.values(state.config.mcpServers);
-  if (definitions.length > 0 && definitions.every(isServerDisabled)) {
-    state.ui.notify(`MCP: All ${definitions.length} server(s) are disabled`, "info");
-  }
-  const errors = state.configErrors;
-  if (!errors || errors.length === 0) {
-    return;
-  }
-  const preview = errors.slice(0, 5).map(formatStartupConfigErrorLine);
-  const overflow =
-    errors.length > 5 ? [`  … and ${errors.length - 5} more (run /mcp doctor for details)`] : [];
-  const header = `MCP configuration validation (${errors.length} ${errors.length === 1 ? "issue" : "issues"}):`;
-  state.ui.notify([header, ...preview, ...overflow].join("\n"), "warning");
-}
 
 export function configureRequests(
   manager: McpServerManager,
@@ -129,7 +96,7 @@ type StartupResult = {
 export function registerServers(state: McpExtensionState, serverEntries: ServerEntry[]): void {
   const { config } = state;
   state.lifecycle.setGlobalIdleTimeout(config.settings?.idleTimeout ?? 10);
-  const cache = loadMetadataCache(state.metadataCacheEnabled);
+  const cache = loadMetadataCache(state.metadataCacheEnabled, state.config);
   const prefix = config.settings?.toolPrefix;
   for (const [name, definition] of serverEntries) {
     registerLifecycle(state, name, definition);
@@ -157,68 +124,6 @@ export function registerLifecycle(
     state.lifecycle.markKeepAlive(name, definition);
   }
 }
-function restoreCachedResources(
-  state: McpCatalog,
-  name: string,
-  definition: ServerDefinition,
-  cachedEntry: ServerCacheEntry,
-): void {
-  const expose = definition.exposeResources !== false;
-  if (Array.isArray(cachedEntry.resources)) {
-    const count = expose
-      ? cachedEntry.resources.filter((resource) => !isUiResourceUri(resource.uri)).length
-      : 0;
-    state.resourceCounts.set(name, count);
-  }
-  if (Array.isArray(cachedEntry.resourceTemplates)) {
-    state.resourceTemplates.set(
-      name,
-      expose
-        ? cachedEntry.resourceTemplates.filter((template) => !isUiResourceUri(template.uriTemplate))
-        : [],
-    );
-  }
-}
-function recordServerCacheFreshness(
-  state: McpCatalog,
-  name: string,
-  definition: ServerDefinition,
-  cachedEntry: ServerCacheEntry,
-): void {
-  if (isServerCacheValid(cachedEntry, definition)) {
-    state.staleCachedServers?.delete(name);
-  } else {
-    state.staleCachedServers?.add(name);
-  }
-}
-
-export function restoreCachedMetadata(
-  state: McpCatalog,
-  input: {
-    name: string;
-    definition: ServerDefinition;
-    prefix?: ToolPrefix | undefined;
-    cachedEntry: ServerCacheEntry | undefined;
-  },
-): void {
-  const { name, definition, prefix, cachedEntry } = input;
-  if (!cachedEntry || !isServerCacheUsable(cachedEntry, definition)) {
-    return;
-  }
-  recordServerCacheFreshness(state, name, definition, cachedEntry);
-  state.toolMetadata.set(name, reconstructToolMetadata(name, cachedEntry, prefix, definition));
-  restoreCachedResources(state, name, definition, cachedEntry);
-  if ((cachedEntry.prompts?.length ?? 0) > 0) {
-    state.promptMetadata.set(
-      name,
-      reconstructPromptMetadata(name, cachedEntry.prompts ?? [], prefix, definition),
-    );
-  }
-  if (cachedEntry.instructions !== undefined && cachedEntry.instructions.length > 0) {
-    state.serverInstructions.set(name, cachedEntry.instructions);
-  }
-}
-
 async function connectStartup(
   state: McpExtensionState,
   entry: ServerEntry,
@@ -328,7 +233,7 @@ export async function bootstrapDirectTools(
   const runtimeSignal = startup.runtime;
   const envDirect = process.env.MCP_DIRECT_TOOLS;
   if (envDirect !== "__none__") {
-    const currentCache = loadMetadataCache(state.metadataCacheEnabled);
+    const currentCache = loadMetadataCache(state.metadataCacheEnabled, state.config);
     const envDirectToolOverride = envDirect
       ?.split(",")
       .map((selector) => selector.trim())

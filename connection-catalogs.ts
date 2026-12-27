@@ -6,6 +6,8 @@ import {
   ListPromptsResultSchema,
 } from "@modelcontextprotocol/core";
 
+import { roundTripsThroughJson } from "./mcp-output-values.ts";
+
 /** Read only catalogs the native SDK accepted into its generation-guarded cache. */
 export class ConnectionCatalogs extends InMemoryResponseCacheStore {
   private readonly keys = new Map<string, CacheKey>();
@@ -22,33 +24,50 @@ export class ConnectionCatalogs extends InMemoryResponseCacheStore {
     return stamp;
   }
 
-  private read(method: string): unknown {
+  private read(method: string, discovery?: Record<string, unknown>): unknown {
     const key = this.keys.get(method);
     const entry = key === undefined ? undefined : this.get(key);
-    return entry === undefined ? undefined : JSON.parse(entry.value);
+    // A concurrent list_changed can supersede discovery before publish. Only reuse
+    // SDK-validated descriptors when they encode to the exact accepted document.
+    if (
+      !entry ||
+      (discovery && JSON.stringify(discovery) === entry.value && roundTripsThroughJson(discovery))
+    ) {
+      return undefined;
+    }
+    return JSON.parse(entry.value);
   }
 
-  tools(): ReturnType<typeof ListToolsResultSchema.parse>["tools"] | undefined {
-    const value = this.read("tools/list");
+  tools(
+    discovered?: readonly unknown[],
+  ): ReturnType<typeof ListToolsResultSchema.parse>["tools"] | undefined {
+    const value = this.read("tools/list", discovered ? { tools: discovered } : undefined);
     return value === undefined ? undefined : ListToolsResultSchema.parse(value).tools;
   }
 
-  resources(): ReturnType<typeof ListResourcesResultSchema.parse>["resources"] | undefined {
-    const value = this.read("resources/list");
+  resources(
+    discovered?: readonly unknown[],
+  ): ReturnType<typeof ListResourcesResultSchema.parse>["resources"] | undefined {
+    const value = this.read("resources/list", discovered ? { resources: discovered } : undefined);
     return value === undefined ? undefined : ListResourcesResultSchema.parse(value).resources;
   }
 
-  resourceTemplates():
-    | ReturnType<typeof ListResourceTemplatesResultSchema.parse>["resourceTemplates"]
-    | undefined {
-    const value = this.read("resources/templates/list");
+  resourceTemplates(
+    discovered?: readonly unknown[],
+  ): ReturnType<typeof ListResourceTemplatesResultSchema.parse>["resourceTemplates"] | undefined {
+    const value = this.read(
+      "resources/templates/list",
+      discovered ? { resourceTemplates: discovered } : undefined,
+    );
     return value === undefined
       ? undefined
       : ListResourceTemplatesResultSchema.parse(value).resourceTemplates;
   }
 
-  prompts(): ReturnType<typeof ListPromptsResultSchema.parse>["prompts"] | undefined {
-    const value = this.read("prompts/list");
+  prompts(
+    discovered?: readonly unknown[],
+  ): ReturnType<typeof ListPromptsResultSchema.parse>["prompts"] | undefined {
+    const value = this.read("prompts/list", discovered ? { prompts: discovered } : undefined);
     return value === undefined ? undefined : ListPromptsResultSchema.parse(value).prompts;
   }
 }

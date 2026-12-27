@@ -1,4 +1,6 @@
-import type { McpCatalog, McpExtensionState } from "./state.ts";
+import { updateStatusBar } from "./host-catalog.ts";
+export { updateStatusBar };
+import type { McpExtensionState } from "./state.ts";
 import type { ServerConnection } from "./server-manager.ts";
 import { isServerDisabled } from "./types.ts";
 import { publishMcpStatusSnapshot } from "./mcp-status.ts";
@@ -74,49 +76,6 @@ export function recordFailure(state: McpExtensionState, serverName: string, mess
   timer.unref();
   entry.timer = timer;
   entries.set(serverName, entry);
-}
-
-export function updateStatusBar(state: McpCatalog): void {
-  publishMcpStatusSnapshot(state);
-  const ui = state.ui;
-  if (!ui) {
-    return;
-  }
-  const entries = Object.entries(state.config.mcpServers);
-  const disabledCount = entries.filter(([, definition]) => isServerDisabled(definition)).length;
-  const enabledCount = entries.length - disabledCount;
-  if (entries.length === 0) {
-    ui.setStatus("mcp", undefined);
-    return;
-  }
-  const connectedCount = state.manager
-    ? [...state.manager.getAllConnections()].filter(([name, connection]) => {
-        const definition = state.config.mcpServers[name];
-        return (
-          connection.status === "connected" &&
-          definition !== undefined &&
-          !isServerDisabled(definition)
-        );
-      }).length
-    : 0;
-  const footerStatus = state.config.settings?.mcpFooterStatus ?? "compact";
-  if (footerStatus === "off") {
-    ui.setStatus("mcp", undefined);
-    return;
-  }
-
-  const status = statusText(footerStatus, { connectedCount, enabledCount, disabledCount });
-  const formattedStatus =
-    footerStatus === "compact" ? status : formatMcpStatus(state.config, status);
-  if (formattedStatus === undefined) {
-    ui.setStatus("mcp", undefined);
-    return;
-  }
-  if (ui.theme === undefined) {
-    ui.setStatus("mcp", formattedStatus);
-    return;
-  }
-  ui.setStatus("mcp", ui.theme.fg("accent", formattedStatus));
 }
 
 export function getFailureAgeSeconds(state: McpExtensionState, serverName: string): number | null {
@@ -282,29 +241,4 @@ export function getEffectiveIdleTimeoutMinutes(
   return typeof state.config.settings?.idleTimeout === "number"
     ? state.config.settings.idleTimeout
     : 10;
-}
-
-function statusText(
-  footerStatus: NonNullable<
-    NonNullable<McpExtensionState["config"]["settings"]>["mcpFooterStatus"]
-  >,
-  {
-    connectedCount,
-    enabledCount,
-    disabledCount,
-  }: { connectedCount: number; enabledCount: number; disabledCount: number },
-): string {
-  let status =
-    footerStatus === "compact"
-      ? `MCP ${connectedCount}/${enabledCount}`
-      : `${enabledCount} ${enabledCount === 1 ? "server" : "servers"} enabled`;
-  if (footerStatus === "full") {
-    if (connectedCount > 0) {
-      status += ` (${connectedCount} connected)`;
-    }
-    if (disabledCount > 0) {
-      status += ` (${disabledCount} disabled)`;
-    }
-  }
-  return status;
 }

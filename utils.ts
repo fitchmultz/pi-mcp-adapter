@@ -577,7 +577,11 @@ export function normalizeDirectToolInputSchema(schema: unknown): Record<string, 
   if (record === undefined || Array.isArray(schema)) {
     return { type: "object", properties: {} };
   }
-  const cloned = structuredClone(record);
+  // Type.Unsafe clones the schema when registering it. Only fill missing root fields here.
+  if (record.type !== undefined && (record.type !== "object" || record.properties !== undefined)) {
+    return record;
+  }
+  const cloned = { ...record };
   if (cloned.type === undefined) {
     cloned.type = "object";
   }

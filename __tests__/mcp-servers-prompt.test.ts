@@ -12,6 +12,19 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type * as Init from "../init-catalog.ts";
+import type * as HostCatalog from "../host-catalog.ts";
+
+// These fixtures supply a live initialization promise regardless of configured lifecycle.
+vi.mock("../host-catalog.ts", async (original) => {
+  const catalog = await original<typeof HostCatalog>();
+  return {
+    ...catalog,
+    startupMode: (...args: Parameters<typeof HostCatalog.startupMode>) => ({
+      ...catalog.startupMode(...args),
+      deferred: false,
+    }),
+  };
+});
 import type * as MetadataCacheModule from "../metadata-cache.ts";
 import {
   MAX_CODEMODE_SUMMARY_CHARS,

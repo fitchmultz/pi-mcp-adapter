@@ -9,14 +9,14 @@ import type { TUnsafe } from "typebox";
 import * as ConfigMod from "./config.ts";
 import * as HostRegisteredServersMod from "./host-registered-servers.ts";
 import * as HostSessionMod from "./host-session.ts";
-import * as HostStateCleanupMod from "./host-state-cleanup.ts";
+import { startupMode, publishCatalog } from "./host-catalog.ts";
+import { publishMcpStatusShutdown } from "./mcp-status.ts";
 import * as HostToolsMod from "./host-tools.ts";
 import * as HostWorkingSessionMod from "./host-working-session.ts";
-import * as Init from "./init-catalog.ts";
-import * as OAuthRuntimeMod from "./mcp-oauth-runtime.ts";
+import type * as Init from "./init-catalog.ts";
 import * as ServersPromptMod from "./mcp-servers-prompt.ts";
-import * as SkillsReloadMod from "./mcp-skills-reload.ts";
-import * as SkillsStoreMod from "./mcp-skills-store.ts";
+import { clearReloadSkillsMap, readReloadSessionId } from "./mcp-skills-stash.ts";
+import type { HostSkillsTracker } from "./mcp-skills-store.ts";
 import * as MetadataCacheMod from "./metadata-cache.ts";
 import * as RuntimeOwnerMod from "./runtime-owner.ts";
 import * as ToolLoaderMod from "./tool-loader.ts";
@@ -29,14 +29,8 @@ import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type McpAdapterOptions, type McpConfig } from "./types.ts";
 import type { ServerEntry } from "./config-types.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
-import type { HostSession } from "./host-session.ts";
+import type { HostReconcileCoordinator, HostSession } from "./host-session.ts";
 import type { MetadataCache } from "./metadata-cache.ts";
-import {
-  buildHostInitOptions,
-  stopRejectedInitialization,
-  stopStaleInitState,
-  type HostReconcileCoordinator,
-} from "./host-state-cleanup.ts";
 import { stageHostReconcile } from "./host-registered-servers.ts";
 import type { McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { ReloadedServerSkills } from "./mcp-skills.ts";
@@ -217,36 +211,6 @@ export async function applyLiveServerDisabledToggle(
   return result;
 }
 
-export function bindHostMetadataUpdates(input: {
-  session: HostSession;
-  owner: McpRuntimeOwner;
-  syncPrompts: () => void;
-  syncSkills: (state: McpExtensionState) => void;
-  syncTools: () => void;
-  syncDeferred?: () => void;
-  isFrozen: () => boolean;
-}): void {
-  const state = input.session.currentState;
-  if (!state) {
-    return;
-  }
-  state.onToolMetadataUpdated = (server, reason) => {
-    if (input.session.currentState !== state || !input.owner.isActive()) {
-      return;
-    }
-    input.syncPrompts();
-    input.syncSkills(state);
-    if (input.isFrozen()) {
-      input.syncDeferred?.();
-      logger.debug(
-        `MCP: metadata update for ${server} (${reason}) refreshed deferred catalog — directTools frozen`,
-      );
-      return;
-    }
-    input.syncTools();
-  };
-}
-
 function shouldSkipStartupToolSync(
   input: {
     readonly didPreSync?: boolean;
@@ -303,7 +267,7 @@ export async function rejectHostInitialization(input: {
   session: HostSession;
   owner: McpRuntimeOwner;
   generation: number;
-  oauthRuntime: McpOAuthRuntime;
+  oauthRuntime: McpOAuthRuntime | null;
   error: unknown;
 }): Promise<void> {
   const { session, owner, generation, oauthRuntime, error } = input;
@@ -317,109 +281,106 @@ export async function rejectHostInitialization(input: {
     return;
   }
   session.fail(formatTerminalError(error));
+  if (!oauthRuntime) {
+    await owner.stop("MCP initialization failed");
+    return;
+  }
+  const { stopRejectedInitialization } = await import("./host-state-cleanup.ts");
   await stopRejectedInitialization(owner, oauthRuntime);
 }
 
 function launchHostInitialization(
-  input: Parameters<typeof completeHostInitialization>[0] & {
-    pi: ExtensionAPI;
-    onInvalidated: () => Promise<void>;
-    ctx: ExtensionContext;
-    oauthRuntime: McpOAuthRuntime;
+  input: HostBootstrapContext & {
+    owner: McpRuntimeOwner;
     runtimeConfig: McpConfig;
     startupCache: MetadataCache | null;
-    missingDirectTools: boolean;
     configPath: string | undefined;
-    programmaticConfig: boolean;
-    options: McpAdapterOptions;
     generation: number;
-    syncDeferred: () => void;
-    reloadedSkills?: ReloadedServerSkills | undefined;
+    reloadedSkills: ReloadedServerSkills | undefined;
+    markFrozen: () => void;
+    didPreSync: boolean;
+    deferred: boolean;
   },
 ): Promise<void> {
-  const { init, ctx, owner, session, oauthRuntime, runtimeConfig, generation } = input;
-  const result = init.initializeMcp(input.pi, ctx, owner, {
-    startupCache: input.startupCache,
-    missingDirectTools: input.missingDirectTools,
-    ...buildHostInitOptions({
-      programmaticConfig: input.programmaticConfig,
-      runtimeConfig,
-      configPath: input.configPath,
-      options: input.options,
-      oauthRuntime,
-      statusEvents: input.pi.events,
-      ...(input.reloadedSkills !== undefined ? { reloadedSkills: input.reloadedSkills } : {}),
-    }),
-  });
-  const launch = (promise: Promise<McpExtensionState>) => {
-    session.initialize(generation, promise, input.startupCache);
-    return promise
-      .then(async (state) => {
-        if (session.currentOwner === owner && !isPiRuntimeActive(input.pi)) {
-          await input.onInvalidated();
-          return;
-        }
-        if (!session.owns(owner, generation)) {
-          await stopStaleInitState(state, init.flushMetadataCache);
-          return;
-        }
-        session.ready(state);
-        bindHostMetadataUpdates(input);
-        if (typeof result === "function" && input.isFrozen()) {
-          // Pins were frozen before live state existed. Reconcile the deferred
-          // catalog and its public names without registering those pins again.
+  const { ctx, owner, session, runtimeConfig, generation, modules } = input;
+  let oauthRuntime: McpOAuthRuntime | null = null;
+  const initialize = (init: typeof Init) => {
+    if (!session.owns(owner, generation)) {
+      throw new Error("MCP session replaced during initialization");
+    }
+    modules.init = init;
+    modules.skillsTracker ??= new init.HostSkillsTracker();
+    oauthRuntime = init.createOAuthRuntime(owner.signal);
+    input.applyPatch({ oauthRuntime });
+    return init.initializeMcp(input.pi, ctx, owner, {
+      catalogPublished: input.deferred,
+      ...init.buildHostInitOptions({
+        programmaticConfig: input.programmaticConfig,
+        runtimeConfig,
+        configPath: input.configPath,
+        options: input.options,
+        oauthRuntime,
+        statusEvents: input.pi.events,
+        ...(input.reloadedSkills !== undefined ? { reloadedSkills: input.reloadedSkills } : {}),
+      }),
+    });
+  };
+  const promise = modules.init
+    ? initialize(modules.init)
+    : import("./init-catalog.ts").then(initialize);
+  session.initialize(generation, promise, input.startupCache);
+  return promise
+    .then(async (state) => {
+      const init = modules.init ?? (await import("./init-catalog.ts"));
+      if (session.currentOwner === owner && !isPiRuntimeActive(input.pi)) {
+        await input.onInvalidated();
+        return;
+      }
+      if (!session.owns(owner, generation)) {
+        await init.stopStaleInitState(state, init.flushMetadataCache);
+        return;
+      }
+      session.ready(state);
+      init.bindHostMetadataUpdates(input);
+      if (input.deferred && input.isFrozen()) {
+        // Pins were frozen before live state existed. Reconcile the deferred
+        // catalog and its public names without registering those pins again.
+        if (shouldSkipStartupToolSync(input, state)) {
+          input.syncMetadataNames();
+        } else {
           input.syncDeferred();
         }
-        return completeHostInitialization(input);
-      })
-      .catch((error: unknown) =>
-        rejectHostInitialization({
-          session,
-          owner,
-          generation,
-          oauthRuntime,
-          error,
-        }),
-      );
-  };
-  if (typeof result !== "function") {
-    return launch(result);
-  }
-  if (session.owns(owner, generation)) {
-    session.defer(
-      () => {
-        launch(result()).catch((error: unknown) => writeTerminalError(formatTerminalError(error)));
-      },
-      input.startupCache,
-      ctx.isProjectTrusted(),
+      }
+      return completeHostInitialization({ ...input, init });
+    })
+    .catch((error: unknown) =>
+      rejectHostInitialization({
+        session,
+        owner,
+        generation,
+        oauthRuntime,
+        error,
+      }),
     );
-    if (runtimeConfig.settings?.freezeDirectTools === true) {
-      input.markFrozen();
-    }
-  }
-  return Promise.resolve();
 }
 
 export interface LoadedHostModules {
   readonly config: typeof ConfigMod;
   readonly metadataCache: typeof MetadataCacheMod;
   readonly runtimeOwner: typeof RuntimeOwnerMod;
-  readonly oauthRuntime: typeof OAuthRuntimeMod;
   readonly registeredServers: typeof HostRegisteredServersMod;
   readonly liveToggle: {
     readonly createHostServices: typeof createHostServices;
     readonly runLiveSessionReconcile: typeof runLiveSessionReconcile;
     readonly applyLiveServerDisabledToggle: typeof applyLiveServerDisabledToggle;
   };
-  readonly stateCleanup: typeof HostStateCleanupMod;
   readonly hostSession: typeof HostSessionMod;
   readonly toolLoader: typeof ToolLoaderMod;
   readonly hostTools: typeof HostToolsMod;
   readonly serversPrompt: typeof ServersPromptMod;
-  readonly skillsReload: typeof SkillsReloadMod;
-  readonly skillsStore: typeof SkillsStoreMod;
   readonly workingSession: typeof HostWorkingSessionMod;
-  readonly init: typeof Init;
+  init?: typeof Init;
+  skillsTracker?: HostSkillsTracker;
 }
 
 export function loadHostModules(): Promise<LoadedHostModules> {
@@ -429,22 +390,17 @@ export function loadHostModules(): Promise<LoadedHostModules> {
     config: ConfigMod,
     metadataCache: MetadataCacheMod,
     runtimeOwner: RuntimeOwnerMod,
-    oauthRuntime: OAuthRuntimeMod,
     registeredServers: HostRegisteredServersMod,
     liveToggle: {
       createHostServices,
       runLiveSessionReconcile,
       applyLiveServerDisabledToggle,
     },
-    stateCleanup: HostStateCleanupMod,
     hostSession: HostSessionMod,
     toolLoader: ToolLoaderMod,
     hostTools: HostToolsMod,
     serversPrompt: ServersPromptMod,
-    skillsReload: SkillsReloadMod,
-    skillsStore: SkillsStoreMod,
     workingSession: HostWorkingSessionMod,
-    init: Init,
   });
 }
 
@@ -454,7 +410,8 @@ export interface HostRuntimeServices {
   readonly prompts: InstanceType<typeof HostRegisteredServersMod.HostPromptRegistry>;
   readonly workingSession: InstanceType<typeof HostWorkingSessionMod.WorkingSessionCoordinator>;
   readonly reconcile: HostReconcileCoordinator;
-  readonly skillsTracker: InstanceType<typeof SkillsStoreMod.HostSkillsTracker>;
+  readonly skillsTracker: HostSkillsTracker | undefined;
+  readonly loadSkillsTracker: () => Promise<HostSkillsTracker>;
   readonly serversPrompt: InstanceType<typeof ServersPromptMod.McpServersPromptState>;
   readonly tools: InstanceType<typeof HostToolsMod.McpHostTools>;
   readonly syncToolsSurface: (config: McpConfig, cache: MetadataCache | null) => void;
@@ -520,7 +477,7 @@ export function createHostServices(input: {
     envDirectToolOverride,
   } = input;
   const session = new modules.hostSession.HostSession();
-  const reconcile = new modules.stateCleanup.HostReconcileCoordinator();
+  const reconcile = new modules.hostSession.HostReconcileCoordinator();
   const tools = new modules.hostTools.McpHostTools(pi, host, options);
   if (startupGatewayTool) {
     tools.adoptStartupGateway(startupGatewayTool);
@@ -547,7 +504,6 @@ export function createHostServices(input: {
       return resolved;
     },
   );
-  const skillsTracker = new modules.skillsStore.HostSkillsTracker();
   const serversPrompt = new modules.serversPrompt.McpServersPromptState();
   const directOverride = envRaw === "__none__" ? null : envDirectToolOverride;
   const syncToolsSurface = (config: McpConfig, cache: MetadataCache | null) => {
@@ -561,23 +517,30 @@ export function createHostServices(input: {
     prompts,
     workingSession,
     reconcile,
-    skillsTracker,
+    get skillsTracker() {
+      return modules.skillsTracker;
+    },
+    loadSkillsTracker: async () => {
+      const skills = await import("./mcp-skills-store.ts");
+      modules.skillsTracker ??= new skills.HostSkillsTracker();
+      return modules.skillsTracker;
+    },
     serversPrompt,
     tools,
     syncToolsSurface,
     syncToolsForState: (config, cacheEnabled) =>
-      syncToolsSurface(config, modules.metadataCache.loadMetadataCache(cacheEnabled)),
+      syncToolsSurface(config, modules.metadataCache.loadMetadataCache(cacheEnabled, config)),
     syncDeferredCatalog: (config, cacheEnabled) =>
       toolLoader.syncDeferred(
         config,
-        modules.metadataCache.loadMetadataCache(cacheEnabled),
+        modules.metadataCache.loadMetadataCache(cacheEnabled, config),
         directOverride,
       ),
     reset: () => {
       session.end();
       reconcile.reset();
       serversPrompt.resetAll();
-      skillsTracker.reset();
+      modules.skillsTracker?.reset();
       prompts.clear();
       workingSession.reset();
     },
@@ -693,7 +656,7 @@ function resolveBootstrapConfig(input: {
     configPath: resolved.configPath,
     cacheEnabled,
     directToolsFrozen,
-    loaded: modules.metadataCache.loadMetadataCache(cacheEnabled),
+    loaded: modules.metadataCache.loadMetadataCache(cacheEnabled, resolved.config),
   };
 }
 
@@ -708,23 +671,36 @@ function recordBootstrapFailure(
   }
 }
 
-async function runOwnedBootstrap(input: {
+interface OwnedBootstrap {
   readonly host: HostBootstrapContext;
   readonly owner: McpRuntimeOwner;
-  readonly oauthRuntime: McpOAuthRuntime;
   readonly generation: number;
   readonly reloadedSkills: ReloadedServerSkills | undefined;
   readonly snap: ReturnType<HostBootstrapContext["getSnapshot"]>;
-}): Promise<{ readonly initialization: Promise<void> | undefined }> {
-  const { host, owner, oauthRuntime, generation, reloadedSkills, snap } = input;
-  const { ctx, wasFrozen, previousState, session, modules } = host;
-  await modules.stateCleanup.stopPreviousSessionForStart({
-    events: host.pi.events,
-    state: previousState,
-    owner: snap.owner,
-    oauthRuntime: snap.oauthRuntime,
-    flush: modules.init.flushMetadataCache,
-  });
+}
+
+async function stopPrevious({ host, snap }: OwnedBootstrap): Promise<void> {
+  const { previousState, modules } = host;
+  if (snap.owner || previousState || snap.oauthRuntime) {
+    const cleanup = modules.init ?? (await import("./host-state-cleanup.ts"));
+    await cleanup.stopPreviousSessionForStart({
+      events: host.pi.events,
+      state: previousState,
+      owner: snap.owner,
+      oauthRuntime: snap.oauthRuntime,
+      flush: modules.init?.flushMetadataCache,
+    });
+  } else {
+    publishMcpStatusShutdown(host.pi.events);
+  }
+}
+
+async function runOwnedBootstrap(
+  input: OwnedBootstrap,
+): Promise<{ readonly initialization: Promise<void> | undefined }> {
+  const { host, owner, generation, reloadedSkills, snap } = input;
+  const { ctx, wasFrozen, session, modules } = host;
+  await stopPrevious(input);
   // Let the TUI drain input before registering cached tools and connecting
   // servers. Recheck ownership after each yield.
   const resume = async () => {
@@ -768,28 +744,42 @@ async function runOwnedBootstrap(input: {
   if (!(await resume())) {
     return { initialization: undefined };
   }
-  const missingDirectTools = modules.stateCleanup.shouldAwaitDirectToolBootstrap({
-    envRaw: host.envRaw,
-    envDirectToolOverride: host.envDirectToolOverride,
-    config: resolved.config,
-    cache: resolved.loaded,
-  });
-  const initialization = launchHostInitialization({
-    missingDirectTools,
-    ...host,
-    init: modules.init,
-    ctx,
-    owner,
-    oauthRuntime,
-    runtimeConfig: resolved.config,
-    startupCache: resolved.loaded,
-    generation,
-    reloadedSkills,
-    session,
-    configPath: resolved.configPath,
-    markFrozen: () => host.applyPatch({ directToolsFrozen: true }),
-    didPreSync,
-  });
+  const { missingDirectTools, deferred } = startupMode(host, resolved, reloadedSkills);
+  const start = () =>
+    launchHostInitialization({
+      ...host,
+      owner,
+      runtimeConfig: resolved.config,
+      startupCache: resolved.loaded,
+      generation,
+      reloadedSkills,
+      configPath: resolved.configPath,
+      markFrozen: () => host.applyPatch({ directToolsFrozen: true }),
+      didPreSync,
+      deferred,
+    });
+  if (deferred) {
+    publishCatalog(resolved.config, ctx, {
+      startupCache: resolved.loaded,
+      statusEvents: host.pi.events,
+    });
+    session.defer(
+      () => {
+        void start().catch((error: unknown) => writeTerminalError(formatTerminalError(error)));
+      },
+      resolved.loaded,
+      ctx.isProjectTrusted(),
+    );
+    if (resolved.config.settings?.freezeDirectTools === true) {
+      host.applyPatch({ directToolsFrozen: true });
+    }
+    return { initialization: undefined };
+  }
+  modules.init ??= await import("./init-catalog.ts");
+  if (!session.owns(owner, generation)) {
+    return { initialization: undefined };
+  }
+  const initialization = start();
   return {
     initialization: missingDirectTools ? initialization : undefined,
   };
@@ -799,20 +789,28 @@ export async function bootstrapHostSession(
   input: HostBootstrapContext,
 ): Promise<{ readonly initialization: Promise<void> | undefined }> {
   const { ctx, wasFrozen, sessionStartEvent, previousState, session, modules } = input;
-  const reloadedSkills = sessionStartEvent
-    ? modules.skillsReload.takeSessionStartReloadSkills(sessionStartEvent, ctx, previousState)
-    : undefined;
+  let reloadedSkills: ReloadedServerSkills | undefined;
+  if (sessionStartEvent?.reason === "reload") {
+    const skills = await import("./mcp-skills-reload.ts");
+    if (!input.isCurrentStart()) {
+      return { initialization: undefined };
+    }
+    reloadedSkills = skills.takeSessionStartReloadSkills(sessionStartEvent, ctx, previousState);
+  } else if (sessionStartEvent) {
+    const id = readReloadSessionId(ctx);
+    if (id !== undefined) {
+      clearReloadSkillsMap(id);
+    }
+  }
   input.applyPatch({ hasReloadSkills: reloadedSkills !== undefined && reloadedSkills.size > 0 });
   const snap = input.getSnapshot();
   const owner = modules.runtimeOwner.createMcpRuntimeOwner();
-  const oauthRuntime = modules.oauthRuntime.createOAuthRuntime(owner.signal);
   const generation = session.begin(owner);
-  input.applyPatch({ runtimeCwd: ctx.cwd, directToolsFrozen: wasFrozen, oauthRuntime });
+  input.applyPatch({ runtimeCwd: ctx.cwd, directToolsFrozen: wasFrozen, oauthRuntime: null });
   try {
     return await runOwnedBootstrap({
       host: input,
       owner,
-      oauthRuntime,
       generation,
       reloadedSkills,
       snap,

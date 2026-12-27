@@ -45,11 +45,52 @@ type Exposure =
       resumes: boolean;
     };
 
+type FrozenFingerprint = {
+  readonly source: ToolMetadata;
+  readonly spec: DirectToolSpec;
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly instructionsHash: string;
+  readonly exposure: CatalogTool["exposure"];
+};
+
+function digest({
+  spec,
+  name,
+  description,
+  instructionsHash,
+  exposure,
+}: FrozenFingerprint): string {
+  return hash(
+    "sha256",
+    JSON.stringify({ spec, name, description, instructionsHash, exposure }),
+    "hex",
+  );
+}
+
+function matchesFingerprint(
+  previous: FrozenFingerprint | string,
+  next: FrozenFingerprint,
+): boolean {
+  if (typeof previous === "string") {
+    return previous === digest(next);
+  }
+  if (
+    previous.name !== next.name ||
+    previous.description !== next.description ||
+    previous.instructionsHash !== next.instructionsHash ||
+    previous.exposure !== next.exposure
+  ) {
+    return false;
+  }
+  return previous.source === next.source || digest(previous) === digest(next);
+}
+
 type Registration = {
   server: string;
   originalName: string;
   name: string;
-  fingerprint: string;
+  fingerprint: FrozenFingerprint | string;
   exposure: Exposure;
 };
 
@@ -215,18 +256,6 @@ class Loader implements ToolLoader {
       }
     | undefined;
   private pendingPinServers = new Set<string>();
-  private readonly fingerprints = new WeakMap<
-    ToolMetadata,
-    {
-      server: string;
-      name: string;
-      description: string | undefined;
-      instructionsHash: string;
-      exposure: CatalogTool["exposure"];
-      value: string;
-    }
-  >();
-
   constructor(pi: ExtensionAPI, dependencies: LoaderDependencies) {
     this.pi = pi;
     this.dependencies = dependencies;
@@ -300,10 +329,14 @@ class Loader implements ToolLoader {
   ): { lost?: string; gained?: string } {
     const { selection, name, exposure } = item;
     const serverCtx = this.serverRegistrationContext(item, pass);
-    const fingerprint = this.fingerprint(item, serverCtx.instructionsHash);
+    const fingerprint = { ...item, instructionsHash: serverCtx.instructionsHash };
     const id = key(selection);
     const existing = this.registered.get(id);
-    if (existing?.fingerprint === fingerprint && existing.exposure.kind !== "withdrawn") {
+    if (
+      existing &&
+      existing.exposure.kind !== "withdrawn" &&
+      matchesFingerprint(existing.fingerprint, fingerprint)
+    ) {
       return {};
     }
     const retired =
@@ -322,7 +355,8 @@ class Loader implements ToolLoader {
       server: selection.server,
       originalName: selection.tool,
       name,
-      fingerprint,
+      // A cache projection is immutable. Only digest it if a different projection replaces it.
+      fingerprint: Object.isFrozen(item.source) ? fingerprint : digest(fingerprint),
       exposure:
         exposure === "pending"
           ? { kind: exposure, gained: gainsPin(existing) }
@@ -417,34 +451,6 @@ class Loader implements ToolLoader {
     }
   }
 
-  private fingerprint(item: CatalogTool, instructionsHash: string): string {
-    const { spec, source, name, exposure, description } = item;
-    const previous = Object.isFrozen(source) ? this.fingerprints.get(source) : undefined;
-    const fingerprint =
-      previous?.server === spec.serverName &&
-      previous.name === name &&
-      previous.description === description &&
-      previous.instructionsHash === instructionsHash &&
-      previous.exposure === exposure
-        ? previous.value
-        : hash(
-            "sha256",
-            JSON.stringify({ spec, name, description, instructionsHash, exposure }),
-            "hex",
-          );
-    if (Object.isFrozen(source)) {
-      this.fingerprints.set(source, {
-        server: spec.serverName,
-        name,
-        description,
-        instructionsHash,
-        exposure,
-        value: fingerprint,
-      });
-    }
-    return fingerprint;
-  }
-
   private baseCatalogItem(item: CatalogTool): CatalogTool {
     const baseName = getBaseToolName(item.source);
     if (baseName === item.name) {
@@ -483,21 +489,19 @@ class Loader implements ToolLoader {
   };
 
   private rewriteServerMetadata(server: string, tools: ToolMetadata[]): ToolMetadata[] | undefined {
-    let changed = false;
-    const next: ToolMetadata[] = [];
-    for (const tool of tools) {
+    let next: ToolMetadata[] | undefined;
+    for (const [index, tool] of tools.entries()) {
       const reg =
         (tool.resourceUri ?? "").length > 0
           ? undefined
           : this.registered.get(key({ server, tool: tool.originalName }));
       if (!reg || reg.exposure.kind === "withdrawn" || reg.name === tool.name) {
-        next.push(tool);
         continue;
       }
-      changed = true;
-      next.push(applyResolvedToolName(tool, reg.name));
+      next ??= tools.slice();
+      next[index] = applyResolvedToolName(tool, reg.name);
     }
-    return changed ? next : undefined;
+    return next;
   }
 
   private isFrozenRegistration(item: CatalogTool, active: ReadonlySet<string>): boolean {

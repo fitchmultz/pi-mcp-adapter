@@ -44,6 +44,28 @@ describe("resolveMcpResultContent", () => {
     ]);
   });
 
+  it("does not treat lossy canonical encodings as equal structured content", () => {
+    for (const payload of [
+      { value: -0 },
+      { value: undefined },
+      { value: Number.NaN },
+      { value: new Date(0) },
+    ]) {
+      expect(
+        resolveMcpResultContent({
+          content: [{ type: "text", text: JSON.stringify(payload) }],
+          structuredContent: payload,
+        }),
+      ).toHaveLength(2);
+    }
+    expect(
+      resolveMcpResultContent({
+        content: [{ type: "text", text: '{"value":-0}' }],
+        structuredContent: { value: -0 },
+      }),
+    ).toHaveLength(1);
+  });
+
   it("appends pretty-printed structuredContent when content has a summary or different JSON", () => {
     const structured = { rows: [{ id: 1 }, { id: 2 }] };
     expect(

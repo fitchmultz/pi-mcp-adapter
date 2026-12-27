@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ContentBlock } from "./types.ts";
 import { formatMcpPayloadFile, type McpPayloadFile } from "./mcp-output-guard.ts";
 import { classifyResourceBlob } from "./mcp-output-media.ts";
-import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
+import { asObjectRecord, isUnknownArray, roundTripsThroughJson } from "./mcp-output-values.ts";
 
 function stringProperty(
   record: Record<string, unknown> | undefined,
@@ -90,6 +90,19 @@ function hasVisibleContent(blocks: readonly ContentBlock[]): boolean {
 
 function textRepresentsStructuredContent(text: string, structuredContent: unknown): boolean {
   try {
+    if (structuredContent !== null && typeof structuredContent === "object") {
+      const start = Array.isArray(structuredContent) ? "[" : "{";
+      if (text.length < 2 || !text.trimStart().startsWith(start)) {
+        return false;
+      }
+      if (
+        text.startsWith(start) &&
+        roundTripsThroughJson(structuredContent) &&
+        JSON.stringify(structuredContent) === text
+      ) {
+        return true;
+      }
+    }
     return isDeepStrictEqual(JSON.parse(text), structuredContent);
   } catch {
     return false;

@@ -3,14 +3,12 @@ import type {
   ExtensionContext,
   SessionShutdownEvent,
 } from "@earendil-works/pi-coding-agent";
-import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
-import type { MetadataCache } from "./metadata-cache.ts";
 import type { McpExtensionState, McpInitializationOptions } from "./state.ts";
 import type { McpAdapterOptions, McpConfig } from "./types.ts";
 import { publishMcpStatusShutdown } from "./mcp-status.ts";
 import { shutdownOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { ReloadedServerSkills } from "./mcp-skills.ts";
-import type * as SkillsReloadMod from "./mcp-skills-reload.ts";
+import { completeSessionShutdownReloadSkills } from "./mcp-skills-reload.ts";
 import { cleanupRuntimeSkills } from "./mcp-skills-store.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import { writeTerminalError } from "./logger.ts";
@@ -123,19 +121,6 @@ export async function stopPreviousSessionForStart(input: {
   );
 }
 
-export function shouldAwaitDirectToolBootstrap(input: {
-  readonly envRaw: string | undefined;
-  readonly envDirectToolOverride: string[] | undefined;
-  readonly config: McpConfig;
-  readonly cache: MetadataCache | null;
-}): boolean {
-  return (
-    input.envRaw !== "__none__" &&
-    getMissingConfiguredDirectToolServers(input.config, input.cache, input.envDirectToolOverride)
-      .length > 0
-  );
-}
-
 export function buildHostInitOptions(input: {
   readonly programmaticConfig: boolean;
   readonly runtimeConfig: McpConfig;
@@ -190,79 +175,10 @@ export async function finalizeRuntimeShutdown(input: {
   readonly state: McpExtensionState | null;
   readonly owner: McpRuntimeOwner | null;
   readonly oauthRuntime: McpOAuthRuntime | null;
-  readonly skillsReload?: typeof SkillsReloadMod | undefined;
   readonly flush: ((state: McpExtensionState) => void) | undefined;
 }): Promise<void> {
-  if (input.skillsReload || input.state !== null || input.event?.reason === "reload") {
-    const skillsReload = input.skillsReload ?? (await import("./mcp-skills-reload.ts"));
-    skillsReload.completeSessionShutdownReloadSkills(
-      input.event,
-      input.ctx,
-      input.sessionManager,
-      input.state,
-    );
-  }
+  completeSessionShutdownReloadSkills(input.event, input.ctx, input.sessionManager, input.state);
   await finalizeHostShutdown(input);
-}
-
-/** Hooks passed into `reconcileSessionState` without creating a static import cycle. */
-export interface ReconcileRetryHooks {
-  readonly interruptedServers: ReadonlyMap<string, boolean>;
-  readonly onReconcileInterrupted: (name: string, wasConnected: boolean) => void;
-  readonly onSurfaceChanged: () => void;
-}
-
-/** Coordinates serialized live session reconciliation and interrupted-close retries. */
-export class HostReconcileCoordinator {
-  private queue: Promise<void> = Promise.resolve();
-  private pendingRetry = false;
-  private readonly interruptedServers = new Map<string, boolean>();
-
-  get retryPending(): boolean {
-    return this.pendingRetry;
-  }
-
-  reset(): void {
-    this.pendingRetry = false;
-    this.interruptedServers.clear();
-  }
-
-  enqueue(task: () => Promise<void>): Promise<void> {
-    const next = this.queue.then(task, task);
-    this.queue = next.catch(() => {
-      // Keep the reconcile queue alive after an individual reconciliation failure.
-    });
-    return next;
-  }
-
-  async execute(
-    runReconcile: (hooks: ReconcileRetryHooks) => Promise<void>,
-    onSurfaceChanged: () => void,
-    isStillCurrent: () => boolean,
-  ): Promise<void> {
-    if (!isStillCurrent()) {
-      return;
-    }
-    try {
-      await runReconcile({
-        interruptedServers: this.interruptedServers,
-        onReconcileInterrupted: (name, wasConnected) => {
-          const prior = this.interruptedServers.get(name) === true;
-          this.interruptedServers.set(name, prior || wasConnected);
-        },
-        onSurfaceChanged: () => {
-          this.pendingRetry = false;
-          this.interruptedServers.clear();
-          onSurfaceChanged();
-        },
-      });
-    } catch (error) {
-      if (isStillCurrent()) {
-        this.pendingRetry = true;
-      }
-      throw error;
-    }
-  }
 }
 
 export async function stopStaleInitState(
