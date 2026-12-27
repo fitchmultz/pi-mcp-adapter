@@ -47,6 +47,7 @@ import {
   serializeSkills,
   serializeTools,
 } from "./metadata-cache-format.ts";
+import { freezeMetadata } from "./metadata-freeze.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import {
   interpolateEnvRecord,
@@ -72,32 +73,6 @@ const toolProjections = new WeakMap<ServerCacheEntry, { key: string; metadata: T
 
 function cacheRevision(statInfo: BigIntStats): string {
   return `${statInfo.dev}:${statInfo.ino}:${statInfo.size}:${statInfo.mtimeNs}:${statInfo.ctimeNs}`;
-}
-
-function freezeMetadata(value: unknown): boolean {
-  const record = asObjectRecord(value);
-  if (!record) {
-    // A valid JSON number such as 1e999 can still overflow in JavaScript.
-    return typeof value !== "number" || Number.isFinite(value);
-  }
-  if (Object.isFrozen(record)) {
-    return true;
-  }
-  if (Array.isArray(record)) {
-    for (const child of record) {
-      if (!freezeMetadata(child)) {
-        return false;
-      }
-    }
-  } else {
-    for (const key in record) {
-      if (Object.hasOwn(record, key) && !freezeMetadata(record[key])) {
-        return false;
-      }
-    }
-  }
-  Object.freeze(record);
-  return true;
 }
 
 function isFrozenCacheEntry(entry: unknown): entry is ServerCacheEntry {
@@ -823,7 +798,7 @@ export function reconstructToolMetadata(
     definition.disabled,
   ]);
   const previous = toolProjections.get(entry);
-  if (Object.isFrozen(entry) && previous?.key === key) {
+  if (validatedFrozenEntries.has(entry) && previous?.key === key) {
     return previous.metadata;
   }
   const metadata = buildToolMetadata({
@@ -833,7 +808,7 @@ export function reconstructToolMetadata(
     serverName,
     prefix: effectivePrefix,
   }).metadata;
-  if (Object.isFrozen(entry) && freezeMetadata(metadata)) {
+  if (validatedFrozenEntries.has(entry) && freezeMetadata(metadata)) {
     toolProjections.set(entry, { key, metadata });
   }
   return metadata;

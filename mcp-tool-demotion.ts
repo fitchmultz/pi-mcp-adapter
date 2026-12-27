@@ -1,11 +1,12 @@
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
+import { isFrozenMetadata } from "./metadata-freeze.ts";
 import type { ServerEntry } from "./config-types.ts";
 import { resolveToolExposure } from "./tool-names.ts";
 
 const declarable = new WeakMap<object, boolean>();
 
 function canDeclare(schema: unknown): boolean {
-  if (typeof schema !== "object" || schema === null || !Object.isFrozen(schema)) {
+  if (typeof schema !== "object" || schema === null || !isFrozenMetadata(schema)) {
     return isMcpInputSchemaDeclarable(schema);
   }
   const known = declarable.get(schema);

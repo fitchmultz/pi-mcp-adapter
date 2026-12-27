@@ -7,6 +7,7 @@ import type {
   ToolDefinition,
   ToolInfo,
 } from "@earendil-works/pi-coding-agent";
+import { isFrozenMetadata } from "./metadata-freeze.ts";
 import type { MetadataCache } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
 import { applyResolvedToolName, getBaseToolName } from "./tool-metadata.ts";
@@ -356,7 +357,7 @@ class Loader implements ToolLoader {
       originalName: selection.tool,
       name,
       // A cache projection is immutable. Only digest it if a different projection replaces it.
-      fingerprint: Object.isFrozen(item.source) ? fingerprint : digest(fingerprint),
+      fingerprint: isFrozenMetadata(item.source) ? fingerprint : digest(fingerprint),
       exposure:
         exposure === "pending"
           ? { kind: exposure, gained: gainsPin(existing) }

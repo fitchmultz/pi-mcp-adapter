@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join, win32 } from "node:path";
 import type { McpConfig, ServerEntry } from "./types.ts";
+import { snapshotSchema } from "./metadata-freeze.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { throwIfAborted } from "./abort.ts";
 
@@ -577,11 +578,14 @@ export function normalizeDirectToolInputSchema(schema: unknown): Record<string, 
   if (record === undefined || Array.isArray(schema)) {
     return { type: "object", properties: {} };
   }
-  // Type.Unsafe clones the schema when registering it. Only fill missing root fields here.
-  if (record.type !== undefined && (record.type !== "object" || record.properties !== undefined)) {
-    return record;
+  const snapshot = snapshotSchema(record);
+  if (
+    snapshot.type !== undefined &&
+    (snapshot.type !== "object" || snapshot.properties !== undefined)
+  ) {
+    return snapshot;
   }
-  const cloned = { ...record };
+  const cloned = { ...snapshot };
   if (cloned.type === undefined) {
     cloned.type = "object";
   }

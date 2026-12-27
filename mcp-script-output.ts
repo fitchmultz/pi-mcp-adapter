@@ -1,6 +1,7 @@
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { Type, type Static, type TUnsafe } from "typebox";
+import { snapshotSchema } from "./metadata-freeze.ts";
 import { toolErrorOverride } from "./error-signal.ts";
 import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
 import type { ProxyToolResult } from "./proxy-result.ts";
@@ -168,10 +169,11 @@ function needsRelocation(schema: unknown): boolean {
   return false;
 }
 
-function relocateRootSchema(schema: Record<string, unknown>): {
+function relocateRootSchema(source: Record<string, unknown>): {
   readonly hoistedId: string | undefined;
   readonly structuredContent: unknown;
 } {
+  const schema = snapshotSchema(source);
   if (!needsRelocation(schema)) {
     return { hoistedId: undefined, structuredContent: schema };
   }
