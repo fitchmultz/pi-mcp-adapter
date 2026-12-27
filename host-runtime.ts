@@ -436,9 +436,7 @@ export class McpHostRuntime implements McpAdapterHost {
     if (!adoption || !session.isLiveOwner(owner)) {
       return;
     }
-    if (adoption.complete) {
-      this.lastDiskRevision = revision;
-    }
+    this.lastDiskRevision = adoption.complete ? revision : undefined;
     if (adoption.changed) {
       this.syncDiscoveredTools();
     }
@@ -852,7 +850,11 @@ export class McpHostRuntime implements McpAdapterHost {
         details: { error: "not_initialized" },
       };
     }
-    await abortable(this.syncDiskCatalog(), signal);
-    return this.services.session.getToolState(signal);
+    const ready = await this.services.session.getToolState(signal);
+    if (ready === this.state) {
+      await abortable(this.syncDiskCatalog(), signal);
+      ready.owner.throwIfInactive();
+    }
+    return ready;
   }
 }
