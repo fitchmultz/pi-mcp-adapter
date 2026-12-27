@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
+import fs, {
+  constants,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -10,6 +12,8 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -187,6 +191,43 @@ describe("metadata cache lifetime", () => {
       .parse(JSON.parse(readFileSync(getMetadataCachePath(), "utf8")));
     expect(stored.servers.external.tools[0]?.name).toBe("search");
   });
+
+  const stagingFiles = () =>
+    readdirSync(dirname(getMetadataCachePath())).filter((name) => name.endsWith(".tmp"));
+
+  for (const mode of ["sync", "async"]) {
+    const save = async () => {
+      const cache = { version: 2, servers: { demo: entry() } };
+      return mode === "sync" ? saveMetadataCache(cache) : saveMetadataCacheAsync(cache);
+    };
+
+    it(`removes the ${mode} staging file when writing fails`, async () => {
+      // Create a real staging file but return a read-only descriptor so write fails with EBADF.
+      const flags = constants.O_CREAT | constants.O_RDONLY;
+      const { openSync } = fs;
+      const { open } = fsPromises;
+      const spy =
+        mode === "sync"
+          ? vi.spyOn(fs, "openSync").mockImplementationOnce((path) => openSync(path, flags))
+          : vi.spyOn(fsPromises, "open").mockImplementationOnce((path) => open(path, flags));
+      syncBuiltinESMExports();
+      try {
+        await expect(save()).rejects.toMatchObject({ code: "EBADF", syscall: "write" });
+      } finally {
+        spy.mockRestore();
+        syncBuiltinESMExports();
+      }
+      expect(stagingFiles()).toEqual([]);
+    });
+
+    it(`removes the ${mode} staging file when rename fails`, async () => {
+      const path = getMetadataCachePath();
+      mkdirSync(path);
+      await expect(save()).rejects.toMatchObject({ syscall: "rename" });
+      expect(statSync(path).isDirectory()).toBe(true);
+      expect(stagingFiles()).toEqual([]);
+    });
+  }
 
   it("leaves fresh unchanged bytes on disk and fills a cold snapshot", () => {
     const path = getMetadataCachePath();

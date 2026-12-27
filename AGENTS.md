@@ -21,6 +21,7 @@ macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is suppo
 
 ## Invariants and gotchas
 
+- Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md).
 - Test transport, delivery, and lifecycle contracts at the real HTTP, stdio, SDK, or host-event boundary; keep unit helper tests only for distinct validation or race conditions the real boundary cannot reach.
 - Assert observable outcomes (served bundle bytes, received SSE events, callback results, and disk history) rather than fixture identity, source-string scans, conditional error acceptance, or mocks implementing the asserted deduplication.
 - Preserve private disk permissions (`0600`/`0700`), UTF-8/character paging boundaries, ordered UI history, accepted-operation no-replay, native transport cancellation/drain, and occupied-port allocations (bind a separately allocated port; never silently skip on collision).

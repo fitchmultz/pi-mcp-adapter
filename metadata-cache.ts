@@ -7,10 +7,11 @@ import {
   readFileSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
-import { mkdir, open, readFile, stat } from "node:fs/promises";
+import { mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getAdapterPath } from "./agent-dir.ts";
@@ -379,8 +380,17 @@ function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
   const fd = openSync(tmpPath, "w");
   try {
-    writeFileSync(fd, plan.serialized, "utf-8");
-    renameSync(tmpPath, cachePath);
+    try {
+      writeFileSync(fd, plan.serialized, "utf-8");
+      renameSync(tmpPath, cachePath);
+    } catch (error) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // Preserve the original write or rename error.
+      }
+      throw error;
+    }
     // Read the renamed file's own revision even if another writer replaces the path.
     const revision = cacheRevision(fstatSync(fd, { bigint: true }));
     snapshot = {
@@ -399,8 +409,17 @@ async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan):
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
   const handle = await open(tmpPath, "w");
   try {
-    await handle.writeFile(plan.serialized, "utf-8");
-    renameSync(tmpPath, cachePath);
+    try {
+      await handle.writeFile(plan.serialized, "utf-8");
+      renameSync(tmpPath, cachePath);
+    } catch (error) {
+      try {
+        await unlink(tmpPath);
+      } catch {
+        // Preserve the original write or rename error.
+      }
+      throw error;
+    }
     const revision = cacheRevision(await handle.stat({ bigint: true }));
     snapshot = {
       path: cachePath,
