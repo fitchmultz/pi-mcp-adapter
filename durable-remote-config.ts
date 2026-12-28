@@ -489,8 +489,24 @@ async function remoteMarkerExists(
   if (customReader === undefined) {
     return false;
   }
+  let markerText: string | undefined;
   try {
-    return (await readEnvFile(env, path, context, customReader)) !== undefined;
+    markerText = await readEnvFile(env, path, context, customReader);
+  } catch (error) {
+    if (isAbortError(error)) {
+      throw error;
+    }
+    const code = asObjectRecord(error)?.code;
+    return code === "is_directory" || code === "EISDIR";
+  }
+  if (markerText !== undefined) {
+    return true;
+  }
+  // Readers that hide directories return undefined for an ordinary .git
+  // directory; Git worktrees and submodules use a .git file handled above.
+  const headPath = await resolveRemotePath(env, [path, "HEAD"], context);
+  try {
+    return (await readEnvFile(env, headPath, context, customReader)) !== undefined;
   } catch (error) {
     if (isAbortError(error)) {
       throw error;

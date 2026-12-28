@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -17,6 +17,7 @@ import {
   createDurableMcpAdapter,
   type DurableContext,
   type DurableMcpAdapter,
+  type DurableMcpAdapterOptions,
 } from "../../durable.ts";
 
 const activeAdapters: DurableMcpAdapter[] = [];
@@ -73,6 +74,23 @@ function makeRemoteEnv(
       }
       return Promise.resolve({ ok: false, error: entry });
     },
+  };
+}
+
+function realFileReader(
+  directoryMode: "undefined" | "EISDIR",
+): NonNullable<DurableMcpAdapterOptions["readEnvTextFile"]> {
+  return async ({ path }) => {
+    try {
+      return await readFile(path, "utf8");
+    } catch (error) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+      if (code === "ENOENT" || (code === "EISDIR" && directoryMode === "undefined")) {
+        return;
+      }
+      throw error;
+    }
   };
 }
 
@@ -412,6 +430,47 @@ describe("remote durable configuration isolation and diagnostics", () => {
         .sort(),
     ).toEqual(["changed", "machine"]);
   });
+
+  it.each([
+    { label: "directory with undefined reader", marker: "directory", directoryMode: "undefined" },
+    { label: "directory with EISDIR reader", marker: "directory", directoryMode: "EISDIR" },
+    { label: "worktree marker file", marker: "worktree", directoryMode: "undefined" },
+  ] as const)(
+    "finds ancestor config from a real Git $label using a custom reader",
+    async ({ marker, directoryMode }) => {
+      const { home } = await createIsolatedHome();
+      const repo = join(home, "repo");
+      const cwd = join(repo, "packages", "app");
+      await mkdir(cwd, { recursive: true });
+      if (marker === "directory") {
+        await mkdir(join(repo, ".git"), { recursive: true });
+        await writeFile(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+      } else {
+        await writeFile(join(repo, ".git"), "gitdir: /worktrees/repo\n");
+      }
+      const configPath = join(repo, ".mcp.json");
+      await writeFile(
+        configPath,
+        JSON.stringify({ mcpServers: { ancestor: { command: "node", lifecycle: "lazy" } } }),
+      );
+      const sources = new Map<string, string | undefined>();
+      const adapter = createDurableMcpAdapter({
+        env: { id: "ssh:remote-box", cwd },
+        metadataCache: false,
+        readEnvTextFile: realFileReader(directoryMode),
+        shouldManageServer: (name, _definition, source) => {
+          sources.set(name, source);
+          return true;
+        },
+      });
+      activeAdapters.push(adapter);
+
+      await adapter.start();
+
+      expect(adapter.serverInfo("ancestor")).toBeDefined();
+      expect(sources.get("ancestor")).toBe(configPath);
+    },
+  );
 
   it.each(["none", "plain", "background", "chord"])(
     "keeps cancellation in Chord children derived from a %s caller context",
