@@ -2,9 +2,14 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, posix, resolve } from "node:path";
-import type { NativeWatchable } from "@earendil-works/pi-roam/v1";
+import {
+  BACKGROUND_CONTEXT,
+  type NativeWatchable,
+  reportError,
+  withCancel,
+} from "@earendil-works/pi-roam/v1";
 import { validateMcpServerConfig } from "@earendil-works/pi-roam/v1/worker";
-import { againWhen, type HeldThing, type Holding } from "@earendil-works/pi-roam/v1/worker/harness";
+import type { HeldThing, Holding } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { ServerEntry } from "../config-types.ts";
 import { nativeTimeoutProtocol } from "./native-config.ts";
 
@@ -118,6 +123,67 @@ function pairState(holding: Holding): PairState {
     : "gone";
 }
 
+function watchChanges(
+  sources: readonly NativeWatchable<unknown>[],
+  ended: WeakSet<NativeWatchable<unknown>>,
+  refresh: () => void,
+): () => void {
+  const { context, cancel } = withCancel(BACKGROUND_CONTEXT);
+  let stopped = false;
+  const changed = (): void => {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    refresh();
+  };
+  const watch = async (source: NativeWatchable<unknown>): Promise<void> => {
+    const given = source.value;
+    const handle = await source.watch(context);
+    if (stopped) {
+      await handle.stop();
+      return;
+    }
+    void handle.closed
+      .then(() => {
+        if (stopped) {
+          return;
+        }
+        ended.add(source);
+        changed();
+      })
+      .catch((error: unknown) => {
+        reportError("fitch-mcp-adapter: ownership refresh", error, BACKGROUND_CONTEXT);
+      });
+    try {
+      handle.start(async (call) => {
+        if (stopped || call.kind !== "value" || call.value === given) {
+          return;
+        }
+        changed();
+      });
+    } catch {
+      // The watch ended while attaching; `closed` reports it.
+    }
+  };
+  const watched = new Set<NativeWatchable<unknown>>();
+  for (const source of sources) {
+    if (ended.has(source) || watched.has(source)) {
+      continue;
+    }
+    watched.add(source);
+    watch(source).catch((error: unknown) => {
+      if (!stopped && context.abortSignal?.aborted !== true) {
+        reportError("fitch-mcp-adapter: ownership watch", error, BACKGROUND_CONTEXT);
+      }
+    });
+  }
+  return () => {
+    stopped = true;
+    cancel("the ownership changed");
+  };
+}
+
 export function followOwnership(
   kinds: NativeWatchable<Readonly<Record<string, unknown>>>,
   held: NativeWatchable<Holding | null | undefined>,
@@ -125,6 +191,7 @@ export function followOwnership(
 ): () => void {
   let stop: (() => void) | undefined;
   let applied: Holding | undefined;
+  const ended = new WeakSet<NativeWatchable<unknown>>();
 
   function usable(holding: Holding): boolean {
     return pairState(holding) !== "gone";
@@ -149,7 +216,7 @@ export function followOwnership(
       sources.push(chosen.here.state, chosen.agent.state);
     }
     const current = Object.hasOwn(kinds.value, serverKind) ? snapshot(chosen, sources) : inactive;
-    stop = againWhen(sources, (value) => value)(refresh);
+    stop = watchChanges(sources, ended, refresh);
     update(current);
   }
   refresh();
