@@ -540,7 +540,7 @@ Use `approveTools` when a tool should stay visible but not run without confirmat
 }
 ```
 
-When a matching tool is called from the proxy tool, a direct MCP tool, or an MCP UI iframe, or a matching resource is read, Pi asks: **Allow once**, **Allow for session**, or **Deny**. Resource listings are not approval-gated. Concurrent confirmation prompts for the same server and tool serialize cleanly so choosing **Allow for session** satisfies waiting callers without duplicate dialogs. The dialog dismisses itself when its tool call or the session is cancelled. Session approvals are kept in memory only. Denied calls and blocked headless calls (`approval_denied` / `approval_required`) fail closed and return `isError: true`. `excludeTools` still removes tools entirely; `approveTools` only gates visible tools at call time.
+When a tool call (from the proxy tool, a direct MCP tool, or an MCP UI iframe) or resource read matches `approveTools`, Pi asks: **Allow once**, **Allow for session**, or **Deny**. Resource listings are not approval-gated. Concurrent confirmation prompts for the same server and tool serialize cleanly so choosing **Allow for session** satisfies waiting callers without duplicate dialogs. The dialog dismisses itself when its tool call or the session is cancelled. Session approvals are kept in memory only. Denied calls and blocked headless calls (`approval_denied` / `approval_required`) fail closed and return `isError: true`. `excludeTools` still removes tools entirely.
 
 ### Output Guard
 
