@@ -710,16 +710,6 @@ function fitContinuingPage(
   };
 }
 
-function finalActionContexts(
-  pinned: readonly string[],
-  navigation: readonly string[],
-): ActionPageContext[] {
-  if (pinned.length > 0) {
-    return [{ leading: pinned, trailing: navigation }];
-  }
-  return [{ leading: [], trailing: navigation }];
-}
-
 function continuingActionContexts(
   pageIndex: number,
   pinned: readonly string[],
@@ -751,20 +741,14 @@ function findFinalPage(
   rowsByLabel: ReadonlyMap<string, number>,
   availableOptionRows: number,
 ): FittedActionPage | undefined {
-  for (const context of finalActionContexts(pinned, navigation)) {
-    const fitted = fitFinalPage(
-      choices,
-      metrics,
-      offset,
-      context,
-      rowsByLabel,
-      availableOptionRows,
-    );
-    if (fitted !== undefined) {
-      return fitted;
-    }
-  }
-  return undefined;
+  return fitFinalPage(
+    choices,
+    metrics,
+    offset,
+    { leading: pinned, trailing: navigation },
+    rowsByLabel,
+    availableOptionRows,
+  );
 }
 
 function findContinuingPage(
