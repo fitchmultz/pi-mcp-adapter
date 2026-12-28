@@ -7,7 +7,8 @@ import type {
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { GetPromptResult } from "@modelcontextprotocol/client";
 import type { McpExtensionState } from "./state.ts";
-import { isServerDisabled, type ContentBlock, type PromptMetadata } from "./types.ts";
+import type { ContentBlock } from "./host-types.ts";
+import { isServerDisabled, type PromptMetadata } from "./types.ts";
 import { buildCommandDescription } from "./prompt-catalog.ts";
 export { resolveCachedPrompts } from "./prompt-catalog.ts";
 import { logger, writeTerminalError } from "./logger.ts";
