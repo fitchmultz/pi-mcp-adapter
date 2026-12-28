@@ -81,12 +81,16 @@ export function loadMcpConfigWithBase(
   cwd = process.cwd(),
   options: LoadMcpConfigOptions = {},
   baseConfig?: McpConfig,
+  {
+    baseConfigProvenance,
+  }: { readonly baseConfigProvenance?: ReadonlyMap<string, ServerProvenance> } = {},
 ): McpConfig {
   return mergeConfigLayers({
     overridePath,
     cwd,
     loadOptions: options,
     ...(baseConfig !== undefined ? { baseConfig } : {}),
+    ...(baseConfigProvenance !== undefined ? { baseConfigProvenance } : {}),
   }).config;
 }
 

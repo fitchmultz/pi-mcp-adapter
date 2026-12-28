@@ -1330,6 +1330,47 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it("attributes machine config transport conflicts to the concrete config file layer", async () => {
+    const fakeHome = await makeTempDir("durable-machine-conflict-");
+    const localWorkdir = await makeTempDir("durable-local-");
+    const machinePath = join(fakeHome, ".config", "pi", "mcp.json");
+    const projectPath = join(localWorkdir, ".mcp.json");
+    await mkdir(join(fakeHome, ".config", "pi"), { recursive: true });
+    await writeFile(
+      machinePath,
+      JSON.stringify({
+        mcpServers: {
+          mixed: { url: "https://mixed.example/mcp", command: "node", lifecycle: "lazy" },
+          overridden: { url: "https://overridden.example/mcp", lifecycle: "lazy" },
+        },
+      }),
+    );
+    await writeFile(
+      projectPath,
+      JSON.stringify({
+        mcpServers: {
+          mixed: { lifecycle: "eager" },
+          overridden: {
+            url: "https://overridden.example/mcp",
+            command: "node",
+            lifecycle: "lazy",
+          },
+        },
+      }),
+    );
+
+    vi.stubEnv("HOME", fakeHome);
+    const adapter = trackAdapter({ cwd: localWorkdir });
+    const diagnostics = adapter.configDiagnostics();
+    expect(diagnostics).toContain(
+      `${machinePath}: Server "mixed" configures multiple transports ("command" and "url"); set only one of "command", "url", or "socket"`,
+    );
+    expect(diagnostics).toContain(
+      `${projectPath}: Server "overridden" configures multiple transports ("command" and "url"); set only one of "command", "url", or "socket"`,
+    );
+    expect(diagnostics.some((line) => line.startsWith("baseConfig:"))).toBe(false);
+  });
+
   it("enforces generation fencing on close and exposes redacted failure errors on serverInfo", async () => {
     const dir = await makeTempDir("durable-fence-");
     const installs: DurableExtension[] = [];

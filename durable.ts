@@ -44,6 +44,7 @@ import type {
   McpResourceTemplate,
   McpTool,
   ServerCacheEntry,
+  ServerProvenance,
 } from "./types.ts";
 import {
   bindServerWorkingDirectories,
@@ -162,7 +163,7 @@ export function hasAdapterSpecificServerConfig(definition: ServerEntry): boolean
 
 function readLocalRoamMachineConfig(): {
   readonly config: McpConfig;
-  readonly path: string;
+  readonly provenance: Map<string, ServerProvenance>;
 } | null {
   const path = join(homedir(), ".config", "pi", "mcp.json");
   if (!existsSync(path)) {
@@ -171,10 +172,12 @@ function readLocalRoamMachineConfig(): {
   const resolvedPath = resolve(path);
   try {
     const parsed = parseConfigTextStrict(readFileSync(path, "utf-8"), resolvedPath, {});
-    for (const entry of Object.values(parsed.mcpServers)) {
+    const provenance = new Map<string, ServerProvenance>();
+    for (const [name, entry] of Object.entries(parsed.mcpServers)) {
       setGlobalServerDefinition(entry, true);
+      provenance.set(name, { path: resolvedPath, kind: "user" });
     }
-    return { config: parsed, path: resolvedPath };
+    return { config: parsed, provenance };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     writeTerminalWarn(`Failed to load MCP config from ${resolvedPath}:`, error);
@@ -190,7 +193,7 @@ function readLocalRoamMachineConfig(): {
           },
         ],
       },
-      path: resolvedPath,
+      provenance: new Map(),
     };
   }
 }
@@ -303,7 +306,9 @@ function loadLocal(
   const roamGlobal =
     options.configPath === undefined && includeNativePi ? readLocalRoamMachineConfig() : null;
   const loaded = roamGlobal
-    ? loadMcpConfigWithBase(undefined, cwd, loadOpts, roamGlobal.config)
+    ? loadMcpConfigWithBase(undefined, cwd, loadOpts, roamGlobal.config, {
+        baseConfigProvenance: roamGlobal.provenance,
+      })
     : loadMcpConfig(options.configPath, cwd, loadOpts);
   const rawProvenance = getServerProvenance(options.configPath, cwd, loadOpts);
   const provenance = new Map<string, string>();
@@ -312,7 +317,10 @@ function loadLocal(
     if (entry !== undefined) {
       provenance.set(name, resolve(cwd, entry.path));
     } else if (roamGlobal !== null && Object.hasOwn(roamGlobal.config.mcpServers, name)) {
-      provenance.set(name, roamGlobal.path);
+      const machineSource = roamGlobal.provenance.get(name);
+      if (machineSource !== undefined) {
+        provenance.set(name, machineSource.path);
+      }
     }
   }
   return filterManagedConfig(

@@ -371,6 +371,7 @@ export interface MergeConfigLayersOptions {
   readonly cwd?: string;
   readonly loadOptions?: LoadMcpConfigOptions;
   readonly baseConfig?: McpConfig;
+  readonly baseConfigProvenance?: ReadonlyMap<string, ServerProvenance>;
   readonly sourceFilter?: (source: ConfigSourceSpec) => boolean;
   readonly includeHostDiscovery?: boolean;
   readonly pruneOrphans?: boolean;
@@ -400,6 +401,18 @@ function createLayerAccumulation(input: {
     : { mcpServers: {} };
   const collectProvenance = options.collectProvenance === true;
   const pruneOrphans = options.pruneOrphans !== false;
+  const serverPaths = new Map<string, string>();
+  if (options.baseConfigProvenance !== undefined) {
+    for (const [name, entry] of Object.entries(initialConfig.mcpServers)) {
+      if (!hasConfiguredTransport(entry)) {
+        continue;
+      }
+      const sourcePath = options.baseConfigProvenance.get(name)?.path;
+      if (sourcePath !== undefined) {
+        serverPaths.set(name, sourcePath);
+      }
+    }
+  }
   const { writePath } = getPiGlobalWriteTarget(options.overridePath, cwd);
   const importVerb = collectProvenance && !pruneOrphans ? "inspect imported" : "import";
   return {
@@ -416,7 +429,7 @@ function createLayerAccumulation(input: {
     pruneOrphans,
     collectProvenance,
     cache,
-    serverPaths: new Map(),
+    serverPaths,
     readImport: (kind) =>
       cache.readImport(kind, `Failed to ${importVerb} MCP config from ${kind}:`),
   };
