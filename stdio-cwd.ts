@@ -1,4 +1,5 @@
 import { basename, isAbsolute } from "node:path";
+import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import type { ServerEntry } from "./types.ts";
 import { interpolateSecretExpression, isCommandSecret, resolveConfigPath } from "./utils.ts";
 
@@ -242,4 +243,23 @@ export function hasCwdSafeSshArgs(args: readonly string[], env?: ServerEntry["en
   }
   // A jump host can inherit SSH_AUTH_SOCK before the destination's IdentityAgent takes effect.
   return isCwdSafeDefaultAgent(options);
+}
+
+function isCwdIndependentSshServer(definition: ServerEntry): boolean {
+  return (
+    isGlobalServerDefinition(definition) &&
+    typeof definition.command === "string" &&
+    isSshBinary(definition.command) &&
+    hasCwdSafeSshArgs(definition.args ?? [], definition.env)
+  );
+}
+
+export function isCwdSensitiveStdioServer(definition: ServerEntry): boolean {
+  if (typeof definition.command !== "string" || definition.command === "") {
+    return false;
+  }
+  if (definition.cwd !== undefined && definition.cwd !== "") {
+    return !isAbsoluteLocalPath(definition.cwd);
+  }
+  return !isCwdIndependentSshServer(definition);
 }

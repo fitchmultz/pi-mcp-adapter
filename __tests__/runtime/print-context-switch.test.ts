@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -129,6 +129,7 @@ interface PrintFixturePaths {
 async function openFrozenPrintHost(input: {
   readonly server: (paths: PrintFixturePaths) => ServerEntry;
   readonly extraServers?: McpConfig["mcpServers"];
+  readonly cacheSymlinkIntoLaunchDir?: boolean;
 }) {
   const root = await mkdtemp(join(tmpdir(), "pi-mcp-print-switch-"));
   roots.push(root);
@@ -147,6 +148,36 @@ async function openFrozenPrintHost(input: {
     cachePath: join(adapterDir, "mcp-cache.json"),
   };
   const docs = input.server(paths);
+  const cachePayload = JSON.stringify({
+    version: 2,
+    servers: {
+      docs: {
+        configHash: computeServerHash(docs, docs.cwd ?? projectDir),
+        cachedAt: Date.now(),
+        instructions: "Server instructions.",
+        tools: [
+          {
+            name: "echo",
+            description: "Echo a message back",
+            inputSchema: {
+              type: "object",
+              properties: { text: { type: "string" } },
+              required: ["text"],
+            },
+          },
+        ],
+        resources: [],
+      },
+    },
+  });
+  const cacheWrite =
+    input.cacheSymlinkIntoLaunchDir === true
+      ? (async () => {
+          const launchCachePath = join(launchDir, "mcp-cache.json");
+          await writeFile(launchCachePath, cachePayload);
+          symlinkSync(launchCachePath, paths.cachePath);
+        })()
+      : writeFile(paths.cachePath, cachePayload);
   await Promise.all([
     writeFile(
       paths.configPath,
@@ -159,31 +190,7 @@ async function openFrozenPrintHost(input: {
         },
       }),
     ),
-    writeFile(
-      paths.cachePath,
-      JSON.stringify({
-        version: 2,
-        servers: {
-          docs: {
-            configHash: computeServerHash(docs, docs.cwd ?? projectDir),
-            cachedAt: Date.now(),
-            instructions: "Server instructions.",
-            tools: [
-              {
-                name: "echo",
-                description: "Echo a message back",
-                inputSchema: {
-                  type: "object",
-                  properties: { text: { type: "string" } },
-                  required: ["text"],
-                },
-              },
-            ],
-            resources: [],
-          },
-        },
-      }),
-    ),
+    cacheWrite,
   ]);
   const host = await openPrintHost({
     root,
@@ -311,6 +318,63 @@ describe("deferred print context switches", () => {
       server: () => ({
         command: process.execPath,
         args: [resolve("__tests__/fixtures/output-server.mjs")],
+        lifecycle: "lazy",
+      }),
+    });
+    try {
+      const first = (await host.beforeAgentStart()).systemPromptOptions.sections[
+        MCP_SERVERS_SECTION
+      ];
+      expect(first).toContain("- docs");
+      expect(first).not.toContain("Server instructions.");
+      host.setCwd(host.projectDir);
+      await host.toolSearch();
+      const second = (await host.beforeAgentStart()).systemPromptOptions.sections[
+        MCP_SERVERS_SECTION
+      ];
+      expect(second).not.toBe(first);
+      expect(second).toContain("Server instructions.");
+      expect(host.errors).toEqual([]);
+    } finally {
+      await host.dispose();
+    }
+  }, 20_000);
+
+  it("drops the frozen prompt section when a stdio server has relative cwd on cwd change", async () => {
+    const host = await openFrozenPrintHost({
+      server: () => ({
+        command: process.execPath,
+        args: [resolve("__tests__/fixtures/output-server.mjs")],
+        cwd: ".",
+        lifecycle: "lazy",
+      }),
+    });
+    try {
+      const first = (await host.beforeAgentStart()).systemPromptOptions.sections[
+        MCP_SERVERS_SECTION
+      ];
+      expect(first).toContain("- docs");
+      expect(first).not.toContain("Server instructions.");
+      host.setCwd(host.projectDir);
+      await host.toolSearch();
+      const second = (await host.beforeAgentStart()).systemPromptOptions.sections[
+        MCP_SERVERS_SECTION
+      ];
+      expect(second).not.toBe(first);
+      expect(second).toContain("Server instructions.");
+      expect(host.errors).toEqual([]);
+    } finally {
+      await host.dispose();
+    }
+  }, 20_000);
+
+  it("drops the frozen prompt section when symlinked cache eligibility flips on trusted cwd switch", async () => {
+    const host = await openFrozenPrintHost({
+      cacheSymlinkIntoLaunchDir: true,
+      server: ({ launchDir }) => ({
+        command: process.execPath,
+        args: [resolve("__tests__/fixtures/output-server.mjs")],
+        cwd: launchDir,
         lifecycle: "lazy",
       }),
     });

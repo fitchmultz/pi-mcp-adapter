@@ -14,6 +14,7 @@ import { isPiRuntimeActive, withResolvedExecutionCwd } from "./host-contract.ts"
 import { writeTerminalError } from "./logger.ts";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import { isPathInsideProject } from "./config-paths.ts";
+import { isCwdSensitiveStdioServer } from "./stdio-cwd.ts";
 import type { McpServersPromptState } from "./mcp-servers-prompt.ts";
 import {
   applyMcpServersSection,
@@ -213,10 +214,10 @@ function serverKeepsFrozenPrompt(
   ) {
     return false;
   }
-  if (!cwdChanged || isServerDisabled(definition) || definition.cwd !== undefined) {
+  if (!cwdChanged || isServerDisabled(definition)) {
     return true;
   }
-  return typeof definition.command !== "string" || definition.command === "";
+  return !isCwdSensitiveStdioServer(definition);
 }
 
 function canKeepFrozenPrompt(
