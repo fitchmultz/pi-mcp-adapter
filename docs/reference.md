@@ -12,9 +12,9 @@ For installation and a first task, start with the [README](../README.md). This g
 
 ## Requirements
 
-Use Pi 1.9.0 or later and Node.js `>=24.22.3 <25 || >=26.13.1`. macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is supported on a best-effort basis and is not tested in CI. If you encounter a Windows issue, please [file an issue](https://github.com/fitchmultz/pi-mcp-adapter/issues) or open a PR.
+Use Pi 1.9.0 or later and Node.js `>=26.13.1`. macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is supported on a best-effort basis and is not tested in CI. If you encounter a Windows issue, please [file an issue](https://github.com/fitchmultz/pi-mcp-adapter/issues) or open a PR.
 
-Cache, config and onboarding writes and persistent OAuth credential operations use Node's built-in [`node:sqlite`](https://nodejs.org/docs/latest-v24.x/api/sqlite.html) module for cross-process locking. This module is experimental in Node 24 and may emit an experimental warning on first use. These operations require it to be enabled, without `--no-experimental-sqlite`.
+Cache, config and onboarding writes and persistent OAuth credential operations use Node's built-in [`node:sqlite`](https://nodejs.org/docs/latest-v26.x/api/sqlite.html) module for cross-process locking. It is a release candidate in Node 26. These operations require it to be enabled, without `--no-experimental-sqlite`.
 
 Credential readers share locks with other readers; writers exclude readers and other writers. Contended credential locks wait up to 2.5 seconds asynchronously on the SQLite lock before failing closed with a busy-storage message; cache, config, and onboarding locks fail immediately when busy. A busy cache logs a not-saved warning without aborting server startup or binary resolution. Pending metadata stays with the adapter state for the next normal save opportunity. Other cache I/O errors still propagate.
 
