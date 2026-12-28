@@ -478,15 +478,15 @@ const actions = [
   ["reconnect", "command", "Connected MCP server", "Connecting MCP server", "Work"],
   ["auth-start", "tool", "Signed in to MCP server", "Signing in to MCP server", "Work"],
   ["auth-complete", "tool", "Signed in to MCP server", "Signing in to MCP server", "Work"],
-  ["list_mcp_resources", "read", "Listed MCP resources", "Listing MCP resources", "Work"],
+  ["mcp_list_resources", "read", "Listed MCP resources", "Listing MCP resources", "Work"],
   [
-    "list_mcp_resource_templates",
+    "mcp_list_resource_templates",
     "read",
     "Listed MCP resource templates",
     "Listing MCP resource templates",
     "Work",
   ],
-  ["read_mcp_resource", "read", "Read MCP resource", "Reading MCP resource", "doc://invoice"],
+  ["mcp_read_resource", "read", "Read MCP resource", "Reading MCP resource", "doc://invoice"],
 ] as const;
 
 function toolCall(name: string, action: string): ToolCall {
@@ -514,11 +514,26 @@ function toolCall(name: string, action: string): ToolCall {
 }
 
 describe("MCP transcript", () => {
+  it("leaves pi.mcp's cards unclaimed and labels failed adapter reads", () => {
+    expect(Object.keys(toolCards).sort()).toEqual([
+      "mcp",
+      "mcp_list_resource_templates",
+      "mcp_list_resources",
+      "mcp_read_resource",
+    ]);
+    const failure = toolCards.mcp_read_resource.failure?.({
+      ...toolCall("mcp_read_resource", "read"),
+      status: "error",
+    });
+    assert(failure);
+    expect(messages.render(failure)).toBe("Couldn't read MCP resource");
+  });
+
   it.each(actions)("labels %s in every state", (action, kind, past, present, object) => {
     const name =
-      action === "read_mcp_resource" ||
-      action === "list_mcp_resources" ||
-      action === "list_mcp_resource_templates"
+      action === "mcp_read_resource" ||
+      action === "mcp_list_resources" ||
+      action === "mcp_list_resource_templates"
         ? action
         : "mcp";
     const card = toolCards[name];

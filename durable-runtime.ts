@@ -800,8 +800,9 @@ export class DurableMcpRuntime
   }
 
   private async runStartup(gen: number, context?: DurableContext): Promise<void> {
-    this.baseLifecycle.startHealthChecks(this.generationAbort.signal);
     const signal = combineAbortSignals(this.owner.signal, context?.abortSignal);
+    throwIfAborted(signal);
+    this.baseLifecycle.startHealthChecks(this.generationAbort.signal);
     if (
       this.activeEnv !== undefined &&
       this.options.config === undefined &&

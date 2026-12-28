@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setImmediate } from "node:timers/promises";
 import { once } from "node:events";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { OAuthRecoveryHttp } from "../fixtures/oauth-recovery-http.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -23,9 +23,12 @@ import {
 } from "@earendil-works/pi-durable";
 import { namespacesOf } from "@earendil-works/pi-durable/codemode";
 import { asObjectRecord } from "../../mcp-output-values.ts";
+import { McpServerManager } from "../../server-manager.ts";
+import { Coexistence } from "../../roam/coexistence.ts";
 import { z } from "zod";
 import {
   createDurableMcpAdapter,
+  hasAdapterSpecificServerConfig,
   type DurableContext,
   type DurableExecutionEnv,
   type DurableExtension,
@@ -158,7 +161,9 @@ async function buildHttpMcpResult(
     "resources/list": {
       resources: options.resources ?? [{ uri: `mem://${label}/doc`, name: label }],
     },
-    "resources/templates/list": { resourceTemplates: [] },
+    "resources/templates/list": {
+      resourceTemplates: [{ uriTemplate: `mem://${label}/{id}`, name: label }],
+    },
     "resources/read": { contents: [{ uri, text: `resource:${label}:${String(uri)}` }] },
     "prompts/list": { prompts: options.prompts ?? [{ name: "summary" }] },
     "prompts/get": { messages: [{ role: "user", content: prompt }] },
@@ -554,6 +559,74 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(busyEvents.at(-1)).toBe(0);
   });
 
+  it("keeps both owners' resource tools callable in one partial-coexistence registry", async () => {
+    const native = await startHttpMcpServer({ serverLabel: "native" });
+    const custom = await startHttpMcpServer({ serverLabel: "custom" });
+    const ownership = new Coexistence(hasAdapterSpecificServerConfig);
+    ownership.ownership = {
+      active: true,
+      machineFile: false,
+      projectFile: false,
+      servers: [
+        { thing: "docs", name: "native", alias: "native", transport: { kind: "http", ...native } },
+      ],
+    };
+    const registry = createRegistry<DurableToolRegistration>();
+    const adapter = trackAdapter({
+      registry,
+      shouldManageServer: ownership.shouldManageServer,
+      config: { mcpServers: { native, custom: { ...custom, lifecycle: "eager", auth: false } } },
+    });
+    await adapter.start();
+    expect(adapter.status().servers.map(({ name }) => name)).toEqual(["custom"]);
+
+    const manager = new McpServerManager();
+    onTestFinished(() => manager.closeAll());
+    const { client } = await manager.connect("native", native);
+    const result = (value: unknown) => ({
+      output: [{ type: "text" as const, text: JSON.stringify(value) }],
+    });
+    registry.install({
+      name: "pi.mcp",
+      tools: [
+        {
+          name: "list_mcp_resources",
+          description: "List native resources",
+          parameters: { type: "object" },
+          execute: async () => result(await client.listResources()),
+        },
+        {
+          name: "read_mcp_resource",
+          description: "Read a native resource",
+          parameters: { type: "object", properties: { uri: { type: "string" } } },
+          execute: async (args) =>
+            result(await client.readResource(z.object({ uri: z.string() }).parse(args))),
+        },
+      ],
+    });
+    const tools = registry
+      .snapshot()
+      .tools()
+      .map(({ tool }) => tool);
+    expect(new Set(tools.map(({ name }) => name)).size).toBe(tools.length);
+    const run = async (name: string, args = {}) => {
+      const tool = findTool({ name: "registry", tools }, name);
+      return textOf(await tool.execute(args, makeToolApi(), BACKGROUND_CONTEXT));
+    };
+    expect(await run("list_mcp_resources")).toContain("mem://native/doc");
+    expect(await run("read_mcp_resource", { uri: "mem://native/doc" })).toContain(
+      "resource:native:mem://native/doc",
+    );
+    const read = { server: "custom", uri: "mem://custom/doc" };
+    expect(await run("mcp_list_resources")).toContain(read.uri);
+    expect(await run("mcp_list_resource_templates")).toContain("mem://custom/{id}");
+    expect(await run("mcp_read_resource", read)).toContain("resource:custom:mem://custom/doc");
+    expect(await run("mcp", { action: "list-resources" })).toContain(read.uri);
+    expect(await run("mcp", { action: "read-resource", ...read })).toContain(
+      "resource:custom:mem://custom/doc",
+    );
+  });
+
   it("supports real stdio MCP servers with structuredOutput validation and resolveServerNamespace", async () => {
     const dir = await makeTempDir("durable-stdio-");
     const adapter = trackAdapter({
@@ -819,17 +892,19 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
         );
       },
     };
-    const startContext: DurableContext = BACKGROUND_CONTEXT;
     const remoteAdapter = trackAdapter({
       env: remoteEnv,
       projectTrusted: true,
     });
 
-    await remoteAdapter.start(startContext);
-    expect(observedContexts.includes(startContext)).toBe(true);
+    await remoteAdapter.start(BACKGROUND_CONTEXT);
+    const signal = observedContexts[0]?.abortSignal;
+    expect(signal?.aborted).toBe(false);
     const remoteTool = findTool(remoteAdapter.extension, "mcp__remote_only__whoami");
-    const remoteRes = await remoteTool.execute({}, makeToolApi(remoteEnv), startContext);
+    const remoteRes = await remoteTool.execute({}, makeToolApi(remoteEnv), BACKGROUND_CONTEXT);
     expect(remoteRes.structuredOutput).toEqual({ label: "remote-box", account: "none" });
+    await remoteAdapter.close();
+    expect(signal?.aborted).toBe(true);
   });
 
   it("enforces generation fencing on close and exposes redacted failure errors on serverInfo", async () => {

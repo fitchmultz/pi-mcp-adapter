@@ -3,7 +3,7 @@ import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { readFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { Stream } from "node:stream";
 import type { Transport } from "@modelcontextprotocol/client";
 import type { McpTransportFactoryHooks } from "./connection-factory.ts";
@@ -13,6 +13,7 @@ import type { ServerConnection } from "./server-connection.ts";
 import type { ServerDefinition } from "./types.ts";
 import { classifyNpxCommand, parseInvocation } from "./npx-invocation.ts";
 import {
+  interpolateEnvVars,
   interpolateSecretExpression,
   isCommandSecret,
   resolveConfigPath,
@@ -334,7 +335,11 @@ export function stdioWorkingDirectory(
   definition: ServerDefinition,
   defaultCwd: string | undefined,
 ): string | undefined {
-  return resolveConfigPath(definition.cwd) ?? defaultCwd;
+  const cwd = resolveConfigPath(definition.cwd);
+  if (cwd === undefined || cwd === "") {
+    return defaultCwd;
+  }
+  return isAbsolute(cwd) || defaultCwd === undefined ? cwd : resolve(defaultCwd, cwd);
 }
 
 function isFreshMcpRemoteAccessToken(raw: unknown): boolean {
@@ -639,7 +644,14 @@ interface StdioConnectionOptions {
 
 async function prepareStdioLaunch(definition: ServerDefinition, options: StdioConnectionOptions) {
   throwIfAborted(options.signal);
-  const cwd = stdioWorkingDirectory(definition, options.defaultCwd);
+  // Transport hooks resolve home directories on the machine that runs the server.
+  let cwd = options.defaultCwd;
+  if (!options.createStdioTransport) {
+    cwd = stdioWorkingDirectory(definition, options.defaultCwd);
+  } else if (definition.cwd !== undefined) {
+    const configured = interpolateEnvVars(definition.cwd);
+    cwd = configured === "" ? options.defaultCwd : configured;
+  }
   const envOverrides = await resolveCommandSecretsRecord(
     definition.env,
     (key) => `MCP server "${options.name}" stdio env "${key}"`,

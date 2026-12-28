@@ -837,7 +837,7 @@ function buildGatewayTool(host: DurableToolRuntimeHost): DurableToolRegistration
 function buildResourceTools(host: DurableToolRuntimeHost): DurableToolRegistration[] {
   return [
     {
-      name: "list_mcp_resources",
+      name: "mcp_list_resources",
       description: "List available resources from configured MCP servers.",
       parameters: LIST_RESOURCES_PARAMETERS,
       replay: "safe",
@@ -852,7 +852,7 @@ function buildResourceTools(host: DurableToolRuntimeHost): DurableToolRegistrati
       },
     },
     {
-      name: "list_mcp_resource_templates",
+      name: "mcp_list_resource_templates",
       description: "List available resource URI templates from configured MCP servers.",
       parameters: LIST_RESOURCES_PARAMETERS,
       replay: "safe",
@@ -867,7 +867,7 @@ function buildResourceTools(host: DurableToolRuntimeHost): DurableToolRegistrati
       },
     },
     {
-      name: "read_mcp_resource",
+      name: "mcp_read_resource",
       description: "Read a resource by URI from a configured MCP server.",
       parameters: READ_RESOURCE_PARAMETERS,
       replay: "unsafe",
