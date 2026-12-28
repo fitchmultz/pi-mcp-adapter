@@ -21,6 +21,7 @@ import {
   type ExecutionEnv,
   type Extension,
   NodeExecutionEnv,
+  withChordHost,
   WorkerBusy,
   WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -197,6 +198,7 @@ async function currentTarget(
 function machineHooks(
   bridges: Bridges,
   framing: Framing,
+  lifetime: Context,
 ): NonNullable<DurableMcpAdapterOptions["resolveTransportHooks"]> {
   return (target) => {
     if (!bridges.sawHarness && target.env === undefined) {
@@ -213,8 +215,13 @@ function machineHooks(
     }
     const { starter, fetcher } = bridges.machines;
     return {
-      fetch: createMachineFetch(fetcher.value, environment),
-      createStdioTransport: createMachineStdioTransport(starter.value, environment, framing),
+      fetch: createMachineFetch(fetcher.value, environment, lifetime),
+      createStdioTransport: createMachineStdioTransport(
+        starter.value,
+        environment,
+        framing,
+        lifetime,
+      ),
     };
   };
 }
@@ -305,7 +312,8 @@ export default defineFacet((host) => {
       if (runtime.ending) {
         return;
       }
-      const { context, cancel } = withCancel(ctx);
+      // SSH resolves the target through Chord on every environment, process, and fetch.
+      const { context, cancel } = withCancel(withChordHost(runtime.host, ctx));
       const { adapter, framing } = loadAdapter();
       const ownership = new Coexistence(adapter.hasAdapterSpecificServerConfig);
       const localEnvId = new NodeExecutionEnv({ cwd: runtime.dir }).id;
@@ -333,7 +341,7 @@ export default defineFacet((host) => {
         markDirectForRoam: true,
         shouldManageServer: ownership.shouldManageServer,
         resolveServerNamespace: ownership.resolveServerNamespace,
-        resolveTransportHooks: machineHooks(bridges, framing),
+        resolveTransportHooks: machineHooks(bridges, framing, context),
         readEnvTextFile: async ({ env, path, signal }) => {
           const open = bridges.harness?.value;
           if (!open) {
