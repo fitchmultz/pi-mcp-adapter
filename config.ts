@@ -17,6 +17,7 @@ export {
   getProjectConfigPath,
   getProjectNativePiConfigPath,
   getProjectPiConfigPath,
+  isMetadataCacheEnabled,
   isPathInsideProject,
 } from "./config-paths.ts";
 

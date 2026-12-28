@@ -3,11 +3,17 @@ import type {
   BeforeAgentStartEvent,
   ExtensionAPI,
   ExtensionContext,
+  InputEvent,
+  InputEventResult,
   SessionEntry,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { resolveRawHostConfig, type ResolvedHostConfig } from "./host-config-resolve.ts";
-import { isPiRuntimeActive } from "./host-contract.ts";
+import { isPiRuntimeActive, withResolvedExecutionCwd } from "./host-contract.ts";
+import { writeTerminalError } from "./logger.ts";
+import { isGlobalServerDefinition } from "./config-server-scope.ts";
+import { isMetadataCacheEnabled } from "./config-paths.ts";
+import { isCwdSensitiveStdioServer } from "./stdio-cwd.ts";
 import type { McpServersPromptState } from "./mcp-servers-prompt.ts";
 import {
   applyMcpServersSection,
@@ -35,6 +41,8 @@ import {
   type McpConfig,
   type ServerEntry,
 } from "./types.ts";
+import { isAbortError, isSessionCancellation } from "./runtime-owner.ts";
+import { formatTerminalError } from "./utils.ts";
 
 const EMPTY_INSTRUCTIONS: ReadonlyMap<string, string> = new Map();
 
@@ -168,7 +176,14 @@ interface PrintDeferredHost {
   readonly sessionConfig: McpConfig | undefined;
   readonly envRaw: string | undefined;
   readonly envDirectToolOverride: string[] | undefined;
-  readonly isCurrentStart: (generation: number) => boolean;
+  readonly currentGeneration: () => number;
+  readonly isActiveHost: (sessionManager: ExtensionContext["sessionManager"]) => boolean;
+  readonly transformPromptCommand: (
+    commandName: string,
+    args: string,
+    ctx: ExtensionContext,
+    images: InputEvent["images"],
+  ) => Promise<Exclude<InputEventResult, { action: "continue" }> | undefined>;
   readonly shutdown: () => Promise<void>;
   readonly applyDeferred: (ctx: ExtensionContext, resolved: ResolvedHostConfig) => void;
   readonly hydrate: (
@@ -182,6 +197,53 @@ function sameContext(ctx: ExtensionContext, resolved: PrintDeferredState): boole
   return ctx.cwd === resolved.cwd && ctx.isProjectTrusted() === resolved.trusted;
 }
 
+function serverKeepsFrozenPrompt(
+  definition: McpConfig["mcpServers"][string],
+  previousDefinition: McpConfig["mcpServers"][string] | undefined,
+  cwdChanged: boolean,
+): boolean {
+  if (
+    previousDefinition === undefined ||
+    isGlobalServerDefinition(definition) !== isGlobalServerDefinition(previousDefinition)
+  ) {
+    return false;
+  }
+  if (!cwdChanged || isServerDisabled(definition)) {
+    return true;
+  }
+  return !isCwdSensitiveStdioServer(definition);
+}
+
+function canKeepFrozenPrompt(
+  previous: PrintDeferredState,
+  ctx: ExtensionContext,
+  next: ResolvedHostConfig,
+): boolean {
+  if (previous.frozenSnapshot === undefined || next.config.settings?.freezeDirectTools !== true) {
+    return false;
+  }
+  const cacheEligibilityChanged =
+    !sameContext(ctx, previous) &&
+    isMetadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted()) !==
+      isMetadataCacheEnabled(previous.cwd, previous.trusted);
+  if (
+    cacheEligibilityChanged ||
+    next.configPath !== previous.resolved.configPath ||
+    !isDeepStrictEqual(next.config, previous.resolved.config)
+  ) {
+    return false;
+  }
+  const cwdChanged = ctx.cwd !== previous.cwd;
+  for (const [name, definition] of Object.entries(next.config.mcpServers)) {
+    if (
+      !serverKeepsFrozenPrompt(definition, previous.resolved.config.mcpServers[name], cwdChanged)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export class PrintDeferredController {
   private readonly host: PrintDeferredHost;
   private readonly settled = new Set<string>();
@@ -190,6 +252,7 @@ export class PrintDeferredController {
 
   constructor(host: PrintDeferredHost) {
     this.host = host;
+    host.pi.on("input", (event, ctx) => this.handleInput(event, ctx));
   }
 
   get active(): boolean {
@@ -243,6 +306,8 @@ export class PrintDeferredController {
       current.ctx = ctx;
       return current;
     }
+    const frozenSnapshot =
+      current && canKeepFrozenPrompt(current, ctx, resolved) ? current.frozenSnapshot : undefined;
     this.state = {
       ctx,
       cwd: ctx.cwd,
@@ -250,6 +315,7 @@ export class PrintDeferredController {
       resolved,
       generation,
       needs: printDiscovererNeeds(resolved.config),
+      ...(frozenSnapshot !== undefined ? { frozenSnapshot } : {}),
     };
     this.host.applyDeferred(ctx, resolved);
     return this.state;
@@ -260,7 +326,7 @@ export class PrintDeferredController {
     generation: number,
     sessionStartEvent?: SessionStartEvent,
   ): Promise<ResolvedHostConfig | undefined> {
-    if (!this.host.isCurrentStart(generation)) {
+    if (generation !== this.host.currentGeneration()) {
       return;
     }
     if (!isPiRuntimeActive(this.host.pi)) {
@@ -317,11 +383,82 @@ export class PrintDeferredController {
     return pending;
   }
 
+  async handleInput(
+    event: InputEvent,
+    ctx: ExtensionContext,
+  ): Promise<InputEventResult | undefined> {
+    if (
+      ctx.mode !== "print" ||
+      event.source !== "interactive" ||
+      !this.host.isActiveHost(ctx.sessionManager) ||
+      !event.text.startsWith("/mcp__")
+    ) {
+      return undefined;
+    }
+    const resolvedCtx = withResolvedExecutionCwd(this.host.pi, ctx);
+    const generation = this.state?.generation ?? this.host.currentGeneration();
+    try {
+      if (this.state !== null) {
+        await this.ensureHydrated(resolvedCtx);
+        if (!this.isCurrentInput(generation, resolvedCtx)) {
+          return { action: "handled" };
+        }
+      }
+      const spaceIndex = event.text.indexOf(" ");
+      const commandName = spaceIndex === -1 ? event.text.slice(1) : event.text.slice(1, spaceIndex);
+      const args = spaceIndex === -1 ? "" : event.text.slice(spaceIndex + 1);
+      const transformed = await this.host.transformPromptCommand(
+        commandName,
+        args,
+        resolvedCtx,
+        event.images,
+      );
+      return this.isCurrentInput(generation, ctx) ? transformed : { action: "handled" };
+    } catch (error) {
+      if (this.shouldReportInputError(error, generation, ctx)) {
+        writeTerminalError(formatTerminalError(error));
+      }
+      return { action: "handled" };
+    }
+  }
+
+  private isCurrentInput(generation: number, ctx: ExtensionContext): boolean {
+    if (generation !== this.host.currentGeneration()) {
+      return false;
+    }
+    try {
+      return this.host.isActiveHost(ctx.sessionManager);
+    } catch {
+      return false;
+    }
+  }
+
+  private shouldReportInputError(
+    error: unknown,
+    generation: number,
+    ctx: ExtensionContext,
+  ): boolean {
+    if (!this.isCurrentInput(generation, ctx)) {
+      return false;
+    }
+    try {
+      const signal = ctx.signal;
+      return !(
+        signal?.aborted === true ||
+        isAbortError(error, signal) ||
+        isSessionCancellation(error)
+      );
+    } catch {
+      return false;
+    }
+  }
+
   private async hydrate(current: PrintDeferredState, target: ExtensionContext): Promise<void> {
-    const resolved = sameContext(target, current) ? current.resolved : undefined;
+    const resolved = sameContext(target, current) ? current.resolved : this.resolve(target);
+    const keepFrozen = canKeepFrozenPrompt(current, target, resolved);
     const prompt = await this.host.hydrate(target, current.generation, resolved);
-    if (this.state === current && this.host.isCurrentStart(current.generation)) {
-      if (resolved && current.frozenSnapshot) {
+    if (this.state === current && current.generation === this.host.currentGeneration()) {
+      if (keepFrozen && current.frozenSnapshot) {
         prompt?.freezeSection(current.frozenSnapshot.section);
       }
       this.state = null;

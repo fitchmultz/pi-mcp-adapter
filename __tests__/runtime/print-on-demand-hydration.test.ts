@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type Model,
+} from "@earendil-works/pi-ai";
 import {
   type ExtensionAPI,
   createAgentSession,
@@ -26,6 +31,20 @@ import type { McpConfig, ServerCacheEntry } from "../../types.ts";
 
 const execFileAsync = promisify(execFile);
 const roots: string[] = [];
+const ONE_PIXEL_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const fixtureModel: Model<"openai-completions"> = {
+  id: "fixture",
+  name: "fixture",
+  api: "openai-completions",
+  provider: "fixture",
+  baseUrl: "http://127.0.0.1:1",
+  reasoning: false,
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 100_000,
+  maxTokens: 1_000,
+};
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -39,6 +58,7 @@ const idleProbeSchema = z.object({
   activeTools: z.array(z.string()),
   callableTools: z.array(z.string()),
   mcpServersSection: z.string(),
+  inputResults: z.array(z.string()),
   errors: z.array(z.string()),
 });
 
@@ -49,6 +69,7 @@ async function createPrintWorkspace(options?: {
   lifecycle?: "lazy" | "eager" | "keep-alive";
   freezeDirectTools?: boolean;
   toolExposure?: Record<string, "direct" | "deferred" | "codemode" | "hidden">;
+  prompts?: boolean;
 }) {
   const root = await mkdtemp(join(tmpdir(), "pi-mcp-print-hydrate-"));
   roots.push(root);
@@ -57,7 +78,11 @@ async function createPrintWorkspace(options?: {
   const projectDir = join(root, "project");
   await Promise.all([mkdir(adapterDir, { recursive: true }), mkdir(projectDir)]);
 
-  const fixtureScript = resolve("__tests__/fixtures/output-server.mjs");
+  const fixtureScript = resolve(
+    options?.prompts === true
+      ? "__tests__/fixtures/prompts-server.mjs"
+      : "__tests__/fixtures/output-server.mjs",
+  );
   const demoDef = {
     command: process.execPath,
     args: [fixtureScript],
@@ -81,21 +106,38 @@ async function createPrintWorkspace(options?: {
       demo: {
         configHash: computeServerHash(demoDef, projectDir),
         cachedAt: Date.now(),
-        tools: [
-          { name: "lookup", inputSchema: { type: "object", properties: {} } },
-          {
-            name: "echo",
-            description: "Echo a message back",
-            inputSchema: {
-              type: "object",
-              properties: {
-                text: { type: "string" },
-                ...(options?.demoted === true ? { $invalid: { type: "string" } } : {}),
-              },
-              required: ["text"],
-            },
-          },
-        ],
+        tools:
+          options?.prompts === true
+            ? [{ name: "noop", inputSchema: { type: "object", properties: {} } }]
+            : [
+                { name: "lookup", inputSchema: { type: "object", properties: {} } },
+                {
+                  name: "echo",
+                  description: "Echo a message back",
+                  inputSchema: {
+                    type: "object",
+                    properties: {
+                      text: { type: "string" },
+                      ...(options?.demoted === true ? { $invalid: { type: "string" } } : {}),
+                    },
+                    required: ["text"],
+                  },
+                },
+              ],
+        ...(options?.prompts === true
+          ? {
+              prompts: [
+                {
+                  name: "brief",
+                  description: "Daily brief on a topic",
+                  arguments: [
+                    { name: "topic", description: "Topic to summarize", required: true },
+                    { name: "date", description: "Optional ISO date", required: false },
+                  ],
+                },
+              ],
+            }
+          : {}),
         resources: [],
       },
     },
@@ -109,9 +151,17 @@ async function createPrintWorkspace(options?: {
   return { root, agentDir, projectDir, configPath, config };
 }
 
-async function openPrintSession(workspace: Awaited<ReturnType<typeof createPrintWorkspace>>) {
+async function openPrintSession(
+  workspace: Awaited<ReturnType<typeof createPrintWorkspace>>,
+  options?: {
+    readonly fixtureModel?: boolean;
+    readonly slowInputMs?: number;
+    readonly handledInputLog?: string[];
+  },
+) {
   vi.stubEnv("PI_CODING_AGENT_DIR", workspace.agentDir);
   vi.stubEnv("HOME", workspace.root);
+  const slowInputMs = options?.slowInputMs;
   let api: ExtensionAPI | undefined;
   const settingsManager = SettingsManager.inMemory();
   const resourceLoader = new DefaultResourceLoader({
@@ -130,6 +180,25 @@ async function openPrintSession(workspace: Awaited<ReturnType<typeof createPrint
         api = pi;
         adapter(pi);
       },
+      ...(slowInputMs === undefined
+        ? []
+        : [
+            (pi: ExtensionAPI) => {
+              pi.on("input", async () => {
+                await delay(slowInputMs);
+              });
+            },
+          ]),
+      ...(options?.handledInputLog === undefined
+        ? []
+        : [
+            (pi: ExtensionAPI) => {
+              pi.on("input", (event) => {
+                options.handledInputLog?.push(event.text);
+                return { action: "handled" as const };
+              });
+            },
+          ]),
     ],
   });
   await resourceLoader.reload();
@@ -139,6 +208,14 @@ async function openPrintSession(workspace: Awaited<ReturnType<typeof createPrint
     modelsPath: null,
     allowModelNetwork: false,
   });
+  if (options?.fixtureModel === true) {
+    modelRuntime.registerProvider(fixtureModel.provider, {
+      baseUrl: fixtureModel.baseUrl,
+      api: fixtureModel.api,
+      apiKey: "fixture",
+      models: [fixtureModel],
+    });
+  }
   const { session } = await createAgentSession({
     cwd: workspace.projectDir,
     agentDir: workspace.agentDir,
@@ -146,11 +223,40 @@ async function openPrintSession(workspace: Awaited<ReturnType<typeof createPrint
     sessionManager: SessionManager.inMemory(workspace.projectDir),
     settingsManager,
     modelRuntime,
+    ...(options?.fixtureModel === true ? { model: fixtureModel } : {}),
     noTools: "builtin",
   });
   session.extensionRunner.setFlagValue("mcp-config", workspace.configPath);
   const errors: string[] = [];
   await session.bindExtensions({ mode: "print", onError: (error) => errors.push(error.error) });
+  if (options?.fixtureModel === true) {
+    session.agent.streamFunction = () => {
+      const message: AssistantMessage = {
+        role: "assistant",
+        api: fixtureModel.api,
+        provider: fixtureModel.provider,
+        model: fixtureModel.id,
+        timestamp: Date.now(),
+        content: [{ type: "text", text: "fixture response" }],
+        stopReason: "stop",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      };
+      const stream = createAssistantMessageEventStream();
+      setTimeout(() => {
+        stream.push({ type: "start", partial: message });
+        stream.push({ type: "done", reason: "stop", message });
+        stream.end();
+      }, 50);
+      return stream;
+    };
+  }
   await nextTurn();
   assert.ok(api);
   return {
@@ -261,6 +367,18 @@ describe("print-mode on-demand catalog hydration", () => {
         { cwd: projectDir },
       );
       await new Promise((resolveTimer) => setTimeout(resolveTimer, 80));
+      const ordinaryInput = await session.extensionRunner.emitInput(
+        "ordinary print prose /mcp__demo__brief",
+        undefined,
+        "interactive",
+        undefined,
+      );
+      const unrelatedSlash = await session.extensionRunner.emitInput(
+        "/not-an-mcp-command topic",
+        undefined,
+        "interactive",
+        undefined,
+      );
 
       const distMarker = ${JSON.stringify(distMarker)};
       const loadedDist = [...loaded]
@@ -288,6 +406,7 @@ describe("print-mode on-demand catalog hydration", () => {
         activeTools: session.getActiveToolNames().sort(),
         callableTools: session.getCallableToolNames().sort(),
         mcpServersSection: before.systemPromptOptions.sections[${JSON.stringify(MCP_SERVERS_SECTION)}] ?? "",
+        inputResults: [ordinaryInput.action, unrelatedSlash.action],
         errors,
       };
       await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
@@ -318,6 +437,7 @@ describe("print-mode on-demand catalog hydration", () => {
       expect(report.callableTools).not.toContain("mcp__demo__echo");
       expect(report.activeTools).toEqual(["mcp", "tool_search"]);
       expect(report.mcpServersSection).toContain("- demo: Demo print server");
+      expect(report.inputResults).toEqual(["continue", "continue"]);
     },
     30_000,
   );
@@ -536,6 +656,247 @@ describe("print-mode on-demand catalog hydration", () => {
       const status = await gateway.execute("turn1-gateway", { action: "status" });
       expect(status.details).not.toHaveProperty("error");
       expect(h.session.getCallableToolNames()).toContain("mcp__demo__echo");
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("executes a cached lazy MCP prompt command on first print input", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true });
+    const h = await openPrintSession(workspace, { fixtureModel: true });
+    try {
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(
+        false,
+      );
+      await h.session.prompt("/mcp__demo__brief mcp");
+      expect(h.session.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "fixture response" }],
+      });
+      expect(h.session.messages).toContainEqual(
+        expect.objectContaining({
+          role: "user",
+          content: [{ type: "text", text: "Give me the brief on mcp for today." }],
+        }),
+      );
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("executes a known MCP prompt immediately after an unknown MCP prompt hydrates in print mode", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true });
+    const h = await openPrintSession(workspace, { fixtureModel: true });
+    try {
+      await h.session.prompt("/mcp__demo__unknown x");
+      expect(h.session.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "fixture response" }],
+      });
+
+      const assistantCountBefore = h.session.messages.filter(
+        (message) => message.role === "assistant",
+      ).length;
+      await h.session.prompt("/mcp__demo__brief second");
+      const assistantMessages = h.session.messages.filter(
+        (message) => message.role === "assistant",
+      );
+      expect(assistantMessages).toHaveLength(assistantCountBefore + 1);
+      expect(assistantMessages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "fixture response" }],
+      });
+      expect(h.session.messages).toContainEqual(
+        expect.objectContaining({
+          role: "user",
+          content: [{ type: "text", text: "Give me the brief on second for today." }],
+        }),
+      );
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(
+        false,
+      );
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("transforms MCP prompts in an eager print session without registering slash commands", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true, lifecycle: "eager" });
+    const h = await openPrintSession(workspace, { fixtureModel: true });
+    try {
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(
+        false,
+      );
+      await h.session.prompt("/mcp__demo__brief mcp", {
+        images: [{ type: "image", data: ONE_PIXEL_PNG, mimeType: "image/png" }],
+      });
+      const user = h.session.messages.at(-2);
+      assert.ok(user !== undefined && user.role === "user" && Array.isArray(user.content));
+      expect(
+        user.content.some(
+          (block) => block.type === "text" && block.text === "Give me the brief on mcp for today.",
+        ),
+      ).toBe(true);
+      expect(
+        user.content.some((block) => block.type === "image" && block.mimeType === "image/png"),
+      ).toBe(true);
+      expect(h.session.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "fixture response" }],
+      });
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(
+        false,
+      );
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("waits for the full assistant turn when another input handler yields", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true, lifecycle: "eager" });
+    const h = await openPrintSession(workspace, { fixtureModel: true, slowInputMs: 50 });
+    try {
+      await h.session.prompt("/mcp__demo__brief mcp");
+      expect(h.session.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "fixture response" }],
+      });
+      expect(h.session.messages).toContainEqual(
+        expect.objectContaining({
+          role: "user",
+          content: [{ type: "text", text: "Give me the brief on mcp for today." }],
+        }),
+      );
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("completes cleanly when another input handler handles an eager print prompt", async () => {
+    const handledInputs: string[] = [];
+    const workspace = await createPrintWorkspace({ prompts: true, lifecycle: "eager" });
+    const h = await openPrintSession(workspace, {
+      fixtureModel: true,
+      handledInputLog: handledInputs,
+    });
+    try {
+      await h.session.prompt("/mcp__demo__brief mcp");
+      expect(handledInputs).toEqual(["Give me the brief on mcp for today."]);
+      expect(h.session.messages).toEqual([]);
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("returns handled when the print session restarts during prompts/get", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true });
+    const marker = join(workspace.root, "prompts-get-started");
+    const release = join(workspace.root, "prompts-get-release");
+    vi.stubEnv("MCP_TEST_PROMPTS_HOLD_MARKER", marker);
+    vi.stubEnv("MCP_TEST_PROMPTS_HOLD_RELEASE", release);
+    const h = await openPrintSession(workspace, { fixtureModel: true });
+    const writeError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const prompt = h.session.prompt("/mcp__demo__brief wait");
+      await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 10_000 });
+      const restart = h.session.extensionRunner.emit({ type: "session_start", reason: "startup" });
+      writeFileSync(release, "release");
+      await Promise.all([prompt, restart]);
+      expect(h.session.messages.filter((message) => message.role === "user")).toEqual([]);
+      expect(h.session.messages.filter((message) => message.role === "assistant")).toEqual([]);
+      expect(writeError).not.toHaveBeenCalled();
+      expect(h.errors).toEqual([]);
+    } finally {
+      writeFileSync(release, "release");
+      writeError.mockRestore();
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("handles a recognized MCP prompt with missing required args without sending raw text", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true });
+    const h = await openPrintSession(workspace, { fixtureModel: true });
+    const writeError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await h.session.prompt("/mcp__demo__brief");
+      expect(h.session.messages).toEqual([]);
+      expect(writeError).toHaveBeenCalledWith(expect.stringContaining("Missing required argument"));
+      expect(h.errors).toEqual([]);
+    } finally {
+      writeError.mockRestore();
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("preserves attached images when transforming a deferred MCP prompt", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true });
+    const h = await openPrintSession(workspace, { fixtureModel: true });
+    try {
+      await h.session.prompt("/mcp__demo__brief mcp", {
+        images: [{ type: "image", data: ONE_PIXEL_PNG, mimeType: "image/png" }],
+      });
+      const user = h.session.messages.at(-2);
+      assert.ok(user !== undefined && user.role === "user" && Array.isArray(user.content));
+      expect(
+        user.content.some(
+          (block) => block.type === "text" && block.text === "Give me the brief on mcp for today.",
+        ),
+      ).toBe(true);
+      expect(
+        user.content.some((block) => block.type === "image" && block.mimeType === "image/png"),
+      ).toBe(true);
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("surfaces a recognized MCP prompt server failure in print mode without sending raw text", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true });
+    const h = await openPrintSession(workspace, { fixtureModel: true });
+    const writeError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await h.session.prompt("/mcp__demo__brief server-error");
+      expect(h.session.messages).toEqual([]);
+      expect(writeError).toHaveBeenCalledWith(
+        expect.stringContaining("Prompt backend unavailable"),
+      );
+      expect(h.errors).toEqual([]);
+    } finally {
+      writeError.mockRestore();
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("leaves ordinary print prose and unrelated slash commands for the model", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true });
+    const h = await openPrintSession(workspace, { fixtureModel: true });
+    try {
+      for (const prompt of ["ordinary prose /mcp__demo__brief", "/not-an-mcp-command topic"]) {
+        await h.session.prompt(prompt);
+        expect(h.session.messages.at(-2)).toMatchObject({
+          role: "user",
+          content: [{ type: "text", text: prompt }],
+        });
+        expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(
+          false,
+        );
+        expect(h.session.getCallableToolNames()).not.toContain("mcp__demo__noop");
+      }
+      await h.session.prompt("/mcp__demo__brief mcp", { source: "extension" });
+      expect(h.session.messages.at(-2)).toMatchObject({
+        role: "user",
+        content: [{ type: "text", text: "/mcp__demo__brief mcp" }],
+      });
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(
+        false,
+      );
       expect(h.errors).toEqual([]);
     } finally {
       await h.dispose();

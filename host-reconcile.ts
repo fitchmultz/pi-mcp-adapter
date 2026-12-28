@@ -1,4 +1,4 @@
-import { hasCwdSafeSshArgs, isAbsoluteLocalPath, isSshBinary } from "./stdio-cwd.ts";
+import { isCwdSensitiveStdioServer } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
 import { connectionFingerprint, isGlobalServerDefinition } from "./config-server-scope.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -32,24 +32,7 @@ import {
 } from "./types.ts";
 import { MAX_CONCURRENT_SERVER_CONNECTS, parallelLimit, sanitizeTerminalText } from "./utils.ts";
 
-function isCwdIndependentSshServer(definition: ServerEntry): boolean {
-  return (
-    isGlobalServerDefinition(definition) &&
-    typeof definition.command === "string" &&
-    isSshBinary(definition.command) &&
-    hasCwdSafeSshArgs(definition.args ?? [], definition.env)
-  );
-}
-
-export function isCwdSensitiveStdioServer(definition: ServerEntry): boolean {
-  if (typeof definition.command !== "string" || definition.command === "") {
-    return false;
-  }
-  if (definition.cwd !== undefined && definition.cwd !== "") {
-    return !isAbsoluteLocalPath(definition.cwd);
-  }
-  return !isCwdIndependentSshServer(definition);
-}
+export { isCwdSensitiveStdioServer };
 
 function metadataFingerprint(definition: ServerEntry): Record<string, unknown> {
   return {

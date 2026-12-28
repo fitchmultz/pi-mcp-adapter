@@ -73,5 +73,8 @@ export async function initializeMcp(
   if (!isPiRuntimeActive(pi)) {
     throw new Error("Pi runtime invalidated during MCP startup");
   }
-  return live.initializeMcp(pi, ctx, owner, { ...options, backgroundEager: true });
+  return live.initializeMcp(pi, ctx, owner, {
+    ...options,
+    backgroundEager: options.backgroundEager ?? true,
+  });
 }
