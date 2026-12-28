@@ -6,6 +6,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { protocolClientOptions } from "./config-protocol.ts";
 import type { AuthEntry } from "./mcp-auth.ts";
+import { getNativeOAuthCallbackUrl } from "./config-native-pi-oauth.ts";
 import {
   validateOAuthClientMetadataUrl,
   validateOAuthPrivateKeyJwt,
@@ -116,10 +117,6 @@ function authorizationConfiguration(oauth: OAuthConfig): McpOAuthConfig {
   if (redirectUri !== undefined) {
     config.redirectUri = redirectUri;
   }
-  const callbackUrl = configuredString(oauth.callbackUrl, "callbackUrl", true);
-  if (callbackUrl !== undefined) {
-    config.callbackUrl = callbackUrl;
-  }
   const name = configuredString(oauth.clientName, "clientName", true);
   if (name !== undefined) {
     config.clientName = name;
@@ -148,7 +145,12 @@ export function extractOAuthConfig(definition: ServerEntry): McpOAuthConfig {
   if (oauth.crossAppAccess !== undefined) {
     config.crossAppAccess = oauth.crossAppAccess;
   }
-  const result = { ...config, ...authorizationConfiguration(oauth) };
+  const nativeCallbackUrl = getNativeOAuthCallbackUrl(definition.oauth);
+  const result = {
+    ...config,
+    ...authorizationConfiguration(oauth),
+    ...(nativeCallbackUrl !== undefined ? { nativeCallbackUrl } : {}),
+  };
   validateOAuthPrivateKeyJwt(result);
   validateOAuthCrossAppAccess(result);
   return result;

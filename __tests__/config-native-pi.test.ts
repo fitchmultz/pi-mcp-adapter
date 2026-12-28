@@ -445,7 +445,7 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(config.mcpServers.remotePortlessCallback).toEqual({
       url: "https://mcp.example.com/portless",
       auth: "oauth",
-      oauth: { callbackUrl: "http://localhost/oauth/callback" },
+      oauth: {},
     });
     expect(config.mcpServers.remotePortlessFixedClient).toEqual({
       url: "https://mcp.example.com/fixed-portless",
@@ -509,9 +509,20 @@ describe("native Pi project .pi/mcp.json support", () => {
             },
           },
         });
-        const { loadMcpConfig } = await import("../config.ts");
-        const definition = loadMcpConfig(undefined, project).mcpServers[fixture.name];
-        if (definition?.auth !== "oauth" || definition.oauth === undefined) {
+        writeJson(join(project, ".pi", "fitch-mcp-adapter", "mcp.json"), {
+          mcpServers: {
+            [fixture.name]: { directTools: true },
+          },
+        });
+        const { cloneMcpConfig, loadMcpConfig } = await import("../config.ts");
+        const definition = cloneMcpConfig(loadMcpConfig(undefined, project)).mcpServers[
+          fixture.name
+        ];
+        if (
+          definition?.auth !== "oauth" ||
+          definition.oauth === undefined ||
+          definition.directTools !== true
+        ) {
           throw new Error("Expected the native OAuth server to load");
         }
         fixture.definition.auth = definition.auth;

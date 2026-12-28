@@ -161,8 +161,8 @@ function configuredCallback(config: McpOAuthConfig): ConfiguredCallback | undefi
   if (config.redirectUri !== undefined) {
     return parseOAuthRedirectUri(config.redirectUri);
   }
-  if (config.callbackUrl !== undefined) {
-    return parseOAuthCallbackUrl(config.callbackUrl);
+  if (config.nativeCallbackUrl !== undefined) {
+    return parseOAuthCallbackUrl(config.nativeCallbackUrl);
   }
   return undefined;
 }

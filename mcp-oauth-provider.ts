@@ -650,10 +650,10 @@ function configuredRedirectUrl(config: McpOAuthConfig): string {
   if (config.redirectUri !== undefined) {
     return config.redirectUri;
   }
-  if (config.callbackUrl !== undefined) {
-    const parsed = parseOAuthCallbackUrl(config.callbackUrl);
+  if (config.nativeCallbackUrl !== undefined) {
+    const parsed = parseOAuthCallbackUrl(config.nativeCallbackUrl);
     if (parsed.port !== undefined) {
-      return config.callbackUrl;
+      return config.nativeCallbackUrl;
     }
     parsed.url.port = String(callbackPort);
     return parsed.url.href;

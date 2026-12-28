@@ -16,6 +16,30 @@ type ClientRegistration = NonNullable<NativeOAuthConfig["clientRegistration"]>;
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+// In-memory provenance only: config files and caller-supplied definitions cannot assert this.
+const nativeOAuthCallbackUrls = new WeakMap<OAuthConfig, string>();
+
+export function getNativeOAuthCallbackUrl(
+  oauth: OAuthConfig | false | undefined,
+): string | undefined {
+  return oauth !== false && oauth !== undefined ? nativeOAuthCallbackUrls.get(oauth) : undefined;
+}
+
+export function copyNativeOAuthCallbackUrl(
+  target: OAuthConfig | false | undefined,
+  source: OAuthConfig | false | undefined,
+): void {
+  if (target === false || target === undefined) {
+    return;
+  }
+  const callbackUrl = getNativeOAuthCallbackUrl(source);
+  if (callbackUrl === undefined) {
+    nativeOAuthCallbackUrls.delete(target);
+    return;
+  }
+  nativeOAuthCallbackUrls.set(target, callbackUrl);
+}
+
 export function warnNativeEntry(ctx: NativeEntryContext, reason: string): null {
   writeTerminalWarn(
     `Ignoring native Pi MCP entry "${ctx.serverName}" in ${ctx.filePath}: ${reason}`,
@@ -205,7 +229,7 @@ function buildMappedOAuth(
   if (callback?.field === "redirectUri") {
     oauth.redirectUri = callback.value;
   } else if (callback?.field === "callbackUrl") {
-    oauth.callbackUrl = callback.value;
+    nativeOAuthCallbackUrls.set(oauth, callback.value);
   }
   if (registration === "dcr") {
     oauth.clientMetadataUrl = false;

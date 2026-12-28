@@ -1,6 +1,8 @@
 import type { ServerEntry } from "./config-types.ts";
+import { copyNativeOAuthCallbackUrl, getNativeOAuthCallbackUrl } from "./config-native-pi-oauth.ts";
 
 export function connectionFingerprint(definition: ServerEntry): Record<string, unknown> {
+  const nativeCallbackUrl = getNativeOAuthCallbackUrl(definition.oauth);
   return {
     command: definition.command,
     args: definition.args,
@@ -15,6 +17,7 @@ export function connectionFingerprint(definition: ServerEntry): Record<string, u
     bearerToken: definition.bearerToken,
     bearerTokenEnv: definition.bearerTokenEnv,
     oauth: definition.oauth,
+    ...(nativeCallbackUrl !== undefined ? { nativeCallbackUrl } : {}),
     debug: definition.debug,
     trace: definition.trace,
     requestTimeoutMs: definition.requestTimeoutMs,
@@ -38,5 +41,6 @@ export function setGlobalServerDefinition(entry: ServerEntry, global: boolean): 
 }
 
 export function copyServerDefinitionScope(target: ServerEntry, source: ServerEntry): ServerEntry {
+  copyNativeOAuthCallbackUrl(target.oauth, source.oauth);
   return setGlobalServerDefinition(target, isGlobalServerDefinition(source));
 }

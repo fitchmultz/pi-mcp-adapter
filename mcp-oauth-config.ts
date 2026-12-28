@@ -83,7 +83,8 @@ export interface McpOAuthConfig {
   scope?: string;
   authorizationParams?: Record<string, string>;
   redirectUri?: string;
-  callbackUrl?: string;
+  /** Internal native Pi portless callback URL; never loaded from adapter config files. */
+  nativeCallbackUrl?: string;
   clientName?: string;
   clientUri?: string;
   /** Custom client document URL; false disables automatic CIMD for new registrations. */
