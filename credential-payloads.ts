@@ -7,6 +7,8 @@ import {
 import type { AuthSecretStore } from "./keyring-store.ts";
 
 const AUTH_SECRET_CHUNK_SIZE = 1800;
+const AUTH_SECRET_MAX_CHUNKS = 1024;
+const AUTH_STALE_MAX_TOTAL_CHUNKS = 4096;
 const AUTH_CHUNK_MANIFEST_KEY = "__piMcpAdapterOAuthChunked";
 const AUTH_STALE_CHUNKS_KEY = "__piMcpAdapterOAuthStaleChunks";
 
@@ -47,8 +49,9 @@ function isChunkRef(value: unknown): value is AuthEntryChunkRef {
     value !== null &&
     "chunkCount" in value &&
     typeof value.chunkCount === "number" &&
-    Number.isInteger(value.chunkCount) &&
+    Number.isSafeInteger(value.chunkCount) &&
     value.chunkCount > 0 &&
+    value.chunkCount <= AUTH_SECRET_MAX_CHUNKS &&
     "chunkDigest" in value &&
     typeof value.chunkDigest === "string" &&
     /^[a-f0-9]{16}$/.test(value.chunkDigest)
@@ -92,20 +95,23 @@ function collectStaleChunkRefs(
   currentRef: AuthEntryChunkRef | undefined,
 ): AuthEntryChunkRef[] {
   const stale: AuthEntryChunkRef[] = [];
+  let totalChunks = 0;
   const add = (ref: AuthEntryChunkRef | undefined): void => {
     if (
       !ref ||
       sameChunkRef(ref, currentRef) ||
-      stale.some((existing) => sameChunkRef(existing, ref))
+      stale.some((existing) => sameChunkRef(existing, ref)) ||
+      totalChunks + ref.chunkCount > AUTH_STALE_MAX_TOTAL_CHUNKS
     ) {
       return;
     }
+    totalChunks += ref.chunkCount;
     stale.push({ chunkCount: ref.chunkCount, chunkDigest: ref.chunkDigest });
   };
+  add(previousManifest);
   for (const ref of previousStale) {
     add(ref);
   }
-  add(previousManifest);
   return stale;
 }
 
@@ -120,6 +126,12 @@ function parseStaleChunkRefs(serverName: string, payload: string): AuthEntryChun
     !Array.isArray(parsed.staleChunks) ||
     !parsed.staleChunks.every(isChunkRef)
   ) {
+    throw new InvalidOAuthCredentialRecordError(
+      `Invalid OAuth credential record for ${serverName} at OS secure credential store stale chunks`,
+    );
+  }
+  const totalChunks = parsed.staleChunks.reduce((sum, ref) => sum + ref.chunkCount, 0);
+  if (totalChunks > AUTH_STALE_MAX_TOTAL_CHUNKS) {
     throw new InvalidOAuthCredentialRecordError(
       `Invalid OAuth credential record for ${serverName} at OS secure credential store stale chunks`,
     );
@@ -165,8 +177,14 @@ async function tryRemoveChunkPayloads(
 }
 
 function createChunkRef(payload: string): AuthEntryChunkRef {
+  const chunkCount = Math.ceil(payload.length / AUTH_SECRET_CHUNK_SIZE);
+  if (chunkCount > AUTH_SECRET_MAX_CHUNKS) {
+    throw new Error(
+      `OAuth credential payload exceeds maximum supported chunk count (${AUTH_SECRET_MAX_CHUNKS})`,
+    );
+  }
   return {
-    chunkCount: Math.ceil(payload.length / AUTH_SECRET_CHUNK_SIZE),
+    chunkCount,
     chunkDigest: hash("sha256", payload, "hex").slice(0, 16),
   };
 }

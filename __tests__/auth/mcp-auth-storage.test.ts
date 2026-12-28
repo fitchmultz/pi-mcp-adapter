@@ -21,8 +21,12 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
-import { getAuthEntryAccount } from "../../credential-payloads.ts";
-import { getAuthSecretStore } from "../../keyring-store.ts";
+import {
+  getAuthEntryAccount,
+  removeAuthEntryFromStore,
+  writeSecureAuthEntryToStore,
+} from "../../credential-payloads.ts";
+import { getAuthSecretStore, type AuthSecretStore } from "../../keyring-store.ts";
 import {
   clearAllCredentials,
   formatOAuthCredentialStoreUnavailable,
@@ -886,5 +890,87 @@ exec "$@"
     ).rejects.toThrow(/OS secure credential store/);
     expect(existsSync(storePath)).toBe(false);
     rmSync(harnessDir, { recursive: true, force: true });
+  });
+
+  it("skips oversized stale chunk bookkeeping during logout instead of looping indefinitely", async () => {
+    const account = getAuthEntryAccount({
+      serverName: "oversized-stale",
+      serverUrl: "https://example.com/mcp",
+    });
+    const staleAccount = `${account}.stale`;
+    const records = new Map<string, string>([
+      [account, JSON.stringify({ tokens: { accessToken: "live-token" } })],
+      [
+        staleAccount,
+        JSON.stringify({
+          __piMcpAdapterOAuthStaleChunks: 1,
+          staleChunks: [{ chunkCount: 1e20, chunkDigest: "0123456789abcdef" }],
+        }),
+      ],
+    ]);
+    const removed: string[] = [];
+    const store: AuthSecretStore = {
+      read: async (key) => records.get(key),
+      write: async (key, value) => {
+        records.set(key, value);
+      },
+      remove: async (key) => {
+        removed.push(key);
+        records.delete(key);
+      },
+    };
+
+    await removeAuthEntryFromStore(store, "oversized-stale", account);
+
+    expect(removed).toEqual([staleAccount, account]);
+    expect(records.size).toBe(0);
+  });
+
+  it("rejects stale bookkeeping exceeding total chunk budget and oversized writes symmetrically", async () => {
+    const account = getAuthEntryAccount({
+      serverName: "budget-limit",
+      serverUrl: "https://example.com/mcp",
+    });
+    const staleAccount = `${account}.stale`;
+    const records = new Map<string, string>([
+      [account, JSON.stringify({ tokens: { accessToken: "live-token" } })],
+      [
+        staleAccount,
+        JSON.stringify({
+          __piMcpAdapterOAuthStaleChunks: 1,
+          staleChunks: [
+            { chunkCount: 1024, chunkDigest: "0123456789abcde0" },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde1" },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde2" },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde3" },
+            { chunkCount: 1, chunkDigest: "0123456789abcde4" },
+          ],
+        }),
+      ],
+    ]);
+    const removed: string[] = [];
+    const writes: string[] = [];
+    const store: AuthSecretStore = {
+      read: async (key) => records.get(key),
+      write: async (key, value) => {
+        writes.push(key);
+        records.set(key, value);
+      },
+      remove: async (key) => {
+        removed.push(key);
+        records.delete(key);
+      },
+    };
+
+    await removeAuthEntryFromStore(store, "budget-limit", account);
+    expect(removed).toEqual([staleAccount, account]);
+    expect(records.size).toBe(0);
+
+    await expect(
+      writeSecureAuthEntryToStore(store, "budget-limit", account, {
+        tokens: { accessToken: "x".repeat(1800 * 1025) },
+      }),
+    ).rejects.toThrow(/OS secure credential store/);
+    expect(writes).toEqual([]);
   });
 });
