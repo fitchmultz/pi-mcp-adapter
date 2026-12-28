@@ -9,7 +9,7 @@ import type {
 import { copyServerDefinitionScope, isPathInsideProject } from "./config.ts";
 import { resolveRawHostConfig, type ResolvedHostConfig } from "./host-config-resolve.ts";
 import { canPreserveFrozenTools, type FrozenToolsSnapshot } from "./host-session.ts";
-import { logger } from "./logger.ts";
+import { logger, writeTerminalError } from "./logger.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import {
   bindServerWorkingDirectories,
@@ -20,6 +20,7 @@ import {
 } from "./metadata-cache.ts";
 import type * as Prompts from "./prompts.ts";
 import { buildCommandDescription, resolveCachedPrompts } from "./prompt-catalog.ts";
+import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
   createMcpDirectToolCallRenderer,
@@ -35,6 +36,7 @@ import {
   type McpConfig,
   type PromptMetadata,
 } from "./types.ts";
+import { formatTerminalError } from "./utils.ts";
 
 const NATIVE_MCP_TOOL_PATTERN = /^mcp__(.+?)__(.+)$/;
 type PromptInputResult = Exclude<InputEventResult, { action: "continue" }>;
@@ -254,8 +256,9 @@ export class HostPromptRegistry {
     if (!spec) {
       return undefined;
     }
+    let owner: McpRuntimeOwner | null | undefined;
     try {
-      const owner = this.getState()?.owner;
+      owner = this.getState()?.owner;
       await this.syncWorkingDirectory(ctx);
       owner?.throwIfInactive();
       const activeOwner = this.getState()?.owner ?? owner;
@@ -265,8 +268,33 @@ export class HostPromptRegistry {
       const input = await command.buildInput(args, ctx, images);
       activeOwner?.throwIfInactive();
       return input ? { action: "transform", ...input } : { action: "handled" };
-    } catch {
+    } catch (error) {
+      if (this.shouldReportTransformError(error, ctx, owner)) {
+        writeTerminalError(formatTerminalError(error));
+      }
       return { action: "handled" };
+    }
+  }
+
+  private shouldReportTransformError(
+    error: unknown,
+    ctx: ExtensionContext,
+    owner: McpRuntimeOwner | null | undefined,
+  ): boolean {
+    try {
+      const activeOwner = this.getState()?.owner ?? owner;
+      const signal = ctx.signal;
+      return (
+        signal?.aborted !== true &&
+        owner?.isActive() !== false &&
+        activeOwner?.isActive() !== false &&
+        !isAbortError(error, signal) &&
+        !isAbortError(error, owner?.signal) &&
+        !isAbortError(error, activeOwner?.signal) &&
+        !isSessionCancellation(error)
+      );
+    } catch {
+      return false;
     }
   }
 
@@ -332,4 +360,13 @@ export class HostPromptRegistry {
       }
     }
   }
+}
+
+function isSessionCancellation(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.message === "session_restart" ||
+      error.message === "MCP extension session restarted" ||
+      error.message === "MCP request aborted")
+  );
 }

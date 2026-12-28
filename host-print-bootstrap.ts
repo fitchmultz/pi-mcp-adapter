@@ -10,6 +10,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { resolveRawHostConfig, type ResolvedHostConfig } from "./host-config-resolve.ts";
 import { isPiRuntimeActive, withResolvedExecutionCwd } from "./host-contract.ts";
+import { writeTerminalError } from "./logger.ts";
 import type { McpServersPromptState } from "./mcp-servers-prompt.ts";
 import {
   applyMcpServersSection,
@@ -37,6 +38,8 @@ import {
   type McpConfig,
   type ServerEntry,
 } from "./types.ts";
+import { isAbortError } from "./runtime-owner.ts";
+import { formatTerminalError } from "./utils.ts";
 
 const EMPTY_INSTRUCTIONS: ReadonlyMap<string, string> = new Map();
 
@@ -360,13 +363,43 @@ export class PrintDeferredController {
         event.images,
       );
       return this.isCurrentInput(generation, ctx) ? transformed : { action: "handled" };
-    } catch {
+    } catch (error) {
+      if (this.shouldReportInputError(error, generation, ctx)) {
+        writeTerminalError(formatTerminalError(error));
+      }
       return { action: "handled" };
     }
   }
 
   private isCurrentInput(generation: number, ctx: ExtensionContext): boolean {
-    return this.host.isCurrentStart(generation) && this.host.isActiveHost(ctx.sessionManager);
+    if (!this.host.isCurrentStart(generation)) {
+      return false;
+    }
+    try {
+      return this.host.isActiveHost(ctx.sessionManager);
+    } catch {
+      return false;
+    }
+  }
+
+  private shouldReportInputError(
+    error: unknown,
+    generation: number,
+    ctx: ExtensionContext,
+  ): boolean {
+    if (!this.isCurrentInput(generation, ctx)) {
+      return false;
+    }
+    try {
+      const signal = ctx.signal;
+      return !(
+        signal?.aborted === true ||
+        isAbortError(error, signal) ||
+        isSessionCancellation(error)
+      );
+    } catch {
+      return false;
+    }
   }
 
   private async hydrate(current: PrintDeferredState, target: ExtensionContext): Promise<void> {
@@ -422,4 +455,13 @@ export class PrintDeferredController {
     }
     this.activatePrintDiscoveryTools(current);
   }
+}
+
+function isSessionCancellation(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.message === "session_restart" ||
+      error.message === "MCP extension session restarted" ||
+      error.message === "MCP request aborted")
+  );
 }
