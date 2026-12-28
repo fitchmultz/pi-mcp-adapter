@@ -672,6 +672,66 @@ it("skips a queued eager server changed in place to lazy during reconciliation",
   }
 });
 
+it("cancels a queued lazy pin when live reconciliation removes the global direct-tool pin", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire();
+  const queued = await fixture.wire();
+  slow.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`slow${index}`] = { ...slow.definition, lifecycle: "lazy" };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "lazy" };
+  const state = fixture.state({
+    config: { mcpServers: {}, settings: { directTools: true } },
+    metadataCacheEnabled: false,
+  });
+  const first = reconcileSessionState({
+    state,
+    ctx: fixture.context,
+    previousConfig: state.config,
+    nextConfig: { mcpServers, settings: { directTools: true } },
+    cwdChanged: false,
+    cwd: fixture.context.cwd,
+    cacheEnabled: false,
+    envRaw: undefined,
+    envDirectToolOverride: undefined,
+    owner: state.owner,
+    onSurfaceChanged: vi.fn<() => void>(),
+  });
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    expect(queued.methods).toEqual([]);
+    await reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig: { mcpServers, settings: {} },
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    slow.release();
+    queued.release();
+    await first;
+    expect(queued.methods).toEqual([]);
+    expect(state.manager.getConnection("queued")).toBeUndefined();
+    expect(state.toolMetadata.has("queued")).toBe(false);
+    expect(state.failureMessages.has("queued")).toBe(false);
+  } finally {
+    slow.release();
+    queued.release();
+    await first.catch(() => undefined);
+  }
+});
+
 it.each(["lifecycle", "metadata"] as const)(
   "keeps a queued eager cold pin when reconciliation changes %s",
   async (change) => {

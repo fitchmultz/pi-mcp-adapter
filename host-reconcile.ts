@@ -521,7 +521,12 @@ class SessionReconciler {
     await parallelLimit(tasks, MAX_CONCURRENT_SERVER_CONNECTS, async (request) => {
       const { name } = request;
       const queuedDefinition = currentStartupDefinition(this.state, request);
-      if (!queuedDefinition) {
+      if (
+        !queuedDefinition ||
+        (request.policy === "pin" &&
+          !startsAtBoot(queuedDefinition) &&
+          !this.hasMissingDirectToolPin(name))
+      ) {
         return;
       }
       try {
@@ -566,6 +571,17 @@ class SessionReconciler {
     if (updates.entries.size > 0) {
       await updates.saveAsync(this.state);
     }
+  }
+
+  private hasMissingDirectToolPin(name: string): boolean {
+    if (this.input.envRaw === "__none__") {
+      return false;
+    }
+    return getMissingConfiguredDirectToolServers(
+      this.state.config,
+      this.cache,
+      this.input.envDirectToolOverride,
+    ).includes(name);
   }
 
   private refreshFooter(): void {
