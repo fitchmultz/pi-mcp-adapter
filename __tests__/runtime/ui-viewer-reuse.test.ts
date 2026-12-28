@@ -535,6 +535,79 @@ describe("UI viewer reuse and HTTP body handling", () => {
     first.close("test-cleanup");
   });
 
+  it("clears obsolete stream context for connected viewers when a reused call is ordinary", async () => {
+    vi.stubEnv("MCP_UI_VIEWER", "browser");
+    const { state } = await makeWireUiState();
+    const streaming = await maybeStartUiSession(state, streamFirstRequest);
+    assert.ok(streaming);
+    const handle = state.uiServer;
+    assert.ok(handle);
+    const connected = await openViewerEvents(handle);
+    await expect.poll(() => handle.getViewerConnectionState?.()).toBe("connected");
+
+    const ordinary = await maybeStartUiSession(state, {
+      serverName: "test-server",
+      toolName: "some_tool",
+      toolArgs: { graph: "ordinary" },
+      uiResourceUri: "ui://test/widget",
+    });
+    assert.ok(ordinary);
+    expect(ordinary.reused).toBe(true);
+    expect(ordinary.streamId).toBeUndefined();
+    await expect
+      .poll(() => connected.events.map(({ name }) => name))
+      .toEqual(["host-context", "tool-input"]);
+    expect(connected.events[0]?.data).toMatchObject({ [UI_STREAM_HOST_CONTEXT_KEY]: null });
+    const page = hostConfiguration(await (await fetch(handle.url)).text());
+    expect(page.hostContext).not.toHaveProperty(UI_STREAM_HOST_CONTEXT_KEY);
+    ordinary.close("call-complete");
+    streaming.close("test-cleanup");
+  });
+
+  it("attributes reused stream summaries to the active call", async () => {
+    vi.stubEnv("MCP_UI_VIEWER", "browser");
+    const { state } = await makeWireUiState();
+    const first = await maybeStartUiSession(state, {
+      ...streamFirstRequest,
+      streamMode: "eager",
+      toolArgs: { graph: "first" },
+    });
+    assert.ok(first);
+    const handle = state.uiServer;
+    assert.ok(handle);
+    assert(first.streamId !== undefined && first.streamId !== "");
+    first.sendToolResult({ content: [{ type: "text", text: "first success" }] });
+    expect(handle.getStreamSummary()).toMatchObject({
+      streamId: first.streamId,
+      mode: "eager",
+      frames: 1,
+      finalStatus: "ok",
+    });
+
+    const second = await maybeStartUiSession(state, {
+      ...streamFirstRequest,
+      streamMode: "stream-first",
+      toolArgs: { graph: "second" },
+    });
+    assert.ok(second);
+    assert(second.streamId !== undefined && second.streamId !== "");
+    expect(second.reused).toBe(true);
+    expect(second.streamId).not.toBe(first.streamId);
+    second.sendToolResult({
+      isError: true,
+      content: [{ type: "text", text: "second failed" }],
+    });
+    expect(handle.getStreamSummary()).toEqual({
+      streamId: second.streamId,
+      mode: "stream-first",
+      frames: 1,
+      phases: ["settled"],
+      finalStatus: "error",
+    });
+    second.close("call-complete");
+    first.close("test-cleanup");
+  });
+
   it("prefers a live SSE attachment over a stale launcher failure", async () => {
     vi.stubEnv("MCP_UI_VIEWER", "browser");
     const { state, openBrowser } = await makeUiState();

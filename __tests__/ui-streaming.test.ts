@@ -724,7 +724,7 @@ describe("UI Streaming", () => {
       expect(state.completedUiSessions[0]?.stream).toMatchObject({
         streamId: fresh.streamId,
         mode: "stream-first",
-        frames: 5,
+        frames: 3,
       });
     } finally {
       sse?.close();

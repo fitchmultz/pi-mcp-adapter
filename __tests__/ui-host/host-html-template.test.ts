@@ -1315,6 +1315,33 @@ describe("buildHostHtmlTemplate", () => {
         host.respondToTeardowns();
       },
     );
+
+    it("clears obsolete stream context on a connected app when a reused call is ordinary", async () => {
+      const host = await openHost({
+        hostContext: {
+          "pi-mcp-adapter/stream": {
+            mode: "stream-first",
+            streamId: "stream-1",
+            intermediateResultPatches: true,
+            partialInput: false,
+          },
+        },
+      });
+      await initializeApp(host);
+      host.handle.beginReplayBoundary?.({
+        toolArgs: { call: 2 },
+        streamHostContext: undefined,
+      });
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          method: "ui/notifications/host-context-changed",
+          params: { "pi-mcp-adapter/stream": null },
+        }),
+      );
+      const page = hostConfiguration(await (await fetch(host.handle.url)).text());
+      expect(page.hostContext).not.toHaveProperty("pi-mcp-adapter/stream");
+    });
   });
 
   describe("XSS prevention", () => {

@@ -1,5 +1,9 @@
 import type { ServerResponse } from "node:http";
-import { getUiStreamHostContext, getVisualizationStreamEnvelope } from "./ui-stream-types.ts";
+import {
+  getUiStreamHostContext,
+  getVisualizationStreamEnvelope,
+  type UiStreamMode,
+} from "./ui-stream-types.ts";
 import type { UiHostContext, UiStreamSummary } from "./types.ts";
 import { isUiJsonObject } from "./ui-json.ts";
 
@@ -39,11 +43,13 @@ export class UiEventStream {
   private readonly eventLog: UiEvent[] = [];
   private nextId = 1;
   private summary: UiStreamSummary | undefined;
+  private streamMode: UiStreamMode | undefined;
   private toolInput: { event: UiEvent; arguments: Record<string, unknown> } | undefined;
   private replayBoundaryId: number | undefined;
 
   constructor(hostContext: UiHostContext) {
     const initial = getUiStreamHostContext(hostContext);
+    this.streamMode = initial?.mode;
     if (initial) {
       this.summary = { streamId: initial.streamId, mode: initial.mode, frames: 0, phases: [] };
     }
@@ -66,9 +72,11 @@ export class UiEventStream {
       : undefined;
   }
 
-  beginReplayBoundary(): void {
+  beginReplayBoundary(streamMode?: UiStreamMode): void {
     this.replayBoundaryId = this.nextId - 1;
     this.toolInput = undefined;
+    this.summary = undefined;
+    this.streamMode = streamMode;
   }
 
   hasClients(): boolean {
@@ -461,7 +469,15 @@ export class UiEventStream {
     if (!envelope) {
       return;
     }
-    this.summary ??= { streamId: envelope.streamId, mode: "eager", frames: 0, phases: [] };
+    if (this.summary !== undefined && this.summary.streamId !== envelope.streamId) {
+      this.summary = undefined;
+    }
+    this.summary ??= {
+      streamId: envelope.streamId,
+      mode: this.streamMode ?? "eager",
+      frames: 0,
+      phases: [],
+    };
     this.summary.frames += 1;
     if (!this.summary.phases.includes(envelope.phase)) {
       this.summary.phases.push(envelope.phase);

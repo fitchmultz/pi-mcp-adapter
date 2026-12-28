@@ -1,7 +1,7 @@
 import type { ExtensionInputComponent } from "@earendil-works/pi-coding-agent";
 import { sanitizeTerminalText } from "./utils.ts";
 import type { ElicitRequestFormParams } from "@modelcontextprotocol/client";
-import { selectPagedDialogAction } from "./dialog-pages.ts";
+import { selectPagedDialogAction } from "./dialog-action-pages.ts";
 import {
   coerceAndValidateFormValues,
   humanizeName,

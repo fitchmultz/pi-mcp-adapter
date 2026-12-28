@@ -168,7 +168,7 @@ class UiHttpServer {
         beginReplayBoundary: (update) => {
           if (this.phase === "open") {
             this.bootstrapToolArgs = update.toolArgs;
-            this.events.beginReplayBoundary();
+            this.events.beginReplayBoundary(update.streamHostContext?.mode);
             this.refreshStreamHostContext(update.streamHostContext);
           }
         },
@@ -200,9 +200,13 @@ class UiHttpServer {
     }
     if (streamContext === undefined) {
       delete this.hostContext[UI_STREAM_HOST_CONTEXT_KEY];
-    } else {
-      this.hostContext[UI_STREAM_HOST_CONTEXT_KEY] = streamContext;
+      this.pushEvent("host-context", {
+        ...this.hostContext,
+        [UI_STREAM_HOST_CONTEXT_KEY]: null,
+      });
+      return;
     }
+    this.hostContext[UI_STREAM_HOST_CONTEXT_KEY] = streamContext;
     this.pushEvent("host-context", { ...this.hostContext });
   }
 

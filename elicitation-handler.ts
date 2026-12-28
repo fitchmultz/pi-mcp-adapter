@@ -15,9 +15,9 @@ import {
   fitDialogPair,
   paginateDialogRows,
   pagerDialogActions,
-  selectPagedDialogAction,
   type PaginatedDialog,
 } from "./dialog-pages.ts";
+import { selectPagedDialogAction } from "./dialog-action-pages.ts";
 import { sanitizeTerminalText, sanitizeTerminalDisplayText } from "./utils.ts";
 import { abortable } from "./abort.ts";
 import {

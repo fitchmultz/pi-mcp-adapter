@@ -1428,6 +1428,192 @@ describe("MCP elicitation", () => {
     expectFitsFullscreen(fallbackFrame, 14);
   });
 
+  it("keeps middle-differing enum paths distinguishable on fallback pages at 80x14", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 14 }));
+    const prefix = "deployments/platform/very-long-organization-name/";
+    const middle = "shared-cluster-segment-".repeat(8);
+    const suffix = "/services/checkout-api/namespace";
+    const pathFor = (environment: string, region: string) =>
+      `${prefix}${environment}/${middle}${region}${suffix}`;
+    const productionEast = pathFor("production", "us-east-1");
+    const productionWest = pathFor("production", "us-west-2");
+    const stagingEast = pathFor("staging", "us-east-1");
+    const stagingWest = pathFor("staging", "us-west-2");
+    const targets = [
+      { environment: "production", region: "us-east-1" },
+      { environment: "production", region: "us-west-2" },
+      { environment: "staging", region: "us-east-1" },
+      { environment: "staging", region: "us-west-2" },
+    ];
+    const seenTargets = new Set<string>();
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      if (!title.startsWith("Deployment")) {
+        return actions[0];
+      }
+      for (const target of targets) {
+        const visible = actions.some(
+          (action) => action.includes(target.environment) && action.includes(target.region),
+        );
+        if (visible) {
+          seenTargets.add(`${target.environment}/${target.region}`);
+        }
+      }
+      const stagingWestLabel = actions.find(
+        (action) => action.includes("staging") && action.includes("us-west-2"),
+      );
+      if (seenTargets.size === targets.length && stagingWestLabel !== undefined) {
+        return stagingWestLabel;
+      }
+      return actions.includes("Next page") ? "Next page" : actions[0];
+    });
+    const formParams: ElicitRequestFormParams = {
+      mode: "form",
+      message: "Choose a deployment",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          deployment: {
+            type: "string",
+            title: "Deployment",
+            enum: [
+              productionEast,
+              productionWest,
+              stagingEast,
+              stagingWest,
+              "other/custom-service",
+            ],
+          },
+        },
+        required: ["deployment"],
+      },
+    };
+    const schema = formParams.requestedSchema.properties.deployment;
+    assert.ok(schema !== undefined);
+    const result = await collectValidField(ui, formParams, { name: "deployment", schema });
+
+    expect(result).toEqual({ cancelled: false, value: stagingWest });
+    const fieldFrames = frames.filter((frame) => frame.title.startsWith("Deployment"));
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 14);
+    }
+    const matrixLabels = [
+      ...new Set(
+        fieldFrames
+          .flatMap((frame) => frame.actions)
+          .filter(
+            (action) =>
+              (action.includes("production") || action.includes("staging")) &&
+              (action.includes("us-east-1") || action.includes("us-west-2")),
+          ),
+      ),
+    ];
+    expect(matrixLabels).toHaveLength(4);
+    for (const target of targets) {
+      expect(
+        matrixLabels.some(
+          (label) => label.includes(target.environment) && label.includes(target.region),
+        ),
+      ).toBe(true);
+    }
+    for (const label of matrixLabels) {
+      expect(label).toContain("…");
+    }
+  });
+
+  it("keeps both ends of an oversized distinguishing span visible at 80x14", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 14 }));
+    const middle = "shared-middle-segment-".repeat(12);
+    const production = `production/${middle}us-east-1`;
+    const staging = `staging/${middle}us-west-2`;
+    let advanced = false;
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      if (!title.startsWith("Deployment")) {
+        return actions[0];
+      }
+      if (!advanced) {
+        advanced = true;
+        return "Next page";
+      }
+      const stagingLabel = actions.find(
+        (action) => action.includes("staging") && action.includes("us-west-2"),
+      );
+      return stagingLabel ?? actions[0];
+    });
+    const formParams: ElicitRequestFormParams = {
+      mode: "form",
+      message: "Choose a deployment",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          deployment: {
+            type: "string",
+            title: "Deployment",
+            enum: [production, staging],
+          },
+        },
+        required: ["deployment"],
+      },
+    };
+    const schema = formParams.requestedSchema.properties.deployment;
+    assert.ok(schema !== undefined);
+    const result = await collectValidField(ui, formParams, { name: "deployment", schema });
+
+    expect(result).toEqual({ cancelled: false, value: staging });
+    const fieldFrames = frames.filter((frame) => frame.title.startsWith("Deployment"));
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 14);
+    }
+    const labels = fieldFrames.flatMap((frame) => frame.actions);
+    expect(
+      labels.some((label) => label.includes("production") && label.includes("us-east-1")),
+    ).toBe(true);
+    expect(labels.some((label) => label.includes("staging") && label.includes("us-west-2"))).toBe(
+      true,
+    );
+  });
+
+  it("keeps Done on a multiselect fallback page at 80x16", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const longChoice = `long-option-${"segment-".repeat(30)}end`;
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      if (title.startsWith("Tags") && actions.includes("Done")) {
+        return "Done";
+      }
+      return actions[0];
+    });
+    const formParams: ElicitRequestFormParams = {
+      mode: "form",
+      message: "Choose tags",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          tags: {
+            type: "array",
+            title: "Tags",
+            items: { type: "string", enum: [longChoice] },
+          },
+        },
+        required: ["tags"],
+      },
+    };
+    const schema = formParams.requestedSchema.properties.tags;
+    assert.ok(schema !== undefined);
+    const result = await collectValidField(ui, formParams, { name: "tags", schema });
+
+    expect(result).toEqual({ cancelled: false, value: [] });
+    const multiFrames = frames.filter((frame) => frame.title.startsWith("Tags"));
+    const fallbackFrame = multiFrames.find((frame) =>
+      frame.actions.some((action) => action.includes("…")),
+    );
+    assert.ok(fallbackFrame !== undefined);
+    expect(fallbackFrame.actions).toContain("Done");
+    expect(fallbackFrame.actions).not.toContain("Next page");
+    expect(fallbackFrame.lines.length + 4).toBeLessThanOrEqual(16);
+  });
+
   it("paginates the field edit selector in the real selector at 80x16", async () => {
     const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
     onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
