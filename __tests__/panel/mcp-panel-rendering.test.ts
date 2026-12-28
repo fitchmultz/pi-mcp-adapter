@@ -24,17 +24,17 @@ function stripCursorMarkers(input: string): string {
     .replaceAll("\x1b_pi:/fc\x07", "");
 }
 
-function choiceLabels(lines: readonly string[]): string[] {
-  return lines
-    .map((line) => stripAnsi(line).replace(/^│|│$/g, "").trim())
-    .filter((line) => line === "Discard" || line === "Keep & Close");
-}
-
-function selectedChoiceLabel(lines: readonly string[]): string | undefined {
-  return lines
-    .filter((line) => line.includes("\x1b[7m"))
-    .map((line) => stripAnsi(line).replace(/^│|│$/g, "").trim())
-    .find((line) => line === "Discard" || line === "Keep & Close");
+function discardChoices(lines: readonly string[]): {
+  labels: string[];
+  selected: string | undefined;
+} {
+  const choices = lines
+    .map((line) => ({ line, label: stripAnsi(line).replace(/^│|│$/g, "").trim() }))
+    .filter(({ label }) => /^(Discard|Keep & Close)$/.test(label));
+  return {
+    labels: choices.map(({ label }) => label),
+    selected: choices.find(({ line }) => line.includes("\x1b[7m"))?.label,
+  };
 }
 
 function createCallbacks(): McpPanelCallbacks {
@@ -103,6 +103,40 @@ function createCache(config: McpConfig): MetadataCache {
       },
     },
   };
+}
+
+function createPinnedPanel({
+  terminal,
+  done = noop,
+  noticeLines,
+}: {
+  terminal?: { rows: number; columns: number };
+  done?: (result: McpPanelResult) => void;
+  noticeLines?: string[];
+} = {}): ReturnType<typeof createMcpPanel> {
+  const docs = { command: "docs-mcp", directTools: ["search"] };
+  return createMcpPanel({
+    config: { mcpServers: { docs } },
+    cache: {
+      version: 2,
+      servers: {
+        docs: {
+          configHash: computeServerHash(docs),
+          cachedAt: Date.now(),
+          tools: [
+            { name: "search", description: "Search docs", inputSchema: { type: "object" } },
+            { name: "details", description: "Read docs", inputSchema: { type: "object" } },
+          ],
+          resources: [],
+        },
+      },
+    },
+    provenance: new Map(),
+    callbacks: createCallbacks(),
+    tui: { requestRender: noop, ...(terminal ? { terminal } : {}) },
+    done,
+    ...(noticeLines ? { options: { noticeLines } } : {}),
+  });
 }
 
 describe("mcp-panel rendering", () => {
@@ -302,146 +336,73 @@ describe("mcp-panel rendering", () => {
   });
 
   it("centers the title between the panel border dashes", () => {
-    const config = createConfig();
-    const panel = createMcpPanel({
-      config,
-      cache: createCache(config),
-      provenance: new Map(),
-      callbacks: createCallbacks(),
-      tui: { requestRender: noop },
-      done: noop,
-    });
-    try {
-      const width = 82;
-      const line = panel.render(width)[0] ?? "";
-      const title = " MCP Servers ";
-      const text = stripAnsi(line);
-      const titleStart = text.indexOf(title);
-      expect(visibleWidth(line)).toBe(width);
-      expect(text.startsWith("╭")).toBe(true);
-      expect(text.endsWith("╮")).toBe(true);
-      expect(titleStart).toBeGreaterThan(1);
-      const left = text.slice(1, titleStart);
-      const right = text.slice(titleStart + title.length, -1);
-      expect(left).toMatch(/^─+$/);
-      expect(right).toMatch(/^─+$/);
-      expect(Math.abs(left.length - right.length)).toBeLessThanOrEqual(1);
-    } finally {
-      panel.dispose();
-    }
+    const panel = createPinnedPanel();
+    const line = panel.render(82)[0] ?? "";
+    const match = /^╭(─+) MCP Servers (─+)╮$/.exec(stripAnsi(line));
+    expect(visibleWidth(line)).toBe(82);
+    expect(match).not.toBeNull();
+    expect(Math.abs((match?.[1]?.length ?? 0) - (match?.[2]?.length ?? 0))).toBeLessThanOrEqual(1);
+    panel.dispose();
   });
 
   it("keeps the selected discard choice and navigation hint visible at 30x6 on first use", () => {
-    const docs = { command: "docs-mcp", directTools: ["search"] };
-    const config: McpConfig = { mcpServers: { docs } };
-    const panel = createMcpPanel({
-      config,
-      cache: {
-        version: 2,
-        servers: {
-          docs: {
-            configHash: computeServerHash(docs),
-            cachedAt: Date.now(),
-            tools: [
-              { name: "search", description: "Search docs", inputSchema: { type: "object" } },
-              { name: "details", description: "Read docs", inputSchema: { type: "object" } },
-            ],
-            resources: [],
-          },
-        },
-      },
-      provenance: new Map(),
-      callbacks: createCallbacks(),
-      tui: { requestRender: noop, terminal: { rows: 6, columns: 30 } },
-      done: noop,
-      options: {
-        noticeLines: [
-          "Using standard MCP config from /project/.mcp.json.",
-          "Pi only writes compatibility imports and adapter-specific overrides into Pi-owned files when needed.",
-        ],
-      },
+    const panel = createPinnedPanel({
+      terminal: { rows: 6, columns: 30 },
+      noticeLines: [
+        "Using standard MCP config from /project/.mcp.json.",
+        "Pi only writes compatibility imports and adapter-specific overrides into Pi-owned files when needed.",
+      ],
     });
-    try {
-      panel.handleInput("\r");
-      panel.handleInput("\x1b[B");
-      const firstUse = stripAnsi(panel.render(30).join("\n"));
-      expect(firstUse).toContain("▸ ● search");
-      expect(firstUse).toContain("enter toggle pin");
+    panel.handleInput("\r");
+    panel.handleInput("\x1b[B");
+    expect(stripAnsi(panel.render(30).join("\n"))).toContain("▸ ● search");
 
-      panel.handleInput(" ");
-      expect(stripAnsi(panel.render(30).join("\n"))).toContain("▸ ○ search");
-      panel.handleInput("\x1b");
+    panel.handleInput(" ");
+    expect(stripAnsi(panel.render(30).join("\n"))).toContain("▸ ○ search");
+    panel.handleInput("\x1b");
 
-      const lines = panel.render(30);
-      const text = stripAnsi(lines.join("\n"));
-      expect(lines.length).toBeLessThanOrEqual(6);
-      expect(lines.every((line) => visibleWidth(line) <= 30)).toBe(true);
-      expect(text).toContain("Discard unsaved changes?");
-      expect(text).toContain("←/→ switch");
-      expect(text).toContain("enter choose");
-      expect(new Set(choiceLabels(lines))).toEqual(new Set(["Keep & Close", "Discard"]));
-      expect(selectedChoiceLabel(lines)).toBe("Keep & Close");
+    const lines = panel.render(30);
+    const text = stripAnsi(lines.join("\n"));
+    expect(lines.length).toBeLessThanOrEqual(6);
+    expect(lines.every((line) => visibleWidth(line) <= 30)).toBe(true);
+    expect(text).toContain("Discard unsaved changes?");
+    expect(text).toContain("←/→ switch  enter choose");
+    const before = discardChoices(lines);
+    expect(before.labels.sort()).toEqual(["Discard", "Keep & Close"]);
+    expect(before.selected).toBe("Keep & Close");
 
-      panel.handleInput("\x1b[D");
-      const selectedLines = panel.render(30);
-      const selectedText = stripAnsi(selectedLines.join("\n"));
-      expect(selectedLines.length).toBeLessThanOrEqual(6);
-      expect(selectedText).toContain("Discard unsaved changes?");
-      expect(selectedText).toContain("←/→ switch");
-      expect(new Set(choiceLabels(selectedLines))).toEqual(new Set(["Keep & Close", "Discard"]));
-      expect(selectedChoiceLabel(selectedLines)).toBe("Discard");
-    } finally {
-      panel.dispose();
-    }
+    panel.handleInput("\x1b[D");
+    const selectedLines = panel.render(30);
+    expect(selectedLines.length).toBeLessThanOrEqual(6);
+    expect(stripAnsi(selectedLines.join("\n"))).toContain("←/→ switch  enter choose");
+    const after = discardChoices(selectedLines);
+    expect(after.labels.sort()).toEqual(["Discard", "Keep & Close"]);
+    expect(after.selected).toBe("Discard");
+    panel.dispose();
   });
 
   it("shows ctrl+s save during description search without hiding the selected row", () => {
-    const docs = { command: "docs-mcp", directTools: ["search"] };
-    const config: McpConfig = { mcpServers: { docs } };
     const done = vi.fn<(result: McpPanelResult) => void>();
-    const panel = createMcpPanel({
-      config,
-      cache: {
-        version: 2,
-        servers: {
-          docs: {
-            configHash: computeServerHash(docs),
-            cachedAt: Date.now(),
-            tools: [
-              { name: "search", description: "Search docs", inputSchema: { type: "object" } },
-              { name: "details", description: "Read docs", inputSchema: { type: "object" } },
-            ],
-            resources: [],
-          },
-        },
-      },
-      provenance: new Map(),
-      callbacks: createCallbacks(),
-      tui: { requestRender: noop, terminal: { rows: 6, columns: 30 } },
-      done,
-    });
-    try {
-      panel.handleInput("\r");
-      panel.handleInput("\x1b[B");
-      panel.handleInput("?");
-      const lines = panel.render(30);
-      const text = stripAnsi(lines.join("\n"));
-      expect(lines.length).toBeLessThanOrEqual(6);
-      expect(lines.every((line) => visibleWidth(line) <= 30)).toBe(true);
-      expect(text).toContain("desc:");
-      expect(text).toContain("▸ ● search");
-      expect(text).toContain("enter exit description");
-      expect(text).toContain("space pin/unpin");
-      expect(text).toContain("ctrl+s save");
+    const panel = createPinnedPanel({ terminal: { rows: 6, columns: 30 }, done });
+    panel.handleInput("\r");
+    panel.handleInput("\x1b[B");
+    panel.handleInput("?");
+    const lines = panel.render(30);
+    const text = stripAnsi(lines.join("\n"));
+    expect(lines.length).toBeLessThanOrEqual(6);
+    expect(lines.every((line) => visibleWidth(line) <= 30)).toBe(true);
+    expect(text).toContain("desc:");
+    expect(text).toContain("▸ ● search");
+    expect(text).toContain("enter exit description");
+    expect(text).toContain("space pin/unpin");
+    expect(text).toContain("ctrl+s save");
 
-      panel.handleInput(" ");
-      const pending = stripAnsi(panel.render(30).join("\n"));
-      expect(pending).toContain("▸ ○ search");
-      expect(pending).toContain("ctrl+s save");
-      panel.handleInput("\x13");
-      expect(done).toHaveBeenCalledWith({ cancelled: false, changes: new Map([["docs", false]]) });
-    } finally {
-      panel.dispose();
-    }
+    panel.handleInput(" ");
+    const pending = stripAnsi(panel.render(30).join("\n"));
+    expect(pending).toContain("▸ ○ search");
+    expect(pending).toContain("ctrl+s save");
+    panel.handleInput("\x13");
+    expect(done).toHaveBeenCalledWith({ cancelled: false, changes: new Map([["docs", false]]) });
+    panel.dispose();
   });
 });

@@ -88,30 +88,27 @@ export class PanelView {
   ): { lines: string[]; itemRows: ReadonlyMap<number, number>; pageSize: number } {
     const layout = new PanelLayout(width, this.s);
     this.itemRows.clear();
-    const header = this.renderHeader(layout);
+    const titleRow = layout.title(this.state.authOnly ? " MCP OAuth " : " MCP Servers ");
+    const searchRows = this.state.searchLines.map((line) => layout.row(line));
+    const feedbackRows = this.headerNoticeRows(layout);
+    const header = this.renderHeader(layout, titleRow, searchRows, feedbackRows);
     const footerParts = this.renderFooterParts(layout);
     const limit = this.rowLimit(maxRows);
-    if (limit === undefined) {
-      const footer = this.renderFooterLines(layout, footerParts);
-      const body = this.renderBody(layout, undefined, header.length);
-      return {
-        lines: [...header, ...body.lines, ...footer],
-        itemRows: this.itemRows,
-        pageSize: body.pageSize,
-      };
-    }
     const minBodyRows = this.minimumBodyRows();
     const fullFooter = this.renderFooterLines(layout, footerParts);
     let finalHeader = header;
-    let footer: string[];
-    if (header.length + fullFooter.length + minBodyRows <= limit) {
-      footer = fullFooter;
-    } else {
-      const compact = this.compactChrome(layout, limit - minBodyRows, footerParts);
+    let footer = fullFooter;
+    if (limit !== undefined && header.length + fullFooter.length + minBodyRows > limit) {
+      const compact = this.compactChrome(layout, limit - minBodyRows, footerParts, {
+        titleRow,
+        searchRows,
+        feedbackRows,
+      });
       finalHeader = compact.header;
       footer = compact.footer;
     }
-    const bodyBudget = Math.max(0, limit - finalHeader.length - footer.length);
+    const bodyBudget =
+      limit === undefined ? undefined : Math.max(0, limit - finalHeader.length - footer.length);
     const body = this.renderBody(layout, bodyBudget, finalHeader.length);
     return {
       lines: [...finalHeader, ...body.lines, ...footer],
@@ -124,33 +121,33 @@ export class PanelView {
     layout: PanelLayout,
     rowBudget: number,
     footerParts: FooterParts,
+    rows: {
+      readonly titleRow: string;
+      readonly searchRows: readonly string[];
+      readonly feedbackRows: readonly string[];
+    },
   ): { header: string[]; footer: string[] } {
-    const titleRow = layout.title(this.state.authOnly ? " MCP OAuth " : " MCP Servers ");
-    const searchRows = this.state.searchLines.map((line) => layout.row(line));
-    const feedbackRows = this.headerNoticeRows(layout);
-    if (this.state.confirmingDiscard) {
-      return this.compactDiscardChrome(layout, rowBudget, {
-        titleRow,
-        searchRows,
-        feedbackRows,
-        hintRows: footerParts.hintRows,
-      });
-    }
+    const discardRows = this.state.confirmingDiscard ? this.renderDiscardPrompt(layout, true) : [];
+    const statusRows = this.state.confirmingDiscard ? [] : footerParts.statusRows;
     const hintRows = footerParts.hintRows;
     const allocation = allocateRowGroups(
       [
-        searchRows,
+        discardRows.slice(0, 2),
         hintRows.slice(0, 1),
-        feedbackRows,
+        rows.searchRows,
+        discardRows.slice(2),
+        rows.feedbackRows,
         hintRows.slice(1),
-        footerParts.statusRows,
-        [titleRow],
+        statusRows,
+        [rows.titleRow],
       ],
       rowBudget,
     );
     const [
-      selectedSearch = [],
+      selectedDiscardLead = [],
       selectedEssentialHint = [],
+      selectedSearch = [],
+      selectedDiscardRest = [],
       selectedFeedback = [],
       selectedPrimary = [],
       selectedSecondary = [],
@@ -159,53 +156,11 @@ export class PanelView {
     return {
       header: [...selectedTitle, ...selectedSearch, ...selectedFeedback],
       footer: [
+        ...selectedDiscardLead,
+        ...selectedDiscardRest,
         ...selectedEssentialHint,
         ...selectedPrimary,
         ...selectedSecondary,
-        ...(allocation.remaining > 0 ? [layout.bottom()] : []),
-      ],
-    };
-  }
-
-  private compactDiscardChrome(
-    layout: PanelLayout,
-    rowBudget: number,
-    rows: {
-      readonly titleRow: string;
-      readonly searchRows: readonly string[];
-      readonly feedbackRows: readonly string[];
-      readonly hintRows: readonly string[];
-    },
-  ): { header: string[]; footer: string[] } {
-    const promptRows = this.renderDiscardPrompt(layout, true);
-    const allocation = allocateRowGroups(
-      [
-        promptRows.slice(0, 2),
-        rows.hintRows.slice(0, 1),
-        rows.searchRows,
-        promptRows.slice(2),
-        rows.hintRows.slice(1),
-        rows.feedbackRows,
-        [rows.titleRow],
-      ],
-      rowBudget,
-    );
-    const [
-      selectedPromptLead = [],
-      selectedNavigationHint = [],
-      selectedSearch = [],
-      selectedPromptRest = [],
-      selectedHintRest = [],
-      selectedFeedback = [],
-      selectedTitle = [],
-    ] = allocation.groups;
-    return {
-      header: [...selectedTitle, ...selectedSearch, ...selectedFeedback],
-      footer: [
-        ...selectedPromptLead,
-        ...selectedPromptRest,
-        ...selectedNavigationHint,
-        ...selectedHintRest,
         ...(allocation.remaining > 0 ? [layout.bottom()] : []),
       ],
     };
@@ -231,14 +186,13 @@ export class PanelView {
     return 1 + (hasFailureDetail ? 1 : 0) + (hasBodyNotice ? 2 : 0);
   }
 
-  private renderHeader(layout: PanelLayout): string[] {
-    const lines = [
-      layout.title(this.state.authOnly ? " MCP OAuth " : " MCP Servers "),
-      layout.emptyRow(),
-      ...this.state.searchLines.map((line) => layout.row(line)),
-      layout.emptyRow(),
-    ];
-    const noticeRows = this.headerNoticeRows(layout);
+  private renderHeader(
+    layout: PanelLayout,
+    titleRow: string,
+    searchRows: readonly string[],
+    noticeRows: readonly string[],
+  ): string[] {
+    const lines = [titleRow, layout.emptyRow(), ...searchRows, layout.emptyRow()];
     if (noticeRows.length > 0) {
       lines.push(...noticeRows, layout.emptyRow());
     }
