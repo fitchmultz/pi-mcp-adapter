@@ -651,6 +651,12 @@ describe("metadata cache lifetime", () => {
     expect(stored.servers.malformed).toEqual(malformed);
   });
 
+  it("rejects non-finite numbers in native tool schemas", () => {
+    const inputSchema = { type: "object", properties: { count: { enum: [Infinity] } } };
+    const raw = { ...entry(), tools: [{ name: "search", inputSchema }] };
+    expect(projectMetadataCache({ version: 2, servers: { raw } })?.servers).toEqual({});
+  });
+
   it("keeps parsed schema trees immutable and rejects nested JSON number overflow per server", () => {
     const inputSchema = { type: "object", properties: { count: { enum: [42] } } };
     const valid = { ...entry(), tools: [{ name: "search", inputSchema }] };
