@@ -39,6 +39,7 @@ import { asObjectRecord } from "./mcp-output-values.ts";
 import {
   catalogCoverage,
   matchesBackwardCompatibleToolName,
+  selectScopedOriginalMatches,
   undiscoveredServersHint,
 } from "./tool-metadata.ts";
 export interface ExecuteCallOptions {
@@ -196,7 +197,7 @@ class CallLookup {
     toolName: string,
   ): ToolMetadata[] {
     if ((serverOverride ?? "").length > 0) {
-      const originals = metadata.filter((tool) => tool.originalName === toolName);
+      const originals = selectScopedOriginalMatches(metadata, toolName, (tool) => tool);
       if (originals.length > 0) {
         return originals;
       }
@@ -237,11 +238,9 @@ class CallLookup {
     );
   }
 
-  ambiguous(
-    serverName?: string,
-    candidates = this.ambiguousCandidates(serverName),
-  ): ProxyToolResult {
+  ambiguous(serverName?: string): ProxyToolResult {
     const { toolName } = this.request;
+    const candidates = this.ambiguousCandidates(serverName);
     const candidateList =
       candidates.length > 0
         ? ` Matching candidates: ${candidates.map(({ server, tool }) => `${server}/${tool}`).join(", ")}.`
@@ -310,13 +309,7 @@ class CallLookup {
       .filter(({ prefix }) => prefix.length > 0 && toolName.startsWith(prefix))
       .sort((a, b) => b.prefix.length - a.prefix.length);
     if (matches.length > 1 && matches[0]?.prefix === matches[1]?.prefix) {
-      const candidates = matches.flatMap(({ server }) => {
-        const tools = this.matches(this.state.toolMetadata.get(server), server);
-        return tools.length > 0
-          ? tools.map((tool) => ({ server, tool: tool.name }))
-          : [{ server, tool: toolName }];
-      });
-      return this.ambiguous(undefined, candidates);
+      return this.ambiguous();
     }
     return matches[0]?.server;
   }

@@ -6,6 +6,7 @@ import {
   catalogCoverage,
   findToolByName,
   matchesBackwardCompatibleToolName,
+  selectScopedOriginalMatches,
   toToolDescriptor,
   undiscoveredServersHint,
 } from "./tool-metadata.ts";
@@ -96,7 +97,7 @@ function describeMatches(
   );
   const originals =
     (serverFilter ?? "").length > 0
-      ? catalog.filter(({ tool }) => tool.originalName === toolName)
+      ? selectScopedOriginalMatches(catalog, toolName, ({ tool }) => tool)
       : [];
   if (originals.length > 0) {
     return originals;
