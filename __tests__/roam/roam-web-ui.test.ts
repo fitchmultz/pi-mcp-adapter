@@ -486,8 +486,12 @@ describe("status states", () => {
     exercise: (pane: {
       readonly calls: { refresh: number };
       readonly errors: unknown[];
+      readonly setStatus: (next: AdapterStatus | null) => void;
     }) => Promise<void>,
-    denial?: string,
+    options?: {
+      readonly denial?: string;
+      readonly refresh?: () => Promise<null>;
+    },
   ): Promise<void> {
     const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
     for (const key of [
@@ -503,6 +507,7 @@ describe("status states", () => {
     }
     const errors: unknown[] = [];
     const calls = { refresh: 0 };
+    let updateStatus: ((next: AdapterStatus | null) => void) | undefined;
     const host = createHost({
       address: Server(),
       principal: { kind: "server" },
@@ -536,20 +541,27 @@ describe("status states", () => {
           McpAdapterStatus,
           (_params, _principal, _admission, object) => {
             const current = object.writable<AdapterStatus | null>(status);
+            updateStatus = (next) => {
+              current.set(next);
+            };
             return {
               status: object.derive([current], ([value]) => value),
               signInLinks: () => object.derive([current], (): Record<string, string> => ({})),
               startSignIn: async () => ({ authorizationUrl: "" }),
               refresh: async () => {
                 calls.refresh += 1;
-                return null;
+                return options?.refresh === undefined ? null : options.refresh();
               },
               reconnect: async () => null,
             };
           },
           {
             admit: () =>
-              constant(denial === undefined ? allow({ granted: ["manage"] }) : deny(denial)),
+              constant(
+                options?.denial === undefined
+                  ? allow({ granted: ["manage"] })
+                  : deny(options.denial),
+              ),
           },
         );
       });
@@ -564,7 +576,14 @@ describe("status states", () => {
       root.render(
         createElement(HostProvider, { host }, createElement(McpServersPane, { session })),
       );
-      await exercise({ calls, errors });
+      await exercise({
+        calls,
+        errors,
+        setStatus: (next) => {
+          assert(updateStatus);
+          updateStatus(next);
+        },
+      });
     } finally {
       root.unmount();
       await host.close(context);
@@ -620,6 +639,48 @@ describe("status states", () => {
     });
   });
 
+  it("clears a failed refresh beneath a recovered ready server list", async () => {
+    await withPane(
+      { kind: "failed" },
+      async ({ calls, setStatus, errors }) => {
+        await vi.waitFor(() =>
+          expect(document.body.textContent).toContain(messages("startupFailed")),
+        );
+        const button = document.querySelector("button");
+        assert(button);
+        button.click();
+        await vi.waitFor(() => expect(calls.refresh).toBe(1));
+        await setImmediate();
+        setStatus({
+          kind: "ready",
+          servers: [
+            {
+              name: "remote",
+              status: "connected",
+              toolCount: 1,
+              resourceCount: 0,
+              supportsAuth: false,
+              managedBy: "adapter",
+            },
+          ],
+          totalTools: 1,
+          connectedCount: 1,
+          updatedAt: 2,
+        });
+        await vi.waitFor(() => expect(document.body.textContent).toContain("remote"));
+        expect(document.body.textContent).not.toContain(messages("startupFailed"));
+        expect(document.body.textContent).not.toContain(messages("offline"));
+        expect(document.querySelector('[role="alert"]')).toBeNull();
+        expect(errors).toEqual([]);
+      },
+      {
+        refresh: async () => {
+          throw new Error(messages("startupFailed"));
+        },
+      },
+    );
+  });
+
   it("shows empty separately from loading and failure with a refresh action", async () => {
     await withPane(
       { kind: "ready", servers: [], totalTools: 0, connectedCount: 0, updatedAt: 1 },
@@ -646,7 +707,7 @@ describe("status states", () => {
           expect(document.body.textContent).not.toContain(messages("offline"));
           expect(errors).toEqual([]);
         },
-        "No access to this session",
+        { denial: "No access to this session" },
       );
     } finally {
       reported.mockRestore();

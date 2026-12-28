@@ -1,6 +1,7 @@
 import { Button, Chip, Link, Stack, Text } from "@earendil-works/elanor-react";
 import { reportError, type SessionId } from "@earendil-works/pi-roam/v1";
 import {
+  type Action,
   type Access,
   ActionRow,
   ErrorLine,
@@ -20,11 +21,15 @@ import {
 import { type ReactElement, useEffect, useRef, useState } from "react";
 import { messages } from "./messages.ts";
 import { openProviderTab } from "./provider-tab.ts";
-import { McpAdapterStatus, type ServerSnapshot } from "./status-contract.ts";
+import { McpAdapterStatus, type AdapterStatus, type ServerSnapshot } from "./status-contract.ts";
 import styles from "./status-pane.module.css";
 
 type Manage = Access<typeof McpAdapterStatus, "manage">;
 type Server = ServerSnapshot;
+interface RefreshFailure {
+  readonly status: AdapterStatus;
+  readonly error: string;
+}
 const chips = {
   "needs-auth": { semantic: "warning", label: "needsAuth" },
   "not-connected": { semantic: "neutral", label: "onDemand" },
@@ -197,6 +202,30 @@ function SummaryRefresh({
   );
 }
 
+function startRefresh(
+  manage: Manage,
+  refresh: Action,
+  status: AdapterStatus,
+  setFailure: (failure: RefreshFailure | undefined) => void,
+): void {
+  setFailure(undefined);
+  void refresh
+    .run((ctx) => manage.refresh({}, ctx))
+    .then((result) => {
+      if (result.kind === "failed") {
+        setFailure({ status, error: result.error });
+      }
+    })
+    .catch((error: unknown) => reportError("MCP refresh", error));
+}
+
+function refreshErrorFor(
+  failure: RefreshFailure | undefined,
+  status: AdapterStatus,
+): string | undefined {
+  return failure?.status === status ? failure.error : undefined;
+}
+
 export function McpServersPane({ session }: { readonly session: SessionId }): ReactElement {
   const { t } = useMessages(messages);
   const hold = useHeld(McpAdapterStatus, { session }, ["status"]);
@@ -204,6 +233,7 @@ export function McpServersPane({ session }: { readonly session: SessionId }): Re
   const manage = held?.can.manage;
   const signInLinks = useWatch(manage?.signInLinks);
   const refresh = useAction(manage);
+  const [refreshFailure, setRefreshFailure] = useState<RefreshFailure>();
   if (hold.kind === "loading") {
     return <RowNote>{t("loading")}</RowNote>;
   }
@@ -222,9 +252,7 @@ export function McpServersPane({ session }: { readonly session: SessionId }): Re
   }
   const reload = (): void => {
     if (manage) {
-      refresh
-        .run((ctx) => manage.refresh({}, ctx))
-        .catch((error: unknown) => reportError("MCP refresh", error));
+      startRefresh(manage, refresh, status, setRefreshFailure);
     }
   };
   const retry = (
@@ -244,6 +272,7 @@ export function McpServersPane({ session }: { readonly session: SessionId }): Re
       </Stack>
     );
   }
+  const refreshError = refreshErrorFor(refreshFailure, status);
   return (
     <Stack className={styles.pane} align="stretch" gap="small">
       {status.servers.length === 0 ? (
@@ -277,7 +306,7 @@ export function McpServersPane({ session }: { readonly session: SessionId }): Re
           </RowList>
         </>
       )}
-      {refresh.error === undefined ? null : <ErrorLine text={refresh.error} />}
+      {refreshError === undefined ? null : <ErrorLine text={refreshError} />}
     </Stack>
   );
 }

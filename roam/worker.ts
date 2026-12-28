@@ -451,6 +451,7 @@ export default defineFacet((host) => {
           if (bridges.sawHarness && !target.env) {
             retireController();
             if (current(myRevision)) {
+              reconcileError = undefined;
               status.setUnavailable();
             }
             return;
