@@ -302,20 +302,8 @@ async function prepareGatewayState(
       action: input.action,
       signal,
     });
-    if (ownerInactive(owner)) {
-      const failure = await storedInitFailure(host, owner, input.signal);
-      if (failure) {
-        return failure;
-      }
-    }
     owner?.throwIfInactive();
     await abortable(host.syncWorkingDirectory(ctx), signal);
-    if (ownerInactive(owner)) {
-      const failure = await storedInitFailure(host, owner, input.signal);
-      if (failure) {
-        return failure;
-      }
-    }
     owner?.throwIfInactive();
     if (owner && owner !== host.owner) {
       throw new Error("MCP session replaced");

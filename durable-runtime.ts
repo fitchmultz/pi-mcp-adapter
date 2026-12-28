@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from "node:util";
 import { getAgentDir } from "./agent-dir.ts";
 import { throwIfAborted } from "./abort.ts";
 import { isServerDisabled, startsAtBoot } from "./config-protocol.ts";
-import { serverDefinitionsEqual, serverToolExposureOrderEqual } from "./config-server-scope.ts";
+import { getNativeOAuthCallbackUrl } from "./config-native-pi-oauth.ts";
+import { serverToolExposureOrderEqual } from "./config-server-scope.ts";
 import type { McpConfig, ToolPrefix } from "./config-types.ts";
 import type { DurableConfigDiscovery, DurableLoadedConfigBundle } from "./durable.ts";
 import {
@@ -343,7 +344,8 @@ export class DurableMcpRuntime
       !isDeepStrictEqual(config, this.config) ||
       Object.entries(config.mcpServers).some(
         ([name, definition]) =>
-          !serverDefinitionsEqual(definition, this.config.mcpServers[name]) ||
+          getNativeOAuthCallbackUrl(definition.oauth) !==
+            getNativeOAuthCallbackUrl(this.config.mcpServers[name]?.oauth) ||
           !serverToolExposureOrderEqual(definition, this.config.mcpServers[name]),
       )
     ) {

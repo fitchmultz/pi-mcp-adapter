@@ -37,7 +37,6 @@ retryList.hidden = true;
 root.appendChild(retryList);
 
 interface FailedMessage {
-  text: string;
   row: HTMLElement;
   retryButton: HTMLButtonElement;
 }
@@ -192,7 +191,7 @@ function addFailedMessage(text: string): void {
   const dismissButton = document.createElement("button");
   dismissButton.type = "button";
   dismissButton.textContent = "Dismiss";
-  const failed: FailedMessage = { text, row, retryButton };
+  const failed: FailedMessage = { row, retryButton };
   retryButton.addEventListener("click", () => {
     sendUserMessage(text, { failed });
   });
