@@ -154,6 +154,8 @@ function printDiscovererNeeds(config: McpConfig): {
 
 interface PrintDeferredState {
   ctx: ExtensionContext;
+  readonly cwd: string;
+  readonly trusted: boolean;
   readonly resolved: ResolvedHostConfig;
   readonly generation: number;
   readonly needs: ReturnType<typeof printDiscovererNeeds>;
@@ -176,8 +178,8 @@ interface PrintDeferredHost {
   ) => Promise<McpServersPromptState | undefined>;
 }
 
-function sameContext(a: ExtensionContext, b: ExtensionContext): boolean {
-  return a.cwd === b.cwd && a.isProjectTrusted() === b.isProjectTrusted();
+function sameContext(ctx: ExtensionContext, resolved: PrintDeferredState): boolean {
+  return ctx.cwd === resolved.cwd && ctx.isProjectTrusted() === resolved.trusted;
 }
 
 export class PrintDeferredController {
@@ -201,7 +203,7 @@ export class PrintDeferredController {
   }
 
   needsRefresh(ctx: ExtensionContext): boolean {
-    return this.state !== null && !sameContext(ctx, this.state.ctx);
+    return this.state !== null && !sameContext(ctx, this.state);
   }
 
   private resolve(ctx: ExtensionContext): ResolvedHostConfig {
@@ -237,11 +239,18 @@ export class PrintDeferredController {
     generation: number,
   ): PrintDeferredState {
     const current = this.state;
-    if (current && sameContext(ctx, current.ctx) && isDeepStrictEqual(resolved, current.resolved)) {
+    if (current && sameContext(ctx, current) && isDeepStrictEqual(resolved, current.resolved)) {
       current.ctx = ctx;
       return current;
     }
-    this.state = { ctx, resolved, generation, needs: printDiscovererNeeds(resolved.config) };
+    this.state = {
+      ctx,
+      cwd: ctx.cwd,
+      trusted: ctx.isProjectTrusted(),
+      resolved,
+      generation,
+      needs: printDiscovererNeeds(resolved.config),
+    };
     this.host.applyDeferred(ctx, resolved);
     return this.state;
   }
@@ -309,7 +318,7 @@ export class PrintDeferredController {
   }
 
   private async hydrate(current: PrintDeferredState, target: ExtensionContext): Promise<void> {
-    const resolved = sameContext(target, current.ctx) ? current.resolved : undefined;
+    const resolved = sameContext(target, current) ? current.resolved : undefined;
     const prompt = await this.host.hydrate(target, current.generation, resolved);
     if (this.state === current && this.host.isCurrentStart(current.generation)) {
       if (resolved && current.frozenSnapshot) {
@@ -350,7 +359,7 @@ export class PrintDeferredController {
       return;
     }
     this.settled.clear();
-    if (!sameContext(ctx, current.ctx)) {
+    if (!sameContext(ctx, current)) {
       await this.refresh(ctx);
       return;
     }
