@@ -124,7 +124,7 @@ export async function resolveGatewayToolMatches(
     return matches;
   }
   if (emptyViews.length > 0) {
-    await Promise.all(
+    await Promise.allSettled(
       emptyViews.map((view) =>
         host.ensureToolsDiscovered(view.serverName, target.api.env, target.context, signal),
       ),

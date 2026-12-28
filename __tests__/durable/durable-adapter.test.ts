@@ -664,28 +664,45 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
 
   it("resolves exact registered gateway tool names without connecting unrelated lazy servers", async () => {
     let coldConnects = 0;
-    const tools = [
+    let brokenHookCalls = 0;
+    const abortOnBroken = { controller: undefined as AbortController | undefined };
+    const workTools = [
       { name: "whoami", inputSchema: { type: "object" } },
       { name: "mcp__work__whoami", inputSchema: { type: "object" } },
+      { name: "healthy", inputSchema: { type: "object" } },
     ];
     const work = await startHttpMcpServer({
       serverLabel: "work",
-      tools,
+      tools: workTools,
     });
     const cold = await startHttpMcpServer({
       serverLabel: "cold",
-      tools,
+      tools: [{ name: "whoami", inputSchema: { type: "object" } }],
       onInitialize: () => {
         coldConnects += 1;
         return Promise.resolve();
       },
     });
+    const broken = {
+      url: "http://127.0.0.1:1/unreachable",
+      auth: false as const,
+      lifecycle: "lazy" as const,
+    };
     const adapter = trackAdapter({
       config: {
         mcpServers: {
           work: { url: work.url, auth: false, lifecycle: "eager" },
           cold: { url: cold.url, auth: false, lifecycle: "lazy" },
+          broken,
         },
+      },
+      resolveTransportHooks: ({ serverName }) => {
+        if (serverName === "broken") {
+          brokenHookCalls += 1;
+          abortOnBroken.controller?.abort(new Error("cancelled"));
+          return Promise.reject(new Error("broken server unavailable"));
+        }
+        return Promise.resolve({ fetch });
       },
     });
     await adapter.start();
@@ -705,6 +722,37 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(called.isError).not.toBe(true);
     expect(called.structuredOutput).toEqual({ label: "work", account: "none" });
     expect(coldConnects).toBe(0);
+    expect(brokenHookCalls).toBe(0);
+
+    const healthy = await gateway.execute(
+      { action: "describe", tool: "healthy" },
+      makeToolApi(),
+      {},
+    );
+    expect(asObjectRecord(healthy.details)).toMatchObject({
+      mode: "describe",
+      server: "work",
+      name: "healthy",
+    });
+    expect(coldConnects).toBe(1);
+    expect(brokenHookCalls).toBe(1);
+    const healthyCall = await gateway.execute(
+      { action: "call", tool: "healthy", args: {} },
+      makeToolApi(),
+      {},
+    );
+    expect(healthyCall.isError).not.toBe(true);
+    expect(healthyCall.structuredOutput).toEqual({ label: "work", account: "none" });
+    expect(brokenHookCalls).toBe(2);
+
+    const controller = new AbortController();
+    abortOnBroken.controller = controller;
+    await expect(
+      gateway.execute({ action: "describe", tool: "healthy" }, makeToolApi(), {
+        abortSignal: controller.signal,
+      }),
+    ).rejects.toThrow(/abort|cancel/i);
+    abortOnBroken.controller = undefined;
 
     const ambiguous = await gateway.execute(
       { action: "describe", tool: "whoami" },
@@ -717,7 +765,7 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
       tool: "whoami",
       servers: ["cold", "work"],
     });
-    expect(coldConnects).toBe(1);
+    expect(brokenHookCalls).toBe(4);
 
     const afterDiscovery = await gateway.execute(named, makeToolApi(), {});
     expect(asObjectRecord(afterDiscovery.details)).toMatchObject({
@@ -725,6 +773,7 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
       server: "work",
       name: "whoami",
     });
+    expect(brokenHookCalls).toBe(4);
   });
 
   it("keeps colliding namespaces stable across opposite config and lazy discovery orders", async () => {
