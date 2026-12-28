@@ -61,6 +61,7 @@ import {
   machineEnvironment,
   readMachineTextFile,
 } from "../../roam/transport-bridge.ts";
+import { nativeLocationFiles } from "../../roam/worker.ts";
 import { OAuthRecoveryHttp } from "../fixtures/oauth-recovery-http.ts";
 
 const session = ids.session("session");
@@ -720,6 +721,149 @@ describe("per-server ownership", () => {
       adapter.shouldManageServer("jsoncElsewhere", two, undefined, { jsoncElsewhere: two }),
     ).toBe(true);
     expect(adapter.resolveServerNamespace("jsoncElsewhere")).toBeUndefined();
+  });
+
+  it("yields project files opened at a secondary location only on their machine", () => {
+    const adapter = policy({ ...active, servers: [] });
+    adapter.cwd = "/main";
+    adapter.isLocalMachine = false;
+    adapter.setMachineId("machine");
+    const entry = { url: "https://secondary.example" };
+    adapter.observeMachineFile(
+      "machine",
+      "/repo/.pi/mcp.json",
+      JSON.stringify({ mcpServers: { shared: entry } }),
+    );
+    adapter.observeMachineFile(
+      "machine",
+      "/ancestor/.pi/mcp.json",
+      JSON.stringify({ mcpServers: { ancestor: entry } }),
+    );
+    adapter.observeMachineFile(
+      "machine",
+      "/other-machine/.pi/mcp.json",
+      JSON.stringify({ mcpServers: { foreign: entry } }),
+    );
+    adapter.setNativeFiles([
+      { source: "project", machine: "machine", folder: "/main", text: undefined },
+      {
+        source: "project",
+        machine: "machine",
+        folder: "/repo",
+        text: JSON.stringify({ mcpServers: { shared: entry } }),
+      },
+      {
+        source: "project",
+        machine: "other",
+        folder: "/other-machine",
+        text: JSON.stringify({ mcpServers: { foreign: entry } }),
+      },
+    ]);
+    expect(
+      adapter.shouldManageServer("shared", entry, "/repo/.pi/mcp.json", { shared: entry }),
+    ).toBe(false);
+    expect(
+      adapter.shouldManageServer("ancestor", entry, "/ancestor/.pi/mcp.json", { ancestor: entry }),
+    ).toBe(true);
+    expect(
+      adapter.shouldManageServer("foreign", entry, "/other-machine/.pi/mcp.json", {
+        foreign: entry,
+      }),
+    ).toBe(true);
+  });
+
+  it("yields a secondary location project server in a scoped load and preserves base aliases", async () => {
+    const home = await mkdtemp(join(directory, "locations-"));
+    const agent = join(home, ".pi", "agent");
+    const main = join(home, "work");
+    const repo = join(home, "repo");
+    await mkdir(join(home, ".config", "pi"), { recursive: true });
+    await mkdir(join(agent, "fitch-mcp-adapter"), { recursive: true });
+    await mkdir(join(repo, ".pi"), { recursive: true });
+    await mkdir(main, { recursive: true });
+    const machineText = JSON.stringify({
+      mcpServers: { base: { url: "https://base.example" } },
+    });
+    await writeFile(join(home, ".config", "pi", "mcp.json"), machineText);
+    const projectText = JSON.stringify({
+      mcpServers: {
+        shared: { url: "https://secondary.example" },
+        custom: { url: "https://custom.example", headers: { "X-Test": "1" } },
+      },
+    });
+    await writeFile(join(repo, ".pi", "mcp.json"), projectText);
+    await writeFile(
+      join(agent, "fitch-mcp-adapter", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          base: { url: "https://adapter.example", directTools: true },
+        },
+      }),
+    );
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", agent);
+    const mainEnv = new NodeExecutionEnv({ cwd: main });
+    const secondaryEnv = new NodeExecutionEnv({ cwd: repo });
+    const ownership = new Coexistence(hasAdapterSpecificServerConfig);
+    ownership.ownership = { ...active, servers: [] };
+    ownership.isLocalMachine = true;
+    ownership.cwd = main;
+    ownership.setMachineId(mainEnv.id);
+    const device = ids.thing("device", Machine);
+    const open = {
+      locations: constant({
+        [ids.conversation("main")]: { machine: device, folder: ids.folder(main) },
+        [ids.conversation("secondary")]: { machine: device, folder: ids.folder(repo) },
+      }),
+      env: async ({ folder }: { folder: string }) => (folder === repo ? secondaryEnv : mainEnv),
+    };
+    const files = await nativeLocationFiles(open, ownership.ownership, context);
+    ownership.setNativeFiles(files);
+    const adapter = createDurableMcpAdapter({
+      env: mainEnv,
+      cwd: main,
+      metadataCache: false,
+      shouldManageServer: ownership.shouldManageServer,
+      resolveServerNamespace: ownership.resolveServerNamespace,
+      readEnvTextFile: async ({ env, path, signal }) => {
+        const read = signal ? withAbortSignal(signal, context) : context;
+        const located = await machineEnvironment(open, { env, cwd: env.cwd }, read);
+        const text = await readMachineTextFile(located, path, read);
+        ownership.observeMachineFile(env.id, path, text);
+        return text;
+      },
+    });
+    try {
+      await adapter.start();
+      expect(adapter.status().servers.map(({ name }) => name)).toEqual(["base"]);
+      expect(ownership.resolveServerNamespace("base")).toBe("base_adapter");
+      const gatewayTool = adapter.extension.tools?.find(({ name }) => name === "mcp");
+      assert(gatewayTool !== undefined, "Expected the MCP gateway tool");
+      const secondary = await gatewayTool.execute(
+        { action: "status" },
+        { callId: "secondary", caller: "model", env: secondaryEnv },
+        context,
+      );
+      expect(secondary.isError).not.toBe(true);
+      const output = (secondary.output ?? [])
+        .map((block) => (block.type === "text" ? block.text : ""))
+        .join("\n");
+      expect(output).toContain("- custom:");
+      expect(output).not.toContain("- shared:");
+      expect(ownership.resolveServerNamespace("base")).toBe("base_adapter");
+      expect(files.filter((file) => file.source === "machine")).toEqual([
+        { source: "machine", machine: mainEnv.id, text: machineText },
+        { source: "machine", machine: mainEnv.id, text: machineText },
+      ]);
+      expect(files.find((file) => file.source === "project" && file.folder === repo)).toEqual({
+        source: "project",
+        machine: mainEnv.id,
+        folder: repo,
+        text: projectText,
+      });
+    } finally {
+      await adapter.close();
+    }
   });
 
   it("never yields adapter paths, native agent config, or .mcp.json", () => {

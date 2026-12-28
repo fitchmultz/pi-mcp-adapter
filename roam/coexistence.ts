@@ -38,6 +38,8 @@ export interface Ownership {
 export interface NativeFileText {
   readonly source: "machine" | "project";
   readonly text: string | undefined;
+  readonly machine?: string;
+  readonly folder?: string;
 }
 
 // pi.mcp is optional. Read only live members granted by the holding, without importing its contracts.
@@ -267,11 +269,11 @@ function sameProjectFile(path: string, cwd: string | undefined): boolean {
   );
 }
 
-function fileEnabled(path: string, ownership: Ownership, cwd: string | undefined): boolean {
+function fileEnabled(path: string, ownership: Ownership, projectFile: boolean): boolean {
   const normalized = normalizedPath(path);
   return (
     (normalized.endsWith("/.config/pi/mcp.json") && ownership.machineFile) ||
-    (sameProjectFile(normalized, cwd) && ownership.projectFile)
+    (projectFile && ownership.projectFile)
   );
 }
 
@@ -616,13 +618,30 @@ export class Coexistence {
       // The file supports cwd; held transports check the actual folder in sameStdio.
       delete config.cwd;
     }
-    if (fileEnabled(path, ownership, this.cwd)) {
+    if (fileEnabled(path, ownership, this.#isNativeProjectFile(path))) {
       return this.#manageNativeFile(name, definition, config, path);
     }
     if (this.#specific(config)) {
       return true;
     }
     return !this.#overlapsHeldServer(name, definition);
+  }
+
+  #isNativeProjectFile(path: string): boolean {
+    if (sameProjectFile(path, this.cwd)) {
+      return true;
+    }
+    const machine = this.#machineId;
+    return (
+      machine !== undefined &&
+      this.#nativeFiles.some(
+        (file) =>
+          file.source === "project" &&
+          file.machine === machine &&
+          file.folder !== undefined &&
+          sameProjectFile(path, file.folder),
+      )
+    );
   }
 
   #overlapsHeldServer(name: string, definition: ServerEntry): boolean {

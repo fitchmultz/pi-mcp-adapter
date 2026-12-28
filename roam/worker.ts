@@ -216,8 +216,8 @@ async function readNativeText(
   }
 }
 
-async function nativeLocationFiles(
-  open: OpenHarness | undefined,
+export async function nativeLocationFiles(
+  open: Pick<OpenHarness, "env" | "locations"> | undefined,
   ownership: Ownership,
   context: Context,
 ): Promise<NativeFileText[]> {
@@ -244,13 +244,18 @@ async function nativeLocationFiles(
         pending = readNativeText(env, "~/.config/pi/mcp.json", context);
         machines.set(env.id, pending);
       }
-      files.push({ source: "machine", text: await pending });
+      files.push({ source: "machine", machine: env.id, text: await pending });
     }
     if (ownership.projectFile) {
       const joined = await env.joinPath([location.folder, ".pi", "mcp.json"], context);
       context.abortSignal?.throwIfAborted();
       if (joined.ok) {
-        files.push({ source: "project", text: await readNativeText(env, joined.value, context) });
+        files.push({
+          source: "project",
+          machine: env.id,
+          folder: location.folder,
+          text: await readNativeText(env, joined.value, context),
+        });
       }
     }
   }
