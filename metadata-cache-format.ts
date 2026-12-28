@@ -1,4 +1,4 @@
-import { Compile } from "typebox/compile";
+import { compile } from "@earendil-works/pi-schema";
 import {
   formatPromptCommandName,
   resolveToolPrefix,
@@ -30,18 +30,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 // JSON.parse already guarantees recursive JSON values except numeric overflow,
 // checked while freezing. Keep every typed descriptor constraint in both paths.
-const parsedValidator = Compile({
-  ...cacheEntrySchema,
-  $defs: { ...cacheEntrySchema.$defs, JSONValue: {} },
-});
+let checkParsed: ((entry: unknown) => boolean) | undefined;
 export function isParsedCacheEntry(entry: unknown): entry is ServerCacheEntry {
-  return parsedValidator.Check(entry);
+  checkParsed ??= compile({
+    ...cacheEntrySchema,
+    $defs: { ...cacheEntrySchema.$defs, JSONValue: {} },
+  }).check;
+  return checkParsed(entry);
 }
 
-let strictValidator: { Check: (entry: unknown) => boolean } | undefined;
+let checkStrict: ((entry: unknown) => boolean) | undefined;
 export function isCacheEntry(entry: unknown): entry is ServerCacheEntry {
-  strictValidator ??= Compile(cacheEntrySchema);
-  return strictValidator.Check(entry);
+  checkStrict ??= compile(cacheEntrySchema).check;
+  return checkStrict(entry);
 }
 
 export function readCacheEnvelope(

@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join as joinPosix } from "node:path/posix";
 import { expandHomePath, getAdapterPath, getAgentPath } from "./agent-dir.ts";
 import type { ImportKind } from "./config-types.ts";
 import type { ConfigSourceSpec } from "./config-contracts.ts";
@@ -59,10 +60,6 @@ function hasConfiguredDirectory(envName: string): boolean {
   return configured !== undefined && configured !== "";
 }
 
-function getXdgConfigHome(): string {
-  return configuredDirectory("XDG_CONFIG_HOME", join(homedir(), ".config"));
-}
-
 export function getGenericGlobalConfigPath(): string {
   return join(homedir(), ".config", "mcp", "mcp.json");
 }
@@ -86,37 +83,44 @@ export function repoPromptBinaryCandidates(): string[] {
   ];
 }
 
-export function importPaths(): Record<ImportKind, string[]> {
-  const home = homedir();
-  const xdgConfigHome = getXdgConfigHome();
-  const claudeConfigDir = configuredDirectory("CLAUDE_CONFIG_DIR", join(home, ".claude"));
-  const claudeJsonPath = hasConfiguredDirectory("CLAUDE_CONFIG_DIR")
-    ? join(claudeConfigDir, ".claude.json")
-    : join(home, ".claude.json");
-  const codexHome = configuredDirectory("CODEX_HOME", join(home, ".codex"));
+export function importPaths(host: "local" | "remote" = "local"): Record<ImportKind, string[]> {
+  const remote = host === "remote";
+  const home = remote ? "~" : homedir();
+  const joinPath = remote ? joinPosix : join;
+  const directory = (envName: string, ...parts: string[]): string => {
+    const fallback = joinPath(home, ...parts);
+    return remote ? fallback : configuredDirectory(envName, fallback);
+  };
+  const xdgConfigHome = directory("XDG_CONFIG_HOME", ".config");
+  const claudeConfigDir = directory("CLAUDE_CONFIG_DIR", ".claude");
+  const claudeJsonPath =
+    !remote && hasConfiguredDirectory("CLAUDE_CONFIG_DIR")
+      ? joinPath(claudeConfigDir, ".claude.json")
+      : joinPath(home, ".claude.json");
+  const codexHome = directory("CODEX_HOME", ".codex");
   let claudeDesktopRoot = xdgConfigHome;
-  if (process.platform === "win32") {
-    claudeDesktopRoot = configuredDirectory("APPDATA", join(home, "AppData", "Roaming"));
-  } else if (process.platform === "darwin") {
-    claudeDesktopRoot = join(home, "Library", "Application Support");
+  if (remote || process.platform === "darwin") {
+    claudeDesktopRoot = joinPath(home, "Library", "Application Support");
+  } else if (process.platform === "win32") {
+    claudeDesktopRoot = directory("APPDATA", "AppData", "Roaming");
   }
   return {
-    cursor: [join(home, ".cursor", "mcp.json")],
+    cursor: [joinPath(home, ".cursor", "mcp.json")],
     "claude-code": [
-      join(claudeConfigDir, "mcp.json"),
+      joinPath(claudeConfigDir, "mcp.json"),
       claudeJsonPath,
-      join(claudeConfigDir, "claude_desktop_config.json"),
+      joinPath(claudeConfigDir, "claude_desktop_config.json"),
     ],
-    "claude-desktop": [join(claudeDesktopRoot, "Claude", "claude_desktop_config.json")],
-    codex: [join(codexHome, "config.toml"), join(codexHome, "config.json")],
+    "claude-desktop": [joinPath(claudeDesktopRoot, "Claude", "claude_desktop_config.json")],
+    codex: [joinPath(codexHome, "config.toml"), joinPath(codexHome, "config.json")],
     opencode: [
-      join(xdgConfigHome, "opencode", "opencode.json"),
-      join(xdgConfigHome, "opencode", "opencode.jsonc"),
+      joinPath(xdgConfigHome, "opencode", "opencode.json"),
+      joinPath(xdgConfigHome, "opencode", "opencode.jsonc"),
     ],
     windsurf: [
-      join(home, ".codeium", "windsurf", "mcp_config.json"),
-      join(home, ".codeium", "windsurf-next", "mcp_config.json"),
-      join(home, ".windsurf", "mcp.json"),
+      joinPath(home, ".codeium", "windsurf", "mcp_config.json"),
+      joinPath(home, ".codeium", "windsurf-next", "mcp_config.json"),
+      joinPath(home, ".windsurf", "mcp.json"),
     ],
     vscode: [".vscode/mcp.json"],
   };

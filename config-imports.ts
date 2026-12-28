@@ -130,11 +130,14 @@ function isTomlParser(value: unknown): value is Pick<typeof Toml, "parse"> {
 }
 
 function readImportedConfig(path: string): unknown {
-  const raw = readFileSync(path, "utf-8");
-  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  return parseImportedConfig(path, readFileSync(path, "utf-8"));
+}
+
+export function parseImportedConfig(path: string, raw: string): unknown {
   if (!path.endsWith(".toml")) {
-    return parseJsonConfig(text);
+    return parseJsonConfig(raw);
   }
+  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
   // Configuration loading is synchronous. Load the parser only for a real TOML source.
   const toml: unknown = createRequire(import.meta.url)("smol-toml");
   if (!isTomlParser(toml)) {

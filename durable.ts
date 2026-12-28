@@ -1,20 +1,24 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
 import {
   cloneMcpConfig,
+  getPiGlobalConfigPath,
   getServerProvenance,
   loadMcpConfig,
   loadMcpConfigWithBase,
 } from "./config.ts";
-import { mergeConfigs } from "./config-merge.ts";
+import { expandImports, mergeConfigs, pruneOrphanOverrideEntries } from "./config-merge.ts";
+import { mergeConfigLayers } from "./config-snapshot.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
 import { isAbortError } from "./runtime-owner.ts";
 import { resolveServerUrl } from "./utils.ts";
 import {
   assertNoRemoteDynamicSecrets,
+  expandRemoteImports,
   isRemoteEnv,
   mergeRemoteProjectLayers,
   parseConfigTextStrict,
@@ -166,7 +170,7 @@ function readLocalRoamMachineConfig(): {
   }
   const resolvedPath = resolve(path);
   try {
-    const parsed = parseConfigTextStrict(readFileSync(path, "utf-8"), resolvedPath);
+    const parsed = parseConfigTextStrict(readFileSync(path, "utf-8"), resolvedPath, {});
     for (const entry of Object.values(parsed.mcpServers)) {
       setGlobalServerDefinition(entry, true);
     }
@@ -304,29 +308,80 @@ async function loadRemote(input: {
     return loadLocal(options, cwd, trusted);
   }
   const includeNativePi = options.includeNativePi ?? true;
-  const globalOpts = { includeProject: false, includeNativePi, includeNativePiProject: false };
-  const baseGlobal = loadMcpConfig(options.configPath, cwd, globalOpts);
-  const rawProvenance = getServerProvenance(options.configPath, cwd, globalOpts);
   const provenance = new Map<string, string>();
   const remoteSources = new Map<string, RemoteServerSourceLayer[]>();
   let merged: McpConfig = { mcpServers: {} };
 
-  if (options.configPath === undefined && includeNativePi) {
-    const roamPath = await resolveRemotePath(env, "~/.config/pi/mcp.json", context);
-    const roamText = await readEnvFile(env, roamPath, context, options.readEnvTextFile);
-    if (roamText !== undefined) {
-      const roamParsed = parseConfigTextStrict(roamText, roamPath);
-      for (const [name, def] of Object.entries(roamParsed.mcpServers)) {
-        setGlobalServerDefinition(def, true);
-        provenance.set(name, roamPath);
-        remoteSources.set(name, [{ filePath: roamPath, definition: def, beforeWorkerLocal: true }]);
+  async function readFile(path: string) {
+    const filePath = await resolveRemotePath(env, path, context);
+    const text = await readEnvFile(env, filePath, context, options.readEnvTextFile);
+    return { filePath, text };
+  }
+
+  async function readGlobalLayer(path: string, kind: "machine" | "adapter") {
+    const { filePath, text } = await readFile(path);
+    if (text === undefined) {
+      return;
+    }
+    // Adapter pins can target imports that have not been expanded yet.
+    const config = parseConfigTextStrict(text, filePath, kind === "machine" ? {} : undefined);
+    return { filePath, config, beforeWorkerLocal: kind === "machine" };
+  }
+
+  function mergeGlobalLayer(layer: Awaited<ReturnType<typeof readGlobalLayer>>): void {
+    if (!layer) {
+      return;
+    }
+    const { config, filePath, beforeWorkerLocal } = layer;
+    for (const [name, definition] of Object.entries(config.mcpServers)) {
+      setGlobalServerDefinition(definition, true);
+      provenance.set(name, filePath);
+      const list = remoteSources.get(name) ?? [];
+      list.push({ filePath, definition, beforeWorkerLocal });
+      remoteSources.set(name, list);
+    }
+    merged = mergeConfigs(merged, config);
+  }
+
+  function useSyncedDefinitions(adapter: McpConfig, workerGlobals: McpConfig): void {
+    for (const [name, definition] of Object.entries(adapter.mcpServers)) {
+      const local = workerGlobals.mcpServers[name];
+      const final = merged.mcpServers[name];
+      const layers = remoteSources.get(name);
+      if (local && final && layers && isDeepStrictEqual(local, final)) {
+        merged.mcpServers[name] = setGlobalServerDefinition(local, isGlobalServerDefinition(final));
+        // Only the synced adapter entry is worker-owned. Still check machine and project files.
+        remoteSources.set(
+          name,
+          layers.filter((layer) => layer.definition !== definition),
+        );
       }
-      merged = mergeConfigs(merged, roamParsed);
     }
   }
-  merged = mergeConfigs(merged, baseGlobal);
-  for (const [name, entry] of rawProvenance) {
+
+  if (options.configPath === undefined && includeNativePi) {
+    mergeGlobalLayer(await readGlobalLayer("~/.config/pi/mcp.json", "machine"));
+  }
+  // Roam supplies a machine reader even for the worker's own NodeExecutionEnv.
+  const adapterLayer =
+    options.configPath === undefined && !["node:local", "local"].includes(env.id)
+      ? await readGlobalLayer("~/.pi/agent/fitch-mcp-adapter/mcp.json", "adapter")
+      : undefined;
+  const worker = mergeConfigLayers({
+    overridePath: options.configPath,
+    cwd,
+    loadOptions: { includeProject: false, includeNativePi, includeNativePiProject: false },
+    sourceFilter: (source) => !adapterLayer || source.id !== "pi-global",
+    collectProvenance: true,
+  });
+  merged = mergeConfigs(merged, worker.config);
+  for (const [name, entry] of worker.provenance) {
     provenance.set(name, resolve(cwd, entry.path));
+  }
+  if (adapterLayer) {
+    adapterLayer.config = await expandRemoteImports(adapterLayer.config, cwd, readFile);
+    mergeGlobalLayer(adapterLayer);
+    merged = pruneOrphanOverrideEntries(merged);
   }
   if (trusted && options.configPath === undefined) {
     merged = await mergeRemoteProjectLayers({
@@ -340,11 +395,19 @@ async function loadRemote(input: {
       context,
     });
   }
+  if (adapterLayer) {
+    const path = getPiGlobalConfigPath();
+    const { config } = worker.cache.readValidated(path, `MCP config from ${path}`);
+    if (config) {
+      const expanded = expandImports(config, cwd, false, (kind) => worker.cache.readImport(kind));
+      useSyncedDefinitions(adapterLayer.config, mergeConfigs(worker.config, expanded));
+    }
+  }
   const filtered = filterManagedConfig(
     { config: bindServerWorkingDirectories(merged, cwd), provenance },
     options.shouldManageServer,
   );
-  assertNoRemoteDynamicSecrets(filtered.config.mcpServers, remoteSources, baseGlobal.mcpServers);
+  assertNoRemoteDynamicSecrets(filtered.config.mcpServers, remoteSources, worker.config.mcpServers);
   return filtered;
 }
 

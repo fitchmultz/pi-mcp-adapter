@@ -1,9 +1,11 @@
 import { posix } from "node:path";
 import { throwIfAborted } from "./abort.ts";
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
-import { parseJsonConfig } from "./config-imports.ts";
-import { mergeConfigs } from "./config-merge.ts";
-import type { McpConfig, NativeToolExposure, ServerEntry } from "./config-types.ts";
+import { type ImportedConfig, parseImportedConfig, parseJsonConfig } from "./config-imports.ts";
+import { expandImports, mergeConfigs } from "./config-merge.ts";
+import { mergeOpenCodeConfigs } from "./config-opencode.ts";
+import { importPaths } from "./config-paths.ts";
+import type { ImportKind, McpConfig, NativeToolExposure, ServerEntry } from "./config-types.ts";
 import { configuredTransportFields, isConfigObject } from "./config-validation.ts";
 import type {
   DurableContext,
@@ -28,6 +30,46 @@ export interface RemoteServerSourceLayer {
   readonly beforeWorkerLocal?: boolean;
 }
 
+export async function expandRemoteImports(
+  config: McpConfig,
+  cwd: string,
+  read: (path: string) => Promise<{ filePath: string; text: string | undefined }>,
+): Promise<McpConfig> {
+  if (config.imports === undefined || config.imports.length === 0) {
+    return config;
+  }
+  const paths = importPaths("remote");
+  const imports = new Map<ImportKind, ImportedConfig>();
+  for (const kind of config.imports) {
+    let openCode: Record<string, unknown> = {};
+    for (const candidate of paths[kind]) {
+      // A global adapter file cannot opt into project-relative imports.
+      if (!candidate.startsWith("~/")) {
+        continue;
+      }
+      const { filePath, text } = await read(candidate);
+      if (text === undefined) {
+        continue;
+      }
+      let value: unknown;
+      try {
+        value = parseImportedConfig(filePath, text);
+      } catch (error) {
+        throw new Error(`Invalid MCP import in "${filePath}"`, { cause: error });
+      }
+      if (kind !== "opencode") {
+        imports.set(kind, { path: filePath, value });
+        break;
+      }
+      if (isConfigObject(value)) {
+        openCode = mergeOpenCodeConfigs(openCode, value);
+        imports.set(kind, { path: filePath, value: openCode });
+      }
+    }
+  }
+  return expandImports(config, cwd, false, (kind) => imports.get(kind) ?? null);
+}
+
 const WORKER_ENV_INTERPOLATION_RE = /\$\{\w+\}|\$env:\w+|\{env:\w+\}/;
 
 function isWorkerEvaluatedSecretExpr(value: unknown): boolean {
@@ -46,11 +88,13 @@ function findMatchingOAuthSecretField(
       ? prefix
       : undefined;
   }
-  if (!isConfigObject(remoteValue) || !isConfigObject(finalValue)) {
+  const remote = asObjectRecord(remoteValue);
+  const final = asObjectRecord(finalValue);
+  if (!remote || !final) {
     return undefined;
   }
-  for (const [key, value] of Object.entries(remoteValue)) {
-    const found = findMatchingOAuthSecretField(value, finalValue[key], `${prefix}.${key}`);
+  for (const [key, value] of Object.entries(remote)) {
+    const found = findMatchingOAuthSecretField(value, final[key], `${prefix}.${key}`);
     if (found !== undefined) {
       return found;
     }
@@ -85,7 +129,7 @@ function findInheritedRemoteSecretField(
   ) {
     return "bearerTokenEnv";
   }
-  for (const field of ["bearerToken", "url", "cwd", "command"] as const) {
+  for (const field of ["bearerToken", "url", "cwd", "command", "socket"] as const) {
     if (isWorkerEvaluatedSecretExpr(remoteDef[field]) && finalDef[field] === remoteDef[field]) {
       return field;
     }
@@ -226,7 +270,8 @@ export function parseConfigTextStrict(
       if (
         isConfigObject(entry) &&
         isNativeOverrideEntry(entry) &&
-        !Object.hasOwn(existingServers ?? {}, name)
+        existingServers !== undefined &&
+        !Object.hasOwn(existingServers, name)
       ) {
         continue;
       }

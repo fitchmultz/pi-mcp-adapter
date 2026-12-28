@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -88,11 +89,13 @@ function isFraming(value: unknown): value is Framing {
   );
 }
 
-// Keep the compiled adapter and its SDK in the package's Node module graph, outside the Chord bundle.
+// Node cannot strip TypeScript under node_modules. Chord's Git checkouts live
+// outside it and skip the prepare script that builds dist.
 function loadAdapter(): { adapter: AdapterModule; framing: Framing } {
   const manifest = pluginFile("plugin.json");
   const load = createRequire(manifest);
-  const entry = load.resolve(join(dirname(manifest), "..", "dist", "durable.js"));
+  const compiled = join(dirname(manifest), "..", "dist", "durable.js");
+  const entry = load.resolve(existsSync(compiled) ? compiled : "../durable.ts");
   const adapter: unknown = load(entry);
   const framing: unknown = createRequire(entry)("@modelcontextprotocol/client");
   if (!isAdapter(adapter) || !isFraming(framing)) {
