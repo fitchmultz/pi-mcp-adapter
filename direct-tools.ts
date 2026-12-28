@@ -71,6 +71,7 @@ export function createDirectToolExecutor(
   spec: DirectToolSpec,
   options?: DirectToolExecutorOptions,
 ): DirectToolExecute {
+  const { originalName, serverName, resourceUri } = spec;
   const beforeExecute = typeof options === "function" ? options : options?.beforeExecute;
   const syncWorkingDirectory =
     typeof options === "function" ? undefined : options?.syncWorkingDirectory;
@@ -92,9 +93,9 @@ export function createDirectToolExecutor(
     const { executeCall } = await import("./proxy-call.ts");
     ready.owner.throwIfInactive();
     const result = await executeCall(ready, {
-      toolName: spec.originalName,
+      toolName: originalName,
       args: params,
-      serverOverride: spec.serverName,
+      serverOverride: serverName,
       signal,
       onUpdate,
       identity: { toolCallId },
@@ -104,7 +105,7 @@ export function createDirectToolExecutor(
         : undefined,
       options: {
         exactOriginalName: true,
-        ...((spec.resourceUri ?? "").length > 0 ? { resourceUri: spec.resourceUri } : {}),
+        ...((resourceUri ?? "").length > 0 ? { resourceUri } : {}),
       },
     });
     const { mode: _mode, ...details } = result.details;

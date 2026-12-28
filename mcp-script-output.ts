@@ -1,7 +1,7 @@
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { Type, type Static, type TUnsafe } from "typebox";
-import { snapshotSchema } from "./metadata-freeze.ts";
+import { freezeMetadata, snapshotSchema } from "./metadata-freeze.ts";
 import { toolErrorOverride } from "./error-signal.ts";
 import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
 import type { ProxyToolResult } from "./proxy-result.ts";
@@ -22,6 +22,53 @@ const CONTENT_BLOCK_SCHEMA = {
   required: ["type"],
   additionalProperties: true,
 };
+freezeMetadata(CONTENT_BLOCK_SCHEMA);
+
+const CONTENT_ARRAY_SCHEMA = { type: "array", items: CONTENT_BLOCK_SCHEMA };
+freezeMetadata(CONTENT_ARRAY_SCHEMA);
+
+const BOOLEAN_SCHEMA = { type: "boolean" };
+freezeMetadata(BOOLEAN_SCHEMA);
+
+const REQUIRED_CONTENT = ["content"];
+freezeMetadata(REQUIRED_CONTENT);
+
+/** Wrap an already-isolated schema as a TypeBox TUnsafe without deep-cloning frozen subtrees. */
+export function asUnsafeSchema(schema: Record<string, unknown>): TUnsafe<Record<string, unknown>> {
+  const wrapper = Type.Unsafe<Record<string, unknown>>({});
+  for (const [key, value] of Object.entries(schema)) {
+    if (Object.hasOwn(wrapper, key)) {
+      continue;
+    }
+    Object.defineProperty(wrapper, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return wrapper;
+}
+
+let standardOutputSchema: TUnsafe<Record<string, unknown>> | undefined;
+
+function getStandardMcpOutputSchema(): TUnsafe<Record<string, unknown>> {
+  if (standardOutputSchema === undefined) {
+    const schema = asUnsafeSchema({
+      type: "object",
+      properties: {
+        content: CONTENT_ARRAY_SCHEMA,
+        structuredContent: {},
+        isError: BOOLEAN_SCHEMA,
+      },
+      required: REQUIRED_CONTENT,
+      additionalProperties: true,
+    });
+    freezeMetadata(schema);
+    standardOutputSchema = schema;
+  }
+  return standardOutputSchema;
+}
 
 /** JSON Schema keywords whose values are literal data rather than subschemas. */
 const SCHEMA_DATA_KEYWORDS = new Set(["const", "enum", "default", "examples"]);
@@ -213,18 +260,19 @@ function relocateRootSchema(source: Record<string, unknown>): {
 export function nativeMcpOutputSchema(
   structuredContentSchema?: Record<string, unknown>,
 ): TUnsafe<Record<string, unknown>> {
-  const { hoistedId, structuredContent } = structuredContentSchema
-    ? relocateRootSchema(structuredContentSchema)
-    : { hoistedId: undefined, structuredContent: {} };
-  return Type.Unsafe<Record<string, unknown>>({
+  if (structuredContentSchema === undefined) {
+    return getStandardMcpOutputSchema();
+  }
+  const { hoistedId, structuredContent } = relocateRootSchema(structuredContentSchema);
+  return asUnsafeSchema({
     ...(hoistedId !== undefined ? { $id: hoistedId } : {}),
     type: "object",
     properties: {
-      content: { type: "array", items: CONTENT_BLOCK_SCHEMA },
+      content: CONTENT_ARRAY_SCHEMA,
       structuredContent,
-      isError: { type: "boolean" },
+      isError: BOOLEAN_SCHEMA,
     },
-    required: ["content"],
+    required: REQUIRED_CONTENT,
     additionalProperties: true,
   });
 }

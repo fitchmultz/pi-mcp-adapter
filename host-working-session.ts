@@ -2,14 +2,23 @@ import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-wor
 import { Type } from "typebox";
 import { Compile } from "typebox/compile";
 import type { McpExtensionState } from "./state.ts";
-import { getDeferredBranch, getDeferredEntry, type createToolLoader } from "./tool-loader.ts";
+import {
+  branchToolChanges,
+  getDeferredBranch,
+  getDeferredEntry,
+  pendingToolNames,
+  type SavedToolContext,
+  SAVED_TOOL_OWNERS,
+} from "./tool-branch.ts";
+import type { createToolLoader } from "./tool-loader.ts";
 import type { McpConfig } from "./types.ts";
 import { enabledServerPrefixes, guessOwnerByPrefix } from "./tool-names.ts";
 
-const SAVED_TOOL_OWNERS = "mcp-adapter:saved-tool-owners/v1";
-const savedToolOwners = Compile(
-  Type.Array(Type.Object({ name: Type.String(), server: Type.String() })),
-);
+function compileSavedToolOwners() {
+  return Compile(Type.Array(Type.Object({ name: Type.String(), server: Type.String() })));
+}
+
+let savedToolOwners: ReturnType<typeof compileSavedToolOwners> | undefined;
 
 export interface WorkingSessionSaveEvent {
   readonly type: "working_session_save";
@@ -54,20 +63,12 @@ async function recoverConnections(
   return connected;
 }
 
-type SavedToolContext = ExtensionContext & {
-  readonly getPendingTools?: () => readonly string[];
-  readonly getPendingMcpTools?: () => readonly string[];
-};
-
-function readPendingTools(ctx: SavedToolContext): Set<string> {
-  return new Set(ctx.getPendingTools?.() ?? ctx.getPendingMcpTools?.() ?? []);
-}
-
 /** Distinguish an unreadable owner snapshot from an unrelated journal entry. */
 function readSavedOwners(entry: SessionEntry) {
   if (entry.type !== "custom" || entry.customType !== SAVED_TOOL_OWNERS) {
     return;
   }
+  savedToolOwners ??= compileSavedToolOwners();
   return savedToolOwners.Check(entry.data) ? entry.data : null;
 }
 
@@ -78,22 +79,12 @@ function recordOwner(owners: Map<string, string | null>, name: string, server: s
 }
 
 function changedToolNames(entry: SessionEntry): string[] {
-  if (entry.type !== "message" || entry.message.role !== "system") {
-    return [];
-  }
-  const { toolsAdded, toolsRemoved } = entry.message;
+  const { toolsAdded, toolsRemoved } = branchToolChanges(entry) ?? {};
   return [...(toolsAdded ?? []), ...(toolsRemoved ?? [])].map(({ name }) => name);
 }
 
 function entryAffectsSavedOwners(entry: SessionEntry): boolean {
-  if (readSavedOwners(entry)) {
-    return true;
-  }
-  return (
-    entry.type === "message" &&
-    entry.message.role === "system" &&
-    changedToolNames(entry).length > 0
-  );
+  return Boolean(readSavedOwners(entry)) || changedToolNames(entry).length > 0;
 }
 
 function branchAffectsSavedOwnersSince(
@@ -129,12 +120,13 @@ function readBranchOwners(branch: readonly SessionEntry[]) {
         recordOwner(saved, name, server);
       }
     }
-    if (entry.type === "message" && entry.message.role === "system") {
+    const changes = branchToolChanges(entry);
+    if (changes) {
       for (const name of changedToolNames(entry)) {
         declared.delete(name);
         saved.delete(name);
       }
-      entry.message.toolsAdded?.forEach(({ name }) => {
+      changes.toolsAdded?.forEach(({ name }) => {
         declared.add(name);
       });
     }
@@ -240,7 +232,7 @@ export class WorkingSessionCoordinator {
   ): void {
     this.checkSavedTools = true;
     this.savedOwnersCheckpoint = null;
-    const pending = readPendingTools(ctx);
+    const pending = new Set(pendingToolNames(ctx));
     const leafId = ctx.sessionManager.getLeafId();
     const branch = readBranchOwners(getDeferredBranch(ctx.sessionManager));
     this.pendingBranch = {
@@ -462,7 +454,7 @@ export class WorkingSessionCoordinator {
     ctx: SavedToolContext,
     surface: SavedToolRecoverySurface,
   ): Promise<void> {
-    const pending = readPendingTools(ctx);
+    const pending = new Set(pendingToolNames(ctx));
     const checkSavedTools = this.checkSavedTools;
     const { config } = surface;
     if (!checkSavedTools && pending.size === 0) {

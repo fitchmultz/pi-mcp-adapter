@@ -1,0 +1,373 @@
+import { isDeepStrictEqual } from "node:util";
+import type {
+  BeforeAgentStartEvent,
+  ExtensionAPI,
+  ExtensionContext,
+  SessionEntry,
+  SessionStartEvent,
+} from "@earendil-works/pi-coding-agent";
+import { resolveRawHostConfig, type ResolvedHostConfig } from "./host-config-resolve.ts";
+import { isPiRuntimeActive } from "./host-contract.ts";
+import type { McpServersPromptState } from "./mcp-servers-prompt.ts";
+import {
+  applyMcpServersSection,
+  renderMcpServersSectionWith,
+} from "./mcp-servers-prompt-render.ts";
+import { clearReloadSkillsMap, readReloadSessionId } from "./mcp-skills-stash.ts";
+import {
+  activateDiscoveryTool,
+  branchToolChanges,
+  getDeferredBranch,
+  pendingToolNames,
+  type SavedToolContext,
+  SAVED_TOOL_OWNERS,
+} from "./tool-branch.ts";
+import {
+  enabledServerPrefixes,
+  guessOwnerByPrefix,
+  hasDirectToolExposure,
+  parseDirectToolSelectors,
+} from "./tool-names.ts";
+import {
+  isServerDisabled,
+  startsAtBoot,
+  type McpAdapterOptions,
+  type McpConfig,
+  type ServerEntry,
+} from "./types.ts";
+
+const EMPTY_INSTRUCTIONS: ReadonlyMap<string, string> = new Map();
+
+function hasPinnedDirectToolConfig(
+  serverName: string,
+  definition: ServerEntry,
+  config: McpConfig,
+  envSelection: ReturnType<typeof parseDirectToolSelectors> | null,
+): boolean {
+  if (envSelection !== null) {
+    return envSelection.servers.has(serverName) || envSelection.tools.has(serverName);
+  }
+  if (hasDirectToolExposure(definition.toolExposure)) {
+    return true;
+  }
+  const configured = definition.directTools ?? config.settings?.directTools;
+  return configured === true || (Array.isArray(configured) && configured.length > 0);
+}
+
+function hasEagerStartupRequirements(
+  config: McpConfig,
+  envRaw: string | undefined,
+  envDirectToolOverride: string[] | undefined,
+): boolean {
+  const suppressDirect = envRaw === "__none__";
+  const envSelection =
+    !suppressDirect && envDirectToolOverride !== undefined
+      ? parseDirectToolSelectors(envDirectToolOverride)
+      : null;
+  for (const [serverName, definition] of Object.entries(config.mcpServers)) {
+    if (isServerDisabled(definition)) {
+      continue;
+    }
+    if (startsAtBoot(definition)) {
+      return true;
+    }
+    if (
+      !suppressDirect &&
+      hasPinnedDirectToolConfig(serverName, definition, config, envSelection)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasSavedOwners(entry: SessionEntry): boolean {
+  return entry.type === "custom" && entry.customType === SAVED_TOOL_OWNERS;
+}
+
+function hasBranchSavedOrPendingMcpTools(ctx: SavedToolContext, config: McpConfig): boolean {
+  if (pendingToolNames(ctx).length > 0) {
+    return true;
+  }
+  const declared = new Set<string>();
+  for (const entry of getDeferredBranch(ctx.sessionManager)) {
+    if (hasSavedOwners(entry)) {
+      return true;
+    }
+    const changes = branchToolChanges(entry);
+    for (const removed of changes?.toolsRemoved ?? []) {
+      declared.delete(removed.name);
+    }
+    for (const added of changes?.toolsAdded ?? []) {
+      declared.add(added.name);
+    }
+  }
+  if (declared.size === 0) {
+    return false;
+  }
+  const prefixes = enabledServerPrefixes(config);
+  return (
+    [...prefixes.values()].includes("") ||
+    [...declared].some((name) => guessOwnerByPrefix(name, prefixes) !== undefined)
+  );
+}
+
+// Fitch Pi restores the target loadout before session_tree. A saved sibling branch
+// can therefore need an existing cached registration even when this leaf is empty.
+function hasWorkingSessionOwners(ctx: SavedToolContext): boolean {
+  if (!ctx.getPendingTools && !ctx.getPendingMcpTools) {
+    return false;
+  }
+  const manager: { getEntries: (options?: { images: "defer" }) => SessionEntry[] } =
+    ctx.sessionManager;
+  return manager.getEntries({ images: "defer" }).some(hasSavedOwners);
+}
+
+function printDiscovererNeeds(config: McpConfig): {
+  readonly toolSearch: boolean;
+  readonly codemode: boolean;
+} {
+  let toolSearch = false;
+  let codemode = false;
+  for (const definition of Object.values(config.mcpServers)) {
+    if (isServerDisabled(definition)) {
+      continue;
+    }
+    const exposure = definition.toolExposure;
+    if (!exposure) {
+      toolSearch = true;
+      continue;
+    }
+    const values = Object.values(exposure);
+    if (values.includes("codemode")) {
+      codemode = true;
+    }
+    if (
+      (exposure["*"] !== "codemode" && exposure["*"] !== "hidden") ||
+      values.includes("deferred")
+    ) {
+      toolSearch = true;
+    }
+  }
+  return { toolSearch, codemode };
+}
+
+interface PrintDeferredState {
+  ctx: ExtensionContext;
+  readonly cwd: string;
+  readonly trusted: boolean;
+  readonly resolved: ResolvedHostConfig;
+  readonly generation: number;
+  readonly needs: ReturnType<typeof printDiscovererNeeds>;
+  frozenSnapshot?: { section: string | undefined };
+}
+
+interface PrintDeferredHost {
+  readonly pi: ExtensionAPI;
+  readonly options: McpAdapterOptions;
+  readonly sessionConfig: McpConfig | undefined;
+  readonly envRaw: string | undefined;
+  readonly envDirectToolOverride: string[] | undefined;
+  readonly isCurrentStart: (generation: number) => boolean;
+  readonly shutdown: () => Promise<void>;
+  readonly applyDeferred: (ctx: ExtensionContext, resolved: ResolvedHostConfig) => void;
+  readonly hydrate: (
+    ctx: ExtensionContext,
+    generation: number,
+    preResolved?: ResolvedHostConfig,
+  ) => Promise<McpServersPromptState | undefined>;
+}
+
+function sameContext(ctx: ExtensionContext, resolved: PrintDeferredState): boolean {
+  return ctx.cwd === resolved.cwd && ctx.isProjectTrusted() === resolved.trusted;
+}
+
+export class PrintDeferredController {
+  private readonly host: PrintDeferredHost;
+  private readonly settled = new Set<string>();
+  private state: PrintDeferredState | null = null;
+  private hydrationPromise: Promise<void> | null = null;
+
+  constructor(host: PrintDeferredHost) {
+    this.host = host;
+  }
+
+  get active(): boolean {
+    return this.state !== null;
+  }
+
+  reset(): void {
+    this.state = null;
+    this.hydrationPromise = null;
+    this.settled.clear();
+  }
+
+  needsRefresh(ctx: ExtensionContext): boolean {
+    return this.state !== null && !sameContext(ctx, this.state);
+  }
+
+  private resolve(ctx: ExtensionContext): ResolvedHostConfig {
+    const { pi, options, sessionConfig } = this.host;
+    return resolveRawHostConfig({ pi, ctx, options, sessionConfig });
+  }
+
+  private canDefer(ctx: ExtensionContext, config: McpConfig): boolean {
+    return (
+      !hasEagerStartupRequirements(config, this.host.envRaw, this.host.envDirectToolOverride) &&
+      !hasBranchSavedOrPendingMcpTools(ctx, config)
+    );
+  }
+
+  private activatePrintDiscoveryTools({ ctx, needs }: PrintDeferredState): void {
+    for (const [name, needed] of [
+      ["tool_search", needs.toolSearch],
+      ["codemode", needs.codemode],
+    ] as const) {
+      if (
+        needed &&
+        !this.settled.has(name) &&
+        activateDiscoveryTool(this.host.pi, ctx.sessionManager, name)
+      ) {
+        this.settled.add(name);
+      }
+    }
+  }
+
+  private stage(
+    ctx: ExtensionContext,
+    resolved: ResolvedHostConfig,
+    generation: number,
+  ): PrintDeferredState {
+    const current = this.state;
+    if (current && sameContext(ctx, current) && isDeepStrictEqual(resolved, current.resolved)) {
+      current.ctx = ctx;
+      return current;
+    }
+    this.state = {
+      ctx,
+      cwd: ctx.cwd,
+      trusted: ctx.isProjectTrusted(),
+      resolved,
+      generation,
+      needs: printDiscovererNeeds(resolved.config),
+    };
+    this.host.applyDeferred(ctx, resolved);
+    return this.state;
+  }
+
+  async tryStart(
+    ctx: ExtensionContext,
+    generation: number,
+    sessionStartEvent?: SessionStartEvent,
+  ): Promise<ResolvedHostConfig | undefined> {
+    if (!this.host.isCurrentStart(generation)) {
+      return;
+    }
+    if (!isPiRuntimeActive(this.host.pi)) {
+      await this.host.shutdown();
+      return;
+    }
+    const resolved = this.resolve(ctx);
+    if (!this.canDefer(ctx, resolved.config) || hasWorkingSessionOwners(ctx)) {
+      return resolved;
+    }
+    if (sessionStartEvent) {
+      const id = readReloadSessionId(ctx);
+      if (id !== undefined) {
+        clearReloadSkillsMap(id);
+      }
+    }
+    this.activatePrintDiscoveryTools(this.stage(ctx, resolved, generation));
+    return undefined;
+  }
+
+  async refresh(ctx: ExtensionContext): Promise<boolean> {
+    if (this.hydrationPromise) {
+      await this.hydrationPromise;
+      return false;
+    }
+    const current = this.state;
+    if (current === null) {
+      return false;
+    }
+    const resolved = this.resolve(ctx);
+    const staged = this.stage(ctx, resolved, current.generation);
+    if (!this.canDefer(ctx, resolved.config)) {
+      await this.ensureHydrated(ctx);
+      return true;
+    }
+    this.activatePrintDiscoveryTools(staged);
+    return true;
+  }
+
+  ensureHydrated(ctx?: ExtensionContext): Promise<void> {
+    if (this.hydrationPromise) {
+      return this.hydrationPromise;
+    }
+    const current = this.state;
+    if (current === null) {
+      return Promise.resolve();
+    }
+    const pending = this.hydrate(current, ctx ?? current.ctx).finally(() => {
+      if (this.hydrationPromise === pending) {
+        this.hydrationPromise = null;
+      }
+    });
+    this.hydrationPromise = pending;
+    return pending;
+  }
+
+  private async hydrate(current: PrintDeferredState, target: ExtensionContext): Promise<void> {
+    const resolved = sameContext(target, current) ? current.resolved : undefined;
+    const prompt = await this.host.hydrate(target, current.generation, resolved);
+    if (this.state === current && this.host.isCurrentStart(current.generation)) {
+      if (resolved && current.frozenSnapshot) {
+        prompt?.freezeSection(current.frozenSnapshot.section);
+      }
+      this.state = null;
+    }
+  }
+
+  async handleBeforeAgentStart(
+    event: BeforeAgentStartEvent,
+    ctx: ExtensionContext,
+    builtinActive: boolean,
+  ): Promise<boolean> {
+    const current = this.state;
+    if (!current) {
+      return false;
+    }
+    const { config } = current.resolved;
+    if (this.hydrationPromise || hasBranchSavedOrPendingMcpTools(ctx, config)) {
+      await this.ensureHydrated(ctx);
+      return false;
+    }
+    this.activatePrintDiscoveryTools(current);
+    const section = current.frozenSnapshot
+      ? current.frozenSnapshot.section
+      : renderMcpServersSectionWith(config, EMPTY_INSTRUCTIONS);
+    if (config.settings?.freezeDirectTools === true && !current.frozenSnapshot) {
+      current.frozenSnapshot = { section };
+    }
+    applyMcpServersSection(event, section, builtinActive);
+    return true;
+  }
+
+  async handleSessionTree(ctx: ExtensionContext): Promise<void> {
+    const current = this.state;
+    if (!current) {
+      return;
+    }
+    this.settled.clear();
+    if (!sameContext(ctx, current)) {
+      await this.refresh(ctx);
+      return;
+    }
+    current.ctx = ctx;
+    if (this.hydrationPromise || hasBranchSavedOrPendingMcpTools(ctx, current.resolved.config)) {
+      await this.ensureHydrated(ctx);
+      return;
+    }
+    this.activatePrintDiscoveryTools(current);
+  }
+}
