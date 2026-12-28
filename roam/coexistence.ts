@@ -6,7 +6,7 @@ import type { NativeWatchable } from "@earendil-works/pi-roam/v1";
 import { validateMcpServerConfig } from "@earendil-works/pi-roam/v1/worker";
 import { againWhen, type HeldThing, type Holding } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { ServerEntry } from "../config-types.ts";
-import { isNativeOverrideEntry, nativeTimeoutProtocol } from "./native-config.ts";
+import { nativeTimeoutProtocol } from "./native-config.ts";
 
 const serverKind = "pi.mcp.server";
 const filesKind = "pi.mcp.files";
@@ -200,6 +200,52 @@ function sameStdio(definition: ServerEntry, transport: object, cwd: string | und
   );
 }
 
+function fileEnv(env: unknown): Record<string, string> {
+  if (!isRecord(env)) {
+    return {};
+  }
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== "string" || value === `\${${key}}`) {
+      continue;
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
+function sameFileEnv(left: ServerEntry["env"], right: unknown): boolean {
+  const a = fileEnv(left);
+  const b = fileEnv(right);
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+// pi.mcp/file-config.ts runs a file program in the location's folder unless its entry names one.
+function sameFileTarget(
+  definition: ServerEntry,
+  raw: Record<string, unknown>,
+  placement: Coexistence,
+): boolean {
+  if (typeof raw.url === "string") {
+    return typeof definition.url === "string" && urlOf(definition) === URL.parse(raw.url)?.href;
+  }
+  if (typeof raw.command !== "string" || definition.command !== raw.command) {
+    return false;
+  }
+  const args: unknown[] = Array.isArray(raw.args) ? raw.args : [];
+  const configuredArgs = definition.args ?? [];
+  if (
+    args.length !== configuredArgs.length ||
+    !args.every((arg, i) => arg === configuredArgs[i]) ||
+    localDirectory(definition.cwd, placement.cwd) !==
+      localDirectory(typeof raw.cwd === "string" ? raw.cwd : undefined, placement.cwd)
+  ) {
+    return false;
+  }
+  return sameFileEnv(definition.env, raw.env);
+}
+
 function localDirectory(value: string | undefined, base: string | undefined): string | undefined {
   if (value === undefined || value === "") {
     return base === undefined ? undefined : resolve(base);
@@ -282,18 +328,6 @@ function removeNativeDerivedSettings(
   sourceEntry: NativeFileEntry | undefined,
   machineEntry: NativeFileEntry | undefined,
 ): void {
-  // Roam still owns the machine transport when a project's only changes are
-  // native policy. Local and remote discovery normalize exposure differently.
-  if (sourceEntry?.override === true && (sourceEntry.exposure || sourceEntry.toolExposure)) {
-    delete config.toolExposure;
-    if (
-      sourceEntry.exposure &&
-      machineEntry?.explicitDirectTools !== true &&
-      typeof config.directTools === "boolean"
-    ) {
-      delete config.directTools;
-    }
-  }
   // Roam's file client applies native timeout and protocol itself. Explicit adapter
   // fields and higher-precedence overrides remain adapter-specific.
   if (
@@ -329,13 +363,16 @@ interface NativeFile {
 }
 
 interface NativeFileEntry {
+  readonly raw: Record<string, unknown>;
   readonly derived: ReturnType<typeof nativeTimeoutProtocol>;
   readonly explicitRequestTimeoutMs: boolean;
   readonly explicitProtocolVersion: boolean;
-  readonly override: boolean;
-  readonly exposure: boolean;
-  readonly toolExposure: boolean;
-  readonly explicitDirectTools: boolean;
+}
+
+interface NativeKeyServer {
+  readonly name: string;
+  readonly entry: NativeFileEntry;
+  readonly runs: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -343,7 +380,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 // Pi reads the original machine file. Merged provenance alone loses any name overridden
-// by a project or adapter-specific layer. Keep names and native-derived settings only.
+// by a project or adapter-specific layer. Keep names, raw entries and native-derived settings.
 function nativeFile(text: string): NativeFile {
   const names = new Map<string, string>();
   const entries = new Map<string, NativeFileEntry>();
@@ -374,17 +411,31 @@ function nativeFile(text: string): NativeFile {
     }
     if (isRecord(definition)) {
       entries.set(name, {
+        raw: definition,
         derived: nativeTimeoutProtocol(definition),
         explicitRequestTimeoutMs: Object.hasOwn(definition, "requestTimeoutMs"),
         explicitProtocolVersion: Object.hasOwn(definition, "protocolVersion"),
-        override: isNativeOverrideEntry(definition),
-        exposure: definition.exposure !== undefined,
-        toolExposure: definition.toolExposure !== undefined,
-        explicitDirectTools: definition.directTools !== undefined,
       });
     }
   }
   return { accepted: true, names, entries };
+}
+
+// pi.mcp/file-config.ts's project override: only "enabled" may change the machine server.
+function nativeOverrideEnabled(entry: NativeFileEntry | undefined): boolean | undefined {
+  if (entry === undefined) {
+    return undefined;
+  }
+  const { raw } = entry;
+  if (
+    raw.command !== undefined ||
+    raw.url !== undefined ||
+    raw.type !== undefined ||
+    !Object.keys(raw).every((key) => key === "enabled")
+  ) {
+    return undefined;
+  }
+  return typeof raw.enabled === "boolean" ? raw.enabled : undefined;
 }
 
 function observedNativeFile(text: string | undefined): NativeFile {
@@ -589,45 +640,82 @@ export class Coexistence {
     path: string,
   ): boolean {
     const native = this.#nativeFile(path);
-    if (native !== undefined && !native.accepted) {
+    if (native === undefined || !native.accepted) {
       return true;
     }
     const key = fileKey(name);
-    if (!this.#nativeSuppliesTransport(name, key, native, path)) {
-      return true;
+    const server = this.#nativeKeyServer(key);
+    if (this.#nativeSupplies(name, definition, server)) {
+      const first = this.#fileNames.get(key);
+      if ((first !== undefined && first !== name) || !acceptsFileEntry(name, definition)) {
+        return true;
+      }
+      // pi.mcp ignores unknown adapter options, so reserve its name even if we also run it.
+      this.#fileNames.set(key, name);
+      if (typeof definition.command === "string") {
+        delete config.env;
+      }
+      const machineEntry =
+        sameProjectFile(path, this.cwd) && this.ownership.machineFile
+          ? this.#machineNativeFile()?.entries.get(name)
+          : undefined;
+      removeNativeDerivedSettings(config, native.entries.get(name), machineEntry);
+      return this.#specific(config);
     }
-    const first = this.#fileNames.get(key);
-    if ((first !== undefined && first !== name) || !acceptsFileEntry(name, definition)) {
-      return true;
+    // A project transport is refused when the machine file defines the same name, and policy
+    // fields are ignored by file-config. Reserve any native server's namespace before retaining.
+    if (server !== undefined && !this.#fileNames.has(key)) {
+      this.#fileNames.set(key, server.name);
     }
-    // pi.mcp ignores unknown adapter options, so reserve its name even if we also run it.
-    this.#fileNames.set(key, name);
-    if (typeof definition.command === "string") {
-      delete config.env;
-    }
-    const machineEntry =
-      sameProjectFile(path, this.cwd) && this.ownership.machineFile
-        ? this.#machineNativeFile()?.entries.get(name)
-        : undefined;
-    removeNativeDerivedSettings(config, native?.entries.get(name), machineEntry);
-    return this.#specific(config);
+    return true;
   }
 
-  #nativeSuppliesTransport(
+  #nativeSupplies(
     name: string,
-    key: string,
-    native: NativeFile | undefined,
-    path: string,
+    definition: ServerEntry,
+    server: NativeKeyServer | undefined,
   ): boolean {
-    if (native?.names.get(key) === name) {
-      return true;
-    }
     return (
-      native?.entries.get(name)?.override === true &&
-      sameProjectFile(path, this.cwd) &&
-      this.ownership.machineFile &&
-      this.#machineNativeFile()?.names.get(key) === name
+      server?.runs === true &&
+      server.name === name &&
+      sameFileTarget(definition, server.entry.raw, this)
     );
+  }
+
+  #nativeKeyServer(key: string): NativeKeyServer | undefined {
+    const machine = this.ownership.machineFile ? this.#machineNativeFile() : undefined;
+    const machineName = machine?.names.get(key);
+    if (machineName !== undefined) {
+      const entry = machine?.entries.get(machineName);
+      if (entry === undefined) {
+        return undefined;
+      }
+      const project = this.#currentProjectFile();
+      const toggle =
+        project?.accepted === true
+          ? nativeOverrideEnabled(project.entries.get(machineName))
+          : undefined;
+      return { name: machineName, entry, runs: toggle ?? entry.raw.enabled !== false };
+    }
+    const project = this.#currentProjectFile();
+    if (project === undefined || !project.accepted) {
+      return undefined;
+    }
+    const projectName = project.names.get(key);
+    if (projectName === undefined) {
+      return undefined;
+    }
+    const entry = project.entries.get(projectName);
+    return entry === undefined
+      ? undefined
+      : { name: projectName, entry, runs: entry.raw.enabled !== false };
+  }
+
+  #currentProjectFile(): NativeFile | undefined {
+    if (!this.ownership.projectFile || this.cwd === undefined) {
+      return undefined;
+    }
+    return this.#nativeFile(posix.join(normalizedPath(this.cwd), ".pi", "mcp.json"));
   }
 
   #machineNativeFile(): NativeFile | undefined {

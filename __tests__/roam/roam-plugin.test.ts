@@ -523,8 +523,62 @@ describe("per-server ownership", () => {
     ).toBe(false);
   });
 
+  it("follows Roam project file refusals on native file targets and policies", () => {
+    function nativeFiles(
+      machineServers: Record<string, unknown>,
+      projectServers: Record<string, unknown>,
+    ): Coexistence {
+      const adapter = policy({ ...active, servers: [] });
+      adapter.setMachineId("machine");
+      adapter.observeMachineFile(
+        "machine",
+        machine,
+        JSON.stringify({ mcpServers: machineServers }),
+      );
+      adapter.observeMachineFile(
+        "machine",
+        project,
+        JSON.stringify({ mcpServers: projectServers }),
+      );
+      return adapter;
+    }
+
+    const different = nativeFiles({ foo: one }, { foo: two });
+    expect(different.shouldManageServer("foo", two, project, { foo: two })).toBe(true);
+    expect(different.resolveServerNamespace("foo")).toBe("foo_adapter");
+
+    const identical = nativeFiles({ foo: one }, { foo: one });
+    expect(identical.shouldManageServer("foo", one, project, { foo: one })).toBe(false);
+
+    const disabledIdentical = nativeFiles({ foo: { ...one, enabled: false } }, { foo: one });
+    expect(disabledIdentical.shouldManageServer("foo", one, project, { foo: one })).toBe(true);
+
+    const disabledEnabledOnly = nativeFiles(
+      { foo: { ...one, enabled: false } },
+      { foo: { enabled: true } },
+    );
+    const enabledOverride = { ...one, disabled: false } satisfies ServerEntry;
+    expect(
+      disabledEnabledOnly.shouldManageServer("foo", enabledOverride, project, {
+        foo: enabledOverride,
+      }),
+    ).toBe(false);
+
+    const policyDefinition = { ...one, directTools: true, disabled: false } satisfies ServerEntry;
+    const reenabled = nativeFiles(
+      { foo: { ...one, enabled: false } },
+      { foo: { enabled: true, exposure: "direct" } },
+    );
+    expect(
+      reenabled.shouldManageServer("foo", policyDefinition, project, {
+        foo: policyDefinition,
+      }),
+    ).toBe(true);
+    expect(reenabled.resolveServerNamespace("foo")).toBe("foo_adapter");
+  });
+
   it.each([{ exposure: "direct" }, { toolExposure: { whoami: "direct" } }])(
-    "yields a machine server with a native project policy %j",
+    "preserves a project policy %j that Roam's file reader ignores",
     async (policyOverride) => {
       const ownership = policy({ ...active, servers: [] });
       ownership.setMachineId("machine");
@@ -544,7 +598,8 @@ describe("per-server ownership", () => {
       });
       try {
         await adapter.start();
-        expect(adapter.serverInfo("foo")).toBeUndefined();
+        expect(adapter.serverInfo("foo")).toBeDefined();
+        expect(ownership.resolveServerNamespace("foo")).toBe("foo_adapter");
         files.set(
           "~/.config/pi/mcp.json",
           JSON.stringify({
