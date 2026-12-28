@@ -177,9 +177,7 @@ async function issueAuthorizationCode(
       runSdkAuth(pendingAuth.authProvider, {
         serverUrl: pendingAuth.serverUrl,
         authorizationCode: response.code,
-        ...(getRuntimeState(context.runtime).fetch
-          ? { fetchFn: pendingAuth.authProvider.fetch }
-          : {}),
+        fetchFn: pendingAuth.authProvider.fetch,
         ...(response.iss !== undefined ? { iss: response.iss } : {}),
         ...pendingAuth.discovery,
       }),
@@ -253,9 +251,15 @@ export async function completeAuth(
       const callback = await waitForBrowserCallback(context.pendingAuth, context.signal);
       return await completePendingAuth(context, callback);
     } catch (error) {
+      const completion = completions.get(context.pendingAuth);
+      if (completion && !context.signal.aborted) {
+        // Pasted completion can finish this same flow during the callback wait.
+        // Its retained outcome does not depend on when the waiter itself settles.
+        return abortable(completion.operation, context.signal);
+      }
       // An external wait consumes the receiver even on cancellation or an invalid response.
       if (
-        !completions.has(context.pendingAuth) &&
+        !completion &&
         getRuntimeState(context.runtime).pendingAuths.get(getPendingAuthKey(serverName)) ===
           context.pendingAuth
       ) {

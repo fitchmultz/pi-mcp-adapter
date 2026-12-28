@@ -763,9 +763,12 @@ describe("mcp-auth-flow explicit auth", () => {
       ),
     ).resolves.toBe("authenticated");
 
+    const startCall = mocks.sdkAuth.mock.calls[0];
+    assert(startCall !== undefined);
     expect(mocks.sdkAuth).toHaveBeenNthCalledWith(2, expect.anything(), {
       serverUrl: "https://api.example.com/mcp",
       authorizationCode: "manual-code",
+      fetchFn: startCall[1].fetchFn,
     });
     const callbackCall = mocks.waitForCallback.mock.calls[0];
     assert(callbackCall !== undefined);
@@ -1201,6 +1204,7 @@ describe("mcp-auth-flow explicit auth", () => {
     expect(mocks.sdkAuth).toHaveBeenNthCalledWith(2, expect.anything(), {
       serverUrl: "https://api.example.com/mcp",
       authorizationCode: "auth-code",
+      fetchFn: startCall[1].fetchFn,
       resourceMetadataUrl: new URL(resourceMetadataUrl),
       scope: "mcp:read",
     });
@@ -1251,6 +1255,7 @@ describe("mcp-auth-flow explicit auth", () => {
     expect(mocks.sdkAuth).toHaveBeenNthCalledWith(2, expect.anything(), {
       serverUrl: "https://api.example.com/mcp",
       authorizationCode: "auth-code",
+      fetchFn: startCall[1].fetchFn,
       scope: "session:role:MCP_ROLE",
     });
   });

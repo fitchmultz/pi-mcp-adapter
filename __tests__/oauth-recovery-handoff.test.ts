@@ -333,6 +333,69 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     expect(f.exchanges).toHaveLength(1);
   });
 
+  it.each(["default", "custom"] as const)(
+    "cancels the native token HTTP request when %s code exchange is aborted",
+    async (mode) => {
+      const f = await fixture();
+      const tokenSignals: AbortSignal[] = [];
+      const nativeFetch = globalThis.fetch;
+      vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+        const signal = init?.signal;
+        if (signal && new URL(input instanceof Request ? input.url : input).pathname === "/token") {
+          tokenSignals.push(signal);
+        }
+        return nativeFetch(input, init);
+      });
+      const customTokenSignals: AbortSignal[] = [];
+      const runtime =
+        mode === "default"
+          ? createOAuthRuntime()
+          : createOAuthRuntime({
+              fetch: (input, init) => {
+                const signal = init?.signal;
+                if (
+                  signal &&
+                  new URL(input instanceof Request ? input.url : input).pathname === "/token"
+                ) {
+                  customTokenSignals.push(signal);
+                }
+                return fetch(input, init);
+              },
+            });
+      cleanups.push(() => shutdownOAuth(runtime));
+      const { authorizationUrl } = await startAuth(f.name, f.definition.url, f.definition, {
+        runtime,
+      });
+      const callback = await f.authorize(authorizationUrl);
+      f.controls.holdToken = true;
+      const controller = new AbortController();
+      const reason = new Error("completion cancelled");
+      const completion = settled(
+        completeAuthFromInput(f.name, callback, {
+          runtime,
+          signal: controller.signal,
+        }),
+      );
+      await expect.poll(() => f.exchanges.length).toBe(1);
+      controller.abort(reason);
+      const outcome = await completion;
+      assert(outcome.status === "rejected");
+      expect(outcome.reason).toBe(reason);
+      await expect.poll(() => f.controls.tokenRequestAborted).toBe(true);
+      expect(tokenSignals).toHaveLength(1);
+      expect(tokenSignals[0]?.aborted).toBe(true);
+      expect(customTokenSignals).toHaveLength(mode === "custom" ? 1 : 0);
+      expect(customTokenSignals.every((signal) => signal.aborted)).toBe(true);
+      f.controls.releaseToken();
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(f.exchanges).toHaveLength(1);
+      expect((await f.stored())?.tokens).toBeUndefined();
+      expect(hasPendingAuth(f.name, runtime)).toBe(false);
+    },
+  );
+
   it("logs out and releases the pending callback even when the credential record is damaged", async () => {
     const f = await fixture();
     const callback = await f.authorize((await f.start()).authorizationUrl);

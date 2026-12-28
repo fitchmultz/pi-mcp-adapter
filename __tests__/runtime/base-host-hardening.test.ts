@@ -33,7 +33,7 @@ import { createTestExtensionContext } from "../test-extension-context.ts";
 import { createTestState } from "../test-state.ts";
 import { createAbortHttp } from "../fixtures/abort-http.ts";
 import { createLifecycleHost } from "../fixtures/extension-lifecycle.ts";
-import { createOAuthRecoveryFixture } from "../fixtures/oauth-recovery.ts";
+import { createOAuthRecoveryFixture, settled } from "../fixtures/oauth-recovery.ts";
 import { proxyRuntimeState } from "../fixtures/proxy-runtime.ts";
 
 vi.mock("open", () => ({ default: async () => undefined }));
@@ -514,6 +514,50 @@ describe("external OAuth callbacks", () => {
       },
     });
     expect(result).toBe("authenticated");
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(fixture.exchanges).toHaveLength(1);
+  });
+
+  it("joins a pasted redirect completion from an external callback waiter", async () => {
+    const fixture = await createOAuthRecoveryFixture("legacy", `wait-${crypto.randomUUID()}`);
+    onTestFinished(fixture.dispose);
+    const dispose = vi.fn<() => void>();
+    const waiting = Promise.withResolvers<undefined>();
+    const callback = Promise.withResolvers<OAuthExternalCallbackResult>();
+    const runtime = createOAuthRuntime({
+      externalCallback: {
+        register: async () => ({
+          redirectUrl: "https://receiver.example/x/pi.auth/callback",
+          waitForCallback: () => {
+            waiting.resolve(undefined);
+            return callback.promise;
+          },
+          dispose,
+        }),
+      },
+    });
+    onTestFinished(() => shutdownOAuth(runtime));
+    const { authorizationUrl } = await startAuth(
+      fixture.name,
+      fixture.definition.url,
+      fixture.definition,
+      { runtime },
+    );
+    const waiter = settled(
+      completeAuthFromInput(fixture.name, undefined, {
+        runtime,
+        waitForCallback: true,
+      }),
+    );
+    await waiting.promise;
+    fixture.controls.holdToken = true;
+    const pasted = completeAuthFromInput(fixture.name, await fixture.authorize(authorizationUrl), {
+      runtime,
+    });
+    await expect.poll(() => fixture.exchanges.length).toBe(1);
+    fixture.controls.releaseToken();
+    expect(await pasted).toBe("authenticated");
+    expect(await waiter).toEqual({ status: "fulfilled", value: "authenticated" });
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(fixture.exchanges).toHaveLength(1);
   });

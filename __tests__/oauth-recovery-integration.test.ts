@@ -886,6 +886,13 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       if (phase === "token") {
         f.controls.holdToken = true;
         f.signIn();
+        // Keep the late-response path for a custom fetch that ignores cancellation.
+        f.manager.setTransportHooks({
+          fetch: (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            return fetch(input, url.pathname === "/token" ? { ...init, signal: null } : init);
+          },
+        });
       }
       const call = f.call("write", controller.signal);
       await expect
