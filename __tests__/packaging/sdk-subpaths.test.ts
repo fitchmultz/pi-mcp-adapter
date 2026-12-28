@@ -134,6 +134,10 @@ describe("SDK subpath packaging guarantees", () => {
         "typebox",
       ];
       const loaded = [];
+      const isOptionalPeer = (specifier) =>
+        specifier === "typebox" ||
+        specifier.startsWith("typebox/") ||
+        specifier.startsWith("@earendil-works/pi-");
       registerHooks({
         resolve(specifier, context, nextResolve) {
           loaded.push(specifier);
@@ -144,6 +148,7 @@ describe("SDK subpath packaging guarantees", () => {
         },
       });
       const mod = await import(${JSON.stringify(distRuntimeUrl)});
+      const coldLoaded = [...loaded];
       const oauth = mod.createOAuthRuntime();
       const mgr = new mod.McpServerManager(${JSON.stringify(root)});
       mgr.setOAuthRuntime(oauth);
@@ -173,7 +178,13 @@ describe("SDK subpath packaging guarantees", () => {
         await mgr.closeAll();
         await mod.shutdownOAuth(oauth);
       }
-      console.log(JSON.stringify({ exports: Object.keys(mod).sort(), loaded, titles }));
+      console.log(JSON.stringify({
+        exports: Object.keys(mod).sort(),
+        loaded,
+        titles,
+        coldOptionalPeers: coldLoaded.filter(isOptionalPeer),
+        fallbackOptionalPeers: loaded.slice(coldLoaded.length).filter(isOptionalPeer),
+      }));
     `;
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", loaderScript], {
       env: { ...process.env, COLUMNS: "132", LINES: "34" },
@@ -185,6 +196,8 @@ describe("SDK subpath packaging guarantees", () => {
         exports: z.array(z.string()),
         loaded: z.array(z.string()),
         titles: z.array(z.string()),
+        coldOptionalPeers: z.array(z.string()),
+        fallbackOptionalPeers: z.array(z.string()),
       })
       .parse(JSON.parse(result.stdout));
     expect(parsed.exports).toContain("McpServerManager");
@@ -194,16 +207,8 @@ describe("SDK subpath packaging guarantees", () => {
       `e\u0301\t${"界".repeat(60)}\n${"界".repeat(64)}\n${"界".repeat(4)}`,
     );
     expect(consentTitle).not.toContain("界".repeat(65));
-    expect(parsed.loaded).toContain("@earendil-works/pi-tui");
-    expect(
-      parsed.loaded.some(
-        (specifier) =>
-          specifier !== "@earendil-works/pi-tui" &&
-          (specifier === "typebox" ||
-            specifier.startsWith("typebox/") ||
-            specifier.startsWith("@earendil-works/pi-")),
-      ),
-    ).toBe(false);
+    expect(parsed.coldOptionalPeers).toEqual([]);
+    expect(parsed.fallbackOptionalPeers).toEqual(["@earendil-works/pi-tui"]);
   });
 
   it("imports built @fitchmultz/pi-mcp-adapter/durable in a cold Node process without optional host peers", () => {
