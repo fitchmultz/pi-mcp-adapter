@@ -1,5 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { existsSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 
 // A minimal MCP server that advertises the `prompts` capability and returns
 // deterministic content, used by prompts-sdk-integration.test.ts to exercise
@@ -46,6 +48,14 @@ server.server.setRequestHandler("prompts/get", async (request) => {
     const topic = typeof args.topic === "string" ? args.topic : "(missing)";
     if (topic === "server-error") {
       throw new Error("Prompt backend unavailable");
+    }
+    const holdMarker = process.env.MCP_TEST_PROMPTS_HOLD_MARKER;
+    const holdRelease = process.env.MCP_TEST_PROMPTS_HOLD_RELEASE;
+    if (topic === "wait" && holdMarker !== undefined && holdRelease !== undefined) {
+      writeFileSync(holdMarker, "started");
+      while (!existsSync(holdRelease)) {
+        await delay(10);
+      }
     }
     const date = typeof args.date === "string" ? args.date : "today";
     return {

@@ -3,6 +3,10 @@ import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 
+const rawToolsListDelayMs = Number(process.env.MCP_TOOLS_LIST_DELAY_MS);
+const toolsListDelayMs =
+  Number.isFinite(rawToolsListDelayMs) && rawToolsListDelayMs >= 0 ? rawToolsListDelayMs : 100;
+
 const pidDirectory = process.env.MCP_RELOAD_PID_DIR;
 const pidPath =
   pidDirectory !== undefined && pidDirectory !== ""
@@ -22,7 +26,7 @@ const server = new McpServer({ name: "delayed-reload-fixture", version: "1.0.0" 
 server.server.registerCapabilities({ tools: {}, resources: {} });
 server.server.setRequestHandler("tools/list", async () => {
   await new Promise((resolve) => {
-    setTimeout(resolve, 100);
+    setTimeout(resolve, toolsListDelayMs);
   });
   return {
     tools: [

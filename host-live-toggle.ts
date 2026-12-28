@@ -357,6 +357,7 @@ function launchHostInitialization(
     return init.initializeMcp(input.pi, ctx, owner, {
       catalogPublished: input.deferred,
       catalogCache: input.startupCache,
+      backgroundEager: input.backgroundEager ?? true,
       ...init.buildHostInitOptions({
         programmaticConfig: input.programmaticConfig,
         runtimeConfig,
@@ -643,6 +644,7 @@ export interface HostBootstrapContext {
   readonly wasFrozen: boolean;
   readonly sessionStartEvent?: SessionStartEvent | undefined;
   readonly preResolved?: ResolvedHostConfig | undefined;
+  readonly backgroundEager?: boolean | undefined;
   readonly previousState: McpExtensionState | null;
   readonly options: McpAdapterOptions;
   readonly sessionConfig: McpConfig | undefined;
@@ -693,9 +695,7 @@ async function resolveBootstrapConfig(input: {
         configPath: preResolved.configPath,
       }
     : modules.registeredServers.resolveHostConfig(input);
-  const cacheEnabled =
-    ctx.isProjectTrusted() ||
-    !modules.config.isPathInsideProject(modules.metadataCache.getMetadataCachePath(), ctx.cwd);
+  const cacheEnabled = modules.config.isMetadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted());
   const directToolsFrozen = modules.hostSession.canPreserveFrozenTools(wasFrozen, previous, {
     config: resolved.config,
     configPath: resolved.configPath,

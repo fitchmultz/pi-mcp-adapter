@@ -18,7 +18,7 @@ import { chmod, lstat, mkdir, open, readFile, stat, unlink } from "node:fs/promi
 import { dirname, isAbsolute, resolve } from "node:path";
 import { hasCwdSafeSshArgs, isSshBinary } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
-import { adapterPathIn, getAgentDir } from "./agent-dir.ts";
+import { getMetadataCachePath } from "./agent-dir.ts";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import {
   StorageLockBusyError,
@@ -202,9 +202,7 @@ export type {
   ServerCacheEntry,
 } from "./types.ts";
 
-export function getMetadataCachePath(agentDir = getAgentDir()): string {
-  return adapterPathIn(agentDir, "mcp-cache.json");
-}
+export { getMetadataCachePath };
 
 export function getMetadataCacheDiskRevision(agentDir?: string): string | undefined {
   try {

@@ -1,23 +1,26 @@
 import { isDeepStrictEqual } from "node:util";
 import type {
   ExtensionAPI,
+  ExtensionCommandContext,
   ExtensionContext,
+  InputEvent,
+  InputEventResult,
   ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { copyServerDefinitionScope, isPathInsideProject } from "./config.ts";
+import { copyServerDefinitionScope, isMetadataCacheEnabled } from "./config.ts";
 import { resolveRawHostConfig, type ResolvedHostConfig } from "./host-config-resolve.ts";
 import { canPreserveFrozenTools, type FrozenToolsSnapshot } from "./host-session.ts";
-import { logger } from "./logger.ts";
+import { logger, writeTerminalError } from "./logger.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import {
   bindServerWorkingDirectories,
-  getMetadataCachePath,
   isServerCacheUsable,
   loadMetadataCache,
   type MetadataCache,
 } from "./metadata-cache.ts";
 import type * as Prompts from "./prompts.ts";
 import { buildCommandDescription, resolveCachedPrompts } from "./prompt-catalog.ts";
+import { isAbortError, isSessionCancellation, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
   createMcpDirectToolCallRenderer,
@@ -33,8 +36,10 @@ import {
   type PromptMetadata,
 } from "./types.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
+import { formatTerminalError } from "./utils.ts";
 
 const NATIVE_MCP_TOOL_PATTERN = /^mcp__(.+?)__(.+)$/;
+type PromptInputResult = Exclude<InputEventResult, { action: "continue" }>;
 
 export function resolveHostConfig(input: {
   readonly pi: ExtensionAPI;
@@ -77,9 +82,7 @@ export function stageHostReconcile(input: {
     options: input.options,
     sessionConfig: input.sessionConfig,
   });
-  const cacheEnabled =
-    effectiveCtx.isProjectTrusted() ||
-    !isPathInsideProject(getMetadataCachePath(input.agentDir), cwd);
+  const cacheEnabled = isMetadataCacheEnabled(cwd, effectiveCtx.isProjectTrusted(), input.agentDir);
   const directToolsFrozen = canPreserveFrozenTools(input.directToolsFrozen, input.previous, {
     config: resolved.config,
     configPath: resolved.configPath,
@@ -202,6 +205,10 @@ export class HostPromptRegistry {
   private readonly syncWorkingDirectory: (ctx: ExtensionContext) => Promise<ExtensionContext>;
   private readonly active = new Map<string, PromptMetadata>();
   private readonly registeredSpecs = new Map<string, PromptMetadata>();
+  private readonly commands = new Map<
+    string,
+    Promise<ReturnType<typeof Prompts.createPromptCommand>>
+  >();
 
   constructor(
     pi: ExtensionAPI,
@@ -217,15 +224,15 @@ export class HostPromptRegistry {
     this.active.clear();
   }
 
-  syncCached(config: McpConfig, cache: MetadataCache | null): void {
-    this.syncSpecs(resolveCachedPrompts(config, cache));
+  syncCached(config: McpConfig, cache: MetadataCache | null, printMode = false): void {
+    this.syncSpecs(resolveCachedPrompts(config, cache), printMode);
   }
 
-  syncFromState(config: McpConfig, cache: MetadataCache | null): void {
+  syncFromState(config: McpConfig, cache: MetadataCache | null, printMode = false): void {
     const state = this.getState();
     const cached = resolveCachedPrompts(config, cache);
     if (!state) {
-      this.syncSpecs(cached);
+      this.syncSpecs(cached, printMode);
       return;
     }
     const { prompts, seenServers } = collectLiveServerPrompts(state, config);
@@ -234,10 +241,90 @@ export class HostPromptRegistry {
         prompts.push(entry);
       }
     }
-    this.syncSpecs(prompts);
+    this.syncSpecs(prompts, printMode);
   }
 
-  private syncSpecs(specs: Iterable<PromptMetadata>): void {
+  async transformPromptCommand(
+    commandName: string,
+    args: string,
+    ctx: ExtensionContext,
+    images: InputEvent["images"],
+  ): Promise<PromptInputResult | undefined> {
+    let owner: McpRuntimeOwner | null | undefined;
+    try {
+      owner = this.getState()?.owner;
+      await this.syncWorkingDirectory(ctx);
+      owner?.throwIfInactive();
+      const activeOwner = this.getState()?.owner ?? owner;
+      activeOwner?.throwIfInactive();
+      const spec = this.active.get(commandName);
+      if (!spec) {
+        return undefined;
+      }
+      const command = await this.commandFor(commandName, spec);
+      activeOwner?.throwIfInactive();
+      const input = await command.buildInput(args, ctx, images);
+      activeOwner?.throwIfInactive();
+      return input ? { action: "transform", ...input } : { action: "handled" };
+    } catch (error) {
+      if (this.shouldReportTransformError(error, ctx, owner)) {
+        writeTerminalError(formatTerminalError(error));
+      }
+      return { action: "handled" };
+    }
+  }
+
+  private shouldReportTransformError(
+    error: unknown,
+    ctx: ExtensionContext,
+    owner: McpRuntimeOwner | null | undefined,
+  ): boolean {
+    try {
+      const activeOwner = this.getState()?.owner ?? owner;
+      const signal = ctx.signal;
+      return (
+        signal?.aborted !== true &&
+        owner?.isActive() !== false &&
+        activeOwner?.isActive() !== false &&
+        !isAbortError(error, signal) &&
+        !isAbortError(error, owner?.signal) &&
+        !isAbortError(error, activeOwner?.signal) &&
+        !isSessionCancellation(error)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private commandFor(
+    commandName: string,
+    spec: PromptMetadata,
+  ): Promise<ReturnType<typeof Prompts.createPromptCommand>> {
+    let command = this.commands.get(commandName);
+    if (!command) {
+      command = import("./prompts.ts").then(({ createPromptCommand }) =>
+        createPromptCommand(this.pi, this.getState, spec, () => this.active.get(commandName)),
+      );
+      this.commands.set(commandName, command);
+    }
+    return command;
+  }
+
+  private async runCommand(
+    commandName: string,
+    spec: PromptMetadata,
+    args: string,
+    ctx: ExtensionCommandContext,
+  ): Promise<void> {
+    const owner = this.getState()?.owner;
+    await this.syncWorkingDirectory(ctx);
+    owner?.throwIfInactive();
+    const current = await this.commandFor(commandName, spec);
+    owner?.throwIfInactive();
+    await current.handler(args, ctx);
+  }
+
+  private syncSpecs(specs: Iterable<PromptMetadata>, printMode: boolean): void {
     const nextActive = new Map<string, PromptMetadata>();
     for (const spec of specs) {
       if (nextActive.has(spec.commandName)) {
@@ -255,28 +342,17 @@ export class HostPromptRegistry {
     }
     for (const [commandName, spec] of nextActive) {
       this.active.set(commandName, spec);
+      if (printMode) {
+        continue;
+      }
       const description = buildCommandDescription(spec);
       if (!isDeepStrictEqual(this.registeredSpecs.get(commandName), spec)) {
-        let command: ReturnType<typeof Prompts.createPromptCommand> | undefined;
-        const loadCommand = async () => {
-          const { createPromptCommand } = await import("./prompts.ts");
-          command ??= createPromptCommand(this.pi, this.getState, spec, () =>
-            this.active.get(commandName),
-          );
-          return command;
-        };
+        this.commands.delete(commandName);
         this.pi.registerCommand(commandName, {
           description,
           getArgumentCompletions: async (prefix) =>
-            (await loadCommand()).getArgumentCompletions?.(prefix) ?? null,
-          handler: async (args, ctx) => {
-            const owner = this.getState()?.owner;
-            await this.syncWorkingDirectory(ctx);
-            owner?.throwIfInactive();
-            const current = await loadCommand();
-            owner?.throwIfInactive();
-            await current.handler(args, ctx);
-          },
+            (await this.commandFor(commandName, spec)).getArgumentCompletions?.(prefix) ?? null,
+          handler: (args, ctx) => this.runCommand(commandName, spec, args, ctx),
         });
         this.registeredSpecs.set(commandName, spec);
       }

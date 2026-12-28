@@ -1,28 +1,36 @@
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
+  ExtensionContext,
   RegisteredCommand,
 } from "@earendil-works/pi-coding-agent";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import type { GetPromptResult } from "@modelcontextprotocol/client";
 import type { McpExtensionState } from "./state.ts";
-import { isServerDisabled, type PromptMetadata } from "./types.ts";
+import { isServerDisabled, type ContentBlock, type PromptMetadata } from "./types.ts";
 import { buildCommandDescription } from "./prompt-catalog.ts";
 export { resolveCachedPrompts } from "./prompt-catalog.ts";
-import { logger } from "./logger.ts";
-import { sanitizeTerminalText } from "./utils.ts";
+import { logger, writeTerminalError } from "./logger.ts";
 import type { PreparedMcpConnection } from "./proxy-connection.ts";
 import { parsePromptArgs, resolvePromptArgs } from "./prompt-args.ts";
 import { formatPromptContent } from "./prompt-content.ts";
 import { createPromptArgumentCompleter } from "./prompt-completions.ts";
+import { isAbortError, isSessionCancellation } from "./runtime-owner.ts";
+import { sanitizeTerminalText } from "./utils.ts";
 
 export { parsePromptArgs, resolvePromptArgs } from "./prompt-args.ts";
 export { formatPromptContent, formatPromptResult } from "./prompt-content.ts";
+
+export interface PromptInputContent {
+  readonly text: string;
+  readonly images?: ImageContent[];
+}
 
 function resolveActivePromptTarget(
   state: McpExtensionState,
   metadata: PromptMetadata,
   resolveActive: (() => PromptMetadata | undefined) | undefined,
-  ctx: ExtensionCommandContext,
+  ctx: ExtensionContext,
 ): PromptMetadata | undefined {
   const active = resolveActive ? resolveActive() : metadata;
   if (!active) {
@@ -48,72 +56,118 @@ export function createPromptCommand(
   getState: () => McpExtensionState | null,
   metadata: PromptMetadata,
   resolveActive?: () => PromptMetadata | undefined,
-): Pick<RegisteredCommand, "handler" | "getArgumentCompletions"> & { description: string } {
+): Pick<RegisteredCommand, "getArgumentCompletions"> & {
+  description: string;
+  handler: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+  buildInput: (
+    args: string,
+    ctx: ExtensionContext,
+    attachedImages: readonly ImageContent[] | undefined,
+  ) => Promise<PromptInputContent | undefined>;
+} {
+  const fetchContent = async (
+    args: string,
+    ctx: ExtensionContext,
+  ): Promise<ContentBlock[] | undefined> => {
+    const state = getState();
+    if (!state) {
+      notifyPromptError(ctx, "MCP not initialized");
+      return undefined;
+    }
+    const active = resolveActivePromptTarget(state, metadata, resolveActive, ctx);
+    if (!active) {
+      return undefined;
+    }
+    const { prepareMcpConnection } = await import("./proxy-connection.ts");
+    const prepared = await prepareMcpConnection(state, active.serverName, ctx.signal);
+    if (prepared.error) {
+      notifyConnectionFailure(state, active.serverName, prepared, ctx);
+      return undefined;
+    }
+    const resolved = preparePromptArguments(state, active, args, ctx);
+    if (!resolved) {
+      return undefined;
+    }
+    const result = await fetchPrompt(state, resolved.live, resolved.args, {
+      ctx,
+      recoverAuthConnection: prepared.recoverAuthConnection,
+    });
+    if (!result) {
+      return undefined;
+    }
+    const content = formatPromptContent(result);
+    if (content.length === 0) {
+      notifyEmptyPromptContent(ctx, resolved.live);
+      return undefined;
+    }
+    return content;
+  };
   return {
     description: buildCommandDescription(metadata),
     getArgumentCompletions: createPromptArgumentCompleter(getState, metadata),
     handler: async (args: string, ctx: ExtensionCommandContext): Promise<void> => {
-      const state = getState();
-      if (!state) {
-        notifyPromptError(ctx, "MCP not initialized");
+      const content = await fetchContent(args, ctx);
+      if (!content) {
         return;
       }
-      const active = resolveActivePromptTarget(state, metadata, resolveActive, ctx);
-      if (!active) {
+      deliverPromptContent(pi, content);
+    },
+    buildInput: async (args, ctx, attachedImages) => {
+      const content = await fetchContent(args, ctx);
+      if (!content) {
         return;
       }
-      const { prepareMcpConnection } = await import("./proxy-connection.ts");
-      const prepared = await prepareMcpConnection(state, active.serverName, ctx.signal);
-      if (prepared.error) {
-        notifyConnectionFailure(state, active.serverName, prepared, ctx);
-        return;
-      }
-      const resolved = preparePromptArguments(state, active, args, ctx);
-      if (!resolved) {
-        return;
-      }
-      const result = await fetchPrompt(state, resolved.live, resolved.args, {
-        ctx,
-        recoverAuthConnection: prepared.recoverAuthConnection,
-      });
-      if (!result) {
-        return;
-      }
-      deliverPromptResult(pi, resolved.live, result, ctx);
+      return formatPromptInput(content, attachedImages);
     },
   };
 }
 
-function deliverPromptResult(
-  pi: ExtensionAPI,
-  metadata: PromptMetadata,
-  result: GetPromptResult,
-  ctx: ExtensionCommandContext,
-): void {
-  const content = formatPromptContent(result);
-  if (content.length === 0) {
-    if (ctx.hasUI) {
-      ctx.ui.notify(`MCP prompt "${metadata.originalName}" returned no text content.`, "warning");
+function formatPromptInput(
+  content: readonly ContentBlock[],
+  attachedImages: readonly ImageContent[] | undefined,
+): PromptInputContent {
+  const text: string[] = [];
+  const images: ImageContent[] = [...(attachedImages ?? [])];
+  for (const block of content) {
+    if (block.type === "text") {
+      text.push(block.text);
+      continue;
     }
-    return;
+    images.push(block);
   }
+  return { text: text.join("\n"), ...(images.length > 0 ? { images } : {}) };
+}
+
+function deliverPromptContent(pi: ExtensionAPI, content: ContentBlock[]): void {
   if (content.length === 1 && content[0]?.type === "text") {
     pi.sendUserMessage(content[0].text);
     return;
   }
   pi.sendUserMessage(content);
 }
-function notifyPromptError(ctx: ExtensionCommandContext, message: string): void {
+
+function notifyEmptyPromptContent(ctx: ExtensionContext, metadata: PromptMetadata): void {
+  const message = `MCP prompt "${metadata.originalName}" returned no text content.`;
+  if (ctx.hasUI) {
+    ctx.ui.notify(message, "warning");
+    return;
+  }
+  writeTerminalError(sanitizeTerminalText(message));
+}
+
+function notifyPromptError(ctx: ExtensionContext, message: string): void {
   if (ctx.hasUI) {
     ctx.ui.notify(sanitizeTerminalText(message), "error");
+    return;
   }
+  writeTerminalError(sanitizeTerminalText(message));
 }
 
 function notifyConnectionFailure(
   state: McpExtensionState,
   serverName: string,
   prepared: Extract<PreparedMcpConnection, { error: unknown }>,
-  ctx: ExtensionCommandContext,
+  ctx: ExtensionContext,
 ): void {
   const errorCode = prepared.error.details.error;
   if (errorCode === "auth_required") {
@@ -131,7 +185,7 @@ function notifyConnectionFailure(
 function advertisedPrompt(
   state: McpExtensionState,
   metadata: PromptMetadata,
-  ctx: ExtensionCommandContext,
+  ctx: ExtensionContext,
 ): PromptMetadata | undefined {
   const live = findLivePromptMetadata(state, metadata.serverName, metadata.originalName);
   if (state.promptMetadataLive.has(metadata.serverName) && !live) {
@@ -148,7 +202,7 @@ function preparePromptArguments(
   state: McpExtensionState,
   metadata: PromptMetadata,
   args: string,
-  ctx: ExtensionCommandContext,
+  ctx: ExtensionContext,
 ): { live: PromptMetadata; args: Record<string, string> } | undefined {
   const live = advertisedPrompt(state, metadata, ctx);
   if (!live) {
@@ -174,7 +228,7 @@ async function fetchPrompt(
   metadata: PromptMetadata,
   args: Record<string, string>,
   options: {
-    ctx: ExtensionCommandContext;
+    ctx: ExtensionContext;
     recoverAuthConnection: Extract<
       PreparedMcpConnection,
       { connection: unknown }
@@ -196,6 +250,14 @@ async function fetchPrompt(
     logger.debug(
       `MCP prompt "${metadata.originalName}" on ${metadata.serverName} failed: ${message}`,
     );
+    if (
+      !state.owner.isActive() ||
+      isSessionCancellation(error) ||
+      isAbortError(error, state.owner.signal) ||
+      ctx.signal?.aborted === true
+    ) {
+      return undefined;
+    }
     notifyPromptError(ctx, `MCP prompt "${metadata.originalName}" failed: ${message}`);
     return undefined;
   }

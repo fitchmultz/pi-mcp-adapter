@@ -259,7 +259,7 @@ async function createPiTestSession(
     noTools: "builtin",
   });
   await session.bindExtensions({
-    mode: "print",
+    mode: "rpc",
     onError(error) {
       throw new Error(error.error);
     },

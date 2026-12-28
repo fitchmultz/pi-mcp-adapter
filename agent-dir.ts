@@ -30,3 +30,7 @@ export function getAdapterPath(...segments: string[]): string {
 export function adapterPathIn(agentDir: string, ...segments: string[]): string {
   return join(agentDir, "fitch-mcp-adapter", ...segments);
 }
+
+export function getMetadataCachePath(agentDir = getAgentDir()): string {
+  return adapterPathIn(agentDir, "mcp-cache.json");
+}

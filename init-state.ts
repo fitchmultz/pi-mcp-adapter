@@ -5,10 +5,10 @@ import type { McpExtensionState, McpInitializationOptions } from "./state.ts";
 export type { McpInitializationOptions } from "./state.ts";
 import type { McpConfig } from "./types.ts";
 import { nativePiConfigOptions, withResolvedExecutionCwd } from "./host-contract.ts";
-import { cloneMcpConfig, isPathInsideProject, loadMcpConfig } from "./config.ts";
+import { cloneMcpConfig, isMetadataCacheEnabled, loadMcpConfig } from "./config.ts";
 import { ConsentManager } from "./consent-manager.ts";
 import { McpLifecycleManager } from "./lifecycle.ts";
-import { bindServerWorkingDirectories, getMetadataCachePath } from "./metadata-cache.ts";
+import { bindServerWorkingDirectories } from "./metadata-cache.ts";
 import { McpServerManager } from "./server-manager.ts";
 import { UiResourceHandler } from "./ui-resource-handler.ts";
 import { openUrl } from "./host-open.ts";
@@ -246,5 +246,5 @@ export function createInitialState(
 }
 
 function metadataCacheAllowed(ctx: ExtensionContext): boolean {
-  return ctx.isProjectTrusted() || !isPathInsideProject(getMetadataCachePath(), ctx.cwd);
+  return isMetadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted());
 }

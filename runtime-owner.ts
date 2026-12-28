@@ -188,3 +188,12 @@ export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
     (error.name === "AbortError" || error.message === "MCP extension runtime stopped")
   );
 }
+
+export function isSessionCancellation(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.message === "session_restart" ||
+      error.message === "MCP extension session restarted" ||
+      error.message === "MCP request aborted")
+  );
+}

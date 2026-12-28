@@ -7,6 +7,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type, type TUnsafe } from "typebox";
 import type {
+  HostBootstrapContext,
   HostBootstrapPatch,
   HostRuntimeServices,
   LoadedHostModules,
@@ -46,14 +47,10 @@ import { parseEnvDirectToolOverride, type McpConfig } from "./types.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
 import { cloneMcpConfig } from "./config-server-scope.ts";
 
-interface SessionBootstrap {
-  ctx: ExtensionContext;
-  wasFrozen: boolean;
-  startGeneration: number;
-  previousState: McpExtensionState | null;
-  sessionStartEvent?: SessionStartEvent | undefined;
-  preResolved?: ResolvedHostConfig | undefined;
-}
+type SessionBootstrap = Pick<
+  HostBootstrapContext,
+  "ctx" | "wasFrozen" | "previousState" | "sessionStartEvent" | "preResolved" | "backgroundEager"
+> & { startGeneration: number };
 
 type DeferredSaveAction =
   | "settlePins"
@@ -97,6 +94,7 @@ export class McpHostRuntime implements McpAdapterHost {
     TUnsafe<Record<string, unknown>>,
     Record<string, unknown>
   > | null = null;
+  private sessionMode: ExtensionContext["mode"] | undefined;
   private sessionManager: ExtensionContext["sessionManager"] | undefined;
   private hasReloadSkills = false;
 
@@ -656,11 +654,13 @@ export class McpHostRuntime implements McpAdapterHost {
     this.services?.prompts.syncFromState(
       config,
       this.services.session.surfaceCache(config, this.cacheEnabled),
+      this.sessionMode === "print",
     );
   }
 
   private resetShutdownFields(): void {
     this.hasReloadSkills = false;
+    this.sessionMode = undefined;
     this.sessionManager = undefined;
     this.oauthRuntime = null;
     this.runtimeCwd = undefined;
@@ -893,12 +893,14 @@ export class McpHostRuntime implements McpAdapterHost {
       sessionStartEvent,
       previousState,
       preResolved: input.preResolved,
+      backgroundEager: input.backgroundEager,
       isCurrentStart: () => startGeneration === this.startGeneration,
       onInvalidated: () => this.shutdown(),
       getSnapshot: () => this.snapshotRuntime(),
       applyPatch: (patch) => this.applyBootstrapPatch(patch),
       syncCachedPrompts: (config, cache) =>
-        !this.deferIfSaving("promptSync") && services.prompts.syncCached(config, cache),
+        !this.deferIfSaving("promptSync") &&
+        services.prompts.syncCached(config, cache, ctx.mode === "print"),
       syncCatalog: (config, cache) => this.syncCatalog(config, cache),
       isFrozen: () => this.directToolsFrozen,
       syncPrompts: () => this.syncPromptCommands(),
@@ -929,7 +931,10 @@ export class McpHostRuntime implements McpAdapterHost {
         sessionConfig: this.sessionConfig,
         envRaw: this.envRaw,
         envDirectToolOverride: this.envDirectToolOverride,
-        isCurrentStart: (generation) => generation === this.startGeneration,
+        currentGeneration: () => this.startGeneration,
+        isActiveHost: (sessionManager) => this.isActiveHost(sessionManager),
+        transformPromptCommand: async (commandName, args, ctx, images) =>
+          this.services?.prompts.transformPromptCommand(commandName, args, ctx, images),
         shutdown: () => this.shutdown(),
         applyDeferred: (ctx, resolved) =>
           this.applyBootstrapPatch({
@@ -946,7 +951,12 @@ export class McpHostRuntime implements McpAdapterHost {
             startGeneration: generation,
             previousState: null,
             preResolved,
+            backgroundEager: false,
           });
+          if (this.services?.session.pendingInitialization) {
+            // Eager startup must settle before the first prompt; never start deferred sessions.
+            await this.services.session.awaitReadyState();
+          }
           return this.directToolsFrozen ? this.services?.serversPrompt : undefined;
         },
       });
@@ -986,6 +996,7 @@ export class McpHostRuntime implements McpAdapterHost {
     sessionStartEvent?: SessionStartEvent,
   ): Promise<void> {
     const startGeneration = ++this.startGeneration;
+    this.sessionMode = ctx.mode;
     this.printController?.reset();
     const previousState = this.state;
     const canDeferPrint =
@@ -995,8 +1006,8 @@ export class McpHostRuntime implements McpAdapterHost {
       sessionStartEvent?.reason !== "reload" &&
       [this.services, this.owner, previousState, this.oauthRuntime].every((v) => v === null);
     let preResolved: ResolvedHostConfig | undefined;
-    if (canDeferPrint) {
-      const controller = await this.ensurePrintController();
+    const controller = ctx.mode === "print" ? await this.ensurePrintController() : undefined;
+    if (canDeferPrint && controller) {
       preResolved = await controller.tryStart(ctx, startGeneration, sessionStartEvent);
       if (!preResolved) {
         return;
