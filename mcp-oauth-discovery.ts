@@ -181,6 +181,7 @@ export async function probeAuthDiscovery(
   serverUrl: string,
   definition?: ServerEntry,
   signal?: AbortSignal,
+  fetchFn: typeof globalThis.fetch = globalThis.fetch,
 ): Promise<AuthDiscovery> {
   const headers = discoveryHeaders(definition);
   const timeout = normalizeRequestTimeoutMs(definition?.requestTimeoutMs) ?? 5000;
@@ -196,7 +197,7 @@ export async function probeAuthDiscovery(
   const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
     requestInit: { headers },
     fetch: async (input, init) => {
-      const response = await fetch(input, init);
+      const response = await fetchFn(input, init);
       const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);
       discovery = {
         ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
@@ -243,8 +244,12 @@ export async function resolveStartDiscovery(
   definition: ServerEntry | undefined,
   request: OAuthRequest | undefined,
   signal?: AbortSignal,
+  fetchFn: typeof globalThis.fetch = globalThis.fetch,
 ): Promise<AuthDiscovery> {
-  return recordedChallengeDiscovery(request) ?? probeAuthDiscovery(serverUrl, definition, signal);
+  return (
+    recordedChallengeDiscovery(request) ??
+    probeAuthDiscovery(serverUrl, definition, signal, fetchFn)
+  );
 }
 
 export function applyConfiguredScope(

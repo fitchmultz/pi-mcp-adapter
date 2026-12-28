@@ -33,6 +33,7 @@
     "noEmit": true,
     "noCheck": false,
     "resolveJsonModule": true,
+    "jsx": "react-jsx",
     "types": ["node"]
   },
   "include": [
@@ -41,6 +42,7 @@
     "*.js",
     "*.mjs",
     "*.cjs",
+    "roam/**/*",
     "__tests__/**/*",
     "scripts/**/*",
     "conformance/**/*.ts"

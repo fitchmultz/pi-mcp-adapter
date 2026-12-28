@@ -11,7 +11,8 @@
     "mcp",
     "model-context-protocol",
     "pi",
-    "pi-package"
+    "pi-package",
+    "pi-roam-plugin"
   ],
   "homepage": "https://github.com/fitchmultz/pi-mcp-adapter",
   "bugs": "https://github.com/fitchmultz/pi-mcp-adapter/issues",
@@ -27,6 +28,7 @@
   "files": [
     "dist",
     "cli.js",
+    "roam",
     "README.md",
     "OAUTH.md",
     "CHANGELOG.md",
@@ -46,6 +48,10 @@
     "./runtime": {
       "types": "./dist/public-runtime.d.ts",
       "default": "./dist/public-runtime.js"
+    },
+    "./durable": {
+      "types": "./dist/durable.d.ts",
+      "default": "./dist/durable.js"
     }
   },
   "publishConfig": {
@@ -130,8 +136,11 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@earendil-works/chord": "1.12.0",
     "@earendil-works/pi-ai": "1.12.0",
     "@earendil-works/pi-coding-agent": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
+    "@earendil-works/pi-roam": "1.12.0",
     "@earendil-works/pi-tui": "1.12.0",
     "@modelcontextprotocol/server": "2.6.0",
     "@types/jsdom": "30.0.0",
@@ -150,6 +159,8 @@
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-durable": "*",
+    "@earendil-works/pi-roam": "*",
     "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
@@ -158,6 +169,12 @@
       "optional": true
     },
     "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@earendil-works/pi-durable": {
+      "optional": true
+    },
+    "@earendil-works/pi-roam": {
       "optional": true
     },
     "@earendil-works/pi-tui": {
@@ -171,6 +188,11 @@
     "node": ">=24.22.3 <25 || >=26.13.1"
   },
   "packageManager": "npm@12.2.3",
+  "chord": {
+    "plugins": [
+      "roam"
+    ]
+  },
   "pi": {
     "extensions": [
       "./dist/index.js"

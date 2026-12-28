@@ -111,6 +111,9 @@ export class McpHostCommands {
   }
 
   private async complete(prefix: string): Promise<AutocompleteItem[] | null> {
+    if (this.host.isActiveHost?.() === false) {
+      return null;
+    }
     const normalized = prefix.trimStart();
     const match = normalized.match(/^(\S+)\s+(.*)$/);
     if (!match) {
@@ -144,6 +147,9 @@ export class McpHostCommands {
   }
 
   private async completeAuth(prefix: string): Promise<AutocompleteItem[] | null> {
+    if (this.host.isActiveHost?.() === false) {
+      return null;
+    }
     const config = this.host.state?.config ?? this.host.config;
     const [{ authEligibility }, { resolveServerUrl }] = await Promise.all([
       import("./mcp-auth-commands.ts"),
@@ -164,18 +170,35 @@ export class McpHostCommands {
     return fuzzyCompletions(servers, prefix.trimStart());
   }
 
+  private async commandState(
+    owner: McpRuntimeOwner | null,
+    ctx: ExtensionContext,
+  ): Promise<McpExtensionState | null> {
+    if (owner && owner !== this.host.owner) {
+      return null;
+    }
+    const wasActive = owner?.isActive();
+    await this.host.syncWorkingDirectory(ctx);
+    if (owner && (owner !== this.host.owner || (wasActive === true && !owner.isActive()))) {
+      return null;
+    }
+    const state = await this.host.ensureCommandState(owner, ctx);
+    return state?.owner.isActive() === true && state === this.host.state ? state : null;
+  }
+
   private async execute(args: string, original: ExtensionCommandContext): Promise<void> {
+    if (this.host.isActiveHost?.(original.sessionManager) === false) {
+      return;
+    }
+    const owner = this.host.owner;
     const resolvedCtx = withResolvedExecutionCwd(this.pi, original);
     const [{ createOwnedUi }, commands, { nativePiConfigOptions }] = await Promise.all([
       import("./runtime-owner.ts"),
       import("./commands.ts"),
       import("./host-contract.ts"),
     ]);
-    const owner = this.host.owner;
     const ctx = snapshotContext(resolvedCtx, owner, createOwnedUi);
-    await this.host.syncWorkingDirectory(ctx);
-    const activeOwner = this.host.owner;
-    const state = await this.host.ensureCommandState(activeOwner, ctx);
+    const state = await this.commandState(owner, ctx);
     if (!state) {
       return;
     }
@@ -186,7 +209,7 @@ export class McpHostCommands {
       state,
       ctx,
       original,
-      owner: activeOwner,
+      owner: state.owner,
       target: parts[1],
       rest: parts.slice(1).join(" "),
     };
@@ -200,6 +223,7 @@ export class McpHostCommands {
       case "reconnect":
         owner?.throwIfInactive();
         await commands.reconnectServers(state, ctx, command.target);
+        state.owner.throwIfInactive();
         if (this.host.directToolsFrozen) {
           this.host.syncToolSurface();
         }
@@ -229,6 +253,7 @@ export class McpHostCommands {
         break;
       case "doctor": {
         const { showDoctor } = await import("./mcp-doctor.ts");
+        state.owner.throwIfInactive();
         await showDoctor(
           state,
           ctx,
@@ -340,6 +365,7 @@ export class McpHostCommands {
       import("./config.ts"),
       this.disabledOverrideTarget(),
     ]);
+    owner?.throwIfInactive();
     const result = writeProjectServerDisabledOverride(target, ctx.cwd, rest, disabled);
     const live = await this.host.setServerDisabled(rest, disabled, ctx);
     owner?.throwIfInactive();
@@ -464,23 +490,25 @@ export class McpHostCommands {
   }
 
   private async authenticate(args: string, original: ExtensionCommandContext): Promise<void> {
+    if (this.host.isActiveHost?.(original.sessionManager) === false) {
+      return;
+    }
     const serverName = args.trim();
     if (serverName.length === 0 && !original.hasUI) {
       return;
     }
+    const owner = this.host.owner;
     const resolvedCtx = withResolvedExecutionCwd(this.pi, original);
     const [{ createOwnedUi }, commands, { nativePiConfigOptions }] = await Promise.all([
       import("./runtime-owner.ts"),
       import("./commands.ts"),
       import("./host-contract.ts"),
     ]);
-    const ctx = snapshotContext(resolvedCtx, this.host.owner, createOwnedUi);
+    const ctx = snapshotContext(resolvedCtx, owner, createOwnedUi);
     if (serverName.length === 0 && !ctx.hasUI) {
       return;
     }
-    await this.host.syncWorkingDirectory(ctx);
-    const activeOwner = this.host.owner;
-    const state = await this.host.ensureCommandState(activeOwner, ctx);
+    const state = await this.commandState(owner, ctx);
     if (!state) {
       return;
     }
@@ -496,7 +524,7 @@ export class McpHostCommands {
       runtime: state.oauthRuntime,
     });
     if (result.ok) {
-      activeOwner?.throwIfInactive();
+      state.owner.throwIfInactive();
       await commands.reconnectServer(state, ctx, serverName, true);
     }
   }

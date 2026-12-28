@@ -1,0 +1,487 @@
+import { mkdir } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { pluginFile } from "@earendil-works/chord/plugins";
+import {
+  BACKGROUND_CONTEXT,
+  type Context,
+  contribute,
+  defineFacet,
+  type NativeWatchable,
+  reportError,
+  ThingKindsView,
+  until,
+  untilAborted,
+  withAbortSignal,
+  withCancel,
+} from "@earendil-works/pi-roam/v1";
+import type { Location } from "@earendil-works/pi-roam/v1/harness";
+import {
+  type ExecutionEnv,
+  type Extension,
+  NodeExecutionEnv,
+  WorkerBusy,
+  WorkerRuntime,
+} from "@earendil-works/pi-roam/v1/worker";
+import {
+  type MachineFetcher,
+  MachineFetches,
+  type MachineProcessStarter,
+  MachineProcesses,
+} from "@earendil-works/pi-roam/v1/worker/environments";
+import {
+  againWhen,
+  HarnessPlugins,
+  HeldThings,
+  type OpenHarness,
+  SessionHarness,
+  SessionSettings,
+} from "@earendil-works/pi-roam/v1/worker/harness";
+import type { ServerEntry } from "../config-types.ts";
+import type {
+  DurableMcpAdapter,
+  DurableMcpAdapterOptions,
+  DurableOAuthCallbackHandler,
+} from "../durable-types.ts";
+import { Coexistence, followOwnership, inactive, type Ownership } from "./coexistence.ts";
+import { McpAdapterOAuthService } from "./oauth-contract.ts";
+import { mcpAdapterPlugin } from "./plugin.ts";
+import { StatusWorker } from "./status-worker.ts";
+import {
+  createMachineFetch,
+  createMachineStdioTransport,
+  type Framing,
+  machineEnvironment,
+  readMachineTextFile,
+} from "./transport-bridge.ts";
+
+interface AdapterModule {
+  readonly createDurableMcpAdapter: (options: DurableMcpAdapterOptions) => DurableMcpAdapter;
+  readonly hasAdapterSpecificServerConfig: (definition: ServerEntry) => boolean;
+}
+
+function isAdapter(value: unknown): value is AdapterModule {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "createDurableMcpAdapter" in value &&
+    typeof value.createDurableMcpAdapter === "function" &&
+    "hasAdapterSpecificServerConfig" in value &&
+    typeof value.hasAdapterSpecificServerConfig === "function"
+  );
+}
+
+function isFraming(value: unknown): value is Framing {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "ReadBuffer" in value &&
+    typeof value.ReadBuffer === "function" &&
+    "serializeMessage" in value &&
+    typeof value.serializeMessage === "function"
+  );
+}
+
+// Keep the compiled adapter and its SDK in the package's Node module graph, outside the Chord bundle.
+function loadAdapter(): { adapter: AdapterModule; framing: Framing } {
+  const manifest = pluginFile("plugin.json");
+  const load = createRequire(manifest);
+  const entry = load.resolve(join(dirname(manifest), "..", "dist", "durable.js"));
+  const adapter: unknown = load(entry);
+  const framing: unknown = createRequire(entry)("@modelcontextprotocol/client");
+  if (!isAdapter(adapter) || !isFraming(framing)) {
+    throw new Error("The installed MCP adapter or its SDK is incomplete");
+  }
+  return { adapter, framing };
+}
+
+function oauthHandler(runtime: WorkerRuntime, lifetime: Context): DurableOAuthCallbackHandler {
+  return {
+    register: async ({ serverName, expectedState, signal }) => {
+      const context = signal ? withAbortSignal(signal, lifetime) : lifetime;
+      const service = runtime.host.hold(
+        McpAdapterOAuthService,
+        { session: runtime.session },
+        lifetime,
+      );
+      let retained = false;
+      try {
+        const state = await until(service.state, (value) => value.kind !== "loading", context);
+        if (state.kind !== "live") {
+          return;
+        }
+        const result = await service.beginReturn({ serverName, expectedState }, context);
+        if (!result.available) {
+          return;
+        }
+        const registration = { registrationId: result.registrationId };
+        retained = true;
+        return {
+          redirectUrl: result.redirectUrl,
+          waitForCallback: async (abort) => {
+            const response = await service.waitForReturn(
+              registration,
+              abort ? withAbortSignal(abort, lifetime) : lifetime,
+            );
+            // A settled wait consumed the registration, including a denied or closed return.
+            if (retained) {
+              retained = false;
+              service.release();
+            }
+            return { ...response };
+          },
+          dispose: () => {
+            if (retained) {
+              retained = false;
+              service
+                .cancelReturn(registration, BACKGROUND_CONTEXT)
+                .then(() => service.release())
+                .catch((error: unknown) => {
+                  if (service.state.value.kind === "live") {
+                    reportError("MCP OAuth cancellation", error);
+                  }
+                  service.release();
+                });
+            }
+          },
+        };
+      } finally {
+        if (!retained) {
+          service.release();
+        }
+      }
+    },
+  };
+}
+
+interface Bridges {
+  harness?: NativeWatchable<OpenHarness | undefined>;
+  settings?: NativeWatchable<SessionSettings | null | undefined>;
+  machines?: {
+    starter: NativeWatchable<MachineProcessStarter>;
+    fetcher: NativeWatchable<MachineFetcher>;
+  };
+  ownership: Ownership;
+  sawHarness: boolean;
+  changed?: () => void;
+}
+
+function mainLocation(bridges: Bridges, open: OpenHarness | undefined): Location | undefined {
+  const settings = bridges.settings?.value;
+  if (settings?.known === true) {
+    return open?.locations.value[settings.main];
+  }
+  return open && Object.values(open.locations.value)[0];
+}
+
+function placementKey(bridges: Bridges): string | undefined {
+  const location = mainLocation(bridges, bridges.harness?.value);
+  return location ? `${location.machine}\0${location.folder}` : undefined;
+}
+
+async function currentTarget(
+  runtime: WorkerRuntime,
+  bridges: Bridges,
+  context: Context,
+): Promise<{ cwd: string; env?: ExecutionEnv }> {
+  const open = bridges.harness?.value;
+  const location = mainLocation(bridges, open);
+  const env = location && (await open?.env(location, context));
+  // A remote path must never be interpreted as a local project while its environment is unavailable.
+  return env ? { cwd: env.cwd, env } : { cwd: runtime.dir };
+}
+
+function machineHooks(
+  bridges: Bridges,
+  framing: Framing,
+): NonNullable<DurableMcpAdapterOptions["resolveTransportHooks"]> {
+  return (target) => {
+    if (!bridges.sawHarness && target.env === undefined) {
+      return;
+    }
+    const open = bridges.harness?.value;
+    if (!open) {
+      throw new Error("The conversation's MCP machine is unavailable");
+    }
+    const environment = (context: Context, cwd?: string): Promise<ExecutionEnv> =>
+      machineEnvironment(open, target, context, cwd);
+    if (!bridges.machines) {
+      throw new Error("Pi Roam's machine transports are unavailable");
+    }
+    const { starter, fetcher } = bridges.machines;
+    return {
+      fetch: createMachineFetch(fetcher.value, environment),
+      createStdioTransport: createMachineStdioTransport(starter.value, environment, framing),
+    };
+  };
+}
+
+async function attach<K extends "harness" | "settings" | "machines">(
+  bridges: Bridges,
+  key: K,
+  value: Required<Bridges>[K],
+  context: Context,
+  watch: () => ReturnType<typeof againWhen>,
+): Promise<void> {
+  bridges[key] = value;
+  let stop: (() => void) | undefined;
+  function refresh(): void {
+    stop?.();
+    stop = watch()(refresh);
+    bridges.changed?.();
+  }
+  try {
+    refresh();
+    await untilAborted(context);
+  } finally {
+    stop?.();
+    delete bridges[key];
+    bridges.changed?.();
+  }
+}
+
+export default defineFacet((host) => {
+  const status = new StatusWorker(host);
+  // Each optional dependency has its own Chord lifetime, independent of plugin load order.
+  const bridges: Bridges = { ownership: inactive, sawHarness: false };
+  contribute(host, mcpAdapterPlugin.id("harness"), (part) => {
+    const harness = part.registry(SessionHarness);
+    part.onLive(async (ctx) => {
+      bridges.sawHarness = true;
+      await attach(bridges, "harness", harness, ctx, () => {
+        const sources: NativeWatchable<unknown>[] = [harness];
+        if (harness.value) {
+          sources.push(harness.value.locations);
+        }
+        return againWhen(sources, (value) => value);
+      });
+    });
+  });
+  contribute(host, mcpAdapterPlugin.id("settings"), (part) => {
+    const settings = part.registry(SessionSettings);
+    part.onLive((ctx) =>
+      attach(bridges, "settings", settings, ctx, () =>
+        againWhen([settings], (value) => (value?.known === true ? value.main : undefined)),
+      ),
+    );
+  });
+  contribute(host, mcpAdapterPlugin.id("ownership"), (part) => {
+    const held = part.registry(HeldThings);
+    const kinds = part.get(ThingKindsView, {});
+    part.onLive(async (ctx) => {
+      const stop = followOwnership(kinds.kinds, held, (value) => {
+        bridges.ownership = value;
+        bridges.changed?.();
+      });
+      try {
+        await untilAborted(ctx);
+      } finally {
+        stop();
+        bridges.ownership = inactive;
+        bridges.changed?.();
+      }
+    });
+  });
+  contribute(host, mcpAdapterPlugin.id("machines"), (part) => {
+    const starter = part.registry(MachineProcesses);
+    const fetcher = part.registry(MachineFetches);
+    part.onLive((ctx) =>
+      attach(bridges, "machines", { starter, fetcher }, ctx, () =>
+        againWhen<unknown, unknown>([starter, fetcher], (value) => value),
+      ),
+    );
+  });
+  contribute(host, mcpAdapterPlugin.id("worker"), (self) => {
+    const worker = self.registry(WorkerRuntime);
+    const extensions = self.writable<readonly Extension[]>([]);
+    const busy = self.writable(0);
+    self.contribute(HarnessPlugins, extensions);
+    self.contribute(WorkerBusy, busy);
+    self.onLive(async (ctx) => {
+      const runtime = worker.value;
+      if (runtime.ending) {
+        return;
+      }
+      const { context, cancel } = withCancel(ctx);
+      const { adapter, framing } = loadAdapter();
+      const ownership = new Coexistence(adapter.hasAdapterSpecificServerConfig);
+      const localEnvId = new NodeExecutionEnv({ cwd: runtime.dir }).id;
+      const outputDirectory = join(runtime.dir, "mcp-outputs");
+      let activePlacementKey: string | undefined;
+      let revision = 0;
+      let publishingRevision = 0;
+      let passAbort: AbortController | undefined;
+      const current = (pass: number): boolean =>
+        pass === revision && context.abortSignal?.aborted !== true;
+      const busyByController = new Map<symbol, number>();
+      function updateBusy(id: symbol, count: number): void {
+        if (count === 0) {
+          busyByController.delete(id);
+        } else {
+          busyByController.set(id, count);
+        }
+        if (context.abortSignal?.aborted !== true) {
+          busy.set([...busyByController.values()].reduce((sum, value) => sum + value, 0));
+        }
+      }
+      const options: DurableMcpAdapterOptions = {
+        outputDirectory,
+        includeNativePi: true,
+        markDirectForRoam: true,
+        shouldManageServer: ownership.shouldManageServer,
+        resolveServerNamespace: ownership.resolveServerNamespace,
+        resolveTransportHooks: machineHooks(bridges, framing),
+        readEnvTextFile: async ({ env, path, signal }) => {
+          const open = bridges.harness?.value;
+          if (!open) {
+            throw new Error("The conversation's MCP machine is unavailable");
+          }
+          const read = signal ? withAbortSignal(signal, context) : context;
+          const machine = await machineEnvironment(open, { env, cwd: env.cwd }, read);
+          const text = await readMachineTextFile(machine, path, read);
+          read.abortSignal?.throwIfAborted();
+          ownership.observeMachineFile(env.id, path, text);
+          return text;
+        },
+        oauthCallbackHandler: oauthHandler(runtime, context),
+      };
+      let controller: DurableMcpAdapter | undefined;
+      let activeControllerId: symbol | undefined;
+      const retiring = new Set<Promise<void>>();
+      let closing: Promise<void> | undefined;
+      let work = Promise.resolve();
+      function retireController(): void {
+        const previous = controller;
+        if (!previous) {
+          return;
+        }
+        controller = undefined;
+        activeControllerId = undefined;
+        activePlacementKey = undefined;
+        extensions.set([]);
+        status.setAdapter(undefined);
+        const completion = previous.close(BACKGROUND_CONTEXT);
+        retiring.add(completion);
+        completion
+          .finally(() => retiring.delete(completion))
+          .catch((error: unknown) => reportError("MCP adapter retirement", error));
+      }
+      async function close(): Promise<void> {
+        cancel();
+        status.setAdapter(undefined);
+        closing ??= controller?.close(BACKGROUND_CONTEXT) ?? Promise.resolve();
+        try {
+          await closing;
+        } finally {
+          await Promise.allSettled(retiring);
+        }
+      }
+      const unregister = runtime.atEnd(async () => {
+        await close();
+        await work;
+      });
+      let pending = false;
+      async function reconcile(): Promise<void> {
+        pending = false;
+        const myRevision = revision;
+        passAbort = new AbortController();
+        const pass = withAbortSignal(passAbort.signal, context);
+        try {
+          pass.abortSignal?.throwIfAborted();
+          const target = await currentTarget(runtime, bridges, pass);
+          if (!current(myRevision)) {
+            return;
+          }
+          if (bridges.sawHarness && !target.env) {
+            retireController();
+            return;
+          }
+          ownership.ownership = bridges.ownership;
+          ownership.setMachineId(target.env?.id);
+          ownership.cwd = target.cwd;
+          ownership.isLocalMachine = target.env === undefined || target.env.id === localEnvId;
+          publishingRevision = myRevision;
+          if (!controller) {
+            const id = Symbol();
+            activeControllerId = id;
+            activePlacementKey = placementKey(bridges);
+            controller = adapter.createDurableMcpAdapter({
+              ...options,
+              ...target,
+              onBusyChange: (count) => {
+                updateBusy(id, count);
+                if (count === 0 && id === activeControllerId && current(publishingRevision)) {
+                  status.publish();
+                }
+              },
+              onExtensionChange: (extension) => {
+                if (id === activeControllerId && current(publishingRevision)) {
+                  extensions.set([extension]);
+                  status.publish();
+                }
+              },
+            });
+            status.env = target.env;
+            status.setAdapter(controller, () => {
+              changed();
+              return work;
+            });
+            await controller.start(pass);
+          } else {
+            await controller.reconcile({ ...target, context: pass });
+            if (current(myRevision)) {
+              status.env = target.env;
+            }
+          }
+          // A lazy startup may have no catalog changes to trigger onExtensionChange.
+          if (current(myRevision)) {
+            activePlacementKey = placementKey(bridges);
+            status.publish();
+            if (extensions.value[0] !== controller.extension) {
+              extensions.set([controller.extension]);
+            }
+          }
+        } catch (error) {
+          if (current(myRevision)) {
+            reportError("MCP adapter reconciliation", error);
+          }
+        } finally {
+          passAbort = undefined;
+        }
+      }
+      function changed(): void {
+        revision++;
+        passAbort?.abort();
+        if (context.abortSignal?.aborted === true) {
+          return;
+        }
+        const nextKey = placementKey(bridges);
+        if (bridges.sawHarness && controller !== undefined && nextKey !== activePlacementKey) {
+          retireController();
+        }
+        if (pending) {
+          return;
+        }
+        pending = true;
+        work = work.then(reconcile);
+      }
+      try {
+        await mkdir(outputDirectory, { recursive: true, mode: 0o700 });
+        if (context.abortSignal?.aborted === true) {
+          return;
+        }
+        bridges.changed = changed;
+        changed();
+        await untilAborted(context);
+      } finally {
+        delete bridges.changed;
+        try {
+          await close();
+          await work;
+        } finally {
+          unregister();
+        }
+      }
+    });
+  });
+});

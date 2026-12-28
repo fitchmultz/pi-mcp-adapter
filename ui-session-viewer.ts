@@ -165,9 +165,7 @@ class UiViewer {
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
-      if (!state.owner.isActive()) {
-        return null;
-      }
+      this.assertActive();
       state.ui?.notify(`MCP UI browser open failed: ${message}`, "warning");
       return message;
     }
@@ -184,11 +182,16 @@ class UiViewer {
 
   private async emitRemoteHint(openError: string | null, openedOnHost = false): Promise<void> {
     const { state, handle } = this.context;
-    state.ui?.notify(
+    if (!state.ui) {
+      return;
+    }
+    const moshi = await probeMoshiGateway();
+    this.assertActive();
+    state.ui.notify(
       remoteAccessHint({
         url: handle.url,
         port: handle.port,
-        moshi: await probeMoshiGateway(),
+        moshi,
         openError,
         openedOnHost,
       }),

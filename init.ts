@@ -121,7 +121,7 @@ export async function initializeMcp(
   const cache = await verifiedCatalogCache(
     state.config,
     options.catalogCache === undefined
-      ? loadMetadataCache(state.metadataCacheEnabled, state.config)
+      ? loadMetadataCache(state.metadataCacheEnabled, state.config, state.agentDir)
       : options.catalogCache,
   );
   owner.throwIfInactive();

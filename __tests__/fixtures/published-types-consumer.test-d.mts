@@ -30,6 +30,13 @@ import {
   type McpOAuthRuntime,
   type ServerConnection,
 } from "@fitchmultz/pi-mcp-adapter/runtime";
+import {
+  createDurableMcpAdapter,
+  hasAdapterSpecificServerConfig,
+  type DurableExtension,
+  type DurableMcpAdapter,
+  type DurableMcpAdapterOptions,
+} from "@fitchmultz/pi-mcp-adapter/durable";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const config: McpConfig = { mcpServers: {} };
@@ -88,6 +95,19 @@ const checkRuntimeSurface = (_conn?: ServerConnection, _status?: AuthStatus): vo
   // @ts-expect-error The /runtime authenticate export must require an explicit OAuth runtime.
   ({}) satisfies Parameters<typeof authenticate>[3];
 };
+const durableOpts: DurableMcpAdapterOptions = {
+  cwd: "/tmp",
+  config,
+  includeGatewayTool: true,
+};
+const durableAdapter: DurableMcpAdapter = createDurableMcpAdapter(durableOpts);
+const durableExt: DurableExtension = durableAdapter.extension;
+const hasAdapterConfig: boolean = hasAdapterSpecificServerConfig({
+  url: "https://example.com/mcp",
+  headers: { Authorization: "Bearer tok" },
+});
+// @ts-expect-error Durable options must retain declared value types.
+createDurableMcpAdapter({ cwd: 42 });
 export {
   extension,
   defaultExtension,
@@ -111,4 +131,7 @@ export {
   removeAuth,
   shutdownOAuth,
   checkRuntimeSurface,
+  durableAdapter,
+  durableExt,
+  hasAdapterConfig,
 };

@@ -97,7 +97,7 @@ export function createMcpStatusSnapshot(state: McpCatalog): McpStatusSnapshot {
 
 export function publishMcpStatusSnapshot(state: McpCatalog, snapshot?: McpStatusSnapshot): void {
   const events = state.statusEvents;
-  if (!events) {
+  if (!events || state.owner?.isActive() === false) {
     return;
   }
   try {

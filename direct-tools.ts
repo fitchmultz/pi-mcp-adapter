@@ -76,15 +76,21 @@ export function createDirectToolExecutor(
     typeof options === "function" ? undefined : options?.syncWorkingDirectory;
   return async function execute(toolCallId, params, signal, onUpdate, ctx) {
     throwIfAborted(signal);
+    const owner = getState()?.owner;
     const resolvedCtx = syncWorkingDirectory
       ? await abortable(syncWorkingDirectory(ctx), signal)
       : ctx;
+    owner?.throwIfInactive();
+    if (owner && owner !== getState()?.owner) {
+      throw new Error("MCP session replaced");
+    }
     const ready = await resolveDirectToolState(getState, getInitPromise, signal);
     if ("content" in ready) {
       return ready;
     }
 
     const { executeCall } = await import("./proxy-call.ts");
+    ready.owner.throwIfInactive();
     const result = await executeCall(ready, {
       toolName: spec.originalName,
       args: params,

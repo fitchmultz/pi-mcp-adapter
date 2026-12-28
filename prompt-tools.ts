@@ -43,6 +43,7 @@ export async function fetchPromptWithRecovery(
   throwIfAborted(ownedSignal);
   const promptArgs = args && Object.keys(args).length > 0 ? args : undefined;
   const recovery: SessionRecoveryDeps = {
+    state,
     manager: state.manager,
     config: state.config,
     ...(ownedSignal ? { signal: ownedSignal } : {}),

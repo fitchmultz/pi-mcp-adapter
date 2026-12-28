@@ -179,14 +179,16 @@ async function authenticateConnection(
   const ui = state.ui;
   try {
     const { authenticate } = await import("./mcp-auth-flow.ts");
+    state.owner.throwIfInactive();
     await authenticate(serverName, serverUrl, definition, {
       runtime: state.oauthRuntime,
       ...(ui
         ? {
             onAuthorizationUrl: (authorizationUrl: string) => {
+              state.owner.throwIfInactive();
               ui.notify(
                 `Open this URL to authenticate ${serverName}:\n\n${authorizationUrl}\n\n` +
-                  "After approving, return to Pi; the local callback will complete automatically.",
+                  "After approving, return to Pi; sign-in will complete automatically.",
                 "info",
               );
             },
@@ -316,6 +318,7 @@ export async function executeAuthComplete(
       ...(ownedSignal ? { signal: ownedSignal } : {}),
     });
 
+    state.owner.throwIfInactive();
     if (previousConnection) {
       state.manager.retire(serverName, previousConnection);
     }

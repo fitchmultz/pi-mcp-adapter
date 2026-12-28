@@ -252,7 +252,11 @@ class ToolResponseBody {
 }
 
 /** Retain fetch/body-error origin without parsing or buffering the response. */
-export const trackToolTransportFailure: FetchLike = async (input, init) => {
+export async function trackToolTransportFailure(
+  input: Parameters<FetchLike>[0],
+  init?: RequestInit,
+  fetchFn: FetchLike = globalThis.fetch,
+): Promise<Response> {
   const pending = toolSend.getStore();
   if (pending) {
     pending.bodyFailure = undefined;
@@ -260,15 +264,18 @@ export const trackToolTransportFailure: FetchLike = async (input, init) => {
   const toolPost = isToolPost(init, pending);
   pending?.beginFetch(toolPost);
   try {
-    const response = await fetch(input, init);
+    const response = await fetchFn(input, init);
     return pending?.response(response, toolPost, init?.signal) ?? response;
   } catch (error) {
     if (isToolFetchFailure(error, init)) {
       toolTransportFailures.add(error);
+    } else if (toolPost && error instanceof Error) {
+      // Legacy POST has no Mcp-Method header. Losing the response does not prove non-delivery.
+      interruptedToolCalls.add(error);
     }
     throw error;
   }
-};
+}
 
 function isToolFetchFailure(error: unknown, init: RequestInit | undefined): error is Error {
   return (

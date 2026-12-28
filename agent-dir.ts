@@ -20,5 +20,9 @@ export function getAgentPath(...segments: string[]): string {
 }
 
 export function getAdapterPath(...segments: string[]): string {
-  return getAgentPath("fitch-mcp-adapter", ...segments);
+  return adapterPathIn(getAgentDir(), ...segments);
+}
+
+export function adapterPathIn(agentDir: string, ...segments: string[]): string {
+  return join(agentDir, "fitch-mcp-adapter", ...segments);
 }

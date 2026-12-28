@@ -84,19 +84,24 @@ export function createSkillsRuntimeId(): string {
   return `${process.pid}-${randomUUID()}`;
 }
 
-export function getSkillsRootDir(): string {
-  return join(getAgentDir(), SKILLS_DIR_NAME);
+export function getSkillsRootDir(agentDir = getAgentDir()): string {
+  return join(agentDir, SKILLS_DIR_NAME);
 }
 
-export function getRuntimeSkillsDir(runtimeId: string): string {
+export function getRuntimeSkillsDir(runtimeId: string, agentDir?: string): string {
   if (!/^[a-zA-Z0-9_-]+$/.test(runtimeId)) {
     throw new Error(`Unsafe skills runtime identifier: ${runtimeId}`);
   }
-  return assertWithinParent(getSkillsRootDir(), join(getSkillsRootDir(), runtimeId));
+  const root = getSkillsRootDir(agentDir);
+  return assertWithinParent(root, join(root, runtimeId));
 }
 
-export function getServerSkillsDir(runtimeId: string, serverName: string): string {
-  const runtimeDir = getRuntimeSkillsDir(runtimeId);
+export function getServerSkillsDir(
+  runtimeId: string,
+  serverName: string,
+  agentDir?: string,
+): string {
+  const runtimeDir = getRuntimeSkillsDir(runtimeId, agentDir);
   return assertWithinParent(runtimeDir, join(runtimeDir, sanitizeServerDirName(serverName)));
 }
 
@@ -153,13 +158,14 @@ function materializeSingleSkill(
 }
 
 export function materializeVerifiedSkills(input: {
+  readonly agentDir?: string;
   readonly runtimeId: string;
   readonly serverName: string;
   readonly bundles: readonly VerifiedSkillBundle[];
 }): { metadata: SkillMetadata[]; paths: string[] } {
   const { runtimeId, serverName, bundles } = input;
-  const rootDir = getSkillsRootDir();
-  const runtimeDir = getRuntimeSkillsDir(runtimeId);
+  const rootDir = getSkillsRootDir(input.agentDir);
+  const runtimeDir = getRuntimeSkillsDir(runtimeId, input.agentDir);
   ensurePrivateDir(rootDir);
   ensurePrivateDir(runtimeDir);
 

@@ -388,7 +388,7 @@ export class MetadataCacheUpdates {
 
   getExisting(state: Readonly<McpExtensionState>): MetadataCache | null {
     if (this.existing === undefined) {
-      this.existing = loadMetadataCache(state.metadataCacheEnabled, state.config);
+      this.existing = loadMetadataCache(state.metadataCacheEnabled, state.config, state.agentDir);
     }
     return this.existing;
   }
@@ -412,10 +412,10 @@ export class MetadataCacheUpdates {
     );
   }
 
-  isDiskRevisionUnchanged(): boolean {
+  isDiskRevisionUnchanged(agentDir: string): boolean {
     return (
       this.lastSavedDiskRevision !== undefined &&
-      getMetadataCacheDiskRevision() === this.lastSavedDiskRevision
+      getMetadataCacheDiskRevision(agentDir) === this.lastSavedDiskRevision
     );
   }
 
@@ -474,6 +474,7 @@ export class MetadataCacheUpdates {
       (observed) => {
         revisions = observed;
       },
+      state.agentDir,
     );
     if (result === "saved") {
       this.commitSavedBatch(batchEntries, batchSnapshots, revisions);
@@ -514,6 +515,7 @@ export class MetadataCacheUpdates {
         state.metadataCacheEnabled,
         Object.keys(state.config.mcpServers),
         {
+          agentDir: state.agentDir,
           onSave: (observed) => {
             revisions = observed;
           },
@@ -546,7 +548,7 @@ export function getMetadataCacheUpdates(state: Readonly<McpExtensionState>): Met
 
 /** Disk cache overlaid with completed updates that are still queued for persistence. */
 export function loadLiveMetadataCache(state: Readonly<McpExtensionState>): MetadataCache | null {
-  const cache = loadMetadataCache(state.metadataCacheEnabled);
+  const cache = loadMetadataCache(state.metadataCacheEnabled, undefined, state.agentDir);
   const entries = getMetadataCacheUpdates(state).entries;
   if (!state.metadataCacheEnabled || entries.size === 0) {
     return cache;
@@ -720,7 +722,7 @@ export function notifyToolMetadataUpdated(
 export function flushMetadataCache(state: McpExtensionState): void {
   const updates = getMetadataCacheUpdates(state);
   const exposeSkillsGlobal = state.config.settings?.exposeSkills !== false;
-  const diskUnchanged = updates.isDiskRevisionUnchanged();
+  const diskUnchanged = updates.isDiskRevisionUnchanged(state.agentDir);
   try {
     for (const [name, connection] of state.manager.getAllConnections()) {
       if (connection.status !== "connected") {

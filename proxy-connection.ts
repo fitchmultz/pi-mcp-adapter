@@ -71,6 +71,7 @@ class ConnectionAuthRecovery {
       return current;
     }
     const pickedUp = await this.pickupStoredCredentials(current, recoverySignal);
+    state.owner.throwIfInactive();
     if (pickedUp) {
       return pickedUp;
     }
@@ -127,6 +128,7 @@ class ConnectionAuthRecovery {
     recoverySignal: AbortSignal | undefined,
   ): Promise<ServerConnection | undefined> {
     const { state, serverName } = this;
+    state.owner.throwIfInactive();
     clearFailure(state, serverName);
     const definition = state.config.mcpServers[serverName];
     if (!definition) {
@@ -135,6 +137,7 @@ class ConnectionAuthRecovery {
     emitProxyUpdate(this.onUpdate, `Connecting to ${serverName}…`, { server: serverName });
     state.ui?.setStatus("mcp", formatMcpStatus(state.config, `connecting to ${serverName}...`));
     await state.manager.reconnect(serverName, definition, current, recoverySignal);
+    state.owner.throwIfInactive();
     if (await lazyConnect(state, serverName, recoverySignal)) {
       updateStatusBar(state);
       return state.manager.getConnection(serverName);
@@ -299,6 +302,7 @@ export async function executeConnect(
       state.ui.setStatus("mcp", formatMcpStatus(state.config, `connecting to ${serverName}...`));
     }
     let connection = await discoveryConnection(state, serverName, definition, ownedSignal);
+    state.owner.throwIfInactive();
     const authenticated = await connectAuthentication(state, {
       serverName,
       connection,
@@ -307,6 +311,7 @@ export async function executeConnect(
       onUpdate,
       interactive,
     });
+    state.owner.throwIfInactive();
     if (authenticated.error) {
       return authenticated.error;
     }
@@ -315,7 +320,7 @@ export async function executeConnect(
     return executeList(state, serverName, limit, offset);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (!isAbortError(error, ownedSignal)) {
+    if (state.owner.isActive() && !isAbortError(error, ownedSignal)) {
       recordFailure(state, serverName, message);
     }
     updateStatusBar(state);
@@ -403,10 +408,11 @@ export async function prepareMcpConnection(
     if (connection?.status !== "connected") {
       return unavailableConnection(state, serverName, failure);
     }
+    state.owner.throwIfInactive();
     refreshCallMetadata(state, serverName, connection, definition);
     return { connection, recoverAuthConnection, autoAuthAttempted: () => auth.attempted };
   } catch (error) {
-    if (isAbortError(error, ownedSignal)) {
+    if (!state.owner.isActive() || isAbortError(error, ownedSignal)) {
       throw error;
     }
     const message = connectionErrorMessage(state, serverName, error);

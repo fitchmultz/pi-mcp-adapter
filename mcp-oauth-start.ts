@@ -57,6 +57,7 @@ type StartContext = {
   signal: AbortSignal;
   generation: number;
   flowSignal: AbortSignal;
+  fetch: typeof globalThis.fetch | undefined;
 };
 
 function generateState(): string {
@@ -96,11 +97,12 @@ async function startNonInteractive(context: StartContext): Promise<{ authorizati
       },
     },
     runtimeSignal: signal,
+    fetch: context.fetch,
   });
   try {
     const request = getOAuthRequest(serverName, serverUrl, context.runtime);
     const discovery = applyConfiguredScope(
-      await resolveStartDiscovery(serverUrl, context.definition, request, signal),
+      await resolveStartDiscovery(serverUrl, context.definition, request, signal, context.fetch),
       config,
     );
     throwIfAborted(signal);
@@ -221,6 +223,7 @@ function createInteractiveFlow(
       onDiscoveryState: binding.onDiscoveryState,
     },
     runtimeSignal: context.flowSignal,
+    fetch: context.fetch,
     initialState: initial.oauthState,
   });
   return {
@@ -286,26 +289,61 @@ async function startInteractive(
   context: StartContext,
   request: OAuthRequest | undefined,
 ): Promise<{ authorizationUrl: string }> {
-  // Validate explicit redirects before allocating flow state.
-  const redirectCallback =
-    context.config.redirectUri !== undefined
-      ? parseOAuthRedirectUri(context.config.redirectUri)
-      : undefined;
   const oauthState = generateState();
   const binding = issuerBinding(context);
-  // The callback reservation must precede provider construction: the provider
-  // snapshots the bound callback port, and a provider built before the
-  // reservation would register clients against a port nobody listens on.
-  await reserveCallback(context, oauthState, binding, redirectCallback);
+  // The provider snapshots its redirect URI, so reserve the receiver first.
+  const registering = getRuntimeState(context.runtime).externalCallback?.register({
+    serverName: context.serverName,
+    serverUrl: context.serverUrl,
+    expectedState: oauthState,
+    signal: context.signal,
+  });
+  const registration =
+    registering &&
+    (await abortable(registering, context.signal).catch((error: unknown) => {
+      // Only a rejected wait relinquishes ownership. Once handed off, the flow owns disposal.
+      if (context.signal.aborted) {
+        void registering
+          .then(
+            (late) => late?.dispose(),
+            () => undefined,
+          )
+          .catch((failure: unknown) => {
+            writeTerminalError(
+              `MCP Auth: Late callback cleanup failed: ${formatTerminalError(failure)}`,
+            );
+          });
+      }
+      throw error;
+    }));
+  if (!registration) {
+    throwIfAborted(context.signal);
+    const redirectCallback =
+      context.config.redirectUri !== undefined
+        ? parseOAuthRedirectUri(context.config.redirectUri)
+        : undefined;
+    await reserveCallback(context, oauthState, binding, redirectCallback);
+  }
+  let published = false;
   let authProvider: McpOAuthProvider | undefined;
   try {
+    throwIfAborted(context.signal);
+    if (registration) {
+      context.config = { ...context.config, redirectUri: registration.redirectUrl };
+    }
     const storedAuth = await getAuthForUrl({
       serverName: context.serverName,
       serverUrl: context.serverUrl,
     });
     const discovery = challengeDiscovery(
       applyConfiguredScope(
-        await resolveStartDiscovery(context.serverUrl, context.definition, request, context.signal),
+        await resolveStartDiscovery(
+          context.serverUrl,
+          context.definition,
+          request,
+          context.signal,
+          context.fetch,
+        ),
         context.config,
       ),
       request,
@@ -335,10 +373,12 @@ async function startInteractive(
         authorizationUrl,
         discovery: flow.discovery,
         callbackIssuer: { ...binding.callbackIssuer },
+        ...(registration ? { registration } : {}),
         ...(request ? { request } : {}),
       },
       oauthState,
     );
+    published = true;
     return { authorizationUrl };
   } catch (error) {
     authProvider?.deactivate();
@@ -348,6 +388,10 @@ async function startInteractive(
       throw startupCleanupFailure(error, cleanupError);
     }
     throw error;
+  } finally {
+    if (!published) {
+      registration?.dispose();
+    }
   }
 }
 
@@ -380,6 +424,7 @@ export async function startAuth(
     signal: combineAbortSignals(flowSignal, options.signal) ?? flowSignal,
     flowSignal,
     generation: state.generation,
+    fetch: state.fetch,
   };
   previous?.controller.abort(new Error("OAuth flow replaced"));
   const operation = startAuthOnce(context, previous);

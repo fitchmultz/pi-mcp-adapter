@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   BeforeAgentStartEvent,
   ExtensionAPI,
@@ -571,6 +572,17 @@ export class McpServersPromptState {
 
   clearSurfaced(): void {
     this.surfaced.clear();
+  }
+
+  clearReconfigured(previous: McpConfig, next: McpConfig, retiring?: ReadonlySet<string>): void {
+    for (const server of this.surfaced) {
+      if (
+        retiring?.has(server) === true ||
+        !isDeepStrictEqual(previous.mcpServers[server], next.mcpServers[server])
+      ) {
+        this.surfaced.delete(server);
+      }
+    }
   }
 
   resetFrozen(keepFrozen: boolean): void {

@@ -23,6 +23,7 @@ import type { ConnectionLifecycle } from "./connection-lifecycle.ts";
 import { ownOAuthProvider } from "./connection-oauth-ownership.ts";
 
 type HttpConnectionOptions = {
+  fetch?: typeof globalThis.fetch | undefined;
   runtime: typeof ConnectionRuntime;
   definition: ServerDefinition;
   serverName: string;
@@ -242,6 +243,7 @@ class HttpConnection {
         },
       },
       runtimeSignal: this.options.oauthRuntime?.signal,
+      fetch: this.options.fetch,
     });
     return { provider, transportAuth: this.transportAuth(provider, oauth.refresh) };
   }
@@ -264,6 +266,7 @@ class HttpConnection {
                   : provider.signal,
               }
             : init,
+          this.options.fetch,
         );
         this.options.secrets?.observeResponse(response);
         if (bearerToken !== undefined) {
@@ -321,6 +324,7 @@ class HttpConnection {
         rejectedAccessToken: currentAccessToken,
         proactive: true,
         signal: provider.signal,
+        runtimeSignal: this.options.oauthRuntime?.signal ?? this.options.lifecycle.runtimeSignal,
         isUnauthorizedError: (error) => error instanceof runtime.UnauthorizedError,
         runRefresh: (refreshSignal) =>
           this.runAuthRefresh(
@@ -402,6 +406,7 @@ class HttpConnection {
             provider,
             rejectedAccessToken,
             signal: provider.signal,
+            runtimeSignal: oauthRuntime?.signal ?? this.options.lifecycle.runtimeSignal,
             isUnauthorizedError: (error) => error instanceof runtime.UnauthorizedError,
             runRefresh: (refreshSignal) =>
               this.runAuthRefresh(

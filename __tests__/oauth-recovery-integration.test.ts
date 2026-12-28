@@ -600,7 +600,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
           401: "call_failed",
           404: "call_failed",
           503: "ambiguous_outcome",
-          0: era === "modern" ? "ambiguous_outcome" : "call_failed",
+          0: "ambiguous_outcome",
         };
         expect((await f.call()).details.error).toBe(errors[second]);
         expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(2);

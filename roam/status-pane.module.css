@@ -1,0 +1,57 @@
+.pane {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Leave the action its intrinsic width, even beside a long server name on a phone. */
+.pane [data-mcp-server][data-iconless] {
+  grid-template-columns: minmax(0, 1fr) max-content;
+  padding-block: var(--semantic-dimension-space-padding-x-small);
+}
+
+.name {
+  white-space: normal;
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--semantic-dimension-space-gap-x-small);
+  align-items: center;
+}
+
+.dot {
+  display: inline-block;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  margin-inline-end: var(--semantic-dimension-space-gap-x-small);
+  border-radius: 50%;
+  background: var(--semantic-color-icon-secondary);
+}
+
+.dot[data-status="connected"] {
+  background: var(--semantic-color-icon-positive);
+}
+
+.problem {
+  color: var(--semantic-color-text-negative);
+}
+
+@media (pointer: coarse) {
+  .pane button,
+  .details a {
+    min-block-size: var(--semantic-dimension-size-x-large);
+  }
+
+  .details a {
+    display: inline-flex;
+    align-items: center;
+  }
+}

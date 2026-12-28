@@ -170,6 +170,72 @@ describe("SDK subpath packaging guarantees", () => {
     ).toBe(false);
   });
 
+  it("imports built @fitchmultz/pi-mcp-adapter/durable in a cold Node process without optional host peers", () => {
+    const distDurableUrl = pathToFileURL(resolve("dist/durable.js")).href;
+    const root = mkdtempSync(join(tmpdir(), "pi-mcp-sdk-standalone-durable-"));
+    tempRoots.push(root);
+    const loaderScript = `
+      import { registerHooks } from "node:module";
+      const forbidden = [
+        "@earendil-works/chord",
+        "@earendil-works/pi-ai",
+        "@earendil-works/pi-coding-agent",
+        "@earendil-works/pi-durable",
+        "@earendil-works/pi-roam",
+        "@earendil-works/pi-tui",
+        "typebox",
+      ];
+      const loaded = [];
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          loaded.push(specifier);
+          if (forbidden.some((pkg) => specifier === pkg || specifier.startsWith(pkg + "/"))) {
+            throw new Error("Unexpected optional host peer import: " + specifier);
+          }
+          return nextResolve(specifier, context);
+        },
+      });
+      const mod = await import(${JSON.stringify(distDurableUrl)});
+      const adapter = mod.createDurableMcpAdapter({
+        cwd: ${JSON.stringify(root)},
+        config: { mcpServers: {} },
+      });
+      await adapter.start();
+      await adapter.close();
+      console.log(JSON.stringify({ exports: Object.keys(mod).sort(), loaded }));
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", loaderScript], {
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const parsed = z
+      .object({
+        exports: z.array(z.string()),
+        loaded: z.array(z.string()),
+      })
+      .parse(JSON.parse(result.stdout));
+    expect(parsed.exports).toEqual(["createDurableMcpAdapter", "hasAdapterSpecificServerConfig"]);
+    expect(
+      parsed.loaded.some(
+        (specifier) =>
+          specifier === "typebox" ||
+          specifier.startsWith("typebox/") ||
+          specifier === "@earendil-works/chord" ||
+          specifier.startsWith("@earendil-works/chord/") ||
+          specifier === "@earendil-works/pi-ai" ||
+          specifier.startsWith("@earendil-works/pi-ai/") ||
+          specifier === "@earendil-works/pi-coding-agent" ||
+          specifier.startsWith("@earendil-works/pi-coding-agent/") ||
+          specifier === "@earendil-works/pi-durable" ||
+          specifier.startsWith("@earendil-works/pi-durable/") ||
+          specifier === "@earendil-works/pi-roam" ||
+          specifier.startsWith("@earendil-works/pi-roam/") ||
+          specifier === "@earendil-works/pi-tui" ||
+          specifier.startsWith("@earendil-works/pi-tui/"),
+      ),
+    ).toBe(false);
+  });
+
   it("exports loadMcpConfig, getMcpDiscoverySummary, and getServerProvenance from /runtime", () => {
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-sdk-runtime-"));
     tempRoots.push(root);

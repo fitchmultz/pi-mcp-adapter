@@ -6,7 +6,7 @@ import { logger } from "./logger.ts";
 import { startUiServer } from "./ui-server.ts";
 import type { UiServerHandle } from "./ui-server-contracts.ts";
 import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
-import { throwIfAborted } from "./abort.ts";
+import { abortable, throwIfAborted } from "./abort.ts";
 import type {
   UiSessionRequest,
   UiSessionRuntime,
@@ -135,7 +135,7 @@ class UiSession {
     const resource = await state.uiResourceHandler.readUiResource(
       request.serverName,
       request.uiResourceUri,
-      { config: state.config, signal: this.signal, onNeedsAuth: request.onNeedsAuth },
+      { state, config: state.config, signal: this.signal, onNeedsAuth: request.onNeedsAuth },
     );
     throwIfAborted(this.signal);
     const identity = createUiStreamIdentity(request.streamMode);
@@ -178,19 +178,35 @@ class UiSession {
     this.stream = stream;
     stream.register();
     this.state.uiServer = handle;
-    const viewer = await openUiViewer({
-      state,
-      request,
-      handle,
-      signal: this.signal,
-      isActive: () => stream.isActive(),
-    });
-    throwIfAborted(this.signal);
-    if (!stream.isActive()) {
-      return null;
+    try {
+      const viewer = await abortable(
+        openUiViewer({
+          state,
+          request,
+          handle,
+          signal: this.signal,
+          isActive: () => stream.isActive(),
+        }),
+        this.signal,
+      );
+      throwIfAborted(this.signal);
+      if (!stream.isActive()) {
+        return null;
+      }
+      state.owner.throwIfInactive();
+      handle.viewer = viewer;
+      return stream.runtime(viewer);
+    } catch (error) {
+      try {
+        handle.close("viewer_failed");
+      } finally {
+        if (state.uiServer === handle) {
+          state.uiServer = null;
+          closeUiWindow(handle);
+        }
+      }
+      throw error;
     }
-    handle.viewer = viewer;
-    return stream.runtime(viewer);
   }
 
   private replaceExisting(): void {

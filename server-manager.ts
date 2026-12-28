@@ -15,7 +15,7 @@ import {
 } from "./types.ts";
 import type { ServerSamplingConfig } from "./sampling-handler.ts";
 import type { ServerElicitationConfig } from "./elicitation-handler.ts";
-import type { McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
+import { getRuntimeState, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import { normalizeRequestTimeoutMs, normalizeServerTarget } from "./utils.ts";
 import type {
   ServerConnection,
@@ -25,7 +25,11 @@ import type {
   ServerCloseReason,
 } from "./server-connection.ts";
 import { ConnectionLifecycle } from "./connection-lifecycle.ts";
-import { ConnectionFactory } from "./connection-factory.ts";
+import { ConnectionFactory, type McpTransportFactoryHooks } from "./connection-factory.ts";
+export type {
+  McpTransportFactoryHooks,
+  McpStdioTransportFactoryInput,
+} from "./connection-factory.ts";
 import { ConnectionCallbacks } from "./connection-callbacks.ts";
 import { appendStderrToError } from "./connection-stdio.ts";
 import { logger } from "./logger.ts";
@@ -49,7 +53,9 @@ export class McpServerManager {
         cancelSkillDiscovery: (connection) => this.callbacks.cancelSkillDiscovery(connection),
         close: (name, reason) => {
           this.callbacks.clearServer(name);
-          this.notifyServerClosed(name, reason);
+          if (reason !== undefined) {
+            this.notifyServerClosed(name, reason);
+          }
         },
         closeAll: () => {
           this.callbacks.clear();
@@ -166,8 +172,18 @@ export class McpServerManager {
     }
   }
 
+  setTransportHooks(hooks: McpTransportFactoryHooks | undefined): void {
+    this.factory.transportHooks = hooks;
+    if (this.factory.oauthRuntime && hooks?.fetch !== undefined) {
+      getRuntimeState(this.factory.oauthRuntime).fetch = hooks.fetch;
+    }
+  }
+
   setOAuthRuntime(runtime: McpOAuthRuntime): void {
     this.factory.oauthRuntime = runtime;
+    if (this.factory.transportHooks?.fetch !== undefined) {
+      getRuntimeState(runtime).fetch = this.factory.transportHooks.fetch;
+    }
   }
 
   seedPriorDiscovery(
@@ -219,8 +235,9 @@ export class McpServerManager {
   async handleUrlElicitationRequired(
     serverName: string,
     error: UrlElicitationRequiredError,
+    signal?: AbortSignal,
   ): Promise<"accept" | "decline" | "cancel"> {
-    return this.callbacks.handleUrlElicitationRequired(serverName, error);
+    return this.callbacks.handleUrlElicitationRequired(serverName, error, signal);
   }
 
   registerUiStreamListener(streamToken: string, listener: UiStreamListener): void {

@@ -93,7 +93,7 @@ export function completeSessionShutdownReloadSkills(
     return;
   }
   if (event?.reason === "reload" && state !== null) {
-    stashReloadSkillsMap(sessionId, snapshotSessionReloadSkills(state));
+    stashReloadSkillsMap(sessionId, snapshotSessionReloadSkills(state), state.agentDir);
     return;
   }
   clearReloadSkillsMap(sessionId);

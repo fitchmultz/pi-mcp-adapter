@@ -73,9 +73,14 @@ export type McpCatalog = Pick<
   | "configErrors"
   | "skillMetadata"
 > &
-  Partial<Pick<McpExtensionState, "manager">>;
+  Partial<Pick<McpExtensionState, "manager" | "owner">>;
 
 export interface McpExtensionState {
+  readonly agentDir: string;
+  configRevision: number;
+  readonly serverRevisions: Map<string, number>;
+  /** Connections being drained before a reconcile can commit its replacement config. */
+  retiringServers?: ReadonlySet<string>;
   owner: McpRuntimeOwner;
   recordSamplingUsage?: (record: UsageRecord) => void;
   manager: McpServerManager;

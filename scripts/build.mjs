@@ -104,6 +104,18 @@ async function bundleRuntime(stagingDir) {
     outdir: stagingDir,
     plugins: [
       {
+        name: "bundle-typebox-compile",
+        setup(builder) {
+          // Standalone @fitchmultz/pi-mcp-adapter/durable and Pi Roam hosts do not install
+          // the optional typebox peer; inline only the pure-JS metadata-cache compiler.
+          const compileEntry = fileURLToPath(import.meta.resolve("typebox/compile"));
+          builder.onResolve({ filter: /^typebox\/compile$/ }, () => ({
+            path: compileEntry,
+            external: false,
+          }));
+        },
+      },
+      {
         name: "native-session-owners",
         setup(builder) {
           builder.onResolve({ filter: /^\.\/mcp-.*\.ts$/ }, ({ path, kind }) => {
@@ -120,7 +132,14 @@ async function bundleRuntime(stagingDir) {
   // deferred module. Give every dynamic entry its stable source name too.
   const { metafile } = await build({
     ...options,
-    entryPoints: ["index.ts", "public-runtime.ts", "public-types.ts", "config-file.ts", ...owners],
+    entryPoints: [
+      "index.ts",
+      "public-runtime.ts",
+      "public-types.ts",
+      "durable.ts",
+      "config-file.ts",
+      ...owners,
+    ],
     write: false,
     metafile: true,
   });

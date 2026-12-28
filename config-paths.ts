@@ -63,32 +63,37 @@ const PROJECT_CONFIG_MARKERS = [
   PROJECT_NATIVE_PI_CONFIG_NAME,
   PROJECT_PI_CONFIG_NAME,
 ] as const;
-export const REPOPROMPT_BINARY_CANDIDATES = [
-  join(homedir(), "RepoPrompt", "repoprompt_cli"),
-  "/Applications/Repo Prompt.app/Contents/MacOS/repoprompt-mcp",
-];
+export function repoPromptBinaryCandidates(): string[] {
+  return [
+    join(homedir(), "RepoPrompt", "repoprompt_cli"),
+    "/Applications/Repo Prompt.app/Contents/MacOS/repoprompt-mcp",
+  ];
+}
 
-export const IMPORT_PATHS: Record<ImportKind, string[]> = {
-  cursor: [join(homedir(), ".cursor", "mcp.json")],
-  "claude-code": [
-    join(homedir(), ".claude", "mcp.json"),
-    join(homedir(), ".claude.json"),
-    join(homedir(), ".claude", "claude_desktop_config.json"),
-  ],
-  "claude-desktop": [
-    join(
-      process.platform === "win32"
-        ? (process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"))
-        : join(homedir(), "Library", "Application Support"),
-      "Claude",
-      "claude_desktop_config.json",
-    ),
-  ],
-  codex: [join(homedir(), ".codex", "config.toml"), join(homedir(), ".codex", "config.json")],
-  opencode: [join(homedir(), ".config", "opencode", "opencode.json"), "./opencode.json"],
-  windsurf: [join(homedir(), ".windsurf", "mcp.json")],
-  vscode: [".vscode/mcp.json"],
-};
+export function importPaths(): Record<ImportKind, string[]> {
+  const home = homedir();
+  return {
+    cursor: [join(home, ".cursor", "mcp.json")],
+    "claude-code": [
+      join(home, ".claude", "mcp.json"),
+      join(home, ".claude.json"),
+      join(home, ".claude", "claude_desktop_config.json"),
+    ],
+    "claude-desktop": [
+      join(
+        process.platform === "win32"
+          ? (process.env.APPDATA ?? join(home, "AppData", "Roaming"))
+          : join(home, "Library", "Application Support"),
+        "Claude",
+        "claude_desktop_config.json",
+      ),
+    ],
+    codex: [join(home, ".codex", "config.toml"), join(home, ".codex", "config.json")],
+    opencode: [join(home, ".config", "opencode", "opencode.json"), "./opencode.json"],
+    windsurf: [join(home, ".windsurf", "mcp.json")],
+    vscode: [".vscode/mcp.json"],
+  };
+}
 
 export function getPiGlobalConfigPath(overridePath?: string): string {
   return overridePath !== undefined && overridePath !== ""

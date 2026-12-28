@@ -116,7 +116,7 @@ function formatStartupConfigErrorLine(error: {
 }
 
 export function reportStartupConfigErrors(state: McpCatalog, alreadyReported = false): void {
-  if (alreadyReported || !state.ui) {
+  if (alreadyReported || !state.ui || state.owner?.isActive() === false) {
     return;
   }
   const definitions = Object.values(state.config.mcpServers);
@@ -204,7 +204,7 @@ export function restoreCachedMetadata(
 export function updateStatusBar(state: McpCatalog): void {
   publishMcpStatusSnapshot(state);
   const ui = state.ui;
-  if (!ui) {
+  if (!ui || state.owner?.isActive() === false) {
     return;
   }
   const entries = Object.entries(state.config.mcpServers);

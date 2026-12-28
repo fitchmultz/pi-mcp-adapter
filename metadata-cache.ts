@@ -15,7 +15,7 @@ import { mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 import { hasCwdSafeSshArgs, isSshBinary } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
-import { getAdapterPath } from "./agent-dir.ts";
+import { adapterPathIn, getAgentDir } from "./agent-dir.ts";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import {
   StorageLockBusyError,
@@ -121,23 +121,27 @@ export type {
   ServerCacheEntry,
 } from "./types.ts";
 
-export function getMetadataCachePath(): string {
-  return getAdapterPath("mcp-cache.json");
+export function getMetadataCachePath(agentDir = getAgentDir()): string {
+  return adapterPathIn(agentDir, "mcp-cache.json");
 }
 
-export function getMetadataCacheDiskRevision(): string | undefined {
+export function getMetadataCacheDiskRevision(agentDir?: string): string | undefined {
   try {
-    return cacheRevision(statSync(getMetadataCachePath(), { bigint: true }));
+    return cacheRevision(statSync(getMetadataCachePath(agentDir), { bigint: true }));
   } catch {
     return undefined;
   }
 }
 
-export function loadMetadataCache(enabled = true, config?: McpConfig): MetadataCache | null {
+export function loadMetadataCache(
+  enabled = true,
+  config?: McpConfig,
+  agentDir?: string,
+): MetadataCache | null {
   if (!enabled) {
     return null;
   }
-  const cachePath = getMetadataCachePath();
+  const cachePath = getMetadataCachePath(agentDir);
   try {
     const revision = cacheRevision(statSync(cachePath, { bigint: true }));
     if (snapshot?.path === cachePath && snapshot.revision === revision) {
@@ -247,6 +251,7 @@ export interface MetadataCacheSaveRevisions {
 }
 
 export interface SaveMetadataCacheAsyncOptions extends Partial<AsyncStorageLockOptions> {
+  readonly agentDir?: string;
   readonly onSave?: (revisions: MetadataCacheSaveRevisions) => void;
 }
 
@@ -255,11 +260,12 @@ export function saveMetadataCache(
   enabled = true,
   selectedServers: Iterable<string> = [],
   onSave?: (revisions: MetadataCacheSaveRevisions) => void,
+  agentDir?: string,
 ): "saved" | "busy" | "disabled" {
   if (!enabled) {
     return "disabled";
   }
-  const cachePath = getMetadataCachePath();
+  const cachePath = getMetadataCachePath(agentDir);
   mkdirSync(dirname(cachePath), { recursive: true });
 
   try {
@@ -300,7 +306,7 @@ export async function saveMetadataCacheAsync(
   if (!enabled) {
     return "disabled";
   }
-  const cachePath = getMetadataCachePath();
+  const cachePath = getMetadataCachePath(options?.agentDir);
   await mkdir(dirname(cachePath), { recursive: true });
   const lockOptions: AsyncStorageLockOptions = { ...DEFAULT_ASYNC_CACHE_LOCK, ...options };
 
@@ -595,7 +601,7 @@ const usableCacheMemo = new WeakMap<ServerCacheEntry, WeakMap<ServerEntry, Usabl
 
 function hasDynamicExpression(value: unknown): boolean {
   if (typeof value === "string") {
-    return value.includes("${");
+    return value.includes("${") || value.includes("$env:") || value.includes("{env:");
   }
   if (Array.isArray(value)) {
     return value.some(hasDynamicExpression);
@@ -631,6 +637,8 @@ function isMemoizableDefinition(definition: ServerEntry): boolean {
     definition.bearerTokenEnv === undefined &&
     ![
       definition.url,
+      definition.cwd,
+      definition.socket,
       definition.env,
       definition.headers,
       definition.oauth,

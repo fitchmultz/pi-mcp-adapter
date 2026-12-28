@@ -1,3 +1,4 @@
+import { getAgentDir } from "../agent-dir.ts";
 import { ConsentManager } from "../consent-manager.ts";
 import { McpLifecycleManager } from "../lifecycle.ts";
 import { createOAuthRuntime, hasPendingAuth } from "../mcp-oauth-runtime.ts";
@@ -13,8 +14,11 @@ import { UiResourceHandler } from "../ui-resource-handler.ts";
 export function createTestState(overrides: Partial<McpExtensionState> = {}): McpExtensionState {
   const owner = overrides.owner ?? createMcpRuntimeOwner();
   const manager = overrides.manager ?? new McpServerManager();
-  const oauthRuntime = createOAuthRuntime(owner.signal);
+  const oauthRuntime = overrides.oauthRuntime ?? createOAuthRuntime(owner.signal);
   const state: McpExtensionState = {
+    agentDir: getAgentDir(),
+    configRevision: 0,
+    serverRevisions: new Map(),
     owner,
     manager,
     lifecycle: new McpLifecycleManager(manager, (serverName) =>

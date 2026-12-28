@@ -18,8 +18,8 @@ import {
 import {
   configPathExists,
   getGenericGlobalConfigPath,
-  IMPORT_PATHS,
-  REPOPROMPT_BINARY_CANDIDATES,
+  importPaths,
+  repoPromptBinaryCandidates,
   findProjectRoot,
   getProjectConfigPath,
   isProjectConfigSource,
@@ -222,7 +222,7 @@ export function buildSourceReports(input: {
 }
 
 export function buildImportsSummary(cache: ImportReader): ImportConfigSummary[] {
-  return Object.keys(IMPORT_PATHS)
+  return Object.keys(importPaths())
     .filter(isImportKind)
     .map((kind) => {
       const imported = cache.readImport(
@@ -273,7 +273,7 @@ function detectRepoPrompt(
       }
     }
   }
-  const executablePath = REPOPROMPT_BINARY_CANDIDATES.find((candidate) =>
+  const executablePath = repoPromptBinaryCandidates().find((candidate) =>
     configPathExists(candidate),
   );
   if (executablePath === undefined) {

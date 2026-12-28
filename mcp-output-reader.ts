@@ -1,7 +1,7 @@
 // mcp-output-reader.ts - Paged reads over retained MCP output artifacts.
 import { readFile, realpath } from "node:fs/promises";
 import { readPlainResult, type PlainReadWindow } from "./plain-result-reader.ts";
-import { tmpdir } from "node:os";
+import { resolveOutputDirectory } from "./mcp-output-directory.ts";
 import { basename, dirname, resolve } from "node:path";
 import { byteLength } from "./mcp-output-preview.ts";
 import {
@@ -326,7 +326,7 @@ function applyFieldSelection(value: unknown, fields: unknown, hasPath: boolean):
 async function resolveReadRef(inputRef: string, options: McpOutputGuardOptions): Promise<string> {
   // Gateway-only hosts deliberately have no general filesystem capability.
   const [root, ref] = await Promise.all([
-    realpath(options.outputDirectory === undefined ? tmpdir() : resolve(options.outputDirectory)),
+    realpath(resolveOutputDirectory(options.outputDirectory)),
     realpath(resolve(inputRef)),
   ]);
   if (
