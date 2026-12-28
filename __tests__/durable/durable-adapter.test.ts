@@ -26,6 +26,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { asObjectRecord } from "../../mcp-output-values.ts";
 import * as metadataCache from "../../metadata-cache.ts";
 import { DurableScopedPoolStore } from "../../durable-pools.ts";
+import { McpLifecycleManager } from "../../lifecycle.ts";
 import { McpServerManager } from "../../server-manager.ts";
 import { Coexistence } from "../../roam/coexistence.ts";
 import { z } from "zod";
@@ -310,6 +311,63 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     await Promise.all([first, second]);
     expect(adapter.status().connectedCount).toBe(1);
     expect(onInitialize).toHaveBeenCalledOnce();
+  });
+
+  it("resumes healthy scoped pools and base health checks when a retained hook refresh fails", async () => {
+    const { url } = await startHttpMcpServer({ serverLabel: "resume" });
+    const dir = await makeTempDir("durable-resume-");
+    const hookError = new Error("hook refresh failed");
+    let failBad = false;
+    let hookVersion = 0;
+    const usedHookVersions = new Set<number>();
+    const config = {
+      settings: { outputGuard: { maxBytes: 4096 } },
+      mcpServers: {
+        bad: { url, auth: false as const, lifecycle: "lazy" as const },
+        good: { url, auth: false as const, lifecycle: "lazy" as const },
+      },
+    };
+    const adapter = trackAdapter({
+      cwd: dir,
+      config,
+      resolveTransportHooks: ({ serverName }) => {
+        if (serverName === "bad" && failBad) {
+          throw hookError;
+        }
+        if (serverName !== "bad") {
+          return { fetch };
+        }
+        const version = ++hookVersion;
+        return {
+          fetch: (input, init) => {
+            usedHookVersions.add(version);
+            return fetch(input, init);
+          },
+        };
+      },
+    });
+    await adapter.start();
+    await adapter.refresh("bad");
+    await adapter.refresh("good");
+    const startHealthChecks = vi.spyOn(McpLifecycleManager.prototype, "startHealthChecks");
+    startHealthChecks.mockClear();
+    config.settings.outputGuard.maxBytes = 120;
+    usedHookVersions.clear();
+    failBad = true;
+
+    await expect(adapter.reconcile()).rejects.toBe(hookError);
+    expect(startHealthChecks).toHaveBeenCalledTimes(2);
+    expect(usedHookVersions.size).toBe(0);
+    await adapter.refresh("good");
+    expect(adapter.status().servers.find((server) => server.name === "good")?.status).toBe(
+      "connected",
+    );
+    failBad = false;
+    await adapter.refresh("bad");
+    expect(adapter.status().servers.find((server) => server.name === "bad")?.status).toBe(
+      "connected",
+    );
+    expect([...usedHookVersions]).toEqual([2]);
   });
 
   it("applies reordered overlapping exposure rules without reconnecting", async () => {
@@ -1129,7 +1187,11 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
       resources: [{ uri: "mem://b/readme", name: "b-readme" }],
       prompts: [{ name: "prompt-b", description: "Prompt B" }],
     });
-    const srvB2 = await startHttpMcpServer({ serverLabel: "proj-b-v2" });
+    const srvB2Tool = { name: "whoami", inputSchema: { type: "object" } };
+    const srvB2 = await startHttpMcpServer({
+      serverLabel: "proj-b-v2",
+      tools: [srvB2Tool],
+    });
 
     const dirA = await makeTempDir("durable-proj-a-");
     const dirB = await makeTempDir("durable-proj-b-");
@@ -1192,6 +1254,9 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     await queued;
     expect(adapter.serverInfo("shared")?.authTarget).toBe(srvB2.url);
     expect((await run("call")).structuredOutput).toEqual({ label: "proj-b-v2", account: "none" });
+    srvB2Tool.name = "renamed";
+    await adapter.refresh("shared");
+    expect(adapter.extension.tools?.map((tool) => tool.name)).toContain("mcp__shared__renamed");
   });
 
   it("discovers ~/.config/pi/mcp.json locally and reads remote ExecutionEnv project configs via readTextFile", async () => {
@@ -1457,5 +1522,47 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(res.isError).not.toBe(true);
     expect(res.structuredOutput).toEqual({ label: "cached-srv", account: "none" });
     expect(httpRequests).toBeGreaterThan(0);
+  });
+
+  it("cancels an in-flight secondary pool call as stale on an unchanged reconcile", async () => {
+    const started = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const { url } = await startHttpMcpServer({
+      serverLabel: "slow-secondary",
+      onToolCall: async () => {
+        started.resolve(undefined);
+        await release.promise;
+      },
+    });
+    const dirA = await makeTempDir("durable-temp-a-");
+    const dirB = await makeTempDir("durable-temp-b-");
+    await writeFile(
+      join(dirB, ".mcp.json"),
+      JSON.stringify({ mcpServers: { shared: { url, auth: false, lifecycle: "lazy" } } }),
+    );
+    const adapter = trackAdapter({
+      cwd: dirA,
+      projectTrusted: true,
+      includeNativePi: false,
+    });
+    await adapter.start();
+    const envB: DurableExecutionEnv = { id: "local", cwd: dirB };
+    const outcome = findTool(adapter.extension, "mcp")
+      .execute(
+        { action: "call", server: "shared", tool: "whoami", args: {} },
+        makeToolApi(envB),
+        {},
+      )
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    await started.promise;
+    const reconcile = adapter.reconcile();
+    const error = await outcome;
+    release.resolve(undefined);
+    await reconcile;
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain("MCP adapter reconciled or closed");
   });
 });

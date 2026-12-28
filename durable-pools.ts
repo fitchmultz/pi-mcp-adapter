@@ -75,7 +75,7 @@ export interface ListingScope {
 export interface ScopedPoolConnectionChange {
   readonly manager: McpServerManager;
   readonly serverName: string;
-  readonly isBaseWorkspace: boolean;
+  readonly workspace: { readonly cwd: string; readonly envId: string };
 }
 
 export interface DurableConnectionObserverHost {
@@ -89,6 +89,7 @@ export interface DurableConnectionObserverHost {
   readonly connectionGenerations: WeakMap<ServerConnection, number>;
   readonly currentGeneration: () => number;
   readonly isGenerationCurrent: (gen: number) => boolean;
+  readonly isBaseWorkspace: (cwd: string, envId: string) => boolean;
   readonly publishStatus: () => void;
   readonly publishExtension: (gen: number) => void;
   readonly findLiveConnection: (serverName: string) => ServerConnection | undefined;
@@ -106,7 +107,7 @@ export class DurableConnectionObserver {
     if (!this.host.isGenerationCurrent(gen)) {
       return;
     }
-    if (!change.isBaseWorkspace) {
+    if (!this.host.isBaseWorkspace(change.workspace.cwd, change.workspace.envId)) {
       this.host.publishStatus();
       return;
     }
@@ -178,6 +179,12 @@ interface ScopeRequest {
   readonly onConnectionChanged?: (change: ScopedPoolConnectionChange) => void;
 }
 
+interface ScopedPoolDrainTarget {
+  readonly cwd: string;
+  readonly envId: string;
+  readonly servers: McpConfig["mcpServers"];
+}
+
 export class DurableScopedPoolStore {
   private readonly pools = new Map<string, ScopedPool>();
   private readonly pending = new Map<
@@ -220,7 +227,6 @@ export class DurableScopedPoolStore {
               cwd,
               envId,
               env: meta.effectiveEnv,
-              isBaseWorkspace,
             });
           },
         })
@@ -263,22 +269,19 @@ export class DurableScopedPoolStore {
     }
   }
 
-  drain(target?: {
-    cwd: string;
-    envId: string;
-    servers: McpConfig["mcpServers"];
-  }): Array<Promise<void>> {
+  hasDrainablePools(target: ScopedPoolDrainTarget): boolean {
+    for (const pool of this.pools.values()) {
+      if (!isKeptScopedPool(pool, target)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  drain(target?: ScopedPoolDrainTarget): Array<Promise<void>> {
     const ops: Array<Promise<void>> = [];
     for (const [key, pool] of this.pools) {
-      const name = pool.serverName;
-      if (
-        target &&
-        name !== undefined &&
-        !pool.reuseBase &&
-        pool.envId === target.envId &&
-        pool.cwd === target.cwd &&
-        canKeepScopedPool(pool, name, target.servers[name])
-      ) {
+      if (target && isKeptScopedPool(pool, target)) {
         continue;
       }
       this.pools.delete(key);
@@ -298,6 +301,7 @@ export class DurableScopedPoolStore {
       readonly config: McpConfig;
     },
   ): Promise<void> {
+    const errors: unknown[] = [];
     for (const pool of this.pools.values()) {
       if (pool.envId === (base.env?.id ?? "local") && pool.cwd === base.cwd) {
         pool.env = base.env;
@@ -308,17 +312,16 @@ export class DurableScopedPoolStore {
       if (name === undefined || !definition) {
         continue;
       }
-      if (!generation.aborted) {
-        try {
-          await refreshPoolHooksForResume(pool, definition, options, pool.env, generation);
-        } catch (error) {
-          if (generation.reason === undefined) {
-            throw error;
-          }
+      try {
+        await refreshPoolHooksForResume(pool, definition, options, pool.env, generation);
+      } catch (error) {
+        if (generation.aborted) {
+          break;
         }
-      }
-      if (generation.aborted) {
-        return;
+        pool.setHooks(undefined);
+        pool.manager.setRuntimeSignal(generation);
+        errors.push(error);
+        continue;
       }
       pool.manager.setRuntimeSignal(generation);
       discovery.applyConfigSettings(pool.manager, pool.lifecycle, {
@@ -331,7 +334,25 @@ export class DurableScopedPoolStore {
         onLive(connection);
       }
     }
+    if (errors.length === 1) {
+      const error = errors[0];
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(errors, "MCP scoped pool resume failed");
+    }
   }
+}
+
+function isKeptScopedPool(pool: ScopedPool, target: ScopedPoolDrainTarget): boolean {
+  const name = pool.serverName;
+  return (
+    name !== undefined &&
+    !pool.reuseBase &&
+    pool.envId === target.envId &&
+    pool.cwd === target.cwd &&
+    canKeepScopedPool(pool, name, target.servers[name])
+  );
 }
 
 function canKeepScopedPool(
@@ -443,6 +464,7 @@ async function refreshPoolHooksForResume(
 ): Promise<void> {
   const { serverName, cwd } = pool;
   const resolve = options?.resolveTransportHooks;
+  throwIfAborted(generation);
   if (!resolve || serverName === undefined || pool.reuseBase) {
     return;
   }
@@ -455,7 +477,6 @@ async function createScopedPool(
   input: ScopeRequest & {
     readonly cwd: string;
     readonly envId: string;
-    readonly isBaseWorkspace: boolean;
   },
 ): Promise<ScopedPool> {
   const { discovery, options, serverName, config, cwd, env, envId, generation: signal } = input;
@@ -508,7 +529,7 @@ async function createScopedPool(
     input.onConnectionChanged?.({
       manager: pool.manager,
       serverName: name,
-      isBaseWorkspace: input.isBaseWorkspace,
+      workspace: { cwd, envId },
     });
   });
   if (Object.keys(owned).length > 0) {

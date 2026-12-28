@@ -143,6 +143,7 @@ export class DurableMcpRuntime
       connectionGenerations: this.connectionGenerations,
       currentGeneration: () => this.currentGeneration,
       isGenerationCurrent: (gen) => this.isGenerationCurrent(gen),
+      isBaseWorkspace: (dir, id) => dir === this.baseCwd && id === (this.activeEnv?.id ?? "local"),
       publishStatus: () => this.hub.publish(this.currentExtension),
       publishExtension: (gen) => this.publishExtension(gen),
       findLiveConnection: (name) => this.scopes.findLiveConnection(name),
@@ -180,7 +181,7 @@ export class DurableMcpRuntime
       this.connectionObserver.handlePoolConnectionChanged({
         manager: this.manager,
         serverName,
-        isBaseWorkspace: true,
+        workspace: { cwd: this.baseCwd, envId: this.activeEnv?.id ?? "local" },
       });
     });
     this.hydrateAndSeed();
@@ -353,15 +354,15 @@ export class DurableMcpRuntime
     if (!this.isGenerationCurrent(baseGen)) {
       return true;
     }
+    const scope = { cwd: target.cwd, envId: target.env?.id ?? "local", servers: config.mcpServers };
+    if (this.scopedPools.hasDrainablePools(scope)) {
+      return false;
+    }
     this.activeEnv = target.env;
     this.baseCwd = target.cwd;
     this.projectTrustedOverride = target.projectTrusted;
     const baseSignal = this.generationAbort.signal;
-    const disposed = this.scopedPools.drain({
-      cwd: this.baseCwd,
-      envId: this.activeEnv?.id ?? "local",
-      servers: this.config.mcpServers,
-    });
+    const disposed = this.scopedPools.drain(scope);
     await Promise.allSettled(disposed);
     if (this.generation !== baseGen || baseSignal.aborted) {
       return true;
@@ -372,15 +373,18 @@ export class DurableMcpRuntime
   }
 
   private async resumeScopedPools(signal: AbortSignal, gen: number): Promise<void> {
-    await this.scopedPools.resume(
-      signal,
-      this.discovery,
-      (conn) => this.connectionGenerations.set(conn, gen),
-      this.options,
-      { env: this.activeEnv, cwd: this.baseCwd, config: this.config },
-    );
-    if (this.isStarted()) {
-      this.baseLifecycle.startHealthChecks(signal);
+    try {
+      await this.scopedPools.resume(
+        signal,
+        this.discovery,
+        (conn) => this.connectionGenerations.set(conn, gen),
+        this.options,
+        { env: this.activeEnv, cwd: this.baseCwd, config: this.config },
+      );
+    } finally {
+      if (this.isStarted()) {
+        this.baseLifecycle.startHealthChecks(signal);
+      }
     }
   }
 
