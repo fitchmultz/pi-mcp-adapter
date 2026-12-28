@@ -54,7 +54,7 @@ class PanelLayout {
     return this.s.border("├" + "─".repeat(this.innerW) + "┤");
   }
   title(text: string): string {
-    const fitted = truncateToWidth(text, this.innerW, "…", true);
+    const fitted = truncateToWidth(text, this.innerW, "…");
     const borderLen = Math.max(0, this.innerW - visibleWidth(fitted));
     const left = Math.floor(borderLen / 2);
     const right = borderLen - left;
@@ -107,39 +107,9 @@ export class PanelView {
     if (header.length + fullFooter.length + minBodyRows <= limit) {
       footer = fullFooter;
     } else {
-      const titleRow = layout.title(this.state.authOnly ? " MCP OAuth " : " MCP Servers ");
-      const searchRows = this.state.searchLines.map((line) => layout.row(line));
-      const feedbackRows = this.headerNoticeRows(layout);
-      const primaryFooter = this.state.confirmingDiscard
-        ? [...this.renderDiscardPrompt(layout, true), ...footerParts.hintRows]
-        : footerParts.hintRows;
-      const secondaryFooter = this.state.confirmingDiscard ? [] : footerParts.statusRows;
-      const allocation = allocateRowGroups(
-        [
-          searchRows,
-          primaryFooter.slice(0, 1),
-          feedbackRows,
-          primaryFooter.slice(1),
-          secondaryFooter,
-          [titleRow],
-        ],
-        limit - minBodyRows,
-      );
-      const [
-        selectedSearch = [],
-        selectedEssentialHint = [],
-        selectedFeedback = [],
-        selectedPrimary = [],
-        selectedSecondary = [],
-        selectedTitle = [],
-      ] = allocation.groups;
-      finalHeader = [...selectedTitle, ...selectedSearch, ...selectedFeedback];
-      footer = [
-        ...selectedEssentialHint,
-        ...selectedPrimary,
-        ...selectedSecondary,
-        ...(allocation.remaining > 0 ? [layout.bottom()] : []),
-      ];
+      const compact = this.compactChrome(layout, limit - minBodyRows, footerParts);
+      finalHeader = compact.header;
+      footer = compact.footer;
     }
     const bodyBudget = Math.max(0, limit - finalHeader.length - footer.length);
     const body = this.renderBody(layout, bodyBudget, finalHeader.length);
@@ -147,6 +117,97 @@ export class PanelView {
       lines: [...finalHeader, ...body.lines, ...footer],
       itemRows: this.itemRows,
       pageSize: body.pageSize,
+    };
+  }
+
+  private compactChrome(
+    layout: PanelLayout,
+    rowBudget: number,
+    footerParts: FooterParts,
+  ): { header: string[]; footer: string[] } {
+    const titleRow = layout.title(this.state.authOnly ? " MCP OAuth " : " MCP Servers ");
+    const searchRows = this.state.searchLines.map((line) => layout.row(line));
+    const feedbackRows = this.headerNoticeRows(layout);
+    if (this.state.confirmingDiscard) {
+      return this.compactDiscardChrome(layout, rowBudget, {
+        titleRow,
+        searchRows,
+        feedbackRows,
+        hintRows: footerParts.hintRows,
+      });
+    }
+    const hintRows = footerParts.hintRows;
+    const allocation = allocateRowGroups(
+      [
+        searchRows,
+        hintRows.slice(0, 1),
+        feedbackRows,
+        hintRows.slice(1),
+        footerParts.statusRows,
+        [titleRow],
+      ],
+      rowBudget,
+    );
+    const [
+      selectedSearch = [],
+      selectedEssentialHint = [],
+      selectedFeedback = [],
+      selectedPrimary = [],
+      selectedSecondary = [],
+      selectedTitle = [],
+    ] = allocation.groups;
+    return {
+      header: [...selectedTitle, ...selectedSearch, ...selectedFeedback],
+      footer: [
+        ...selectedEssentialHint,
+        ...selectedPrimary,
+        ...selectedSecondary,
+        ...(allocation.remaining > 0 ? [layout.bottom()] : []),
+      ],
+    };
+  }
+
+  private compactDiscardChrome(
+    layout: PanelLayout,
+    rowBudget: number,
+    rows: {
+      readonly titleRow: string;
+      readonly searchRows: readonly string[];
+      readonly feedbackRows: readonly string[];
+      readonly hintRows: readonly string[];
+    },
+  ): { header: string[]; footer: string[] } {
+    const promptRows = this.renderDiscardPrompt(layout, true);
+    const allocation = allocateRowGroups(
+      [
+        promptRows.slice(0, 2),
+        rows.hintRows.slice(0, 1),
+        rows.searchRows,
+        promptRows.slice(2),
+        rows.hintRows.slice(1),
+        rows.feedbackRows,
+        [rows.titleRow],
+      ],
+      rowBudget,
+    );
+    const [
+      selectedPromptLead = [],
+      selectedNavigationHint = [],
+      selectedSearch = [],
+      selectedPromptRest = [],
+      selectedHintRest = [],
+      selectedFeedback = [],
+      selectedTitle = [],
+    ] = allocation.groups;
+    return {
+      header: [...selectedTitle, ...selectedSearch, ...selectedFeedback],
+      footer: [
+        ...selectedPromptLead,
+        ...selectedPromptRest,
+        ...selectedNavigationHint,
+        ...selectedHintRest,
+        ...(allocation.remaining > 0 ? [layout.bottom()] : []),
+      ],
     };
   }
 
