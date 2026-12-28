@@ -54,6 +54,8 @@ export interface OAuthConfig {
   authorizationParams?: Record<string, string>;
   /** Exact authorization-code redirect URI for pre-registered clients */
   redirectUri?: string;
+  /** Loopback callback URL for browser OAuth. Without a port, dynamic clients use an OS-assigned port while pre-registered clients use the configured callback port; an explicit port is exact. */
+  callbackUrl?: string;
   /** Client display name for dynamic registration */
   clientName?: string;
   /** Client homepage URI for dynamic registration */

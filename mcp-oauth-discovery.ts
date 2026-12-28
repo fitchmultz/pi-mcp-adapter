@@ -28,6 +28,8 @@ import { abortable, throwIfAborted } from "./abort.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import type { AuthDiscovery, OAuthRequest } from "./mcp-oauth-runtime.ts";
 
+export { parseOAuthCallbackUrl, parseOAuthRedirectUri } from "./mcp-oauth-config.ts";
+
 function configuredString(value: unknown, field: string, trim = false): string | undefined {
   if (value === undefined) {
     return undefined;
@@ -113,6 +115,10 @@ function authorizationConfiguration(oauth: OAuthConfig): McpOAuthConfig {
   const redirectUri = configuredString(oauth.redirectUri, "redirectUri", true);
   if (redirectUri !== undefined) {
     config.redirectUri = redirectUri;
+  }
+  const callbackUrl = configuredString(oauth.callbackUrl, "callbackUrl", true);
+  if (callbackUrl !== undefined) {
+    config.callbackUrl = callbackUrl;
   }
   const name = configuredString(oauth.clientName, "clientName", true);
   if (name !== undefined) {
@@ -287,46 +293,5 @@ export function challengeDiscovery(
     ...(request.challenge.resourceMetadataUrl
       ? { resourceMetadataUrl: request.challenge.resourceMetadataUrl }
       : {}),
-  };
-}
-
-function validateRedirectUrl(url: URL): void {
-  const hostname = url.hostname.toLowerCase();
-  const isLocalhost = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(hostname);
-  if (url.protocol !== "http:" || !isLocalhost) {
-    throw new Error("OAuth redirectUri must be an http:// localhost or loopback URI");
-  }
-  if (url.username !== "" || url.password !== "") {
-    throw new Error("OAuth redirectUri must not include username or password");
-  }
-  if (url.hash !== "") {
-    throw new Error("OAuth redirectUri must not include a fragment");
-  }
-  if (url.port === "") {
-    throw new Error("OAuth redirectUri must include an explicit numeric port");
-  }
-}
-
-export function parseOAuthRedirectUri(redirectUri: string): {
-  port: number;
-  callbackHost: string;
-  callbackPath: string;
-} {
-  let url: URL;
-  try {
-    url = new URL(redirectUri);
-  } catch (error) {
-    throw new Error(`Invalid OAuth redirectUri: ${redirectUri}`, { cause: error });
-  }
-  validateRedirectUrl(url);
-  const port = Number.parseInt(url.port, 10);
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw new Error("OAuth redirectUri must include an explicit numeric port");
-  }
-  const hostname = url.hostname.toLowerCase();
-  return {
-    port,
-    callbackHost: hostname === "[::1]" ? "::1" : hostname,
-    callbackPath: url.pathname,
   };
 }

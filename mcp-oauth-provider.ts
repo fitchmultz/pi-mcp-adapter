@@ -50,6 +50,7 @@ import {
   configuredClientMetadata,
   addAuthorizationParams,
   addConfiguredScope,
+  parseOAuthCallbackUrl,
   type McpOAuthConfig,
 } from "./mcp-oauth-config.ts";
 export {
@@ -143,8 +144,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
     this.flowState = initialState;
     this.redirectUrlSnapshot = isNonInteractiveOAuth(config)
       ? undefined
-      : (config.redirectUri ??
-        `http://localhost:${getOAuthCallbackPort()}${getOAuthCallbackPath()}`);
+      : configuredRedirectUrl(config);
     const metadataUrl = selectClientMetadataUrl(config, this.redirectUrl);
     if (metadataUrl !== undefined) {
       this.clientMetadataUrl = metadataUrl;
@@ -643,6 +643,22 @@ export class McpOAuthProvider implements OAuthClientProvider {
     }
     return this.isNonInteractive ? clientCredentialsTokenParams(requestedScope) : undefined;
   }
+}
+
+function configuredRedirectUrl(config: McpOAuthConfig): string {
+  const callbackPort = getOAuthCallbackPort();
+  if (config.redirectUri !== undefined) {
+    return config.redirectUri;
+  }
+  if (config.callbackUrl !== undefined) {
+    const parsed = parseOAuthCallbackUrl(config.callbackUrl);
+    if (parsed.port !== undefined) {
+      return config.callbackUrl;
+    }
+    parsed.url.port = String(callbackPort);
+    return parsed.url.href;
+  }
+  return `http://localhost:${callbackPort}${getOAuthCallbackPath()}`;
 }
 
 export * from "./mcp-oauth-callback-config.ts";

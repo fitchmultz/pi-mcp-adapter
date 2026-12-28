@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -347,6 +348,13 @@ describe("native Pi project .pi/mcp.json support", () => {
             callbackUrl: "http://localhost/oauth/callback",
           },
         },
+        remotePortlessFixedClient: {
+          url: "https://mcp.example.com/fixed-portless",
+          oauth: {
+            clientId: "preregistered",
+            callbackUrl: "http://localhost/oauth/callback",
+          },
+        },
         remoteCustomHeaderOnly: {
           url: "https://mcp.example.com/tenant",
           headers: { "X-Tenant": "acme" },
@@ -403,6 +411,7 @@ describe("native Pi project .pi/mcp.json support", () => {
 
     const { loadMcpConfig } = await import("../config.ts");
     const { supportsOAuth } = await import("../mcp-oauth-runtime.ts");
+    const { getConfiguredOAuthCallbackPort } = await import("../mcp-oauth-callback-config.ts");
     const config = loadMcpConfig(undefined, project);
 
     expect(Object.keys(config.mcpServers).sort()).toEqual([
@@ -410,6 +419,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       "remoteCustomHeaderOnly",
       "remotePort",
       "remotePortlessCallback",
+      "remotePortlessFixedClient",
       "remoteStaticBearer",
     ]);
     expect(config.mcpServers.remotePort).toEqual({
@@ -435,7 +445,15 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(config.mcpServers.remotePortlessCallback).toEqual({
       url: "https://mcp.example.com/portless",
       auth: "oauth",
-      oauth: { redirectUri: "http://localhost:19876/oauth/callback" },
+      oauth: { callbackUrl: "http://localhost/oauth/callback" },
+    });
+    expect(config.mcpServers.remotePortlessFixedClient).toEqual({
+      url: "https://mcp.example.com/fixed-portless",
+      auth: "oauth",
+      oauth: {
+        clientId: "preregistered",
+        redirectUri: `http://localhost:${getConfiguredOAuthCallbackPort()}/oauth/callback`,
+      },
     });
     expect(config.mcpServers.remoteCustomHeaderOnly).toEqual({
       url: "https://mcp.example.com/tenant",
@@ -462,6 +480,72 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("oauth.authServerMetadataUrl"));
     expect(warn.mock.calls.flat().join("\n")).not.toContain("oauth.callbackUrl without a port");
   });
+
+  it("uses an OS-assigned callback port for native portless callbackUrl when the configured port is occupied", async () => {
+    const { project } = createWorkspace();
+    const blocker = createServer();
+    await new Promise<void>((done, reject) => {
+      blocker.once("error", reject);
+      blocker.listen(0, "127.0.0.1", done);
+    });
+    const blocked = blocker.address();
+    if (blocked === null || typeof blocked === "string") {
+      throw new Error("Expected a TCP blocker port");
+    }
+    const blockedPort = blocked.port;
+    const originalPortEnv = process.env.MCP_OAUTH_CALLBACK_PORT;
+    process.env.MCP_OAUTH_CALLBACK_PORT = String(blockedPort);
+    vi.resetModules();
+    try {
+      const { CimdFixture } = await import("./fixtures/oauth-cimd.ts");
+      const fixture = new CimdFixture();
+      try {
+        await fixture.listen();
+        writeJson(join(project, ".pi", "mcp.json"), {
+          mcpServers: {
+            [fixture.name]: {
+              url: fixture.definition.url,
+              oauth: { callbackUrl: "http://127.0.0.1/oauth/callback" },
+            },
+          },
+        });
+        const { loadMcpConfig } = await import("../config.ts");
+        const definition = loadMcpConfig(undefined, project).mcpServers[fixture.name];
+        if (definition?.auth !== "oauth" || definition.oauth === undefined) {
+          throw new Error("Expected the native OAuth server to load");
+        }
+        fixture.definition.auth = definition.auth;
+        fixture.definition.oauth = definition.oauth;
+
+        const { authorizationUrl } = await fixture.start();
+        const callback = await fixture.authorize(authorizationUrl);
+        const redirectUri = new URL(callback);
+        expect(redirectUri.hostname).toBe("127.0.0.1");
+        expect(redirectUri.pathname).toBe("/oauth/callback");
+        expect(Number(redirectUri.port)).toBeGreaterThan(0);
+        expect(Number(redirectUri.port)).not.toBe(blockedPort);
+        expect(fixture.authorizations[0]?.searchParams.get("redirect_uri")).toBe(
+          `http://127.0.0.1:${redirectUri.port}/oauth/callback`,
+        );
+        expect((await fetch(callback)).status).toBe(200);
+        expect(await fixture.complete(callback)).toBe("authenticated");
+        expect((await fixture.stored())?.tokens?.accessToken).toBeTruthy();
+        expect(fixture.registrations.length).toBeGreaterThan(0);
+      } finally {
+        await fixture.close("native-portless-callback");
+      }
+    } finally {
+      if (originalPortEnv === undefined) {
+        delete process.env.MCP_OAUTH_CALLBACK_PORT;
+      } else {
+        process.env.MCP_OAUTH_CALLBACK_PORT = originalPortEnv;
+      }
+      await new Promise<void>((done) => {
+        blocker.close(() => done());
+      });
+      vi.resetModules();
+    }
+  }, 15_000);
 
   it("skips a legacy adapter-format .pi/mcp.json with top-level adapter keys instead of misinterpreting it", async () => {
     const { project } = createWorkspace();

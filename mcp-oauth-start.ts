@@ -45,6 +45,7 @@ import {
   challengeDiscovery,
   extractOAuthConfig,
   resolveStartDiscovery,
+  parseOAuthCallbackUrl,
   parseOAuthRedirectUri,
 } from "./mcp-oauth-discovery.ts";
 import { matchesStoredRedirect } from "./mcp-oauth-registration.ts";
@@ -150,22 +151,38 @@ function issuerBinding(context: StartContext) {
 }
 type IssuerBinding = ReturnType<typeof issuerBinding>;
 
+type ConfiguredCallback = {
+  readonly port: number | undefined;
+  readonly callbackHost: string;
+  readonly callbackPath: string;
+};
+
+function configuredCallback(config: McpOAuthConfig): ConfiguredCallback | undefined {
+  if (config.redirectUri !== undefined) {
+    return parseOAuthRedirectUri(config.redirectUri);
+  }
+  if (config.callbackUrl !== undefined) {
+    return parseOAuthCallbackUrl(config.callbackUrl);
+  }
+  return undefined;
+}
+
 async function reserveCallback(
   context: StartContext,
   oauthState: string,
   binding: IssuerBinding,
-  redirectCallback: ReturnType<typeof parseOAuthRedirectUri> | undefined,
+  redirectCallback: ConfiguredCallback | undefined,
 ): Promise<void> {
   const { config, serverName, serverUrl, signal } = context;
   try {
     await ensureCallbackServer({
-      strictPort: (config.clientId ?? "") !== "" || config.redirectUri !== undefined,
+      strictPort: (config.clientId ?? "") !== "" || redirectCallback?.port !== undefined,
       oauthState,
       reserveState: true,
       validate: binding.validate,
       ...(redirectCallback
         ? {
-            port: redirectCallback.port,
+            ...(redirectCallback.port !== undefined ? { port: redirectCallback.port } : {}),
             callbackHost: redirectCallback.callbackHost,
             callbackPath: redirectCallback.callbackPath,
           }
@@ -316,11 +333,7 @@ async function startInteractive(
     }));
   if (!registration) {
     throwIfAborted(context.signal);
-    const redirectCallback =
-      context.config.redirectUri !== undefined
-        ? parseOAuthRedirectUri(context.config.redirectUri)
-        : undefined;
-    await reserveCallback(context, oauthState, binding, redirectCallback);
+    await reserveCallback(context, oauthState, binding, configuredCallback(context.config));
   }
   let published = false;
   let authProvider: McpOAuthProvider | undefined;

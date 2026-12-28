@@ -83,12 +83,77 @@ export interface McpOAuthConfig {
   scope?: string;
   authorizationParams?: Record<string, string>;
   redirectUri?: string;
+  callbackUrl?: string;
   clientName?: string;
   clientUri?: string;
   /** Custom client document URL; false disables automatic CIMD for new registrations. */
   clientMetadataUrl?: string | false;
   /** Client registration policy: auto (default), dcr (disable CIMD), or cimd (require CIMD without DCR fallback). */
   clientRegistration?: "auto" | "dcr" | "cimd";
+}
+
+export interface ParsedOAuthCallbackUrl {
+  readonly url: URL;
+  readonly port: number | undefined;
+  readonly callbackHost: string;
+  readonly callbackPath: string;
+}
+
+function validateOAuthLoopbackUrl(url: URL, field: "redirectUri" | "callbackUrl"): void {
+  const hostname = url.hostname.toLowerCase();
+  const isLocalhost = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(hostname);
+  if (url.protocol !== "http:" || !isLocalhost) {
+    throw new Error(`OAuth ${field} must be an http:// localhost or loopback URI`);
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new Error(`OAuth ${field} must not include username or password`);
+  }
+  if (url.hash !== "") {
+    throw new Error(`OAuth ${field} must not include a fragment`);
+  }
+}
+
+function parseOAuthLoopbackUrl(
+  value: string,
+  field: "redirectUri" | "callbackUrl",
+): ParsedOAuthCallbackUrl {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch (error) {
+    throw new Error(`Invalid OAuth ${field}: ${value}`, { cause: error });
+  }
+  validateOAuthLoopbackUrl(url, field);
+  const hostname = url.hostname.toLowerCase();
+  const callbackHost = hostname === "[::1]" ? "::1" : hostname;
+  if (url.port === "") {
+    return { url, port: undefined, callbackHost, callbackPath: url.pathname };
+  }
+  const port = Number.parseInt(url.port, 10);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error(`OAuth ${field} must include an explicit numeric port`);
+  }
+  return { url, port, callbackHost, callbackPath: url.pathname };
+}
+
+export function parseOAuthRedirectUri(redirectUri: string): {
+  port: number;
+  callbackHost: string;
+  callbackPath: string;
+} {
+  const parsed = parseOAuthLoopbackUrl(redirectUri, "redirectUri");
+  if (parsed.port === undefined) {
+    throw new Error("OAuth redirectUri must include an explicit numeric port");
+  }
+  return {
+    port: parsed.port,
+    callbackHost: parsed.callbackHost,
+    callbackPath: parsed.callbackPath,
+  };
+}
+
+export function parseOAuthCallbackUrl(callbackUrl: string): ParsedOAuthCallbackUrl {
+  return parseOAuthLoopbackUrl(callbackUrl, "callbackUrl");
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

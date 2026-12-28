@@ -130,6 +130,7 @@ export const oauthFields = {
   scope: isString,
   authorizationParams: isStringRecord,
   redirectUri: isString,
+  callbackUrl: isString,
   clientName: isString,
   clientUri: isString,
   clientMetadataUrl: isFalseOrString,
