@@ -16,6 +16,7 @@ import {
   BACKGROUND_CONTEXT as context,
   constant,
   defineFacet,
+  type JsonObject,
   memoryLinkPair,
   NO_TIME,
   type Reference,
@@ -38,7 +39,7 @@ import {
   RowNote,
   ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
-import type { ToolCall } from "@earendil-works/pi-roam/v1/web/transcript";
+import type { CallStatus, CardCall, ToolCall } from "@earendil-works/pi-roam/v1/web/transcript";
 import { JSDOM } from "jsdom";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -60,6 +61,55 @@ const session = ids.session("session");
 const directory = await mkdtemp(join(tmpdir(), "mcp-roam-web-"));
 const pkg = join(directory, "package");
 const pluginDir = join(pkg, "roam");
+
+type HostCallRef = {
+  readonly kind: "call";
+  readonly toolCall: string;
+  readonly name: string;
+  readonly args: JsonObject;
+  readonly entry: Record<string, never>;
+  readonly result: {
+    readonly model: readonly [
+      {
+        readonly content: readonly [{ readonly type: "text"; readonly text: string }];
+        readonly isError: false;
+        readonly details: ToolCall["details"];
+      },
+    ];
+    readonly data: { readonly diagnostics: readonly [] };
+  };
+};
+type HostCards = {
+  readonly callStatus: (call: HostCallRef, slot: undefined, busy: boolean) => CallStatus;
+  readonly cardCallOf: (call: HostCallRef, status: CallStatus, sessionId: SessionId) => CardCall;
+  readonly toolCallOf: (
+    call: HostCallRef,
+    slot: undefined,
+    nested: undefined,
+    status: CallStatus,
+    sessionId: SessionId,
+  ) => ToolCall;
+};
+type SessionId = typeof session;
+const hostCardsPath = "../../node_modules/@earendil-works/pi-roam/plugins/transcript/cards.ts";
+function isHostCards(value: unknown): value is HostCards {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  return (
+    "callStatus" in value &&
+    typeof value.callStatus === "function" &&
+    "cardCallOf" in value &&
+    typeof value.cardCallOf === "function" &&
+    "toolCallOf" in value &&
+    typeof value.toolCallOf === "function"
+  );
+}
+const loadedHostCards: unknown = await import(/* @vite-ignore */ hostCardsPath);
+if (!isHostCards(loadedHostCards)) {
+  throw new Error("Host transcript projection is unavailable");
+}
+const hostCards = loadedHostCards;
 
 beforeAll(async () => {
   await cp("roam", pluginDir, { recursive: true });
@@ -335,6 +385,103 @@ describe("live status pane", () => {
           expect(row()?.status).toBe("connected");
           expect(row()?.signingIn).toBeUndefined();
           expect(board.signInLinks?.value).toEqual({});
+        });
+        expect(wire.exchanges).toHaveLength(1);
+      },
+    );
+  });
+
+  it("cancels a sign-in while publishing its link and retries cleanly", async () => {
+    await withStatus(
+      (wire) => ({ work: work(wire) }),
+      async (board, receiver, wire) => {
+        await board.reconnect(target, context);
+        const row = () => board.status.value?.servers[0];
+        await vi.waitFor(() => expect(row()?.status).toBe("needs-auth"));
+        const links = board.signInLinks;
+        assert(links);
+        let settled = false;
+        const firstStart = board.startSignIn(target, context).finally(() => {
+          settled = true;
+        });
+        firstStart.catch(() => undefined);
+        await until(links, (value) => typeof value.work === "string", context);
+        const firstUrl = links.value.work;
+        assert(firstUrl !== undefined);
+        expect(settled).toBe(false);
+        expect(row()?.signingIn).toBe(true);
+        const cancelled = board.cancelSignIn(target, context);
+        await expect(firstStart).rejects.toThrow(messages("signInFailed"));
+        await cancelled;
+        expect(row()?.signingIn).toBeUndefined();
+        expect(row()?.status).toBe("needs-auth");
+        expect(row()?.error).toBeUndefined();
+        expect(links.value).toEqual({});
+        const firstResponse = await fetch(firstUrl, { redirect: "manual" });
+        const firstLocation = firstResponse.headers.get("location");
+        assert(firstLocation !== null);
+        const firstCallback = new URL(firstLocation);
+        expect(
+          receiver.receive({
+            origin: firstCallback.origin,
+            path: firstCallback.pathname,
+            query: firstCallback.searchParams,
+          }),
+        ).toBe("invalid");
+        const second = await board.startSignIn(target, context);
+        expect(second.authorizationUrl).not.toBe(firstUrl);
+        expect(links.value).toEqual({ work: second.authorizationUrl });
+        const secondResponse = await fetch(second.authorizationUrl, { redirect: "manual" });
+        const secondLocation = secondResponse.headers.get("location");
+        assert(secondLocation !== null);
+        const secondCallback = new URL(secondLocation);
+        expect(
+          receiver.receive({
+            origin: secondCallback.origin,
+            path: secondCallback.pathname,
+            query: secondCallback.searchParams,
+          }),
+        ).toBe("received");
+        await vi.waitFor(() => {
+          expect(row()?.status).toBe("connected");
+          expect(row()?.signingIn).toBeUndefined();
+          expect(row()?.error).toBeUndefined();
+          expect(links.value).toEqual({});
+        });
+        expect(wire.exchanges).toHaveLength(1);
+      },
+    );
+  });
+
+  it("keeps the sign-in URL when the callback completes before the caller awaits start", async () => {
+    await withStatus(
+      (wire) => ({ work: work(wire) }),
+      async (board, receiver, wire) => {
+        await board.reconnect(target, context);
+        const row = () => board.status.value?.servers[0];
+        await vi.waitFor(() => expect(row()?.status).toBe("needs-auth"));
+        const links = board.signInLinks;
+        assert(links);
+        const start = board.startSignIn(target, context);
+        await until(links, (value) => typeof value.work === "string", context);
+        const firstUrl = links.value.work;
+        assert(firstUrl !== undefined);
+        const response = await fetch(firstUrl, { redirect: "manual" });
+        const location = response.headers.get("location");
+        assert(location !== null);
+        const callback = new URL(location);
+        expect(
+          receiver.receive({
+            origin: callback.origin,
+            path: callback.pathname,
+            query: callback.searchParams,
+          }),
+        ).toBe("received");
+        expect(await start).toEqual({ authorizationUrl: firstUrl });
+        await vi.waitFor(() => {
+          expect(row()?.status).toBe("connected");
+          expect(row()?.signingIn).toBeUndefined();
+          expect(links.value).toEqual({});
         });
         expect(wire.exchanges).toHaveLength(1);
       },
@@ -1023,6 +1170,37 @@ function toolCall(name: string, action: string): ToolCall {
   };
 }
 
+function hostProjection(
+  name: string,
+  action: string,
+  details: ToolCall["details"],
+): { readonly cardCall: CardCall; readonly toolCall: ToolCall } {
+  const call = toolCall(name, action);
+  assert(call.args.kind === "object");
+  const callRef: HostCallRef = {
+    kind: "call",
+    toolCall: "step",
+    name,
+    args: call.args.value,
+    entry: {},
+    result: {
+      data: { diagnostics: [] },
+      model: [
+        {
+          content: [{ type: "text", text: "{}" }],
+          isError: false,
+          details,
+        },
+      ],
+    },
+  };
+  const status = hostCards.callStatus(callRef, undefined, false);
+  return {
+    cardCall: hostCards.cardCallOf(callRef, status, session),
+    toolCall: hostCards.toolCallOf(callRef, undefined, undefined, status, session),
+  };
+}
+
 function cardForAction(action: string): {
   readonly name: string;
   readonly card: (typeof toolCards)[keyof typeof toolCards];
@@ -1110,25 +1288,29 @@ describe("MCP transcript", () => {
     expect(label.kind).toBe(kind);
   });
 
-  it("labels noninteractive auth-start as completed and interactive auth-start as started", () => {
-    const call = toolCall("mcp", "auth-start");
-    const completedCall: ToolCall = {
-      ...call,
-      details: { mode: "auth-start", server: "Work", authorizationUrl: "" },
-    };
-    const startedCall: ToolCall = {
-      ...call,
-      details: {
-        mode: "auth-start",
-        server: "Work",
-        authorizationUrl: "https://login.example/authorize",
-      },
-    };
-    const completed = toolCards.mcp.describe?.(completedCall);
-    const started = toolCards.mcp.describe?.(startedCall);
-    assert(completed && started);
-    expect(messages.render(completed.verb)).toBe("Signed in to MCP server");
-    expect(messages.render(started.verb)).toBe("Started MCP sign-in");
+  it("describes completed noninteractive auth-start through host projection", () => {
+    for (const details of [
+      { mode: "auth-start", server: "Work", authorizationUrl: "" },
+      { mode: "auth-start", server: "Work", authenticated: true },
+    ]) {
+      const projected = hostProjection("mcp", "auth-start", details);
+      expect("details" in projected.cardCall).toBe(false);
+      const line = toolCards.mcp.describe?.(projected.cardCall);
+      assert(line);
+      expect(messages.render(line.verb)).toBe("Started MCP sign-in");
+      const description = toolCards.mcp.description?.(projected.toolCall);
+      assert(description !== undefined && typeof description !== "string");
+      expect(messages.render(description)).toBe("Signed in to MCP server");
+    }
+    const started = hostProjection("mcp", "auth-start", {
+      mode: "auth-start",
+      server: "Work",
+      authorizationUrl: "https://login.example/authorize",
+    });
+    const line = toolCards.mcp.describe?.(started.cardCall);
+    assert(line);
+    expect(messages.render(line.verb)).toBe("Started MCP sign-in");
+    expect(toolCards.mcp.description?.(started.toolCall)).toBe("Work");
   });
 
   it("normalizes listing aliases and shows the saved-result filename", () => {
@@ -1153,11 +1335,14 @@ describe("MCP transcript", () => {
     expect(readResult.object).toBe("mcp-result-1.txt");
   });
 
-  it("leaves failed step descriptions to the host failure and error output", () => {
+  it("leaves error and interrupted descriptions to the host and labels cancelled calls", () => {
     const call = toolCall("mcp", "call");
-    for (const status of ["error", "interrupted", "cancelled"] as const) {
+    for (const status of ["error", "interrupted"] as const) {
       expect(toolCards.mcp.description?.({ ...call, status })).toBeUndefined();
     }
+    const cancelled = toolCards.mcp.description?.({ ...call, status: "cancelled" });
+    assert(cancelled !== undefined && typeof cancelled !== "string");
+    expect(messages.render(cancelled)).toBe("Cancelled");
   });
 
   it("keeps raw response text, incomplete calls, and arguments out of headers", () => {

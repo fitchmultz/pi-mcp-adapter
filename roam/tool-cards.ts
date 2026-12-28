@@ -79,8 +79,8 @@ function baseName(ref: string | undefined): string | undefined {
   return part !== undefined && part !== "" ? part : ref;
 }
 
-function completedWithoutBrowser(call: CardCall): boolean {
-  const details = "details" in call ? call.details : undefined;
+function completedWithoutBrowser(call: ToolCall): boolean {
+  const details = call.details;
   if (typeof details !== "object" || details === null || Array.isArray(details)) {
     return false;
   }
@@ -119,14 +119,11 @@ function objectOf(action: Action, args: JsonObject): string | undefined {
 
 function line(call: CardCall, running: boolean): Label {
   const args = call.args.kind === "object" ? call.args.value : {};
-  let action = actionOf(call.name, args);
+  const action = actionOf(call.name, args);
   const present =
     running || call.status === "parked" || call.status === "pending" || call.status === "running";
   const neutral =
     call.status === "error" || call.status === "interrupted" || call.status === "cancelled";
-  if (action === "auth-start" && !present && !neutral && completedWithoutBrowser(call)) {
-    action = "auth-complete";
-  }
   const [kind, pastKey, presentKey, neutralKey] = labels[action];
   let verb: MessageData;
   if (present) {
@@ -158,8 +155,14 @@ function failure(call: ToolCall): MessageData | undefined {
 }
 
 function description(call: ToolCall): MessageData | string | undefined {
-  if (call.status === "error" || call.status === "interrupted" || call.status === "cancelled") {
+  if (call.status === "cancelled") {
+    return messages.message("cancelled");
+  }
+  if (call.status === "error" || call.status === "interrupted") {
     return undefined;
+  }
+  if (completedWithoutBrowser(call)) {
+    return messages.message("signedIn");
   }
   const details = call.details;
   if (typeof details === "object" && details !== null && !Array.isArray(details)) {

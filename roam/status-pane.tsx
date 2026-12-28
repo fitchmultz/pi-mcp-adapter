@@ -274,9 +274,7 @@ function ServerRow({
   const mode = serverAction(server);
   const signIn = mode === "signIn";
   let label = t(mode);
-  if (signIn) {
-    label = t("signIn");
-  } else if (server.status === "connecting") {
+  if (!signIn && server.status === "connecting") {
     label = t("connecting");
   }
   async function choose(access: Manage): Promise<void> {

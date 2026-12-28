@@ -229,6 +229,7 @@ export class StatusWorker {
             };
             this.signingIn.set(serverName, attempt);
             this.publish();
+            let completionStarted = false;
             try {
               const signal = ctx.abortSignal
                 ? AbortSignal.any([ctx.abortSignal, attempt.abort.signal])
@@ -245,6 +246,7 @@ export class StatusWorker {
               }
               const url = authorizationUrl(details);
               if (url === "") {
+                completionStarted = true;
                 const completion = this.finishSignIn(adapter, serverName, attempt);
                 await completion;
                 return { authorizationUrl: url };
@@ -254,18 +256,28 @@ export class StatusWorker {
                 throw new Error(messages("offline"));
               }
               attempt.authorizationUrl = url;
-              await send();
-              if (send !== this.send || !this.currentSignIn(adapter, serverName, attempt)) {
+              const sending = send();
+              // Start waiting for the callback before publishing can yield, so cancellation always reaches completion cleanup.
+              completionStarted = true;
+              const completion = this.finishSignIn(adapter, serverName, attempt);
+              completion.catch((error: unknown) => reportError("MCP sign-in", error));
+              await sending;
+              if (
+                attempt.abort.signal.aborted ||
+                send !== this.send ||
+                (this.signingIn.get(serverName) === attempt &&
+                  !this.currentSignIn(adapter, serverName, attempt))
+              ) {
                 throw new Error(messages("signInFailed"));
               }
               // The action returns immediately. Completion belongs to the adapter, not to the tab or the RPC.
-              const completion = this.finishSignIn(adapter, serverName, attempt);
-              completion.catch((error: unknown) => reportError("MCP sign-in", error));
-              return { authorizationUrl: attempt.authorizationUrl };
+              return { authorizationUrl: url };
             } catch (error) {
               if (this.signingIn.get(serverName) === attempt) {
                 attempt.abort.abort();
-                this.releaseSignIn(serverName, attempt);
+                if (!completionStarted) {
+                  this.releaseSignIn(serverName, attempt);
+                }
               }
               throw error;
             }
