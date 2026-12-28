@@ -164,11 +164,10 @@ interface PrintDeferredState {
   ctx: ExtensionContext;
   readonly cwd: string;
   readonly trusted: boolean;
-  readonly cacheEnabled: boolean;
   readonly resolved: ResolvedHostConfig;
   readonly generation: number;
   readonly needs: ReturnType<typeof printDiscovererNeeds>;
-  frozenSnapshot?: { section: string | undefined };
+  frozenSnapshot?: { section: string | undefined; cacheEnabled: boolean };
 }
 
 interface PrintDeferredHost {
@@ -203,6 +202,20 @@ function metadataCacheEnabled(ctx: ExtensionContext): boolean {
   return ctx.isProjectTrusted() || !isPathInsideProject(getAdapterPath("mcp-cache.json"), ctx.cwd);
 }
 
+function createFrozenSnapshot(
+  ctx: ExtensionContext,
+  section: string | undefined,
+): NonNullable<PrintDeferredState["frozenSnapshot"]> {
+  let cacheEnabled: boolean | undefined;
+  return {
+    section,
+    get cacheEnabled() {
+      cacheEnabled ??= metadataCacheEnabled(ctx);
+      return cacheEnabled;
+    },
+  };
+}
+
 function canKeepFrozenPrompt(
   previous: PrintDeferredState,
   ctx: ExtensionContext,
@@ -212,7 +225,7 @@ function canKeepFrozenPrompt(
     return false;
   }
   if (
-    metadataCacheEnabled(ctx) !== previous.cacheEnabled ||
+    metadataCacheEnabled(ctx) !== previous.frozenSnapshot.cacheEnabled ||
     next.configPath !== previous.resolved.configPath ||
     !isDeepStrictEqual(next.config, previous.resolved.config)
   ) {
@@ -310,9 +323,6 @@ export class PrintDeferredController {
       ctx,
       cwd: ctx.cwd,
       trusted: ctx.isProjectTrusted(),
-      get cacheEnabled() {
-        return metadataCacheEnabled(ctx);
-      },
       resolved,
       generation,
       needs: printDiscovererNeeds(resolved.config),
@@ -484,7 +494,7 @@ export class PrintDeferredController {
       ? current.frozenSnapshot.section
       : renderMcpServersSectionWith(config, EMPTY_INSTRUCTIONS);
     if (config.settings?.freezeDirectTools === true && !current.frozenSnapshot) {
-      current.frozenSnapshot = { section };
+      current.frozenSnapshot = createFrozenSnapshot(ctx, section);
     }
     applyMcpServersSection(event, section, builtinActive);
     return true;
