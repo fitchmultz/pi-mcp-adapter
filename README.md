@@ -6,7 +6,7 @@ Connect [Pi](https://github.com/earendil-works/pi) to browsers, databases and AP
 
 ## Install and start
 
-Use Pi 1.9.0+ and Node.js 24.22.3 or later in the 24.x series, or 26.13.1+. Install one adapter per Pi host and restart any open sessions.
+Use Pi 1.9.0+ and Node.js 26.13.1+ (Node 24 is unguaranteed, best-effort at best). Install one adapter per Pi host and restart any open sessions.
 
 ```bash
 pi install npm:@fitchmultz/pi-mcp-adapter
