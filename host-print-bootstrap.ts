@@ -9,7 +9,7 @@ import type {
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { resolveRawHostConfig, type ResolvedHostConfig } from "./host-config-resolve.ts";
-import { isPiRuntimeActive } from "./host-contract.ts";
+import { isPiRuntimeActive, withResolvedExecutionCwd } from "./host-contract.ts";
 import type { McpServersPromptState } from "./mcp-servers-prompt.ts";
 import {
   applyMcpServersSection,
@@ -171,6 +171,7 @@ interface PrintDeferredHost {
   readonly envRaw: string | undefined;
   readonly envDirectToolOverride: string[] | undefined;
   readonly isCurrentStart: (generation: number) => boolean;
+  readonly currentGeneration: () => number;
   readonly isActiveHost: (sessionManager: ExtensionContext["sessionManager"]) => boolean;
   readonly transformPromptCommand: (
     commandName: string,
@@ -199,6 +200,9 @@ export class PrintDeferredController {
 
   constructor(host: PrintDeferredHost) {
     this.host = host;
+    host.pi.on("input", (event, ctx) =>
+      this.handleInput(event, withResolvedExecutionCwd(host.pi, ctx)),
+    );
   }
 
   get active(): boolean {
@@ -330,33 +334,31 @@ export class PrintDeferredController {
     event: InputEvent,
     ctx: ExtensionContext,
   ): Promise<InputEventResult | undefined> {
-    const current = this.state;
     if (
-      current === null ||
+      ctx.mode !== "print" ||
       event.source !== "interactive" ||
       !this.host.isActiveHost(ctx.sessionManager) ||
       !event.text.startsWith("/mcp__")
     ) {
-      return;
+      return undefined;
+    }
+    const generation = this.state?.generation ?? this.host.currentGeneration();
+    if (this.state !== null) {
+      await this.ensureHydrated(ctx);
+      if (!this.host.isCurrentStart(generation) || !this.host.isActiveHost(ctx.sessionManager)) {
+        return undefined;
+      }
     }
     const spaceIndex = event.text.indexOf(" ");
     const commandName = spaceIndex === -1 ? event.text.slice(1) : event.text.slice(1, spaceIndex);
     const args = spaceIndex === -1 ? "" : event.text.slice(spaceIndex + 1);
-    await this.ensureHydrated(ctx);
-    if (
-      !this.host.isCurrentStart(current.generation) ||
-      !this.host.isActiveHost(ctx.sessionManager)
-    ) {
-      return undefined;
-    }
     const transformed = await this.host.transformPromptCommand(
       commandName,
       args,
       ctx,
       event.images,
     );
-    return this.host.isCurrentStart(current.generation) &&
-      this.host.isActiveHost(ctx.sessionManager)
+    return this.host.isCurrentStart(generation) && this.host.isActiveHost(ctx.sessionManager)
       ? transformed
       : undefined;
   }

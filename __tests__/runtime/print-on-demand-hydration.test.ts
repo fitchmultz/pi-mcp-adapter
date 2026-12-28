@@ -662,6 +662,43 @@ describe("print-mode on-demand catalog hydration", () => {
     }
   }, 20_000);
 
+  it("executes a known MCP prompt immediately after an unknown MCP prompt hydrates in print mode", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true });
+    const h = await openPrintSession(workspace, { fixtureModel: true });
+    try {
+      await h.session.prompt("/mcp__demo__unknown x");
+      expect(h.session.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "fixture response" }],
+      });
+
+      const assistantCountBefore = h.session.messages.filter(
+        (message) => message.role === "assistant",
+      ).length;
+      await h.session.prompt("/mcp__demo__brief second");
+      const assistantMessages = h.session.messages.filter(
+        (message) => message.role === "assistant",
+      );
+      expect(assistantMessages).toHaveLength(assistantCountBefore + 1);
+      expect(assistantMessages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "fixture response" }],
+      });
+      expect(h.session.messages).toContainEqual(
+        expect.objectContaining({
+          role: "user",
+          content: [{ type: "text", text: "Give me the brief on second for today." }],
+        }),
+      );
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(
+        false,
+      );
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
   it("handles a recognized MCP prompt with missing required args without sending raw text", async () => {
     const workspace = await createPrintWorkspace({ prompts: true });
     const h = await openPrintSession(workspace, { fixtureModel: true });
