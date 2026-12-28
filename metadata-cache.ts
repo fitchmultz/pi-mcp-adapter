@@ -653,7 +653,6 @@ function serverHashIdentity(definition: ServerEntry) {
     args: definition.args,
     socket: resolveConfigPath(definition.socket),
     env: interpolateEnvRecord(definition.env),
-    cwd: resolveConfigPath(definition.cwd),
     url: resolveServerUrl(definition),
     headers: interpolateEnvRecord(definition.headers),
     auth: definition.auth,
