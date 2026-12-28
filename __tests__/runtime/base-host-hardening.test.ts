@@ -116,6 +116,14 @@ describe("MCP host ownership", () => {
     );
     expect(second.spies.getFlag).toHaveBeenCalledWith("mcp-config");
     expect(third.spies.getFlag).not.toHaveBeenCalled();
+
+    // First prompt on the losing adapter must stay inert and never read mcp-config or start.
+    const beforeStart = await third.handlers.emitBeforeAgentStart({
+      sessionManager: sharedCtx.context.sessionManager,
+    });
+    expect(beforeStart.messages).toEqual([]);
+    expect(beforeStart.systemPromptOptions.sections).toEqual({});
+    expect(third.spies.getFlag).not.toHaveBeenCalled();
   });
 
   it("stops publishing both status channels when the owner stops", async () => {

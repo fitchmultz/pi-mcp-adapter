@@ -168,6 +168,23 @@ export class McpHostRuntime implements McpAdapterHost {
     return true;
   }
 
+  private retireDuplicate(): void {
+    this.disposed = true;
+    this.releaseClaim?.();
+    this.releaseClaim = undefined;
+  }
+
+  isActiveHost(sessionManager?: ExtensionContext["sessionManager"]): boolean {
+    if (this.disposed) {
+      return false;
+    }
+    if (sessionManager !== undefined && !this.claimHost(sessionManager)) {
+      this.retireDuplicate();
+      return false;
+    }
+    return true;
+  }
+
   install(): void {
     if (!this.claimHost()) {
       return;
@@ -186,6 +203,9 @@ export class McpHostRuntime implements McpAdapterHost {
       return;
     }
     this.pi.registerToolRenderer((toolName, next) => {
+      if (this.disposed) {
+        return next();
+      }
       const resolved = next();
       if (resolved !== undefined) {
         return resolved;
@@ -217,6 +237,13 @@ export class McpHostRuntime implements McpAdapterHost {
       execute: async (...args) => {
         const [id, params, signal, onUpdate, rawCtx] = args;
         throwIfAborted(signal);
+        if (!this.isActiveHost(rawCtx.sessionManager)) {
+          return {
+            content: [{ type: "text", text: "Duplicate MCP adapter instance is inactive." }],
+            details: { error: "inactive_duplicate" },
+            isError: true,
+          };
+        }
         const ctx = withResolvedExecutionCwd(this.pi, rawCtx);
         const { executeGateway } = await abortable(import("./host-gateway.ts"), signal);
         const result = await executeGateway(this.pi, this, this.options, [
@@ -278,6 +305,9 @@ export class McpHostRuntime implements McpAdapterHost {
       return;
     }
     pi.on("working_session_save", (event, ctx) => {
+      if (!this.isActiveHost(ctx.sessionManager)) {
+        return { blockers: [] };
+      }
       const services = this.services;
       services?.workingSession.saveToolOwners(
         event,
@@ -352,9 +382,7 @@ export class McpHostRuntime implements McpAdapterHost {
   private registerEvents(): void {
     this.pi.on("session_start", (event, ctx) => {
       if (!this.claimHost(ctx.sessionManager)) {
-        this.disposed = true;
-        this.releaseClaim?.();
-        this.releaseClaim = undefined;
+        this.retireDuplicate();
         return;
       }
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
@@ -366,6 +394,9 @@ export class McpHostRuntime implements McpAdapterHost {
       return this.trackSessionStart(this.startSession(resolvedCtx, false, event));
     });
     this.pi.on("resources_discover", async (_event, ctx) => {
+      if (!this.isActiveHost(ctx.sessionManager)) {
+        return;
+      }
       const resolvedCtx = this.resolveContextCwd(ctx);
       const { services } = await this.ensureModulesAndServices();
       const tracker = await services.loadSkillsTracker();
@@ -382,6 +413,9 @@ export class McpHostRuntime implements McpAdapterHost {
     });
     // Pi restores the target branch's recorded loadout before session_tree.
     this.pi.on("session_tree", (_event, ctx) => {
+      if (!this.isActiveHost(ctx.sessionManager)) {
+        return;
+      }
       this.sessionManager = ctx.sessionManager;
       const services = this.services;
       services?.workingSession.restoreBranch(ctx, {
@@ -393,6 +427,9 @@ export class McpHostRuntime implements McpAdapterHost {
       this.activateCatalogDiscovery();
     });
     this.pi.on("model_select", () => {
+      if (this.disposed) {
+        return;
+      }
       if (this.services?.session.hasCatalog === true && !this.directToolsFrozen) {
         this.syncToolSurface();
       } else if (this.state && this.directToolsFrozen) {
@@ -400,6 +437,10 @@ export class McpHostRuntime implements McpAdapterHost {
       }
     });
     this.pi.on("before_agent_start", async (event, ctx) => {
+      if (!this.isActiveHost(ctx.sessionManager)) {
+        return;
+      }
+      this.sessionManager ??= ctx.sessionManager;
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       await this.ensureBeforeAgentSession(ctx);
       await this.syncDiskCatalog();
@@ -427,10 +468,18 @@ export class McpHostRuntime implements McpAdapterHost {
       return event.messageType === "user" ? this.consumeUiContext() : undefined;
     });
     if (!this.programmaticConfig) {
-      this.pi.on("mcp_servers_change", (_event, ctx) => this.handleMcpServersChange(ctx));
+      this.pi.on("mcp_servers_change", (_event, ctx) => {
+        if (!this.isActiveHost(ctx.sessionManager)) {
+          return;
+        }
+        return this.handleMcpServersChange(ctx);
+      });
     }
     this.registerWorkingSessionHook();
     this.pi.on("tool_call", async (event, ctx) => {
+      if (!this.isActiveHost(ctx.sessionManager)) {
+        return;
+      }
       if (event.toolName === "tool_search" || event.toolName === "codemode") {
         const owner = this.owner;
         await this.syncDiskCatalog();
@@ -440,6 +489,9 @@ export class McpHostRuntime implements McpAdapterHost {
       }
     });
     this.pi.on("tool_result", (event) => {
+      if (this.disposed) {
+        return;
+      }
       const services = this.services;
       if (!services) {
         return;
@@ -452,7 +504,12 @@ export class McpHostRuntime implements McpAdapterHost {
         startupCache: services.session.startupCache,
       });
     });
-    this.pi.on("session_shutdown", (event, ctx) => this.shutdown(event, ctx));
+    this.pi.on("session_shutdown", (event, ctx) => {
+      if (this.disposed) {
+        return;
+      }
+      return this.shutdown(event, ctx);
+    });
   }
 
   private async consumeUiContext() {

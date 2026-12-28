@@ -111,6 +111,9 @@ export class McpHostCommands {
   }
 
   private async complete(prefix: string): Promise<AutocompleteItem[] | null> {
+    if (this.host.isActiveHost?.() === false) {
+      return null;
+    }
     const normalized = prefix.trimStart();
     const match = normalized.match(/^(\S+)\s+(.*)$/);
     if (!match) {
@@ -144,6 +147,9 @@ export class McpHostCommands {
   }
 
   private async completeAuth(prefix: string): Promise<AutocompleteItem[] | null> {
+    if (this.host.isActiveHost?.() === false) {
+      return null;
+    }
     const config = this.host.state?.config ?? this.host.config;
     const [{ authEligibility }, { resolveServerUrl }] = await Promise.all([
       import("./mcp-auth-commands.ts"),
@@ -181,6 +187,9 @@ export class McpHostCommands {
   }
 
   private async execute(args: string, original: ExtensionCommandContext): Promise<void> {
+    if (this.host.isActiveHost?.(original.sessionManager) === false) {
+      return;
+    }
     const owner = this.host.owner;
     const resolvedCtx = withResolvedExecutionCwd(this.pi, original);
     const [{ createOwnedUi }, commands, { nativePiConfigOptions }] = await Promise.all([
@@ -481,6 +490,9 @@ export class McpHostCommands {
   }
 
   private async authenticate(args: string, original: ExtensionCommandContext): Promise<void> {
+    if (this.host.isActiveHost?.(original.sessionManager) === false) {
+      return;
+    }
     const serverName = args.trim();
     if (serverName.length === 0 && !original.hasUI) {
       return;
