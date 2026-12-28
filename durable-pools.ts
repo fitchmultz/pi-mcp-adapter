@@ -628,6 +628,9 @@ export async function connectDurablePool(
     }
     throw createStaleGenerationError();
   }
+  if (connection.status === "connected" && pool.definition.lifecycle === "lazy-keep-alive") {
+    pool.lifecycle.markKeepAlive(serverName, pool.definition);
+  }
   return connection;
 }
 
@@ -643,9 +646,6 @@ export async function ensureDurablePoolConnection(input: {
   const { pool, serverName, signal, gen } = input;
   const existing = pool.manager.getConnection(serverName);
   if (existing?.status === "connected") {
-    if (pool.definition.lifecycle === "lazy-keep-alive") {
-      pool.lifecycle.markKeepAlive(serverName, pool.definition);
-    }
     return undefined;
   }
   try {
@@ -655,9 +655,6 @@ export async function ensureDurablePoolConnection(input: {
     throwIfAborted(signal);
     if (connection.status !== "connected") {
       return formatDurableConnectionError(serverName, connection.status, input.includeGatewayTool);
-    }
-    if (pool.definition.lifecycle === "lazy-keep-alive") {
-      pool.lifecycle.markKeepAlive(serverName, pool.definition);
     }
     return undefined;
   } catch (error) {

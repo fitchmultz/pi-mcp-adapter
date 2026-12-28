@@ -22,6 +22,7 @@ import {
   type Registry,
 } from "@earendil-works/pi-durable";
 import { namespacesOf } from "@earendil-works/pi-durable/codemode";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { asObjectRecord } from "../../mcp-output-values.ts";
 import * as metadataCache from "../../metadata-cache.ts";
 import { DurableScopedPoolStore } from "../../durable-pools.ts";
@@ -720,6 +721,48 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(count).toBe(1);
     await adapter.refresh();
     expect(count).toBe(2);
+  });
+
+  it("reconnects a lazy-keep-alive stdio server after discovery connects it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const dir = await makeTempDir("durable-lazy-keepalive-");
+    const adapter = trackAdapter({
+      cwd: dir,
+      config: {
+        mcpServers: {
+          srv: {
+            command: process.execPath,
+            args: [OUTPUT_SCHEMA_SERVER],
+            lifecycle: "lazy-keep-alive",
+          },
+        },
+      },
+    });
+    await adapter.start();
+    const api = makeToolApi({ id: "local", cwd: dir });
+    const described = await findTool(adapter.extension, "mcp").execute(
+      { action: "describe", tool: "draft2020-valid" },
+      api,
+      {},
+    );
+    expect(described.isError).not.toBe(true);
+    const first = adapter.manager.getConnection("srv");
+    assert.ok(first, "expected discovery connection");
+    assert.ok(first.transport instanceof StdioClientTransport, "expected a stdio server");
+    const pid = first.transport.pid;
+    assert.ok(pid !== null, "expected a spawned server process");
+
+    process.kill(pid, "SIGTERM");
+    await vi.waitFor(() => expect(first.status).toBe("closed"), { timeout: 5000 });
+    await vi.advanceTimersByTimeAsync(30_001);
+    await vi.waitFor(
+      () => {
+        const current = adapter.manager.getConnection("srv");
+        expect(current?.status).toBe("connected");
+        expect(current).not.toBe(first);
+      },
+      { timeout: 5000 },
+    );
   });
 
   it.each(["https://${DURABLE_MISSING}/mcp", "bad url"])(
