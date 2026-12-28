@@ -471,6 +471,9 @@ class ConnectionSetup {
       for (;;) {
         const result = await this.tryConnect(transport);
         if (result.kind === "connected") {
+          if (result.connection.status === "closed") {
+            throw new Error(`MCP connection for ${this.options.name} was closed while connecting`);
+          }
           return result.connection;
         }
         transport = result.transport;

@@ -115,6 +115,17 @@ describe("McpServerManager stderr capture", () => {
     expect(error.cause.message).toContain("Connection closed");
   });
 
+  it("records stderr when a stdio server exits during catalog discovery before publication", async () => {
+    const instance = manager();
+    const error = await connectionFailure(
+      instance.connect("discovery", stdio("crash-during-discovery")),
+    );
+    expect(error.message).toContain("closed while connecting");
+    expect(error.message).toContain("FATAL: discovery crash");
+    expect(instance.getStderrTail("discovery")).toContain("FATAL: discovery crash");
+    expect(instance.getConnection("discovery")).toBeUndefined();
+  });
+
   it("retains a bounded, sanitized stderr tail on live stdio connections and detaches on close", async () => {
     const observed = observeNativeConnections();
     const instance = manager();
