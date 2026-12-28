@@ -294,7 +294,7 @@ export class PrintDeferredController {
     const staged = this.stage(ctx, resolved, current.generation);
     if (!this.canDefer(ctx, resolved.config)) {
       await this.ensureHydrated(ctx);
-      return false;
+      return true;
     }
     this.activatePrintDiscoveryTools(staged);
     return true;
