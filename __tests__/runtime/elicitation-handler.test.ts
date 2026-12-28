@@ -730,6 +730,8 @@ describe("MCP elicitation", () => {
     const { ui, frames } = createRenderedSelectorUi([
       "Show full details",
       "Next page",
+      "Next page",
+      "Next page",
       "Back",
       "Open",
     ]);
@@ -751,25 +753,35 @@ describe("MCP elicitation", () => {
     );
 
     expect(result).toEqual({ action: "accept" });
-    expect(frames).toHaveLength(4);
+    expect(frames).toHaveLength(6);
     const main = frames[0];
     const pagerFirst = frames[1];
     const pagerSecond = frames[2];
+    const pagerThird = frames[3];
+    const pagerFourth = frames[4];
     assert.ok(main !== undefined);
     assert.ok(pagerFirst !== undefined);
     assert.ok(pagerSecond !== undefined);
+    assert.ok(pagerThird !== undefined);
+    assert.ok(pagerFourth !== undefined);
     expect(main.title).toContain("Server: payments");
     expect(main.title).toContain("authorize.example.com");
     expect(main.actions).toEqual(["Open", "Show full details", "Decline"]);
     expect(pagerFirst.title).toContain("Full details (Page 1 of ");
     expect(pagerFirst.title).toContain("Server: payments");
     expect(pagerFirst.title).toContain("Host: authorize.example.com");
-    expect(pagerFirst.title).toContain("Full URL:");
+    expect(pagerFirst.title.split("\n").at(-1)).toBe("Server: payments");
     expect(pagerFirst.actions).toEqual(["Next page", "Back"]);
     expect(pagerSecond.title).toContain("Full details (Page 2 of ");
-    expect(pagerSecond.title).toContain("https://authorize.example.com/callback?");
+    expect(pagerSecond.title.split("\n").at(-1)).toBe("Host: authorize.example.com");
     expect(pagerSecond.actions).toEqual(["Previous page", "Next page", "Back"]);
-    expect(frames[3]?.actions).toEqual(["Open", "Show full details", "Decline"]);
+    expect(pagerThird.title).toContain("Full details (Page 3 of ");
+    expect(pagerThird.title.split("\n").at(-1)).toBe("Full URL:");
+    expect(pagerThird.actions).toEqual(["Previous page", "Next page", "Back"]);
+    expect(pagerFourth.title).toContain("Full details (Page 4 of ");
+    expect(pagerFourth.title).toContain("https://authorize.example.com/callback?");
+    expect(pagerFourth.actions).toEqual(["Previous page", "Next page", "Back"]);
+    expect(frames[5]?.actions).toEqual(["Open", "Show full details", "Decline"]);
     for (const frame of frames) {
       expectFitsFullscreen(frame, 16);
     }
@@ -807,6 +819,60 @@ describe("MCP elicitation", () => {
     expect(failed.title).toContain("authorize.example.com");
     expect(failed.actions).toEqual(["Retry", "Show full details", "Cancel"]);
     expect(failed.lines.join("\n")).toContain("Could not open browser");
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 16);
+    }
+  });
+
+  it("fits long URL identity and pager headers while keeping full details in the body", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const serverName = "payments-production-us-east-very-long-name";
+    const host = "authorize-with-a-very-long-hostname.example.com";
+    const url = `https://${host}/callback?${"x".repeat(1450)}`;
+    const { ui, frames } = createRenderedSelectorUi([
+      "Open",
+      "Show full details",
+      "Next page",
+      "Back",
+      "Cancel",
+    ]);
+
+    const result = await handleElicitationRequest(
+      {
+        serverName,
+        ui,
+        allowUrl: true,
+        openBrowser: () => Promise.reject(new Error("browser launch failed")),
+      },
+      request({
+        mode: "url",
+        message: "Authorize the payment provider",
+        elicitationId: "payment-long-identity-16",
+        url,
+      }),
+    );
+
+    expect(result).toEqual({ action: "cancel" });
+    expect(frames).toHaveLength(5);
+    const main = frames[0];
+    const failed = frames[1];
+    const pagerFirst = frames[2];
+    const pagerSecond = frames[3];
+    assert.ok(main !== undefined);
+    assert.ok(failed !== undefined);
+    assert.ok(pagerFirst !== undefined);
+    assert.ok(pagerSecond !== undefined);
+    expect(main.title.split("\n")).toHaveLength(1);
+    expect(main.title.endsWith("…")).toBe(true);
+    expect(main.title).toContain("Server: payments-production-us-east");
+    expect(failed.title).toContain("Could not open browser");
+    expect(failed.title.split("\n")[0]?.endsWith("…")).toBe(true);
+    expect(failed.actions).toEqual(["Retry", "Show full details", "Cancel"]);
+    expect(pagerFirst.title.split("\n")[0]?.endsWith("…")).toBe(true);
+    expect(pagerFirst.title.split("\n").at(-1)).toBe(`Server: ${serverName}`);
+    expect(pagerSecond.title.split("\n").at(-1)).toBe(`Host: ${host}`);
+    expect(frames[4]?.actions).toEqual(["Retry", "Show full details", "Cancel"]);
     for (const frame of frames) {
       expectFitsFullscreen(frame, 16);
     }
@@ -858,7 +924,7 @@ describe("MCP elicitation", () => {
     onTestFinished(setTerminalSize({ columns: 80, rows: 14 }));
     const longValue = "界".repeat(320);
     const { ui, frames } = createRenderedSelectorUi(
-      ["Continue", "Review fields", undefined, "Submit"],
+      ["Continue", "Review fields", "Next page", undefined, "Submit"],
       [longValue],
     );
 
@@ -876,13 +942,18 @@ describe("MCP elicitation", () => {
     );
 
     expect(result).toEqual({ action: "accept", content: { note: longValue } });
-    expect(frames).toHaveLength(4);
+    expect(frames).toHaveLength(5);
     const pager = frames[2];
+    const pagerField = frames[3];
     assert.ok(pager !== undefined);
+    assert.ok(pagerField !== undefined);
     expect(pager.title).toContain("Review fields (Page 1 of ");
-    expect(pager.title).toContain("界");
+    expect(pager.title.split("\n").at(-1)).toBe("Server: demo");
     expect(pager.actions).toEqual(["Next page", "Back"]);
-    expect(frames[3]?.actions).toEqual(["Submit", "Edit", "Review fields", "Decline"]);
+    expect(pagerField.title).toContain("Review fields (Page 2 of ");
+    expect(pagerField.title).toContain("界");
+    expect(pagerField.actions).toEqual(["Previous page", "Next page", "Back"]);
+    expect(frames[4]?.actions).toEqual(["Submit", "Edit", "Review fields", "Decline"]);
   });
 
   it("returns from Review message on Escape without cancelling consent", async () => {
@@ -937,7 +1008,7 @@ describe("MCP elicitation", () => {
     expect(pager.title).toContain("Full details (Page 1 of ");
     expect(pager.title).toContain("Server: payments");
     expect(pager.title).toContain("Host: authorize.example.com");
-    expect(pager.title).toContain("Full URL:");
+    expect(pager.title.split("\n").at(-1)).toBe("Server: payments");
     expect(pager.actions).toEqual(["Next page", "Back"]);
     expect(frames[2]?.actions).toEqual(["Open", "Show full details", "Decline"]);
   });

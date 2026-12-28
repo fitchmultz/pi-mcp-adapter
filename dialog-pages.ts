@@ -122,6 +122,68 @@ export async function wrapDialogText(text: string): Promise<string[]> {
   return wrapRows(body, Math.max(1, columns - 2));
 }
 
+function normalizeDialogLine(text: string): string {
+  return sanitizeTerminalDisplayText(text.replace(/\r\n?/g, "\n")).replace(/\s+/g, " ").trim();
+}
+
+export async function fitDialogLine(text: string): Promise<string> {
+  const single = normalizeDialogLine(text);
+  if ((await wrapDialogText(single)).length <= 1) {
+    return single;
+  }
+  let characters = Array.from(single);
+  while (characters.length > 0) {
+    characters = characters.slice(0, -1);
+    const candidate = `${characters.join("")}…`;
+    if ((await wrapDialogText(candidate)).length <= 1) {
+      return candidate;
+    }
+  }
+  return "…";
+}
+
+async function fitLineWidth(text: string, width: number): Promise<string> {
+  if (width <= 0) {
+    return "";
+  }
+  const single = normalizeDialogLine(text);
+  if ((await wrapRows(single, width)).length <= 1) {
+    return single;
+  }
+  let characters = Array.from(single).slice(0, width);
+  while (characters.length > 0) {
+    characters = characters.slice(0, -1);
+    const candidate = `${characters.join("")}…`;
+    if ((await wrapRows(candidate, width)).length <= 1) {
+      return candidate;
+    }
+  }
+  return "…";
+}
+
+export async function fitDialogPair(
+  left: string,
+  separator: string,
+  right: string,
+): Promise<string> {
+  const combined = `${left}${separator}${right}`;
+  if ((await wrapDialogText(combined)).length <= 1) {
+    return combined;
+  }
+  const { columns } = terminalSize();
+  const limit = Math.max(1, columns - 2);
+  const gap = Array.from(separator).length;
+  const budget = Math.max(1, limit - gap);
+  const leftCount = Array.from(left).length;
+  const rightCount = Array.from(right).length;
+  const rightWidth = Math.min(rightCount, Math.ceil(budget / 2));
+  const leftWidth = Math.min(leftCount, Math.max(0, budget - rightWidth));
+  const rightRemaining = Math.max(0, budget - leftWidth);
+  const fittedLeft = await fitLineWidth(left, leftWidth);
+  const fittedRight = await fitLineWidth(right, Math.min(rightCount, rightRemaining));
+  return `${fittedLeft}${separator}${fittedRight}`;
+}
+
 export async function dialogBodyRows(
   headerLines: readonly string[],
   actions: readonly string[],
@@ -131,11 +193,16 @@ export async function dialogBodyRows(
   return Math.max(1, rows - FULLSCREEN_HOST_CHROME_ROWS - (height - 1));
 }
 
+type HeaderLines = (
+  pageIndex: number,
+  pageCount: number,
+) => readonly string[] | Promise<readonly string[]>;
+
 export interface PaginateDialogOptions {
-  headerLines: (pageIndex: number, pageCount: number) => readonly string[];
+  headerLines: HeaderLines;
   suffixLines?: (pageIndex: number, pageCount: number) => readonly string[];
   actions: (pageIndex: number, pageCount: number) => readonly string[];
-  compactHeaderLines?: (pageIndex: number, pageCount: number) => readonly string[];
+  compactHeaderLines?: HeaderLines;
 }
 
 export interface PaginatedDialog {
@@ -173,18 +240,23 @@ export async function paginateDialogRows(
 ): Promise<PaginatedDialog> {
   const { columns, rows: terminalRows } = terminalSize();
   const rows = await wrapDialogText(text);
-  const titleFor = (compact: boolean, pageIndex: number, pageCount: number, body: string): string =>
-    compact
-      ? [
-          ...(options.compactHeaderLines?.(pageIndex, pageCount) ??
-            options.headerLines(pageIndex, pageCount)),
-          body,
-        ].join("\n")
-      : [
-          ...options.headerLines(pageIndex, pageCount),
-          body,
-          ...(options.suffixLines?.(pageIndex, pageCount) ?? []),
-        ].join("\n");
+  const titleFor = async (
+    compact: boolean,
+    pageIndex: number,
+    pageCount: number,
+    body: string,
+  ): Promise<string> => {
+    if (compact) {
+      const header = await (options.compactHeaderLines?.(pageIndex, pageCount) ??
+        options.headerLines(pageIndex, pageCount));
+      return [...header, body].join("\n");
+    }
+    return [
+      ...(await options.headerLines(pageIndex, pageCount)),
+      body,
+      ...(options.suffixLines?.(pageIndex, pageCount) ?? []),
+    ].join("\n");
+  };
   let compact = false;
   let pageCount = 1;
   while (true) {
@@ -192,7 +264,7 @@ export async function paginateDialogRows(
     let fixedRows = 0;
     for (const pageIndex of pageIndexes) {
       const height = await selectorRows(
-        titleFor(compact, pageIndex, pageCount, "x"),
+        await titleFor(compact, pageIndex, pageCount, "x"),
         options.actions(pageIndex, pageCount),
         columns,
       );
@@ -208,7 +280,9 @@ export async function paginateDialogRows(
       const pages = rows.length === 0 ? [""] : rows;
       const actualPageCount = pages.length;
       return {
-        titles: pages.map((page, pageIndex) => titleFor(compact, pageIndex, actualPageCount, page)),
+        titles: await Promise.all(
+          pages.map((page, pageIndex) => titleFor(compact, pageIndex, actualPageCount, page)),
+        ),
         actions: pages.map((_, pageIndex) => options.actions(pageIndex, actualPageCount).slice()),
         pageCount: actualPageCount,
         fits: false,
@@ -222,7 +296,9 @@ export async function paginateDialogRows(
       }
       const actualPageCount = pages.length;
       return {
-        titles: pages.map((page, pageIndex) => titleFor(compact, pageIndex, actualPageCount, page)),
+        titles: await Promise.all(
+          pages.map((page, pageIndex) => titleFor(compact, pageIndex, actualPageCount, page)),
+        ),
         actions: pages.map((_, pageIndex) => options.actions(pageIndex, actualPageCount).slice()),
         pageCount: actualPageCount,
         fits: true,

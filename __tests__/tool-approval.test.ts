@@ -429,7 +429,10 @@ describe("tool approval", () => {
         const pageCall = select.mock.calls[1];
         expect(pageCall?.[0]).toContain("All arguments (page 1/");
         expect(pageCall?.[1]).toEqual(["Next page", "Back"]);
-        const pageLines = (pageCall?.[0] ?? "").split("):\n")[1]?.split("\n") ?? [];
+        const pageText = pageCall?.[0] ?? "";
+        const pageLines = pageText.includes("):\n")
+          ? (pageText.split("):\n")[1]?.split("\n") ?? [])
+          : pageText.split("\n").slice(1);
         expect(pageLines.length).toBeGreaterThanOrEqual(minPageLines);
         for (const line of pageLines) {
           expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 2);
@@ -556,7 +559,7 @@ describe("tool approval", () => {
       "Show full arguments",
       "Deny",
     ]);
-    expect(frames[0]?.title).toContain("MCP: demo wants to run search-records");
+    expect(frames[0]?.title).toBe("Server: demo - Tool: search-records");
     expect(frames[1]?.title).toContain("All arguments (page 1/");
     expect(frames[1]?.title).toContain("MCP: demo wants to run search-records");
     expect(frames[1]?.actions).toEqual(["Next page", "Back"]);
@@ -568,14 +571,27 @@ describe("tool approval", () => {
   it("keeps server and tool identity in compact approval titles and argument pages", async () => {
     const restore = setTerminalSize({ columns: 80, rows: 16 });
     onTestFinished(restore);
-    const longTool = `search-records-${"x".repeat(45)}`;
+    const longTool = `search-records-${"x".repeat(65)}`;
     const longMeta = { ...tool, originalName: longTool };
     const { state, select } = await createState({ approveTools: true });
     select.mockReset();
-    select
-      .mockResolvedValueOnce("Show full arguments")
-      .mockResolvedValueOnce("Back")
-      .mockResolvedValueOnce("Deny");
+    let inspected = false;
+    select.mockImplementation(async (_title, options) => {
+      if (!inspected && options.includes("Show full arguments")) {
+        inspected = true;
+        return "Show full arguments";
+      }
+      if (options.includes("Next page")) {
+        return "Next page";
+      }
+      if (options.includes("Back")) {
+        return "Back";
+      }
+      if (options.includes("Deny")) {
+        return "Deny";
+      }
+      return;
+    });
 
     const result = await ensureToolCallApproved(state, {
       serverName: "demo",
@@ -584,14 +600,34 @@ describe("tool approval", () => {
     });
 
     expect(result).toEqual({ ok: false, reason: "denied" });
-    expect(select).toHaveBeenCalledTimes(3);
-    const mainCall = select.mock.calls[0];
-    expect(mainCall?.[0]).toBe(`MCP: demo / ${longTool}`);
+    const calls = select.mock.calls;
+    const mainCall = calls[0];
+    const mainTitle = mainCall?.[0] ?? "";
+    expect(mainTitle).not.toContain("MCP tool approval");
+    expect(mainTitle.startsWith("Server: demo - Tool: search-records-")).toBe(true);
+    expect(mainTitle).toContain("Server: demo");
+    expect(mainTitle).toContain("Tool: search-records-");
+    expect(mainTitle.endsWith("…")).toBe(true);
+    expect(mainTitle.split("\n")).toHaveLength(1);
     expect(mainCall?.[1]).toContain("Show full arguments");
-    const detailCall = select.mock.calls[1];
-    expect(detailCall?.[0]).toContain(`MCP: demo wants to run ${longTool}`);
-    expect(detailCall?.[0]).toContain("All arguments (page 1/");
-    expect(detailCall?.[1]).toEqual(["Next page", "Back"]);
+    const detailPages = calls.slice(1, -1).map(([detailTitle]) => detailTitle);
+    expect(detailPages.length).toBeGreaterThan(1);
+    expect(detailPages[0]?.split("\n")[0]).toContain("All arguments (page 1/");
+    expect(detailPages[0]?.split("\n")[0]?.endsWith("…")).toBe(true);
+    for (const page of detailPages) {
+      expect(page.split("\n")[0]?.endsWith("…")).toBe(true);
+    }
+    const bodyLines = detailPages.map((page) => page.split("\n").at(-1) ?? "");
+    expect(bodyLines[0]).toBe("Server: demo");
+    const toolIndex = bodyLines.indexOf("Tool:");
+    expect(toolIndex).toBeGreaterThanOrEqual(0);
+    expect(
+      bodyLines
+        .slice(toolIndex + 1)
+        .join("")
+        .startsWith(longTool),
+    ).toBe(true);
+    expect(calls.at(-1)?.[1]).toContain("Deny");
   });
 
   it("maps dialog dismissal to a dismissed result", async () => {

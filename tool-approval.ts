@@ -4,6 +4,8 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   dialogBodyRows,
   dialogFits,
+  fitDialogLine,
+  fitDialogPair,
   paginateDialogRows,
   pagerDialogActions,
   wrapDialogText,
@@ -114,17 +116,24 @@ function approvalPreviewArgs(
 async function inspectApprovalArgs(
   ui: NonNullable<ToolApprovalState["ui"]>,
   title: string,
+  serverName: string,
+  toolName: string,
   rows: readonly string[],
   ownedSignal: AbortSignal | undefined,
 ): Promise<void> {
-  const paged = await paginateDialogRows(rows.join("\n"), {
+  const body = [
+    `Server: ${sanitizeTerminalText(serverName)}`,
+    `Tool: ${sanitizeTerminalText(toolName)}`,
+    ...rows,
+  ].join("\n");
+  const paged = await paginateDialogRows(body, {
     headerLines: (pageIndex, pageCount) => [
       title,
       "",
       `All arguments${pageCount > 1 ? ` (page ${pageIndex + 1}/${pageCount})` : ""}:`,
     ],
-    compactHeaderLines: (pageIndex, pageCount) => [
-      `${title} - All arguments (page ${pageIndex + 1}/${pageCount}):`,
+    compactHeaderLines: async (pageIndex, pageCount) => [
+      await fitDialogLine(`All arguments (page ${pageIndex + 1}/${pageCount}): ${title}`),
     ],
     actions: pagerDialogActions,
   });
@@ -202,7 +211,11 @@ async function promptToolApproval(input: {
     return { ok: false, reason: "approval_required_headless" };
   }
   const title = `MCP: ${sanitizeTerminalText(serverName)} wants to run ${sanitizeTerminalText(toolMeta.originalName)}`;
-  const compactTitle = `MCP: ${sanitizeTerminalText(serverName)} / ${sanitizeTerminalText(toolMeta.originalName)}`;
+  const compactTitle = await fitDialogPair(
+    `Server: ${sanitizeTerminalText(serverName)}`,
+    " - ",
+    `Tool: ${sanitizeTerminalText(toolMeta.originalName)}`,
+  );
   const headerLines = [title, "", "Arguments:"];
   const rows = await wrapDialogText(JSON.stringify(approvalPreviewArgs(toolMeta, args), null, 2));
   ownedSignal?.throwIfAborted();
@@ -220,7 +233,7 @@ async function promptToolApproval(input: {
     previewLines = (await dialogFits(paddedTitle, actions)) ? paddedPreview : [];
   }
   let selectTitle =
-    previewLines.length === 0 ? title : `${title}\n\nArguments:\n${previewLines.join("\n")}`;
+    previewLines.length === 0 ? compactTitle : `${title}\n\nArguments:\n${previewLines.join("\n")}`;
   if (!(await dialogFits(selectTitle, actions))) {
     selectTitle = compactTitle;
   }
@@ -230,7 +243,14 @@ async function promptToolApproval(input: {
       ownedSignal,
     );
     if (decision === "Show full arguments") {
-      await inspectApprovalArgs(state.ui, title, rows, ownedSignal);
+      await inspectApprovalArgs(
+        state.ui,
+        title,
+        serverName,
+        toolMeta.originalName,
+        rows,
+        ownedSignal,
+      );
       continue;
     }
     if (decision === "Allow once") {

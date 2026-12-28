@@ -11,6 +11,8 @@ import {
 import {
   compactHeaderLine,
   dialogFits,
+  fitDialogLine,
+  fitDialogPair,
   paginateDialogRows,
   pagerDialogActions,
   type PaginatedDialog,
@@ -91,8 +93,8 @@ async function selectCompactPager(
 ): Promise<"back" | "cancel"> {
   const contextSuffix =
     options.context !== undefined && options.context !== "" ? ` - ${options.context}` : "";
-  const header = (pageIndex: number, pageCount: number) => [
-    `${label} (Page ${pageIndex + 1} of ${pageCount})${contextSuffix}`,
+  const header = async (pageIndex: number, pageCount: number) => [
+    await fitDialogLine(`${label} (Page ${pageIndex + 1} of ${pageCount})${contextSuffix}`),
   ];
   const paged = await paginateDialogRows(text, {
     headerLines: header,
@@ -122,11 +124,10 @@ async function selectCompactPager(
 async function selectCompactFormConsent(
   options: ElicitationHandlerOptions,
   message: string,
-  header: string,
 ): Promise<FormConsent> {
   const actions = ["Continue", "Review message", "Decline"];
   const conciseTitle = `MCP Input Request: ${sanitizeTerminalText(options.serverName)}`;
-  const title = (await dialogFits(header, actions)) ? header : conciseTitle;
+  const title = await fitDialogLine(conciseTitle);
   while (true) {
     const decision = await options.ui.select(title, actions);
     if (decision === undefined || options.signal?.aborted === true) {
@@ -139,9 +140,10 @@ async function selectCompactFormConsent(
       return "continue";
     }
     if (decision === "Review message") {
-      const pager = await selectCompactPager(options.ui, message, "Message", {
+      const serverLabel = `Server: ${sanitizeTerminalText(options.serverName)}`;
+      const pager = await selectCompactPager(options.ui, `${serverLabel}\n${message}`, "Message", {
         signal: options.signal,
-        context: `Server: ${sanitizeTerminalText(options.serverName)}`,
+        context: serverLabel,
       });
       if (pager === "cancel") {
         return "cancel";
@@ -172,8 +174,10 @@ async function selectFormConsent(
   const paged = await paginateDialogRows(params.message, {
     headerLines: () => headerLines,
     suffixLines: (pageIndex, pageCount) => ["", `(Page ${pageIndex + 1} of ${pageCount})`],
-    compactHeaderLines: (pageIndex, pageCount) => [
-      `${compactHeaderLine(headerLines)} (Page ${pageIndex + 1} of ${pageCount})`,
+    compactHeaderLines: async (pageIndex, pageCount) => [
+      await fitDialogLine(
+        `${compactHeaderLine(headerLines)} (Page ${pageIndex + 1} of ${pageCount})`,
+      ),
     ],
     actions: (pageIndex, pageCount) => [
       "Continue",
@@ -183,7 +187,7 @@ async function selectFormConsent(
     ],
   });
   if (!paged.fits) {
-    return selectCompactFormConsent(options, message, compactHeaderLine(headerLines));
+    return selectCompactFormConsent(options, message);
   }
   return await selectPagedFormConsent(options, paged);
 }
@@ -298,18 +302,23 @@ async function selectCompactReview(
 ): Promise<string | undefined> {
   const actions = ["Submit", ...(hasEditableFields ? ["Edit"] : []), "Review fields", "Decline"];
   const header = compactHeaderLine(headerLines);
-  const conciseTitle = `Review input: ${sanitizeTerminalText(options.serverName)}`;
-  const title = (await dialogFits(header, actions)) ? header : conciseTitle;
+  const title = await fitDialogLine(header);
   while (true) {
     const action = await options.ui.select(title, actions);
     if (action === undefined) {
       return undefined;
     }
     if (action === "Review fields") {
-      const pager = await selectCompactPager(options.ui, rows.join("\n"), "Review fields", {
-        signal: options.signal,
-        context: `Server: ${sanitizeTerminalText(options.serverName)}`,
-      });
+      const serverLabel = `Server: ${sanitizeTerminalText(options.serverName)}`;
+      const pager = await selectCompactPager(
+        options.ui,
+        [serverLabel, ...rows].join("\n"),
+        "Review fields",
+        {
+          signal: options.signal,
+          context: serverLabel,
+        },
+      );
       if (pager === "cancel") {
         return undefined;
       }
@@ -327,8 +336,10 @@ async function paginateReview(
   return paginateDialogRows(rows.join("\n"), {
     headerLines: () => headerLines,
     suffixLines: (pageIndex, pageCount) => ["", `(Page ${pageIndex + 1} of ${pageCount})`],
-    compactHeaderLines: (pageIndex, pageCount) => [
-      `${compactHeaderLine(headerLines)} (Page ${pageIndex + 1} of ${pageCount})`,
+    compactHeaderLines: async (pageIndex, pageCount) => [
+      await fitDialogLine(
+        `${compactHeaderLine(headerLines)} (Page ${pageIndex + 1} of ${pageCount})`,
+      ),
     ],
     actions: (pageIndex, pageCount) => [
       "Submit",
@@ -499,8 +510,10 @@ async function paginateUrlDialog(
   return paginateDialogRows(body, {
     headerLines: () => headerLines,
     suffixLines: (pageIndex, pageCount) => ["", `(Page ${pageIndex + 1} of ${pageCount})`],
-    compactHeaderLines: (pageIndex, pageCount) => [
-      `${compactHeaderLine(headerLines)} (Page ${pageIndex + 1} of ${pageCount})`,
+    compactHeaderLines: async (pageIndex, pageCount) => [
+      await fitDialogLine(
+        `${compactHeaderLine(headerLines)} (Page ${pageIndex + 1} of ${pageCount})`,
+      ),
     ],
     actions: (pageIndex, pageCount) => urlDialogActions(failure, pageIndex, pageCount),
   });
@@ -519,9 +532,11 @@ async function runCompactUrlDialog(
   params: ElicitRequestURLParams,
   initialFailure: string | undefined,
 ): Promise<UrlLoopOutcome> {
-  const header = compactHeaderLine(urlDialogHeaderLines(options, parsed));
-  const identity = `MCP: ${sanitizeTerminalText(options.serverName)} / ${parsed.host}`;
-  const serverContext = `Server: ${sanitizeTerminalText(options.serverName)} - Host: ${parsed.host}`;
+  const serverLabel = `Server: ${sanitizeTerminalText(options.serverName)}`;
+  const hostLabel = `Host: ${parsed.host}`;
+  const identity = await fitDialogPair(serverLabel, " - ", hostLabel);
+  const serverContext = `${serverLabel} - ${hostLabel}`;
+  const failureNotice = await fitDialogLine("Could not open browser");
   let failure = initialFailure;
   while (true) {
     const actions = [
@@ -529,17 +544,17 @@ async function runCompactUrlDialog(
       "Show full details",
       failure === undefined ? "Decline" : "Cancel",
     ];
-    const failureNotice = "Could not open browser";
-    let title = failure === undefined ? header : `${header}\n${failureNotice}`;
-    if (!(await dialogFits(title, actions))) {
-      title = failure === undefined ? identity : `${identity}\n${failureNotice}`;
-    }
+    const title = failure === undefined ? identity : `${identity}\n${failureNotice}`;
     const decision = await ui.select(title, actions);
     if (decision === undefined || options.signal?.aborted === true) {
       return { done: { action: "cancel" } };
     }
     if (decision === "Show full details") {
-      const detailLines = [`Full URL: ${sanitizeTerminalText(params.url)}`];
+      const detailLines = [
+        `Server: ${sanitizeTerminalText(options.serverName)}`,
+        `Host: ${parsed.host}`,
+        `Full URL: ${sanitizeTerminalText(params.url)}`,
+      ];
       if (failure !== undefined) {
         detailLines.push("Could not open browser:", failure);
       }
