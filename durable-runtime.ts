@@ -684,7 +684,16 @@ export class DurableMcpRuntime
       if (!def || isServerDisabled(def)) {
         return unavailableDurableListingServer(server);
       }
-      await this.connectAndSyncServer(server, env, context, signal, this.currentGeneration, false);
+      if (def.exposeResources !== false) {
+        await this.connectAndSyncServer(
+          server,
+          env,
+          context,
+          signal,
+          this.currentGeneration,
+          false,
+        );
+      }
     }
     await this.scopes.refreshListingCatalogs(scope, server, signal, "resources");
     return guardDurableListingResult(
@@ -707,16 +716,7 @@ export class DurableMcpRuntime
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<DurableToolExecutionResult> {
-    return this.scopes.withConnectedPool(server, env, context, signal, (pool) =>
-      this.discovery.invokeResourceRead({
-        manager: pool.manager,
-        server,
-        uri,
-        signal,
-        settings: pool.config.settings ?? this.config.settings,
-        outputDirectory: this.outputDirectory,
-      }),
-    );
+    return this.scopes.readResource(server, uri, env, context, signal, this.outputDirectory);
   }
 
   async listPrompts(

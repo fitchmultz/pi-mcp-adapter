@@ -990,6 +990,159 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(busyEvents.at(-1)).toBe(0);
   });
 
+  it("honors exposeResources: false across Durable tools, gateway, scoped configs, and cached metadata", async () => {
+    vi.stubEnv("PI_CODING_AGENT_DIR", await makeTempDir("durable-resource-cache-"));
+    let hiddenConnects = 0;
+    const hidden = await startHttpMcpServer({
+      serverLabel: "hidden",
+      onInitialize: async () => {
+        hiddenConnects += 1;
+      },
+    });
+    const open = await startHttpMcpServer({ serverLabel: "open" });
+    const dir = await makeTempDir("durable-resource-");
+    const scopedDir = await makeTempDir("durable-resource-scoped-");
+    const baseConfig = {
+      mcpServers: {
+        hidden: {
+          url: hidden.url,
+          auth: false as const,
+          lifecycle: "lazy" as const,
+          exposeResources: false,
+        },
+        open: { url: open.url, auth: false as const, lifecycle: "eager" as const },
+      },
+    };
+    await writeFile(join(dir, ".mcp.json"), JSON.stringify(baseConfig));
+    await writeFile(
+      join(scopedDir, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          open: { url: open.url, auth: false, lifecycle: "lazy", exposeResources: false },
+        },
+      }),
+    );
+    const save = vi.spyOn(metadataCache, "saveMetadataCacheAsync");
+    const adapter = trackAdapter({
+      cwd: dir,
+      projectTrusted: true,
+      includeNativePi: false,
+      metadataCache: true,
+    });
+    await adapter.start();
+    const api = makeToolApi({ id: "local", cwd: dir });
+    const tool = (name: string) => findTool(adapter.extension, name);
+    const gateway = tool("mcp");
+    const list = tool("mcp_list_resources");
+    const templates = tool("mcp_list_resource_templates");
+    const read = tool("mcp_read_resource");
+    const assertHiddenEmpty = async (apiForEnv = api) => {
+      const directList = await list.execute({}, apiForEnv, {});
+      expect(textOf(directList)).toContain("mem://open/doc");
+      expect(textOf(directList)).not.toContain("mem://hidden/");
+      const directTemplates = await templates.execute({}, apiForEnv, {});
+      expect(textOf(directTemplates)).toContain("mem://open/{id}");
+      expect(textOf(directTemplates)).not.toContain("mem://hidden/");
+      expect((await list.execute({ server: "hidden" }, apiForEnv, {})).details).toMatchObject({
+        total: 0,
+        resources: [],
+        resourceTemplates: [],
+      });
+      expect((await templates.execute({ server: "hidden" }, apiForEnv, {})).details).toMatchObject({
+        total: 0,
+        resourceTemplates: [],
+      });
+      expect(
+        (await gateway.execute({ action: "list-resources", server: "hidden" }, apiForEnv, {}))
+          .details,
+      ).toMatchObject({
+        total: 0,
+        resources: [],
+        resourceTemplates: [],
+      });
+      expect(
+        (await read.execute({ server: "hidden", uri: "mem://hidden/doc" }, apiForEnv, {})).details,
+      ).toMatchObject({ error: "resources_disabled", server: "hidden" });
+      expect(
+        (
+          await gateway.execute(
+            { action: "read-resource", server: "hidden", uri: "mem://hidden/doc" },
+            apiForEnv,
+            {},
+          )
+        ).details,
+      ).toMatchObject({ error: "resources_disabled", server: "hidden" });
+    };
+
+    await assertHiddenEmpty();
+    expect(hiddenConnects).toBe(0);
+
+    const dynamicRead = await gateway.execute(
+      { action: "read-resource", server: "open", uri: "mem://open/dynamic/item" },
+      api,
+      {},
+    );
+    expect(dynamicRead.isError).not.toBe(true);
+    expect(textOf(dynamicRead)).toContain("resource:open:mem://open/dynamic/item");
+
+    await adapter.refresh("hidden");
+    expect(hiddenConnects).toBe(1);
+    expect(adapter.manager.getConnection("hidden")?.status).toBe("connected");
+    await assertHiddenEmpty();
+
+    const scopedApi = makeToolApi({ id: "local", cwd: scopedDir });
+    const scopedList = await gateway.execute(
+      { action: "list-resources", server: "open" },
+      scopedApi,
+      {},
+    );
+    expect(scopedList.details).toMatchObject({
+      total: 0,
+      resources: [],
+      resourceTemplates: [],
+    });
+    expect(
+      (
+        await gateway.execute(
+          { action: "read-resource", server: "open", uri: "mem://open/doc" },
+          scopedApi,
+          {},
+        )
+      ).details,
+    ).toMatchObject({ error: "resources_disabled", server: "open" });
+
+    await Promise.all(
+      save.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
+    );
+    await adapter.close();
+
+    const cachedAdapter = trackAdapter({
+      cwd: dir,
+      projectTrusted: true,
+      includeNativePi: false,
+      metadataCache: true,
+    });
+    await cachedAdapter.start();
+    const cachedApi = makeToolApi({ id: "local", cwd: dir });
+    const cachedGateway = findTool(cachedAdapter.extension, "mcp");
+    const cachedList = findTool(cachedAdapter.extension, "mcp_list_resources");
+    const cachedTemplates = findTool(cachedAdapter.extension, "mcp_list_resource_templates");
+    for (const result of [
+      await cachedList.execute({}, cachedApi, {}),
+      await cachedGateway.execute({ action: "list-resources" }, cachedApi, {}),
+    ]) {
+      expect(textOf(result)).toContain("mem://open/doc");
+      expect(textOf(result)).not.toContain("mem://hidden/");
+    }
+    expect(textOf(await cachedTemplates.execute({}, cachedApi, {}))).not.toContain("mem://hidden/");
+    expect((await cachedList.execute({ server: "hidden" }, cachedApi, {})).details).toMatchObject({
+      total: 0,
+      resources: [],
+      resourceTemplates: [],
+    });
+    expect(hiddenConnects).toBe(1);
+  });
+
   it("keeps both owners' resource tools callable in one partial-coexistence registry", async () => {
     const native = await startHttpMcpServer({ serverLabel: "native" });
     const custom = await startHttpMcpServer({ serverLabel: "custom" });

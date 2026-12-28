@@ -19,6 +19,7 @@ import {
   type DurableCatalogState,
   type DurableFailureRecord,
 } from "./durable-prompt.ts";
+import { durableTextResult } from "./durable-tools.ts";
 import type {
   DurableContext,
   DurableExecutionEnv,
@@ -183,6 +184,9 @@ export class DurableScopeCoordinator {
     const names = server !== undefined ? [server] : Object.keys(scope.config.mcpServers);
     const refreshTasks: Promise<void>[] = [];
     for (const name of names) {
+      if (catalog === "resources" && scope.config.mcpServers[name]?.exposeResources === false) {
+        continue;
+      }
       const conn = this.getScopeConnection(scope, name);
       if (conn?.status !== "connected") {
         continue;
@@ -212,6 +216,7 @@ export class DurableScopeCoordinator {
     context: DurableContext,
     signal: AbortSignal | undefined,
     fn: (pool: ResolvedPool) => Promise<DurableToolExecutionResult>,
+    rejectDefinition?: (definition: ServerEntry) => DurableToolExecutionResult | undefined,
   ): Promise<DurableToolExecutionResult> {
     const gen = this.host.getCurrentGeneration();
     const pool = await this.resolvePoolFor(serverName, env, context, signal);
@@ -220,6 +225,10 @@ export class DurableScopeCoordinator {
     }
     if (!this.host.isGenerationCurrent(gen)) {
       throw createStaleGenerationError();
+    }
+    const rejected = rejectDefinition?.(pool.definition);
+    if (rejected !== undefined) {
+      return rejected;
     }
     const connectError = await ensureDurablePoolConnection({
       pool,
@@ -237,6 +246,39 @@ export class DurableScopeCoordinator {
       throw createStaleGenerationError();
     }
     return fn(pool);
+  }
+
+  readResource(
+    server: string,
+    uri: string,
+    env: DurableExecutionEnv | undefined,
+    context: DurableContext,
+    signal: AbortSignal | undefined,
+    outputDirectory: string,
+  ): Promise<DurableToolExecutionResult> {
+    return this.withConnectedPool(
+      server,
+      env,
+      context,
+      signal,
+      (pool) =>
+        this.host.discovery.invokeResourceRead({
+          manager: pool.manager,
+          server,
+          uri,
+          signal,
+          settings: pool.config.settings ?? this.host.getConfig().settings,
+          outputDirectory,
+        }),
+      (definition) =>
+        definition.exposeResources === false
+          ? durableTextResult(
+              `Resources are disabled for server "${server}".`,
+              { error: "resources_disabled", server, uri },
+              true,
+            )
+          : undefined,
+    );
   }
 
   async resolvePoolFor(

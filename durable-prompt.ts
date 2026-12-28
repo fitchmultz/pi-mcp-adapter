@@ -888,12 +888,16 @@ export function buildDurableServerCatalogEntry(input: {
   readonly exposesResources: boolean;
 } {
   const tools = input.live ? (input.liveTools ?? []) : (input.cachedTools ?? []);
-  const resources = (
-    input.live ? (input.liveResources ?? []) : (input.cachedResources ?? [])
-  ).filter((resource) => !isUiResourceUri(resource.uri));
-  const resourceTemplates = (
-    input.live ? (input.liveTemplates ?? []) : (input.cachedTemplates ?? [])
-  ).filter((template) => !isUiResourceUri(template.uriTemplate));
+  const resources = visibleDurableResources(
+    input.definition,
+    input.live ? input.liveResources : input.cachedResources,
+    (resource) => !isUiResourceUri(resource.uri),
+  );
+  const resourceTemplates = visibleDurableResources(
+    input.definition,
+    input.live ? input.liveTemplates : input.cachedTemplates,
+    (template) => !isUiResourceUri(template.uriTemplate),
+  );
   const instructions = input.live ? input.liveInstructions : input.cachedInstructions;
   const exposesResources =
     input.definition.exposeResources !== false &&
@@ -912,6 +916,14 @@ export function buildDurableServerCatalogEntry(input: {
     connected: input.live,
     exposesResources,
   };
+}
+
+function visibleDurableResources<T>(
+  definition: ServerEntry,
+  values: readonly T[] | undefined,
+  visible: (value: T) => boolean,
+): readonly T[] {
+  return definition.exposeResources === false ? [] : (values ?? []).filter(visible);
 }
 
 export function buildDurablePromptServerEntry(input: {
