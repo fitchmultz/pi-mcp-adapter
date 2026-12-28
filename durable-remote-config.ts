@@ -139,12 +139,17 @@ function normalizeNativeServerRecord(raw: unknown): unknown {
   const rawExposure =
     normalized.exposure === "codemode-deferred" ? "codemode" : normalized.exposure;
   if (isNativeExposureValue(rawExposure)) {
-    const existing = asObjectRecord(normalized.toolExposure);
-    normalized.toolExposure = {
-      "*": rawExposure,
-      ...(existing && !Array.isArray(existing) ? existing : {}),
-    };
-    delete normalized.exposure;
+    const rawToolExposure = normalized.toolExposure;
+    if (rawToolExposure === undefined) {
+      normalized.toolExposure = { "*": rawExposure };
+      delete normalized.exposure;
+    } else {
+      const existing = asObjectRecord(rawToolExposure);
+      if (existing !== undefined && !Array.isArray(existing)) {
+        normalized.toolExposure = { "*": rawExposure, ...existing };
+        delete normalized.exposure;
+      }
+    }
   }
   return normalized;
 }

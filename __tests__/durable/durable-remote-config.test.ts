@@ -209,5 +209,22 @@ describe("remote durable configuration isolation and diagnostics", () => {
       /Invalid MCP config in "\/srv\/workspace\/\.mcp\.json"/,
     );
     expect(adapter.serverInfo("shared")?.authTarget).toBe("https://project.example.com/mcp");
+
+    files.set(
+      projectPath,
+      JSON.stringify({
+        mcpServers: {
+          shared: {
+            url: "https://broken.example.com/mcp",
+            exposure: "direct",
+            toolExposure: ["typo"],
+          },
+        },
+      }),
+    );
+    await expect(adapter.reconcile({ context: BACKGROUND_CONTEXT })).rejects.toThrow(
+      /Invalid MCP config in "\/srv\/workspace\/\.mcp\.json"/,
+    );
+    expect(adapter.serverInfo("shared")?.authTarget).toBe("https://project.example.com/mcp");
   });
 });
