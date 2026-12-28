@@ -42,19 +42,13 @@ function waitForPrintPromptTurn(
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let stage: "input" | "turn" | "settle" | "done" = "input";
-    let turnStarted = false;
     let inputCheck: ReturnType<typeof setImmediate> | undefined;
-    let startCheck: ReturnType<typeof setImmediate> | undefined;
     const unsubscribers: Array<() => void> = [];
 
     function cleanup(): void {
       if (inputCheck !== undefined) {
         clearImmediate(inputCheck);
         inputCheck = undefined;
-      }
-      if (startCheck !== undefined) {
-        clearImmediate(startCheck);
-        startCheck = undefined;
       }
       for (const unsubscribe of unsubscribers.splice(0)) {
         unsubscribe();
@@ -78,36 +72,15 @@ function waitForPrintPromptTurn(
         if (stage !== "input" || event.source !== "extension") {
           return;
         }
+        if (inputCheck !== undefined) {
+          clearImmediate(inputCheck);
+          inputCheck = undefined;
+        }
         if (!contextHasModel(ctx)) {
           finish();
           return;
         }
         stage = "turn";
-        // A real Pi run starts after the async prompt preflight. If it never starts
-        // (preflight failed or another input handler handled it), do not wait forever.
-        startCheck = setImmediate(() => {
-          startCheck = undefined;
-          if (stage !== "turn" || turnStarted) {
-            return;
-          }
-          try {
-            if (ctx.isIdle()) {
-              finish();
-            }
-          } catch {
-            finish();
-          }
-        });
-      }),
-      pi.on("before_agent_start", () => {
-        if (stage === "turn") {
-          turnStarted = true;
-        }
-      }),
-      pi.on("agent_start", () => {
-        if (stage === "turn") {
-          turnStarted = true;
-        }
       }),
       pi.on("agent_end", () => {
         if (stage !== "turn") {

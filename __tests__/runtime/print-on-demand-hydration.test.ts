@@ -4,7 +4,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -153,10 +153,11 @@ async function createPrintWorkspace(options?: {
 
 async function openPrintSession(
   workspace: Awaited<ReturnType<typeof createPrintWorkspace>>,
-  options?: { readonly fixtureModel?: boolean },
+  options?: { readonly fixtureModel?: boolean; readonly slowInputMs?: number },
 ) {
   vi.stubEnv("PI_CODING_AGENT_DIR", workspace.agentDir);
   vi.stubEnv("HOME", workspace.root);
+  const slowInputMs = options?.slowInputMs;
   let api: ExtensionAPI | undefined;
   const settingsManager = SettingsManager.inMemory();
   const resourceLoader = new DefaultResourceLoader({
@@ -175,6 +176,15 @@ async function openPrintSession(
         api = pi;
         adapter(pi);
       },
+      ...(slowInputMs === undefined
+        ? []
+        : [
+            (pi: ExtensionAPI) => {
+              pi.on("input", async () => {
+                await delay(slowInputMs);
+              });
+            },
+          ]),
     ],
   });
   await resourceLoader.reload();
@@ -714,6 +724,27 @@ describe("print-mode on-demand catalog hydration", () => {
         }),
       );
       expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(true);
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("waits for the full assistant turn when another input handler yields", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true, lifecycle: "eager" });
+    const h = await openPrintSession(workspace, { fixtureModel: true, slowInputMs: 50 });
+    try {
+      await h.session.prompt("/mcp__demo__brief mcp");
+      expect(h.session.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "fixture response" }],
+      });
+      expect(h.session.messages).toContainEqual(
+        expect.objectContaining({
+          role: "user",
+          content: [{ type: "text", text: "Give me the brief on mcp for today." }],
+        }),
+      );
       expect(h.errors).toEqual([]);
     } finally {
       await h.dispose();
