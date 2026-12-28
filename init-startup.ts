@@ -10,6 +10,7 @@ import {
   type ServerDefinition,
 } from "./types.ts";
 import { sharedCatalogEntry } from "./catalog-auth.ts";
+import { isMissingDirectToolPin } from "./direct-tool-pins.ts";
 import {
   loadMetadataCache,
   isServerCacheValid,
@@ -118,6 +119,7 @@ export type StartupRequest = {
   readonly definition: ServerDefinition;
   readonly closeGeneration: number;
   readonly policy: StartupPolicy;
+  readonly pinRequired?: boolean;
 };
 
 type StartupTask = StartupRequest & {
@@ -129,6 +131,7 @@ type DirectToolTask = {
   readonly name: string;
   readonly definition: ServerDefinition | undefined;
   readonly closeGeneration: number;
+  readonly pinRequired: boolean;
 };
 
 function skippedStartupResult(name: string, definition: ServerDefinition): StartupResult {
@@ -224,6 +227,25 @@ function startupTimeoutMs(state: McpExtensionState, definition: ServerDefinition
   );
 }
 
+function startupPinAvailable(
+  state: McpExtensionState,
+  request: StartupRequest,
+  definition: ServerDefinition,
+  startup: McpStartup,
+): boolean {
+  return (
+    request.policy !== "pin" ||
+    request.pinRequired !== true ||
+    startsAtBoot(definition) ||
+    isMissingDirectToolPin(
+      state.config,
+      request.name,
+      startup.cache ?? null,
+      process.env.MCP_DIRECT_TOOLS,
+    )
+  );
+}
+
 async function connectStartup(
   state: McpExtensionState,
   request: StartupRequest,
@@ -234,7 +256,7 @@ async function connectStartup(
     return skippedStartupResult(name, request.definition);
   }
   const definition = currentStartupDefinition(state, request);
-  if (!definition) {
+  if (!definition || !startupPinAvailable(state, request, definition, startup)) {
     return skippedStartupResult(name, request.definition);
   }
   const runtimeSignal = startup.runtime;
@@ -400,6 +422,7 @@ export function connectStartupServers(
       definition,
       closeGeneration: state.manager.getCloseGeneration(name),
       policy: coldPin ? "pin" : "boot",
+      pinRequired: coldPin,
       coldPin,
       deferred,
     };
@@ -525,10 +548,21 @@ export async function bootstrapDirectTools(
         notifyStartupFailure(state, name, message);
       }
     };
+    const env = process.env.MCP_DIRECT_TOOLS;
+    const missing = new Set(
+      env === "__none__"
+        ? []
+        : getMissingConfiguredDirectToolServers(
+            state.config,
+            startup.cache ?? null,
+            parseEnvDirectToolOverride(env),
+          ),
+    );
     const tasks: DirectToolTask[] = missingCacheServers.map((name) => ({
       name,
       definition: state.config.mcpServers[name],
       closeGeneration: state.manager.getCloseGeneration(name),
+      pinRequired: attempt === "retry" || missing.has(name),
     }));
     const bootstrapResults = await parallelLimit(tasks, MAX_CONCURRENT_SERVER_CONNECTS, (task) =>
       bootstrapServer(state, task, startup, reportFailure),
@@ -581,6 +615,7 @@ async function bootstrapServer(
     definition,
     closeGeneration,
     policy: "pin",
+    pinRequired: task.pinRequired,
   };
   try {
     const result = await connectStartup(state, request, startup);

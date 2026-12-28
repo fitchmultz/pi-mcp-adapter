@@ -6,6 +6,7 @@ import {
   isGlobalServerDefinition,
 } from "./config-server-scope.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isMissingDirectToolPin } from "./direct-tool-pins.ts";
 import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
 import {
   applyConnectionMetadata,
@@ -574,14 +575,13 @@ class SessionReconciler {
   }
 
   private hasMissingDirectToolPin(name: string): boolean {
-    if (this.input.envRaw === "__none__") {
-      return false;
-    }
-    return getMissingConfiguredDirectToolServers(
+    return isMissingDirectToolPin(
       this.state.config,
+      name,
       this.cache,
+      this.input.envRaw,
       this.input.envDirectToolOverride,
-    ).includes(name);
+    );
   }
 
   private refreshFooter(): void {

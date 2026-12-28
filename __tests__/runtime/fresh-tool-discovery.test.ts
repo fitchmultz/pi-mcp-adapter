@@ -672,7 +672,7 @@ it("skips a queued eager server changed in place to lazy during reconciliation",
   }
 });
 
-it("cancels a queued lazy pin when live reconciliation removes the global direct-tool pin", async () => {
+it("cancels a queued reconcile pin when live reconciliation removes the global direct-tool pin", async () => {
   const fixture = await createActivationFixture();
   cleanups.push(() => fixture.dispose());
   const slow = await fixture.wire();
@@ -729,6 +729,119 @@ it("cancels a queued lazy pin when live reconciliation removes the global direct
     slow.release();
     queued.release();
     await first.catch(() => undefined);
+  }
+});
+
+it("cancels a queued eager cold pin when live reconciliation removes the global direct-tool pin", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire();
+  const queued = await fixture.wire();
+  slow.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`slow${index}`] = { ...slow.definition, lifecycle: "eager" };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "eager" };
+  const state = fixture.state({
+    config: { mcpServers, settings: { directTools: true } },
+    metadataCacheEnabled: false,
+  });
+  const startup = connectStartupServers(state, Object.entries(mcpServers), {
+    runtime: state.owner.signal,
+    initial: undefined,
+    isCurrent: state.owner.isActive,
+  });
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    expect(queued.methods).toEqual([]);
+    const nextConfig: McpConfig = {
+      mcpServers: {
+        ...mcpServers,
+        queued: { ...queued.definition, lifecycle: "lazy" },
+      },
+      settings: {},
+    };
+    await reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig,
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    slow.release();
+    queued.release();
+    await startup.completion;
+    expect(queued.methods).toEqual([]);
+    expect(state.manager.getConnection("queued")).toBeUndefined();
+    expect(state.toolMetadata.has("queued")).toBe(false);
+    expect(state.failureMessages.has("queued")).toBe(false);
+  } finally {
+    slow.release();
+    queued.release();
+    await startup.completion.catch(() => undefined);
+  }
+});
+
+it("cancels a queued startup lazy pin when live reconciliation removes the global direct-tool pin", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire();
+  const queued = await fixture.wire();
+  slow.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`slow${index}`] = { ...slow.definition, lifecycle: "lazy" };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "lazy" };
+  const state = fixture.state({
+    config: { mcpServers, settings: { directTools: true } },
+    metadataCacheEnabled: false,
+  });
+  const pending = bootstrapDirectTools(state, Object.keys(mcpServers), {
+    runtime: state.owner.signal,
+    initial: undefined,
+    isCurrent: state.owner.isActive,
+  });
+  let reconcile: ReturnType<typeof reconcileSessionState> | undefined;
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    expect(queued.methods).toEqual([]);
+    reconcile = reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig: { mcpServers, settings: {} },
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    await expect.poll(() => state.config.settings?.directTools).toBeUndefined();
+    slow.release();
+    queued.release();
+    await Promise.all([pending, reconcile]);
+    expect(queued.methods).toEqual([]);
+    expect(state.manager.getConnection("queued")).toBeUndefined();
+    expect(state.toolMetadata.has("queued")).toBe(false);
+    expect(state.failureMessages.has("queued")).toBe(false);
+  } finally {
+    slow.release();
+    queued.release();
+    await Promise.allSettled(reconcile === undefined ? [pending] : [pending, reconcile]);
   }
 });
 
