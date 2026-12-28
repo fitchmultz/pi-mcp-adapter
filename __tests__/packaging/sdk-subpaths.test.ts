@@ -120,6 +120,7 @@ describe("SDK subpath packaging guarantees", () => {
 
   it("imports built @fitchmultz/pi-mcp-adapter/runtime in a cold Node process without optional host peers", () => {
     const distRuntimeUrl = pathToFileURL(resolve("dist/public-runtime.js")).href;
+    const distHandlerUrl = pathToFileURL(resolve("dist/elicitation-handler.js")).href;
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-sdk-standalone-runtime-"));
     const fixture = resolve("__tests__/runtime/fixtures/elicitation-server.mjs");
     const message = `e\u0301\t${"界".repeat(128)}`;
@@ -153,6 +154,30 @@ describe("SDK subpath packaging guarantees", () => {
       const mgr = new mod.McpServerManager(${JSON.stringify(root)});
       mgr.setOAuthRuntime(oauth);
       forbidden.splice(forbidden.indexOf("@modelcontextprotocol/client"), 1);
+      const handler = await import(${JSON.stringify(distHandlerUrl)});
+      const directTitles = [];
+      const directResult = await handler.handleElicitationRequest(
+        {
+          serverName: "standalone",
+          allowUrl: false,
+          ui: {
+            select: async (title, actions) => {
+              directTitles.push(title);
+              return actions[0];
+            },
+            input: async () => "stock-pi-user",
+            notify: () => {},
+          },
+        },
+        {
+          method: "elicitation/create",
+          params: {
+            mode: "form",
+            message: ${JSON.stringify(message)},
+            requestedSchema: { type: "object", properties: {} },
+          },
+        },
+      );
       const titles = [];
       mgr.setElicitationConfig({
         allowUrl: false,
@@ -181,6 +206,8 @@ describe("SDK subpath packaging guarantees", () => {
       console.log(JSON.stringify({
         exports: Object.keys(mod).sort(),
         titles,
+        directTitles,
+        directResult,
         coldOptionalPeers: coldLoaded.filter(isOptionalPeer),
         fallbackOptionalPeers: loaded.slice(coldLoaded.length).filter(isOptionalPeer),
       }));
@@ -194,6 +221,11 @@ describe("SDK subpath packaging guarantees", () => {
       .object({
         exports: z.array(z.string()),
         titles: z.array(z.string()),
+        directTitles: z.array(z.string()),
+        directResult: z.object({
+          action: z.string(),
+          content: z.record(z.string(), z.unknown()).optional(),
+        }),
         coldOptionalPeers: z.array(z.string()),
         fallbackOptionalPeers: z.array(z.string()),
       })
@@ -201,13 +233,12 @@ describe("SDK subpath packaging guarantees", () => {
     expect(parsed.exports).toContain("McpServerManager");
     expect(parsed.exports).toContain("createOAuthRuntime");
     const consentTitle = parsed.titles.find((title) => title.includes("界"));
-    expect(consentTitle).toContain(`e\u0301\t${"界".repeat(61)}\n${"界".repeat(65)}`);
-    expect(consentTitle).not.toContain("界".repeat(66));
+    expect(consentTitle).toBe(`MCP Input Request\nServer: real\n\n${message}`);
+    const directConsentTitle = parsed.directTitles.find((title) => title.includes("界"));
+    expect(directConsentTitle).toBe(`MCP Input Request\nServer: standalone\n\n${message}`);
+    expect(parsed.directResult).toEqual({ action: "accept", content: {} });
     expect(parsed.coldOptionalPeers).toEqual([]);
-    expect([...new Set(parsed.fallbackOptionalPeers)].sort()).toEqual([
-      "@earendil-works/pi-coding-agent",
-      "@earendil-works/pi-tui",
-    ]);
+    expect(parsed.fallbackOptionalPeers).toEqual([]);
   });
 
   it("imports built @fitchmultz/pi-mcp-adapter/durable in a cold Node process without optional host peers", () => {

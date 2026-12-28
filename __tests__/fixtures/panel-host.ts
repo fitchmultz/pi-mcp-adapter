@@ -8,21 +8,32 @@ import { KeybindingsManager } from "../../node_modules/@earendil-works/pi-coding
 import { createTestExtensionContext } from "../test-extension-context.ts";
 
 type Panel = Awaited<ReturnType<Parameters<ExtensionUIContext["custom"]>[0]>>;
+type PanelOptions = Parameters<ExtensionUIContext["custom"]>[1];
 
 /** Exercise a real custom-component factory without starting a terminal. */
-export async function createPanelHost(): Promise<ReturnType<typeof bindPanelHost>> {
-  return bindPanelHost(await createTestExtensionContext());
+export async function createPanelHost(
+  userBindings?: ConstructorParameters<typeof KeybindingsManager>[0],
+): Promise<ReturnType<typeof bindPanelHost>> {
+  return bindPanelHost(await createTestExtensionContext(), userBindings);
 }
 
-function bindPanelHost(native: Awaited<ReturnType<typeof createTestExtensionContext>>) {
+function bindPanelHost(
+  native: Awaited<ReturnType<typeof createTestExtensionContext>>,
+  userBindings?: ConstructorParameters<typeof KeybindingsManager>[0],
+) {
   const tui = new TuiMainScreen(new ProcessTerminal());
   vi.spyOn(tui, "requestRender").mockImplementation(() => {
     // Exercise panel callbacks without drawing to the user's terminal.
   });
-  const keybindings = new KeybindingsManager();
+  const keybindings = new KeybindingsManager(userBindings);
   let component: Panel | undefined;
-  function custom<T>(factory: Parameters<typeof native.context.ui.custom<T>>[0]): Promise<T> {
+  let customOptions: PanelOptions;
+  function custom<T>(
+    factory: Parameters<typeof native.context.ui.custom<T>>[0],
+    options?: PanelOptions,
+  ): Promise<T> {
     const completed = Promise.withResolvers<T>();
+    customOptions = options;
     return Promise.resolve(
       factory(tui, native.context.ui.theme, keybindings, completed.resolve),
     ).then((panel) => {
@@ -46,6 +57,7 @@ function bindPanelHost(native: Awaited<ReturnType<typeof createTestExtensionCont
     api: native.api,
     context,
     component: () => component,
+    options: () => customOptions,
     input(data: string): void {
       assert(component?.handleInput !== undefined, "Custom panel has no input handler");
       component.handleInput(data);

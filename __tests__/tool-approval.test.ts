@@ -4,15 +4,18 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestState } from "./test-state.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
+import { createPanelHost } from "./fixtures/panel-host.ts";
 import { firstText, parsedRecord } from "./fixtures/proxy-runtime.ts";
 import { createDirectToolExecutor } from "../direct-tools.ts";
 import { executeCall, executeDescribe, executeSearch } from "../proxy-modes.ts";
 import { ensureToolCallApproved, isToolCallApprovalRequired } from "../tool-approval.ts";
+import { promptDialogMultiSelect, promptDialogSelect, type DialogUI } from "../dialog-prompt.ts";
 import { toolErrorOverride } from "../error-signal.ts";
 import { nativeMcpResult } from "../mcp-script-output.ts";
 import type { McpConfig, ToolMetadata } from "../types.ts";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { ExtensionSelectorComponent, initTheme } from "@earendil-works/pi-coding-agent";
+
+type StateUi = NonNullable<ReturnType<typeof createTestState>["ui"]>;
 
 const tool: ToolMetadata = {
   name: "demo_search-records",
@@ -33,6 +36,7 @@ async function createState(
     approveTools?: boolean | string[];
     decision?: "Allow once" | "Allow for session" | "Deny";
     interactive?: boolean;
+    ui?: StateUi;
   } = {},
 ) {
   const select = vi
@@ -45,10 +49,12 @@ async function createState(
     ],
     ...(options.approveTools === undefined ? {} : { approveTools: options.approveTools }),
   };
+  const fallbackUi: StateUi = { ...host.context.ui, select };
+  Reflect.deleteProperty(fallbackUi, "custom");
   const state = createTestState({
     config: { settings: { toolPrefix: "server" }, mcpServers: { demo: definition } },
     toolMetadata: new Map([["demo", [tool]]]),
-    ...(options.interactive === false ? {} : { ui: { ...host.context.ui, select } }),
+    ...(options.interactive === false ? {} : { ui: options.ui ?? fallbackUi }),
   });
   onTestFinished(async () => {
     await state.manager.closeAll();
@@ -56,6 +62,44 @@ async function createState(
   const connection = await state.manager.connect("demo", definition);
   const callTool = vi.spyOn(connection.client, "callTool");
   return { state, callTool, select };
+}
+
+async function createCustomState(
+  approveTools = true,
+  userBindings?: Parameters<typeof createPanelHost>[0],
+) {
+  const panel = await createPanelHost(userBindings);
+  onTestFinished(panel.dispose);
+  const created = await createState({ approveTools, ui: panel.context.ui });
+  return { ...created, panel };
+}
+
+async function waitPanelComponent(
+  panel: Awaited<ReturnType<typeof createPanelHost>>,
+  previous?: unknown,
+) {
+  await vi.waitFor(() => {
+    const component = panel.component();
+    if (component === undefined || component === previous) {
+      throw new Error("Custom dialog did not open");
+    }
+  });
+  const component = panel.component();
+  assert.ok(component);
+  return component;
+}
+
+function renderPanel(panel: Awaited<ReturnType<typeof createPanelHost>>, width: number): string[] {
+  const component = panel.component();
+  assert.ok(component, "Custom dialog is not open");
+  return component.render(width).map((line) => stripTerminalSequences(line));
+}
+
+function expectFits(lines: readonly string[], width: number, rows: number): void {
+  expect(lines.length).toBeLessThanOrEqual(rows);
+  for (const line of lines) {
+    expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+  }
 }
 
 describe("tool approval", () => {
@@ -226,6 +270,29 @@ describe("tool approval", () => {
     expect(dismissed).toBe(true);
   });
 
+  it("does not reopen fallback prompts after abort when select ignores the signal", async () => {
+    const { state, select } = await createState({ approveTools: true });
+    const first = Promise.withResolvers<string | undefined>();
+    select.mockReset();
+    select.mockImplementation(() => first.promise);
+    const controller = new AbortController();
+    const reason = new Error("stopped");
+    reason.name = "AbortError";
+    const pending = ensureToolCallApproved(state, {
+      serverName: "demo",
+      toolMeta: tool,
+      args: { message: "x".repeat(500), recipient: "ops@example.com" },
+      signal: controller.signal,
+    });
+    await expect.poll(() => select.mock.calls.length).toBe(1);
+    expect(select.mock.calls[0]?.[1]).toContain("Inspect full arguments");
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    first.resolve("Inspect full arguments");
+    await Promise.resolve();
+    expect(select).toHaveBeenCalledTimes(1);
+  });
+
   it("marks gated tools in describe and search output without hiding them", async () => {
     const { state } = await createState({ approveTools: true });
 
@@ -387,248 +454,271 @@ describe("tool approval", () => {
     expect(select.mock.calls[0]?.[1]).toEqual(["Allow once", "Allow for session", "Deny"]);
   });
 
-  it.each([
-    { columns: 40, rows: 14, hasArgumentsPreview: false, minPageLines: 1 },
-    { columns: 144, rows: 30, hasArgumentsPreview: true, minPageLines: 2 },
-  ])(
-    "sizes full approval pages to $columns by $rows",
-    async ({ columns, rows, hasArgumentsPreview, minPageLines }) => {
-      const restore = setTerminalSize({ columns, rows });
-      try {
-        const { state, select } = await createState({ approveTools: true });
-        select.mockReset();
-        select
-          .mockResolvedValueOnce("Show full arguments")
-          .mockResolvedValueOnce("Next page")
-          .mockResolvedValueOnce("Back")
-          .mockResolvedValueOnce("Allow once");
-        const args: Record<string, string> = {};
-        for (let index = 0; index < rows; index++) {
-          args[`field-${index}`] = `value-${index}-${"界".repeat(55)}`;
-        }
-
-        const result = await ensureToolCallApproved(state, {
-          serverName: "demo",
-          toolMeta: tool,
-          args,
-        });
-
-        expect(result).toEqual({ ok: true });
-        expect(select).toHaveBeenCalledTimes(4);
-        const previewCall = select.mock.calls[0];
-        expect(previewCall?.[1]).toContain("Show full arguments");
-        const previewText = previewCall?.[0] ?? "";
-        const previewLines = previewText.includes("Arguments:\n")
-          ? (previewText.split("Arguments:\n")[1]?.split("\n") ?? [])
-          : [];
-        expect(previewText.includes("Arguments:\n")).toBe(hasArgumentsPreview);
-        expect(previewLines.at(-1) ?? "").toBe(hasArgumentsPreview ? "…" : "");
-        for (const line of previewLines) {
-          expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 2);
-        }
-        const pageCall = select.mock.calls[1];
-        expect(pageCall?.[0]).toContain("All arguments (page 1/");
-        expect(pageCall?.[1]).toEqual(["Next page", "Back"]);
-        const pageText = pageCall?.[0] ?? "";
-        const pageLines = pageText.includes("):\n")
-          ? (pageText.split("):\n")[1]?.split("\n") ?? [])
-          : pageText.split("\n").slice(1);
-        expect(pageLines.length).toBeGreaterThanOrEqual(minPageLines);
-        for (const line of pageLines) {
-          expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 2);
-        }
-      } finally {
-        restore();
-      }
-    },
-  );
-
-  it("keeps approval and argument-inspection actions in the real selector at 80x24", async () => {
-    const restore = setTerminalSize({ columns: 80, rows: 24 });
-    onTestFinished(restore);
-    initTheme("dark");
-    const answers = ["Show full arguments", "Next page", "Back", "Deny"].values();
-    const frames: Array<{ title: string; actions: string[]; lines: string[] }> = [];
-    const select: typeof host.context.ui.select = async (title, options) => {
-      const selector = new ExtensionSelectorComponent(
-        title,
-        options,
-        () => {},
-        () => {},
-      );
-      const lines = selector.render(80).map((line) => stripTerminalSequences(line));
-      selector.dispose();
-      frames.push({ title, actions: [...options], lines });
-      return answers.next().value;
+  it("presents a concise fallback preview with Inspect full arguments and Back to approval", async () => {
+    const args = {
+      start: "BEGIN_MARKER",
+      payload: "x".repeat(500),
+      end: "END_MARKER",
     };
-    const definition = {
-      command: process.execPath,
-      args: [
-        fileURLToPath(new URL("./fixtures/strict-resource-runtime-approval.ts", import.meta.url)),
-      ],
-      approveTools: true,
-    };
-    const state = createTestState({
-      config: { settings: { toolPrefix: "server" }, mcpServers: { demo: definition } },
-      toolMetadata: new Map([["demo", [tool]]]),
-      ui: { ...host.context.ui, select },
-    });
-    onTestFinished(async () => {
-      await state.manager.closeAll();
-    });
-
-    const result = await ensureToolCallApproved(state, {
-      serverName: "demo",
-      toolMeta: tool,
-      args: { payload: "x".repeat(1000) },
-    });
-
-    expect(result).toEqual({ ok: false, reason: "denied" });
-    expect(frames).toHaveLength(4);
-    for (const frame of frames) {
-      expect(frame.lines.length + 4).toBeLessThanOrEqual(24);
-      expect(frame.lines.filter((line) => line.includes("────")).length).toBe(2);
-      const rendered = frame.lines.join("\n");
-      for (const action of frame.actions) {
-        expect(rendered).toContain(action);
-      }
-    }
-    expect(frames[0]?.actions).toContain("Show full arguments");
-    expect(frames[0]?.actions).toContain("Deny");
-    expect(frames[0]?.title).toContain("MCP: demo wants to run search-records");
-    expect(frames[1]?.actions).toEqual(["Next page", "Back"]);
-    expect(frames[1]?.title).toContain("MCP: demo wants to run search-records");
-    expect(frames[2]?.actions).toContain("Previous page");
-    expect(frames[2]?.actions).toContain("Back");
-    expect(frames[3]?.actions).toContain("Deny");
-  });
-
-  it("keeps approval and argument-inspection actions in the real selector at 80x16", async () => {
-    const restore = setTerminalSize({ columns: 80, rows: 16 });
-    onTestFinished(restore);
-    initTheme("dark");
-    const answers = ["Show full arguments", "Next page", "Back", "Deny"].values();
-    const frames: Array<{ title: string; actions: string[]; lines: string[] }> = [];
-    const select: typeof host.context.ui.select = async (title, options) => {
-      const selector = new ExtensionSelectorComponent(
-        title,
-        options,
-        () => {},
-        () => {},
-      );
-      const lines = selector.render(80).map((line) => stripTerminalSequences(line));
-      selector.dispose();
-      frames.push({ title, actions: [...options], lines });
-      return answers.next().value;
-    };
-    const definition = {
-      command: process.execPath,
-      args: [
-        fileURLToPath(new URL("./fixtures/strict-resource-runtime-approval.ts", import.meta.url)),
-      ],
-      approveTools: true,
-    };
-    const state = createTestState({
-      config: { settings: { toolPrefix: "server" }, mcpServers: { demo: definition } },
-      toolMetadata: new Map([["demo", [tool]]]),
-      ui: { ...host.context.ui, select },
-    });
-    onTestFinished(async () => {
-      await state.manager.closeAll();
-    });
-
-    const result = await ensureToolCallApproved(state, {
-      serverName: "demo",
-      toolMeta: tool,
-      args: { payload: "x".repeat(1000) },
-    });
-
-    expect(result).toEqual({ ok: false, reason: "denied" });
-    expect(frames).toHaveLength(4);
-    for (const frame of frames) {
-      expect(frame.lines.length + 4).toBeLessThanOrEqual(16);
-      expect(frame.lines.filter((line) => line.includes("────")).length).toBe(2);
-      const rendered = frame.lines.join("\n");
-      for (const action of frame.actions) {
-        expect(rendered).toContain(action);
-      }
-    }
-    expect(frames[0]?.actions).toEqual([
-      "Allow once",
-      "Allow for session",
-      "Show full arguments",
-      "Deny",
-    ]);
-    expect(frames[0]?.title).toBe("Server: demo - Tool: search-records");
-    expect(frames[1]?.title).toContain("All arguments (page 1/");
-    expect(frames[1]?.title).toContain("MCP: demo wants to run search-records");
-    expect(frames[1]?.actions).toEqual(["Next page", "Back"]);
-    expect(frames[2]?.title).toContain("All arguments (page 2/");
-    expect(frames[2]?.actions).toEqual(["Previous page", "Next page", "Back"]);
-    expect(frames[3]?.actions).toContain("Deny");
-  });
-
-  it("keeps server and tool identity in compact approval titles and argument pages", async () => {
-    const restore = setTerminalSize({ columns: 80, rows: 16 });
-    onTestFinished(restore);
-    const longTool = `search-records-${"x".repeat(65)}`;
-    const longMeta = { ...tool, originalName: longTool };
+    const json = JSON.stringify(args, null, 2);
     const { state, select } = await createState({ approveTools: true });
     select.mockReset();
-    let inspected = false;
-    select.mockImplementation(async (_title, options) => {
-      if (!inspected && options.includes("Show full arguments")) {
-        inspected = true;
-        return "Show full arguments";
-      }
-      if (options.includes("Next page")) {
-        return "Next page";
-      }
-      if (options.includes("Back")) {
-        return "Back";
-      }
-      if (options.includes("Deny")) {
-        return "Deny";
-      }
-      return;
-    });
+    select
+      .mockResolvedValueOnce("Inspect full arguments")
+      .mockResolvedValueOnce("Back to approval")
+      .mockResolvedValueOnce("Allow once");
 
-    const result = await ensureToolCallApproved(state, {
+    await expect(
+      ensureToolCallApproved(state, { serverName: "demo", toolMeta: tool, args }),
+    ).resolves.toEqual({ ok: true });
+
+    expect(select).toHaveBeenCalledTimes(3);
+    const preview = select.mock.calls[0];
+    expect(preview?.[0]).toContain("MCP: demo wants to run search-records");
+    expect(preview?.[0]).toContain("Arguments:\n");
+    expect(preview?.[0]).not.toContain(`Arguments:\n${json}`);
+    expect(preview?.[1]).toEqual([
+      "Allow once",
+      "Allow for session",
+      "Inspect full arguments",
+      "Deny",
+    ]);
+    const details = select.mock.calls[1];
+    expect(details?.[0]).toContain(`Arguments:\n${json}`);
+    expect(details?.[1]).toEqual(["Back to approval", "Allow once", "Allow for session", "Deny"]);
+    expect(select.mock.calls[2]?.[0]).toBe(preview?.[0]);
+  });
+
+  it("uses the concise inspection fallback when ui.custom resolves without opening", async () => {
+    const args = {
+      start: "BEGIN_MARKER",
+      payload: "x".repeat(500),
+      end: "END_MARKER",
+    };
+    const json = JSON.stringify(args, null, 2);
+    const rpcContext = await createTestExtensionContext();
+    onTestFinished(rpcContext.dispose);
+    rpcContext.runner.setUIContext(undefined, "rpc");
+    const select = vi
+      .fn<typeof rpcContext.context.ui.select>()
+      .mockResolvedValueOnce("Inspect full arguments")
+      .mockResolvedValueOnce("Back to approval")
+      .mockResolvedValueOnce("Allow once");
+    const rpcUi: StateUi = { ...rpcContext.context.ui, select };
+    const { state } = await createState({ approveTools: true, ui: rpcUi });
+
+    await expect(
+      ensureToolCallApproved(state, { serverName: "demo", toolMeta: tool, args }),
+    ).resolves.toEqual({ ok: true });
+
+    expect(select).toHaveBeenCalledTimes(3);
+    const preview = select.mock.calls[0];
+    expect(preview?.[0]).toContain("Arguments:\n");
+    expect(preview?.[0]).not.toContain(`Arguments:\n${json}`);
+    expect(preview?.[1]).toEqual([
+      "Allow once",
+      "Allow for session",
+      "Inspect full arguments",
+      "Deny",
+    ]);
+    const details = select.mock.calls[1];
+    expect(details?.[0]).toContain(`Arguments:\n${json}`);
+    expect(details?.[1]).toEqual(["Back to approval", "Allow once", "Allow for session", "Deny"]);
+    expect(select.mock.calls[2]?.[0]).toBe(preview?.[0]);
+  });
+
+  it("returns to the approval prompt when the inspect dialog is dismissed", async () => {
+    const args = {
+      start: "BEGIN_MARKER",
+      payload: "x".repeat(500),
+      end: "END_MARKER",
+    };
+    const { state, select } = await createState({ approveTools: true });
+    select.mockReset();
+    select
+      .mockResolvedValueOnce("Inspect full arguments")
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce("Deny");
+
+    await expect(
+      ensureToolCallApproved(state, { serverName: "demo", toolMeta: tool, args }),
+    ).resolves.toEqual({ ok: false, reason: "denied" });
+
+    expect(select).toHaveBeenCalledTimes(3);
+    expect(select.mock.calls[2]?.[0]).toBe(select.mock.calls[0]?.[0]);
+    expect(select.mock.calls[2]?.[1]).toEqual(select.mock.calls[0]?.[1]);
+  });
+
+  it("keeps long server and tool identity untruncated in the plain fallback", async () => {
+    const longTool = `search-records-${"x".repeat(65)}`;
+    const { state, select } = await createState({ approveTools: true });
+
+    await ensureToolCallApproved(state, {
       serverName: "demo",
-      toolMeta: longMeta,
+      toolMeta: { ...tool, originalName: longTool },
       args: { q: "x" },
     });
 
-    expect(result).toEqual({ ok: false, reason: "denied" });
-    const calls = select.mock.calls;
-    const mainCall = calls[0];
-    const mainTitle = mainCall?.[0] ?? "";
-    expect(mainTitle).not.toContain("MCP tool approval");
-    expect(mainTitle.startsWith("Server: demo - Tool: search-records-")).toBe(true);
-    expect(mainTitle).toContain("Server: demo");
-    expect(mainTitle).toContain("Tool: search-records-");
-    expect(mainTitle.endsWith("…")).toBe(true);
-    expect(mainTitle.split("\n")).toHaveLength(1);
-    expect(mainCall?.[1]).toContain("Show full arguments");
-    const detailPages = calls.slice(1, -1).map(([detailTitle]) => detailTitle);
-    expect(detailPages.length).toBeGreaterThan(1);
-    expect(detailPages[0]?.split("\n")[0]).toContain("All arguments (page 1/");
-    expect(detailPages[0]?.split("\n")[0]?.endsWith("…")).toBe(true);
-    for (const page of detailPages) {
-      expect(page.split("\n")[0]?.endsWith("…")).toBe(true);
-    }
-    const bodyLines = detailPages.map((page) => page.split("\n").at(-1) ?? "");
-    expect(bodyLines[0]).toBe("Server: demo");
-    const toolIndex = bodyLines.indexOf("Tool:");
-    expect(toolIndex).toBeGreaterThanOrEqual(0);
-    expect(
-      bodyLines
-        .slice(toolIndex + 1)
-        .join("")
-        .startsWith(longTool),
-    ).toBe(true);
-    expect(calls.at(-1)?.[1]).toContain("Deny");
+    const [title, actions] = select.mock.calls[0] ?? [];
+    expect(title).toContain(`MCP: demo wants to run ${longTool}`);
+    expect(title).not.toContain("…");
+    expect(actions).toEqual(["Allow once", "Allow for session", "Deny"]);
   });
+
+  it.each([
+    { width: 80, rows: 24 },
+    { width: 80, rows: 16 },
+    { width: 80, rows: 14 },
+    { width: 40, rows: 10 },
+  ])(
+    "renders a scrollable custom approval dialog without overflow at $width x $rows",
+    async ({ width, rows }) => {
+      const restore = setTerminalSize({ columns: width, rows });
+      onTestFinished(restore);
+      const { state, panel } = await createCustomState();
+      const args = {
+        start: "BEGIN_MARKER",
+        payload: "x".repeat(300),
+        end: "END_MARKER",
+      };
+      const pending = ensureToolCallApproved(state, {
+        serverName: "demo",
+        toolMeta: tool,
+        args,
+      });
+      await waitPanelComponent(panel);
+      let lines = renderPanel(panel, width);
+      expectFits(lines, width, rows);
+      expect(panel.options()).toMatchObject({
+        overlay: true,
+        overlayOptions: { anchor: "center", width: 84 },
+        blocked: {
+          kind: "permission",
+          message: "MCP: demo wants to run search-records",
+        },
+      });
+      expect(lines.join("\n")).toContain("Allow once");
+      expect(lines.join("\n")).toContain("Allow for session");
+      expect(lines.join("\n")).toContain("Deny");
+      let sawEnd = lines.join("\n").includes("END_MARKER");
+      for (let step = 0; step < 60 && !sawEnd; step++) {
+        panel.input("\x1b[6~");
+        lines = renderPanel(panel, width);
+        expectFits(lines, width, rows);
+        sawEnd = lines.join("\n").includes("END_MARKER");
+      }
+      expect(sawEnd).toBe(true);
+      for (let step = 0; step < 2; step++) {
+        panel.input("\x1b[B");
+        lines = renderPanel(panel, width);
+        expectFits(lines, width, rows);
+      }
+      expect(lines.join("\n")).toContain("Deny");
+      panel.input("\r");
+      await expect(pending).resolves.toEqual({ ok: false, reason: "denied" });
+    },
+  );
+
+  it("keeps the full approval header scrollable on a 40x10 viewport", async () => {
+    const restore = setTerminalSize({ columns: 40, rows: 10 });
+    onTestFinished(restore);
+    const longTool = `search-records-${"x".repeat(65)}`;
+    const { state, panel } = await createCustomState();
+    const pending = ensureToolCallApproved(state, {
+      serverName: "demo",
+      toolMeta: { ...tool, originalName: longTool },
+      args: { q: "x" },
+    });
+    await waitPanelComponent(panel);
+    const lines = renderPanel(panel, 40);
+    expectFits(lines, 40, 10);
+    const rendered = lines.join("\n");
+    expect(rendered).toContain("MCP: demo wants to run");
+    expect(rendered).toContain("search-records-");
+    panel.input("\r");
+    await expect(pending).resolves.toEqual({ ok: true });
+  });
+
+  it("closes a custom approval dialog immediately when aborted", async () => {
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const doneResults: unknown[] = [];
+    const originalCustom: StateUi["custom"] = panel.context.ui.custom;
+    const custom: StateUi["custom"] = (factory, options) =>
+      originalCustom(
+        (tui, theme, keybindings, done) =>
+          factory(tui, theme, keybindings, (result) => {
+            doneResults.push(result);
+            done(result);
+          }),
+        options,
+      );
+    const { state } = await createState({
+      approveTools: true,
+      ui: { ...panel.context.ui, custom },
+    });
+    const controller = new AbortController();
+    const reason = new Error("stopped");
+    const pending = ensureToolCallApproved(state, {
+      serverName: "demo",
+      toolMeta: tool,
+      args: {},
+      signal: controller.signal,
+    });
+    await waitPanelComponent(panel);
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(doneResults).toEqual([undefined]);
+  });
+
+  it("clamps approval navigation at Deny and supports j/k navigation", async () => {
+    const down = await createCustomState();
+    const downPending = ensureToolCallApproved(down.state, {
+      serverName: "demo",
+      toolMeta: tool,
+      args: {},
+    });
+    await waitPanelComponent(down.panel);
+    for (let step = 0; step < 3; step++) {
+      down.panel.input("\x1b[B");
+    }
+    expect(renderPanel(down.panel, 80).join("\n")).toContain("> Deny");
+    down.panel.input("\r");
+    await expect(downPending).resolves.toEqual({ ok: false, reason: "denied" });
+
+    const j = await createCustomState();
+    const jPending = ensureToolCallApproved(j.state, {
+      serverName: "demo",
+      toolMeta: tool,
+      args: {},
+    });
+    await waitPanelComponent(j.panel);
+    j.panel.input("j");
+    j.panel.input("j");
+    expect(renderPanel(j.panel, 80).join("\n")).toContain("> Deny");
+    j.panel.input("\r");
+    await expect(jPending).resolves.toEqual({ ok: false, reason: "denied" });
+  });
+
+  it.each([
+    { label: "Enter", binding: "enter", key: "\r" },
+    { label: "j", binding: "j", key: "j" },
+  ] as const)(
+    "gives a configured select cancel binding on $label precedence over confirmation",
+    async ({ binding, key }) => {
+      const { state, panel } = await createCustomState(true, {
+        "tui.select.cancel": binding,
+      });
+      const pending = ensureToolCallApproved(state, {
+        serverName: "demo",
+        toolMeta: tool,
+        args: {},
+      });
+      await waitPanelComponent(panel);
+      panel.input(key);
+      await expect(pending).resolves.toEqual({ ok: false, reason: "dismissed" });
+    },
+  );
 
   it("maps dialog dismissal to a dismissed result", async () => {
     const { state, select } = await createState({ approveTools: true });
@@ -643,4 +733,512 @@ describe("tool approval", () => {
 
     expect(result).toEqual({ ok: false, reason: "dismissed" });
   });
+});
+
+describe("custom dialog prompt", () => {
+  it("shows the active confirm and cancel keybindings in the footer", async () => {
+    const panel = await createPanelHost({
+      "tui.select.confirm": "ctrl+y",
+      "tui.select.cancel": "q",
+    });
+    onTestFinished(panel.dispose);
+    const pending = promptDialogSelect(panel.context.ui, {
+      title: "Pick",
+      actions: ["yes", "no"],
+    });
+    await waitPanelComponent(panel);
+    const rendered = renderPanel(panel, 80).join("\n");
+    expect(rendered).toContain("ctrl+y");
+    expect(rendered).toContain("q");
+    expect(rendered).not.toContain("Enter");
+    expect(rendered).not.toContain("Esc");
+    panel.input("q");
+    await expect(pending).resolves.toBeUndefined();
+  });
+
+  it("honors configured Pi select keybindings instead of hardcoded defaults", async () => {
+    const panel = await createPanelHost({ "tui.select.down": "n", "tui.select.confirm": "/" });
+    onTestFinished(panel.dispose);
+    const pending = promptDialogSelect(panel.context.ui, {
+      title: "Pick",
+      actions: ["first", "second"],
+    });
+    await waitPanelComponent(panel);
+    const initial = renderPanel(panel, 80).join("\n");
+    expect(initial).toContain("↑/n");
+    expect(initial).toContain("/");
+    expect(initial).toContain("Esc");
+    expect(initial).not.toContain("↑↓");
+    expect(initial).not.toContain("Enter");
+    panel.input("\x1b[B");
+    panel.input("\r");
+    expect(renderPanel(panel, 80).join("\n")).toContain("> first");
+    panel.input("n");
+    expect(renderPanel(panel, 80).join("\n")).toContain("> second");
+    panel.input("/");
+    await expect(pending).resolves.toBe("second");
+  });
+
+  it("shows remapped navigation and paging bindings in the footer", async () => {
+    const restore = setTerminalSize({ columns: 80, rows: 10 });
+    onTestFinished(restore);
+    const panel = await createPanelHost({
+      "tui.select.up": "p",
+      "tui.select.down": "n",
+      "tui.select.pageUp": "ctrl+u",
+      "tui.select.pageDown": "ctrl+d",
+    });
+    onTestFinished(panel.dispose);
+    const pending = promptDialogSelect(panel.context.ui, {
+      title: "Pick",
+      body: "body ".repeat(60),
+      actions: Array.from({ length: 12 }, (_, index) => `option-${index}`),
+    });
+    await waitPanelComponent(panel);
+    const rendered = renderPanel(panel, 80).join("\n");
+    expect(rendered).toContain("p/n");
+    expect(rendered).toContain("ctrl+u/ctrl+d");
+    expect(rendered).not.toContain("↑↓");
+    expect(rendered).not.toContain("PgUp/Dn");
+    panel.input("n");
+    expect(renderPanel(panel, 80).join("\n")).toContain("> option-1");
+    panel.input("\r");
+    await expect(pending).resolves.toBe("option-1");
+  });
+
+  it("omits a confirm label shadowed by a higher-precedence cancel binding", async () => {
+    const panel = await createPanelHost({ "tui.select.cancel": "enter" });
+    onTestFinished(panel.dispose);
+    const pending = promptDialogSelect(panel.context.ui, {
+      title: "Pick",
+      actions: ["yes", "no"],
+    });
+    await waitPanelComponent(panel);
+    const rendered = renderPanel(panel, 80).join("\n");
+    expect(rendered.match(/Enter/g)).toHaveLength(1);
+    expect(rendered).not.toContain("Esc");
+    panel.input("\r");
+    await expect(pending).resolves.toBeUndefined();
+  });
+
+  it.each([
+    {
+      bindings: { "tui.select.pageDown": "space" },
+      label: "x",
+      input: "x",
+    },
+    {
+      bindings: { "tui.select.pageDown": "space", "tui.select.pageUp": "x" },
+      label: "Tab",
+      input: "\t",
+    },
+  ] as const)(
+    "uses $label as the multiselect toggle when space is claimed by a select binding",
+    async ({ bindings, label, input }) => {
+      const panel = await createPanelHost(bindings);
+      onTestFinished(panel.dispose);
+      const pending = promptDialogMultiSelect(panel.context.ui, {
+        title: "Pick",
+        choices: [
+          { value: "a", label: "alpha" },
+          { value: "b", label: "beta" },
+        ],
+      });
+      await waitPanelComponent(panel);
+      const initial = renderPanel(panel, 80).join("\n");
+      expect(initial).toContain(label);
+      expect(initial).not.toContain("Space");
+      panel.input(" ");
+      expect(renderPanel(panel, 80).join("\n")).not.toContain("✓");
+      panel.input(input);
+      expect(renderPanel(panel, 80).join("\n")).toContain("✓ alpha");
+      panel.input("\r");
+      await expect(pending).resolves.toEqual(["a"]);
+    },
+  );
+
+  it("settles the prompt when the host disposes the custom overlay", async () => {
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const pending = promptDialogSelect(panel.context.ui, {
+      title: "Pick",
+      actions: ["a", "b"],
+    });
+    const component = await waitPanelComponent(panel);
+    component.dispose?.();
+    await expect(pending).resolves.toBeUndefined();
+  });
+
+  it("renders all short options from index 0 in a 24-row viewport", async () => {
+    const restore = setTerminalSize({ columns: 80, rows: 24 });
+    onTestFinished(restore);
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const pending = promptDialogSelect(panel.context.ui, {
+      title: "Pick one",
+      actions: ["alpha", "beta", "gamma"],
+    });
+    await waitPanelComponent(panel);
+    const lines = renderPanel(panel, 80);
+    expectFits(lines, 80, 24);
+    const rendered = lines.join("\n");
+    expect(rendered).toContain("> alpha");
+    expect(rendered).toContain("beta");
+    expect(rendered).toContain("gamma");
+    expect(rendered).not.toContain("PgUp/Dn");
+    panel.input("\r");
+    await expect(pending).resolves.toBe("alpha");
+  });
+
+  it("moves initialIndex to the front of the plain ui.select fallback options", async () => {
+    const select = vi.fn<DialogUI["select"]>(async () => "no");
+    await expect(
+      promptDialogSelect({ select }, { title: "Pick", actions: ["yes", "no"], initialIndex: 1 }),
+    ).resolves.toBe("no");
+    expect(select).toHaveBeenCalledWith("Pick", ["no", "yes"]);
+  });
+
+  it("sanitizes terminal control sequences before the plain ui.select fallback", async () => {
+    const select = vi.fn<DialogUI["select"]>(async () => undefined);
+    await promptDialogSelect(
+      { select },
+      {
+        title: "Title \u001b[31mred\u001b[0m",
+        body: "Body \u001b]8;;https://example.com\u0007link",
+        actions: ["Good", "Bad \u001b[31mred"],
+      },
+    );
+    expect(select).toHaveBeenCalledTimes(1);
+    const [title, actions] = select.mock.calls[0] ?? [];
+    expect(title).not.toContain("\u001b");
+    expect(title).not.toContain("\u0007");
+    expect(title).toContain("Title");
+    expect(title).toContain("Body");
+    expect(actions).toHaveLength(2);
+    for (const action of actions ?? []) {
+      expect(action).not.toContain("\u001b");
+    }
+  });
+
+  it("calls onFallback when custom is absent or resolves without opening", async () => {
+    const select = vi.fn<DialogUI["select"]>(async () => "plain");
+    const onFallback = vi.fn<() => Promise<string>>(async () => "fallback");
+    await expect(
+      promptDialogSelect({ select }, { title: "Pick", actions: ["a"] }, onFallback),
+    ).resolves.toBe("fallback");
+    const rpcContext = await createTestExtensionContext();
+    onTestFinished(rpcContext.dispose);
+    rpcContext.runner.setUIContext(undefined, "rpc");
+    const rpcUi: DialogUI = { ...rpcContext.context.ui, select };
+    await expect(
+      promptDialogSelect(rpcUi, { title: "Pick", actions: ["a"] }, onFallback),
+    ).resolves.toBe("fallback");
+    expect(onFallback).toHaveBeenCalledTimes(2);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("does not reopen the multiselect fallback when a late select reply follows abort", async () => {
+    const controller = new AbortController();
+    const first = Promise.withResolvers<string | undefined>();
+    const select = vi.fn<DialogUI["select"]>(() => first.promise);
+    const pending = promptDialogMultiSelect(
+      { select },
+      {
+        title: "Pick",
+        choices: [{ value: "a", label: "A" }],
+        signal: controller.signal,
+      },
+    );
+    await expect.poll(() => select.mock.calls.length).toBe(1);
+    const reason = new Error("stopped");
+    reason.name = "AbortError";
+    controller.abort(reason);
+    await expect(pending).resolves.toBeUndefined();
+    first.resolve("a");
+    await Promise.resolve();
+    expect(select).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps PgUp/Dn cursor movement on a visible option and shows the scroll hint", async () => {
+    const restore = setTerminalSize({ columns: 80, rows: 10 });
+    onTestFinished(restore);
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const actions = Array.from({ length: 10 }, (_, index) => `option-${index}`);
+    const pending = promptDialogSelect(panel.context.ui, { title: "Pick", actions });
+    await waitPanelComponent(panel);
+    let lines = renderPanel(panel, 80);
+    expectFits(lines, 80, 10);
+    expect(lines.join("\n")).toContain("PgUp/Dn");
+    expect(lines.join("\n")).toContain("> option-0");
+    panel.input("\x1b[6~");
+    lines = renderPanel(panel, 80);
+    expectFits(lines, 80, 10);
+    expect(lines.join("\n")).toContain("> option-4");
+    panel.input("\x1b[5~");
+    lines = renderPanel(panel, 80);
+    expectFits(lines, 80, 10);
+    expect(lines.join("\n")).toContain("> option-0");
+    expect(lines.join("\n")).not.toContain("> option-5");
+    panel.input("\r");
+    await expect(pending).resolves.toBe("option-0");
+  });
+
+  it.each([
+    { width: 80, rows: 16, optionWidth: 74, optView: 12 },
+    { width: 40, rows: 10, optionWidth: 34, optView: 6 },
+    { width: 30, rows: 10, optionWidth: 24, optView: 5 },
+  ])(
+    "advances past a first choice that fills optView exactly at $width x $rows",
+    async ({ width, rows, optionWidth, optView }) => {
+      const restore = setTerminalSize({ columns: width, rows });
+      onTestFinished(restore);
+      const panel = await createPanelHost();
+      onTestFinished(panel.dispose);
+      const pending = promptDialogSelect(panel.context.ui, {
+        title: "Pick",
+        actions: ["x".repeat(optionWidth * optView), "choice-1", "choice-2"],
+      });
+      await waitPanelComponent(panel);
+      expectFits(renderPanel(panel, width), width, rows);
+      panel.input("\x1b[6~");
+      const lines = renderPanel(panel, width);
+      expectFits(lines, width, rows);
+      expect(lines.join("\n")).toContain("> choice-1");
+      panel.input("\r");
+      await expect(pending).resolves.toBe("choice-1");
+    },
+  );
+
+  it("keeps the multiselect checkmark visible on scrolled continuation lines", async () => {
+    const restore = setTerminalSize({ columns: 80, rows: 10 });
+    onTestFinished(restore);
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const value = `long-choice-${"x".repeat(800)}`;
+    const pending = promptDialogMultiSelect(panel.context.ui, {
+      title: "Pick",
+      choices: [{ value, label: value }],
+      initialSelected: [value],
+    });
+    await waitPanelComponent(panel);
+    let lines = renderPanel(panel, 80);
+    expectFits(lines, 80, 10);
+    expect(lines.join("\n")).toContain("PgUp/Dn");
+    const optionRows = (rendered: string[]) => rendered.filter((line) => line.includes("x"));
+    expect(optionRows(lines).length).toBeGreaterThan(0);
+    for (const row of optionRows(lines)) {
+      expect(row).toContain("✓");
+    }
+    panel.input("\x1b[6~");
+    lines = renderPanel(panel, 80);
+    expectFits(lines, 80, 10);
+    for (const row of optionRows(lines)) {
+      expect(row).toContain("✓");
+    }
+    panel.input("\r");
+    await expect(pending).resolves.toEqual([value]);
+  });
+
+  it("keeps a wrapped two-line active choice fully visible at the bottom edge", async () => {
+    const restore = setTerminalSize({ columns: 80, rows: 10 });
+    onTestFinished(restore);
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const actions = [
+      ...Array.from({ length: 5 }, (_, index) => `option-${index}`),
+      `option-5 ${"x".repeat(60)} TAIL_MARKER`,
+    ];
+    const pending = promptDialogSelect(panel.context.ui, { title: "Pick", actions });
+    await waitPanelComponent(panel);
+    for (let step = 0; step < 5; step++) {
+      panel.input("\x1b[B");
+      expectFits(renderPanel(panel, 80), 80, 10);
+    }
+    const lines = renderPanel(panel, 80);
+    expectFits(lines, 80, 10);
+    expect(lines.join("\n")).toContain("> option-5");
+    expect(lines.join("\n")).toContain("TAIL_MARKER");
+    panel.input("\r");
+    await expect(pending).resolves.toBe(actions[5]);
+  });
+
+  it("keeps a wrapped active choice fully visible after the viewport shrinks", async () => {
+    const restore = setTerminalSize({ columns: 80, rows: 24 });
+    onTestFinished(restore);
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const actions = [
+      ...Array.from({ length: 5 }, (_, index) => `option-${index}`),
+      `option-5 ${"x".repeat(60)} TAIL_MARKER`,
+    ];
+    const pending = promptDialogSelect(panel.context.ui, {
+      title: "Pick",
+      actions,
+      initialIndex: 5,
+    });
+    await waitPanelComponent(panel);
+    expectFits(renderPanel(panel, 80), 80, 24);
+    setTerminalSize({ columns: 80, rows: 10 });
+    const lines = renderPanel(panel, 80);
+    expectFits(lines, 80, 10);
+    expect(lines.join("\n")).toContain("> option-5");
+    expect(lines.join("\n")).toContain("TAIL_MARKER");
+    panel.input("\r");
+    await expect(pending).resolves.toBe(actions[5]);
+  });
+
+  it("uses unused body rows to show all ten choices at 80x24", async () => {
+    const restore = setTerminalSize({ columns: 80, rows: 24 });
+    onTestFinished(restore);
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const actions = Array.from({ length: 10 }, (_, index) => `option-${index}`);
+    const pending = promptDialogSelect(panel.context.ui, {
+      title: "Pick",
+      body: "One-line description",
+      actions,
+    });
+    await waitPanelComponent(panel);
+    const lines = renderPanel(panel, 80);
+    expectFits(lines, 80, 24);
+    const rendered = lines.join("\n");
+    for (const action of actions) {
+      expect(rendered).toContain(action);
+    }
+    expect(rendered).not.toContain("PgUp/Dn");
+    panel.input("\r");
+    await expect(pending).resolves.toBe("option-0");
+  });
+
+  it("wraps descriptive footer hints on tall narrow panes", async () => {
+    const restore = setTerminalSize({ columns: 40, rows: 24 });
+    onTestFinished(restore);
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const pending = promptDialogMultiSelect(panel.context.ui, {
+      title: "Pick many",
+      body: `BODY ${"body ".repeat(200)}`,
+      choices: Array.from({ length: 14 }, (_, index) => ({
+        value: `choice-${index}`,
+        label: `choice-${index} ${"y".repeat(60)}`,
+      })),
+    });
+    await waitPanelComponent(panel);
+    const lines = renderPanel(panel, 40);
+    expectFits(lines, 40, 24);
+    const rendered = lines.join("\n");
+    expect(rendered).toContain("[/] Text");
+    expect(rendered).toContain("PgUp/Dn");
+    expect(rendered).toContain("Choices");
+    expect(rendered).toContain("Space");
+    expect(rendered).toContain("Enter");
+    expect(rendered).toContain("Esc");
+    expect(rendered).not.toContain("Txt");
+    panel.input("\r");
+    await expect(pending).resolves.toEqual([]);
+  });
+
+  it.each([
+    { width: 40, footerLines: 2 },
+    { width: 30, footerLines: 3 },
+    { width: 24, footerLines: 3 },
+  ])(
+    "wraps all active controls for overflowing body and options at $width x 10 in multiselect",
+    async ({ width, footerLines }) => {
+      const restore = setTerminalSize({ columns: width, rows: 10 });
+      onTestFinished(restore);
+      const panel = await createPanelHost();
+      onTestFinished(panel.dispose);
+      const body = `BODY_START ${"body ".repeat(200)} BODY_END`;
+      const choices = Array.from({ length: 14 }, (_, index) => ({
+        value: `choice-${index}`,
+        label: `choice-${index} ${"y".repeat(60)}`,
+      }));
+      const pending = promptDialogMultiSelect(panel.context.ui, {
+        title: "Pick many",
+        body,
+        choices,
+      });
+      await waitPanelComponent(panel);
+      let lines = renderPanel(panel, width);
+      expectFits(lines, width, 10);
+      expect(lines[0]).toMatch(/\b\d+-\d+\/\d+\b/);
+      const rendered = lines.join("\n");
+      for (const control of ["↑↓", "[/] Text", "PgUp/Dn Choices", "Space", "Enter", "Esc"]) {
+        expect(rendered).toContain(control);
+      }
+      const footer = lines.filter((line) =>
+        ["↑↓", "PgUp/Dn", "Space", "Enter", "Esc"].some((token) => line.includes(token)),
+      );
+      expect(footer).toHaveLength(footerLines);
+      panel.input(" ");
+      lines = renderPanel(panel, width);
+      expectFits(lines, width, 10);
+      expect(lines.join("\n")).toContain("✓ choice-0");
+      panel.input("\r");
+      await expect(pending).resolves.toEqual(["choice-0"]);
+    },
+  );
+
+  it("recomputes wrapped footer hints when footer growth reduces body rows", async () => {
+    const restore = setTerminalSize({ columns: 30, rows: 10 });
+    onTestFinished(restore);
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const controller = new AbortController();
+    const pending = promptDialogSelect(panel.context.ui, {
+      title: "Pick",
+      body: "b".repeat(60),
+      actions: ["one", "two", "three", "four", "five"],
+      signal: controller.signal,
+    });
+    await waitPanelComponent(panel);
+    const lines = renderPanel(panel, 30);
+    expectFits(lines, 30, 10);
+    const rendered = lines.join("\n");
+    expect(rendered).toContain("[/] Text");
+    expect(rendered).toContain("PgUp/Dn Choices");
+    expect(rendered).toContain("Enter");
+    expect(rendered).toContain("Esc");
+    controller.abort();
+    await expect(pending).resolves.toBeUndefined();
+  });
+
+  it.each([
+    { rows: 7, footer: true, ellipsis: false, controls: true },
+    { rows: 6, footer: true, ellipsis: true, controls: true },
+    { rows: 5, footer: false, ellipsis: false, controls: false },
+  ])(
+    "keeps the active choice and action controls visible at 24x$rows",
+    async ({ rows, footer, ellipsis, controls }) => {
+      const restore = setTerminalSize({ columns: 24, rows });
+      onTestFinished(restore);
+      const panel = await createPanelHost();
+      onTestFinished(panel.dispose);
+      const controller = new AbortController();
+      const pending = promptDialogMultiSelect(panel.context.ui, {
+        title: "Pick",
+        body: "b".repeat(80),
+        choices: Array.from({ length: 8 }, (_, index) => ({
+          value: `choice-${index}`,
+          label: `choice-${index} ${"y".repeat(40)}`,
+        })),
+        signal: controller.signal,
+      });
+      await waitPanelComponent(panel);
+      const lines = renderPanel(panel, 24);
+      expectFits(lines, 24, rows);
+      const rendered = lines.join("\n");
+      expect(rendered).toContain("b".repeat(20));
+      expect(rendered).toMatch(/>\s+choice-0/);
+      expect(rendered.includes("Space")).toBe(controls);
+      expect(rendered.includes("Enter")).toBe(controls);
+      expect(rendered.includes("Esc")).toBe(controls);
+      expect(lines.some((line) => line.includes("↑↓"))).toBe(footer);
+      expect(rendered.includes("…")).toBe(ellipsis);
+      controller.abort();
+      await expect(pending).resolves.toBeUndefined();
+    },
+  );
 });

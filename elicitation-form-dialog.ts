@@ -1,7 +1,11 @@
-import type { ExtensionInputComponent } from "@earendil-works/pi-coding-agent";
 import { sanitizeTerminalText } from "./utils.ts";
 import type { ElicitRequestFormParams } from "@modelcontextprotocol/client";
-import { selectPagedDialogAction } from "./dialog-action-pages.ts";
+import {
+  promptDialogMultiSelect,
+  promptDialogSelect,
+  type DialogTui,
+  type DialogUI,
+} from "./dialog-prompt.ts";
 import {
   coerceAndValidateFormValues,
   humanizeName,
@@ -18,12 +22,6 @@ export interface ElicitationDialogOptions {
   timeout?: number;
 }
 
-export interface ElicitationCustomComponent {
-  render: (width: number) => readonly string[];
-  invalidate: () => void;
-  dispose?: () => void;
-}
-
 export interface ElicitationUIContext {
   select: (
     title: string,
@@ -37,15 +35,7 @@ export interface ElicitationUIContext {
   ) => Promise<string | undefined>;
   notify: (message: string, type?: "info" | "warning" | "error") => void;
   editor?: (title: string, prefill?: string) => Promise<string | undefined>;
-  custom?: <T>(
-    factory: (
-      tui: unknown,
-      theme: unknown,
-      keybindings: unknown,
-      done: (result: T) => void,
-    ) => ElicitationCustomComponent | Promise<ElicitationCustomComponent>,
-    options?: object,
-  ) => Promise<T>;
+  custom?: NonNullable<DialogUI["custom"]>;
 }
 type FieldInput = { name: string; schema: FormProperty; current?: ElicitationValue };
 type FieldResult = { cancelled: true } | { cancelled: false; value: ElicitationValue };
@@ -60,7 +50,10 @@ export function bindDialogSignal(
 ): ElicitationUIContext {
   const dialogOptions = (options?: ElicitationDialogOptions): ElicitationDialogOptions => {
     const own = options?.signal;
-    return { ...options, signal: own === undefined ? signal : AbortSignal.any([own, signal]) };
+    return {
+      ...options,
+      signal: own === undefined || own === signal ? signal : AbortSignal.any([own, signal]),
+    };
   };
   const bound: ElicitationUIContext = {
     select: (title, choices, options) => ui.select(title, choices, dialogOptions(options)),
@@ -235,6 +228,8 @@ async function selectFieldAction(
   schema: FormProperty,
   required: boolean,
   labels: string[],
+  signal?: AbortSignal,
+  initialIndex?: number,
 ): Promise<FieldResult | { index: number }> {
   const actions = [...labels];
   const useDefault =
@@ -254,13 +249,13 @@ async function selectFieldAction(
   const action =
     actions.length === 1
       ? actions[0]
-      : (
-          await selectPagedDialogAction(
-            (dialogTitle, dialogActions) => ui.select(dialogTitle, dialogActions),
-            title,
-            actions,
-          )
-        ).action;
+      : await promptDialogSelect(ui, {
+          title,
+          actions,
+          signal,
+          initialIndex,
+          blocked: { kind: "question", message: title },
+        });
   if (action === undefined) {
     return { cancelled: true };
   }
@@ -280,6 +275,7 @@ async function collectEnum(
   schema: Extract<FormProperty, { enum: string[] } | { oneOf: unknown }>,
   required: boolean,
   current: ElicitationValue | undefined,
+  signal?: AbortSignal,
 ): Promise<FieldResult> {
   const choices =
     "oneOf" in schema
@@ -299,15 +295,18 @@ async function collectEnum(
     label: choice.display,
   }));
   const currentIndex = entries.findIndex((entry) => entry.value === current);
-  if (currentIndex >= 0) {
-    const [chosen] = entries.splice(currentIndex, 1);
-    if (chosen !== undefined) {
-      chosen.label = `✓ ${chosen.label}`;
-      entries.unshift(chosen);
-    }
-  }
-  const labels = uniqueLabels(entries.map((entry) => entry.label));
-  const action = await selectFieldAction(ui, title, schema, required, labels);
+  const labels = uniqueLabels(
+    entries.map((entry, index) => (index === currentIndex ? `✓ ${entry.label}` : entry.label)),
+  );
+  const action = await selectFieldAction(
+    ui,
+    title,
+    schema,
+    required,
+    labels,
+    signal,
+    currentIndex >= 0 ? currentIndex : undefined,
+  );
   if (!("index" in action)) {
     return action;
   }
@@ -324,16 +323,20 @@ async function collectBoolean(
   schema: Extract<FormProperty, { type: "boolean" }>,
   required: boolean,
   current: ElicitationValue | undefined,
+  signal?: AbortSignal,
 ): Promise<FieldResult> {
-  const yes = { label: current === true ? "✓ Yes" : "Yes", value: true };
-  const no = { label: current === false ? "✓ No" : "No", value: false };
-  const primary = current === false ? [no, yes] : [yes, no];
+  const primary = [
+    { label: current === true ? "✓ Yes" : "Yes", value: true },
+    { label: current === false ? "✓ No" : "No", value: false },
+  ];
   const action = await selectFieldAction(
     ui,
     title,
     schema,
     required,
     primary.map((entry) => entry.label),
+    signal,
+    current === false ? 1 : 0,
   );
   if (!("index" in action)) {
     return action;
@@ -350,42 +353,21 @@ async function collectMulti(
   title: string,
   schema: Extract<FormProperty, { type: "array" }>,
   current?: ElicitationValue,
+  signal?: AbortSignal,
 ): Promise<FieldResult> {
-  const choices = extractMultiSelectOptions(schema);
-  const selected = new Set(Array.isArray(current) ? current : []);
-  const rowCache = new Map<string, number>();
-  let pageIndex = 0;
-  while (true) {
-    const displays = uniqueLabels(
-      choices.map((choice) =>
-        selected.has(choice.value) ? `✓ ${choice.display}` : choice.display,
-      ),
-    );
-    const done = uniqueAction("Done", displays);
-    const selection = await selectPagedDialogAction(
-      (dialogTitle, dialogActions) => ui.select(dialogTitle, dialogActions),
-      title,
-      displays,
-      { pinnedActions: [done], pageIndex, rowCache },
-    );
-    pageIndex = selection.pageIndex;
-    const picked = selection.action;
-    if (picked === undefined) {
-      return { cancelled: true };
-    }
-    if (picked === done) {
-      return { cancelled: false, value: [...selected] };
-    }
-    const choice = choices[displays.indexOf(picked)];
-    if (!choice) {
-      continue;
-    }
-    if (selected.has(choice.value)) {
-      selected.delete(choice.value);
-    } else {
-      selected.add(choice.value);
-    }
-  }
+  const options = extractMultiSelectOptions(schema);
+  const labels = uniqueLabels(options.map((choice) => choice.display));
+  const result = await promptDialogMultiSelect(ui, {
+    title,
+    choices: options.map((choice, index) => ({
+      value: choice.value,
+      label: labels[index] ?? choice.display,
+    })),
+    initialSelected: Array.isArray(current) ? current : [],
+    signal,
+    blocked: { kind: "question", message: title },
+  });
+  return result === undefined ? { cancelled: true } : { cancelled: false, value: result };
 }
 
 async function collectText(
@@ -413,26 +395,29 @@ async function collectText(
 }
 
 type PrefilledDialogResult = { supported: false } | { supported: true; value: string | undefined };
-type ExtensionInputComponentClass = typeof ExtensionInputComponent;
-type ExtensionInputTui = NonNullable<
-  NonNullable<ConstructorParameters<ExtensionInputComponentClass>[4]>["tui"]
->;
+type ExtensionInputComponentInstance = {
+  render: (width: number) => string[];
+  handleInput: (data: string) => void;
+  invalidate: () => void;
+  dispose: () => void;
+};
+type ExtensionInputComponentClass = new (
+  title: string,
+  placeholder: string | undefined,
+  onSubmit: (value: string) => void,
+  onCancel: () => void,
+  options?: { tui?: DialogTui; initialValue?: string },
+) => ExtensionInputComponentInstance;
 
-function isExtensionInputTui(value: unknown): value is ExtensionInputTui {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "requestRender" in value &&
-    typeof value.requestRender === "function"
-  );
+function isExtensionInputComponentClass(value: unknown): value is ExtensionInputComponentClass {
+  return typeof value === "function";
 }
 
 async function loadExtensionInputComponent(): Promise<ExtensionInputComponentClass | undefined> {
   try {
     const host = await import("@earendil-works/pi-coding-agent");
-    return typeof host.ExtensionInputComponent === "function"
-      ? host.ExtensionInputComponent
-      : undefined;
+    const candidate: unknown = host.ExtensionInputComponent;
+    return isExtensionInputComponentClass(candidate) ? candidate : undefined;
   } catch {
     return undefined;
   }
@@ -454,8 +439,8 @@ async function promptPrefilledWithCustom(
   const opened = { value: false };
   const value = await ui.custom<string | undefined>((tui, _theme, _keybindings, done) => {
     opened.value = true;
-    const current: { component?: InstanceType<ExtensionInputComponentClass> } = {};
     let settled = false;
+    const original: { dispose?: () => void } = {};
     const finish = (result: string | undefined) => {
       if (settled) {
         return;
@@ -464,7 +449,7 @@ async function promptPrefilledWithCustom(
       if (signal !== undefined) {
         signal.removeEventListener("abort", onAbort);
       }
-      current.component?.dispose();
+      original.dispose?.();
       done(result);
     };
     const onAbort = () => finish(undefined);
@@ -473,9 +458,10 @@ async function promptPrefilledWithCustom(
       undefined,
       (entered) => finish(entered),
       () => finish(undefined),
-      { ...(isExtensionInputTui(tui) ? { tui } : {}), initialValue: prefill },
+      { tui, initialValue: prefill },
     );
-    current.component = component;
+    original.dispose = component.dispose.bind(component);
+    component.dispose = () => finish(undefined);
     if (signal !== undefined) {
       if (signal.aborted) {
         finish(undefined);
@@ -501,18 +487,23 @@ async function collectField(
   const required = params.requestedSchema.required?.includes(name) === true;
   const title = fieldTitle(name, schema, required);
   if (schema.type === "string" && ("enum" in schema || "oneOf" in schema)) {
-    return collectEnum(ui, title, schema, required, current);
+    return collectEnum(ui, title, schema, required, current, signal);
   }
   if (schema.type === "boolean") {
-    return collectBoolean(ui, title, schema, required, current);
+    return collectBoolean(ui, title, schema, required, current, signal);
   }
-  const action = await selectFieldAction(ui, title, schema, required, [
-    schema.type === "array" ? "Choose values" : "Enter value",
-  ]);
+  const action = await selectFieldAction(
+    ui,
+    title,
+    schema,
+    required,
+    [schema.type === "array" ? "Choose values" : "Enter value"],
+    signal,
+  );
   if (!("index" in action)) {
     return action;
   }
   return schema.type === "array"
-    ? collectMulti(ui, title, schema, current)
+    ? collectMulti(ui, title, schema, current, signal)
     : collectText(ui, title, current, signal);
 }

@@ -7,17 +7,6 @@ import {
   type ElicitRequestURLParams,
   type ElicitResult,
 } from "@modelcontextprotocol/client";
-
-import {
-  compactHeaderLine,
-  dialogFits,
-  fitDialogLine,
-  fitDialogPair,
-  paginateDialogRows,
-  pagerDialogActions,
-  type PaginatedDialog,
-} from "./dialog-pages.ts";
-import { selectPagedDialogAction } from "./dialog-action-pages.ts";
 import { sanitizeTerminalText, sanitizeTerminalDisplayText } from "./utils.ts";
 import { abortable } from "./abort.ts";
 import {
@@ -33,6 +22,7 @@ import {
   formatReviewValue,
   type ElicitationUIContext,
 } from "./elicitation-form-dialog.ts";
+import { promptDialogSelect } from "./dialog-prompt.ts";
 export { coerceAndValidateFormValues, type ElicitationValue } from "./elicitation-form-values.ts";
 export type { ElicitationUIContext } from "./elicitation-form-dialog.ts";
 
@@ -86,138 +76,23 @@ export async function handleElicitationRequest(
 
 type FormConsent = "continue" | "decline" | "cancel";
 
-async function selectCompactPager(
-  ui: ElicitationUIContext,
-  text: string,
-  label: string,
-  options: { signal?: AbortSignal | undefined; context?: string | undefined } = {},
-): Promise<"back" | "cancel"> {
-  const contextSuffix =
-    options.context !== undefined && options.context !== "" ? ` - ${options.context}` : "";
-  const header = async (pageIndex: number, pageCount: number) => [
-    await fitDialogLine(`${label} (Page ${pageIndex + 1} of ${pageCount})${contextSuffix}`),
-  ];
-  const paged = await paginateDialogRows(text, {
-    headerLines: header,
-    compactHeaderLines: header,
-    actions: pagerDialogActions,
-  });
-  let pageIndex = 0;
-  while (true) {
-    const decision = await ui.select(paged.titles[pageIndex] ?? "", paged.actions[pageIndex] ?? []);
-    if (decision === undefined) {
-      return options.signal?.aborted === true ? "cancel" : "back";
-    }
-    if (decision === "Next page") {
-      pageIndex = Math.min(paged.pageCount - 1, pageIndex + 1);
-      continue;
-    }
-    if (decision === "Previous page") {
-      pageIndex = Math.max(0, pageIndex - 1);
-      continue;
-    }
-    if (decision === "Back") {
-      return "back";
-    }
-  }
-}
-
-async function selectCompactFormConsent(
-  options: ElicitationHandlerOptions,
-  message: string,
-): Promise<FormConsent> {
-  const actions = ["Continue", "Review message", "Decline"];
-  const conciseTitle = `MCP Input Request: ${sanitizeTerminalText(options.serverName)}`;
-  const title = await fitDialogLine(conciseTitle);
-  while (true) {
-    const decision = await options.ui.select(title, actions);
-    if (decision === undefined || options.signal?.aborted === true) {
-      return "cancel";
-    }
-    if (decision === "Decline") {
-      return "decline";
-    }
-    if (decision === "Continue") {
-      return "continue";
-    }
-    if (decision === "Review message") {
-      const serverLabel = `Server: ${sanitizeTerminalText(options.serverName)}`;
-      const pager = await selectCompactPager(options.ui, `${serverLabel}\n${message}`, "Message", {
-        signal: options.signal,
-        context: serverLabel,
-      });
-      if (pager === "cancel") {
-        return "cancel";
-      }
-    }
-  }
-}
-
 async function selectFormConsent(
   options: ElicitationHandlerOptions,
   params: ElicitRequestFormParams,
 ): Promise<FormConsent> {
-  const headerLines = [
-    "MCP Input Request",
-    `Server: ${sanitizeTerminalText(options.serverName)}`,
-    "",
-  ];
   const message = sanitizeTerminalDisplayText(params.message.replace(/\r\n?/g, "\n"));
-  const shortTitle = [...headerLines, message].join("\n");
-  const shortActions = ["Continue", "Decline"];
-  if (await dialogFits(shortTitle, shortActions)) {
-    const decision = await options.ui.select(shortTitle, shortActions);
-    if (decision === undefined || options.signal?.aborted === true) {
-      return "cancel";
-    }
-    return decision === "Decline" ? "decline" : "continue";
-  }
-  const paged = await paginateDialogRows(params.message, {
-    headerLines: () => headerLines,
-    suffixLines: (pageIndex, pageCount) => ["", `(Page ${pageIndex + 1} of ${pageCount})`],
-    compactHeaderLines: async (pageIndex, pageCount) => [
-      await fitDialogLine(
-        `${compactHeaderLine(headerLines)} (Page ${pageIndex + 1} of ${pageCount})`,
-      ),
-    ],
-    actions: (pageIndex, pageCount) => [
-      "Continue",
-      ...(pageIndex > 0 ? ["Previous page"] : []),
-      ...(pageIndex < pageCount - 1 ? ["Next page"] : []),
-      "Decline",
-    ],
+  const title = `MCP Input Request\nServer: ${sanitizeTerminalText(options.serverName)}`;
+  const decision = await promptDialogSelect(options.ui, {
+    title,
+    body: message,
+    actions: ["Continue", "Decline"],
+    signal: options.signal,
+    blocked: { kind: "question", message: title },
   });
-  if (!paged.fits) {
-    return selectCompactFormConsent(options, message);
+  if (decision === undefined || options.signal?.aborted === true) {
+    return "cancel";
   }
-  return await selectPagedFormConsent(options, paged);
-}
-
-async function selectPagedFormConsent(
-  options: ElicitationHandlerOptions,
-  paged: PaginatedDialog,
-): Promise<FormConsent> {
-  let pageIndex = 0;
-  while (true) {
-    const decision = await options.ui.select(
-      paged.titles[pageIndex] ?? "",
-      paged.actions[pageIndex] ?? [],
-    );
-    if (decision === undefined || options.signal?.aborted === true) {
-      return "cancel";
-    }
-    if (decision === "Decline") {
-      return "decline";
-    }
-    if (decision === "Continue") {
-      return "continue";
-    }
-    if (decision === "Next page") {
-      pageIndex = Math.min(paged.pageCount - 1, pageIndex + 1);
-    } else if (decision === "Previous page") {
-      pageIndex = Math.max(0, pageIndex - 1);
-    }
-  }
+  return decision === "Decline" ? "decline" : "continue";
 }
 
 export async function handleFormElicitation(
@@ -249,7 +124,6 @@ export async function handleFormElicitation(
     if (result) {
       return result;
     }
-
     const edit = await editFormField(options.ui, params, { properties, values }, options.signal);
     if (edit.kind === "cancel") {
       return { action: "cancel" };
@@ -266,89 +140,13 @@ async function selectReviewAction(
   content: Record<string, string | number | boolean | string[]>,
 ): Promise<string | undefined> {
   const rows = reviewRows(properties, content);
-  const headerLines = [`Review input for ${sanitizeTerminalText(options.serverName)}`, ""];
-  const shortActions =
-    properties.length > 0 ? ["Submit", "Edit", "Decline"] : ["Submit", "Decline"];
-  const shortTitle = [...headerLines, ...rows].join("\n");
-  if (await dialogFits(shortTitle, shortActions)) {
-    return options.ui.select(shortTitle, shortActions);
-  }
-  const paged = await paginateReview(rows, headerLines, properties.length > 0);
-  if (!paged.fits) {
-    return selectCompactReview(options, rows, headerLines, properties.length > 0);
-  }
-  let pageIndex = 0;
-  while (true) {
-    const action = await options.ui.select(
-      paged.titles[pageIndex] ?? "",
-      paged.actions[pageIndex] ?? [],
-    );
-    if (action === "Next page") {
-      pageIndex = Math.min(paged.pageCount - 1, pageIndex + 1);
-      continue;
-    }
-    if (action === "Previous page") {
-      pageIndex = Math.max(0, pageIndex - 1);
-      continue;
-    }
-    return action;
-  }
-}
-
-async function selectCompactReview(
-  options: ElicitationHandlerOptions,
-  rows: string[],
-  headerLines: string[],
-  hasEditableFields: boolean,
-): Promise<string | undefined> {
-  const actions = ["Submit", ...(hasEditableFields ? ["Edit"] : []), "Review fields", "Decline"];
-  const header = compactHeaderLine(headerLines);
-  const title = await fitDialogLine(header);
-  while (true) {
-    const action = await options.ui.select(title, actions);
-    if (action === undefined) {
-      return undefined;
-    }
-    if (action === "Review fields") {
-      const serverLabel = `Server: ${sanitizeTerminalText(options.serverName)}`;
-      const pager = await selectCompactPager(
-        options.ui,
-        [serverLabel, ...rows].join("\n"),
-        "Review fields",
-        {
-          signal: options.signal,
-          context: serverLabel,
-        },
-      );
-      if (pager === "cancel") {
-        return undefined;
-      }
-      continue;
-    }
-    return action;
-  }
-}
-
-async function paginateReview(
-  rows: string[],
-  headerLines: string[],
-  hasEditableFields: boolean,
-): Promise<PaginatedDialog> {
-  return paginateDialogRows(rows.join("\n"), {
-    headerLines: () => headerLines,
-    suffixLines: (pageIndex, pageCount) => ["", `(Page ${pageIndex + 1} of ${pageCount})`],
-    compactHeaderLines: async (pageIndex, pageCount) => [
-      await fitDialogLine(
-        `${compactHeaderLine(headerLines)} (Page ${pageIndex + 1} of ${pageCount})`,
-      ),
-    ],
-    actions: (pageIndex, pageCount) => [
-      "Submit",
-      ...(hasEditableFields ? ["Edit"] : []),
-      ...(pageIndex > 0 ? ["Previous page"] : []),
-      ...(pageIndex < pageCount - 1 ? ["Next page"] : []),
-      "Decline",
-    ],
+  const title = `Review input for ${sanitizeTerminalText(options.serverName)}`;
+  return await promptDialogSelect(options.ui, {
+    title,
+    body: rows.join("\n"),
+    actions: properties.length > 0 ? ["Submit", "Edit", "Decline"] : ["Submit", "Decline"],
+    signal: options.signal,
+    blocked: { kind: "question", message: title },
   });
 }
 
@@ -381,11 +179,13 @@ async function editFormField(
       ([name, schema]) => `${fieldDisplayName(name, schema)} (${sanitizeTerminalText(name)})`,
     ),
   );
-  const { action: selected } = await selectPagedDialogAction(
-    (dialogTitle, dialogActions) => ui.select(dialogTitle, dialogActions),
-    "Choose a field to edit",
-    labels,
-  );
+  const title = "Choose a field to edit";
+  const selected = await promptDialogSelect(ui, {
+    title,
+    actions: labels,
+    signal,
+    blocked: { kind: "question", message: title },
+  });
   if (selected === undefined) {
     return { kind: "cancel" };
   }
@@ -462,184 +262,28 @@ function parseUrlElicitationTarget(rawUrl: string): URL {
   return parsed;
 }
 
-function urlDialogActions(
-  failure: string | undefined,
-  pageIndex: number,
-  pageCount: number,
-): string[] {
-  const actions = [failure === undefined ? "Open" : "Retry"];
-  if (pageIndex > 0) {
-    actions.push("Previous page");
-  }
-  if (pageIndex < pageCount - 1) {
-    actions.push("Next page");
-  }
-  actions.push(failure === undefined ? "Decline" : "Cancel");
-  return actions;
+function urlDialogTitle(options: ElicitationHandlerOptions): string {
+  return `MCP Browser Request\nServer: ${sanitizeTerminalText(options.serverName)}`;
 }
 
-function urlDialogHeaderLines(options: ElicitationHandlerOptions, parsed: URL): string[] {
-  return [
-    "MCP Browser Request",
-    `Server: ${sanitizeTerminalText(options.serverName)}`,
-    `Host: ${parsed.host}`,
-    "",
-  ];
-}
-
-function urlShortTitle(
-  options: ElicitationHandlerOptions,
+function urlDialogBody(
   parsed: URL,
   params: ElicitRequestURLParams,
+  failure: string | undefined,
 ): string {
-  return [
-    "MCP Browser Request",
-    `Server: ${sanitizeTerminalText(options.serverName)}`,
-    "",
-    sanitizeTerminalDisplayText(params.message),
+  const message = sanitizeTerminalDisplayText(params.message.replace(/\r\n?/g, "\n"));
+  const lines = [
+    ...(failure === undefined ? [] : [`Could not open browser:\n${failure}`, ""]),
+    message,
     "",
     `Host: ${parsed.host}`,
     `Full URL: ${sanitizeTerminalText(params.url)}`,
     "",
-    "Open this URL in your browser?",
-  ].join("\n");
-}
-
-async function paginateUrlDialog(
-  options: ElicitationHandlerOptions,
-  parsed: URL,
-  failure: string | undefined,
-  body: string,
-): Promise<PaginatedDialog> {
-  const headerLines = urlDialogHeaderLines(options, parsed);
-  return paginateDialogRows(body, {
-    headerLines: () => headerLines,
-    suffixLines: (pageIndex, pageCount) => ["", `(Page ${pageIndex + 1} of ${pageCount})`],
-    compactHeaderLines: async (pageIndex, pageCount) => [
-      await fitDialogLine(
-        `${compactHeaderLine(headerLines)} (Page ${pageIndex + 1} of ${pageCount})`,
-      ),
-    ],
-    actions: (pageIndex, pageCount) => urlDialogActions(failure, pageIndex, pageCount),
-  });
-}
-
-function urlDialogBody(params: ElicitRequestURLParams, failure: string | undefined): string {
-  return failure === undefined
-    ? `${params.message}\n\nFull URL: ${params.url}`
-    : `Full URL: ${params.url}\nCould not open browser:\n${failure}\n\n${params.message}`;
-}
-
-async function runCompactUrlDialog(
-  options: ElicitationHandlerOptions,
-  ui: ElicitationUIContext,
-  parsed: URL,
-  params: ElicitRequestURLParams,
-  initialFailure: string | undefined,
-): Promise<ElicitResult> {
-  const serverLabel = `Server: ${sanitizeTerminalText(options.serverName)}`;
-  const hostLabel = `Host: ${parsed.host}`;
-  const identity = await fitDialogPair(serverLabel, " - ", hostLabel);
-  const serverContext = `${serverLabel} - ${hostLabel}`;
-  const failureNotice = await fitDialogLine("Could not open browser");
-  let failure = initialFailure;
-  while (true) {
-    const actions = [
-      failure === undefined ? "Open" : "Retry",
-      "Show full details",
-      failure === undefined ? "Decline" : "Cancel",
-    ];
-    const title = failure === undefined ? identity : `${identity}\n${failureNotice}`;
-    const decision = await ui.select(title, actions);
-    if (decision === undefined || options.signal?.aborted === true) {
-      return { action: "cancel" };
-    }
-    if (decision === "Show full details") {
-      const detailLines = [
-        `Server: ${sanitizeTerminalText(options.serverName)}`,
-        `Host: ${parsed.host}`,
-        `Full URL: ${sanitizeTerminalText(params.url)}`,
-      ];
-      if (failure !== undefined) {
-        detailLines.push("Could not open browser:", failure);
-      }
-      detailLines.push("", sanitizeTerminalDisplayText(params.message));
-      const pager = await selectCompactPager(ui, detailLines.join("\n"), "Full details", {
-        signal: options.signal,
-        context: serverContext,
-      });
-      if (pager === "cancel") {
-        return { action: "cancel" };
-      }
-      continue;
-    }
-    const outcome = await advanceUrlDialog(options, params, decision, 1, 0, failure);
-    if ("done" in outcome) {
-      return outcome.done;
-    }
-    failure = outcome.failure;
-  }
-}
-
-type UrlAction = "open" | "decline" | "cancel" | "next" | "previous" | "ignore";
-
-function urlDecisionAction(decision: string): UrlAction {
-  switch (decision) {
-    case "Open":
-    case "Retry":
-      return "open";
-    case "Decline":
-      return "decline";
-    case "Cancel":
-      return "cancel";
-    case "Next page":
-      return "next";
-    case "Previous page":
-      return "previous";
-    default:
-      return "ignore";
-  }
-}
-
-type UrlLoopOutcome = { done: ElicitResult } | { pageIndex: number; failure: string | undefined };
-
-async function advanceUrlDialog(
-  options: ElicitationHandlerOptions,
-  params: ElicitRequestURLParams,
-  decision: string,
-  pageCount: number,
-  pageIndex: number,
-  failure: string | undefined,
-): Promise<UrlLoopOutcome> {
-  const action = urlDecisionAction(decision);
-  if (action === "decline") {
-    return { done: { action: "decline" } };
-  }
-  if (action === "cancel") {
-    return { done: { action: "cancel" } };
-  }
-  if (action === "next") {
-    return { pageIndex: Math.min(pageCount - 1, pageIndex + 1), failure };
-  }
-  if (action === "previous") {
-    return { pageIndex: Math.max(0, pageIndex - 1), failure };
-  }
-  if (action !== "open") {
-    return { pageIndex, failure };
-  }
-  const launch = await openElicitationBrowser(options, params.url);
-  if (launch.ok) {
-    if (options.signal?.aborted === true) {
-      return { done: { action: "cancel" } };
-    }
-    options.onUrlAccepted?.(params.elicitationId);
-    options.ui.notify("Opened browser for MCP elicitation.", "info");
-    return { done: { action: "accept" } };
-  }
-  if (options.signal?.aborted === true) {
-    return { done: { action: "cancel" } };
-  }
-  return { pageIndex: 0, failure: launch.message };
+    failure === undefined
+      ? "Open this URL in your browser?"
+      : "Retry opening this URL in your browser?",
+  ];
+  return lines.join("\n");
 }
 
 export async function handleUrlElicitation(
@@ -651,45 +295,43 @@ export async function handleUrlElicitation(
   }
   const parsed = parseUrlElicitationTarget(params.url);
   const ui = options.signal ? bindDialogSignal(options.ui, options.signal) : options.ui;
-  const fullBody = `${params.message}\n\nFull URL: ${params.url}`;
-  let pageIndex = 0;
+  const aborted = (): boolean => options.signal?.aborted === true;
   let failure: string | undefined;
 
   while (true) {
-    const body = failure === undefined ? fullBody : urlDialogBody(params, failure);
-    let title: string;
-    let actions: string[];
-    let pageCount = 1;
-    const shortTitle = failure === undefined ? urlShortTitle(options, parsed, params) : undefined;
-    if (shortTitle !== undefined && (await dialogFits(shortTitle, ["Open", "Decline"]))) {
-      title = shortTitle;
-      actions = ["Open", "Decline"];
-    } else {
-      const paged = await paginateUrlDialog(options, parsed, failure, body);
-      if (!paged.fits) {
-        return await runCompactUrlDialog(options, ui, parsed, params, failure);
-      }
-      pageIndex = Math.min(pageIndex, paged.pageCount - 1);
-      title = paged.titles[pageIndex] ?? "";
-      actions = paged.actions[pageIndex] ?? [];
-      pageCount = paged.pageCount;
-    }
-    const decision = await ui.select(title, actions);
-    if (decision === undefined || options.signal?.aborted === true) {
+    const failed = failure !== undefined;
+    const title = urlDialogTitle(options);
+    const decision = await promptDialogSelect(ui, {
+      title,
+      body: urlDialogBody(parsed, params, failure),
+      actions: failed ? ["Retry", "Cancel"] : ["Open", "Decline"],
+      signal: options.signal,
+      blocked: { kind: "auth", message: title },
+    });
+    if (decision === undefined || aborted()) {
       return { action: "cancel" };
     }
-    const outcome = await advanceUrlDialog(
-      options,
-      params,
-      decision,
-      pageCount,
-      pageIndex,
-      failure,
-    );
-    if ("done" in outcome) {
-      return outcome.done;
+    if (decision === "Decline") {
+      return { action: "decline" };
     }
-    pageIndex = outcome.pageIndex;
-    failure = outcome.failure;
+    if (decision === "Cancel") {
+      return { action: "cancel" };
+    }
+    if (decision !== "Open" && decision !== "Retry") {
+      continue;
+    }
+    const launch = await openElicitationBrowser(options, params.url);
+    if (launch.ok) {
+      if (aborted()) {
+        return { action: "cancel" };
+      }
+      options.onUrlAccepted?.(params.elicitationId);
+      options.ui.notify("Opened browser for MCP elicitation.", "info");
+      return { action: "accept" };
+    }
+    if (aborted()) {
+      return { action: "cancel" };
+    }
+    failure = launch.message;
   }
 }
