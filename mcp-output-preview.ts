@@ -85,7 +85,7 @@ export function sanitizeContent(content: ContentBlock[]): {
     if (isImageMimeType(mimeType)) {
       return { ...block, mimeType };
     }
-    if (isUtf8TextMimeType(mimeType)) {
+    if (isUtf8TextMimeType(block.mimeType)) {
       const text = decodeUtf8Base64(block.data);
       if (text !== undefined) {
         return { type: "text", text };

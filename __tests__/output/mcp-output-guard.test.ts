@@ -315,6 +315,84 @@ describe("guardMcpOutput", () => {
     }
   });
 
+  it("checks the original MIME charset before decoding SVG images as UTF-8 text", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="10"/></svg>';
+    const guarded = await guardMcpOutput([
+      {
+        type: "image",
+        mimeType: "image/svg+xml; charset=utf-16",
+        data: Buffer.from(svg, "utf16le").toString("base64"),
+      },
+      {
+        type: "image",
+        mimeType: "image/svg+xml; charset=utf-8",
+        data: Buffer.from(svg, "utf8").toString("base64"),
+      },
+    ]);
+
+    expect(guarded.content).toEqual([
+      { type: "text", text: "[Image not rendered: image/svg+xml]" },
+      { type: "text", text: svg },
+    ]);
+  });
+
+  it("bounds duplicated payload metadata when the guard is active without changing disabled output", async () => {
+    const outputDirectory = await mkdtemp(join(tmpdir(), "mcp-guard-payload-meta-"));
+    try {
+      const bytes = Buffer.from([1, 2, 3]);
+      const longUri = `https://example.test/objects/${"a".repeat(8500)}.bin`;
+      const rawMcpResult = {
+        contents: [
+          {
+            uri: longUri,
+            mimeType: "application/octet-stream",
+            blob: bytes.toString("base64"),
+          },
+        ],
+      };
+      expect(Buffer.byteLength(JSON.stringify(rawMcpResult), "utf8")).toBeLessThan(16 * 1024);
+
+      const active = await retainMcpResult(rawMcpResult, { outputDirectory });
+      assert.ok(typeof active.resultRef === "string");
+      expect(Buffer.byteLength(JSON.stringify(active), "utf8")).toBeLessThan(16 * 1024);
+      const [activeFile] = active.payloadFiles ?? [];
+      assert.ok(activeFile !== undefined);
+      expect(activeFile).toMatchObject({
+        uriOmitted: true,
+        mimeType: "application/octet-stream",
+      });
+      expect(activeFile.uri).not.toBe(longUri);
+      assert.ok(typeof activeFile.path === "string");
+      expect(await readFile(activeFile.path)).toEqual(bytes);
+      const activeReadback = await readMcpResult(
+        { ref: active.resultRef, path: "/contents/0/uri" },
+        { outputDirectory },
+      );
+      expect("isError" in activeReadback).toBe(false);
+      expect(activeReadback.content).toEqual([{ type: "text", text: longUri }]);
+
+      const disabled = await retainMcpResult(rawMcpResult, { outputDirectory, enabled: false });
+      assert.ok(typeof disabled.resultRef === "string");
+      const [disabledFile] = disabled.payloadFiles ?? [];
+      assert.ok(disabledFile !== undefined);
+      expect(disabledFile).toMatchObject({
+        uri: longUri,
+        mimeType: "application/octet-stream",
+      });
+      expect(disabledFile).not.toHaveProperty("uriOmitted");
+      assert.ok(typeof disabledFile.path === "string");
+      expect(await readFile(disabledFile.path)).toEqual(bytes);
+      const disabledReadback = await readMcpResult(
+        { ref: disabled.resultRef, path: "/contents/0/uri" },
+        { outputDirectory },
+      );
+      expect("isError" in disabledReadback).toBe(false);
+      expect(disabledReadback.content).toEqual([{ type: "text", text: longUri }]);
+    } finally {
+      await rm(outputDirectory, { recursive: true, force: true });
+    }
+  });
+
   it("merges prefixes and suffixes into small text output", async () => {
     const guarded = await guardMcpOutput([{ type: "text", text: "server failed" }], {
       prefix: "Error: ",

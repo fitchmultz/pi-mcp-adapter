@@ -577,12 +577,12 @@ async function retainedResultEnvelope(ctx: {
   const payloadFiles = (
     await Promise.all(ctx.content.map((block, index) => payloadFileFor(block, index, ctx.options)))
   ).filter((file): file is McpPayloadFile => file !== undefined);
-  const oversized = ctx.size > ctx.maxBytes;
-  if (oversized) {
+  if (ctx.options.enabled !== false) {
     for (const file of payloadFiles) {
       Object.assign(file, summarizePayloadFields(file));
     }
   }
+  const oversized = ctx.size > ctx.maxBytes;
   const envelope = {
     mcpResult: oversized
       ? summarizeMcpResult(ctx.result, ctx.size, { path: ctx.path })
