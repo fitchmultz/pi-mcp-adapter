@@ -48,7 +48,7 @@ type Exposure =
 
 type FrozenFingerprint = {
   readonly source: ToolMetadata;
-  readonly spec: DirectToolSpec;
+  readonly server: string;
   readonly name: string;
   readonly description?: string | undefined;
   readonly instructionsHash: string;
@@ -56,15 +56,23 @@ type FrozenFingerprint = {
 };
 
 function digest({
-  spec,
+  source,
+  server,
   name,
   description,
   instructionsHash,
   exposure,
 }: FrozenFingerprint): string {
+  const { name: _sourceName, ...tool } = source;
   return hash(
     "sha256",
-    JSON.stringify({ spec, name, description, instructionsHash, exposure }),
+    JSON.stringify({
+      spec: { ...tool, prefixedName: name, serverName: server },
+      name,
+      description,
+      instructionsHash,
+      exposure,
+    }),
     "hex",
   );
 }
@@ -337,7 +345,14 @@ class Loader implements ToolLoader {
   ): { lost?: string; gained?: string } {
     const { selection, name, exposure } = item;
     const serverCtx = this.serverRegistrationContext(item, pass);
-    const fingerprint = { ...item, instructionsHash: serverCtx.instructionsHash };
+    const fingerprint: FrozenFingerprint = {
+      source: item.source,
+      server: selection.server,
+      name,
+      ...(item.description !== undefined ? { description: item.description } : {}),
+      instructionsHash: serverCtx.instructionsHash,
+      exposure,
+    };
     const id = key(selection);
     const existing = this.registered.get(id);
     if (

@@ -35,7 +35,7 @@ import {
   type ToolPrefix,
 } from "./types.ts";
 import { buildToolMetadata } from "./tool-metadata.ts";
-import { hasDirectToolExposure } from "./tool-names.ts";
+import { hasDirectToolExposure, parseDirectToolSelectors } from "./tool-names.ts";
 import {
   CACHE_MAX_AGE_MS,
   isCacheEntry,
@@ -65,6 +65,12 @@ interface CacheSnapshot {
   path: string;
   revision: string;
   rawEnvelope: RawCacheEnvelope | null;
+  /** True when `rawEnvelope` holds every disk server entry (no config/malformed entries omitted). */
+  complete: boolean;
+  /** Projection identity when `complete` is false; `undefined` when `complete` is true. */
+  configKey: string | undefined;
+  /** Pre-projected frozen cache for repeat hits on the same incomplete projection. */
+  projectedCache?: MetadataCache | undefined;
 }
 let snapshot: CacheSnapshot | undefined;
 // Only private JSON.parse results enter this map. Caller-owned descriptors can mutate.
@@ -84,32 +90,137 @@ function isValidatedCacheEntry(entry: unknown): entry is ServerCacheEntry {
   return isFrozenCacheEntry(entry) || isCacheEntry(entry);
 }
 
-function matchesConfiguredServer(config: McpConfig, name: string, entry: unknown): boolean {
-  const definition = config.mcpServers[name];
+function serverHashCandidates(definition: ServerEntry): readonly string[] | undefined {
+  try {
+    const identity = serverHashIdentity(definition);
+    const defaultCwd = getServerDefaultCwd(definition);
+    const portable = usesPortableStdioCache(definition);
+    const primary = currentServerHash(identity, definition, portable ? undefined : defaultCwd);
+    if (!portable) {
+      return [primary];
+    }
+    const legacy = currentServerHash(identity, definition, defaultCwd);
+    return legacy === primary ? [primary] : [primary, legacy];
+  } catch {
+    return undefined;
+  }
+}
+
+interface ConfigProjection {
+  readonly key: string;
+  readonly hashes: ReadonlyMap<string, readonly string[]>;
+}
+
+function buildConfigProjection(config: McpConfig): ConfigProjection {
+  const entries: Array<readonly [string, readonly string[] | null]> = [];
+  const hashes = new Map<string, readonly string[]>();
+  const sorted = Object.entries(config.mcpServers).sort(([left], [right]) =>
+    left < right ? -1 : Number(left > right),
+  );
+  for (const [name, definition] of sorted) {
+    if (isServerDisabled(definition)) {
+      continue;
+    }
+    const candidates = serverHashCandidates(definition);
+    entries.push([name, candidates ?? null]);
+    if (candidates !== undefined) {
+      hashes.set(name, candidates);
+    }
+  }
+  return {
+    key: hash("sha256", JSON.stringify(entries), "hex"),
+    hashes,
+  };
+}
+
+function matchesProjection(
+  hashes: ReadonlyMap<string, readonly string[]>,
+  name: string,
+  entry: unknown,
+): boolean {
+  const candidates = hashes.get(name);
   const hashValue = asObjectRecord(entry)?.configHash;
   return (
-    definition !== undefined &&
-    !isServerDisabled(definition) &&
-    typeof hashValue === "string" &&
-    matchesServerHash(hashValue, definition)
+    candidates !== undefined && typeof hashValue === "string" && candidates.includes(hashValue)
   );
 }
 
-function projectFrozenEnvelope(envelope: RawCacheEnvelope, config?: McpConfig): MetadataCache {
+function projectFrozenEnvelope(
+  envelope: RawCacheEnvelope,
+  configHashes?: ReadonlyMap<string, readonly string[]>,
+): { readonly cache: MetadataCache; readonly omitted: boolean } {
   const servers: Array<[string, ServerCacheEntry]> = [];
+  let omitted = false;
   for (const [name, entry] of Object.entries(envelope.servers)) {
-    if (config && !matchesConfiguredServer(config, name, entry)) {
+    if (configHashes !== undefined && !matchesProjection(configHashes, name, entry)) {
+      omitted = true;
       continue;
     }
     if (isFrozenCacheEntry(entry) || (isParsedCacheEntry(entry) && freezeMetadata(entry))) {
       validatedFrozenEntries.add(entry);
       servers.push([name, entry]);
+    } else {
+      omitted = true;
     }
   }
-  return Object.freeze({
-    version: envelope.version,
-    servers: Object.freeze(Object.fromEntries(servers)),
-  });
+  return {
+    cache: Object.freeze({
+      version: envelope.version,
+      servers: Object.freeze(Object.fromEntries(servers)),
+    }),
+    omitted,
+  };
+}
+
+function tryLoadFromSnapshot(
+  cachePath: string,
+  revision: string,
+  projection: ConfigProjection | undefined,
+): { readonly hit: true; readonly cache: MetadataCache | null } | { readonly hit: false } {
+  if (snapshot?.path !== cachePath || snapshot.revision !== revision) {
+    return { hit: false };
+  }
+  if (snapshot.rawEnvelope === null) {
+    return { hit: true, cache: null };
+  }
+  if (snapshot.complete) {
+    return {
+      hit: true,
+      cache: projectFrozenEnvelope(snapshot.rawEnvelope, projection?.hashes).cache,
+    };
+  }
+  if (projection !== undefined && snapshot.configKey === projection.key) {
+    return {
+      hit: true,
+      cache:
+        snapshot.projectedCache ??
+        projectFrozenEnvelope(snapshot.rawEnvelope, projection.hashes).cache,
+    };
+  }
+  return { hit: false };
+}
+
+function buildLoadedSnapshot(
+  cachePath: string,
+  revision: string,
+  rawEnvelope: RawCacheEnvelope | null,
+  projection: ConfigProjection | undefined,
+  projected: { readonly cache: MetadataCache; readonly omitted: boolean } | undefined,
+): CacheSnapshot {
+  if (rawEnvelope === null || projected === undefined) {
+    return { path: cachePath, revision, rawEnvelope: null, complete: true, configKey: undefined };
+  }
+  if (projection !== undefined && projected.omitted) {
+    return {
+      path: cachePath,
+      revision,
+      rawEnvelope: projected.cache,
+      complete: false,
+      configKey: projection.key,
+      projectedCache: projected.cache,
+    };
+  }
+  return { path: cachePath, revision, rawEnvelope, complete: true, configKey: undefined };
 }
 
 export type {
@@ -144,18 +255,22 @@ export function loadMetadataCache(
   const cachePath = getMetadataCachePath(agentDir);
   try {
     const revision = cacheRevision(statSync(cachePath, { bigint: true }));
-    if (snapshot?.path === cachePath && snapshot.revision === revision) {
-      return snapshot.rawEnvelope ? projectFrozenEnvelope(snapshot.rawEnvelope, config) : null;
+    const projection = config ? buildConfigProjection(config) : undefined;
+    const cached = tryLoadFromSnapshot(cachePath, revision, projection);
+    if (cached.hit) {
+      return cached.cache;
     }
     const raw: unknown = JSON.parse(readFileSync(cachePath, "utf-8"));
     const rawEnvelope = readCacheEnvelope(raw);
-    const cache = rawEnvelope ? projectFrozenEnvelope(rawEnvelope, config) : null;
+    const projected = rawEnvelope
+      ? projectFrozenEnvelope(rawEnvelope, projection?.hashes)
+      : undefined;
     // A concurrent rename must not associate the old bytes with the new file's revision.
     snapshot =
       cacheRevision(statSync(cachePath, { bigint: true })) === revision
-        ? { path: cachePath, revision, rawEnvelope }
+        ? buildLoadedSnapshot(cachePath, revision, rawEnvelope, projection, projected)
         : undefined;
-    return cache;
+    return projected?.cache ?? null;
   } catch {
     snapshot = undefined;
     return null;
@@ -227,7 +342,13 @@ function prepareCacheWritePlan(options: {
       matchesFreshEntry(existingServers[name], entry, now),
     )
   ) {
-    snapshot = { path: cachePath, revision: existing.revision, rawEnvelope: existing.envelope };
+    snapshot = {
+      path: cachePath,
+      revision: existing.revision,
+      rawEnvelope: existing.envelope,
+      complete: true,
+      configKey: undefined,
+    };
     return undefined;
   }
   for (const [name, entry] of Object.entries(incoming)) {
@@ -399,7 +520,13 @@ function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
     }
     // Read the renamed file's own revision even if another writer replaces the path.
     const revision = cacheRevision(fstatSync(fd, { bigint: true }));
-    snapshot = { path: cachePath, revision, rawEnvelope: plan.rawEnvelope };
+    snapshot = {
+      path: cachePath,
+      revision,
+      rawEnvelope: plan.rawEnvelope,
+      complete: true,
+      configKey: undefined,
+    };
     return revision;
   } finally {
     closeSync(fd);
@@ -422,7 +549,13 @@ async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan):
       throw error;
     }
     const revision = cacheRevision(await handle.stat({ bigint: true }));
-    snapshot = { path: cachePath, revision, rawEnvelope: plan.rawEnvelope };
+    snapshot = {
+      path: cachePath,
+      revision,
+      rawEnvelope: plan.rawEnvelope,
+      complete: true,
+      configKey: undefined,
+    };
     return revision;
   } finally {
     await handle.close();
@@ -687,7 +820,10 @@ export function isServerCacheUsable(entry: unknown, definition: ServerEntry): bo
 }
 
 function existingFromSnapshot(path: string, revision: string): ExistingCacheForSave | undefined {
-  return snapshot?.path === path && snapshot.revision === revision && snapshot.rawEnvelope
+  return snapshot?.path === path &&
+    snapshot.revision === revision &&
+    snapshot.complete &&
+    snapshot.rawEnvelope
     ? { revision, envelope: snapshot.rawEnvelope }
     : undefined;
 }
@@ -720,31 +856,7 @@ async function readCacheForSaveAsync(path: string): Promise<ExistingCacheForSave
   }
 }
 
-export function parseDirectToolSelectors(selectors: string[]): {
-  servers: Set<string>;
-  tools: Map<string, Set<string>>;
-} {
-  const servers = new Set<string>();
-  const tools = new Map<string, Set<string>>();
-
-  for (let selector of selectors) {
-    selector = selector.replace(/\/+$/, "");
-    if (selector.includes("/")) {
-      const [server = "", tool = ""] = selector.split("/", 2);
-      if (server !== "" && tool !== "") {
-        const serverTools = tools.get(server) ?? new Set<string>();
-        serverTools.add(tool);
-        tools.set(server, serverTools);
-      } else if (server !== "") {
-        servers.add(server);
-      }
-    } else if (selector !== "") {
-      servers.add(selector);
-    }
-  }
-
-  return { servers, tools };
-}
+export { parseDirectToolSelectors };
 
 export function getMissingConfiguredDirectToolServers(
   config: McpConfig,

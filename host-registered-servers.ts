@@ -4,15 +4,8 @@ import type {
   ExtensionContext,
   ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import {
-  cloneMcpConfig,
-  copyServerDefinitionScope,
-  isPathInsideProject,
-  loadMcpConfig,
-  loadMcpConfigWithBase,
-} from "./config.ts";
-import { translateRegisteredMcpServers } from "./config-native-pi.ts";
-import { isBuiltinMcpActive } from "./host-contract.ts";
+import { copyServerDefinitionScope, isPathInsideProject } from "./config.ts";
+import { resolveRawHostConfig } from "./host-config-resolve.ts";
 import { canPreserveFrozenTools, type FrozenToolsSnapshot } from "./host-session.ts";
 import { logger } from "./logger.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
@@ -43,61 +36,16 @@ import {
 
 const NATIVE_MCP_TOOL_PATTERN = /^mcp__(.+?)__(.+)$/;
 
-function transformHostConfig(
-  config: McpConfig,
-  ctx: ExtensionContext,
-  transform: NonNullable<McpAdapterOptions["transformConfig"]>,
-): McpConfig {
-  const transformed = structuredClone(transform(structuredClone(config), ctx));
-  for (const [name, definition] of Object.entries(transformed.mcpServers)) {
-    const original = config.mcpServers[name];
-    if (original !== undefined && isDeepStrictEqual(original, definition)) {
-      copyServerDefinitionScope(definition, original);
-    }
-  }
-  return transformed;
-}
-
 export function resolveHostConfig(input: {
   readonly pi: ExtensionAPI;
   readonly ctx: ExtensionContext;
   readonly options: McpAdapterOptions;
   readonly sessionConfig: McpConfig | undefined;
 }): { readonly config: McpConfig; readonly configPath: string | undefined } {
-  const { pi, ctx, options, sessionConfig } = input;
-  let config: McpConfig;
-  let configPath: string | undefined;
-  if (sessionConfig !== undefined) {
-    config = cloneMcpConfig(sessionConfig);
-  } else {
-    const flag = pi.getFlag("mcp-config");
-    configPath = options.configPath ?? (typeof flag === "string" ? flag : undefined);
-    const builtinActive = isBuiltinMcpActive(pi);
-    const loadOptions = {
-      includeProject: ctx.isProjectTrusted(),
-      ...(builtinActive ? { includeNativePi: false } : {}),
-    };
-    if (builtinActive) {
-      config = loadMcpConfig(configPath, ctx.cwd, loadOptions);
-    } else {
-      const registered = typeof pi.getMcpServers === "function" ? pi.getMcpServers() : [];
-      config =
-        registered.length > 0
-          ? loadMcpConfigWithBase(
-              configPath,
-              ctx.cwd,
-              loadOptions,
-              translateRegisteredMcpServers(registered, ctx.cwd),
-            )
-          : loadMcpConfig(configPath, ctx.cwd, loadOptions);
-    }
-  }
+  const resolved = resolveRawHostConfig(input);
   return {
-    config: bindServerWorkingDirectories(
-      options.transformConfig ? transformHostConfig(config, ctx, options.transformConfig) : config,
-      ctx.cwd,
-    ),
-    configPath,
+    config: bindServerWorkingDirectories(resolved.config, input.ctx.cwd),
+    configPath: resolved.configPath,
   };
 }
 

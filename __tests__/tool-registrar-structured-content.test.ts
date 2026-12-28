@@ -187,6 +187,9 @@ describe("nativeMcpOutputSchema", () => {
       }),
     ).toBe(true);
     expect(Value.Check(schema, { structuredContent: { missingContent: true } })).toBe(false);
+    expect(nativeMcpOutputSchema(undefined)).toBe(schema);
+    expect(Object.isFrozen(schema)).toBe(true);
+    expect(Object.isFrozen(Reflect.get(schema, "properties"))).toBe(true);
   });
 
   it("relocates $defs, definitions, and root # $refs cleanly without mangling data keywords or property names", () => {

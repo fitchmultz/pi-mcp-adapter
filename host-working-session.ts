@@ -7,9 +7,12 @@ import type { McpConfig } from "./types.ts";
 import { enabledServerPrefixes, guessOwnerByPrefix } from "./tool-names.ts";
 
 const SAVED_TOOL_OWNERS = "mcp-adapter:saved-tool-owners/v1";
-const savedToolOwners = Compile(
-  Type.Array(Type.Object({ name: Type.String(), server: Type.String() })),
-);
+
+function compileSavedToolOwners() {
+  return Compile(Type.Array(Type.Object({ name: Type.String(), server: Type.String() })));
+}
+
+let savedToolOwners: ReturnType<typeof compileSavedToolOwners> | undefined;
 
 export interface WorkingSessionSaveEvent {
   readonly type: "working_session_save";
@@ -68,6 +71,7 @@ function readSavedOwners(entry: SessionEntry) {
   if (entry.type !== "custom" || entry.customType !== SAVED_TOOL_OWNERS) {
     return;
   }
+  savedToolOwners ??= compileSavedToolOwners();
   return savedToolOwners.Check(entry.data) ? entry.data : null;
 }
 

@@ -807,6 +807,52 @@ describe("metadata cache lifetime", () => {
     expect(loadMetadataCache()?.servers.disabled).toEqual(servers.disabled);
   });
 
+  it("prunes unmatched servers from the projected in-memory snapshot while preserving them on disk save", () => {
+    const otherDef = { command: "synthetic-other-project" };
+    const matched = entry();
+    const unmatched = { ...entry(), configHash: computeServerHash(otherDef) };
+    const unknown = { futureFormat: true, cachedAt: Date.now() + week };
+    writeFileSync(
+      getMetadataCachePath(),
+      JSON.stringify({ version: 2, servers: { matched, unmatched, unknown } }),
+    );
+
+    const first = loadMetadataCache(true, { mcpServers: { matched: definition } });
+    assert.ok(first?.servers.matched);
+    expect(Object.keys(first.servers)).toEqual(["matched"]);
+
+    const parseSpy = vi.spyOn(JSON, "parse");
+    try {
+      const repeat = loadMetadataCache(true, { mcpServers: { matched: definition } });
+      expect(repeat?.servers.matched).toBe(first.servers.matched);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // Switching to a server omitted from the projected snapshot must reread disk.
+      const switched = loadMetadataCache(true, { mcpServers: { unmatched: otherDef } });
+      expect(switched?.servers.unmatched).toEqual(unmatched);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      // Re-project to `matched`, then verify an unfiltered load also rereads disk.
+      loadMetadataCache(true, { mcpServers: { matched: definition } });
+      parseSpy.mockClear();
+      const full = loadMetadataCache();
+      expect(Object.keys(full?.servers ?? {}).sort()).toEqual(["matched", "unmatched"]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    // After a projected load, saving an update must still preserve unmatched and unknown disk records.
+    loadMetadataCache(true, { mcpServers: { matched: definition } });
+    const updated = { ...matched, instructions: "updated-after-projected-load" };
+    expect(saveMetadataCache({ version: 2, servers: { matched: updated } })).toBe("saved");
+    const persisted: unknown = JSON.parse(readFileSync(getMetadataCachePath(), "utf8"));
+    expect(persisted).toEqual({
+      version: 2,
+      servers: { matched: updated, unmatched, unknown },
+    });
+  });
+
   it("reuses unchanged frozen server entries without reparsing the whole cache on save and supports async saves", async () => {
     const unchanged = entry(Date.now() - 1000);
     const updatedV1 = entry(Date.now() - week);

@@ -30,11 +30,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 // JSON.parse already guarantees recursive JSON values except numeric overflow,
 // checked while freezing. Keep every typed descriptor constraint in both paths.
-const parsedValidator = Compile({
-  ...cacheEntrySchema,
-  $defs: { ...cacheEntrySchema.$defs, JSONValue: {} },
-});
+let parsedValidator: { Check: (entry: unknown) => boolean } | undefined;
 export function isParsedCacheEntry(entry: unknown): entry is ServerCacheEntry {
+  parsedValidator ??= Compile({
+    ...cacheEntrySchema,
+    $defs: { ...cacheEntrySchema.$defs, JSONValue: {} },
+  });
   return parsedValidator.Check(entry);
 }
 
