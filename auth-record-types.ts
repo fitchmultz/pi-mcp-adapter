@@ -1,104 +1,43 @@
 import { hash } from "node:crypto";
-import { asObjectRecord } from "./mcp-output-values.ts";
+import type * as Zod from "zod";
 
-export interface StoredTokens {
-  accessToken: string;
-  catalogGrantId?: string;
-  refreshToken?: string;
-  /** Unix timestamp in seconds. */
-  expiresAt?: number;
-  scope?: string;
-  issuer?: string;
-  [key: string]: unknown;
+async function createAuthRecordSchemas() {
+  const { z } = await import("zod");
+  const tokens = z.looseObject({
+    accessToken: z.string(),
+    catalogGrantId: z.string().exactOptional(),
+    refreshToken: z.string().exactOptional(),
+    expiresAt: z.number().exactOptional(), // Unix timestamp in seconds
+    scope: z.string().exactOptional(),
+    issuer: z.string().exactOptional(),
+  });
+  const clientInfo = z.looseObject({
+    clientId: z.string(),
+    clientSecret: z.string().exactOptional(),
+    clientIdIssuedAt: z.number().exactOptional(),
+    clientSecretExpiresAt: z.number().exactOptional(),
+    // The OAuth flow validates legacy redirect metadata before reusing a registration.
+    redirectUris: z.unknown().exactOptional(),
+    // Only a positively identified CIMD registration permits loopback port changes.
+    registrationType: z.literal("cimd").exactOptional(),
+    issuer: z.string().exactOptional(),
+    // Secretless issuer stubs require the matching configured client identity.
+    configPreRegistered: z.boolean().exactOptional(),
+  });
+  const entry = z.looseObject({
+    tokens: tokens.exactOptional(),
+    clientInfo: clientInfo.exactOptional(),
+    codeVerifier: z.string().exactOptional(),
+    oauthState: z.string().exactOptional(),
+    serverUrl: z.string().exactOptional(),
+  });
+  return { tokens, clientInfo, entry };
 }
 
-export interface StoredClientInfo {
-  clientId: string;
-  clientSecret?: string;
-  clientIdIssuedAt?: number;
-  clientSecretExpiresAt?: number;
-  /** The OAuth flow validates legacy redirect metadata before reusing a registration. */
-  redirectUris?: unknown;
-  /** Only a positively identified CIMD registration permits loopback port changes. */
-  registrationType?: "cimd";
-  issuer?: string;
-  /** Secretless issuer stubs require the matching configured client identity. */
-  configPreRegistered?: boolean;
-  [key: string]: unknown;
-}
+type AuthRecordSchemas = Awaited<ReturnType<typeof createAuthRecordSchemas>>;
+let schemas: AuthRecordSchemas | undefined;
 
-export interface AuthEntry {
-  tokens?: StoredTokens;
-  clientInfo?: StoredClientInfo;
-  codeVerifier?: string;
-  oauthState?: string;
-  serverUrl?: string;
-  [key: string]: unknown;
-}
-
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return asObjectRecord(value) !== undefined && !Array.isArray(value);
-}
-
-function isString(value: unknown): value is string {
-  return typeof value === "string";
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function isBoolean(value: unknown): value is boolean {
-  return typeof value === "boolean";
-}
-
-function isCimdRegistrationType(value: unknown): value is "cimd" {
-  return value === "cimd";
-}
-
-function matchesExactOptional(
-  record: Record<string, unknown>,
-  key: string,
-  check: (value: unknown) => boolean,
-): boolean {
-  return !(key in record) || check(record[key]);
-}
-
-function isStoredTokens(value: unknown): value is StoredTokens {
-  return (
-    isObjectRecord(value) &&
-    isString(value.accessToken) &&
-    matchesExactOptional(value, "catalogGrantId", isString) &&
-    matchesExactOptional(value, "refreshToken", isString) &&
-    matchesExactOptional(value, "expiresAt", isFiniteNumber) &&
-    matchesExactOptional(value, "scope", isString) &&
-    matchesExactOptional(value, "issuer", isString)
-  );
-}
-
-function isStoredClientInfo(value: unknown): value is StoredClientInfo {
-  return (
-    isObjectRecord(value) &&
-    isString(value.clientId) &&
-    matchesExactOptional(value, "clientSecret", isString) &&
-    matchesExactOptional(value, "clientIdIssuedAt", isFiniteNumber) &&
-    matchesExactOptional(value, "clientSecretExpiresAt", isFiniteNumber) &&
-    matchesExactOptional(value, "registrationType", isCimdRegistrationType) &&
-    matchesExactOptional(value, "issuer", isString) &&
-    matchesExactOptional(value, "configPreRegistered", isBoolean)
-  );
-}
-
-function isAuthEntry(value: unknown): value is AuthEntry {
-  return (
-    isObjectRecord(value) &&
-    matchesExactOptional(value, "tokens", isStoredTokens) &&
-    matchesExactOptional(value, "clientInfo", isStoredClientInfo) &&
-    matchesExactOptional(value, "codeVerifier", isString) &&
-    matchesExactOptional(value, "oauthState", isString) &&
-    matchesExactOptional(value, "serverUrl", isString)
-  );
-}
+export type StoredTokens = Zod.infer<AuthRecordSchemas["tokens"]>;
 
 /** Older credentials have no grant ID. Carry their initial binding through refresh rotation. */
 export function catalogGrantId(tokens: StoredTokens): string {
@@ -109,10 +48,17 @@ export function catalogGrantId(tokens: StoredTokens): string {
       : hash("sha256", `legacy-access:${tokens.accessToken}`))
   );
 }
+export type StoredClientInfo = Zod.infer<AuthRecordSchemas["clientInfo"]>;
+export type AuthEntry = Zod.infer<AuthRecordSchemas["entry"]>;
+
+function matchesAuthEntry(schema: AuthRecordSchemas["entry"], value: unknown): value is AuthEntry {
+  return schema.safeParse(value).success;
+}
 
 /** Structural validation leaves parsed records untouched, preserving legacy JSON property order. */
 export async function validateAuthEntry(value: unknown): Promise<AuthEntry | undefined> {
-  return isAuthEntry(value) ? value : undefined;
+  schemas ??= await createAuthRecordSchemas();
+  return matchesAuthEntry(schemas.entry, value) ? value : undefined;
 }
 
 /** Credentials belong to one configured name and exact, unnormalized URL. */
