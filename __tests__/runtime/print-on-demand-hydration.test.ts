@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -145,7 +146,7 @@ describe("print-mode on-demand catalog hydration", () => {
   it("defers metadata-cache, host-live-toggle, disk cache reads, cached tool registration, and warmup on idle print startup", async () => {
     const workspace = await createPrintWorkspace({ freezeDirectTools: true });
     const distEntry = resolve("dist/index.js");
-    const distDir = `${resolve("dist")}/`;
+    const distMarker = `${pathToFileURL(resolve("dist")).href.replace(/\/+$/, "")}/`;
     const probeScript = `
       import fs from "node:fs";
       import { registerHooks, syncBuiltinESMExports } from "node:module";
@@ -229,7 +230,7 @@ describe("print-mode on-demand catalog hydration", () => {
       );
       await new Promise((resolveTimer) => setTimeout(resolveTimer, 80));
 
-      const distMarker = ${JSON.stringify(distDir)};
+      const distMarker = ${JSON.stringify(distMarker)};
       const loadedDist = [...loaded]
         .filter((url) => url.includes(distMarker))
         .map((url) => url.slice(url.indexOf(distMarker) + distMarker.length))
@@ -278,6 +279,7 @@ describe("print-mode on-demand catalog hydration", () => {
     );
     const report = idleProbeSchema.parse(JSON.parse(stdout.trim().split("\n").pop() ?? "{}"));
     expect(report.errors).toEqual([]);
+    expect(report.loadedDist).toContain("index.js");
     expect(report.loadedDeferredModules).toEqual([]);
     expect(report.cacheDiskAccesses).toEqual([]);
     expect(report.callableTools).not.toContain("mcp__demo__echo");
