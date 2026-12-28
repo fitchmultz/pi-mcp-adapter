@@ -21,7 +21,12 @@ import type {
 } from "../durable-types.ts";
 import { messages } from "./messages.ts";
 import { mcpAdapterPlugin } from "./plugin.ts";
-import { McpAdapterActions, McpAdapterReport, type StatusSnapshot } from "./status-contract.ts";
+import {
+  McpAdapterActions,
+  McpAdapterReport,
+  type AdapterStatus,
+  type ServerSnapshot,
+} from "./status-contract.ts";
 
 // Use the same OAuth runtime, callback, and busy accounting as sign-in through the gateway.
 async function auth(
@@ -88,6 +93,7 @@ export class StatusWorker {
   private refreshing: Promise<void> | undefined;
   private readonly signingIn = new Map<string, SignIn>();
   private readonly failed = new Set<string>();
+  private phase: "starting" | "unavailable" | "failed" | "ready" = "starting";
 
   constructor(host: Parameters<Parameters<typeof defineFacet>[0]>[0]) {
     // The worker holds the report even with no pane open. Keep this dependency separate from tool registration.
@@ -115,9 +121,12 @@ export class StatusWorker {
       ({ session }, _principal, _admitted, self) => {
         const runtime = self.registry(WorkerRuntime);
         const current = (name?: string): DurableMcpAdapter => {
-          const adapter = this.adapter;
-          if (session !== runtime.value.session || adapter === undefined) {
+          if (session !== runtime.value.session) {
             throw new Error(messages("offline"));
+          }
+          const adapter = this.adapter;
+          if (adapter === undefined) {
+            throw new Error(messages("failed"));
           }
           if (
             name !== undefined &&
@@ -130,14 +139,21 @@ export class StatusWorker {
         const refresh = async (): Promise<void> => {
           await Promise.allSettled(this.connecting.values());
           const previouslyConnected = new Set(
-            current()
-              .status()
+            this.adapter
+              ?.status()
               .servers.filter(({ status }) => status === "connected")
-              .map(({ name }) => name),
+              .map(({ name }) => name) ?? [],
           );
           // Use the worker's serialized placement/configuration pass, including when the list is empty.
-          await this.reload?.();
-          const active = current();
+          const reload = this.reload;
+          if (!reload) {
+            throw new Error(messages("offline"));
+          }
+          await reload();
+          const active = this.adapter;
+          if (active === undefined) {
+            return;
+          }
           await active.refresh(undefined, BACKGROUND_CONTEXT);
           if (this.adapter !== active) {
             throw new Error(messages("offline"));
@@ -160,6 +176,9 @@ export class StatusWorker {
           reconnect: ({ serverName }, ctx) =>
             this.reconnect(serverName, ctx, () => current(serverName)),
           refresh: async (_input, ctx) => {
+            if (session !== runtime.value.session) {
+              throw new Error(messages("offline"));
+            }
             this.refreshing ??= refresh().finally(() => {
               this.refreshing = undefined;
             });
@@ -231,12 +250,12 @@ export class StatusWorker {
     );
   }
 
-  setAdapter(adapter: DurableMcpAdapter | undefined, reload?: () => Promise<void>): void {
+  setAdapter(adapter: DurableMcpAdapter | undefined): void {
     if (adapter === undefined) {
       this.env = undefined;
+      this.phase = "starting";
     }
     this.adapter = adapter;
-    this.reload = reload;
     this.connecting.clear();
     for (const attempt of this.signingIn.values()) {
       attempt.abort.abort();
@@ -246,6 +265,51 @@ export class StatusWorker {
     if (!adapter) {
       this.publish();
     }
+  }
+
+  setReload(reload: (() => Promise<void>) | undefined): void {
+    this.reload = reload;
+  }
+
+  setStarting(): void {
+    if (this.phase === "starting" || (this.phase === "ready" && this.adapter !== undefined)) {
+      return;
+    }
+    this.phase = "starting";
+    this.publish();
+  }
+
+  setUnavailable(): void {
+    this.phase = "unavailable";
+    this.publish();
+  }
+
+  setFailed(): string {
+    this.phase = "failed";
+    this.publish();
+    return messages("startupFailed");
+  }
+
+  setReady(): void {
+    if (!this.adapter) {
+      this.setStarting();
+      return;
+    }
+    this.phase = "ready";
+    this.publish();
+  }
+
+  private signInLinks(): Record<string, string> {
+    const links: Record<string, string> = {};
+    if (this.phase !== "ready") {
+      return links;
+    }
+    for (const [name, attempt] of this.signingIn) {
+      if (attempt.authorizationUrl !== undefined) {
+        links[name] = attempt.authorizationUrl;
+      }
+    }
+    return links;
   }
 
   publish(): void {
@@ -271,16 +335,7 @@ export class StatusWorker {
       try {
         do {
           dirty = false;
-          const links = new Map<string, string>();
-          for (const [name, attempt] of this.signingIn) {
-            if (attempt.authorizationUrl !== undefined) {
-              links.set(name, attempt.authorizationUrl);
-            }
-          }
-          await sink.report(
-            { status: this.snapshot(), signInLinks: Object.fromEntries(links) },
-            ctx,
-          );
+          await sink.report({ status: this.snapshot(), signInLinks: this.signInLinks() }, ctx);
         } while (again());
       } catch (error) {
         if (sink.state.value.kind === "live" && ctx.abortSignal?.aborted !== true) {
@@ -300,13 +355,11 @@ export class StatusWorker {
     };
     try {
       watch.start(async (change) => {
-        if (change.kind === "value" && change.value && this.adapter) {
+        if (change.kind === "value" && change.value) {
           this.publish();
         }
       });
-      if (this.adapter) {
-        this.publish();
-      }
+      this.publish();
       await until(sink.state, (state) => state.kind !== "live", ctx);
     } finally {
       this.send = undefined;
@@ -402,10 +455,13 @@ export class StatusWorker {
     }
   }
 
-  private snapshot(): StatusSnapshot | null {
+  private snapshot(): AdapterStatus {
+    if (this.phase !== "ready") {
+      return { kind: this.phase };
+    }
     const adapter = this.adapter;
     if (!adapter) {
-      return null;
+      return { kind: "starting" };
     }
     const { servers, totalTools, connectedCount } = adapter.status();
     for (const name of this.failed) {
@@ -414,12 +470,13 @@ export class StatusWorker {
       }
     }
     return {
+      kind: "ready",
       updatedAt: Date.now(),
       totalTools,
       connectedCount,
       servers: servers.map(({ name, status, toolCount, resourceCount }) => {
         const info = serverInfo(adapter, name);
-        const entry: StatusSnapshot["servers"][number] = {
+        const entry: ServerSnapshot = {
           name,
           status: this.connecting.has(name) ? "connecting" : status,
           toolCount,

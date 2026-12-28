@@ -16,6 +16,7 @@ import {
   BACKGROUND_CONTEXT as context,
   constant,
   defineFacet,
+  deny,
   memoryLinkPair,
   type Reference,
   Server,
@@ -28,8 +29,12 @@ import {
 } from "@earendil-works/pi-roam/v1/server/auth";
 import { builtInPlugin, ids, pluginFacet, testPlugin } from "@earendil-works/pi-roam/v1/testing";
 import {
+  ActionRow,
   componentOf,
   Components,
+  ErrorLine,
+  NotAvailable,
+  RowHeading,
   RowList,
   RowNote,
   ValueRow,
@@ -46,6 +51,7 @@ import {
   McpAdapterActions,
   McpAdapterReport,
   McpAdapterStatus,
+  type AdapterStatus,
   type StatusSnapshot,
 } from "../../roam/status-contract.ts";
 import { McpServersPane } from "../../roam/status-pane.tsx";
@@ -56,6 +62,11 @@ const session = ids.session("session");
 const directory = await mkdtemp(join(tmpdir(), "mcp-roam-web-"));
 const pkg = join(directory, "package");
 const pluginDir = join(pkg, "roam");
+
+function readyStatus(status: AdapterStatus | null): StatusSnapshot {
+  assert(status?.kind === "ready");
+  return status;
+}
 
 beforeAll(async () => {
   await cp("roam", pluginDir, { recursive: true });
@@ -197,7 +208,7 @@ describe("live status pane", () => {
     await withStatus(
       (wire) => ({ work: work(wire), broken: invalid, disabled: { ...invalid, disabled: true } }),
       async (board) => {
-        expect(board.status.value?.servers).toEqual(
+        expect(readyStatus(board.status.value).servers).toEqual(
           expect.arrayContaining([
             expect.objectContaining({ name: "work", supportsAuth: true }),
             expect.objectContaining({ name: "broken", supportsAuth: false }),
@@ -207,7 +218,7 @@ describe("live status pane", () => {
         await expect(board.startSignIn({ serverName: "broken" }, context)).rejects.toThrow(
           messages("signInFailed"),
         );
-        expect(board.status.value?.servers).toHaveLength(3);
+        expect(readyStatus(board.status.value).servers).toHaveLength(3);
       },
     );
   });
@@ -223,8 +234,8 @@ describe("live status pane", () => {
       async (board, _receiver, wire) => {
         expect(await board.startSignIn(target, context)).toEqual({ authorizationUrl: "" });
         await vi.waitFor(() => {
-          expect(board.status.value?.connectedCount).toBe(1);
-          expect(board.status.value?.servers[0]?.signingIn).toBeUndefined();
+          expect(readyStatus(board.status.value).connectedCount).toBe(1);
+          expect(readyStatus(board.status.value).servers[0]?.signingIn).toBeUndefined();
         });
         expect(board.signInLinks?.value).toEqual({});
         expect(wire.exchanges.map((entry) => entry.get("grant_type"))).toEqual([
@@ -244,7 +255,7 @@ describe("live status pane", () => {
         (wire) => ({ work: work(wire) }),
         async (board, receiver, wire) => {
           await board.reconnect(target, context);
-          const row = () => board.status.value?.servers[0];
+          const row = () => readyStatus(board.status.value).servers[0];
           await vi.waitFor(() => expect(row()?.status).toBe("needs-auth"));
           const start = board.startSignIn;
           const click = async (): Promise<URL> => {
@@ -341,6 +352,7 @@ describe("sign-in from a browser gesture", () => {
             const pending = object.writable(false);
             return {
               status: object.derive([pending], ([signingIn]): StatusSnapshot => ({
+                kind: "ready",
                 servers: [
                   {
                     name: "Work",
@@ -461,6 +473,184 @@ describe("sign-in from a browser gesture", () => {
     await attempt.link;
     expect(tab.close).toHaveBeenCalledOnce();
     expect(tab.location.href).toBe("about:blank");
+  });
+});
+
+describe("status states", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function withPane(
+    status: AdapterStatus | null,
+    exercise: (pane: {
+      readonly calls: { refresh: number };
+      readonly errors: unknown[];
+    }) => Promise<void>,
+    denial?: string,
+  ): Promise<void> {
+    const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
+    for (const key of [
+      "window",
+      "document",
+      "HTMLElement",
+      "Element",
+      "Node",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+    ] as const) {
+      vi.stubGlobal(key, dom.window[key]);
+    }
+    const errors: unknown[] = [];
+    const calls = { refresh: 0 };
+    const host = createHost({
+      address: Server(),
+      principal: { kind: "server" },
+      onError: (error) => errors.push(error),
+    });
+    const root = createRoot(document.body);
+    try {
+      const page = chordFacet((app, self) => {
+        app.serve(Components, {
+          compose: (table, ctx) =>
+            keyedEntries(
+              table,
+              (entries) => Object.fromEntries(entries.map((entry) => [entry.token.name, entry])),
+              (issue) => ctx.report(issue),
+            ),
+        });
+        self.contribute(Components, [
+          componentOf(RowNote, ({ children, end }) => createElement("div", null, children, end)),
+          componentOf(RowList, ({ children }) => createElement("ul", null, children)),
+          componentOf(ValueRow, ({ label, description, control }) =>
+            createElement("li", null, label, description, control),
+          ),
+          componentOf(ErrorLine, ({ text }) => createElement("div", { role: "alert" }, text)),
+          componentOf(RowHeading, ({ children }) => createElement("h2", null, children)),
+          componentOf(ActionRow, ({ label, disabled, onChoose }) =>
+            createElement("button", { disabled, onClick: onChoose }, label),
+          ),
+          componentOf(NotAvailable, () => createElement("div", null, "Not available")),
+        ]);
+        app.serve(
+          McpAdapterStatus,
+          (_params, _principal, _admission, object) => {
+            const current = object.writable<AdapterStatus | null>(status);
+            return {
+              status: object.derive([current], ([value]) => value),
+              signInLinks: () => object.derive([current], (): Record<string, string> => ({})),
+              startSignIn: async () => ({ authorizationUrl: "" }),
+              refresh: async () => {
+                calls.refresh += 1;
+                return null;
+              },
+              reconnect: async () => null,
+            };
+          },
+          {
+            admit: () =>
+              constant(denial === undefined ? allow({ granted: ["manage"] }) : deny(denial)),
+          },
+        );
+      });
+      const loaded = await host.load(
+        [
+          { name: "translations", facet: translationsFacet() },
+          { name: "pane", facet: page },
+        ],
+        context,
+      );
+      expect(loaded.failed).toEqual([]);
+      root.render(
+        createElement(HostProvider, { host }, createElement(McpServersPane, { session })),
+      );
+      await exercise({ calls, errors });
+    } finally {
+      root.unmount();
+      await host.close(context);
+      await setImmediate();
+      dom.window.close();
+    }
+  }
+
+  it("shows offline without a retry action when no worker reports", async () => {
+    await withPane(null, async ({ errors }) => {
+      await vi.waitFor(() => expect(document.body.textContent).toContain(messages("offline")));
+      expect(document.querySelector("button")).toBeNull();
+      expect(errors).toEqual([]);
+    });
+  });
+
+  it("shows loading while an active worker starts", async () => {
+    await withPane({ kind: "starting" }, async ({ errors }) => {
+      await vi.waitFor(() => expect(document.body.textContent).toContain(messages("loading")));
+      expect(document.body.textContent).not.toContain(messages("offline"));
+      expect(document.querySelector("button")).toBeNull();
+      expect(errors).toEqual([]);
+    });
+  });
+
+  it("shows the unavailable machine message and retries", async () => {
+    await withPane({ kind: "unavailable" }, async ({ calls, errors }) => {
+      await vi.waitFor(() =>
+        expect(document.body.textContent).toContain(messages("machineUnavailable")),
+      );
+      expect(document.body.textContent).not.toContain(messages("offline"));
+      const button = document.querySelector("button");
+      assert(button);
+      expect(button.textContent).toBe(messages("refresh"));
+      button.click();
+      await vi.waitFor(() => expect(calls.refresh).toBe(1));
+      expect(errors).toEqual([]);
+    });
+  });
+
+  it("shows the startup failure message and retries", async () => {
+    await withPane({ kind: "failed" }, async ({ calls, errors }) => {
+      await vi.waitFor(() =>
+        expect(document.body.textContent).toContain(messages("startupFailed")),
+      );
+      expect(document.body.textContent).not.toContain(messages("offline"));
+      const button = document.querySelector("button");
+      assert(button);
+      expect(button.textContent).toBe(messages("refresh"));
+      button.click();
+      await vi.waitFor(() => expect(calls.refresh).toBe(1));
+      expect(errors).toEqual([]);
+    });
+  });
+
+  it("shows empty separately from loading and failure with a refresh action", async () => {
+    await withPane(
+      { kind: "ready", servers: [], totalTools: 0, connectedCount: 0, updatedAt: 1 },
+      async ({ calls, errors }) => {
+        await vi.waitFor(() => expect(document.body.textContent).toContain(messages("empty")));
+        expect(document.body.textContent).not.toContain(messages("loading"));
+        expect(document.body.textContent).not.toContain(messages("offline"));
+        const button = document.querySelector("button");
+        assert(button);
+        button.click();
+        await vi.waitFor(() => expect(calls.refresh).toBe(1));
+        expect(errors).toEqual([]);
+      },
+    );
+  });
+
+  it("shows the native unavailable state instead of the offline placeholder", async () => {
+    const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await withPane(
+        null,
+        async ({ errors }) => {
+          await vi.waitFor(() => expect(document.body.textContent).toContain("Not available"));
+          expect(document.body.textContent).not.toContain(messages("offline"));
+          expect(errors).toEqual([]);
+        },
+        "No access to this session",
+      );
+    } finally {
+      reported.mockRestore();
+    }
   });
 });
 
@@ -601,6 +791,7 @@ it("admits session readers, follows the reporting worker, and forgets its status
     context,
   );
   const status: StatusSnapshot = {
+    kind: "ready",
     servers: [
       {
         name: "Work",
@@ -634,7 +825,9 @@ it("admits session readers, follows the reporting worker, and forgets its status
               async (reader) => {
                 const view = await reader.get(McpAdapterStatus, { session });
                 expect(view.status.value).toEqual(status);
-                expect(view.status.value?.servers[0]).not.toHaveProperty("authorizationUrl");
+                expect(readyStatus(view.status.value).servers[0]).not.toHaveProperty(
+                  "authorizationUrl",
+                );
                 expect(view.signInLinks).toBeUndefined();
                 expect(view.startSignIn).toBeUndefined();
               },
@@ -642,11 +835,6 @@ it("admits session readers, follows the reporting worker, and forgets its status
               { principal: viewer },
             );
             expect(sink.missing.value).toBe(false);
-            await sink.report({ status: null, signInLinks: {} }, worker);
-            expect(board.status.value).toBeNull();
-            expect(board.signInLinks?.value).toEqual({});
-            await sink.report({ status, signInLinks }, worker);
-            expect(board.status.value).toEqual(status);
           },
           page,
           { principal: { kind: "worker", session } },

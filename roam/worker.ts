@@ -358,6 +358,7 @@ export default defineFacet((host) => {
       };
       let controller: DurableMcpAdapter | undefined;
       let activeControllerId: symbol | undefined;
+      let reconcileError: Error | undefined;
       const retiring = new Set<Promise<void>>();
       let closing: Promise<void> | undefined;
       let work = Promise.resolve();
@@ -376,6 +377,44 @@ export default defineFacet((host) => {
         completion
           .finally(() => retiring.delete(completion))
           .catch((error: unknown) => reportError("MCP adapter retirement", error));
+      }
+      function applyOwnership(target: { cwd: string; env?: ExecutionEnv }): void {
+        ownership.ownership = bridges.ownership;
+        ownership.setMachineId(target.env?.id);
+        ownership.cwd = target.cwd;
+        ownership.isLocalMachine = target.env === undefined || target.env.id === localEnvId;
+      }
+      async function createController(
+        target: { cwd: string; env?: ExecutionEnv },
+        pass: Context,
+      ): Promise<DurableMcpAdapter> {
+        const id = Symbol();
+        activeControllerId = id;
+        activePlacementKey = placementKey(bridges);
+        const created = adapter.createDurableMcpAdapter({
+          ...options,
+          ...target,
+          onBusyChange: (count) => {
+            updateBusy(id, count);
+            if (count === 0 && id === activeControllerId && current(publishingRevision)) {
+              status.publish();
+            }
+          },
+          onExtensionChange: (extension) => {
+            if (id === activeControllerId && current(publishingRevision)) {
+              extensions.set([extension]);
+              status.publish();
+            }
+          },
+        });
+        controller = created;
+        status.env = target.env;
+        status.setAdapter(created);
+        await created.start(pass);
+        return created;
+      }
+      function latestReconcileError(): Error | undefined {
+        return reconcileError;
       }
       async function close(): Promise<void> {
         cancel();
@@ -397,63 +436,52 @@ export default defineFacet((host) => {
         const myRevision = revision;
         passAbort = new AbortController();
         const pass = withAbortSignal(passAbort.signal, context);
+        let creating = false;
         try {
           pass.abortSignal?.throwIfAborted();
+          if (current(myRevision)) {
+            status.setStarting();
+          }
           const target = await currentTarget(runtime, bridges, pass);
           if (!current(myRevision)) {
             return;
           }
           if (bridges.sawHarness && !target.env) {
             retireController();
+            if (current(myRevision)) {
+              status.setUnavailable();
+            }
             return;
           }
-          ownership.ownership = bridges.ownership;
-          ownership.setMachineId(target.env?.id);
-          ownership.cwd = target.cwd;
-          ownership.isLocalMachine = target.env === undefined || target.env.id === localEnvId;
+          applyOwnership(target);
           publishingRevision = myRevision;
-          if (!controller) {
-            const id = Symbol();
-            activeControllerId = id;
-            activePlacementKey = placementKey(bridges);
-            controller = adapter.createDurableMcpAdapter({
-              ...options,
-              ...target,
-              onBusyChange: (count) => {
-                updateBusy(id, count);
-                if (count === 0 && id === activeControllerId && current(publishingRevision)) {
-                  status.publish();
-                }
-              },
-              onExtensionChange: (extension) => {
-                if (id === activeControllerId && current(publishingRevision)) {
-                  extensions.set([extension]);
-                  status.publish();
-                }
-              },
-            });
-            status.env = target.env;
-            status.setAdapter(controller, () => {
-              changed();
-              return work;
-            });
-            await controller.start(pass);
-          } else {
+          let active: DurableMcpAdapter;
+          if (controller) {
             await controller.reconcile({ ...target, context: pass });
+            active = controller;
             if (current(myRevision)) {
               status.env = target.env;
             }
+          } else {
+            creating = true;
+            active = await createController(target, pass);
+            creating = false;
           }
           // A lazy startup may have no catalog changes to trigger onExtensionChange.
           if (current(myRevision)) {
+            reconcileError = undefined;
             activePlacementKey = placementKey(bridges);
-            status.publish();
-            if (extensions.value[0] !== controller.extension) {
-              extensions.set([controller.extension]);
+            status.setReady();
+            if (extensions.value[0] !== active.extension) {
+              extensions.set([active.extension]);
             }
           }
         } catch (error) {
+          if (creating && controller) {
+            retireController();
+          }
           if (current(myRevision)) {
+            reconcileError = new Error(status.setFailed());
             reportError("MCP adapter reconciliation", error);
           }
         } finally {
@@ -482,10 +510,26 @@ export default defineFacet((host) => {
           return;
         }
         bridges.changed = changed;
+        status.setReload(async () => {
+          reconcileError = undefined;
+          changed();
+          // A superseding placement or configuration change replaces `work` with
+          // another pass while the first is running; wait for the latest accepted one.
+          let awaited: Promise<void>;
+          do {
+            awaited = work;
+            await awaited;
+          } while (awaited !== work);
+          const failure = latestReconcileError();
+          if (failure !== undefined) {
+            throw failure;
+          }
+        });
         changed();
         await untilAborted(context);
       } finally {
         delete bridges.changed;
+        status.setReload(undefined);
         try {
           await close();
           await work;
