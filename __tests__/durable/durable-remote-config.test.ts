@@ -167,6 +167,21 @@ describe("remote durable configuration isolation and diagnostics", () => {
     expect([...direct]).toEqual(["machine"]);
   });
 
+  it("keeps remote project pins only while their transport exists", async () => {
+    const { adapter, files, direct } = await remoteAdapter();
+    const pin = { directTools: true };
+    files.set(
+      "/srv/workspace/.pi/fitch-mcp-adapter/mcp.json",
+      JSON.stringify({ mcpServers: { project: pin, orphan: pin } }),
+    );
+    await adapter.start();
+    expect([...direct]).toEqual(["project"]);
+    expect(adapter.serverInfo("orphan")).toBeUndefined();
+    files.delete(projectPath);
+    await adapter.reconcile({});
+    expect(adapter.serverInfo("project")).toBeUndefined();
+  });
+
   it("replaces only the worker adapter layer, below projects, and falls back when removed", async () => {
     const { adapter, files, home, agentDir, sources } = await remoteAdapter();
     const worker = { url: "https://worker.example/mcp", lifecycle: "lazy" };

@@ -394,6 +394,7 @@ async function loadRemote(input: {
       includeNativePi,
       context,
     });
+    merged = pruneOrphanOverrideEntries(merged);
   }
   if (adapterLayer) {
     const path = getPiGlobalConfigPath();

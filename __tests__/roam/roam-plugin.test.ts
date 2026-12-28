@@ -36,8 +36,10 @@ import {
   testPlugin,
 } from "@earendil-works/pi-roam/v1/testing";
 import {
+  chord,
   createMcpToolName,
   NodeExecutionEnv,
+  withChordHost,
   WorkerBusy,
   WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -820,6 +822,14 @@ function startProcess(
 
 describe("machine bridge", () => {
   const env = new NodeExecutionEnv({ cwd: directory });
+  const principal = { kind: "worker", session } as const;
+  let lifetime: ReturnType<typeof withChordHost>;
+  beforeAll(async () => {
+    const worker = await testPlugin(builtInPlugin("ssh"), principal, context);
+    lifetime = withChordHost(worker.host, context);
+    return () => worker.close(context);
+  });
+
   it.each([
     ["~", "/home/remote-dev"],
     ["~/project", "/home/remote-dev/project"],
@@ -841,7 +851,8 @@ describe("machine bridge", () => {
       };
       const starts: string[] = [];
       const starter: MachineProcessStarter = {
-        start: async (target, options) => {
+        start: async (target, options, ctx) => {
+          expect(await chord(async (root) => root.principal, ctx)).toEqual(principal);
           starts.push(target.cwd);
           return startProcess(directory, options);
         },
@@ -864,6 +875,7 @@ describe("machine bridge", () => {
             starter,
             (ctx, launchCwd) => machineEnvironment(open, target, ctx, launchCwd),
             { ReadBuffer, serializeMessage },
+            lifetime,
           ),
         }),
       });
@@ -907,7 +919,8 @@ describe("machine bridge", () => {
   it("sends the request through the harness environment with its headers and body", async () => {
     const fetch = createMachineFetch(
       {
-        fetch: (target) => async (input, init) => {
+        fetch: (target, ctx) => async (input, init) => {
+          expect(await chord(async (root) => root.principal, ctx)).toEqual(principal);
           expect(target).toBe(env);
           const request = new Request(input, init);
           expect(request.headers.get("account")).toBe("work");
@@ -915,6 +928,7 @@ describe("machine bridge", () => {
         },
       },
       async () => env,
+      lifetime,
     );
     const response = await fetch("https://mcp.example", {
       method: "POST",
@@ -949,6 +963,7 @@ describe("machine bridge", () => {
           return env;
         },
         { ReadBuffer, serializeMessage },
+        lifetime,
       )({
         command: process.execPath,
         args: [
