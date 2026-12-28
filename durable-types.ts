@@ -31,6 +31,11 @@ export interface DurableContext {
   readonly abortSignal?: AbortSignal | undefined;
 }
 
+export interface DurableConfigScope {
+  readonly envId?: string;
+  readonly cwd?: string;
+}
+
 export interface DurableExecutionEnv {
   readonly id: string;
   readonly cwd: string;
@@ -184,6 +189,7 @@ export interface DurableMcpAdapterOptions {
     definition: ServerEntry,
     sourcePath: string | undefined,
     allDefinitions?: Readonly<Record<string, ServerEntry>>,
+    scope?: DurableConfigScope,
   ) => boolean;
   readonly readEnvTextFile?: (target: {
     readonly env: DurableExecutionEnv;

@@ -25,7 +25,9 @@ import { namespacesOf } from "@earendil-works/pi-durable/codemode";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { asObjectRecord } from "../../mcp-output-values.ts";
 import * as metadataCache from "../../metadata-cache.ts";
-import { DurableScopedPoolStore } from "../../durable-pools.ts";
+import { loadMcpConfig } from "../../config.ts";
+import { shouldCloseOnReconcile } from "../../durable-prompt.ts";
+import { DurableScopedPoolStore, isReusableBaseLocalServer } from "../../durable-pools.ts";
 import { McpLifecycleManager } from "../../lifecycle.ts";
 import { McpServerManager } from "../../server-manager.ts";
 import { Coexistence } from "../../roam/coexistence.ts";
@@ -350,13 +352,16 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     await adapter.refresh("bad");
     await adapter.refresh("good");
     const startHealthChecks = vi.spyOn(McpLifecycleManager.prototype, "startHealthChecks");
+    const gracefulShutdown = vi.spyOn(McpLifecycleManager.prototype, "gracefulShutdown");
     startHealthChecks.mockClear();
+    gracefulShutdown.mockClear();
     config.settings.outputGuard.maxBytes = 120;
     usedHookVersions.clear();
     failBad = true;
 
     await expect(adapter.reconcile()).rejects.toBe(hookError);
     expect(startHealthChecks).toHaveBeenCalledTimes(2);
+    expect(gracefulShutdown).toHaveBeenCalledTimes(1);
     expect(usedHookVersions.size).toBe(0);
     await adapter.refresh("good");
     expect(adapter.status().servers.find((server) => server.name === "good")?.status).toBe(
@@ -368,6 +373,67 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
       "connected",
     );
     expect([...usedHookVersions]).toEqual([2]);
+  });
+
+  it("evicts a scoped pool when changed reconcile hook resolution fails and recreates it with updated settings", async () => {
+    const { url } = await startHttpMcpServer({ serverLabel: "evicted" });
+    const dir = await makeTempDir("durable-evicted-");
+    const hookError = new Error("changed hook failed");
+    let fail = false;
+    let hookVersion = 0;
+    const usedHookVersions = new Set<number>();
+    const config = {
+      settings: { outputGuard: { maxBytes: 4096 } },
+      mcpServers: { work: { url, auth: false as const, lifecycle: "lazy" as const } },
+    };
+    const adapter = trackAdapter({
+      cwd: dir,
+      config,
+      resolveTransportHooks: () => {
+        if (fail) {
+          throw hookError;
+        }
+        const version = ++hookVersion;
+        return {
+          fetch: (input, init) => {
+            usedHookVersions.add(version);
+            return fetch(input, init);
+          },
+        };
+      },
+    });
+    await adapter.start();
+    await adapter.refresh("work");
+    const api = makeToolApi({ id: "local", cwd: dir });
+    const tool = () => findTool(adapter.extension, "mcp__work__whoami");
+    expect((await tool().execute({}, api, {})).structuredOutput).toEqual({
+      label: "evicted",
+      account: "none",
+    });
+    expect(hookVersion).toBeGreaterThan(0);
+    const initialHookVersion = hookVersion;
+    const gracefulShutdown = vi.spyOn(McpLifecycleManager.prototype, "gracefulShutdown");
+    const closeAll = vi.spyOn(McpServerManager.prototype, "closeAll");
+    const startHealthChecks = vi.spyOn(McpLifecycleManager.prototype, "startHealthChecks");
+    gracefulShutdown.mockClear();
+    closeAll.mockClear();
+    startHealthChecks.mockClear();
+    config.settings.outputGuard.maxBytes = 120;
+    usedHookVersions.clear();
+    fail = true;
+
+    await expect(adapter.reconcile()).rejects.toBe(hookError);
+    expect(gracefulShutdown).toHaveBeenCalledTimes(1);
+    expect(closeAll).toHaveBeenCalledTimes(1);
+    expect(usedHookVersions.size).toBe(0);
+    fail = false;
+    await adapter.refresh("work");
+    expect(hookVersion).toBeGreaterThan(initialHookVersion);
+    expect(startHealthChecks).toHaveBeenCalledTimes(2);
+    const result = await tool().execute({ pad: 400 }, api, {});
+    expect(result.isError).not.toBe(true);
+    expect(asObjectRecord(result.details)?.resultRef).toBeTypeOf("string");
+    expect([...usedHookVersions].every((version) => version > initialHookVersion)).toBe(true);
   });
 
   it("applies reordered overlapping exposure rules without reconnecting", async () => {
@@ -431,6 +497,127 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect((await tool.execute({}, makeToolApi(), {})).structuredOutput).toMatchObject({
       label: "new",
     });
+  });
+
+  it("reconciles a change to only a native portless OAuth callback URL", async () => {
+    const home = await makeTempDir("durable-native-oauth-home-");
+    const dir = await makeTempDir("durable-native-oauth-");
+    await mkdir(join(dir, ".pi"), { recursive: true });
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    const writeNative = (callbackPath: string) =>
+      writeFile(
+        join(dir, ".pi", "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            work: {
+              url: "https://mcp.example/mcp",
+              oauth: { callbackUrl: `http://127.0.0.1${callbackPath}` },
+            },
+          },
+        }),
+      );
+    await writeNative("/old");
+    const adapter = trackAdapter({
+      cwd: dir,
+      projectTrusted: true,
+      includeNativePi: true,
+    });
+    await adapter.start();
+    expect(adapter.status().servers.map(({ name }) => name)).toEqual(["work"]);
+    const generation = adapter.generation;
+    const close = vi.spyOn(adapter.manager, "close");
+    await writeNative("/new");
+    await adapter.reconcile();
+    expect(adapter.generation).toBe(generation + 1);
+    expect(close).toHaveBeenCalledWith("work");
+  });
+
+  it("compares native OAuth callback identity for reconcile and base-local reuse", async () => {
+    const home = await makeTempDir("durable-native-oauth-home-");
+    const oldDir = await makeTempDir("durable-native-old-");
+    const newDir = await makeTempDir("durable-native-new-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    await mkdir(join(oldDir, ".pi"), { recursive: true });
+    await mkdir(join(newDir, ".pi"), { recursive: true });
+    const write = (dir: string, callbackPath: string) =>
+      writeFile(
+        join(dir, ".pi", "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            work: {
+              url: "https://mcp.example/mcp",
+              oauth: { callbackUrl: `http://127.0.0.1${callbackPath}` },
+            },
+          },
+        }),
+      );
+    await write(oldDir, "/old");
+    await write(newDir, "/new");
+    const oldConfig = loadMcpConfig(undefined, oldDir, { includeNativePi: true });
+    const newConfig = loadMcpConfig(undefined, newDir, { includeNativePi: true });
+    const oldDef = oldConfig.mcpServers.work;
+    const newDef = newConfig.mcpServers.work;
+    assert(oldDef !== undefined);
+    assert(newDef !== undefined);
+    expect(oldDef).toEqual(newDef);
+    expect(shouldCloseOnReconcile(oldDef, newDef, false, () => false)).toBe(true);
+    expect(
+      isReusableBaseLocalServer({
+        serverName: "work",
+        baseServers: oldConfig.mcpServers,
+        definition: newDef,
+        hasTransportHooks: false,
+        isRemote: false,
+        isCwdSensitive: () => false,
+      }),
+    ).toBe(false);
+  });
+
+  it("drains a scoped pool when only its native OAuth callback URL changes", async () => {
+    const home = await makeTempDir("durable-scoped-oauth-home-");
+    const dirA = await makeTempDir("durable-scoped-oauth-a-");
+    const dirB = await makeTempDir("durable-scoped-oauth-b-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    await mkdir(join(dirB, ".pi", "fitch-mcp-adapter"), { recursive: true });
+    const writeNative = (callbackPath: string) =>
+      writeFile(
+        join(dirB, ".pi", "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            work: {
+              url: "https://mcp.example/mcp",
+              oauth: { callbackUrl: `http://127.0.0.1${callbackPath}` },
+            },
+          },
+        }),
+      );
+    await writeNative("/old");
+    await writeFile(
+      join(dirB, ".pi", "fitch-mcp-adapter", "mcp.json"),
+      JSON.stringify({ mcpServers: { work: { exposeResources: false } } }),
+    );
+    const adapter = trackAdapter({
+      cwd: dirA,
+      projectTrusted: true,
+      includeNativePi: true,
+    });
+    await adapter.start();
+    const gateway = findTool(adapter.extension, "mcp");
+    const envB: DurableExecutionEnv = { id: "local", cwd: dirB };
+    const listed = await gateway.execute(
+      { action: "list-resources", server: "work" },
+      makeToolApi(envB),
+      {},
+    );
+    expect(listed.isError).not.toBe(true);
+    const closeAll = vi.spyOn(McpServerManager.prototype, "closeAll");
+    closeAll.mockClear();
+    await writeNative("/new");
+    await adapter.reconcile({ cwd: dirB });
+    expect(closeAll).toHaveBeenCalledTimes(1);
   });
 
   it.each(["load", "teardown"])(
@@ -1088,6 +1275,10 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     await adapter.refresh("hidden");
     expect(hiddenConnects).toBe(1);
     expect(adapter.manager.getConnection("hidden")?.status).toBe("connected");
+    expect(adapter.status().servers.find(({ name }) => name === "hidden")?.resourceCount).toBe(0);
+    const connectOutcome = await gateway.execute({ action: "connect", server: "hidden" }, api, {});
+    expect(connectOutcome.isError).not.toBe(true);
+    expect(textOf(connectOutcome)).toContain("0 resources");
     await assertHiddenEmpty();
 
     const scopedApi = makeToolApi({ id: "local", cwd: scopedDir });
@@ -1123,6 +1314,9 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
       metadataCache: true,
     });
     await cachedAdapter.start();
+    expect(
+      cachedAdapter.status().servers.find(({ name }) => name === "hidden")?.resourceCount,
+    ).toBe(0);
     const cachedApi = makeToolApi({ id: "local", cwd: dir });
     const cachedGateway = findTool(cachedAdapter.extension, "mcp");
     const cachedList = findTool(cachedAdapter.extension, "mcp_list_resources");
@@ -1765,6 +1959,106 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(res.isError).not.toBe(true);
     expect(res.structuredOutput).toEqual({ label: "cached-srv", account: "none" });
     expect(httpRequests).toBeGreaterThan(0);
+  });
+
+  it("keeps generation on an unchanged reconcile after a catalog lookup creates a workspace pool shell", async () => {
+    const started = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const { url } = await startHttpMcpServer({
+      serverLabel: "shell",
+      onToolCall: async () => {
+        started.resolve(undefined);
+        await release.promise;
+      },
+    });
+    const remoteEnv: DurableExecutionEnv = { id: "ssh:machine", cwd: "/workspace" };
+    const adapter = trackAdapter({
+      env: remoteEnv,
+      config: { mcpServers: { work: { url, auth: false, lifecycle: "lazy" } } },
+      resolveTransportHooks: () => ({ fetch }),
+    });
+    await adapter.start();
+    const gateway = findTool(adapter.extension, "mcp");
+    const api = makeToolApi(remoteEnv);
+    await gateway.execute({ action: "status" }, api, {});
+    const generation = adapter.generation;
+    const call = gateway
+      .execute({ action: "call", server: "work", tool: "whoami", args: {} }, api, {})
+      .then(
+        (result) => result,
+        (error: unknown) => error,
+      );
+    await started.promise;
+    await adapter.reconcile();
+    expect(adapter.generation).toBe(generation);
+    release.resolve(undefined);
+    const result = await call;
+    expect(result).not.toBeInstanceOf(Error);
+    expect(asObjectRecord(result)?.structuredOutput).toEqual({ label: "shell", account: "none" });
+  });
+
+  it("ignores reuseBase scoped pools when deciding whether an unchanged reconcile must drain", async () => {
+    const home = await makeTempDir("durable-reuse-home-");
+    const dirA = await makeTempDir("durable-reuse-a-");
+    const dirB = await makeTempDir("durable-reuse-b-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    await mkdir(join(home, ".config", "pi"), { recursive: true });
+    await writeFile(
+      join(home, ".config", "pi", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          work: { url: "https://reuse.example/mcp", auth: false, exposeResources: false },
+        },
+      }),
+    );
+    const adapter = trackAdapter({
+      cwd: dirA,
+      includeNativePi: true,
+      projectTrusted: false,
+    });
+    await adapter.start();
+    const gateway = findTool(adapter.extension, "mcp");
+    const envB: DurableExecutionEnv = { id: "local", cwd: dirB };
+    const listed = await gateway.execute(
+      { action: "list-resources", server: "work" },
+      makeToolApi(envB),
+      {},
+    );
+    expect(listed.isError).not.toBe(true);
+    const generation = adapter.generation;
+    await adapter.reconcile();
+    expect(adapter.generation).toBe(generation);
+  });
+
+  it("reuses a promoted local scoped pool instead of opening a duplicate base connection", async () => {
+    const onInitialize = vi.fn<() => Promise<void>>(async () => {});
+    const { url } = await startHttpMcpServer({ serverLabel: "promoted", onInitialize });
+    const dirA = await makeTempDir("durable-promoted-a-");
+    const dirB = await makeTempDir("durable-promoted-b-");
+    await writeFile(
+      join(dirB, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: { shared: { url, auth: false, lifecycle: "lazy" } },
+      }),
+    );
+    const adapter = trackAdapter({
+      cwd: dirA,
+      projectTrusted: true,
+      includeNativePi: false,
+    });
+    await adapter.start();
+    const gateway = findTool(adapter.extension, "mcp");
+    const api = makeToolApi({ id: "local", cwd: dirB });
+    const call = () =>
+      gateway.execute({ action: "call", server: "shared", tool: "whoami", args: {} }, api, {});
+    expect((await call()).structuredOutput).toEqual({ label: "promoted", account: "none" });
+    expect(onInitialize).toHaveBeenCalledTimes(1);
+    expect(adapter.manager.getConnection("shared")).toBeUndefined();
+    await adapter.reconcile({ cwd: dirB });
+    expect((await call()).structuredOutput).toEqual({ label: "promoted", account: "none" });
+    expect(onInitialize).toHaveBeenCalledTimes(1);
+    expect(adapter.manager.getConnection("shared")).toBeUndefined();
   });
 
   it("cancels an in-flight secondary pool call as stale on an unchanged reconcile", async () => {

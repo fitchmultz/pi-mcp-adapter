@@ -235,7 +235,16 @@ function normalizeNativeServerRecord(raw: unknown): unknown {
   if (isNativeExposureValue(rawExposure)) {
     const rawToolExposure = normalized.toolExposure;
     if (rawToolExposure === undefined || isConfigObject(rawToolExposure)) {
-      normalized.toolExposure = { "*": rawExposure, ...rawToolExposure };
+      const toolExposure: Record<string, unknown> = {};
+      if (isConfigObject(rawToolExposure)) {
+        for (const [tool, exposure] of Object.entries(rawToolExposure)) {
+          toolExposure[tool] = exposure;
+        }
+      }
+      if (!Object.hasOwn(toolExposure, "*")) {
+        toolExposure["*"] = rawExposure;
+      }
+      normalized.toolExposure = toolExposure;
       delete normalized.exposure;
     }
   }

@@ -183,7 +183,17 @@ export class StatusWorker {
           );
           // Use the worker's serialized placement/configuration pass, including when the list is empty.
           await this.reload?.();
-          const active = current();
+          if (session !== runtime.value.session) {
+            throw new Error(messages("offline"));
+          }
+          if (this.adapter === undefined) {
+            if (this.hasReport()) {
+              this.publish();
+              return;
+            }
+            throw new Error(messages("offline"));
+          }
+          const active = this.adapter;
           const targets = active
             .status()
             .servers.filter(

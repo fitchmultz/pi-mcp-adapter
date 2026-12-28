@@ -14,6 +14,8 @@ import {
 } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ServerEntry } from "../../config-types.ts";
+import { resolveToolExposure } from "../../tool-names.ts";
 import {
   createDurableMcpAdapter,
   type DurableContext,
@@ -721,10 +723,26 @@ describe("remote durable configuration isolation and diagnostics", () => {
       const plainAdapter = createDurableMcpAdapter({ env, metadataCache: false });
       await plainAdapter.start({ abortSignal: plainController.signal });
       assert.ok(observed.length > 0);
+      const plainContext = observed[0];
+      assert.equal(typeof plainContext.value, "function");
+      assert.equal(plainContext.toString(), "[Context DurableFallback]");
+      const signalKey = { token: Symbol("chord.abortSignal") };
+      const telemetryKey = { token: Symbol("chord.telemetry") };
+      assert.equal(plainContext.value(signalKey), plainContext.abortSignal);
+      assert.equal(plainContext.value(telemetryKey), plainContext.telemetry);
+      assert.equal(plainContext.value(key), undefined);
+      const fallbackChild = realChord.withContextValue(key, "fallback", plainContext);
+      assert.equal(fallbackChild.value(key), "fallback");
+      const fallbackTelemetry = await realChord.traceIn(
+        { name: "fallback.read" },
+        (child) => child.telemetry,
+        plainContext,
+      );
+      assert.equal(fallbackTelemetry, plainContext.telemetry);
       const plainReason = new Error("cancel plain");
       plainController.abort(plainReason);
-      assert.equal(observed[0].abortSignal?.aborted, true);
-      assert.equal(observed[0].abortSignal?.reason, plainReason);
+      assert.equal(plainContext.abortSignal?.aborted, true);
+      assert.equal(plainContext.abortSignal?.reason, plainReason);
       await plainAdapter.close();
 
       const standalone = createDurableMcpAdapter({
@@ -851,6 +869,55 @@ describe("remote durable configuration isolation and diagnostics", () => {
 
     await adapter.start(BACKGROUND_CONTEXT);
     expect(adapter.status().servers.map((s) => s.name)).toEqual(["literal"]);
+  });
+
+  it("preserves remote native toolExposure order before appending the fallback exposure", async () => {
+    await createIsolatedHome();
+    const files = new Map([
+      [
+        machinePath,
+        JSON.stringify({
+          mcpServers: {
+            wild: {
+              url: "https://wild.example.com/mcp",
+              exposure: "codemode",
+              toolExposure: { "delete*": "hidden" },
+            },
+            explicit: {
+              url: "https://explicit.example.com/mcp",
+              exposure: "codemode",
+              toolExposure: { "*": "direct", "delete*": "hidden" },
+            },
+          },
+        }),
+      ],
+    ]);
+    const env = makeRemoteEnv(files);
+    const definitions = new Map<string, ServerEntry>();
+    const adapter = createDurableMcpAdapter({
+      env,
+      projectTrusted: false,
+      metadataCache: false,
+      shouldManageServer: (name, definition) => {
+        definitions.set(name, definition);
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+    const wild = definitions.get("wild");
+    const explicit = definitions.get("explicit");
+    assert(wild !== undefined);
+    assert(explicit !== undefined);
+    expect(Object.entries(wild.toolExposure ?? {})).toEqual([
+      ["delete*", "hidden"],
+      ["*", "codemode"],
+    ]);
+    expect(resolveToolExposure("delete_all", wild.toolExposure)).toBe("hidden");
+    expect(Object.entries(explicit.toolExposure ?? {})).toEqual([
+      ["*", "direct"],
+      ["delete*", "hidden"],
+    ]);
   });
 
   it("propagates non-not_found remote read failures instead of treating the file as absent", async () => {

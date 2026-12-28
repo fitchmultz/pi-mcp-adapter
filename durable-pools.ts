@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { isDeepStrictEqual } from "node:util";
 import { throwIfAborted } from "./abort.ts";
 import { isServerDisabled } from "./config-protocol.ts";
+import { serverDefinitionsEqual } from "./config-server-scope.ts";
 import type { DurableConfigDiscovery } from "./durable.ts";
 import type { McpConfig, McpSettings, ServerEntry } from "./config-types.ts";
 import {
@@ -118,7 +118,7 @@ export class DurableConnectionObserver {
       connection &&
       definition &&
       !isServerDisabled(definition) &&
-      isDeepStrictEqual(connection.definition, definition)
+      serverDefinitionsEqual(connection.definition, definition)
     ) {
       this.host.connectionGenerations.set(connection, gen);
       if (isDurableActiveStatus(connection.status)) {
@@ -208,29 +208,37 @@ export class DurableScopedPoolStore {
     });
     const { targetCwd: cwd, envId, isBaseWorkspace } = meta;
     const workspace = `${envId}\0${cwd}`;
-    const pool = meta.distinctScope
-      ? await this.getOrCreate({
-          key: serverName === undefined ? workspace : `${workspace}\0${serverName}`,
-          generation: input.generation,
-          refresh: (cached) => {
-            cached.env = meta.effectiveEnv;
-            return refreshPoolHooks(cached, meta.effectiveEnv, input);
-          },
-          create: async () => {
-            const { config } = isBaseWorkspace
-              ? { config: input.config }
-              : await input.loadConfig(cwd, meta.effectiveEnv);
-            throwIfAborted(input.generation);
-            return createScopedPool({
-              ...input,
-              config,
-              cwd,
-              envId,
-              env: meta.effectiveEnv,
-            });
-          },
-        })
-      : undefined;
+    let pool: ScopedPool | undefined;
+    if (meta.distinctScope) {
+      pool = await this.getOrCreate({
+        key: serverName === undefined ? workspace : `${workspace}\0${serverName}`,
+        generation: input.generation,
+        refresh: (cached) => {
+          cached.env = meta.effectiveEnv;
+          return refreshPoolHooks(cached, meta.effectiveEnv, input);
+        },
+        create: async () => {
+          const { config } = isBaseWorkspace
+            ? { config: input.config }
+            : await input.loadConfig(cwd, meta.effectiveEnv);
+          throwIfAborted(input.generation);
+          return createScopedPool({
+            ...input,
+            config,
+            cwd,
+            envId,
+            env: meta.effectiveEnv,
+          });
+        },
+      });
+    } else if (serverName !== undefined) {
+      const existing = this.get(envId, cwd, serverName);
+      if (existing !== undefined) {
+        existing.env = meta.effectiveEnv;
+        await refreshPoolHooks(existing, meta.effectiveEnv, input);
+        pool = existing;
+      }
+    }
     return { config: pool?.config ?? input.config, cwd, envId, isBaseWorkspace, pool };
   }
 
@@ -271,6 +279,9 @@ export class DurableScopedPoolStore {
 
   hasDrainablePools(target: ScopedPoolDrainTarget): boolean {
     for (const pool of this.pools.values()) {
+      if (pool.serverName === undefined || pool.reuseBase) {
+        continue;
+      }
       if (!isKeptScopedPool(pool, target)) {
         return true;
       }
@@ -302,7 +313,8 @@ export class DurableScopedPoolStore {
     },
   ): Promise<void> {
     const errors: unknown[] = [];
-    for (const pool of this.pools.values()) {
+    const closeOps: Promise<unknown>[] = [];
+    for (const [key, pool] of this.pools) {
       if (pool.envId === (base.env?.id ?? "local") && pool.cwd === base.cwd) {
         pool.env = base.env;
         pool.config = base.config;
@@ -318,8 +330,8 @@ export class DurableScopedPoolStore {
         if (generation.aborted) {
           break;
         }
-        pool.setHooks(undefined);
-        pool.manager.setRuntimeSignal(generation);
+        this.pools.delete(key);
+        closeOps.push(disposeScopedPool(pool));
         errors.push(error);
         continue;
       }
@@ -334,6 +346,7 @@ export class DurableScopedPoolStore {
         onLive(connection);
       }
     }
+    await Promise.allSettled(closeOps);
     if (errors.length === 1) {
       const error = errors[0];
       throw error instanceof Error ? error : new Error(String(error));
@@ -363,7 +376,7 @@ function canKeepScopedPool(
   if (
     !definition ||
     isServerDisabled(definition) ||
-    !isDeepStrictEqual(pool.config.mcpServers[name], definition)
+    !serverDefinitionsEqual(pool.config.mcpServers[name], definition)
   ) {
     return false;
   }
@@ -387,7 +400,7 @@ export function findBaseLiveConnection(input: {
     return baseConn;
   }
   const pool = input.scopedPools.get(input.baseEnvId, input.baseCwd, input.serverName);
-  if (!pool || !isDeepStrictEqual(pool.config.mcpServers[input.serverName], input.baseDef)) {
+  if (!pool || !serverDefinitionsEqual(pool.config.mcpServers[input.serverName], input.baseDef)) {
     return baseConn;
   }
   const connection = pool.manager.getConnection(input.serverName);
@@ -439,7 +452,7 @@ export function isReusableBaseLocalServer(input: {
     return false;
   }
   const baseDef = input.baseServers[input.serverName];
-  return baseDef !== undefined && isDeepStrictEqual(baseDef, input.definition);
+  return serverDefinitionsEqual(baseDef, input.definition);
 }
 
 async function refreshPoolHooks(

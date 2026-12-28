@@ -11,6 +11,7 @@ import {
 import { validateMcpServerConfig } from "@earendil-works/pi-roam/v1/worker";
 import type { HeldThing, Holding } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { ServerEntry } from "../config-types.ts";
+import type { DurableConfigScope } from "../durable-types.ts";
 import { nativeTimeoutProtocol } from "./native-config.ts";
 
 const serverKind = "pi.mcp.server";
@@ -590,21 +591,41 @@ function nativeNames(servers: readonly HeldServer[], files: Iterable<string>): S
   return taken;
 }
 
+function projectFileKey(machineId: string | undefined, path: string): string {
+  return `${machineId ?? ""}\0${path}`;
+}
+
+interface LoadScope {
+  readonly machineId: string | undefined;
+  readonly cwd: string | undefined;
+}
+
+interface DefinitionsSnapshot {
+  readonly scope: LoadScope;
+  readonly managed: Set<string>;
+  readonly fileNames: Map<string, string>;
+  aliases: Map<string, string> | undefined;
+  aliasesVersion: number;
+}
+
 export class Coexistence {
   ownership: Ownership = inactive;
   cwd: string | undefined;
   isLocalMachine = false;
   readonly #specific: (entry: ServerEntry) => boolean;
   #machineId: string | undefined;
-  #machineNative: { machineId: string; file: NativeFile } | undefined;
+  readonly #observedMachineFiles = new Map<string, NativeFile>();
+  readonly #observedProjectFiles = new Map<string, NativeFile>();
+  readonly #listedMachineFiles = new Map<string, NativeFile>();
+  readonly #listedProjectFiles = new Map<string, NativeFile>();
   #localMachine: NativeFile | undefined;
-  readonly #projectFiles = new Map<string, NativeFile>();
   readonly #localProjectFiles = new Map<string, NativeFile>();
   #nativeFiles: readonly NativeFileText[] = [];
-  #fileNames = new Map<string, string>();
-  readonly #managed = new Set<string>();
-  #aliases: Map<string, string> | undefined;
-  #definitions: Readonly<Record<string, ServerEntry>> = {};
+  #snapshots = new WeakMap<Readonly<Record<string, ServerEntry>>, DefinitionsSnapshot>();
+  #definitionSnapshots = new WeakMap<ServerEntry, DefinitionsSnapshot>();
+  #baseSnapshot: DefinitionsSnapshot | undefined;
+  #latestSnapshot: DefinitionsSnapshot | undefined;
+  #aliasesVersion = 0;
 
   constructor(specific: (entry: ServerEntry) => boolean) {
     this.#specific = specific;
@@ -613,35 +634,77 @@ export class Coexistence {
   setMachineId(machineId: string | undefined): void {
     if (machineId !== this.#machineId) {
       this.#machineId = machineId;
-      this.#machineNative = undefined;
       this.#localMachine = undefined;
-      this.#projectFiles.clear();
       this.#localProjectFiles.clear();
+      this.#listedMachineFiles.clear();
+      this.#listedProjectFiles.clear();
       this.#nativeFiles = [];
-      this.#fileNames.clear();
-      this.#managed.clear();
-      this.#aliases = undefined;
-      this.#definitions = {};
+      this.#snapshots = new WeakMap();
+      this.#definitionSnapshots = new WeakMap();
+      this.#baseSnapshot = undefined;
+      this.#latestSnapshot = undefined;
+      this.#aliasesVersion += 1;
     }
   }
 
   observeMachineFile(machineId: string, path: string, text: string | undefined): void {
-    if (machineId !== this.#machineId) {
-      return;
-    }
     const normalized = normalizedPath(path);
     const file = observedNativeFile(text);
     if (normalized.endsWith("/.config/pi/mcp.json")) {
-      this.#machineNative = { machineId, file };
+      this.#observedMachineFiles.set(machineId, file);
     } else if (normalized.endsWith("/.pi/mcp.json")) {
-      this.#projectFiles.set(normalized, file);
+      this.#observedProjectFiles.set(projectFileKey(machineId, normalized), file);
     }
   }
 
   setNativeFiles(files: readonly NativeFileText[]): void {
     this.#nativeFiles = files;
     this.#localProjectFiles.clear();
-    this.#aliases = undefined;
+    this.#listedMachineFiles.clear();
+    this.#listedProjectFiles.clear();
+    this.#aliasesVersion += 1;
+    for (const file of files) {
+      if (file.source === "machine") {
+        if (file.machine !== undefined) {
+          this.#listedMachineFiles.set(file.machine, observedNativeFile(file.text));
+        }
+      } else if (file.folder !== undefined) {
+        this.#listedProjectFiles.set(
+          projectFileKey(file.machine, posix.join(normalizedPath(file.folder), ".pi", "mcp.json")),
+          observedNativeFile(file.text),
+        );
+      }
+    }
+  }
+
+  #loadScope(scope?: DurableConfigScope): LoadScope {
+    return {
+      machineId: scope?.envId ?? this.#machineId,
+      cwd: scope?.cwd ?? this.cwd,
+    };
+  }
+
+  #createDefinitionsSnapshot(scope?: DurableConfigScope): DefinitionsSnapshot {
+    const loadScope = this.#loadScope(scope);
+    const fileNames = new Map<string, string>();
+    const { active, machineFile } = this.ownership;
+    this.#localMachine = undefined;
+    this.#localProjectFiles.clear();
+    if (active && machineFile) {
+      const file = this.#machineNativeFile(loadScope.machineId);
+      if (file !== undefined) {
+        for (const [key, name] of file.names) {
+          fileNames.set(key, name);
+        }
+      }
+    }
+    return {
+      scope: loadScope,
+      managed: new Set(),
+      fileNames,
+      aliases: undefined,
+      aliasesVersion: this.#aliasesVersion,
+    };
   }
 
   readonly shouldManageServer = (
@@ -649,35 +712,37 @@ export class Coexistence {
     definition: ServerEntry,
     source: string | undefined,
     definitions: Readonly<Record<string, ServerEntry>> = { [name]: definition },
+    scope?: DurableConfigScope,
   ): boolean => {
-    if (definitions !== this.#definitions) {
-      this.#definitions = definitions;
-      const { active, machineFile } = this.ownership;
-      this.#fileNames.clear();
-      this.#localMachine = undefined;
-      this.#localProjectFiles.clear();
-      if (active && machineFile) {
-        if (this.#machineNative && this.#machineNative.machineId === this.#machineId) {
-          this.#fileNames = new Map(this.#machineNative.file.names);
-        } else if (this.isLocalMachine) {
-          const file = localMachineFile();
-          this.#fileNames = new Map(file.names);
-          this.#localMachine = file;
-        }
-      }
-      this.#managed.clear();
+    let definitionsSnapshot = this.#snapshots.get(definitions);
+    if (definitionsSnapshot === undefined) {
+      definitionsSnapshot = this.#createDefinitionsSnapshot(scope);
+      this.#snapshots.set(definitions, definitionsSnapshot);
     }
-    this.#aliases = undefined;
-    const manage = this.#manage(name, definition, source);
+    this.#definitionSnapshots.set(definition, definitionsSnapshot);
+    this.#latestSnapshot = definitionsSnapshot;
+    if (
+      definitionsSnapshot.scope.machineId === this.#machineId &&
+      definitionsSnapshot.scope.cwd === this.cwd
+    ) {
+      this.#baseSnapshot = definitionsSnapshot;
+    }
+    const manage = this.#manage(name, definition, source, definitionsSnapshot);
     if (manage) {
-      this.#managed.add(name);
+      definitionsSnapshot.managed.add(name);
     } else {
-      this.#managed.delete(name);
+      definitionsSnapshot.managed.delete(name);
     }
+    definitionsSnapshot.aliases = undefined;
     return manage;
   };
 
-  #manage(name: string, definition: ServerEntry, source: string | undefined): boolean {
+  #manage(
+    name: string,
+    definition: ServerEntry,
+    source: string | undefined,
+    snapshotState: DefinitionsSnapshot,
+  ): boolean {
     const { ownership } = this;
     if (!ownership.active) {
       return true;
@@ -691,8 +756,8 @@ export class Coexistence {
       // The file supports cwd; held transports check the actual folder in sameStdio.
       delete config.cwd;
     }
-    if (fileEnabled(path, ownership, this.#isNativeProjectFile(path))) {
-      return this.#manageNativeFile(name, definition, config, path);
+    if (fileEnabled(path, ownership, this.#isNativeProjectFile(path, snapshotState.scope))) {
+      return this.#manageNativeFile(name, definition, config, path, snapshotState);
     }
     if (this.#specific(config)) {
       return true;
@@ -700,11 +765,11 @@ export class Coexistence {
     return !this.#overlapsHeldServer(name, definition);
   }
 
-  #isNativeProjectFile(path: string): boolean {
-    if (sameProjectFile(path, this.cwd)) {
+  #isNativeProjectFile(path: string, loadScope: LoadScope): boolean {
+    if (sameProjectFile(path, loadScope.cwd)) {
       return true;
     }
-    const machine = this.#machineId;
+    const machine = loadScope.machineId;
     return (
       machine !== undefined &&
       this.#nativeFiles.some(
@@ -730,39 +795,49 @@ export class Coexistence {
     definition: ServerEntry,
     config: ServerEntry,
     path: string,
+    snapshotState: DefinitionsSnapshot,
   ): boolean {
-    const native = this.#nativeFile(path);
+    const { machineId, cwd } = snapshotState.scope;
+    const native = this.#nativeFile(path, snapshotState.scope);
     if (native === undefined || !native.accepted) {
       return true;
     }
-    const isProject = this.#isNativeProjectFile(path);
-    const project = isProject ? native : this.#currentProjectFile();
-    const folder = isProject ? projectFolderFor(path) : this.cwd;
+    const isProject = this.#isNativeProjectFile(path, snapshotState.scope);
+    const project = isProject ? native : this.#currentProjectFile(snapshotState.scope);
+    const folder = isProject ? projectFolderFor(path) : cwd;
     const key = fileKey(name);
-    const server = this.#nativeKeyServer(key, project);
+    const server = this.#nativeKeyServer(key, project, snapshotState.scope);
     if (this.#nativeSupplies(name, definition, server, folder)) {
-      const first = this.#fileNames.get(key);
+      const first = snapshotState.fileNames.get(key);
       if ((first !== undefined && first !== name) || !acceptsFileEntry(name, definition)) {
         return true;
       }
       // pi.mcp ignores unknown adapter options, so reserve its name even if we also run it.
-      this.#fileNames.set(key, name);
+      snapshotState.fileNames.set(key, name);
       if (typeof definition.command === "string") {
         delete config.env;
       }
-      const machineEntry =
-        isProject && this.ownership.machineFile
-          ? this.#machineNativeFile()?.entries.get(name)
-          : undefined;
-      removeNativeDerivedSettings(config, native.entries.get(name), machineEntry);
+      const machineEntry = this.#machineEntry(isProject, machineId, name);
+      removeNativeDerivedSettings(config, server?.entry, machineEntry);
       return this.#specific(config);
     }
     // A project transport is refused when the machine file defines the same name, and policy
     // fields are ignored by file-config. Reserve any native server's namespace before retaining.
-    if (server !== undefined && !this.#fileNames.has(key)) {
-      this.#fileNames.set(key, server.name);
+    if (server !== undefined && !snapshotState.fileNames.has(key)) {
+      snapshotState.fileNames.set(key, server.name);
     }
     return true;
+  }
+
+  #machineEntry(
+    isProject: boolean,
+    machineId: string | undefined,
+    name: string,
+  ): NativeFileEntry | undefined {
+    if (!isProject || !this.ownership.machineFile) {
+      return undefined;
+    }
+    return this.#machineNativeFile(machineId)?.entries.get(name);
   }
 
   #nativeSupplies(
@@ -778,8 +853,14 @@ export class Coexistence {
     );
   }
 
-  #nativeKeyServer(key: string, project: NativeFile | undefined): NativeKeyServer | undefined {
-    const machine = this.ownership.machineFile ? this.#machineNativeFile() : undefined;
+  #nativeKeyServer(
+    key: string,
+    project: NativeFile | undefined,
+    loadScope: LoadScope,
+  ): NativeKeyServer | undefined {
+    const machine = this.ownership.machineFile
+      ? this.#machineNativeFile(loadScope.machineId)
+      : undefined;
     const machineName = machine?.names.get(key);
     if (machineName !== undefined) {
       const entry = machine?.entries.get(machineName);
@@ -805,45 +886,61 @@ export class Coexistence {
       : { name: projectName, entry, runs: entry.raw.enabled !== false };
   }
 
-  #currentProjectFile(): NativeFile | undefined {
-    if (!this.ownership.projectFile || this.cwd === undefined) {
+  #currentProjectFile(loadScope: LoadScope): NativeFile | undefined {
+    if (!this.ownership.projectFile || loadScope.cwd === undefined) {
       return undefined;
     }
-    return this.#nativeFile(posix.join(normalizedPath(this.cwd), ".pi", "mcp.json"));
+    return this.#nativeFile(
+      posix.join(normalizedPath(loadScope.cwd), ".pi", "mcp.json"),
+      loadScope,
+    );
   }
 
-  #machineNativeFile(): NativeFile | undefined {
-    if (this.#machineNative !== undefined && this.#machineNative.machineId === this.#machineId) {
-      return this.#machineNative.file;
-    }
-    if (!this.isLocalMachine) {
-      return undefined;
-    }
-    this.#localMachine ??= localMachineFile();
-    return this.#localMachine;
-  }
-
-  #nativeFile(path: string): NativeFile | undefined {
-    const normalized = normalizedPath(path);
-    if (normalized.endsWith("/.config/pi/mcp.json")) {
-      return this.#machineNativeFile();
-    }
-    if (normalized.endsWith("/.pi/mcp.json")) {
-      const observed = this.#projectFiles.get(normalized);
+  #machineNativeFile(machineId: string | undefined): NativeFile | undefined {
+    if (machineId !== undefined) {
+      const listed = this.#listedMachineFiles.get(machineId);
+      if (listed !== undefined) {
+        return listed;
+      }
+      const observed = this.#observedMachineFiles.get(machineId);
       if (observed !== undefined) {
         return observed;
       }
-      const listed = this.#nativeFiles.find(
-        (file) =>
-          file.source === "project" &&
-          (file.machine === undefined || file.machine === this.#machineId) &&
-          file.folder !== undefined &&
-          sameProjectFile(normalized, file.folder),
-      );
+    }
+    if (machineId === this.#machineId && this.isLocalMachine) {
+      this.#localMachine ??= localMachineFile();
+      return this.#localMachine;
+    }
+    return undefined;
+  }
+
+  #listedProjectFile(machineId: string | undefined, path: string): NativeFile | undefined {
+    const direct = this.#listedProjectFiles.get(projectFileKey(machineId, path));
+    if (direct !== undefined) {
+      return direct;
+    }
+    return machineId === undefined
+      ? undefined
+      : this.#listedProjectFiles.get(projectFileKey(undefined, path));
+  }
+
+  #nativeFile(path: string, loadScope: LoadScope): NativeFile | undefined {
+    const normalized = normalizedPath(path);
+    if (normalized.endsWith("/.config/pi/mcp.json")) {
+      return this.#machineNativeFile(loadScope.machineId);
+    }
+    if (normalized.endsWith("/.pi/mcp.json")) {
+      const listed = this.#listedProjectFile(loadScope.machineId, normalized);
       if (listed !== undefined) {
-        return observedNativeFile(listed.text);
+        return listed;
       }
-      if (this.isLocalMachine) {
+      const observed = this.#observedProjectFiles.get(
+        projectFileKey(loadScope.machineId, normalized),
+      );
+      if (observed !== undefined) {
+        return observed;
+      }
+      if (this.isLocalMachine && loadScope.machineId === this.#machineId) {
         let file = this.#localProjectFiles.get(normalized);
         if (file === undefined) {
           file = localProjectFile(normalized);
@@ -869,30 +966,54 @@ export class Coexistence {
     return names;
   }
 
-  readonly resolveServerNamespace = (name: string): string | undefined => {
+  #computeAliases(snapshotState: DefinitionsSnapshot): Map<string, string> {
+    const aliases = new Map<string, string>();
+    const reserved = nativeNames(this.ownership.servers, [
+      ...snapshotState.fileNames.values(),
+      ...this.#locationFileNames(),
+    ]);
+    const segment = (key: string): string => key.replace(/[^A-Za-z0-9_]/g, "_");
+    const names = [...snapshotState.managed].sort();
+    const taken = new Set([...reserved, ...names.map(segment)]);
+    for (const key of names) {
+      if (reserved.has(segment(key)) || reserved.has(part(key))) {
+        let candidate = `${part(key)}_adapter`;
+        for (let i = 2; taken.has(segment(candidate)); i++) {
+          candidate = `adapter${i}_${part(key)}`;
+        }
+        taken.add(segment(candidate));
+        aliases.set(key, candidate);
+      }
+    }
+    return aliases;
+  }
+
+  readonly resolveServerNamespace = (
+    name: string,
+    definition?: ServerEntry,
+  ): string | undefined => {
     if (!this.ownership.active) {
       return undefined;
     }
-    if (!this.#aliases) {
-      this.#aliases = new Map();
-      const reserved = nativeNames(this.ownership.servers, [
-        ...this.#fileNames.values(),
-        ...this.#locationFileNames(),
-      ]);
-      const segment = (key: string): string => key.replace(/[^A-Za-z0-9_]/g, "_");
-      const names = [...this.#managed].sort();
-      const taken = new Set([...reserved, ...names.map(segment)]);
-      for (const key of names) {
-        if (reserved.has(segment(key)) || reserved.has(part(key))) {
-          let candidate = `${part(key)}_adapter`;
-          for (let i = 2; taken.has(segment(candidate)); i++) {
-            candidate = `adapter${i}_${part(key)}`;
-          }
-          taken.add(segment(candidate));
-          this.#aliases.set(key, candidate);
-        }
+    let snapshotState: DefinitionsSnapshot | undefined;
+    if (definition !== undefined) {
+      snapshotState = this.#definitionSnapshots.get(definition);
+    } else {
+      snapshotState = this.#baseSnapshot;
+      if (snapshotState === undefined || !snapshotState.managed.has(name)) {
+        snapshotState = this.#latestSnapshot ?? snapshotState;
       }
     }
-    return this.#aliases.get(name);
+    if (snapshotState === undefined) {
+      return undefined;
+    }
+    if (
+      snapshotState.aliases === undefined ||
+      snapshotState.aliasesVersion !== this.#aliasesVersion
+    ) {
+      snapshotState.aliases = this.#computeAliases(snapshotState);
+      snapshotState.aliasesVersion = this.#aliasesVersion;
+    }
+    return snapshotState.aliases.get(name);
   };
 }

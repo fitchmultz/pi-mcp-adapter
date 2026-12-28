@@ -376,6 +376,64 @@ describe("per-server ownership", () => {
     expect(adapter.resolveServerNamespace("work_api")).toBeUndefined();
   });
 
+  it("keeps managed aliases scoped to each definitions snapshot", () => {
+    const adapter = policy({ ...active, servers: [] });
+    adapter.setMachineId("machine");
+    adapter.cwd = "/main";
+    adapter.isLocalMachine = false;
+    adapter.observeMachineFile(
+      "machine",
+      machine,
+      JSON.stringify({
+        mcpServers: { foo: one, other: two },
+      }),
+    );
+    const primaryFoo = {
+      url: "https://foo.example",
+      headers: { "X-Test": "1" },
+    } satisfies ServerEntry;
+    const primary = { foo: primaryFoo };
+    expect(adapter.shouldManageServer("foo", primaryFoo, "/main/.mcp.json", primary)).toBe(true);
+    expect(adapter.resolveServerNamespace("foo", primaryFoo)).toBe("foo_adapter");
+    const secondaryOther = {
+      url: "https://other-adapter.example",
+      headers: { "X-Test": "1" },
+    } satisfies ServerEntry;
+    const secondary = { other: secondaryOther };
+    expect(
+      adapter.shouldManageServer("other", secondaryOther, "/other/.mcp.json", secondary, {
+        envId: "machine",
+        cwd: "/other",
+      }),
+    ).toBe(true);
+    expect(adapter.resolveServerNamespace("other", secondaryOther)).toBe("other_adapter");
+    expect(adapter.resolveServerNamespace("foo", primaryFoo)).toBe("foo_adapter");
+    expect(adapter.resolveServerNamespace("foo")).toBe("foo_adapter");
+  });
+
+  it("bounds the fallback namespace snapshot to the latest and base scopes", () => {
+    const adapter = policy({ ...active, servers: [] });
+    adapter.setMachineId("machine");
+    adapter.cwd = "/main";
+    adapter.isLocalMachine = false;
+    adapter.observeMachineFile("machine", machine, JSON.stringify({ mcpServers: { foo: one } }));
+    const first = { foo: one };
+    expect(
+      adapter.shouldManageServer("foo", one, "/other/.mcp.json", first, {
+        envId: "machine",
+        cwd: "/other",
+      }),
+    ).toBe(true);
+    expect(adapter.resolveServerNamespace("foo", one)).toBe("foo_adapter");
+    expect(adapter.resolveServerNamespace("foo")).toBe("foo_adapter");
+    const baseEntry = { url: "https://base.example" };
+    expect(
+      adapter.shouldManageServer("base", baseEntry, "/main/.mcp.json", { base: baseEntry }),
+    ).toBe(true);
+    expect(adapter.resolveServerNamespace("foo", one)).toBe("foo_adapter");
+    expect(adapter.resolveServerNamespace("foo")).toBeUndefined();
+  });
+
   it("retains machine entries pi.mcp refuses rather than losing their tools", () => {
     const adapter = policy({ ...active, servers: [] });
     for (const entry of [
@@ -619,7 +677,7 @@ describe("per-server ownership", () => {
     },
   );
 
-  it("lets project native timeout and protocol override inherited machine adapter fields", () => {
+  it("keeps project native timeout and protocol overrides adapter-specific when the project redefines a machine server", () => {
     const adapter = policy({ ...active, servers: [] });
     adapter.setMachineId("machine");
     adapter.observeMachineFile(
@@ -641,7 +699,44 @@ describe("per-server ownership", () => {
       requestTimeoutMs: 5_000,
       protocolVersion: "2026-07-28",
     } satisfies ServerEntry;
-    expect(adapter.shouldManageServer("foo", definition, project, { foo: definition })).toBe(false);
+    expect(adapter.shouldManageServer("foo", definition, project, { foo: definition })).toBe(true);
+    expect(adapter.resolveServerNamespace("foo", definition)).toBe("foo_adapter");
+  });
+
+  it("strips only machine native timeout and protocol when a project entry redefines the machine server", () => {
+    const adapter = policy({ ...active, servers: [] });
+    adapter.setMachineId("machine");
+    adapter.observeMachineFile(
+      "machine",
+      machine,
+      JSON.stringify({
+        mcpServers: { foo: { ...one, timeout: 9, protocol: "2026-07-28" } },
+      }),
+    );
+    adapter.observeMachineFile(
+      "machine",
+      project,
+      JSON.stringify({
+        mcpServers: { foo: { ...one, timeout: 5, protocol: "auto" } },
+      }),
+    );
+    const machineDefinition = {
+      ...one,
+      requestTimeoutMs: 9_000,
+      protocolVersion: "2026-07-28",
+    } satisfies ServerEntry;
+    const projectDefinition = {
+      ...one,
+      requestTimeoutMs: 5_000,
+      protocolVersion: "auto",
+    } satisfies ServerEntry;
+    expect(
+      adapter.shouldManageServer("foo", machineDefinition, project, { foo: machineDefinition }),
+    ).toBe(false);
+    expect(
+      adapter.shouldManageServer("foo", projectDefinition, project, { foo: projectDefinition }),
+    ).toBe(true);
+    expect(adapter.resolveServerNamespace("foo", projectDefinition)).toBe("foo_adapter");
   });
 
   it("preserves inherited machine adapter fields for an enabled-only project override", () => {
@@ -723,6 +818,48 @@ describe("per-server ownership", () => {
     expect(adapter.resolveServerNamespace("jsoncElsewhere")).toBeUndefined();
   });
 
+  it("forgets native files removed from a later setNativeFiles snapshot", () => {
+    const adapter = policy({ ...active, servers: [] });
+    adapter.isLocalMachine = false;
+    adapter.setMachineId("machine");
+    const machineEntry = { url: "https://machine-only.example" };
+    const projectEntry = { url: "https://project-only.example" };
+    adapter.setNativeFiles([
+      {
+        source: "machine",
+        machine: "machine",
+        text: JSON.stringify({ mcpServers: { machineOnly: machineEntry } }),
+      },
+      {
+        source: "project",
+        machine: "machine",
+        folder: "/project",
+        text: JSON.stringify({ mcpServers: { projectOnly: projectEntry } }),
+      },
+    ]);
+    expect(
+      adapter.shouldManageServer("machineOnly", machineEntry, machine, {
+        machineOnly: machineEntry,
+      }),
+    ).toBe(false);
+    expect(
+      adapter.shouldManageServer("projectOnly", projectEntry, project, {
+        projectOnly: projectEntry,
+      }),
+    ).toBe(false);
+    adapter.setNativeFiles([]);
+    expect(
+      adapter.shouldManageServer("machineOnly", machineEntry, machine, {
+        machineOnly: machineEntry,
+      }),
+    ).toBe(true);
+    expect(
+      adapter.shouldManageServer("projectOnly", projectEntry, project, {
+        projectOnly: projectEntry,
+      }),
+    ).toBe(true);
+  });
+
   it("yields project files opened at a secondary location only on their machine", () => {
     const adapter = policy({ ...active, servers: [] });
     adapter.cwd = "/main";
@@ -768,6 +905,79 @@ describe("per-server ownership", () => {
     expect(
       adapter.shouldManageServer("foreign", entry, "/other-machine/.pi/mcp.json", {
         foreign: entry,
+      }),
+    ).toBe(true);
+    expect(
+      adapter.shouldManageServer(
+        "foreign",
+        entry,
+        "/other-machine/.pi/mcp.json",
+        { foreign: entry },
+        { envId: "other", cwd: "/other-machine" },
+      ),
+    ).toBe(false);
+  });
+
+  it("filters scoped loads with their machine identity and cwd", () => {
+    const adapter = policy({ ...active, servers: [] });
+    adapter.setMachineId("main-machine");
+    adapter.cwd = "/main";
+    adapter.isLocalMachine = false;
+    adapter.observeMachineFile(
+      "main-machine",
+      machine,
+      JSON.stringify({ mcpServers: { base: { url: "https://base.example" } } }),
+    );
+    adapter.observeMachineFile(
+      "other-machine",
+      machine,
+      JSON.stringify({
+        mcpServers: { remoteNative: { url: "https://remote-native.example" } },
+      }),
+    );
+    const projectEntry = { url: "https://secondary.example" };
+    adapter.observeMachineFile(
+      "other-machine",
+      "/repo/.pi/mcp.json",
+      JSON.stringify({ mcpServers: { shared: projectEntry } }),
+    );
+    adapter.setNativeFiles([
+      {
+        source: "machine",
+        machine: "other-machine",
+        text: JSON.stringify({
+          mcpServers: { remoteNative: { url: "https://remote-native.example" } },
+        }),
+      },
+      {
+        source: "project",
+        machine: "other-machine",
+        folder: "/repo",
+        text: JSON.stringify({ mcpServers: { shared: projectEntry } }),
+      },
+    ]);
+    expect(
+      adapter.shouldManageServer(
+        "shared",
+        projectEntry,
+        "/repo/.pi/mcp.json",
+        { shared: projectEntry },
+        { envId: "other-machine", cwd: "/repo" },
+      ),
+    ).toBe(false);
+    const remoteNative = { url: "https://remote-native.example" };
+    expect(
+      adapter.shouldManageServer(
+        "remoteNative",
+        remoteNative,
+        machine,
+        { remoteNative },
+        { envId: "other-machine", cwd: "/repo" },
+      ),
+    ).toBe(false);
+    expect(
+      adapter.shouldManageServer("shared", projectEntry, "/repo/.pi/mcp.json", {
+        shared: projectEntry,
       }),
     ).toBe(true);
   });

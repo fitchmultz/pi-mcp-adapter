@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { Context } from "@earendil-works/chord/context";
+import type { Context, ContextKey } from "@earendil-works/chord/context";
 import {
   cloneMcpConfig,
   getPiGlobalConfigPath,
@@ -73,6 +73,7 @@ import { asObjectRecord } from "./mcp-output-values.ts";
 import { writeTerminalWarn } from "./logger.ts";
 
 import type {
+  DurableConfigScope,
   DurableContext,
   DurableExecutionEnv,
   DurableMcpAdapter,
@@ -90,6 +91,7 @@ export interface DurableLoadedConfigBundle {
 export type DurableConfigDiscovery = typeof DEFAULT_CONFIG_DISCOVERY;
 
 export type {
+  DurableConfigScope,
   DurableContentBlock,
   DurableContext,
   DurableExecutionEnv,
@@ -198,8 +200,45 @@ function readLocalRoamMachineConfig(): {
   }
 }
 
+// The standalone adapter cannot load Chord or Pi telemetry at runtime.
+const noop = () => undefined;
+const counter = Object.freeze({ add: noop });
+const histogram = Object.freeze({ record: noop });
+const NOOP_TELEMETRY_SPAN: Context["telemetry"] = Object.freeze<Context["telemetry"]>({
+  metrics: Object.freeze({
+    counter: () => counter,
+    upDownCounter: () => counter,
+    histogram: () => histogram,
+  }),
+  propagation: Object.freeze({ inject: noop, extract: () => NOOP_TELEMETRY_SPAN }),
+  startSpan: async (_options, callback) => callback(NOOP_TELEMETRY_SPAN),
+  addLink: noop,
+  addEvent: noop,
+  setAttributes: noop,
+  setStatus: noop,
+});
+
 function isChordContext(context: DurableContext | undefined): context is Context {
   return typeof asObjectRecord(context)?.value === "function";
+}
+
+function fallbackMissingChordContext(abortSignal: AbortSignal | undefined): Context {
+  // Chord children inherit these through value(), not the parent's properties. The
+  // private keys aren't exported, and the standalone adapter has no Chord runtime.
+  function value<T>(key: ContextKey<T>): T | undefined;
+  function value(key: Pick<ContextKey<unknown>, "token">): unknown {
+    const description = typeof key.token === "symbol" ? key.token.description : undefined;
+    if (description === "chord.abortSignal") {
+      return abortSignal;
+    }
+    return description === "chord.telemetry" ? NOOP_TELEMETRY_SPAN : undefined;
+  }
+  return Object.freeze({
+    abortSignal,
+    telemetry: NOOP_TELEMETRY_SPAN,
+    value,
+    toString: () => "[Context DurableFallback]",
+  });
 }
 
 function forwardMissingChordContext(parent: Context, signal: AbortSignal | undefined): Context {
@@ -242,7 +281,7 @@ async function toChordEnvContext(
     if (parent) {
       return forwardMissingChordContext(parent, signal);
     }
-    return { ...context, abortSignal };
+    return fallbackMissingChordContext(abortSignal);
   }
   const base = parent ?? chord.BACKGROUND_CONTEXT;
   return abortSignal === undefined ? base : chord.withAbortSignal(abortSignal, base);
@@ -251,6 +290,7 @@ async function toChordEnvContext(
 function filterManagedConfig(
   bundle: DurableLoadedConfigBundle,
   shouldManageServer: DurableMcpAdapterOptions["shouldManageServer"],
+  scope?: DurableConfigScope,
 ): DurableLoadedConfigBundle {
   if (!shouldManageServer) {
     return bundle;
@@ -260,7 +300,7 @@ function filterManagedConfig(
   const provenance = new Map<string, string>();
   for (const [serverName, definition] of Object.entries(bundle.config.mcpServers)) {
     const sourcePath = bundle.provenance.get(serverName);
-    if (!shouldManageServer(serverName, definition, sourcePath, allDefinitions)) {
+    if (!shouldManageServer(serverName, definition, sourcePath, allDefinitions, scope)) {
       continue;
     }
     mcpServers[serverName] = definition;
@@ -289,12 +329,15 @@ function loadLocal(
   options: DurableMcpAdapterOptions,
   cwd: string,
   trusted: boolean,
+  envId = options.env?.id,
 ): DurableLoadedConfigBundle {
+  const scope: DurableConfigScope = envId === undefined ? { cwd } : { envId, cwd };
   if (options.config !== undefined) {
     const cloned = bindServerWorkingDirectories(cloneMcpConfig(options.config), cwd);
     return filterManagedConfig(
       { config: cloned, provenance: new Map() },
       options.shouldManageServer,
+      scope,
     );
   }
   const includeNativePi = options.includeNativePi ?? true;
@@ -326,6 +369,7 @@ function loadLocal(
   return filterManagedConfig(
     { config: bindServerWorkingDirectories(loaded, cwd), provenance },
     options.shouldManageServer,
+    scope,
   );
 }
 
@@ -338,7 +382,7 @@ async function loadRemote(input: {
 }): Promise<DurableLoadedConfigBundle> {
   const { options, cwd, env, trusted, context } = input;
   if (options.config !== undefined) {
-    return loadLocal(options, cwd, trusted);
+    return loadLocal(options, cwd, trusted, env.id);
   }
   const includeNativePi = options.includeNativePi ?? true;
   const provenance = new Map<string, string>();
@@ -440,6 +484,7 @@ async function loadRemote(input: {
   const filtered = filterManagedConfig(
     { config: bindServerWorkingDirectories(merged, cwd), provenance },
     options.shouldManageServer,
+    { envId: env.id, cwd },
   );
   assertNoRemoteDynamicSecrets(filtered.config.mcpServers, remoteSources, worker.config.mcpServers);
   return filtered;
@@ -834,7 +879,7 @@ async function loadScopeBundle(input: {
       context: await toChordEnvContext(input.context, input.signal),
     });
   }
-  return loadLocal(input.options, input.cwd, input.trusted);
+  return loadLocal(input.options, input.cwd, input.trusted, input.env?.id);
 }
 
 function createManagedPool(input: {

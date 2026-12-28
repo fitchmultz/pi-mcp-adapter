@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { getAgentDir } from "./agent-dir.ts";
 import { throwIfAborted } from "./abort.ts";
 import { isServerDisabled, startsAtBoot } from "./config-protocol.ts";
+import { serverDefinitionsEqual, serverToolExposureOrderEqual } from "./config-server-scope.ts";
 import type { McpConfig, ToolPrefix } from "./config-types.ts";
 import type { DurableConfigDiscovery, DurableLoadedConfigBundle } from "./durable.ts";
 import {
@@ -342,11 +343,8 @@ export class DurableMcpRuntime
       !isDeepStrictEqual(config, this.config) ||
       Object.entries(config.mcpServers).some(
         ([name, definition]) =>
-          definition.toolExposure !== undefined &&
-          !isDeepStrictEqual(
-            Object.entries(definition.toolExposure),
-            Object.entries(this.config.mcpServers[name]?.toolExposure ?? {}),
-          ),
+          !serverDefinitionsEqual(definition, this.config.mcpServers[name]) ||
+          !serverToolExposureOrderEqual(definition, this.config.mcpServers[name]),
       )
     ) {
       return false;
@@ -812,7 +810,7 @@ export class DurableMcpRuntime
       forceReconnect,
       status: normalizeDurableTransportStatus(conn?.status),
       toolCount: live ? conn.tools.length : 0,
-      resourceCount: live ? conn.resources.length : 0,
+      resourceCount: live && def.exposeResources !== false ? conn.resources.length : 0,
       failureMessage: attemptFailure,
     });
   }

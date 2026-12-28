@@ -513,6 +513,21 @@ describe("live status pane", () => {
     );
   });
 
+  it("keeps an unavailable machine on Refresh without reporting an offline error", async () => {
+    await withStatus(
+      () => ({}),
+      async (board) => {
+        await vi.waitFor(() =>
+          expect(board.status.value?.unavailableReason).toMatch(/unavailable/),
+        );
+        await expect(board.refresh({}, context)).resolves.toBeNull();
+        expect(board.status.value?.unavailableReason).toMatch(/unavailable/);
+        expect(board.status.value?.servers).toEqual([]);
+      },
+      async () => undefined,
+    );
+  });
+
   it("rejects malformed Refresh, preserves working servers and diagnostics, then recovers", async () => {
     await withStatus(
       (wire) => ({ work: work(wire) }),

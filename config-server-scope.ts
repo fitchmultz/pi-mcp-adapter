@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { McpConfig, ServerEntry } from "./config-types.ts";
 import { copyNativeOAuthCallbackUrl, getNativeOAuthCallbackUrl } from "./config-native-pi-oauth.ts";
 
@@ -12,6 +13,29 @@ export function authBindingFingerprint(definition: ServerEntry): Record<string, 
     oauth: definition.oauth,
     ...(nativeCallbackUrl !== undefined ? { nativeCallbackUrl } : {}),
   };
+}
+
+export function serverDefinitionsEqual(
+  left: ServerEntry | undefined,
+  right: ServerEntry | undefined,
+): boolean {
+  if (left === undefined || right === undefined) {
+    return left === right;
+  }
+  return (
+    isDeepStrictEqual(left, right) &&
+    getNativeOAuthCallbackUrl(left.oauth) === getNativeOAuthCallbackUrl(right.oauth)
+  );
+}
+
+export function serverToolExposureOrderEqual(
+  left: ServerEntry | undefined,
+  right: ServerEntry | undefined,
+): boolean {
+  return (
+    left?.toolExposure === undefined ||
+    isDeepStrictEqual(Object.entries(left.toolExposure), Object.entries(right?.toolExposure ?? {}))
+  );
 }
 
 export function connectionFingerprint(definition: ServerEntry): Record<string, unknown> {

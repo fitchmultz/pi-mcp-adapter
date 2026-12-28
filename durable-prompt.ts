@@ -1,6 +1,6 @@
-import { isDeepStrictEqual } from "node:util";
 import type { McpConfig, ServerEntry, ToolPrefix } from "./config-types.ts";
 import { isServerDisabled, startsAtBoot } from "./config-protocol.ts";
+import { serverDefinitionsEqual } from "./config-server-scope.ts";
 import type {
   DurableExecutionEnv,
   DurableExtension,
@@ -219,7 +219,10 @@ export function buildDurableServerStatusSnapshot(input: {
   }
   const connected = transportStatus === "connected";
   const toolCount = connected ? (liveToolCount ?? 0) : (cachedToolCount ?? 0);
-  const resourceCount = connected ? liveResourceCount : cachedResourceCount;
+  let resourceCount = connected ? liveResourceCount : cachedResourceCount;
+  if (definition?.exposeResources === false) {
+    resourceCount = 0;
+  }
   const catalogKnown = cachedToolCount !== undefined || connected;
   const { stage, failedAgoSeconds } = resolveDurableServerStage({
     definition,
@@ -695,7 +698,7 @@ export function shouldCloseOnReconcile(
   return (
     nextDef === undefined ||
     isServerDisabled(nextDef) ||
-    !isDeepStrictEqual(prevDef, nextDef) ||
+    !serverDefinitionsEqual(prevDef, nextDef) ||
     (cwdOrEnvChanged && isCwdSensitive(prevDef))
   );
 }
