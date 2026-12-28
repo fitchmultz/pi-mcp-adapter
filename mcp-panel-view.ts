@@ -609,6 +609,7 @@ export class PanelView {
       addHint(back, "clear/exit search");
       if (!this.state.authOnly) {
         addHint("space", "pin/unpin");
+        addHint("ctrl+s", "save");
       }
       addHint(navigate, "navigate");
       addHint(quit, "quit");

@@ -75,7 +75,7 @@ export class PanelConnections {
   }
 
   reconnect(server: PanelServer, options: { afterAuth?: boolean } = {}): void {
-    if (options.afterAuth !== true && this.inFlight === server.data.name) {
+    if (this.inFlight === server.data.name) {
       return;
     }
     if (

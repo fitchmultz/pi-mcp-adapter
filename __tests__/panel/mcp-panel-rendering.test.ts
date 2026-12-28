@@ -394,4 +394,54 @@ describe("mcp-panel rendering", () => {
       panel.dispose();
     }
   });
+
+  it("shows ctrl+s save during description search without hiding the selected row", () => {
+    const docs = { command: "docs-mcp", directTools: ["search"] };
+    const config: McpConfig = { mcpServers: { docs } };
+    const done = vi.fn<(result: McpPanelResult) => void>();
+    const panel = createMcpPanel({
+      config,
+      cache: {
+        version: 2,
+        servers: {
+          docs: {
+            configHash: computeServerHash(docs),
+            cachedAt: Date.now(),
+            tools: [
+              { name: "search", description: "Search docs", inputSchema: { type: "object" } },
+              { name: "details", description: "Read docs", inputSchema: { type: "object" } },
+            ],
+            resources: [],
+          },
+        },
+      },
+      provenance: new Map(),
+      callbacks: createCallbacks(),
+      tui: { requestRender: noop, terminal: { rows: 6, columns: 30 } },
+      done,
+    });
+    try {
+      panel.handleInput("\r");
+      panel.handleInput("\x1b[B");
+      panel.handleInput("?");
+      const lines = panel.render(30);
+      const text = stripAnsi(lines.join("\n"));
+      expect(lines.length).toBeLessThanOrEqual(6);
+      expect(lines.every((line) => visibleWidth(line) <= 30)).toBe(true);
+      expect(text).toContain("desc:");
+      expect(text).toContain("▸ ● search");
+      expect(text).toContain("enter exit description");
+      expect(text).toContain("space pin/unpin");
+      expect(text).toContain("ctrl+s save");
+
+      panel.handleInput(" ");
+      const pending = stripAnsi(panel.render(30).join("\n"));
+      expect(pending).toContain("▸ ○ search");
+      expect(pending).toContain("ctrl+s save");
+      panel.handleInput("\x13");
+      expect(done).toHaveBeenCalledWith({ cancelled: false, changes: new Map([["docs", false]]) });
+    } finally {
+      panel.dispose();
+    }
+  });
 });
