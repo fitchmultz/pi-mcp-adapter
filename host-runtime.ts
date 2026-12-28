@@ -51,6 +51,7 @@ interface SessionBootstrap {
   previousState: McpExtensionState | null;
   sessionStartEvent?: SessionStartEvent | undefined;
   preResolved?: ResolvedHostConfig | undefined;
+  backgroundEager?: boolean | undefined;
 }
 
 type DeferredSaveAction =
@@ -888,6 +889,7 @@ export class McpHostRuntime implements McpAdapterHost {
       sessionStartEvent,
       previousState,
       preResolved: input.preResolved,
+      backgroundEager: input.backgroundEager,
       isCurrentStart: () => startGeneration === this.startGeneration,
       onInvalidated: () => this.shutdown(),
       getSnapshot: () => this.snapshotRuntime(),
@@ -947,7 +949,13 @@ export class McpHostRuntime implements McpAdapterHost {
             startGeneration: generation,
             previousState: null,
             preResolved,
+            backgroundEager: false,
           });
+          const session = this.services?.session;
+          if (session?.pendingInitialization) {
+            // Eager startup must settle before the first prompt; never start deferred sessions.
+            await session.awaitReadyState();
+          }
           return this.directToolsFrozen ? this.services?.serversPrompt : undefined;
         },
       });

@@ -8,9 +8,12 @@ import type {
   SessionEntry,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
+import { getAdapterPath } from "./agent-dir.ts";
 import { resolveRawHostConfig, type ResolvedHostConfig } from "./host-config-resolve.ts";
 import { isPiRuntimeActive, withResolvedExecutionCwd } from "./host-contract.ts";
 import { writeTerminalError } from "./logger.ts";
+import { isGlobalServerDefinition } from "./config-server-scope.ts";
+import { isPathInsideProject } from "./config-paths.ts";
 import type { McpServersPromptState } from "./mcp-servers-prompt.ts";
 import {
   applyMcpServersSection,
@@ -195,6 +198,47 @@ function sameContext(ctx: ExtensionContext, resolved: PrintDeferredState): boole
   return ctx.cwd === resolved.cwd && ctx.isProjectTrusted() === resolved.trusted;
 }
 
+function metadataCacheEnabled(ctx: ExtensionContext): boolean {
+  return ctx.isProjectTrusted() || !isPathInsideProject(getAdapterPath("mcp-cache.json"), ctx.cwd);
+}
+
+function canKeepFrozenPrompt(
+  previous: PrintDeferredState,
+  ctx: ExtensionContext,
+  next: ResolvedHostConfig,
+): boolean {
+  if (previous.frozenSnapshot === undefined || next.config.settings?.freezeDirectTools !== true) {
+    return false;
+  }
+  if (
+    metadataCacheEnabled(previous.ctx) !== metadataCacheEnabled(ctx) ||
+    next.configPath !== previous.resolved.configPath ||
+    !isDeepStrictEqual(next.config, previous.resolved.config)
+  ) {
+    return false;
+  }
+  const cwdChanged = ctx.cwd !== previous.cwd;
+  for (const [name, definition] of Object.entries(next.config.mcpServers)) {
+    const previousDefinition = previous.resolved.config.mcpServers[name];
+    if (
+      previousDefinition === undefined ||
+      isGlobalServerDefinition(definition) !== isGlobalServerDefinition(previousDefinition)
+    ) {
+      return false;
+    }
+    if (
+      cwdChanged &&
+      !isServerDisabled(definition) &&
+      typeof definition.command === "string" &&
+      definition.command !== "" &&
+      definition.cwd === undefined
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export class PrintDeferredController {
   private readonly host: PrintDeferredHost;
   private readonly settled = new Set<string>();
@@ -259,6 +303,8 @@ export class PrintDeferredController {
       current.ctx = ctx;
       return current;
     }
+    const frozenSnapshot =
+      current && canKeepFrozenPrompt(current, ctx, resolved) ? current.frozenSnapshot : undefined;
     this.state = {
       ctx,
       cwd: ctx.cwd,
@@ -266,6 +312,7 @@ export class PrintDeferredController {
       resolved,
       generation,
       needs: printDiscovererNeeds(resolved.config),
+      ...(frozenSnapshot !== undefined ? { frozenSnapshot } : {}),
     };
     this.host.applyDeferred(ctx, resolved);
     return this.state;
@@ -403,10 +450,11 @@ export class PrintDeferredController {
   }
 
   private async hydrate(current: PrintDeferredState, target: ExtensionContext): Promise<void> {
-    const resolved = sameContext(target, current) ? current.resolved : undefined;
+    const resolved = sameContext(target, current) ? current.resolved : this.resolve(target);
+    const keepFrozen = canKeepFrozenPrompt(current, target, resolved);
     const prompt = await this.host.hydrate(target, current.generation, resolved);
     if (this.state === current && this.host.isCurrentStart(current.generation)) {
-      if (resolved && current.frozenSnapshot) {
+      if (keepFrozen && current.frozenSnapshot) {
         prompt?.freezeSection(current.frozenSnapshot.section);
       }
       this.state = null;
