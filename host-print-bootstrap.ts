@@ -167,7 +167,7 @@ interface PrintDeferredState {
   readonly resolved: ResolvedHostConfig;
   readonly generation: number;
   readonly needs: ReturnType<typeof printDiscovererNeeds>;
-  frozenSnapshot?: { section: string | undefined; cacheEnabled: boolean };
+  frozenSnapshot?: { section: string | undefined };
 }
 
 interface PrintDeferredHost {
@@ -198,22 +198,25 @@ function sameContext(ctx: ExtensionContext, resolved: PrintDeferredState): boole
   return ctx.cwd === resolved.cwd && ctx.isProjectTrusted() === resolved.trusted;
 }
 
-function metadataCacheEnabled(ctx: ExtensionContext): boolean {
-  return ctx.isProjectTrusted() || !isPathInsideProject(getAdapterPath("mcp-cache.json"), ctx.cwd);
+function metadataCacheEnabled(cwd: string, trusted: boolean): boolean {
+  return trusted || !isPathInsideProject(getAdapterPath("mcp-cache.json"), cwd);
 }
 
-function createFrozenSnapshot(
-  ctx: ExtensionContext,
-  section: string | undefined,
-): NonNullable<PrintDeferredState["frozenSnapshot"]> {
-  let cacheEnabled: boolean | undefined;
-  return {
-    section,
-    get cacheEnabled() {
-      cacheEnabled ??= metadataCacheEnabled(ctx);
-      return cacheEnabled;
-    },
-  };
+function serverKeepsFrozenPrompt(
+  definition: McpConfig["mcpServers"][string],
+  previousDefinition: McpConfig["mcpServers"][string] | undefined,
+  cwdChanged: boolean,
+): boolean {
+  if (
+    previousDefinition === undefined ||
+    isGlobalServerDefinition(definition) !== isGlobalServerDefinition(previousDefinition)
+  ) {
+    return false;
+  }
+  if (!cwdChanged || isServerDisabled(definition) || definition.cwd !== undefined) {
+    return true;
+  }
+  return typeof definition.command !== "string" || definition.command === "";
 }
 
 function canKeepFrozenPrompt(
@@ -224,8 +227,12 @@ function canKeepFrozenPrompt(
   if (previous.frozenSnapshot === undefined || next.config.settings?.freezeDirectTools !== true) {
     return false;
   }
+  const cacheEligibilityChanged =
+    !sameContext(ctx, previous) &&
+    metadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted()) !==
+      metadataCacheEnabled(previous.cwd, previous.trusted);
   if (
-    metadataCacheEnabled(ctx) !== previous.frozenSnapshot.cacheEnabled ||
+    cacheEligibilityChanged ||
     next.configPath !== previous.resolved.configPath ||
     !isDeepStrictEqual(next.config, previous.resolved.config)
   ) {
@@ -233,19 +240,8 @@ function canKeepFrozenPrompt(
   }
   const cwdChanged = ctx.cwd !== previous.cwd;
   for (const [name, definition] of Object.entries(next.config.mcpServers)) {
-    const previousDefinition = previous.resolved.config.mcpServers[name];
     if (
-      previousDefinition === undefined ||
-      isGlobalServerDefinition(definition) !== isGlobalServerDefinition(previousDefinition)
-    ) {
-      return false;
-    }
-    if (
-      cwdChanged &&
-      !isServerDisabled(definition) &&
-      typeof definition.command === "string" &&
-      definition.command !== "" &&
-      definition.cwd === undefined
+      !serverKeepsFrozenPrompt(definition, previous.resolved.config.mcpServers[name], cwdChanged)
     ) {
       return false;
     }
@@ -494,7 +490,7 @@ export class PrintDeferredController {
       ? current.frozenSnapshot.section
       : renderMcpServersSectionWith(config, EMPTY_INSTRUCTIONS);
     if (config.settings?.freezeDirectTools === true && !current.frozenSnapshot) {
-      current.frozenSnapshot = createFrozenSnapshot(ctx, section);
+      current.frozenSnapshot = { section };
     }
     applyMcpServersSection(event, section, builtinActive);
     return true;
