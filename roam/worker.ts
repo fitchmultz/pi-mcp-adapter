@@ -415,9 +415,6 @@ export default defineFacet((host) => {
         await created.start(pass);
         return created;
       }
-      function latestReconcileError(): Error | undefined {
-        return reconcileError;
-      }
       async function close(): Promise<void> {
         cancel();
         status.setAdapter(undefined);
@@ -513,7 +510,6 @@ export default defineFacet((host) => {
         }
         bridges.changed = changed;
         status.setReload(async () => {
-          reconcileError = undefined;
           changed();
           // A superseding placement or configuration change replaces `work` with
           // another pass while the first is running; wait for the latest accepted one.
@@ -522,9 +518,8 @@ export default defineFacet((host) => {
             awaited = work;
             await awaited;
           } while (awaited !== work);
-          const failure = latestReconcileError();
-          if (failure !== undefined) {
-            throw failure;
+          if (reconcileError !== undefined) {
+            throw reconcileError;
           }
         });
         changed();
