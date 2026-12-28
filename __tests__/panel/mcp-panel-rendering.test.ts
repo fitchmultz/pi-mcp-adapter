@@ -355,7 +355,9 @@ describe("mcp-panel rendering", () => {
     });
     panel.handleInput("\r");
     panel.handleInput("\x1b[B");
-    expect(stripAnsi(panel.render(30).join("\n"))).toContain("▸ ● search");
+    const firstUse = stripAnsi(panel.render(30).join("\n"));
+    expect(firstUse).toContain("▸ ● search");
+    expect(firstUse).toContain("enter toggle pin");
 
     panel.handleInput(" ");
     expect(stripAnsi(panel.render(30).join("\n"))).toContain("▸ ○ search");
