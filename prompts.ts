@@ -15,6 +15,7 @@ import { parsePromptArgs, resolvePromptArgs } from "./prompt-args.ts";
 import { formatPromptContent } from "./prompt-content.ts";
 import { createPromptArgumentCompleter } from "./prompt-completions.ts";
 import { isAbortError, isSessionCancellation } from "./runtime-owner.ts";
+import { sanitizeTerminalText } from "./utils.ts";
 
 export { parsePromptArgs, resolvePromptArgs, type ResolvedPromptArgs } from "./prompt-args.ts";
 export { formatPromptContent, formatPromptResult } from "./prompt-content.ts";
@@ -150,7 +151,7 @@ function notifyEmptyPromptContent(ctx: ExtensionContext, metadata: PromptMetadat
     ctx.ui.notify(message, "warning");
     return;
   }
-  writeTerminalError(message);
+  writeTerminalError(sanitizeTerminalText(message));
 }
 
 function notifyPromptError(ctx: ExtensionContext, message: string): void {
@@ -158,7 +159,7 @@ function notifyPromptError(ctx: ExtensionContext, message: string): void {
     ctx.ui.notify(message, "error");
     return;
   }
-  writeTerminalError(message);
+  writeTerminalError(sanitizeTerminalText(message));
 }
 
 function notifyConnectionFailure(
