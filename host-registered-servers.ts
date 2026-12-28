@@ -20,7 +20,7 @@ import {
 } from "./metadata-cache.ts";
 import type * as Prompts from "./prompts.ts";
 import { buildCommandDescription, resolveCachedPrompts } from "./prompt-catalog.ts";
-import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
+import { isAbortError, isSessionCancellation, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
   createMcpDirectToolCallRenderer,
@@ -360,13 +360,4 @@ export class HostPromptRegistry {
       }
     }
   }
-}
-
-function isSessionCancellation(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (error.message === "session_restart" ||
-      error.message === "MCP extension session restarted" ||
-      error.message === "MCP request aborted")
-  );
 }

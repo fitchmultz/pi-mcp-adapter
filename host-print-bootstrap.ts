@@ -38,7 +38,7 @@ import {
   type McpConfig,
   type ServerEntry,
 } from "./types.ts";
-import { isAbortError } from "./runtime-owner.ts";
+import { isAbortError, isSessionCancellation } from "./runtime-owner.ts";
 import { formatTerminalError } from "./utils.ts";
 
 const EMPTY_INSTRUCTIONS: ReadonlyMap<string, string> = new Map();
@@ -455,13 +455,4 @@ export class PrintDeferredController {
     }
     this.activatePrintDiscoveryTools(current);
   }
-}
-
-function isSessionCancellation(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (error.message === "session_restart" ||
-      error.message === "MCP extension session restarted" ||
-      error.message === "MCP request aborted")
-  );
 }
