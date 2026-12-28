@@ -52,11 +52,11 @@ type Action = keyof typeof labels;
 function actionOf(name: string, args: JsonObject): Action {
   const key = name === "mcp" ? (field(args, "action") ?? "call") : name;
   switch (key) {
-    case "list_mcp_resources":
+    case "mcp_list_resources":
       return "list-resources";
-    case "list_mcp_resource_templates":
+    case "mcp_list_resource_templates":
       return "list-templates";
-    case "read_mcp_resource":
+    case "mcp_read_resource":
       return "read-resource";
     case "reconnect":
       return "connect";
@@ -108,19 +108,17 @@ function failure(call: ToolCall): MessageData {
   if (call.status === "interrupted") {
     return messages.message("interrupted");
   }
-  const action = call.args.kind === "object" ? call.args.value.action : undefined;
-  if (action === "connect" || action === "reconnect") {
+  const action = actionOf(call.name, call.args.kind === "object" ? call.args.value : {});
+  if (action === "connect") {
     return messages.message("failed");
   }
-  if (action === "auth-start" || action === "auth-complete") {
+  if (action === "auth-start") {
     return messages.message("signInFailed");
   }
   if (action === "search") {
     return messages.message("searchFailed");
   }
-  return messages.message(
-    action === "read-resource" || call.name === "read_mcp_resource" ? "readFailed" : "callFailed",
-  );
+  return messages.message(action === "read-resource" ? "readFailed" : "callFailed");
 }
 
 function description(call: ToolCall): MessageData | string | undefined {
@@ -160,7 +158,7 @@ function card(summary: "calls" | "resourceLists" | "templateLists" | "resourcesR
 
 export const toolCards = {
   mcp: card("calls"),
-  list_mcp_resources: card("resourceLists"),
-  list_mcp_resource_templates: card("templateLists"),
-  read_mcp_resource: card("resourcesRead"),
+  mcp_list_resources: card("resourceLists"),
+  mcp_list_resource_templates: card("templateLists"),
+  mcp_read_resource: card("resourcesRead"),
 };

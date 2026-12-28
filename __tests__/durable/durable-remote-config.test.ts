@@ -1,9 +1,23 @@
+import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import {
+  BACKGROUND_CONTEXT,
+  type Context,
+  createContextKey,
+  traceIn,
+  withAbortSignal,
+  withContextValue,
+  withTelemetry,
+} from "@earendil-works/chord/context";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDurableMcpAdapter, type DurableMcpAdapter } from "../../durable.ts";
+import {
+  createDurableMcpAdapter,
+  type DurableContext,
+  type DurableMcpAdapter,
+} from "../../durable.ts";
 
 const activeAdapters: DurableMcpAdapter[] = [];
 const tempDirs: string[] = [];
@@ -28,17 +42,25 @@ async function createIsolatedHome(): Promise<{ home: string; agentDir: string }>
 
 function makeRemoteEnv(
   files: ReadonlyMap<string, string | { readonly code: string; readonly message: string }>,
+  observe?: (method: string, context: Context) => void,
 ) {
   return {
     id: "ssh:remote-box",
     cwd: "/srv/workspace",
-    joinPath: (parts: string[]) => Promise.resolve({ ok: true, value: parts.join("/") }),
-    absolutePath: (target: string) =>
-      Promise.resolve({
+    joinPath: (parts: string[], context: Context) => {
+      observe?.("joinPath", context);
+      return Promise.resolve({ ok: true, value: parts.join("/") });
+    },
+    absolutePath: (target: string, context: Context) => {
+      observe?.("absolutePath", context);
+      return Promise.resolve({
         ok: true,
         value: target.startsWith("~/") ? `/home/remote/${target.slice(2)}` : target,
-      }),
-    readTextFile: (path: string) => {
+      });
+    },
+    readTextFile: (path: string, context: Context) => {
+      observe?.("readTextFile", context);
+      context.abortSignal?.throwIfAborted();
       const entry = files.get(path);
       if (entry === undefined) {
         return Promise.resolve({
@@ -55,6 +77,182 @@ function makeRemoteEnv(
 }
 
 describe("remote durable configuration isolation and diagnostics", () => {
+  const machinePath = "/home/remote/.config/pi/mcp.json";
+  const projectPath = "/srv/workspace/.mcp.json";
+  const key = createContextKey<string>("workspace");
+
+  async function remoteAdapter(observe?: Parameters<typeof makeRemoteEnv>[1]) {
+    await createIsolatedHome();
+    const files = new Map([
+      [
+        machinePath,
+        JSON.stringify({ mcpServers: { machine: { command: "node", lifecycle: "lazy" } } }),
+      ],
+      [
+        projectPath,
+        JSON.stringify({ mcpServers: { project: { command: "node", lifecycle: "lazy" } } }),
+      ],
+    ]);
+    const env = makeRemoteEnv(files, observe);
+    const adapter = createDurableMcpAdapter({ env, metadataCache: false });
+    activeAdapters.push(adapter);
+    return { adapter, env, files };
+  }
+
+  it("loads both remote layers without a caller context and supplies Chord-compatible env calls", async () => {
+    const calls = new Map<string, Context>();
+    const { adapter } = await remoteAdapter((method, context) => calls.set(method, context));
+    await adapter.start();
+    expect([...calls.keys()].sort()).toEqual(["absolutePath", "joinPath", "readTextFile"]);
+    for (const context of calls.values()) {
+      expect(context.abortSignal?.aborted).toBe(false);
+      expect(context.value(key)).toBeUndefined();
+      await expect(
+        traceIn({ name: "remote.read" }, (child) => child.telemetry, context),
+      ).resolves.toBe(context.telemetry);
+    }
+    expect(
+      adapter
+        .status()
+        .servers.map(({ name }) => name)
+        .sort(),
+    ).toEqual(["machine", "project"]);
+  });
+
+  it("loads remote servers with a plain Durable context and reloads changes without one", async () => {
+    const { adapter, env, files } = await remoteAdapter();
+    await adapter.start({ abortSignal: new AbortController().signal });
+    expect(adapter.serverInfo("machine")).toBeDefined();
+    expect(adapter.serverInfo("project")).toBeDefined();
+    files.set(
+      projectPath,
+      JSON.stringify({ mcpServers: { changed: { command: "node", lifecycle: "lazy" } } }),
+    );
+    await adapter.reconcile({ env });
+    expect(
+      adapter
+        .status()
+        .servers.map(({ name }) => name)
+        .sort(),
+    ).toEqual(["changed", "machine"]);
+  });
+
+  it.each(["none", "plain", "background", "chord"])(
+    "keeps cancellation in Chord children derived from a %s caller context",
+    async (kind) => {
+      const controller = new AbortController();
+      const parents = new Map<string, DurableContext>([
+        ["plain", { abortSignal: controller.signal }],
+        ["background", BACKGROUND_CONTEXT],
+        ["chord", withAbortSignal(controller.signal, BACKGROUND_CONTEXT)],
+      ]);
+      const observed: Context[] = [];
+      const { adapter } = await remoteAdapter((_method, context) => observed.push(context));
+      await adapter.start(parents.get(kind));
+      const parent = observed[0];
+      assert(parent);
+      const children = [
+        withContextValue(key, "child", parent),
+        await traceIn({ name: "remote.read" }, (child) => child, parent),
+      ];
+      for (const child of children) {
+        expect(child.abortSignal).toBe(parent.abortSignal);
+        expect(child.abortSignal?.aborted).toBe(false);
+        expect(child.telemetry).toBe(parent.telemetry);
+      }
+      if (kind === "plain" || kind === "chord") {
+        controller.abort();
+      } else {
+        await adapter.close();
+      }
+      for (const child of children) {
+        expect(child.abortSignal?.aborted).toBe(true);
+        expect(child.abortSignal?.reason).toBe(parent.abortSignal?.reason);
+      }
+    },
+  );
+
+  it("does not issue remote I/O when already cancelled", async () => {
+    const observe = vi.fn<(method: string, context: Context) => void>();
+    const { adapter } = await remoteAdapter(observe);
+    const reason = new Error("cancel before startup");
+    await expect(adapter.start({ abortSignal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+    expect(observe).not.toHaveBeenCalled();
+  });
+
+  it("preserves the caller's abort reason when NodeExecutionEnv returns an aborted FileError", async () => {
+    const { home } = await createIsolatedHome();
+    const controller = new AbortController();
+    const reason = new Error("cancel remote read");
+    class RemoteEnv extends NodeExecutionEnv {
+      override readonly id = "ssh:remote-box";
+      override readTextFile(path: string, context: Context) {
+        controller.abort(reason);
+        return super.readTextFile(path, context);
+      }
+    }
+    const env = new RemoteEnv({ cwd: home });
+    const adapter = createDurableMcpAdapter({ env, metadataCache: false });
+    activeAdapters.push(adapter);
+    await expect(adapter.start({ abortSignal: controller.signal })).rejects.toBe(reason);
+    expect(adapter.status().servers).toEqual([]);
+  });
+
+  it.each(["absolutePath", "joinPath"])("stops discovery when %s is cancelled", async (method) => {
+    const controller = new AbortController();
+    const reason = new Error("cancel path resolution");
+    const calls: string[] = [];
+    const { adapter } = await remoteAdapter((name) => {
+      calls.push(name);
+      if (name === method) {
+        controller.abort(reason);
+      }
+    });
+    await expect(adapter.start({ abortSignal: controller.signal })).rejects.toBe(reason);
+    expect(calls.at(-1)).toBe(method);
+  });
+
+  it.each(["absolutePath", "joinPath"])(
+    "reports failed %s and retains the last remote configuration",
+    async (method) => {
+      const { adapter, env } = await remoteAdapter();
+      await adapter.start();
+      const failing = {
+        ...env,
+        [method]: async () => ({
+          ok: false,
+          error: { code: "permission_denied", message: "EACCES" },
+        }),
+      };
+      const path = method === "absolutePath" ? "~/.config/pi/mcp.json" : projectPath;
+      await expect(adapter.reconcile({ env: failing })).rejects.toThrow(
+        `Failed to resolve remote MCP config "${path}": EACCES`,
+      );
+      expect(adapter.serverInfo("project")).toBeDefined();
+    },
+  );
+
+  it("recognizes a remote abort even before the local signal is cancelled", async () => {
+    const { adapter, env } = await remoteAdapter();
+    const aborted = {
+      ...env,
+      readTextFile: async () => ({ ok: false, error: { code: "aborted", message: "aborted" } }),
+    };
+    await expect(adapter.reconcile({ env: aborted })).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("preserves real Chord values and telemetry when adding runtime cancellation", async () => {
+    const telemetry = { ...BACKGROUND_CONTEXT.telemetry };
+    const parent = withTelemetry(telemetry, withContextValue(key, "remote", BACKGROUND_CONTEXT));
+    const { adapter } = await remoteAdapter((_method, context) => {
+      expect(context.value(key)).toBe("remote");
+      expect(context.telemetry).toBe(telemetry);
+      expect(context.abortSignal?.aborted).toBe(false);
+    });
+    await adapter.start(parent);
+    expect(adapter.serverInfo("project")).toBeDefined();
+  });
+
   it.each([
     {
       label: "stdio env command secret (!)",
@@ -163,8 +361,6 @@ describe("remote durable configuration isolation and diagnostics", () => {
 
   it("propagates file-qualified malformed or schema-invalid remote config errors without committing broken state", async () => {
     await createIsolatedHome();
-    const machinePath = "/home/remote/.config/pi/mcp.json";
-    const projectPath = "/srv/workspace/.mcp.json";
     const files = new Map<string, string>([
       [
         machinePath,

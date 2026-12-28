@@ -39,7 +39,10 @@ import {
   WorkerBusy,
   WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
-import type { MachineProcessStarter } from "@earendil-works/pi-roam/v1/worker/environments";
+import type {
+  MachineProcess,
+  MachineProcessStarter,
+} from "@earendil-works/pi-roam/v1/worker/environments";
 import { HarnessPlugins } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type JSONRPCMessage, ReadBuffer, serializeMessage } from "@modelcontextprotocol/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -449,8 +452,83 @@ describe("per-server ownership", () => {
   });
 });
 
+function startProcess(
+  cwd: string,
+  options: Parameters<MachineProcessStarter["start"]>[1],
+): MachineProcess {
+  const child = spawn(process.execPath, options.argv.slice(1), {
+    cwd,
+    env: { MESSAGE: "machine", ...options.env },
+  });
+  child.stdout.on("data", options.onStdout);
+  child.stderr.on("data", (data: Buffer) => options.onStderr?.(data));
+  return {
+    write: (data) => child.stdin.write(data),
+    closeStdin: () => child.stdin.end(),
+    close: () => child.kill(),
+    exited: once(child, "close").then(() => child.exitCode ?? 1),
+  };
+}
+
 describe("machine bridge", () => {
   const env = new NodeExecutionEnv({ cwd: directory });
+  it.each([
+    ["~", "/home/remote-dev"],
+    ["~/project", "/home/remote-dev/project"],
+  ])(
+    "resolves stdio cwd %s on the conversation machine before starting its server",
+    async (cwd, expected) => {
+      class RemoteEnv extends NodeExecutionEnv {
+        override readonly id = "ssh:remote-dev";
+        override async absolutePath(path: string) {
+          return { ok: true as const, value: path.replace(/^~(?=\/|$)/u, "/home/remote-dev") };
+        }
+      }
+      const remote = new RemoteEnv({ cwd: "/srv/workspace" });
+      const location = { machine: ids.thing("device", Machine), folder: ids.folder(remote.cwd) };
+      const open = {
+        locations: constant({ [ids.conversation("remote")]: location }),
+        env: async ({ folder }: { folder: string }) =>
+          folder === remote.cwd ? remote : new RemoteEnv({ cwd: folder }),
+      };
+      const starts: string[] = [];
+      const starter: MachineProcessStarter = {
+        start: async (target, options) => {
+          starts.push(target.cwd);
+          return startProcess(directory, options);
+        },
+      };
+      const adapter = createDurableMcpAdapter({
+        env: remote,
+        metadataCache: false,
+        config: {
+          mcpServers: {
+            remote: {
+              command: process.execPath,
+              args: [resolve("__tests__/fixtures/tools-only-server.mjs")],
+              lifecycle: "eager",
+              cwd,
+            },
+          },
+        },
+        resolveTransportHooks: (target) => ({
+          createStdioTransport: createMachineStdioTransport(
+            starter,
+            (ctx, launchCwd) => machineEnvironment(open, target, ctx, launchCwd),
+            { ReadBuffer, serializeMessage },
+          ),
+        }),
+      });
+      try {
+        await adapter.start(context);
+        expect(starts).toEqual([expected]);
+        expect(adapter.extension.tools?.map(({ name }) => name)).toContain("mcp__remote__noop");
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
   it("matches a symlinked location by environment before comparing canonical working directories", async () => {
     const link = join(directory, "linked");
     await symlink(pkg, link, "dir");
@@ -508,18 +586,7 @@ describe("machine bridge", () => {
           expect(options.env).toEqual(
             envOverrides?.MESSAGE === undefined ? undefined : { MESSAGE: "configured" },
           );
-          const child = spawn(process.execPath, options.argv.slice(1), {
-            cwd: target.cwd,
-            env: { MESSAGE: "machine", ...options.env },
-          });
-          child.stdout.on("data", options.onStdout);
-          child.stderr.on("data", (data: Buffer) => options.onStderr?.(data));
-          return {
-            write: (data) => child.stdin.write(data),
-            closeStdin: () => child.stdin.end(),
-            close: () => child.kill(),
-            exited: once(child, "close").then(() => child.exitCode ?? 1),
-          };
+          return startProcess(target.cwd, options);
         },
       };
       const abort = new AbortController();

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport, SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -204,45 +204,88 @@ describe("transport seams", () => {
     expect(manager.getConnection("remote")).toBeUndefined();
   });
 
-  it("uses a supplied stdio transport for discovery and closes it with the manager", async () => {
-    const manager = new McpServerManager(process.cwd());
-    const server = new McpServer({ name: "remote", version: "1" });
-    server.registerTool("ping", {}, () => ({ content: [{ type: "text", text: "pong" }] }));
-    const [transport, remote] = InMemoryTransport.createLinkedPair();
-    const close = vi.spyOn(transport, "close");
+  it.each([
+    ["~", "."],
+    ["~\\project", "project"],
+    ["./sub", "project/sub"],
+    ["", "project"],
+    ["${UNSET_CWD_VAR}", "project"],
+  ])("launches local stdio cwd %j relative to the session or home", async (cwd, expected) => {
+    const home = await mkdtemp(join(tmpdir(), "local-stdio-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("UNSET_CWD_VAR", undefined);
+    const project = join(home, "project");
+    const manager = new McpServerManager(project);
     onTestFinished(async () => {
       await manager.closeAll();
-      await server.close();
+      await rm(home, { recursive: true, force: true });
     });
-    const definition = {
-      command: "remote-only",
-      args: ["--stdio"],
-      env: { CUSTOM: "$env:HOST_TEST" },
-    };
-    vi.stubEnv("HOST_TEST", "resolved");
-    manager.setTransportHooks({
-      createStdioTransport: async (input) => {
-        expect(input).toMatchObject({
-          serverName: "remote",
-          command: definition.command,
-          args: definition.args,
-          cwd: process.cwd(),
-          definition,
-        });
-        expect(input.env.CUSTOM).toBe("resolved");
-        expect(input.env.HOST_TEST).toBe("resolved");
-        expect(input.envOverrides).toEqual({ CUSTOM: "resolved" });
-        expect(input.signal?.aborted).toBe(false);
-        input.onStderr?.("remote stderr");
-        await server.connect(remote);
-        return transport;
-      },
+    await mkdir(join(project, "sub"), { recursive: true });
+    const { client } = await manager.connect("local", {
+      command: process.execPath,
+      args: [join(import.meta.dirname, "fixtures/manager-cwd-server.ts")],
+      cwd,
     });
-    const connection = await manager.connect("remote", definition);
-    expect(connection.tools.map((tool) => tool.name)).toEqual(["ping"]);
-    await manager.close("remote");
-    expect(close).toHaveBeenCalled();
+    expect(await client.callTool({ name: "cwd", arguments: {} })).toMatchObject({
+      content: [{ type: "text", text: await realpath(join(homedir(), expected)) }],
+    });
   });
+
+  const remoteCwd = "/remote/workspace";
+  it.each([
+    [undefined, remoteCwd],
+    ["", remoteCwd],
+    ["${UNSET_CWD_VAR}", remoteCwd],
+    ["./sub", "./sub"],
+    ["~", "~"],
+    ["~/project", "~/project"],
+    ["~\\project", "~\\project"],
+    ["~/${HOST_TEST}", "~/resolved"],
+  ])(
+    "delegates stdio discovery for cwd %s and closes the supplied transport",
+    async (cwd, expected) => {
+      const manager = new McpServerManager(remoteCwd);
+      const server = new McpServer({ name: "remote", version: "1" });
+      server.registerTool("ping", {}, () => ({ content: [{ type: "text", text: "pong" }] }));
+      const [transport, remote] = InMemoryTransport.createLinkedPair();
+      const close = vi.spyOn(transport, "close");
+      onTestFinished(async () => {
+        await manager.closeAll();
+        await server.close();
+      });
+      const definition = {
+        command: "remote-only",
+        args: ["--stdio"],
+        ...(cwd === undefined ? {} : { cwd }),
+        env: { CUSTOM: "$env:HOST_TEST" },
+      };
+      vi.stubEnv("HOST_TEST", "resolved");
+      vi.stubEnv("UNSET_CWD_VAR", undefined);
+      manager.setTransportHooks({
+        createStdioTransport: async (input) => {
+          expect(input).toMatchObject({
+            serverName: "remote",
+            command: definition.command,
+            args: definition.args,
+            cwd: expected,
+            definition,
+          });
+          expect(input.env.CUSTOM).toBe("resolved");
+          expect(input.env.HOST_TEST).toBe("resolved");
+          expect(input.envOverrides).toEqual({ CUSTOM: "resolved" });
+          expect(input.signal?.aborted).toBe(false);
+          input.onStderr?.("remote stderr");
+          await server.connect(remote);
+          return transport;
+        },
+      });
+      const connection = await manager.connect("remote", definition);
+      expect(connection.tools.map((tool) => tool.name)).toEqual(["ping"]);
+      await manager.close("remote");
+      expect(close).toHaveBeenCalled();
+    },
+  );
 
   it("reports a lost legacy POST response before headers as ambiguous without replay", async () => {
     const http = await createAbortHttp("tools/call");

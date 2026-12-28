@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
+import type { Context, ContextKey } from "@earendil-works/chord/context";
+import { throwIfAborted } from "./abort.ts";
 import {
   cloneMcpConfig,
   getServerProvenance,
@@ -178,23 +180,14 @@ function readLocalRoamMachineConfig(): {
 
 function isEnvStringFn(
   value: unknown,
-): value is (this: DurableExecutionEnv, arg: string, context: DurableContext) => Promise<unknown> {
+): value is (this: DurableExecutionEnv, arg: string, context: Context) => Promise<unknown> {
   return typeof value === "function";
 }
 
 function isEnvJoinFn(
   value: unknown,
-): value is (
-  this: DurableExecutionEnv,
-  parts: string[],
-  context: DurableContext,
-) => Promise<unknown> {
+): value is (this: DurableExecutionEnv, parts: string[], context: Context) => Promise<unknown> {
   return typeof value === "function";
-}
-
-function extractOkString(result: unknown): string | undefined {
-  const rec = asObjectRecord(result);
-  return rec?.ok === true && typeof rec.value === "string" ? rec.value : undefined;
 }
 
 function isRemoteEnv(
@@ -207,39 +200,83 @@ function isRemoteEnv(
   return options.readEnvTextFile !== undefined || env.id !== "local";
 }
 
-function isChordContext(context: DurableContext): boolean {
-  const rec = asObjectRecord(context);
-  return rec !== undefined && typeof rec.value === "function";
+// The standalone adapter cannot load Chord or Pi telemetry at runtime.
+const noop = () => undefined;
+const counter = Object.freeze({ add: noop });
+const histogram = Object.freeze({ record: noop });
+const NOOP_TELEMETRY_SPAN: Context["telemetry"] = Object.freeze<Context["telemetry"]>({
+  metrics: Object.freeze({
+    counter: () => counter,
+    upDownCounter: () => counter,
+    histogram: () => histogram,
+  }),
+  propagation: Object.freeze({ inject: noop, extract: () => NOOP_TELEMETRY_SPAN }),
+  startSpan: async (_options, callback) => callback(NOOP_TELEMETRY_SPAN),
+  addLink: noop,
+  addEvent: noop,
+  setAttributes: noop,
+  setStatus: noop,
+});
+
+function isChordContext(context: DurableContext | undefined): context is Context {
+  return typeof asObjectRecord(context)?.value === "function";
+}
+
+function toChordEnvContext(
+  context: DurableContext | undefined,
+  signal: AbortSignal | undefined,
+): Context {
+  const parent = isChordContext(context) ? context : undefined;
+  if (parent && (signal === undefined || signal === parent.abortSignal)) {
+    return parent;
+  }
+  const abortSignal = signal ?? context?.abortSignal;
+  // Chord children inherit these through value(), not the parent's properties. The
+  // private keys aren't exported, and the standalone adapter has no Chord runtime.
+  function value<T>(key: ContextKey<T>): T | undefined;
+  function value(key: Pick<ContextKey<unknown>, "token">): unknown {
+    const description = typeof key.token === "symbol" ? key.token.description : undefined;
+    if (description === "chord.abortSignal") {
+      return abortSignal;
+    }
+    if (parent) {
+      return parent.value(key);
+    }
+    return description === "chord.telemetry" ? NOOP_TELEMETRY_SPAN : undefined;
+  }
+  return Object.freeze({
+    abortSignal,
+    telemetry: parent?.telemetry ?? NOOP_TELEMETRY_SPAN,
+    value,
+    toString: () => parent?.toString() ?? "[Context DurableFallback]",
+  });
 }
 
 async function resolveRemotePath(
   env: DurableExecutionEnv,
   pathOrParts: string | string[],
-  context: DurableContext,
+  context: Context,
 ): Promise<string> {
   const rec = asObjectRecord(env);
-  const canInvoke = isChordContext(context);
+  throwIfAborted(context.abortSignal);
   if (Array.isArray(pathOrParts)) {
+    const path = posix.join(...pathOrParts);
     const joinFn = rec?.joinPath;
-    if (canInvoke && isEnvJoinFn(joinFn)) {
-      const joined = extractOkString(await joinFn.call(env, pathOrParts, context));
-      if (joined !== undefined) {
-        return joined;
-      }
+    if (!isEnvJoinFn(joinFn)) {
+      return path;
     }
-    return posix.join(...pathOrParts);
+    const result = await joinFn.call(env, pathOrParts, context);
+    return unwrapEnvResult(result, "resolve", path, context) ?? path;
   }
   const absFn = rec?.absolutePath;
-  if (canInvoke && isEnvStringFn(absFn)) {
-    const resolved = extractOkString(await absFn.call(env, pathOrParts, context));
-    if (resolved !== undefined) {
-      return resolved;
-    }
+  if (!isEnvStringFn(absFn)) {
+    return pathOrParts;
   }
-  return pathOrParts;
+  const result = await absFn.call(env, pathOrParts, context);
+  return unwrapEnvResult(result, "resolve", pathOrParts, context) ?? pathOrParts;
 }
 
-function formatReadEnvFailure(error: unknown): string {
+function formatEnvFailure(error: unknown): string {
   const err = asObjectRecord(error);
   if (typeof err?.message === "string" && err.message !== "") {
     return err.message;
@@ -253,39 +290,50 @@ function formatReadEnvFailure(error: unknown): string {
   return "unreadable file";
 }
 
-function unwrapEnvReadResult(
-  result: Record<string, unknown> | undefined,
+function unwrapEnvResult(
+  raw: unknown,
+  operation: "read" | "resolve",
   path: string,
+  context: Context,
 ): string | undefined {
+  throwIfAborted(context.abortSignal);
+  const result = asObjectRecord(raw);
   if (result?.ok === true && typeof result.value === "string") {
     return result.value;
   }
   if (result?.ok !== false) {
     return undefined;
   }
-  if (asObjectRecord(result.error)?.code === "not_found") {
+  const code = asObjectRecord(result.error)?.code;
+  if (code === "aborted") {
+    throw new DOMException("Aborted", "AbortError");
+  }
+  if (operation === "read" && code === "not_found") {
     return undefined;
   }
   throw new Error(
-    `Failed to read remote MCP config "${path}": ${formatReadEnvFailure(result.error)}`,
+    `Failed to ${operation} remote MCP config "${path}": ${formatEnvFailure(result.error)}`,
   );
 }
 
 async function readEnvFile(
   env: DurableExecutionEnv,
   path: string,
-  context: DurableContext,
+  context: Context,
   customReader: DurableMcpAdapterOptions["readEnvTextFile"],
-  signal: AbortSignal | undefined,
 ): Promise<string | undefined> {
+  const signal = context.abortSignal;
+  throwIfAborted(signal);
   if (customReader !== undefined) {
-    return customReader({ env, path, ...(signal !== undefined ? { signal } : {}) });
+    const text = await customReader({ env, path, ...(signal !== undefined ? { signal } : {}) });
+    throwIfAborted(signal);
+    return text;
   }
   const readFn = asObjectRecord(env)?.readTextFile;
-  if (!isChordContext(context) || !isEnvStringFn(readFn)) {
+  if (!isEnvStringFn(readFn)) {
     return undefined;
   }
-  return unwrapEnvReadResult(asObjectRecord(await readFn.call(env, path, context)), path);
+  return unwrapEnvResult(await readFn.call(env, path, context), "read", path, context);
 }
 
 function filterManagedConfig(
@@ -372,10 +420,9 @@ async function mergeRemoteProjectLayers(input: {
   readonly cwd: string;
   readonly env: DurableExecutionEnv;
   readonly includeNativePi: boolean;
-  readonly context: DurableContext;
-  readonly signal: AbortSignal | undefined;
+  readonly context: Context;
 }): Promise<McpConfig> {
-  const { options, cwd, env, includeNativePi, context, signal, provenance, remoteSources } = input;
+  const { options, cwd, env, includeNativePi, context, provenance, remoteSources } = input;
   const projectFiles: string[][] = [
     [cwd, ".mcp.json"],
     ...(includeNativePi ? [[cwd, ".pi", "mcp.json"]] : []),
@@ -384,7 +431,7 @@ async function mergeRemoteProjectLayers(input: {
   let merged = input.base;
   for (const parts of projectFiles) {
     const remotePath = await resolveRemotePath(env, parts, context);
-    const rawText = await readEnvFile(env, remotePath, context, options.readEnvTextFile, signal);
+    const rawText = await readEnvFile(env, remotePath, context, options.readEnvTextFile);
     if (rawText === undefined) {
       continue;
     }
@@ -405,10 +452,9 @@ async function loadRemote(input: {
   readonly cwd: string;
   readonly env: DurableExecutionEnv;
   readonly trusted: boolean;
-  readonly context: DurableContext;
-  readonly signal: AbortSignal | undefined;
+  readonly context: Context;
 }): Promise<DurableLoadedConfigBundle> {
-  const { options, cwd, env, trusted, context, signal } = input;
+  const { options, cwd, env, trusted, context } = input;
   if (options.config !== undefined) {
     return loadLocal(options, cwd, trusted);
   }
@@ -422,7 +468,7 @@ async function loadRemote(input: {
 
   if (options.configPath === undefined && includeNativePi) {
     const roamPath = await resolveRemotePath(env, "~/.config/pi/mcp.json", context);
-    const roamText = await readEnvFile(env, roamPath, context, options.readEnvTextFile, signal);
+    const roamText = await readEnvFile(env, roamPath, context, options.readEnvTextFile);
     if (roamText !== undefined) {
       const roamParsed = parseConfigTextStrict(roamText, roamPath);
       for (const [name, def] of Object.entries(roamParsed.mcpServers)) {
@@ -447,7 +493,6 @@ async function loadRemote(input: {
       env,
       includeNativePi,
       context,
-      signal,
     });
   }
   const filtered = filterManagedConfig(
@@ -813,8 +858,7 @@ async function loadScopeBundle(input: {
       cwd: input.cwd,
       env: input.env,
       trusted: input.trusted,
-      context: input.context ?? { abortSignal: input.signal },
-      signal: input.signal,
+      context: toChordEnvContext(input.context, input.signal),
     });
   }
   return loadLocal(input.options, input.cwd, input.trusted);
