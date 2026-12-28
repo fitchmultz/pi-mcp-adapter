@@ -121,6 +121,8 @@ describe("SDK subpath packaging guarantees", () => {
   it("imports built @fitchmultz/pi-mcp-adapter/runtime in a cold Node process without optional host peers", () => {
     const distRuntimeUrl = pathToFileURL(resolve("dist/public-runtime.js")).href;
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-sdk-standalone-runtime-"));
+    const fixture = resolve("__tests__/runtime/fixtures/elicitation-server.mjs");
+    const message = `${"界".repeat(128)}\te\u0301`;
     tempRoots.push(root);
     const loaderScript = `
       import { registerHooks } from "node:module";
@@ -145,11 +147,36 @@ describe("SDK subpath packaging guarantees", () => {
       const oauth = mod.createOAuthRuntime();
       const mgr = new mod.McpServerManager(${JSON.stringify(root)});
       mgr.setOAuthRuntime(oauth);
-      await mgr.closeAll();
-      await mod.shutdownOAuth(oauth);
-      console.log(JSON.stringify({ exports: Object.keys(mod).sort(), loaded }));
+      forbidden.splice(forbidden.indexOf("@modelcontextprotocol/client"), 1);
+      const titles = [];
+      mgr.setElicitationConfig({
+        allowUrl: false,
+        ui: {
+          select: async (title, actions) => {
+            titles.push(title);
+            return actions[0];
+          },
+          input: async () => "stock-pi-user",
+          notify: () => {},
+        },
+      });
+      try {
+        const connection = await mgr.connect("real", {
+          command: process.execPath,
+          args: [${JSON.stringify(fixture)}],
+        });
+        await connection.client.callTool({
+          name: "form",
+          arguments: { message: ${JSON.stringify(message)} },
+        });
+      } finally {
+        await mgr.closeAll();
+        await mod.shutdownOAuth(oauth);
+      }
+      console.log(JSON.stringify({ exports: Object.keys(mod).sort(), loaded, titles }));
     `;
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", loaderScript], {
+      env: { ...process.env, COLUMNS: "132", LINES: "34" },
       encoding: "utf8",
     });
     expect(result.status, result.stderr).toBe(0);
@@ -157,16 +184,22 @@ describe("SDK subpath packaging guarantees", () => {
       .object({
         exports: z.array(z.string()),
         loaded: z.array(z.string()),
+        titles: z.array(z.string()),
       })
       .parse(JSON.parse(result.stdout));
     expect(parsed.exports).toContain("McpServerManager");
     expect(parsed.exports).toContain("createOAuthRuntime");
+    const consentTitle = parsed.titles.find((title) => title.includes("界"));
+    expect(consentTitle).toContain(`${"界".repeat(64)}\n${"界".repeat(64)}\t\ne\u0301`);
+    expect(consentTitle).not.toContain("界".repeat(65));
+    expect(parsed.loaded).toContain("@earendil-works/pi-tui");
     expect(
       parsed.loaded.some(
         (specifier) =>
-          specifier === "typebox" ||
-          specifier.startsWith("typebox/") ||
-          specifier.startsWith("@earendil-works/pi-"),
+          specifier !== "@earendil-works/pi-tui" &&
+          (specifier === "typebox" ||
+            specifier.startsWith("typebox/") ||
+            specifier.startsWith("@earendil-works/pi-")),
       ),
     ).toBe(false);
   });

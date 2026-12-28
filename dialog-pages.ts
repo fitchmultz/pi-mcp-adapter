@@ -1,3 +1,4 @@
+import stringWidth from "string-width";
 import { sanitizeTerminalDisplayText } from "./utils.ts";
 
 // Fitch fullscreen reserves the transcript's one-row minimum and the footer's cwd,
@@ -20,13 +21,14 @@ function wrapPlainText(text: string, columns: number): string[] {
   for (const line of text.split("\n")) {
     let start = 0;
     let width = 0;
-    for (const { index } of segments.segment(line)) {
-      if (width === columns) {
+    for (const { index, segment } of segments.segment(line)) {
+      const segmentWidth = stringWidth(segment);
+      if (width > 0 && width + segmentWidth > columns) {
         rows.push(line.slice(start, index));
         start = index;
         width = 0;
       }
-      width++;
+      width += segmentWidth;
     }
     rows.push(line.slice(start));
   }
