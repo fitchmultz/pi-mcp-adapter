@@ -115,7 +115,6 @@ export async function openHost(
     toolArgs?: Record<string, unknown>;
     manager?: McpServerManager;
     consentManager?: ConsentManager;
-    config?: UiServerOptions["config"];
     state?: UiServerOptions["state"];
     permissions?: UiResourcePermissions;
     onMessage?: UiServerOptions["onMessage"];
@@ -145,7 +144,6 @@ export async function openHost(
     },
     manager: options.manager ?? options.state?.manager ?? new McpServerManager(),
     consentManager: options.consentManager ?? options.state?.consentManager ?? new ConsentManager(),
-    ...(options.config === undefined ? {} : { config: options.config }),
     ...(options.state === undefined ? {} : { state: options.state }),
     onComplete: (reason) => {
       completions.push(reason);
