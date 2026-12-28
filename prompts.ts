@@ -41,25 +41,21 @@ function waitForPrintPromptTurn(
   deliver: () => void,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    let stage: "input" | "turn" | "settle" | "done" = "input";
-    let inputCheck: ReturnType<typeof setImmediate> | undefined;
+    let settled = false;
+    let idleWaitStarted = false;
     const unsubscribers: Array<() => void> = [];
 
     function cleanup(): void {
-      if (inputCheck !== undefined) {
-        clearImmediate(inputCheck);
-        inputCheck = undefined;
-      }
       for (const unsubscribe of unsubscribers.splice(0)) {
         unsubscribe();
       }
       ownerSignal?.removeEventListener("abort", onAbort);
     }
     function finish(): void {
-      if (stage === "done") {
+      if (settled) {
         return;
       }
-      stage = "done";
+      settled = true;
       cleanup();
       resolve();
     }
@@ -68,25 +64,11 @@ function waitForPrintPromptTurn(
     }
 
     unsubscribers.push(
-      pi.on("input", (event) => {
-        if (stage !== "input" || event.source !== "extension") {
-          return;
-        }
-        if (inputCheck !== undefined) {
-          clearImmediate(inputCheck);
-          inputCheck = undefined;
-        }
-        if (!contextHasModel(ctx)) {
-          finish();
-          return;
-        }
-        stage = "turn";
-      }),
       pi.on("agent_end", () => {
-        if (stage !== "turn") {
+        if (settled || idleWaitStarted) {
           return;
         }
-        stage = "settle";
+        idleWaitStarted = true;
         let idle: Promise<void>;
         try {
           idle = ctx.waitForIdle();
@@ -105,22 +87,14 @@ function waitForPrintPromptTurn(
     try {
       deliver();
     } catch (error) {
+      settled = true;
       cleanup();
-      stage = "done";
       reject(error);
       return;
     }
     if (ownerSignal?.aborted === true) {
       finish();
-      return;
     }
-    // Mocked sendUserMessage callers never emit `input`; resolve without a timeout.
-    inputCheck = setImmediate(() => {
-      inputCheck = undefined;
-      if (stage === "input") {
-        finish();
-      }
-    });
   });
 }
 
@@ -208,7 +182,7 @@ export function createPromptCommand(
       if (!content) {
         return;
       }
-      if (ctx.mode === "print") {
+      if (ctx.mode === "print" && !ctx.hasUI && contextHasModel(ctx)) {
         const ownerSignal = getState()?.owner.signal;
         await waitForPrintPromptTurn(pi, ctx, ownerSignal, () => {
           deliverPromptContent(pi, content);
