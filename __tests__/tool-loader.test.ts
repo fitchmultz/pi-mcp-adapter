@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Type } from "typebox";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { createToolLoader, removedOnBranch } from "../tool-loader.ts";
+import { removedOnBranch } from "../tool-branch.ts";
+import { createToolLoader } from "../tool-loader.ts";
 import { computeServerHash } from "../metadata-cache.ts";
 import { executeCall, executeDescribe, executeSearch } from "../proxy-modes.ts";
 import { buildToolMetadata } from "../tool-metadata.ts";
@@ -99,7 +101,7 @@ describe("MCP catalog registration", () => {
     const h = await host();
     const loader = createToolLoader(h.api, { getState: () => null, getInitPromise: () => null });
     const entries = cache();
-    const inputSchema = structuredClone(schema);
+    const inputSchema = { ...structuredClone(schema), "~unsafe": "server value" };
     const outputSchema = { type: "object" as const, properties: { count: { type: "number" } } };
     requireEntry(entries, "other").tools = [{ name: "search", inputSchema, outputSchema }];
     loader.sync(config, entries);
@@ -107,6 +109,9 @@ describe("MCP catalog registration", () => {
     outputSchema.properties.count.type = "string";
     const published = definition(h, "mcp__other__search");
     expect(published.parameters).toEqual(schema);
+    expect(Object.getOwnPropertyDescriptor(published.parameters, "~unsafe")).toEqual(
+      Object.getOwnPropertyDescriptor(Type.Unsafe(inputSchema), "~unsafe"),
+    );
     expect(published.outputSchema).toMatchObject({
       properties: { structuredContent: { properties: { count: { type: "number" } } } },
     });

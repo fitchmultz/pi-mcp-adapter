@@ -36,10 +36,10 @@ freezeMetadata(REQUIRED_CONTENT);
 /** Wrap an already-isolated schema as a TypeBox TUnsafe without deep-cloning frozen subtrees. */
 export function asUnsafeSchema(schema: Record<string, unknown>): TUnsafe<Record<string, unknown>> {
   const wrapper = Type.Unsafe<Record<string, unknown>>({});
-  if (Object.isFrozen(wrapper)) {
-    return Type.Unsafe<Record<string, unknown>>(schema);
-  }
   for (const [key, value] of Object.entries(schema)) {
+    if (Object.hasOwn(wrapper, key)) {
+      continue;
+    }
     Object.defineProperty(wrapper, key, {
       value,
       enumerable: true,

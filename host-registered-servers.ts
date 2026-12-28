@@ -5,7 +5,7 @@ import type {
   ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import { copyServerDefinitionScope, isPathInsideProject } from "./config.ts";
-import { resolveRawHostConfig } from "./host-config-resolve.ts";
+import { resolveRawHostConfig, type ResolvedHostConfig } from "./host-config-resolve.ts";
 import { canPreserveFrozenTools, type FrozenToolsSnapshot } from "./host-session.ts";
 import { logger } from "./logger.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
@@ -41,7 +41,7 @@ export function resolveHostConfig(input: {
   readonly ctx: ExtensionContext;
   readonly options: McpAdapterOptions;
   readonly sessionConfig: McpConfig | undefined;
-}): { readonly config: McpConfig; readonly configPath: string | undefined } {
+}): ResolvedHostConfig {
   const resolved = resolveRawHostConfig(input);
   return {
     config: bindServerWorkingDirectories(resolved.config, input.ctx.cwd),

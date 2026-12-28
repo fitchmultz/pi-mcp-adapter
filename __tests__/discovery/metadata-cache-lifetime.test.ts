@@ -807,7 +807,7 @@ describe("metadata cache lifetime", () => {
     expect(loadMetadataCache()?.servers.disabled).toEqual(servers.disabled);
   });
 
-  it("prunes unmatched servers from the projected in-memory snapshot while preserving them on disk save", () => {
+  it("prunes unmatched servers from the projected in-memory snapshot while preserving them on disk save", async () => {
     const otherDef = { command: "synthetic-other-project" };
     const matched = entry();
     const unmatched = { ...entry(), configHash: computeServerHash(otherDef) };
@@ -820,6 +820,9 @@ describe("metadata cache lifetime", () => {
     const first = loadMetadataCache(true, { mcpServers: { matched: definition } });
     assert.ok(first?.servers.matched);
     expect(Object.keys(first.servers)).toEqual(["matched"]);
+    expect(saveMetadataCache(first)).toBe("saved");
+    expect(await saveMetadataCacheAsync(first)).toBe("saved");
+    expect(loadMetadataCache(true, { mcpServers: { matched: definition } })).toBe(first);
 
     const parseSpy = vi.spyOn(JSON, "parse");
     try {

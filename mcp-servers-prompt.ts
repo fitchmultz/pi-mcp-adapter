@@ -372,6 +372,10 @@ export class McpServersPromptState {
     }
   }
 
+  freezeSection(section: string | undefined): void {
+    this.frozenSnapshot = { section };
+  }
+
   resetFrozen(keepFrozen: boolean): void {
     if (!keepFrozen) {
       this.frozenSnapshot = undefined;
@@ -412,7 +416,7 @@ export class McpServersPromptState {
       represented,
     );
     if (context.frozen) {
-      this.frozenSnapshot = { section };
+      this.freezeSection(section);
     }
     return section;
   }

@@ -11,7 +11,8 @@ import type {
   HostRuntimeServices,
   LoadedHostModules,
 } from "./host-live-toggle.ts";
-import type * as PrintBootstrapMod from "./host-print-bootstrap.ts";
+import type { ResolvedHostConfig } from "./host-config-resolve.ts";
+import type { PrintDeferredController } from "./host-print-bootstrap.ts";
 import type { McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { MetadataCache } from "./metadata-cache.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
@@ -43,6 +44,15 @@ import {
 } from "./tool-result-renderer.ts";
 import { parseEnvDirectToolOverride, type McpAdapterOptions, type McpConfig } from "./types.ts";
 
+interface SessionBootstrap {
+  ctx: ExtensionContext;
+  wasFrozen: boolean;
+  startGeneration: number;
+  previousState: McpExtensionState | null;
+  sessionStartEvent?: SessionStartEvent | undefined;
+  preResolved?: ResolvedHostConfig | undefined;
+}
+
 type DeferredSaveAction =
   | "settlePins"
   | "toolSync"
@@ -73,7 +83,7 @@ export class McpHostRuntime implements McpAdapterHost {
   private services: HostRuntimeServices | null = null;
   private startSessionPromise: Promise<void> | null = null;
   private bootstrapPromise: Promise<void> | null = null;
-  private printController: PrintBootstrapMod.PrintDeferredController | null = null;
+  private printController: PrintDeferredController | null = null;
   private startGeneration = 0;
   private disposed = false;
   private releaseClaim: (() => void) | undefined;
@@ -86,7 +96,6 @@ export class McpHostRuntime implements McpAdapterHost {
     Record<string, unknown>
   > | null = null;
   private sessionManager: ExtensionContext["sessionManager"] | undefined;
-  /** Whether tool_search activation was decided since the last session start or tree navigation. */
   private hasReloadSkills = false;
 
   get state(): McpExtensionState | null {
@@ -404,13 +413,13 @@ export class McpHostRuntime implements McpAdapterHost {
       });
     });
     // Pi restores the target branch's recorded loadout before session_tree.
-    this.pi.on("session_tree", (_event, ctx) => {
+    this.pi.on("session_tree", async (_event, ctx) => {
       if (!this.isActiveHost(ctx.sessionManager)) {
         return;
       }
       this.sessionManager = ctx.sessionManager;
       if (this.printController?.active === true) {
-        this.printController.handleSessionTree(this.resolveContextCwd(ctx), this.config);
+        await this.printController.handleSessionTree(this.resolveContextCwd(ctx));
         return;
       }
       const services = this.services;
@@ -443,7 +452,6 @@ export class McpHostRuntime implements McpAdapterHost {
         const handled = await this.printController.handleBeforeAgentStart(
           event,
           this.resolveContextCwd(ctx),
-          this.config,
           isBuiltinMcpActive(this.pi),
         );
         if (handled) {
@@ -711,10 +719,12 @@ export class McpHostRuntime implements McpAdapterHost {
       await this.bootstrapPromise;
     }
     if (this.printController?.active === true) {
-      if (this.printController.needsRefresh(resolvedCtx, this.runtimeCwd)) {
-        await this.printController.refresh(resolvedCtx);
+      if (
+        !this.printController.needsRefresh(resolvedCtx) ||
+        (await this.printController.refresh(resolvedCtx))
+      ) {
+        return resolvedCtx;
       }
-      return resolvedCtx;
     }
     if (this.runtimeCwd !== undefined && this.services) {
       await this.services.reconcile.enqueue(async () => {
@@ -853,14 +863,9 @@ export class McpHostRuntime implements McpAdapterHost {
     this.hasReloadSkills = patch.hasReloadSkills ?? this.hasReloadSkills;
   }
 
-  private async bootstrapSession(input: {
-    ctx: ExtensionContext;
-    wasFrozen: boolean;
-    startGeneration: number;
-    previousState: McpExtensionState | null;
-    sessionStartEvent?: SessionStartEvent | undefined;
-    preResolved?: PrintBootstrapMod.PreResolvedBootstrapConfig | undefined;
-  }): Promise<{ readonly initialization: Promise<void> | undefined }> {
+  private async bootstrapSession(
+    input: SessionBootstrap,
+  ): Promise<{ readonly initialization: Promise<void> | undefined }> {
     const { ctx, wasFrozen, startGeneration, previousState, sessionStartEvent } = input;
     const { services } = await this.ensureModulesAndServices();
     if (startGeneration !== this.startGeneration) {
@@ -907,7 +912,7 @@ export class McpHostRuntime implements McpAdapterHost {
     await (signal ? abortable(pending, signal) : pending);
   }
 
-  private async ensurePrintController(): Promise<PrintBootstrapMod.PrintDeferredController> {
+  private async ensurePrintController(): Promise<PrintDeferredController> {
     if (!this.printController) {
       const { PrintDeferredController } = await import("./host-print-bootstrap.ts");
       this.printController = new PrintDeferredController({
@@ -916,7 +921,6 @@ export class McpHostRuntime implements McpAdapterHost {
         sessionConfig: this.sessionConfig,
         envRaw: this.envRaw,
         envDirectToolOverride: this.envDirectToolOverride,
-        getSessionManager: () => this.sessionManager,
         isCurrentStart: (generation) => generation === this.startGeneration,
         shutdown: () => this.shutdown(),
         applyDeferred: (ctx, resolved) =>
@@ -924,31 +928,25 @@ export class McpHostRuntime implements McpAdapterHost {
             runtimeCwd: ctx.cwd,
             config: resolved.config,
             configPath: resolved.configPath,
-            runtimeCacheEnabled: resolved.cacheEnabled,
             directToolsFrozen: false,
             hasReloadSkills: false,
           }),
-        hydrate: (ctx, generation, preResolved) =>
-          this.runBootstrap({
+        hydrate: async (ctx, generation, preResolved) => {
+          await this.runBootstrap({
             ctx: this.resolveContextCwd(ctx),
             wasFrozen: false,
             startGeneration: generation,
             previousState: null,
             preResolved,
-          }),
+          });
+          return this.directToolsFrozen ? this.services?.serversPrompt : undefined;
+        },
       });
     }
     return this.printController;
   }
 
-  private async runBootstrap(input: {
-    ctx: ExtensionContext;
-    wasFrozen: boolean;
-    startGeneration: number;
-    previousState: McpExtensionState | null;
-    sessionStartEvent?: SessionStartEvent | undefined;
-    preResolved?: PrintBootstrapMod.PreResolvedBootstrapConfig | undefined;
-  }): Promise<void> {
+  private async runBootstrap(input: SessionBootstrap): Promise<void> {
     const bootstrap = this.bootstrapSession(input);
     const waitBootstrap = bootstrap.then(() => undefined);
     void waitBootstrap.catch(() => undefined);
@@ -988,19 +986,13 @@ export class McpHostRuntime implements McpAdapterHost {
       this.startupGatewayTool !== null &&
       sessionStartEvent?.reason !== "reload" &&
       [this.services, this.owner, previousState, this.oauthRuntime].every((v) => v === null);
-    let preResolved: PrintBootstrapMod.PreResolvedBootstrapConfig | undefined;
+    let preResolved: ResolvedHostConfig | undefined;
     if (canDeferPrint) {
       const controller = await this.ensurePrintController();
-      const outcome = await controller.tryStart(
-        ctx,
-        startGeneration,
-        isPiRuntimeActive,
-        sessionStartEvent,
-      );
-      if (outcome.deferred) {
+      preResolved = await controller.tryStart(ctx, startGeneration, sessionStartEvent);
+      if (!preResolved) {
         return;
       }
-      preResolved = outcome.preResolved;
     }
     await this.runBootstrap({
       ctx,
@@ -1039,7 +1031,9 @@ export class McpHostRuntime implements McpAdapterHost {
 
   async getToolState(signal?: AbortSignal): ReturnType<McpAdapterHost["getToolState"]> {
     throwIfAborted(signal);
-    await this.hydratePrint(undefined, signal);
+    if (this.printController?.active === true) {
+      await this.hydratePrint(undefined, signal);
+    }
     if (this.bootstrapPromise) {
       await abortable(this.bootstrapPromise, signal);
     }

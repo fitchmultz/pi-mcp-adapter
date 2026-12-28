@@ -6,6 +6,8 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { TUnsafe } from "typebox";
+import type { ResolvedHostConfig } from "./host-config-resolve.ts";
+import { removedOnBranch } from "./tool-branch.ts";
 import * as ConfigMod from "./config.ts";
 import * as HostRegisteredServersMod from "./host-registered-servers.ts";
 import * as HostSessionMod from "./host-session.ts";
@@ -522,7 +524,7 @@ export function createHostServices(input: {
     savedToolNames: workingSession.savedToolNames,
     removedOnBranch: (name) => {
       const manager = getSessionManager();
-      return manager !== undefined && modules.toolLoader.removedOnBranch(manager, name);
+      return manager !== undefined && removedOnBranch(manager, name);
     },
   });
   const prompts = new modules.registeredServers.HostPromptRegistry(
@@ -622,13 +624,7 @@ export interface HostBootstrapContext {
   readonly ctx: ExtensionContext;
   readonly wasFrozen: boolean;
   readonly sessionStartEvent?: SessionStartEvent | undefined;
-  readonly preResolved?:
-    | {
-        readonly config: McpConfig;
-        readonly configPath: string | undefined;
-        readonly cacheEnabled: boolean;
-      }
-    | undefined;
+  readonly preResolved?: ResolvedHostConfig | undefined;
   readonly previousState: McpExtensionState | null;
   readonly options: McpAdapterOptions;
   readonly sessionConfig: McpConfig | undefined;
@@ -680,9 +676,8 @@ async function resolveBootstrapConfig(input: {
       }
     : modules.registeredServers.resolveHostConfig(input);
   const cacheEnabled =
-    preResolved?.cacheEnabled ??
-    (ctx.isProjectTrusted() ||
-      !modules.config.isPathInsideProject(modules.metadataCache.getMetadataCachePath(), ctx.cwd));
+    ctx.isProjectTrusted() ||
+    !modules.config.isPathInsideProject(modules.metadataCache.getMetadataCachePath(), ctx.cwd);
   const directToolsFrozen = modules.hostSession.canPreserveFrozenTools(wasFrozen, previous, {
     config: resolved.config,
     configPath: resolved.configPath,

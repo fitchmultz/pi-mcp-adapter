@@ -61,17 +61,10 @@ import {
 // Version 2 stores raw descriptors; version 1 readers cannot enforce raw UI visibility.
 const CACHE_VERSION = 2;
 type RawCacheEnvelope = { version: number; servers: Record<string, unknown> };
-interface CacheSnapshot {
-  path: string;
-  revision: string;
-  rawEnvelope: RawCacheEnvelope | null;
-  /** True when `rawEnvelope` holds every disk server entry (no config/malformed entries omitted). */
-  complete: boolean;
-  /** Projection identity when `complete` is false; `undefined` when `complete` is true. */
-  configKey: string | undefined;
-  /** Pre-projected frozen cache for repeat hits on the same incomplete projection. */
-  projectedCache?: MetadataCache | undefined;
-}
+type CacheSnapshot = { path: string; revision: string } & (
+  | { complete: true; rawEnvelope: RawCacheEnvelope | null }
+  | { complete: false; configKey: string; projectedCache: MetadataCache }
+);
 let snapshot: CacheSnapshot | undefined;
 // Only private JSON.parse results enter this map. Caller-owned descriptors can mutate.
 const serializedEntries = new WeakMap<object, string>();
@@ -180,47 +173,16 @@ function tryLoadFromSnapshot(
   if (snapshot?.path !== cachePath || snapshot.revision !== revision) {
     return { hit: false };
   }
-  if (snapshot.rawEnvelope === null) {
-    return { hit: true, cache: null };
+  if (!snapshot.complete) {
+    return snapshot.configKey === projection?.key
+      ? { hit: true, cache: snapshot.projectedCache }
+      : { hit: false };
   }
-  if (snapshot.complete) {
-    return {
-      hit: true,
-      cache: projectFrozenEnvelope(snapshot.rawEnvelope, projection?.hashes).cache,
-    };
-  }
-  if (projection !== undefined && snapshot.configKey === projection.key) {
-    return {
-      hit: true,
-      cache:
-        snapshot.projectedCache ??
-        projectFrozenEnvelope(snapshot.rawEnvelope, projection.hashes).cache,
-    };
-  }
-  return { hit: false };
-}
-
-function buildLoadedSnapshot(
-  cachePath: string,
-  revision: string,
-  rawEnvelope: RawCacheEnvelope | null,
-  projection: ConfigProjection | undefined,
-  projected: { readonly cache: MetadataCache; readonly omitted: boolean } | undefined,
-): CacheSnapshot {
-  if (rawEnvelope === null || projected === undefined) {
-    return { path: cachePath, revision, rawEnvelope: null, complete: true, configKey: undefined };
-  }
-  if (projection !== undefined && projected.omitted) {
-    return {
-      path: cachePath,
-      revision,
-      rawEnvelope: projected.cache,
-      complete: false,
-      configKey: projection.key,
-      projectedCache: projected.cache,
-    };
-  }
-  return { path: cachePath, revision, rawEnvelope, complete: true, configKey: undefined };
+  return {
+    hit: true,
+    cache:
+      snapshot.rawEnvelope && projectFrozenEnvelope(snapshot.rawEnvelope, projection?.hashes).cache,
+  };
 }
 
 export type {
@@ -262,14 +224,21 @@ export function loadMetadataCache(
     }
     const raw: unknown = JSON.parse(readFileSync(cachePath, "utf-8"));
     const rawEnvelope = readCacheEnvelope(raw);
-    const projected = rawEnvelope
-      ? projectFrozenEnvelope(rawEnvelope, projection?.hashes)
-      : undefined;
+    const projected = rawEnvelope && projectFrozenEnvelope(rawEnvelope, projection?.hashes);
     // A concurrent rename must not associate the old bytes with the new file's revision.
-    snapshot =
-      cacheRevision(statSync(cachePath, { bigint: true })) === revision
-        ? buildLoadedSnapshot(cachePath, revision, rawEnvelope, projection, projected)
-        : undefined;
+    if (cacheRevision(statSync(cachePath, { bigint: true })) !== revision) {
+      snapshot = undefined;
+    } else if (projection && projected?.omitted === true) {
+      snapshot = {
+        path: cachePath,
+        revision,
+        complete: false,
+        configKey: projection.key,
+        projectedCache: projected.cache,
+      };
+    } else {
+      snapshot = { path: cachePath, revision, complete: true, rawEnvelope };
+    }
     return projected?.cache ?? null;
   } catch {
     snapshot = undefined;
@@ -342,13 +311,14 @@ function prepareCacheWritePlan(options: {
       matchesFreshEntry(existingServers[name], entry, now),
     )
   ) {
-    snapshot = {
-      path: cachePath,
-      revision: existing.revision,
-      rawEnvelope: existing.envelope,
-      complete: true,
-      configKey: undefined,
-    };
+    if (snapshot?.path !== cachePath || snapshot.revision !== existing.revision) {
+      snapshot = {
+        path: cachePath,
+        revision: existing.revision,
+        complete: true,
+        rawEnvelope: existing.envelope,
+      };
+    }
     return undefined;
   }
   for (const [name, entry] of Object.entries(incoming)) {
@@ -525,7 +495,6 @@ function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
       revision,
       rawEnvelope: plan.rawEnvelope,
       complete: true,
-      configKey: undefined,
     };
     return revision;
   } finally {
@@ -554,7 +523,6 @@ async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan):
       revision,
       rawEnvelope: plan.rawEnvelope,
       complete: true,
-      configKey: undefined,
     };
     return revision;
   } finally {

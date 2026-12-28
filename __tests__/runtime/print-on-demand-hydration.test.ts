@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
+  type ExtensionAPI,
   createAgentSession,
   createCodemodeExtension,
   createToolSearchExtension,
@@ -17,6 +19,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import adapter from "../../index.ts";
 import { computeServerHash } from "../../metadata-cache.ts";
 import { MCP_SERVERS_SECTION } from "../../mcp-servers-prompt.ts";
 import type { McpConfig, ServerCacheEntry } from "../../types.ts";
@@ -25,6 +28,7 @@ const execFileAsync = promisify(execFile);
 const roots: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
@@ -39,6 +43,8 @@ const idleProbeSchema = z.object({
 });
 
 async function createPrintWorkspace(options?: {
+  toolPrefix?: "none";
+  demoted?: boolean;
   directTools?: true | string[] | false;
   lifecycle?: "lazy" | "eager" | "keep-alive";
   freezeDirectTools?: boolean;
@@ -57,6 +63,7 @@ async function createPrintWorkspace(options?: {
     args: [fixtureScript],
     lifecycle: options?.lifecycle ?? ("lazy" as const),
     description: "Demo print server",
+    ...(options?.toolPrefix !== undefined ? { toolPrefix: options.toolPrefix } : {}),
     ...(options?.directTools !== undefined ? { directTools: options.directTools } : {}),
     ...(options?.toolExposure !== undefined ? { toolExposure: options.toolExposure } : {}),
   };
@@ -75,12 +82,16 @@ async function createPrintWorkspace(options?: {
         configHash: computeServerHash(demoDef, projectDir),
         cachedAt: Date.now(),
         tools: [
+          { name: "lookup", inputSchema: { type: "object", properties: {} } },
           {
             name: "echo",
             description: "Echo a message back",
             inputSchema: {
               type: "object",
-              properties: { text: { type: "string" } },
+              properties: {
+                text: { type: "string" },
+                ...(options?.demoted === true ? { $invalid: { type: "string" } } : {}),
+              },
               required: ["text"],
             },
           },
@@ -95,10 +106,13 @@ async function createPrintWorkspace(options?: {
     writeFile(configPath, JSON.stringify(config)),
     writeFile(cachePath, JSON.stringify(cache)),
   ]);
-  return { root, agentDir, projectDir, configPath, cachePath };
+  return { root, agentDir, projectDir, configPath, config };
 }
 
 async function openPrintSession(workspace: Awaited<ReturnType<typeof createPrintWorkspace>>) {
+  vi.stubEnv("PI_CODING_AGENT_DIR", workspace.agentDir);
+  vi.stubEnv("HOME", workspace.root);
+  let api: ExtensionAPI | undefined;
   const settingsManager = SettingsManager.inMemory();
   const resourceLoader = new DefaultResourceLoader({
     cwd: workspace.projectDir,
@@ -109,8 +123,14 @@ async function openPrintSession(workspace: Awaited<ReturnType<typeof createPrint
     noPromptTemplates: true,
     noContextFiles: true,
     noThemes: true,
-    additionalExtensionPaths: [resolve("index.ts")],
-    extensionFactories: [createToolSearchExtension(), createCodemodeExtension({ models: false })],
+    extensionFactories: [
+      createToolSearchExtension(),
+      createCodemodeExtension({ models: false }),
+      (pi) => {
+        api = pi;
+        adapter(pi);
+      },
+    ],
   });
   await resourceLoader.reload();
   expect(resourceLoader.getExtensions().errors).toEqual([]);
@@ -132,7 +152,16 @@ async function openPrintSession(workspace: Awaited<ReturnType<typeof createPrint
   const errors: string[] = [];
   await session.bindExtensions({ mode: "print", onError: (error) => errors.push(error.error) });
   await nextTurn();
+  assert.ok(api);
   return {
+    api,
+    section: async () =>
+      (
+        await session.extensionRunner.emitBeforeAgentStart(
+          { messageType: "user", prompt: "hello" },
+          { cwd: workspace.projectDir },
+        )
+      ).systemPromptOptions.sections[MCP_SERVERS_SECTION],
     session,
     errors,
     dispose: async () => {
@@ -143,11 +172,14 @@ async function openPrintSession(workspace: Awaited<ReturnType<typeof createPrint
 }
 
 describe("print-mode on-demand catalog hydration", () => {
-  it("defers metadata-cache, host-live-toggle, disk cache reads, cached tool registration, and warmup on idle print startup", async () => {
-    const workspace = await createPrintWorkspace({ freezeDirectTools: true });
-    const distEntry = resolve("dist/index.js");
-    const distMarker = `${pathToFileURL(resolve("dist")).href.replace(/\/+$/, "")}/`;
-    const probeScript = `
+  it.each(["index.ts", "dist/index.js"])(
+    "keeps the catalog cold on untrusted idle print startup via %s",
+    async (entry) => {
+      const workspace = await createPrintWorkspace({ freezeDirectTools: true });
+      const entryUrl = pathToFileURL(resolve(entry)).href;
+      const source = entry === "index.ts";
+      const distMarker = pathToFileURL(resolve(source ? "." : "dist")).href + "/";
+      const probeScript = `
       import fs from "node:fs";
       import { registerHooks, syncBuiltinESMExports } from "node:module";
       import { join } from "node:path";
@@ -168,16 +200,13 @@ describe("print-mode on-demand catalog hydration", () => {
           cacheDiskAccesses.push(op + ":" + String(path));
         }
       };
-      const origReadFileSync = fs.readFileSync;
-      fs.readFileSync = (path, ...rest) => {
-        trackCache("readFileSync", path);
-        return origReadFileSync(path, ...rest);
-      };
-      const origStatSync = fs.statSync;
-      fs.statSync = (path, ...rest) => {
-        trackCache("statSync", path);
-        return origStatSync(path, ...rest);
-      };
+      for (const op of ["existsSync", "realpathSync", "readFileSync", "statSync"]) {
+        const original = fs[op];
+        fs[op] = Object.assign((path, ...rest) => {
+          trackCache(op, path);
+          return original(path, ...rest);
+        }, original);
+      }
       const origReadFile = fs.promises.readFile;
       fs.promises.readFile = (path, ...rest) => {
         trackCache("promises.readFile", path);
@@ -190,6 +219,8 @@ describe("print-mode on-demand catalog hydration", () => {
       const projectDir = process.env.PRINT_PROJECT_DIR;
       const configPath = process.env.PRINT_CONFIG_PATH;
       const settingsManager = sdk.SettingsManager.inMemory();
+      settingsManager.setProjectTrusted(false);
+      const source = ${source};
       const loader = new sdk.DefaultResourceLoader({
         cwd: projectDir,
         agentDir,
@@ -199,10 +230,11 @@ describe("print-mode on-demand catalog hydration", () => {
         noPromptTemplates: true,
         noContextFiles: true,
         noThemes: true,
-        additionalExtensionPaths: [${JSON.stringify(distEntry)}],
+        additionalExtensionPaths: source ? [] : [${JSON.stringify(resolve(entry))}],
         extensionFactories: [
           sdk.createToolSearchExtension(),
           sdk.createCodemodeExtension({ models: false }),
+          ...(source ? [(await import(${JSON.stringify(entryUrl)})).default] : []),
         ],
       });
       await loader.reload();
@@ -232,10 +264,11 @@ describe("print-mode on-demand catalog hydration", () => {
 
       const distMarker = ${JSON.stringify(distMarker)};
       const loadedDist = [...loaded]
-        .filter((url) => url.includes(distMarker))
-        .map((url) => url.slice(url.indexOf(distMarker) + distMarker.length))
+        .filter((url) => url.startsWith(distMarker) && !url.includes("/node_modules/"))
+        .map((url) => url.slice(distMarker.length).replace(/\\.ts$/, ".js"))
         .sort();
       const deferredEntrypoints = new Set([
+        "metadata-cache.js",
         "host-live-toggle.js",
         "host-reconcile.js",
         "commands.js",
@@ -262,35 +295,151 @@ describe("print-mode on-demand catalog hydration", () => {
       console.log(JSON.stringify(report));
     `;
 
-    const { stdout } = await execFileAsync(
-      process.execPath,
-      ["--input-type=module", "-e", probeScript],
-      {
-        cwd: process.cwd(),
-        env: {
-          ...process.env,
-          HOME: workspace.root,
-          PI_CODING_AGENT_DIR: workspace.agentDir,
-          PRINT_PROJECT_DIR: workspace.projectDir,
-          PRINT_CONFIG_PATH: workspace.configPath,
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        ["--input-type=module", "-e", probeScript],
+        {
+          cwd: process.cwd(),
+          env: {
+            ...process.env,
+            HOME: workspace.root,
+            PI_CODING_AGENT_DIR: workspace.agentDir,
+            PRINT_PROJECT_DIR: workspace.projectDir,
+            PRINT_CONFIG_PATH: workspace.configPath,
+          },
+          timeout: 30_000,
         },
-        timeout: 30_000,
-      },
-    );
-    const report = idleProbeSchema.parse(JSON.parse(stdout.trim().split("\n").pop() ?? "{}"));
-    expect(report.errors).toEqual([]);
-    expect(report.loadedDist).toContain("index.js");
-    expect(report.loadedDeferredModules).toEqual([]);
-    expect(report.cacheDiskAccesses).toEqual([]);
-    expect(report.callableTools).not.toContain("mcp__demo__echo");
-    expect(report.activeTools).toEqual(["mcp", "tool_search"]);
-    expect(report.mcpServersSection).toContain("- demo: Demo print server");
-  }, 30_000);
+      );
+      const report = idleProbeSchema.parse(JSON.parse(stdout.trim().split("\n").pop() ?? "{}"));
+      expect(report.errors).toEqual([]);
+      expect(report.loadedDist).toContain("index.js");
+      expect(report.loadedDeferredModules).toEqual([]);
+      expect(report.cacheDiskAccesses).toEqual([]);
+      expect(report.callableTools).not.toContain("mcp__demo__echo");
+      expect(report.activeTools).toEqual(["mcp", "tool_search"]);
+      expect(report.mcpServersSection).toContain("- demo: Demo print server");
+    },
+    30_000,
+  );
+
+  it.each(["codemode", "hidden"] as const)(
+    "activates search for a deferred exception to %s without rescanning on later turns",
+    async (exposure) => {
+      const workspace = await createPrintWorkspace({
+        toolExposure: { "*": exposure, lookup: "deferred" },
+      });
+      const h = await openPrintSession(workspace);
+      try {
+        expect(h.session.getActiveToolNames()).toContain("tool_search");
+        expect(h.session.getActiveToolNames().includes("codemode")).toBe(exposure === "codemode");
+        const scan = vi.spyOn(h.api, "getAllTools");
+        await h.section();
+        await h.section();
+        expect(scan).not.toHaveBeenCalled();
+        await h.session.extensionRunner.emitToolCall({
+          type: "tool_call",
+          toolCallId: "lookup",
+          toolName: "tool_search",
+          input: { query: "lookup" },
+        });
+        expect(
+          h.session.getAllTools().find((tool) => tool.name === "mcp__demo__lookup")?.exposure,
+        ).toBe("deferred");
+        expect(h.errors).toEqual([]);
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
+
+  it("activates codemode when hydration reveals a schema that cannot be declared", async () => {
+    const h = await openPrintSession(await createPrintWorkspace({ demoted: true }));
+    try {
+      expect(h.session.getActiveToolNames()).not.toContain("codemode");
+      await h.session.extensionRunner.emitToolCall({
+        type: "tool_call",
+        toolCallId: "search",
+        toolName: "tool_search",
+        input: { query: "echo" },
+      });
+      expect(
+        h.session.getAllTools().find((tool) => tool.name === "mcp__demo__echo")?.exposure,
+      ).toBe("codemode");
+      expect(h.session.getActiveToolNames()).toContain("codemode");
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it.each(["session_tree", "session_start"] as const)(
+    "restores an unprefixed tool before %s returns",
+    async (event) => {
+      const h = await openPrintSession(await createPrintWorkspace({ toolPrefix: "none" }));
+      try {
+        expect(h.session.getCallableToolNames()).not.toContain("echo");
+        const manager = h.session.sessionManager;
+        const oldLeafId = manager.getLeafId();
+        const newLeafId = manager.appendMessage({
+          role: "system",
+          content: "",
+          timestamp: Date.now(),
+          toolsAdded: [{ name: "echo", description: "Saved tool", parameters: { type: "object" } }],
+        });
+        if (event === "session_start") {
+          await h.session.extensionRunner.emit({ type: event, reason: "resume" });
+        } else {
+          await h.session.extensionRunner.emit({ type: event, oldLeafId, newLeafId });
+        }
+        expect(h.session.getCallableToolNames()).toContain("echo");
+        expect(h.errors).toEqual([]);
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
+
+  it("refreshes the deferred prompt and reconciles a removal during the first search", async () => {
+    const workspace = await createPrintWorkspace({ freezeDirectTools: true });
+    const h = await openPrintSession(workspace);
+    try {
+      const runner = h.session.extensionRunner;
+      expect(await h.section()).toContain("- demo:");
+      const { config } = workspace;
+      await writeFile(
+        workspace.configPath,
+        JSON.stringify({
+          ...config,
+          mcpServers: {
+            ...config.mcpServers,
+            extra: { command: "unused", description: "New server" },
+          },
+        }),
+      );
+      await runner.emit({ type: "mcp_servers_change", servers: [] });
+      expect(await h.section()).toContain("- extra: New server");
+      expect(h.session.getCallableToolNames()).not.toContain("mcp__demo__echo");
+      const search = runner.emitToolCall({
+        type: "tool_call",
+        toolCallId: "first",
+        toolName: "tool_search",
+        input: { query: "echo" },
+      });
+      writeFileSync(workspace.configPath, JSON.stringify({ mcpServers: {} }));
+      await Promise.all([search, runner.emit({ type: "mcp_servers_change", servers: [] })]);
+      expect(
+        h.session.getAllTools().find((tool) => tool.name === "mcp__demo__echo")?.exposure,
+      ).toBe("hidden");
+      expect(h.session.getCallableToolNames()).not.toContain("mcp__demo__echo");
+      expect(await h.section()).toBeUndefined();
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  });
 
   it("hydrates on Turn-1 tool_search even with freezeDirectTools enabled", async () => {
     const workspace = await createPrintWorkspace({ freezeDirectTools: true });
-    const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
-    process.env.PI_CODING_AGENT_DIR = workspace.agentDir;
     const h = await openPrintSession(workspace);
     try {
       expect(h.session.getCallableToolNames()).not.toContain("mcp__demo__echo");
@@ -309,11 +458,6 @@ describe("print-mode on-demand catalog hydration", () => {
       expect(h.session.getActiveToolNames()).toContain("mcp__demo__echo");
       expect(h.errors).toEqual([]);
     } finally {
-      if (prevAgentDir === undefined) {
-        delete process.env.PI_CODING_AGENT_DIR;
-      } else {
-        process.env.PI_CODING_AGENT_DIR = prevAgentDir;
-      }
       await h.dispose();
     }
   }, 20_000);
@@ -323,12 +467,13 @@ describe("print-mode on-demand catalog hydration", () => {
       freezeDirectTools: true,
       toolExposure: { "*": "codemode" },
     });
-    const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
-    process.env.PI_CODING_AGENT_DIR = workspace.agentDir;
     const h = await openPrintSession(workspace);
     try {
       expect(h.session.getCallableToolNames()).not.toContain("mcp__demo__echo");
-      expect(h.session.getActiveToolNames().sort()).toEqual(["codemode", "mcp", "tool_search"]);
+      expect(h.session.getActiveToolNames().sort()).toEqual(["codemode", "mcp"]);
+      const section = await h.section();
+      expect(section).toContain("- demo: Demo print server");
+      await h.session.extensionRunner.emit({ type: "mcp_servers_change", servers: [] });
 
       const code = `
         const docs = await api("mcp_demo");
@@ -374,21 +519,15 @@ describe("print-mode on-demand catalog hydration", () => {
         .join("\n");
       expect(text).toContain("mcp__demo__echo");
       expect(text).toContain("hello-turn1");
+      expect(await h.section()).toBe(section);
       expect(h.errors).toEqual([]);
     } finally {
-      if (prevAgentDir === undefined) {
-        delete process.env.PI_CODING_AGENT_DIR;
-      } else {
-        process.env.PI_CODING_AGENT_DIR = prevAgentDir;
-      }
       await h.dispose();
     }
   }, 20_000);
 
   it("hydrates on Turn-1 mcp gateway execution", async () => {
     const workspace = await createPrintWorkspace();
-    const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
-    process.env.PI_CODING_AGENT_DIR = workspace.agentDir;
     const h = await openPrintSession(workspace);
     try {
       expect(h.session.getCallableToolNames()).not.toContain("mcp__demo__echo");
@@ -399,11 +538,6 @@ describe("print-mode on-demand catalog hydration", () => {
       expect(h.session.getCallableToolNames()).toContain("mcp__demo__echo");
       expect(h.errors).toEqual([]);
     } finally {
-      if (prevAgentDir === undefined) {
-        delete process.env.PI_CODING_AGENT_DIR;
-      } else {
-        process.env.PI_CODING_AGENT_DIR = prevAgentDir;
-      }
       await h.dispose();
     }
   }, 20_000);
@@ -411,8 +545,6 @@ describe("print-mode on-demand catalog hydration", () => {
   it("still hydrates eagerly in print mode when directTools or startsAtBoot is configured", async () => {
     for (const options of [{ directTools: ["echo"] }, { lifecycle: "eager" as const }]) {
       const workspace = await createPrintWorkspace(options);
-      const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
-      process.env.PI_CODING_AGENT_DIR = workspace.agentDir;
       const h = await openPrintSession(workspace);
       try {
         expect(h.session.getCallableToolNames()).toContain("mcp__demo__echo");
@@ -421,11 +553,6 @@ describe("print-mode on-demand catalog hydration", () => {
         );
         expect(h.errors).toEqual([]);
       } finally {
-        if (prevAgentDir === undefined) {
-          delete process.env.PI_CODING_AGENT_DIR;
-        } else {
-          process.env.PI_CODING_AGENT_DIR = prevAgentDir;
-        }
         await h.dispose();
       }
     }

@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -87,7 +88,7 @@ describe("auth-record-types structural validator", () => {
           return result;
         },
       });
-      const { validateAuthEntry } = await import(${JSON.stringify(modulePath)});
+      const { validateAuthEntry } = await import(${JSON.stringify(pathToFileURL(modulePath).href)});
       const record = {
         serverUrl: "https://example.test/mcp",
         tokens: { accessToken: "abc", expiresAt: 1700000000 },

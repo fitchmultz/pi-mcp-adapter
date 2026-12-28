@@ -25,13 +25,18 @@ function transformHostConfig(
   return transformed;
 }
 
+export interface ResolvedHostConfig {
+  readonly config: McpConfig;
+  readonly configPath: string | undefined;
+}
+
 /** Resolve effective MCP config without importing metadata-cache machinery. */
 export function resolveRawHostConfig(input: {
   readonly pi: ExtensionAPI;
   readonly ctx: ExtensionContext;
   readonly options: McpAdapterOptions;
   readonly sessionConfig: McpConfig | undefined;
-}): { readonly config: McpConfig; readonly configPath: string | undefined } {
+}): ResolvedHostConfig {
   const { pi, ctx, options, sessionConfig } = input;
   let config: McpConfig;
   let configPath: string | undefined;
