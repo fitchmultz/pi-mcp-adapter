@@ -122,7 +122,7 @@ describe("SDK subpath packaging guarantees", () => {
     const distRuntimeUrl = pathToFileURL(resolve("dist/public-runtime.js")).href;
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-sdk-standalone-runtime-"));
     const fixture = resolve("__tests__/runtime/fixtures/elicitation-server.mjs");
-    const message = `${"界".repeat(128)}\te\u0301`;
+    const message = `e\u0301\t${"界".repeat(128)}`;
     tempRoots.push(root);
     const loaderScript = `
       import { registerHooks } from "node:module";
@@ -190,7 +190,9 @@ describe("SDK subpath packaging guarantees", () => {
     expect(parsed.exports).toContain("McpServerManager");
     expect(parsed.exports).toContain("createOAuthRuntime");
     const consentTitle = parsed.titles.find((title) => title.includes("界"));
-    expect(consentTitle).toContain(`${"界".repeat(64)}\n${"界".repeat(64)}\t\ne\u0301`);
+    expect(consentTitle).toContain(
+      `e\u0301\t${"界".repeat(60)}\n${"界".repeat(64)}\n${"界".repeat(4)}`,
+    );
     expect(consentTitle).not.toContain("界".repeat(65));
     expect(parsed.loaded).toContain("@earendil-works/pi-tui");
     expect(

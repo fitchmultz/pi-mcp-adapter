@@ -22,11 +22,12 @@ function wrapPlainText(text: string, columns: number): string[] {
     let start = 0;
     let width = 0;
     for (const { index, segment } of segments.segment(line)) {
-      const segmentWidth = stringWidth(segment);
+      let segmentWidth = segment === "\t" ? 8 - (width % 8) : stringWidth(segment);
       if (width > 0 && width + segmentWidth > columns) {
         rows.push(line.slice(start, index));
         start = index;
         width = 0;
+        segmentWidth = segment === "\t" ? 8 : segmentWidth;
       }
       width += segmentWidth;
     }
