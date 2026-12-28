@@ -413,6 +413,63 @@ describe("remote durable configuration isolation and diagnostics", () => {
     ).toEqual(["machine", "project"]);
   });
 
+  it("resolves project cwds against the owning Git project root on the execution environment", async () => {
+    const { home } = await createIsolatedHome();
+    const workspace = await mkdtemp(join(tmpdir(), "durable-remote-nested-"));
+    tempDirs.push(workspace);
+    const repo = join(workspace, "repo");
+    const nested = join(repo, "packages", "app", "src");
+    await mkdir(join(repo, ".git"), { recursive: true });
+    await mkdir(join(repo, ".pi", "fitch-mcp-adapter"), { recursive: true });
+    await mkdir(nested, { recursive: true });
+    await writeFile(
+      join(repo, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          shared: { command: "node", cwd: "./scripts" },
+          absolute: { command: "node", cwd: "/opt/tools" },
+          home: { command: "node", cwd: "~/tools" },
+          tildeBackslash: { command: "node", cwd: "~\\tools" },
+          envRef: { command: "node", cwd: "${REMOTE_ROOT}/tools" },
+          emptyCwd: { command: "node", cwd: "" },
+          defaultCwd: { command: "node" },
+        },
+      }),
+    );
+    await writeFile(
+      join(repo, ".pi", "mcp.json"),
+      JSON.stringify({ mcpServers: { native: { command: "node", cwd: "./native-tools" } } }),
+    );
+    await writeFile(
+      join(repo, ".pi", "fitch-mcp-adapter", "mcp.json"),
+      JSON.stringify({ mcpServers: { adapter: { command: "node", cwd: "./tools" } } }),
+    );
+
+    const cwds = new Map<string, string | undefined>();
+    const adapter = createDurableMcpAdapter({
+      env: new NodeExecutionEnv({ cwd: nested }),
+      projectTrusted: true,
+      metadataCache: false,
+      shouldManageServer: (name, definition) => {
+        cwds.set(name, definition.cwd);
+        // Inspect the literal env reference before remote dynamic-secret checks reject it.
+        return name !== "envRef";
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start();
+
+    expect(cwds.get("shared")).toBe(join(repo, "scripts"));
+    expect(cwds.get("native")).toBe(join(repo, "native-tools"));
+    expect(cwds.get("adapter")).toBe(join(repo, "tools"));
+    expect(cwds.get("absolute")).toBe("/opt/tools");
+    expect(cwds.get("home")).toBe(join(home, "tools"));
+    expect(cwds.get("tildeBackslash")).toBe(join(home, "tools"));
+    expect(cwds.get("envRef")).toBe("${REMOTE_ROOT}/tools");
+    expect(cwds.get("emptyCwd")).toBe("");
+    expect(cwds.get("defaultCwd")).toBeUndefined();
+  });
+
   it("loads remote servers with a plain Durable context and reloads changes without one", async () => {
     const { adapter, env, files } = await remoteAdapter();
     await adapter.start({ abortSignal: new AbortController().signal });

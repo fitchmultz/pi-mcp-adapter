@@ -1,4 +1,4 @@
-import { posix } from "node:path";
+import { posix, win32 } from "node:path";
 import { throwIfAborted } from "./abort.ts";
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
 import { type ImportedConfig, parseImportedConfig, parseJsonConfig } from "./config-imports.ts";
@@ -339,6 +339,59 @@ export async function resolveRemotePath(
   return unwrapEnvResult(result, "resolve", pathOrParts, context) ?? pathOrParts;
 }
 
+const ENV_REF_PREFIX = /^(?:\$\{\w+\}|\$env:\w+|\{env:\w+\})/;
+
+function isRemoteHomePath(value: string): boolean {
+  return value === "~" || value.startsWith("~/") || value.startsWith("~\\");
+}
+
+// DurableExecutionEnv has no target platform field, so recognize both path flavors.
+function isRemoteAbsolutePath(value: string): boolean {
+  return posix.isAbsolute(value) || win32.isAbsolute(value);
+}
+
+/** Match local project cwd resolution using target-side path primitives. */
+async function resolveRemoteProjectCwd(
+  env: DurableExecutionEnv,
+  value: string,
+  projectRoot: string,
+  context: DurableContext,
+): Promise<string> {
+  if (ENV_REF_PREFIX.test(value) || isCommandSecret(value)) {
+    return value;
+  }
+  if (isRemoteHomePath(value)) {
+    const homePath = value.startsWith("~\\") ? `~/${value.slice(2)}` : value;
+    return resolveRemotePath(env, homePath, context);
+  }
+  if (isRemoteAbsolutePath(value)) {
+    return resolveRemotePath(env, value, context);
+  }
+  return resolveRemotePath(env, [projectRoot, value], context);
+}
+
+async function resolveRemoteProjectCwds(
+  config: McpConfig,
+  env: DurableExecutionEnv,
+  projectRoot: string,
+  context: DurableContext,
+): Promise<McpConfig> {
+  let changed = false;
+  const mcpServers: Record<string, ServerEntry> = {};
+  for (const [name, entry] of Object.entries(config.mcpServers)) {
+    if (typeof entry.cwd === "string" && entry.cwd !== "") {
+      const resolved = await resolveRemoteProjectCwd(env, entry.cwd, projectRoot, context);
+      if (resolved !== entry.cwd) {
+        mcpServers[name] = { ...entry, cwd: resolved };
+        changed = true;
+        continue;
+      }
+    }
+    mcpServers[name] = entry;
+  }
+  return changed ? { ...config, mcpServers } : config;
+}
+
 function formatEnvFailure(error: unknown): string {
   const err = asObjectRecord(error);
   if (typeof err?.message === "string" && err.message !== "") {
@@ -586,11 +639,13 @@ export async function mergeRemoteProjectLayers(input: {
   for (const relativeParts of projectFiles) {
     let remotePath: string | undefined;
     let rawText: string | undefined;
+    let projectRoot: string | undefined;
     const cwdCandidate = await resolveRemotePath(env, [cwd, ...relativeParts], context);
     const cwdText = await readEnvFile(env, cwdCandidate, context, options.readEnvTextFile);
     if (cwdText !== undefined) {
       remotePath = cwdCandidate;
       rawText = cwdText;
+      projectRoot = cwd;
     } else {
       for (const directory of await projectDirectories()) {
         if (posix.normalize(directory) === posix.normalize(cwd)) {
@@ -601,14 +656,20 @@ export async function mergeRemoteProjectLayers(input: {
         if (text !== undefined) {
           remotePath = candidate;
           rawText = text;
+          projectRoot = directory;
           break;
         }
       }
     }
-    if (rawText === undefined || remotePath === undefined) {
+    if (rawText === undefined || remotePath === undefined || projectRoot === undefined) {
       continue;
     }
-    const parsed = parseConfigTextStrict(rawText, remotePath, merged.mcpServers);
+    const parsed = await resolveRemoteProjectCwds(
+      parseConfigTextStrict(rawText, remotePath, merged.mcpServers),
+      env,
+      projectRoot,
+      context,
+    );
     for (const [name, def] of Object.entries(parsed.mcpServers)) {
       provenance.set(name, remotePath);
       const list = remoteSources.get(name) ?? [];
