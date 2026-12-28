@@ -1,7 +1,7 @@
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
 import { parseJsonConfig } from "./config-imports.ts";
 import type { McpConfig, NativeToolExposure, ServerEntry } from "./config-types.ts";
-import { asObjectRecord } from "./mcp-output-values.ts";
+import { isConfigObject } from "./config-validation.ts";
 import { isCommandSecret } from "./utils.ts";
 
 export interface RemoteServerSourceLayer {
@@ -27,13 +27,11 @@ function findMatchingOAuthSecretField(
       ? prefix
       : undefined;
   }
-  const remoteRec = asObjectRecord(remoteValue);
-  const finalRec = asObjectRecord(finalValue);
-  if (!remoteRec || !finalRec || Array.isArray(remoteRec) || Array.isArray(finalRec)) {
+  if (!isConfigObject(remoteValue) || !isConfigObject(finalValue)) {
     return undefined;
   }
-  for (const [key, value] of Object.entries(remoteRec)) {
-    const found = findMatchingOAuthSecretField(value, finalRec[key], `${prefix}.${key}`);
+  for (const [key, value] of Object.entries(remoteValue)) {
+    const found = findMatchingOAuthSecretField(value, finalValue[key], `${prefix}.${key}`);
     if (found !== undefined) {
       return found;
     }
@@ -115,11 +113,10 @@ function isNativeExposureValue(value: unknown): value is NativeToolExposure {
 }
 
 function normalizeNativeServerRecord(raw: unknown): unknown {
-  const rec = asObjectRecord(raw);
-  if (!rec || Array.isArray(rec)) {
+  if (!isConfigObject(raw)) {
     return raw;
   }
-  const normalized: Record<string, unknown> = { ...rec };
+  const normalized: Record<string, unknown> = { ...raw };
   if (typeof normalized.enabled === "boolean") {
     if (!normalized.enabled && normalized.disabled === undefined) {
       normalized.disabled = true;
@@ -140,15 +137,9 @@ function normalizeNativeServerRecord(raw: unknown): unknown {
     normalized.exposure === "codemode-deferred" ? "codemode" : normalized.exposure;
   if (isNativeExposureValue(rawExposure)) {
     const rawToolExposure = normalized.toolExposure;
-    if (rawToolExposure === undefined) {
-      normalized.toolExposure = { "*": rawExposure };
+    if (rawToolExposure === undefined || isConfigObject(rawToolExposure)) {
+      normalized.toolExposure = { "*": rawExposure, ...rawToolExposure };
       delete normalized.exposure;
-    } else {
-      const existing = asObjectRecord(rawToolExposure);
-      if (existing !== undefined && !Array.isArray(existing)) {
-        normalized.toolExposure = { "*": rawExposure, ...existing };
-        delete normalized.exposure;
-      }
     }
   }
   return normalized;
@@ -164,23 +155,21 @@ export function parseConfigTextStrict(rawText: string, filePath: string): McpCon
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`Invalid MCP config in "${filePath}": ${detail}`, { cause: error });
   }
-  const rec = asObjectRecord(parsed);
-  if (!rec || Array.isArray(rec)) {
+  if (!isConfigObject(parsed)) {
     throw new Error(`Invalid MCP config in "${filePath}": MCP config root must be a JSON object`);
   }
-  const rawServers = asObjectRecord(rec.mcpServers);
-  const normalizedObj: Record<string, unknown> =
-    rawServers && !Array.isArray(rawServers)
-      ? {
-          ...rec,
-          mcpServers: Object.fromEntries(
-            Object.entries(rawServers).map(([name, entry]) => [
-              name,
-              normalizeNativeServerRecord(entry),
-            ]),
-          ),
-        }
-      : rec;
+  const rawServers = parsed.mcpServers;
+  const normalizedObj: Record<string, unknown> = isConfigObject(rawServers)
+    ? {
+        ...parsed,
+        mcpServers: Object.fromEntries(
+          Object.entries(rawServers).map(([name, entry]) => [
+            name,
+            normalizeNativeServerRecord(entry),
+          ]),
+        ),
+      }
+    : parsed;
   const { config, errors } = validateConfigWithDiagnostics(normalizedObj, filePath);
   const fatal = errors.filter((entry) => entry.severity === "error");
   if (fatal.length > 0) {
