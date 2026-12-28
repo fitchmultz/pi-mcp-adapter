@@ -144,8 +144,7 @@ export class McpHostRuntime implements McpAdapterHost {
       return false;
     }
     this.disposed = false;
-    this.releaseClaim?.();
-    this.releaseClaim = host.events?.on?.(CLAIM_HOST_EVENT, (request) => {
+    this.releaseClaim ??= host.events?.on?.(CLAIM_HOST_EVENT, (request) => {
       if (
         this.disposed ||
         typeof request !== "object" ||
@@ -178,10 +177,14 @@ export class McpHostRuntime implements McpAdapterHost {
     if (this.disposed) {
       return false;
     }
-    if (sessionManager !== undefined && !this.claimHost(sessionManager)) {
+    if (sessionManager === undefined || sessionManager === this.sessionManager) {
+      return true;
+    }
+    if (!this.claimHost(sessionManager)) {
       this.retireDuplicate();
       return false;
     }
+    this.sessionManager ??= sessionManager;
     return true;
   }
 
