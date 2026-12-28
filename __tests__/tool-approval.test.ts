@@ -492,7 +492,9 @@ describe("tool approval", () => {
     }
     expect(frames[0]?.actions).toContain("Show full arguments");
     expect(frames[0]?.actions).toContain("Deny");
+    expect(frames[0]?.title).toContain("MCP: demo wants to run search-records");
     expect(frames[1]?.actions).toEqual(["Next page", "Back"]);
+    expect(frames[1]?.title).toContain("MCP: demo wants to run search-records");
     expect(frames[2]?.actions).toContain("Previous page");
     expect(frames[2]?.actions).toContain("Back");
     expect(frames[3]?.actions).toContain("Deny");
@@ -554,11 +556,42 @@ describe("tool approval", () => {
       "Show full arguments",
       "Deny",
     ]);
+    expect(frames[0]?.title).toContain("MCP: demo wants to run search-records");
     expect(frames[1]?.title).toContain("All arguments (page 1/");
+    expect(frames[1]?.title).toContain("MCP: demo wants to run search-records");
     expect(frames[1]?.actions).toEqual(["Next page", "Back"]);
     expect(frames[2]?.title).toContain("All arguments (page 2/");
     expect(frames[2]?.actions).toEqual(["Previous page", "Next page", "Back"]);
     expect(frames[3]?.actions).toContain("Deny");
+  });
+
+  it("keeps server and tool identity in compact approval titles and argument pages", async () => {
+    const restore = setTerminalSize({ columns: 80, rows: 16 });
+    onTestFinished(restore);
+    const longTool = `search-records-${"x".repeat(45)}`;
+    const longMeta = { ...tool, originalName: longTool };
+    const { state, select } = await createState({ approveTools: true });
+    select.mockReset();
+    select
+      .mockResolvedValueOnce("Show full arguments")
+      .mockResolvedValueOnce("Back")
+      .mockResolvedValueOnce("Deny");
+
+    const result = await ensureToolCallApproved(state, {
+      serverName: "demo",
+      toolMeta: longMeta,
+      args: { q: "x" },
+    });
+
+    expect(result).toEqual({ ok: false, reason: "denied" });
+    expect(select).toHaveBeenCalledTimes(3);
+    const mainCall = select.mock.calls[0];
+    expect(mainCall?.[0]).toBe(`MCP: demo / ${longTool}`);
+    expect(mainCall?.[1]).toContain("Show full arguments");
+    const detailCall = select.mock.calls[1];
+    expect(detailCall?.[0]).toContain(`MCP: demo wants to run ${longTool}`);
+    expect(detailCall?.[0]).toContain("All arguments (page 1/");
+    expect(detailCall?.[1]).toEqual(["Next page", "Back"]);
   });
 
   it("maps dialog dismissal to a dismissed result", async () => {

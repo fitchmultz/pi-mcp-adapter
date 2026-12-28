@@ -758,10 +758,16 @@ describe("MCP elicitation", () => {
     assert.ok(main !== undefined);
     assert.ok(pagerFirst !== undefined);
     assert.ok(pagerSecond !== undefined);
+    expect(main.title).toContain("Server: payments");
+    expect(main.title).toContain("authorize.example.com");
     expect(main.actions).toEqual(["Open", "Show full details", "Decline"]);
     expect(pagerFirst.title).toContain("Full details (Page 1 of ");
+    expect(pagerFirst.title).toContain("Server: payments");
+    expect(pagerFirst.title).toContain("Host: authorize.example.com");
+    expect(pagerFirst.title).toContain("Full URL:");
     expect(pagerFirst.actions).toEqual(["Next page", "Back"]);
     expect(pagerSecond.title).toContain("Full details (Page 2 of ");
+    expect(pagerSecond.title).toContain("https://authorize.example.com/callback?");
     expect(pagerSecond.actions).toEqual(["Previous page", "Next page", "Back"]);
     expect(frames[3]?.actions).toEqual(["Open", "Show full details", "Decline"]);
     for (const frame of frames) {
@@ -794,7 +800,11 @@ describe("MCP elicitation", () => {
     expect(frames).toHaveLength(2);
     const failed = frames[1];
     assert.ok(failed !== undefined);
+    expect(frames[0]?.title).toContain("payments");
+    expect(frames[0]?.title).toContain("authorize.example.com");
     expect(failed.title).toContain("Could not open browser");
+    expect(failed.title).toContain("payments");
+    expect(failed.title).toContain("authorize.example.com");
     expect(failed.actions).toEqual(["Retry", "Show full details", "Cancel"]);
     expect(failed.lines.join("\n")).toContain("Could not open browser");
     for (const frame of frames) {
@@ -843,12 +853,12 @@ describe("MCP elicitation", () => {
     }
   });
 
-  it("lets Review fields open and return to Submit on a 14-row viewport", async () => {
+  it("lets Review fields accept Escape and return to Submit on a 14-row viewport", async () => {
     const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
     onTestFinished(setTerminalSize({ columns: 80, rows: 14 }));
     const longValue = "界".repeat(320);
     const { ui, frames } = createRenderedSelectorUi(
-      ["Continue", "Review fields", "Back", "Submit"],
+      ["Continue", "Review fields", undefined, "Submit"],
       [longValue],
     );
 
@@ -873,6 +883,97 @@ describe("MCP elicitation", () => {
     expect(pager.title).toContain("界");
     expect(pager.actions).toEqual(["Next page", "Back"]);
     expect(frames[3]?.actions).toEqual(["Submit", "Edit", "Review fields", "Decline"]);
+  });
+
+  it("returns from Review message on Escape without cancelling consent", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const { ui, frames } = createRenderedSelectorUi(["Review message", undefined, "Decline"]);
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: false },
+      request({
+        mode: "form",
+        message: "Review ".repeat(100),
+        requestedSchema: { type: "object", properties: {} },
+      }),
+    );
+
+    expect(result).toEqual({ action: "decline" });
+    expect(frames).toHaveLength(3);
+    const pager = frames[1];
+    assert.ok(pager !== undefined);
+    expect(pager.title).toContain("Message (Page 1 of ");
+    expect(pager.title).toContain("Server: demo");
+    expect(pager.actions).toEqual(["Next page", "Back"]);
+    expect(frames[2]?.actions).toEqual(["Continue", "Review message", "Decline"]);
+  });
+
+  it("returns from Show full details on Escape without cancelling the URL prompt", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const { ui, frames } = createRenderedSelectorUi(["Show full details", undefined, "Open"]);
+    const url = `https://authorize.example.com/callback?${"x".repeat(1450)}`;
+
+    const result = await handleElicitationRequest(
+      {
+        serverName: "payments",
+        ui,
+        allowUrl: true,
+        openBrowser: () => Promise.resolve(),
+      },
+      request({
+        mode: "url",
+        message: "Authorize the payment provider",
+        elicitationId: "payment-escape-16",
+        url,
+      }),
+    );
+
+    expect(result).toEqual({ action: "accept" });
+    expect(frames).toHaveLength(3);
+    const pager = frames[1];
+    assert.ok(pager !== undefined);
+    expect(pager.title).toContain("Full details (Page 1 of ");
+    expect(pager.title).toContain("Server: payments");
+    expect(pager.title).toContain("Host: authorize.example.com");
+    expect(pager.title).toContain("Full URL:");
+    expect(pager.actions).toEqual(["Next page", "Back"]);
+    expect(frames[2]?.actions).toEqual(["Open", "Show full details", "Decline"]);
+  });
+
+  it("cancels a nested detail pager only when the signal is aborted", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 14 }));
+    const controller = new AbortController();
+    const scripted = createElicitationUi(["Continue", "Review fields", "Submit"], ["value"]);
+    const select: ElicitationUIContext["select"] = async (title, options, dialogOptions) => {
+      if (title.includes("Review fields (Page")) {
+        controller.abort();
+        return;
+      }
+      return scripted.select(title, options, dialogOptions);
+    };
+    const ui: ElicitationUIContext = {
+      select,
+      input: scripted.input,
+      notify: scripted.notify,
+    };
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: false, signal: controller.signal },
+      request({
+        mode: "form",
+        message: "Enter the deployment note",
+        requestedSchema: {
+          type: "object",
+          properties: { note: { type: "string", title: "Deployment note" } },
+          required: ["note"],
+        },
+      }),
+    );
+
+    expect(result).toEqual({ action: "cancel" });
   });
 
   it("paginates multiline browser-launch failures and keeps retry controls available", async () => {

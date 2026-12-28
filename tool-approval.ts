@@ -124,7 +124,7 @@ async function inspectApprovalArgs(
       `All arguments${pageCount > 1 ? ` (page ${pageIndex + 1}/${pageCount})` : ""}:`,
     ],
     compactHeaderLines: (pageIndex, pageCount) => [
-      `All arguments (page ${pageIndex + 1}/${pageCount}):`,
+      `${title} - All arguments (page ${pageIndex + 1}/${pageCount}):`,
     ],
     actions: pagerDialogActions,
   });
@@ -202,6 +202,7 @@ async function promptToolApproval(input: {
     return { ok: false, reason: "approval_required_headless" };
   }
   const title = `MCP: ${sanitizeTerminalText(serverName)} wants to run ${sanitizeTerminalText(toolMeta.originalName)}`;
+  const compactTitle = `MCP: ${sanitizeTerminalText(serverName)} / ${sanitizeTerminalText(toolMeta.originalName)}`;
   const headerLines = [title, "", "Arguments:"];
   const rows = await wrapDialogText(JSON.stringify(approvalPreviewArgs(toolMeta, args), null, 2));
   ownedSignal?.throwIfAborted();
@@ -221,7 +222,7 @@ async function promptToolApproval(input: {
   let selectTitle =
     previewLines.length === 0 ? title : `${title}\n\nArguments:\n${previewLines.join("\n")}`;
   if (!(await dialogFits(selectTitle, actions))) {
-    selectTitle = "MCP tool approval";
+    selectTitle = compactTitle;
   }
   while (true) {
     const decision = await abortable(
