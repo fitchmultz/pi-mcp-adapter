@@ -173,30 +173,16 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 run_owned() {
-  "$@" &
-  child_pid=$!
-  child_leader_reaped=0
-  local pgid="$child_pid"
-  local status=0
-  wait "$pgid" || status=$?
-  child_leader_reaped=1
-  local live_rc=0
-  group_has_live_process "$pgid" || live_rc=$?
-  if [[ "$live_rc" -eq 0 ]]; then
-    if ! drain_process_group "$pgid" 100 1; then
-      return 1
-    fi
-  elif [[ "$live_rc" -ne 1 ]]; then
-    drain_incomplete=1
-    return 1
+  local redirect_fd3=0
+  if [[ "${1:-}" == "--fd3" ]]; then
+    redirect_fd3=1
+    shift
   fi
-  child_pid=""
-  child_leader_reaped=0
-  return "$status"
-}
-
-run_owned_stream() {
-  "$@" >&3 2>&3 &
+  if [[ "$redirect_fd3" -eq 1 ]]; then
+    "$@" >&3 2>&3 &
+  else
+    "$@" &
+  fi
   child_pid=$!
   child_leader_reaped=0
   local pgid="$child_pid"
@@ -250,7 +236,7 @@ if [[ -n "$focused_scenario" ]]; then
   exec 3>"$stream_fifo"
   stream_fd_open=1
   set +e
-  run_owned_stream "${CONFORMANCE[@]}" client \
+  run_owned --fd3 "${CONFORMANCE[@]}" client \
     --command "$DRIVER" \
     --timeout "$TIMEOUT" \
     --output-dir "$RESULTS_DIR" \
