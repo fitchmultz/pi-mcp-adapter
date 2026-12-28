@@ -200,8 +200,10 @@ function sameContext(ctx: ExtensionContext, resolved: PrintDeferredState): boole
 }
 
 function metadataCacheEnabled(ctx: ExtensionContext): boolean {
-  // Check the adapter directory so cold print staging does not probe the cache file.
-  return ctx.isProjectTrusted() || !isPathInsideProject(getAdapterPath(), ctx.cwd);
+  return (
+    ctx.isProjectTrusted() ||
+    !isPathInsideProject(getAdapterPath("mcp-cache.json"), ctx.cwd, { readTarget: false })
+  );
 }
 
 function canKeepFrozenPrompt(

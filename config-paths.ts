@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { join as joinPosix } from "node:path/posix";
 import { getAdapterPath, getAgentPath } from "./agent-dir.ts";
 import type { ImportKind } from "./config-types.ts";
@@ -184,7 +184,16 @@ function resolveCanonicalPath(resolvedPath: string): string {
   }
 }
 
-export function isPathInsideProject(path: string, cwd: string): boolean {
+function canonicalPathWithoutTargetRead(path: string): string {
+  const resolvedPath = resolve(path);
+  return resolve(canonicalPath(dirname(resolvedPath)), basename(resolvedPath));
+}
+
+export function isPathInsideProject(
+  path: string,
+  cwd: string,
+  options?: { readonly readTarget?: boolean },
+): boolean {
   const projectRoots = findProjectRoots(cwd);
   const roots = projectRoots.length > 0 ? projectRoots : fallbackProjectRoots(cwd);
   const contains = (root: string, candidate: string): boolean => {
@@ -194,9 +203,10 @@ export function isPathInsideProject(path: string, cwd: string): boolean {
       (pathFromRoot !== ".." && !pathFromRoot.startsWith(`..${sep}`) && !isAbsolute(pathFromRoot))
     );
   };
+  const target =
+    options?.readTarget === false ? canonicalPathWithoutTargetRead(path) : canonicalPath(path);
   return roots.some(
-    (root) =>
-      contains(resolve(root), resolve(path)) || contains(canonicalPath(root), canonicalPath(path)),
+    (root) => contains(resolve(root), resolve(path)) || contains(canonicalPath(root), target),
   );
 }
 
