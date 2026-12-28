@@ -66,38 +66,10 @@ export function bindDialogSignal(
     input: (title, placeholder, options) => ui.input(title, placeholder, dialogOptions(options)),
     notify: (message, type) => ui.notify(message, type),
   };
-  const editor = ui.editor?.bind(ui);
-  if (editor !== undefined) {
-    bound.editor = (title, prefill) => bindDialogEditor(editor, signal, title, prefill);
-  }
   if (ui.custom !== undefined) {
     bound.custom = ui.custom.bind(ui);
   }
   return bound;
-}
-
-function bindDialogEditor(
-  editor: NonNullable<ElicitationUIContext["editor"]>,
-  signal: AbortSignal,
-  title: string,
-  prefill: string | undefined,
-): Promise<string | undefined> {
-  if (signal.aborted) {
-    return Promise.resolve(undefined);
-  }
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<undefined>((resolve) => {
-    onAbort = () => {
-      onAbort = undefined;
-      resolve(undefined);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  return Promise.race([editor(title, prefill), aborted]).finally(() => {
-    if (onAbort !== undefined) {
-      signal.removeEventListener("abort", onAbort);
-    }
-  });
 }
 
 export async function collectValidField(
@@ -411,7 +383,8 @@ async function collectText(
         ? { cancelled: true }
         : { cancelled: false, value: customResult.value };
     }
-    if (ui.editor !== undefined) {
+    // The host editor has no cancellation signal, so only offer it when the handler is not cancellable.
+    if (signal === undefined && ui.editor !== undefined) {
       const entered = await ui.editor(title, prefill);
       return entered === undefined ? { cancelled: true } : { cancelled: false, value: entered };
     }

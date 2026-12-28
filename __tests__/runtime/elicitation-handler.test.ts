@@ -77,14 +77,20 @@ describe("MCP elicitation", () => {
     expect(result).toEqual({ action: "accept", content: { name: "New" } });
   });
 
-  it.each(["custom", "editor", "custom without signal"])(
+  it.each([
+    ["prefilled custom TUI", true, true, "custom", undefined],
+    ["prefilled custom TUI without signal", false, true, "custom", undefined],
+    ["editor fallback without signal", false, false, "editor", undefined],
+    ["signal-bound input fallback", true, false, "none", "a"],
+  ] as const)(
     "prefills rejected input in the %s dialog",
-    async (mode) => {
+    async (_label, hasSignal, withCustom, usedDialog, retryPlaceholder) => {
       const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
       initTheme("dark");
       const host = await createPanelHost();
       onTestFinished(host.dispose);
-      const ui = createElicitationUi(["Continue", "Submit"], ["a"]);
+      const controller = new AbortController();
+      const ui = createElicitationUi(["Continue", "Submit"], ["a", "ab"]);
       const editor = vi.fn<NonNullable<ElicitationUIContext["editor"]>>(
         async (_title, prefill) => `${prefill ?? ""}b`,
       );
@@ -92,14 +98,14 @@ describe("MCP elicitation", () => {
       const dialogs = {
         ...ui,
         editor,
-        ...(mode === "editor" ? {} : { custom: host.context.ui.custom }),
+        ...(withCustom ? { custom: host.context.ui.custom } : {}),
       };
       const pending = handleElicitationRequest(
         {
           serverName: "demo",
           ui: dialogs,
           allowUrl: false,
-          ...(mode === "custom without signal" ? {} : { signal: new AbortController().signal }),
+          ...(hasSignal ? { signal: controller.signal } : {}),
         },
         request({
           message: "Name",
@@ -110,7 +116,7 @@ describe("MCP elicitation", () => {
           },
         }),
       );
-      if (mode !== "editor") {
+      if (usedDialog === "custom") {
         await vi.waitFor(() => {
           if (!host.component()) {
             throw new Error("Input did not open");
@@ -120,12 +126,22 @@ describe("MCP elicitation", () => {
         host.input("\r");
       }
       expect(await pending).toEqual({ action: "accept", content: { raw_key: "ab" } });
-      expect(editor).toHaveBeenCalledTimes(mode === "editor" ? 1 : 0);
-      expect((mode === "editor" ? editor : custom).mock.contexts[0]).toBe(dialogs);
       expect(ui.notify).toHaveBeenCalledWith(
         expect.stringContaining("Team name is shorter"),
         "error",
       );
+      expect(editor).toHaveBeenCalledTimes(usedDialog === "editor" ? 1 : 0);
+      expect(custom).toHaveBeenCalledTimes(usedDialog === "custom" ? 1 : 0);
+      const dialogContexts = {
+        custom: custom.mock.contexts,
+        editor: editor.mock.contexts,
+        none: undefined,
+      }[usedDialog];
+      expect(dialogContexts?.[0]).toBe(usedDialog === "none" ? undefined : dialogs);
+      const lastInput = ui.input.mock.calls.at(-1);
+      const expectedInput = ["Team name (required, min 2 chars)", retryPlaceholder];
+      expect(lastInput?.slice(0, 2)).toEqual(expectedInput);
+      expect(lastInput?.[2]).toEqual(hasSignal ? { signal: controller.signal } : undefined);
     },
   );
 
