@@ -510,6 +510,7 @@ export default defineFacet((host) => {
         }
         bridges.changed = changed;
         status.setReload(async () => {
+          reconcileError = undefined;
           changed();
           // A superseding placement or configuration change replaces `work` with
           // another pass while the first is running; wait for the latest accepted one.
@@ -518,8 +519,10 @@ export default defineFacet((host) => {
             awaited = work;
             await awaited;
           } while (awaited !== work);
-          if (reconcileError !== undefined) {
-            throw reconcileError;
+          // The reset above narrows the mutable error in this closure; widen before checking it.
+          const failure: unknown = reconcileError;
+          if (failure instanceof Error) {
+            throw failure;
           }
         });
         changed();
