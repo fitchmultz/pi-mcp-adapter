@@ -200,10 +200,7 @@ function sameContext(ctx: ExtensionContext, resolved: PrintDeferredState): boole
 }
 
 function metadataCacheEnabled(ctx: ExtensionContext): boolean {
-  return (
-    ctx.isProjectTrusted() ||
-    !isPathInsideProject(getAdapterPath("mcp-cache.json"), ctx.cwd, { readTarget: false })
-  );
+  return ctx.isProjectTrusted() || !isPathInsideProject(getAdapterPath("mcp-cache.json"), ctx.cwd);
 }
 
 function canKeepFrozenPrompt(
@@ -313,7 +310,9 @@ export class PrintDeferredController {
       ctx,
       cwd: ctx.cwd,
       trusted: ctx.isProjectTrusted(),
-      cacheEnabled: metadataCacheEnabled(ctx),
+      get cacheEnabled() {
+        return metadataCacheEnabled(ctx);
+      },
       resolved,
       generation,
       needs: printDiscovererNeeds(resolved.config),
