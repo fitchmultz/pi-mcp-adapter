@@ -108,10 +108,10 @@ describe("remote durable configuration isolation and diagnostics", () => {
     return { adapter, env, files, home, agentDir, sources };
   }
 
-  async function writeWorkerConfig(agentDir: string, mcpServers: object) {
+  async function writeWorkerConfig(agentDir: string, mcpServers: object, imports?: string[]) {
     const dir = join(agentDir, "fitch-mcp-adapter");
     await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, "mcp.json"), JSON.stringify({ mcpServers }));
+    await writeFile(join(dir, "mcp.json"), JSON.stringify({ mcpServers, imports }));
   }
 
   it("replaces only the worker adapter layer, below projects, and falls back when removed", async () => {
@@ -196,27 +196,40 @@ describe("remote durable configuration isolation and diagnostics", () => {
     expect(adapter.serverInfo("worker")).toBeUndefined();
   });
 
-  it("checks target imports against worker-owned command secrets", async () => {
-    const { adapter, files, agentDir } = await remoteAdapter();
-    const shared = {
-      url: "https://shared.example/mcp",
-      lifecycle: "lazy",
-      bearerToken: "!echo local",
-    };
-    await writeWorkerConfig(agentDir, { shared });
-    const remoteCursor = "/home/remote/.cursor/mcp.json";
-    files.set(adapterPath, JSON.stringify({ imports: ["cursor"], mcpServers: {} }));
-    files.set(remoteCursor, JSON.stringify({ mcpServers: { shared } }));
-    await adapter.start();
-    expect(adapter.serverInfo("shared")?.authTarget).toBe(shared.url);
-    files.set(
-      remoteCursor,
-      JSON.stringify({ mcpServers: { shared: { ...shared, bearerToken: "!echo remote" } } }),
-    );
-    await expect(adapter.reconcile({})).rejects.toThrow(
-      `Remote MCP config "${adapterPath}" server "shared"`,
-    );
-  });
+  it.each(["direct", "imported"])(
+    "checks target imports against %s worker-owned command secrets",
+    async (source) => {
+      const { adapter, files, home, agentDir } = await remoteAdapter();
+      const shared = {
+        url: "https://shared.example/mcp",
+        lifecycle: "lazy",
+        bearerToken: "!echo local",
+      };
+      const remoteCursor = "/home/remote/.cursor/mcp.json";
+      const adapterConfig = JSON.stringify({ imports: ["cursor"], mcpServers: {} });
+      if (source === "imported") {
+        await writeWorkerConfig(agentDir, {}, ["cursor"]);
+        await mkdir(join(home, ".cursor"), { recursive: true });
+        await writeFile(
+          join(home, ".cursor", "mcp.json"),
+          JSON.stringify({ mcpServers: { shared } }),
+        );
+      } else {
+        await writeWorkerConfig(agentDir, { shared });
+      }
+      files.set(adapterPath, adapterConfig);
+      files.set(remoteCursor, JSON.stringify({ mcpServers: { shared } }));
+      await adapter.start();
+      expect(adapter.serverInfo("shared")?.authTarget).toBe(shared.url);
+      files.set(
+        remoteCursor,
+        JSON.stringify({ mcpServers: { shared: { ...shared, bearerToken: "!echo remote" } } }),
+      );
+      await expect(adapter.reconcile({})).rejects.toThrow(
+        `Remote MCP config "${adapterPath}" server "shared"`,
+      );
+    },
+  );
 
   it("does not fall back on an unreadable target adapter file", async () => {
     await createIsolatedHome();
@@ -439,6 +452,26 @@ describe("remote durable configuration isolation and diagnostics", () => {
       expectedField: "bearerTokenEnv",
     },
     {
+      label: "socket path interpolation",
+      server: { socket: "/tmp/${WORKER_SECRET}.sock" },
+      expectedField: "socket",
+    },
+    {
+      label: "nested OAuth claim array interpolation",
+      server: {
+        url: "https://api.example.com/mcp",
+        oauth: {
+          clientId: "example",
+          privateKeyJwt: {
+            algorithm: "RS256",
+            privateKey: "fixture",
+            claims: { groups: ["static", "${WORKER_SECRET}"] },
+          },
+        },
+      },
+      expectedField: "oauth.privateKeyJwt.claims.groups.1",
+    },
+    {
       label: "oauth clientSecret command secret",
       server: {
         url: "https://api.example.com/mcp",
@@ -463,7 +496,7 @@ describe("remote durable configuration isolation and diagnostics", () => {
       activeAdapters.push(adapter);
 
       await expect(adapter.start(BACKGROUND_CONTEXT)).rejects.toThrow(
-        new RegExp(`${remotePath}.*bad.*${expectedField.replace(".", "\\.")}`),
+        new RegExp(`${remotePath}.*bad.*${expectedField.replaceAll(".", "\\.")}`),
       );
       expect(adapter.status().servers).toEqual([]);
     },

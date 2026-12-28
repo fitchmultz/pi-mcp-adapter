@@ -11,7 +11,7 @@ import {
   loadMcpConfig,
   loadMcpConfigWithBase,
 } from "./config.ts";
-import { mergeConfigs } from "./config-merge.ts";
+import { expandImports, mergeConfigs } from "./config-merge.ts";
 import { mergeConfigLayers } from "./config-snapshot.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
@@ -446,10 +446,13 @@ async function loadRemote(input: {
   }
 
   function mergeLayer(
-    layer: { filePath: string; config: McpConfig },
+    layer: { filePath: string; config: McpConfig } | undefined,
     global: boolean,
-    workerAdapter?: McpConfig | null,
+    workerAdapter?: McpConfig,
   ): void {
+    if (!layer) {
+      return;
+    }
     const { config, filePath } = layer;
     for (const [name, definition] of Object.entries(config.mcpServers)) {
       provenance.set(name, filePath);
@@ -470,10 +473,7 @@ async function loadRemote(input: {
 
   const readGlobals = options.configPath === undefined && includeNativePi;
   if (readGlobals) {
-    const machine = await readLayer("~/.config/pi/mcp.json");
-    if (machine) {
-      mergeLayer(machine, true);
-    }
+    mergeLayer(await readLayer("~/.config/pi/mcp.json"), true);
   }
   // Roam supplies a machine reader even for the worker's own NodeExecutionEnv.
   const adapterLayer =
@@ -495,7 +495,10 @@ async function loadRemote(input: {
     const path = getPiGlobalConfigPath();
     const { config } = worker.cache.readValidated(path, `MCP config from ${path}`);
     adapterLayer.config = await expandRemoteImports(adapterLayer.config, cwd, readFile);
-    mergeLayer(adapterLayer, true, config);
+    const workerAdapter = config
+      ? expandImports(config, cwd, false, (kind) => worker.cache.readImport(kind))
+      : undefined;
+    mergeLayer(adapterLayer, true, workerAdapter);
   }
   if (trusted && options.configPath === undefined) {
     const projectFiles = [
@@ -504,10 +507,7 @@ async function loadRemote(input: {
       [cwd, ".pi", "fitch-mcp-adapter", "mcp.json"],
     ];
     for (const parts of projectFiles) {
-      const project = await readLayer(parts);
-      if (project) {
-        mergeLayer(project, false);
-      }
+      mergeLayer(await readLayer(parts), false);
     }
   }
   const filtered = filterManagedConfig(

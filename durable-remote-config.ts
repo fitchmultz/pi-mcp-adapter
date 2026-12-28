@@ -4,6 +4,7 @@ import { expandImports } from "./config-merge.ts";
 import { importPaths } from "./config-paths.ts";
 import type { ImportKind, McpConfig, NativeToolExposure, ServerEntry } from "./config-types.ts";
 import { isConfigObject } from "./config-validation.ts";
+import { asObjectRecord } from "./mcp-output-values.ts";
 import { isCommandSecret } from "./utils.ts";
 
 export interface RemoteServerSourceLayer {
@@ -60,11 +61,13 @@ function findMatchingOAuthSecretField(
       ? prefix
       : undefined;
   }
-  if (!isConfigObject(remoteValue) || !isConfigObject(finalValue)) {
+  const remote = asObjectRecord(remoteValue);
+  const final = asObjectRecord(finalValue);
+  if (!remote || !final) {
     return undefined;
   }
-  for (const [key, value] of Object.entries(remoteValue)) {
-    const found = findMatchingOAuthSecretField(value, finalValue[key], `${prefix}.${key}`);
+  for (const [key, value] of Object.entries(remote)) {
+    const found = findMatchingOAuthSecretField(value, final[key], `${prefix}.${key}`);
     if (found !== undefined) {
       return found;
     }
@@ -99,7 +102,7 @@ function findInheritedRemoteSecretField(
   ) {
     return "bearerTokenEnv";
   }
-  for (const field of ["bearerToken", "url", "cwd", "command"] as const) {
+  for (const field of ["bearerToken", "url", "cwd", "command", "socket"] as const) {
     if (isWorkerEvaluatedSecretExpr(remoteDef[field]) && finalDef[field] === remoteDef[field]) {
       return field;
     }
