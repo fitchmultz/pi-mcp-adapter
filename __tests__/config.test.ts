@@ -27,10 +27,16 @@ describe("config discovery", () => {
   const originalHome = process.env.HOME;
   const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
   const originalCwd = process.cwd();
+  const originalIsolatedEnv = new Map<string, string | undefined>();
+  const isolatedEnvNames = ["XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] as const;
 
   beforeEach(() => {
     // Each case supplies its own HOME; do not retain a runner's unrelated agentDir.
     delete process.env.PI_CODING_AGENT_DIR;
+    for (const name of isolatedEnvNames) {
+      originalIsolatedEnv.set(name, process.env[name]);
+      delete process.env[name];
+    }
     vi.resetModules();
   });
 
@@ -45,6 +51,15 @@ describe("config discovery", () => {
     } else {
       process.env.PI_CODING_AGENT_DIR = originalAgentDir;
     }
+    for (const name of isolatedEnvNames) {
+      const previous = originalIsolatedEnv.get(name);
+      if (previous === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = previous;
+      }
+    }
+    originalIsolatedEnv.clear();
     process.chdir(originalCwd);
   });
 

@@ -9,6 +9,24 @@ function writeJson(filePath: string, value: unknown): void {
   writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }
 
+function isolatedEnv(
+  home: string,
+  agentDir: string,
+  extra: NodeJS.ProcessEnv = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    PI_CODING_AGENT_DIR: agentDir,
+    ...extra,
+  };
+  delete env.XDG_CONFIG_HOME;
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.CODEX_HOME;
+  return env;
+}
+
 describe("CLI init discovery", () => {
   const tempRoots: string[] = [];
 
@@ -26,7 +44,7 @@ describe("CLI init discovery", () => {
 
     const result = spawnSync(process.execPath, [resolve("cli.js"), "init", flag], {
       cwd: home,
-      env: { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir },
+      env: isolatedEnv(home, agentDir),
       encoding: "utf8",
     });
 
@@ -70,13 +88,7 @@ describe("CLI init discovery", () => {
 
     const result = spawnSync(process.execPath, [resolve("cli.js"), "init", "--dry-run"], {
       cwd: nestedCwd,
-      env: {
-        ...process.env,
-        HOME: home,
-        USERPROFILE: home,
-        APPDATA: join(home, "AppData", "Roaming"),
-        PI_CODING_AGENT_DIR: agentDir,
-      },
+      env: isolatedEnv(home, agentDir, { APPDATA: join(home, "AppData", "Roaming") }),
       encoding: "utf8",
     });
 

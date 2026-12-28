@@ -47,16 +47,16 @@ export class ManagedClient extends Client {
     }
   }
 
+  get backgroundSignal(): AbortSignal {
+    return this.backgroundAbort.signal;
+  }
+
   private listOptions(
     options: CacheableRequestOptions | undefined,
   ): CacheableRequestOptions | undefined {
     const defaults = this.defaultRequestOptions?.();
     const timeout = options?.timeout ?? defaults?.timeout;
-    const signal = combineAbortSignals(
-      defaults?.signal,
-      options?.signal,
-      options?.cacheMode === "refresh" ? this.backgroundAbort.signal : undefined,
-    );
+    const signal = combineAbortSignals(defaults?.signal, options?.signal);
     if (!defaults && !options && !signal) {
       return undefined;
     }

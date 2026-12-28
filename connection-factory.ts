@@ -541,6 +541,7 @@ class ConnectionSetup {
       status,
       oauthProvider: this.oauthProvider,
       cancelBackgroundOperations: () => this.client.abortBackground(),
+      backgroundSignal: this.client.backgroundSignal,
       ...(isStdio ? { getStderrTail: () => this.stderr.getTail() } : {}),
     };
     if (isStdio) {

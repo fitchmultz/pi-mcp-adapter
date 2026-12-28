@@ -57,6 +57,8 @@ export interface ServerConnection {
   getStderrTail?: () => string;
   /** Cancels background catalog refreshes owned by this connection. */
   cancelBackgroundOperations?: () => void;
+  /** Aborts adapter-owned background catalog refreshes when this connection retires. */
+  backgroundSignal?: AbortSignal;
 }
 
 export type UiStreamListener = (

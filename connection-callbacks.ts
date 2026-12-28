@@ -519,6 +519,7 @@ export class ConnectionCallbacks {
     const signal = AbortSignal.any([
       AbortSignal.timeout(2_000),
       ...(this.lifecycle.runtimeSignal ? [this.lifecycle.runtimeSignal] : []),
+      ...(connection.backgroundSignal ? [connection.backgroundSignal] : []),
     ]);
     this.lifecycle.incrementInFlight(connection);
     try {
@@ -827,9 +828,9 @@ export class ConnectionCallbacks {
     readonly isMethodNotFound: (error: unknown) => boolean;
   }): Promise<void> {
     const { serverName, client, connection, generation, isMethodNotFound } = input;
-    const ownedSignal = this.lifecycle.runtimeSignal;
+    const signal = combineAbortSignals(this.lifecycle.runtimeSignal, connection.backgroundSignal);
     if (connection.pendingResources === undefined) {
-      const resources = await this.fetchResourcesForRefresh(serverName, client, ownedSignal);
+      const resources = await this.fetchResourcesForRefresh(serverName, client, signal);
       if (resources === undefined) {
         return;
       }
@@ -845,7 +846,7 @@ export class ConnectionCallbacks {
     const templates = await this.fetchTemplatesForListChanged(
       serverName,
       client,
-      ownedSignal,
+      signal,
       isMethodNotFound,
     );
     if (templates !== undefined) {
@@ -901,8 +902,8 @@ export class ConnectionCallbacks {
     connection: ServerConnection,
     generation: number,
   ): Promise<void> {
-    const { client } = connection;
-    const ownedSignal = this.lifecycle.runtimeSignal;
+    const { client, backgroundSignal } = connection;
+    const ownedSignal = combineAbortSignals(this.lifecycle.runtimeSignal, backgroundSignal);
     if (!this.isActiveConnection(serverName, client, connection)) {
       return;
     }
