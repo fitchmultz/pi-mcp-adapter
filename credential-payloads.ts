@@ -98,35 +98,39 @@ function collectStaleChunkRefs(
   previousStale: readonly AuthEntryChunkRef[],
   currentRef: AuthEntryChunkRef | undefined,
 ): AuthEntryChunkRef[] {
-  const stale: AuthEntryChunkRef[] = [];
+  const byDigest = new Map<string, AuthEntryChunkRef>();
   const add = (ref: AuthEntryChunkRef | undefined): void => {
-    if (
-      !ref ||
-      sameChunkRef(ref, currentRef) ||
-      stale.some((existing) => sameChunkRef(existing, ref))
-    ) {
+    if (!ref || ref.chunkDigest === currentRef?.chunkDigest) {
       return;
     }
-    stale.push({ chunkCount: ref.chunkCount, chunkDigest: ref.chunkDigest });
+    const existing = byDigest.get(ref.chunkDigest);
+    if (existing === undefined || ref.chunkCount > existing.chunkCount) {
+      byDigest.set(ref.chunkDigest, { chunkCount: ref.chunkCount, chunkDigest: ref.chunkDigest });
+    }
   };
   for (const ref of previousStale) {
     add(ref);
   }
   add(previousManifest);
-  return stale;
+  return [...byDigest.values()];
 }
 
 async function drainStaleRefsToBudget(
   store: AuthSecretStore,
   account: string,
   previousManifest: AuthEntryChunkManifest | undefined,
+  currentRef: AuthEntryChunkRef | undefined,
   staleRefs: readonly AuthEntryChunkRef[],
 ): Promise<AuthEntryChunkRef[]> {
   const remaining = [...staleRefs];
   let total = totalChunkCount(remaining);
   for (let index = 0; index < remaining.length && total > AUTH_STALE_MAX_TOTAL_CHUNKS;) {
     const candidate = remaining[index];
-    if (!candidate || sameChunkRef(candidate, previousManifest)) {
+    if (
+      !candidate ||
+      candidate.chunkDigest === previousManifest?.chunkDigest ||
+      candidate.chunkDigest === currentRef?.chunkDigest
+    ) {
       index += 1;
       continue;
     }
@@ -409,13 +413,14 @@ export async function writeSecureAuthEntryToStore(
       store,
       account,
       previous.manifest,
+      currentRef,
       collectStaleChunkRefs(previous.manifest, previous.stale, currentRef),
     );
 
     if (chunked && currentRef !== undefined) {
       // A matching manifest may still have missing chunks after interrupted cleanup/removal.
       // Rewrite them, but only roll back chunks that did not already belong to the committed set.
-      wroteChunks = !sameChunkRef(previous.manifest, currentRef);
+      wroteChunks = previous.manifest?.chunkDigest !== currentRef.chunkDigest;
       await writeChunkedPayload(store, account, payload, currentRef);
     }
     staleRecordChanged = await writeStaleBookkeeping(

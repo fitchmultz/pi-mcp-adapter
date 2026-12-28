@@ -1038,4 +1038,62 @@ exec "$@"
     expect(removedDigests.has("0123456789abcde0")).toBe(true);
     expect(records.has(staleAccount)).toBe(false);
   });
+
+  it("protects live chunks by digest when pre-commit draining encounters a colliding stale count", async () => {
+    const account = getAuthEntryAccount({
+      serverName: "digest-overlap",
+      serverUrl: "https://example.com/mcp",
+    });
+    const staleAccount = `${account}.stale`;
+    const livePayload = JSON.stringify({ tokens: { accessToken: "a".repeat(2000) } });
+    const liveDigest = hash("sha256", livePayload, "hex").slice(0, 16);
+    const liveManifest = {
+      __piMcpAdapterOAuthChunked: 1,
+      chunkCount: 2,
+      chunkDigest: liveDigest,
+    };
+    const chunk0 = `${account}.chunk.${liveDigest}.0`;
+    const chunk1 = `${account}.chunk.${liveDigest}.1`;
+    const records = new Map<string, string>([
+      [account, JSON.stringify(liveManifest)],
+      [chunk0, livePayload.slice(0, 1800)],
+      [chunk1, livePayload.slice(1800)],
+      [
+        staleAccount,
+        JSON.stringify({
+          __piMcpAdapterOAuthStaleChunks: 1,
+          staleChunks: [
+            { chunkCount: 1024, chunkDigest: liveDigest },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde1" },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde2" },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde3" },
+          ],
+        }),
+      ],
+    ]);
+    const removedKeys: string[] = [];
+    const store: AuthSecretStore = {
+      read: async (key) => records.get(key),
+      write: async (key, value) => {
+        if (key.includes(".chunk.")) {
+          throw new Error("chunk write failed");
+        }
+        records.set(key, value);
+      },
+      remove: async (key) => {
+        removedKeys.push(key);
+        records.delete(key);
+      },
+    };
+
+    await expect(
+      writeSecureAuthEntryToStore(store, "digest-overlap", account, {
+        tokens: { accessToken: "b".repeat(2000) },
+      }),
+    ).rejects.toThrow(/OS secure credential store/);
+
+    expect(removedKeys.some((key) => key.includes(`.chunk.${liveDigest}.`))).toBe(false);
+    expect(records.get(chunk0)).toBe(livePayload.slice(0, 1800));
+    expect(records.get(chunk1)).toBe(livePayload.slice(1800));
+  });
 });
