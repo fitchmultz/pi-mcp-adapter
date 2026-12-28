@@ -152,7 +152,7 @@ async function openFrozenPrintHost(input: {
     version: 2,
     servers: {
       docs: {
-        configHash: computeServerHash(docs, docs.cwd ?? projectDir),
+        configHash: computeServerHash(docs, projectDir),
         cachedAt: Date.now(),
         instructions: "Server instructions.",
         tools: [

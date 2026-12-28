@@ -233,13 +233,27 @@ async function fitFallbackOptionLabel(
 ): Promise<string> {
   const wrapText = await loadTuiWrapper();
   const width = Math.max(1, columns - 2);
-  const renderedRows = (label: string): number =>
+  const fullRows = (label: string): number =>
     (wrapText ? wrapText(`  ${label}`, width) : wrapPlainText(`  ${label}`, width)).length;
   const normalized = normalizeDialogLine(choice);
-  if (renderedRows(normalized) <= maxRows && !avoid.includes(normalized)) {
+  if (fullRows(normalized) <= maxRows && !avoid.includes(normalized)) {
     return normalized;
   }
-  const characters = Array.from(normalized);
+  const statusPrefix = normalized.startsWith("✓ ") ? "✓ " : "";
+  const body = statusPrefix === "" ? normalized : normalized.slice(statusPrefix.length);
+  const renderedRows = (label: string): number => {
+    const wrapped = wrapText
+      ? wrapText(`  ${statusPrefix}${label}`, width)
+      : wrapPlainText(`  ${statusPrefix}${label}`, width);
+    if (statusPrefix !== "" && wrapped.length > 1 && wrapped[0]?.trim() === "✓") {
+      return maxRows + 1;
+    }
+    return wrapped.length;
+  };
+  const avoidBody = avoid
+    .filter((item) => item.startsWith(statusPrefix))
+    .map((item) => item.slice(statusPrefix.length));
+  const characters = Array.from(body);
   const plainBuild = (kept: number): string => {
     const headCount = Math.round(kept * 0.6);
     const tailCount = kept - headCount;
@@ -250,33 +264,39 @@ async function fitFallbackOptionLabel(
   const plain = chooseAvoidingLabel(
     maxFittingKept(characters.length - 1, (kept) => renderedRows(plainBuild(kept)) <= maxRows),
     plainBuild,
-    avoid,
+    avoidBody,
   );
   const affixes = affixLookup(choice);
   const uniqueStart = Math.min(affixes.prefix, characters.length);
   const suffixBoundary = characters.length - Math.min(affixes.suffix, characters.length);
   const uniqueEnd = Math.max(uniqueStart, suffixBoundary);
   if (uniqueEnd === uniqueStart) {
-    return (
+    return `${statusPrefix}${
       fitAnchorPairOptionLabel(
         characters,
         suffixBoundary,
         uniqueStart,
         renderedRows,
         maxRows,
-        avoid,
+        avoidBody,
       ) ?? plain.label
-    );
+    }`;
   }
   const headCount = Math.round(plain.kept * 0.6);
   const tailCount = plain.kept - headCount;
   if (uniqueEnd <= headCount || uniqueStart >= characters.length - tailCount) {
-    return plain.label;
+    return `${statusPrefix}${plain.label}`;
   }
-  return (
-    fitDistinguishedOptionLabel(characters, uniqueStart, uniqueEnd, renderedRows, maxRows, avoid) ??
-    plain.label
-  );
+  return `${statusPrefix}${
+    fitDistinguishedOptionLabel(
+      characters,
+      uniqueStart,
+      uniqueEnd,
+      renderedRows,
+      maxRows,
+      avoidBody,
+    ) ?? plain.label
+  }`;
 }
 
 function actionRowCounts(

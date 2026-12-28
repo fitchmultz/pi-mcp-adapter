@@ -1862,4 +1862,65 @@ describe("MCP elicitation", () => {
     expect(onUrlAccepted).not.toHaveBeenCalled();
     expect(ui.notify).not.toHaveBeenCalled();
   });
+
+  it("preserves the multiselect checkmark on middle-truncated fallback choices at 80x16", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const prefix = "deployments/platform/very-long-organization-name/".repeat(4);
+    const suffix = "/services/checkout-api/us-east-1/namespace".repeat(4);
+    const production = `${prefix}production${suffix}`;
+    const staging = `${prefix}staging${suffix}`;
+    const checkedLabels: string[] = [];
+    let step = 0;
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      if (!title.startsWith("Targets")) {
+        return actions[0];
+      }
+      const prod = actions.find((action) => action.includes("production"));
+      const stage = actions.find((action) => action.includes("staging"));
+      step += 1;
+      if (step === 1 && prod !== undefined) {
+        return prod;
+      }
+      if (step === 2) {
+        if (prod !== undefined) {
+          checkedLabels.push(prod);
+        }
+        return "Next page";
+      }
+      if (step === 3 && stage !== undefined) {
+        return stage;
+      }
+      if (stage !== undefined) {
+        checkedLabels.push(stage);
+      }
+      return actions.includes("Done") ? "Done" : "Next page";
+    });
+    const formParams: ElicitRequestFormParams = {
+      mode: "form",
+      message: "Select targets",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          targets: {
+            type: "array",
+            title: "Targets",
+            items: { type: "string", enum: [production, staging] },
+          },
+        },
+        required: ["targets"],
+      },
+    };
+    const schema = formParams.requestedSchema.properties.targets;
+    assert.ok(schema !== undefined);
+    const result = await collectValidField(ui, formParams, { name: "targets", schema });
+
+    expect(result).toEqual({ cancelled: false, value: [production, staging] });
+    expect(checkedLabels).toHaveLength(2);
+    expect(checkedLabels[0]?.startsWith("✓ ")).toBe(true);
+    expect(checkedLabels[1]?.startsWith("✓ ")).toBe(true);
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 16);
+    }
+  });
 });

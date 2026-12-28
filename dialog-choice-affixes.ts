@@ -84,10 +84,15 @@ function reverseLabelOrder(
   );
 }
 
+function choiceAffixBody(choice: string): string {
+  const normalized = normalizeDialogLine(choice);
+  return normalized.startsWith("✓ ") ? normalized.slice(2) : normalized;
+}
+
 function computeChoiceAffixes(choices: readonly string[]): Map<string, ChoiceAffixes> {
   const charactersByLabel = new Map<string, readonly string[]>();
   for (const choice of choices) {
-    const label = normalizeDialogLine(choice);
+    const label = choiceAffixBody(choice);
     if (!charactersByLabel.has(label)) {
       charactersByLabel.set(label, Array.from(label));
     }
@@ -120,6 +125,6 @@ export function createChoiceAffixLookup(choices: readonly string[]): ChoiceAffix
   let computed: Map<string, ChoiceAffixes> | undefined;
   return (choice) => {
     computed ??= computeChoiceAffixes(choices);
-    return computed.get(normalizeDialogLine(choice)) ?? { prefix: 0, suffix: 0 };
+    return computed.get(choiceAffixBody(choice)) ?? { prefix: 0, suffix: 0 };
   };
 }
