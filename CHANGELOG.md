@@ -7,8 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.37 - 2026-12-28
+
+<!-- npm-release:unreleased:start -->
+
 - Roam workers now start from Git installs without a build step and use the SSH target's adapter configuration when present. Secret commands remain worker-owned.
 - MCP panels keep your selection during reconnects, configuration edits preserve JSONC comments, and Durable and Roam sessions recover from failed connections without interrupting OAuth sign-in.
+
+<!-- npm-release:unreleased:end -->
+
+- fix: harden SSH cwd safety, OAuth catalog reuse, and MCP lifecycle recovery (#386) ([2d3eacd](https://github.com/fitchmultz/pi-mcp-adapter/commit/2d3eacd09832612489730c7615072de7b4495372))
+
+### What's Changed
+
+- fix: harden SSH cwd safety, OAuth catalog reuse, and MCP lifecycle recovery by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/386
+- chore: migrate to FitchHub standards v1.5 / v6.2 by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/387
+- feat: add pi-durable entrypoint and pi-roam plugin with 6-cell host compatibility by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/388
+- fix: Durable/Roam resource coexistence, remote tilde cwd, and fallback Chord context by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/389
+- fix: start Roam workers from Git and honor SSH target MCP settings by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/391
+- perf: defer print-mode MCP catalog hydration and eliminate lossless cache/schema memory overhead by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/390
+- Restore MCP discovery and calls in Roam SSH sessions by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/392
+- chore(ci): move Node 24 runners and support docs to Node 26 by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/394
+- Fix Roam active-session MCP startup status by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/393
+- fix: dispatch print MCP prompts via native input transform and reconcile deferred print context by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/395
+- Fix MCP adapter reliability, OAuth, Durable, Roam, UI, and TUI audit findings by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/396
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.36...v9.0.37
 
 ## 9.0.36 - 2026-12-27
 

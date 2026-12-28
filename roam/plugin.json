@@ -1,6 +1,6 @@
 {
   "name": "fitchmultz.mcpadapter",
-  "version": "9.0.36",
+  "version": "9.0.37",
   "title": "Fitch MCP Adapter",
   "description": "Token-efficient MCP adapter for the Pi coding agent"
 }
