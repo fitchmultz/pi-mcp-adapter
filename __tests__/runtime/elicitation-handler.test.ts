@@ -986,6 +986,42 @@ describe("MCP elicitation", () => {
     });
   });
 
+  it("falls back to ui.select multiselect when Space, x, and Tab are all bound", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    const host = await createPanelHost({
+      "tui.select.confirm": "space",
+      "tui.select.cancel": "x",
+      "tui.select.down": "tab",
+    });
+    onTestFinished(host.dispose);
+    const scripted = createElicitationUi(["alpha", "Done"]);
+    const formParams: ElicitRequestFormParams = {
+      mode: "form",
+      message: "Choose tags",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          tags: {
+            type: "array",
+            title: "Tags",
+            items: { type: "string", enum: ["alpha", "beta"] },
+          },
+        },
+        required: ["tags"],
+      },
+    };
+    const schema = formParams.requestedSchema.properties.tags;
+    assert.ok(schema !== undefined);
+    const result = await collectValidField(customUi(host, scripted), formParams, {
+      name: "tags",
+      schema,
+    });
+    expect(result).toEqual({ cancelled: false, value: ["alpha"] });
+    expect(scripted.select).toHaveBeenCalledTimes(2);
+    expect(scripted.select.mock.calls[0]?.[1]).toEqual(["Done", "alpha", "beta"]);
+    expect(scripted.select.mock.calls[1]?.[1]).toEqual(["Done", "✓ alpha", "beta"]);
+  });
+
   it("keeps unique multiselect labels in the plain ui.select fallback including pre-checked labels", async () => {
     const { collectValidField } = await import("../../elicitation-form-dialog.ts");
     const ui = createElicitationUi(["Production", "Done"]);
@@ -1175,6 +1211,7 @@ describe("MCP elicitation", () => {
     const consent = await waitDialog(host);
     host.input("\r");
     const input = await waitDialog(host, consent);
+    expectBlockedStatus(host, "question", "Name");
     input.dispose?.();
     await expect(pending).resolves.toEqual({ action: "cancel" });
   });

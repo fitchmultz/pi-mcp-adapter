@@ -251,7 +251,7 @@ function footerLines(
   const lines = pack([...hints, ...essential]);
   const packed = lines.length <= max ? lines : pack([...essential, ...hints]);
   return max === 1
-    ? [api.truncateToWidth(packed.join(" "), inner, "…", true)]
+    ? [api.truncateToWidth(packed[0] ?? "", inner, "…", true)]
     : packed.slice(0, max);
 }
 const allocate = (bodyLen: number, optLen: number, available: number) => {
@@ -306,11 +306,22 @@ class DialogPromptComponent implements DialogComponent {
     done: Done;
   };
   private readonly options: readonly { value: string; label: string }[];
+  private readonly titleText: string;
+  private readonly bodyText: string;
+  private readonly sanitizedLabels: readonly string[];
   private readonly selected: Set<string>;
   private readonly onAbort = () => this.finish(undefined);
   private readonly pos = { cursor: 0, body: 0, opt: 0, settled: false };
   private view = { bodyLines: 0, bodyViewport: 0, optView: 1 };
-  private ranges: Range[] = [];
+  private wrapped:
+    | {
+        inner: number;
+        fullTitle: string[];
+        fullBody: string[];
+        lines: string[];
+        ranges: Range[];
+      }
+    | undefined;
   constructor(
     tui: DialogTui,
     api: DialogTuiApi,
@@ -320,14 +331,34 @@ class DialogPromptComponent implements DialogComponent {
     done: Done,
   ) {
     this.core = { tui, api, keybindings, input, multi, done };
+    this.titleText = displayText(input.title);
+    this.bodyText = "body" in input ? displayText(input.body ?? "") : "";
     this.options =
       "actions" in input
         ? input.actions.map((value) => ({ value, label: value }))
         : input.choices.map((choice) => ({ value: choice.value, label: choice.label }));
+    this.sanitizedLabels = this.options.map((option) => sanitizeTerminalText(option.label));
     this.selected = new Set(("initialSelected" in input ? input.initialSelected : undefined) ?? []);
     const initial = "initialIndex" in input ? (input.initialIndex ?? 0) : 0;
     this.pos.cursor = clampMax(initial, Math.max(0, this.options.length - 1));
     input.signal?.addEventListener("abort", this.onAbort, { once: true });
+  }
+  private get ranges(): readonly Range[] {
+    return this.wrapped?.ranges ?? [];
+  }
+  private computeWrapped(inner: number) {
+    const { api, multi } = this.core;
+    const fullTitle = api.wrapTextWithAnsi(this.titleText, inner);
+    const fullBody = this.bodyText === "" ? [] : api.wrapTextWithAnsi(this.bodyText, inner);
+    const optionWidth = max1(inner - (multi ? 4 : 2));
+    const lines: string[] = [];
+    const ranges: Range[] = [];
+    for (const label of this.sanitizedLabels) {
+      const optionLines = api.wrapTextWithAnsi(label, optionWidth);
+      ranges.push({ start: lines.length, end: lines.length + optionLines.length });
+      lines.push(...optionLines);
+    }
+    return { inner, fullTitle, fullBody, lines, ranges };
   }
   handleInput(data: string): void {
     if (this.pos.settled) {
@@ -408,21 +439,16 @@ class DialogPromptComponent implements DialogComponent {
     this.core.tui.requestRender?.();
   }
   render(width: number): string[] {
-    const { api, tui, keybindings, input, multi } = this.core;
+    const { api, tui, keybindings, multi } = this.core;
     const w = max1(Math.floor(width));
     const inner = max1(w - 4);
     const maxRows = max1(Math.floor(tui.terminal?.rows ?? 24));
-    const fullTitle = api.wrapTextWithAnsi(displayText(input.title), inner);
-    const bodyText = "body" in input ? displayText(input.body ?? "") : "";
-    const fullBody = bodyText === "" ? [] : api.wrapTextWithAnsi(bodyText, inner);
-    const optionWidth = max1(inner - (multi ? 4 : 2));
-    const lines: string[] = [];
-    const ranges: Range[] = [];
-    for (const option of this.options) {
-      const wrapped = api.wrapTextWithAnsi(sanitizeTerminalText(option.label), optionWidth);
-      ranges.push({ start: lines.length, end: lines.length + wrapped.length });
-      lines.push(...wrapped);
+    let wrapped = this.wrapped;
+    if (wrapped?.inner !== inner) {
+      wrapped = this.computeWrapped(inner);
+      this.wrapped = wrapped;
     }
+    const { fullTitle, fullBody, lines, ranges } = wrapped;
     const titleRows = Math.min(fullTitle.length, 1 + Number(maxRows >= 12));
     const bodyLines = [...fullTitle.slice(titleRows), ...fullBody];
     const bodyLen = bodyLines.length;
@@ -454,7 +480,6 @@ class DialogPromptComponent implements DialogComponent {
       ({ bodyView, optView } = allocate(bodyLen, optLen, maxRows - 2 - titleRows - footer.length));
     }
     this.view = { bodyLines: bodyLen, bodyViewport: bodyView, optView };
-    this.ranges = ranges;
     this.pos.body = clampMax(this.pos.body, bodyLen - bodyView);
     this.pos.opt = alignOpt(ranges[this.pos.cursor], this.pos.opt, optView, optLen - optView);
     const bodyEnd = Math.min(bodyLen, this.pos.body + bodyView);
@@ -479,7 +504,7 @@ class DialogPromptComponent implements DialogComponent {
     ].slice(0, maxRows);
   }
   invalidate(): void {
-    this.ranges = [];
+    this.wrapped = undefined;
   }
   dispose(): void {
     this.finish(undefined);
@@ -563,6 +588,22 @@ async function runCustomDialog(ui: DialogUI, options: Input, multi: boolean) {
   const opened = { value: false };
   const result = await ui.custom<string | string[] | undefined>(
     (tui, _theme, keybindings, done) => {
+      if (multi && resolveToggleKey(activeKeyLabels(keybindings)) === undefined) {
+        let doneCalled = false;
+        const settle = (): void => {
+          if (doneCalled) {
+            return;
+          }
+          doneCalled = true;
+          done(undefined);
+        };
+        queueMicrotask(settle);
+        return {
+          render: () => [],
+          invalidate: () => undefined,
+          dispose: settle,
+        };
+      }
       opened.value = true;
       return new DialogPromptComponent(tui, api, keybindings, options, multi, done);
     },

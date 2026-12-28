@@ -437,40 +437,43 @@ async function promptPrefilledWithCustom(
     return { supported: false };
   }
   const opened = { value: false };
-  const value = await ui.custom<string | undefined>((tui, _theme, _keybindings, done) => {
-    opened.value = true;
-    let settled = false;
-    const original: { dispose?: () => void } = {};
-    const finish = (result: string | undefined) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
+  const value = await ui.custom<string | undefined>(
+    (tui, _theme, _keybindings, done) => {
+      opened.value = true;
+      let settled = false;
+      const original: { dispose?: () => void } = {};
+      const finish = (result: string | undefined) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (signal !== undefined) {
+          signal.removeEventListener("abort", onAbort);
+        }
+        original.dispose?.();
+        done(result);
+      };
+      const onAbort = () => finish(undefined);
+      const component = new ExtensionInputComponent(
+        title,
+        undefined,
+        (entered) => finish(entered),
+        () => finish(undefined),
+        { tui, initialValue: prefill },
+      );
+      original.dispose = component.dispose.bind(component);
+      component.dispose = () => finish(undefined);
       if (signal !== undefined) {
-        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) {
+          finish(undefined);
+        } else {
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
       }
-      original.dispose?.();
-      done(result);
-    };
-    const onAbort = () => finish(undefined);
-    const component = new ExtensionInputComponent(
-      title,
-      undefined,
-      (entered) => finish(entered),
-      () => finish(undefined),
-      { tui, initialValue: prefill },
-    );
-    original.dispose = component.dispose.bind(component);
-    component.dispose = () => finish(undefined);
-    if (signal !== undefined) {
-      if (signal.aborted) {
-        finish(undefined);
-      } else {
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
-    }
-    return component;
-  });
+      return component;
+    },
+    { blocked: { kind: "question", message: title } },
+  );
   if (!opened.value) {
     return { supported: false };
   }

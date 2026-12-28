@@ -1088,6 +1088,46 @@ describe("custom dialog prompt", () => {
     await expect(pending).resolves.toBe(actions[5]);
   });
 
+  it("reuses wrapped layout across cursor moves at the same width and rewraps on resize", async () => {
+    const restore = setTerminalSize({ columns: 40, rows: 12 });
+    onTestFinished(restore);
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const pending = promptDialogSelect(panel.context.ui, {
+      title: "Pick",
+      body: `Body ${"b".repeat(40)}`,
+      actions: ["alpha", "beta", `gamma-${"y".repeat(60)}`],
+    });
+    await waitPanelComponent(panel);
+    const initial = renderPanel(panel, 40);
+    expectFits(initial, 40, 12);
+    expect(renderPanel(panel, 40)).toEqual(initial);
+    for (const [input, marker] of [
+      ["\x1b[B", "> beta"],
+      ["\x1b[B", "> gamma-"],
+      ["\x1b[A", "> beta"],
+      ["\x1b[A", "> alpha"],
+    ] as const) {
+      panel.input(input);
+      const lines = renderPanel(panel, 40);
+      expectFits(lines, 40, 12);
+      expect(lines.join("\n")).toContain(marker);
+      expect(renderPanel(panel, 40)).toEqual(lines);
+    }
+    expect(renderPanel(panel, 40)).toEqual(initial);
+    const component = panel.component();
+    assert.ok(component);
+    component.invalidate();
+    expect(renderPanel(panel, 40)).toEqual(initial);
+    const narrow = renderPanel(panel, 24);
+    expectFits(narrow, 24, 12);
+    expect(narrow.join("\n")).toContain("gamma-");
+    expect(narrow.join("\n")).not.toContain("…");
+    expect(renderPanel(panel, 40)).toEqual(initial);
+    panel.input("\r");
+    await expect(pending).resolves.toBe("alpha");
+  });
+
   it("uses unused body rows to show all ten choices at 80x24", async () => {
     const restore = setTerminalSize({ columns: 80, rows: 24 });
     onTestFinished(restore);
@@ -1207,7 +1247,7 @@ describe("custom dialog prompt", () => {
 
   it.each([
     { rows: 7, footer: true, ellipsis: false, controls: true },
-    { rows: 6, footer: true, ellipsis: true, controls: true },
+    { rows: 6, footer: true, ellipsis: false, controls: true },
     { rows: 5, footer: false, ellipsis: false, controls: false },
   ])(
     "keeps the active choice and action controls visible at 24x$rows",
@@ -1241,4 +1281,29 @@ describe("custom dialog prompt", () => {
       await expect(pending).resolves.toBeUndefined();
     },
   );
+
+  it("keeps Space Enter Esc intact in the single-row footer at 19x6", async () => {
+    const restore = setTerminalSize({ columns: 19, rows: 6 });
+    onTestFinished(restore);
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const controller = new AbortController();
+    const pending = promptDialogMultiSelect(panel.context.ui, {
+      title: "Pick",
+      body: "b".repeat(80),
+      choices: Array.from({ length: 8 }, (_, index) => ({
+        value: `choice-${index}`,
+        label: `choice-${index} ${"y".repeat(40)}`,
+      })),
+      signal: controller.signal,
+    });
+    await waitPanelComponent(panel);
+    const lines = renderPanel(panel, 19);
+    expectFits(lines, 19, 6);
+    const rendered = lines.join("\n");
+    expect(rendered).toContain("Space Enter Esc");
+    expect(rendered).not.toContain("…");
+    controller.abort();
+    await expect(pending).resolves.toBeUndefined();
+  });
 });
