@@ -148,7 +148,11 @@ function pushNumericOrFieldError(
     const got = typeof value === "number" ? String(value) : typeof value;
     message = `${prefix}field "${field}" must be ${requirement} (got ${got})`;
   } else if (choices !== undefined) {
-    message = `${prefix}field "${field}" must be ${formatChoices(choices)}`;
+    const allowed = formatChoices(choices);
+    message =
+      leaf === "toolExposure"
+        ? `${prefix}field "${field}" must be an object mapping tool names to ${allowed}`
+        : `${prefix}field "${field}" must be ${allowed}`;
   } else {
     message = `${prefix}invalid value for "${field}"`;
   }

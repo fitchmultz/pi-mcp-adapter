@@ -279,7 +279,11 @@ describe("config loading, discovery, diagnostics, and writes", () => {
     expectMessage("oauth.clientRegistration", "invalid", '"auto", "dcr", or "cimd"');
     expectMessage("oauth.privateKeyJwt.algorithm", "invalid", "required");
     expectMessage("oauth.crossAppAccess.idToken", "invalid", "required");
-    expectMessage("toolExposure", "invalid", '"codemode", "deferred", "direct", or "hidden"');
+    expectMessage(
+      "toolExposure",
+      "invalid",
+      'must be an object mapping tool names to "codemode", "deferred", "direct", or "hidden"',
+    );
     expect(JSON.stringify(result.errors)).not.toContain("super-secret-private-key");
   });
 
