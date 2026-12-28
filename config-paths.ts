@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { join as joinPosix } from "node:path/posix";
-import { getAdapterPath, getAgentPath } from "./agent-dir.ts";
+import { getAdapterPath, getAgentPath, getMetadataCachePath } from "./agent-dir.ts";
 import type { ImportKind } from "./config-types.ts";
 import type { ConfigSourceSpec } from "./config-contracts.ts";
 
@@ -202,6 +202,10 @@ export function isPathInsideProject(path: string, cwd: string): boolean {
 
 function fallbackProjectRoots(cwd: string): string[] {
   return isHomePath(cwd) ? [] : [cwd];
+}
+
+export function isMetadataCacheEnabled(cwd: string, trusted: boolean, agentDir?: string): boolean {
+  return trusted || !isPathInsideProject(getMetadataCachePath(agentDir), cwd);
 }
 
 export function isProjectConfigSource(source: ConfigSourceSpec, cwd: string): boolean {

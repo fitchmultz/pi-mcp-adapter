@@ -6,14 +6,13 @@ import type {
   InputEventResult,
   ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { copyServerDefinitionScope, isPathInsideProject } from "./config.ts";
+import { copyServerDefinitionScope, isMetadataCacheEnabled } from "./config.ts";
 import { resolveRawHostConfig, type ResolvedHostConfig } from "./host-config-resolve.ts";
 import { canPreserveFrozenTools, type FrozenToolsSnapshot } from "./host-session.ts";
 import { logger, writeTerminalError } from "./logger.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import {
   bindServerWorkingDirectories,
-  getMetadataCachePath,
   isServerCacheUsable,
   loadMetadataCache,
   type MetadataCache,
@@ -82,9 +81,7 @@ export function stageHostReconcile(input: {
     options: input.options,
     sessionConfig: input.sessionConfig,
   });
-  const cacheEnabled =
-    effectiveCtx.isProjectTrusted() ||
-    !isPathInsideProject(getMetadataCachePath(input.agentDir), cwd);
+  const cacheEnabled = isMetadataCacheEnabled(cwd, effectiveCtx.isProjectTrusted(), input.agentDir);
   const directToolsFrozen = canPreserveFrozenTools(input.directToolsFrozen, input.previous, {
     config: resolved.config,
     configPath: resolved.configPath,

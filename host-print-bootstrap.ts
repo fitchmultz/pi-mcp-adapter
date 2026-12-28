@@ -8,12 +8,11 @@ import type {
   SessionEntry,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import { getAdapterPath } from "./agent-dir.ts";
 import { resolveRawHostConfig, type ResolvedHostConfig } from "./host-config-resolve.ts";
 import { isPiRuntimeActive, withResolvedExecutionCwd } from "./host-contract.ts";
 import { writeTerminalError } from "./logger.ts";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
-import { isPathInsideProject } from "./config-paths.ts";
+import { isMetadataCacheEnabled } from "./config-paths.ts";
 import { isCwdSensitiveStdioServer } from "./stdio-cwd.ts";
 import type { McpServersPromptState } from "./mcp-servers-prompt.ts";
 import {
@@ -198,10 +197,6 @@ function sameContext(ctx: ExtensionContext, resolved: PrintDeferredState): boole
   return ctx.cwd === resolved.cwd && ctx.isProjectTrusted() === resolved.trusted;
 }
 
-function metadataCacheEnabled(cwd: string, trusted: boolean): boolean {
-  return trusted || !isPathInsideProject(getAdapterPath("mcp-cache.json"), cwd);
-}
-
 function serverKeepsFrozenPrompt(
   definition: McpConfig["mcpServers"][string],
   previousDefinition: McpConfig["mcpServers"][string] | undefined,
@@ -229,8 +224,8 @@ function canKeepFrozenPrompt(
   }
   const cacheEligibilityChanged =
     !sameContext(ctx, previous) &&
-    metadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted()) !==
-      metadataCacheEnabled(previous.cwd, previous.trusted);
+    isMetadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted()) !==
+      isMetadataCacheEnabled(previous.cwd, previous.trusted);
   if (
     cacheEligibilityChanged ||
     next.configPath !== previous.resolved.configPath ||

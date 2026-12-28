@@ -677,9 +677,7 @@ async function resolveBootstrapConfig(input: {
         configPath: preResolved.configPath,
       }
     : modules.registeredServers.resolveHostConfig(input);
-  const cacheEnabled =
-    ctx.isProjectTrusted() ||
-    !modules.config.isPathInsideProject(modules.metadataCache.getMetadataCachePath(), ctx.cwd);
+  const cacheEnabled = modules.config.isMetadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted());
   const directToolsFrozen = modules.hostSession.canPreserveFrozenTools(wasFrozen, previous, {
     config: resolved.config,
     configPath: resolved.configPath,
