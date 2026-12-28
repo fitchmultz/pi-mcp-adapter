@@ -140,7 +140,10 @@ function normalizeNativeServerRecord(raw: unknown): unknown {
     normalized.exposure === "codemode-deferred" ? "codemode" : normalized.exposure;
   if (isNativeExposureValue(rawExposure)) {
     const existing = asObjectRecord(normalized.toolExposure);
-    normalized.toolExposure = { "*": rawExposure, ...existing };
+    normalized.toolExposure = {
+      "*": rawExposure,
+      ...(existing && !Array.isArray(existing) ? existing : {}),
+    };
     delete normalized.exposure;
   }
   return normalized;
@@ -161,17 +164,18 @@ export function parseConfigTextStrict(rawText: string, filePath: string): McpCon
     throw new Error(`Invalid MCP config in "${filePath}": MCP config root must be a JSON object`);
   }
   const rawServers = asObjectRecord(rec.mcpServers);
-  const normalizedObj: Record<string, unknown> = rawServers
-    ? {
-        ...rec,
-        mcpServers: Object.fromEntries(
-          Object.entries(rawServers).map(([name, entry]) => [
-            name,
-            normalizeNativeServerRecord(entry),
-          ]),
-        ),
-      }
-    : rec;
+  const normalizedObj: Record<string, unknown> =
+    rawServers && !Array.isArray(rawServers)
+      ? {
+          ...rec,
+          mcpServers: Object.fromEntries(
+            Object.entries(rawServers).map(([name, entry]) => [
+              name,
+              normalizeNativeServerRecord(entry),
+            ]),
+          ),
+        }
+      : rec;
   const { config, errors } = validateConfigWithDiagnostics(normalizedObj, filePath);
   const fatal = errors.filter((entry) => entry.severity === "error");
   if (fatal.length > 0) {

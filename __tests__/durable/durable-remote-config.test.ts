@@ -197,8 +197,14 @@ describe("remote durable configuration isolation and diagnostics", () => {
     );
     expect(adapter.serverInfo("shared")?.authTarget).toBe("https://project.example.com/mcp");
 
-    // Schema-invalid remote config (non-object mcpServers) must also fail loudly without fallback.
+    // Schema-invalid remote config (non-object or array mcpServers) must also fail loudly without fallback.
     files.set(projectPath, JSON.stringify({ mcpServers: "not-an-object" }));
+    await expect(adapter.reconcile({ context: BACKGROUND_CONTEXT })).rejects.toThrow(
+      /Invalid MCP config in "\/srv\/workspace\/\.mcp\.json"/,
+    );
+    expect(adapter.serverInfo("shared")?.authTarget).toBe("https://project.example.com/mcp");
+
+    files.set(projectPath, JSON.stringify({ mcpServers: [] }));
     await expect(adapter.reconcile({ context: BACKGROUND_CONTEXT })).rejects.toThrow(
       /Invalid MCP config in "\/srv\/workspace\/\.mcp\.json"/,
     );
