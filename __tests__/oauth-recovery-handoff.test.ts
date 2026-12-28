@@ -20,8 +20,10 @@ import {
   hasPendingAuth,
   shutdownOAuth,
   getOAuthRequest,
+  recordOAuthChallenge,
   removeAuth,
 } from "../mcp-auth-flow.ts";
+import { recordOAuthDiscovery } from "../mcp-oauth-runtime.ts";
 import { McpServerManager } from "../server-manager.ts";
 import { getOAuthCallbackPort } from "../mcp-oauth-provider.ts";
 import { executeAuthStart, executeAuthComplete } from "../proxy-modes.ts";
@@ -289,6 +291,94 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       "authenticated",
     );
     expect(f.exchanges).toHaveLength(1);
+  });
+
+  it("replaces an in-flight same-URL start when OAuth configuration changes", async () => {
+    const f = await fixture();
+    const definition = (scope: string) => ({
+      ...f.definition,
+      auth: "oauth" as const,
+      oauth: { scope },
+    });
+    f.controls.holdRegistration = true;
+    const first = settled(
+      startAuth(f.name, f.definition.url, definition("read"), { runtime: f.runtime }),
+    );
+    await expect.poll(() => f.controls.registrationHeld).toBe(true);
+    f.controls.holdRegistration = false;
+    const replacement = await startAuth(f.name, f.definition.url, definition("read write"), {
+      runtime: f.runtime,
+    });
+    expect(scopes(new URL(replacement.authorizationUrl).searchParams.get("scope"))).toEqual([
+      "read",
+      "write",
+    ]);
+    expect(await first).toHaveProperty("status", "rejected");
+    f.controls.releaseRegistration();
+    const callback = await f.authorize(replacement.authorizationUrl);
+    expect((await fetch(callback)).status).toBe(200);
+    expect(await completeAuthFromInput(f.name, undefined, { runtime: f.runtime })).toBe(
+      "authenticated",
+    );
+    expect(f.exchanges).toHaveLength(1);
+  });
+
+  it("replaces an in-flight same-URL start when the discovered scope widens", async () => {
+    const f = await fixture();
+    const binding = { serverName: f.name, serverUrl: f.definition.url, runtime: f.runtime };
+    recordOAuthDiscovery(binding, { scope: "read" });
+    f.controls.holdRegistration = true;
+    const first = settled(f.start());
+    await expect.poll(() => f.controls.registrationHeld).toBe(true);
+    recordOAuthDiscovery(binding, { scope: "read write" });
+    f.controls.holdRegistration = false;
+    const replacement = await f.start();
+    expect(scopes(new URL(replacement.authorizationUrl).searchParams.get("scope"))).toEqual([
+      "read",
+      "write",
+    ]);
+    expect(await first).toHaveProperty("status", "rejected");
+    f.controls.releaseRegistration();
+  });
+
+  it("keeps requested scope when an in-flight wider challenge replaces the start", async () => {
+    const f = await fixture();
+    const definition = (scope: string) => ({
+      ...f.definition,
+      auth: "oauth" as const,
+      oauth: { scope },
+    });
+    recordOAuthChallenge(
+      { serverName: f.name, serverUrl: f.definition.url, runtime: f.runtime },
+      new InsufficientScopeError({ requiredScope: "write" }),
+    );
+    const initial = await startAuth(f.name, f.definition.url, definition("read"), {
+      runtime: f.runtime,
+    });
+    expect(scopes(new URL(initial.authorizationUrl).searchParams.get("scope"))).toEqual([
+      "read",
+      "write",
+    ]);
+    f.controls.holdRegistration = true;
+    const inFlight = settled(
+      startAuth(f.name, f.definition.url, definition("read write"), { runtime: f.runtime }),
+    );
+    await expect.poll(() => f.controls.registrationHeld).toBe(true);
+    f.controls.holdRegistration = false;
+    recordOAuthChallenge(
+      { serverName: f.name, serverUrl: f.definition.url, runtime: f.runtime },
+      new InsufficientScopeError({ requiredScope: "admin" }),
+    );
+    const replacement = await startAuth(f.name, f.definition.url, definition("read write"), {
+      runtime: f.runtime,
+    });
+    expect(scopes(new URL(replacement.authorizationUrl).searchParams.get("scope"))).toEqual([
+      "admin",
+      "read",
+      "write",
+    ]);
+    expect(await inFlight).toHaveProperty("status", "rejected");
+    f.controls.releaseRegistration();
   });
 
   it.each(["captured", "pasted"] as const)(

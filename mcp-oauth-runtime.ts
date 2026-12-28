@@ -145,6 +145,8 @@ export type RuntimeState = {
 
 export type PendingAuthStart = {
   serverUrl: string;
+  oauthConfig: McpOAuthConfig;
+  requiredScope: string | undefined;
   controller: AbortController;
   operation: Promise<{ authorizationUrl: string }>;
 };

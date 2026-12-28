@@ -409,7 +409,13 @@ export async function startAuth(
   const config = definition ? extractOAuthConfig(definition) : {};
   const key = getPendingAuthKey(serverName);
   const previous = state.pendingStarts.get(key);
-  if (previous?.serverUrl === serverUrl) {
+  const request = getOAuthRequest(serverName, serverUrl, runtime);
+  const requiredScope = requiredScopeFor(config, request);
+  if (
+    previous?.serverUrl === serverUrl &&
+    isDeepStrictEqual(previous.oauthConfig, config) &&
+    scopeRequirementSatisfied(previous.requiredScope, requiredScope)
+  ) {
     return abortable(previous.operation, options.signal);
   }
   const controller = new AbortController();
@@ -427,26 +433,41 @@ export async function startAuth(
   };
   previous?.controller.abort(new Error("OAuth flow replaced"));
   const operation = startAuthOnce(context, previous);
-  const starting = { serverUrl, controller, operation };
-  state.pendingStarts.set(key, starting);
+  const entry: PendingAuthStart = {
+    serverUrl,
+    oauthConfig: config,
+    requiredScope,
+    controller,
+    operation,
+  };
+  state.pendingStarts.set(key, entry);
   try {
     return await operation;
   } finally {
-    if (state.pendingStarts.get(key) === starting) {
+    if (state.pendingStarts.get(key) === entry) {
       state.pendingStarts.delete(key);
     }
   }
 }
 
-function pendingAuthSatisfiesChallenge(
-  existing: PendingAuth,
-  request: OAuthRequest | undefined,
+function scopeRequirementSatisfied(
+  scope: string | undefined,
+  requiredScope: string | undefined,
 ): boolean {
-  const requiredScope = request?.challenge?.requiredScope ?? request?.discovered?.scope;
   return (
     requiredScope === undefined ||
     requiredScope === "" ||
-    !isStrictScopeSuperset(requiredScope, existing.discovery.scope)
+    !isStrictScopeSuperset(requiredScope, scope)
+  );
+}
+
+function requiredScopeFor(
+  config: McpOAuthConfig,
+  request: OAuthRequest | undefined,
+): string | undefined {
+  return computeScopeUnion(
+    config.scope ?? request?.discovered?.scope,
+    request?.challenge?.requiredScope,
   );
 }
 
@@ -466,11 +487,12 @@ async function startAuthOnce(
   const existing = getRuntimeState(context.runtime).pendingAuths.get(
     getPendingAuthKey(context.serverName),
   );
+  const requiredScope = requiredScopeFor(context.config, request);
   if (
     existing?.serverUrl === context.serverUrl &&
     existing.oauthConfig !== undefined &&
     isDeepStrictEqual(existing.oauthConfig, context.config) &&
-    pendingAuthSatisfiesChallenge(existing, request)
+    scopeRequirementSatisfied(existing.discovery.scope, requiredScope)
   ) {
     return { authorizationUrl: existing.authorizationUrl };
   }
