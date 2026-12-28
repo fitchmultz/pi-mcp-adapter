@@ -1,6 +1,10 @@
 import { hasCwdSafeSshArgs, isAbsoluteLocalPath, isSshBinary } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
-import { connectionFingerprint, isGlobalServerDefinition } from "./config-server-scope.ts";
+import {
+  authBindingFingerprint,
+  connectionFingerprint,
+  isGlobalServerDefinition,
+} from "./config-server-scope.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
 import {
@@ -18,6 +22,7 @@ import {
   notifyStartupFailure,
   registerLifecycle,
   restoreCachedMetadata,
+  type StartupPolicy,
   type StartupRequest,
 } from "./init-startup.ts";
 import { logger } from "./logger.ts";
@@ -89,6 +94,10 @@ function requestPolicyFingerprint(config: McpConfig): Record<string, boolean> {
   };
 }
 
+function authBindingChanged(prev: ServerEntry, next: ServerEntry): boolean {
+  return !isDeepStrictEqual(authBindingFingerprint(prev), authBindingFingerprint(next));
+}
+
 export type ReconcileConnectOutcome =
   | { readonly outcome: "connected"; readonly toolCount: number }
   | { readonly outcome: "needs-auth" }
@@ -141,7 +150,7 @@ class SessionReconciler {
   private readonly serversToConnect: Array<{
     readonly name: string;
     readonly definition: ServerEntry;
-    readonly restore: boolean;
+    readonly policy: StartupPolicy;
   }> = [];
 
   constructor(input: ReconcileSessionInput, cache: MetadataCache | null) {
@@ -291,23 +300,28 @@ class SessionReconciler {
   private applyTransition(transition: ServerTransition, prefixChanged: boolean): void {
     switch (transition.kind) {
       case "remove":
-        this.cleanupRemovedServer(transition.name);
+        this.cleanupRemovedServer(transition.name, true);
         break;
       case "add":
         this.addServer(transition.name, transition.next);
         break;
-      case "reconnect":
-        this.cleanupRemovedServer(transition.name);
+      case "reconnect": {
+        const prev = this.input.previousConfig.mcpServers[transition.name];
+        this.cleanupRemovedServer(
+          transition.name,
+          prev === undefined || authBindingChanged(prev, transition.next),
+        );
         registerLifecycle(this.state, transition.name, transition.next);
         this.restoreCache(transition.name, transition.next);
         if (transition.wasConnected || this.shouldAutoConnect(transition.name, transition.next)) {
           this.serversToConnect.push({
             name: transition.name,
             definition: transition.next,
-            restore: transition.wasConnected,
+            policy: this.connectPolicy(transition.name, transition.wasConnected),
           });
         }
         break;
+      }
       case "update":
         this.updateInPlaceServer(transition.name, transition.prev, transition.next, prefixChanged);
         break;
@@ -329,10 +343,13 @@ class SessionReconciler {
     configureRequests(this.state.manager, ctx, this.state, { clearWhenDisabled: true });
   }
 
-  private cleanupRemovedServer(name: string): void {
+  private cleanupRemovedServer(name: string, cancelPendingOAuth: boolean): void {
     this.state.lifecycle.unregisterServer(name);
     this.clearServerRecords(name);
     this.closeOwnedUiServer(name);
+    if (!cancelPendingOAuth) {
+      return;
+    }
     const previous = this.input.previousConfig.mcpServers[name];
     const serverUrl = previous ? safeResolveServerUrl(previous) : undefined;
     if (serverUrl === undefined) {
@@ -355,7 +372,11 @@ class SessionReconciler {
     registerLifecycle(this.state, name, definition);
     this.restoreCache(name, definition);
     if (this.shouldAutoConnect(name, definition)) {
-      this.serversToConnect.push({ name, definition, restore: false });
+      this.serversToConnect.push({
+        name,
+        definition,
+        policy: this.connectPolicy(name, false),
+      });
     }
   }
 
@@ -389,7 +410,7 @@ class SessionReconciler {
       this.serversToConnect.push({
         name,
         definition: next,
-        restore: this.input.interruptedServers?.get(name) === true,
+        policy: this.connectPolicy(name, this.input.interruptedServers?.get(name) === true),
       });
     }
   }
@@ -411,6 +432,13 @@ class SessionReconciler {
 
   private shouldAutoConnect(name: string, definition: ServerEntry): boolean {
     return startsAtBoot(definition) || this.missingDirectTools.has(name);
+  }
+
+  private connectPolicy(name: string, restore: boolean): StartupPolicy {
+    if (restore) {
+      return "restore";
+    }
+    return this.missingDirectTools.has(name) ? "pin" : "boot";
   }
 
   private restoreCache(name: string, definition: ServerEntry): void {
@@ -478,30 +506,22 @@ class SessionReconciler {
       return;
     }
     const signal = this.input.owner.signal;
-    const tasks: Array<{ request: StartupRequest; restore: boolean }> = this.serversToConnect.map(
-      ({ name, definition, restore }) => ({
-        request: {
-          name,
-          definition,
-          closeGeneration: this.state.manager.getCloseGeneration(name),
-          policy: startsAtBoot(definition) ? "boot" : "lazy-pin",
-        },
-        restore,
-      }),
-    );
+    const tasks: StartupRequest[] = this.serversToConnect.map(({ name, definition, policy }) => ({
+      name,
+      definition,
+      closeGeneration: this.state.manager.getCloseGeneration(name),
+      policy,
+    }));
     const recordConnectFailure = (name: string, message: string) => {
       recordFailure(this.state, name, message);
       if (name !== this.input.toggledServer) {
         notifyStartupFailure(this.state, name, message);
       }
     };
-    await parallelLimit(tasks, MAX_CONCURRENT_SERVER_CONNECTS, async ({ request, restore }) => {
+    await parallelLimit(tasks, MAX_CONCURRENT_SERVER_CONNECTS, async (request) => {
       const { name } = request;
       const queuedDefinition = currentStartupDefinition(this.state, request);
-      if (
-        !queuedDefinition ||
-        (!restore && !startsAtBoot(queuedDefinition) && !this.hasMissingDirectToolPin(name))
-      ) {
+      if (!queuedDefinition) {
         return;
       }
       try {
@@ -546,17 +566,6 @@ class SessionReconciler {
     if (updates.entries.size > 0) {
       await updates.saveAsync(this.state);
     }
-  }
-
-  private hasMissingDirectToolPin(name: string): boolean {
-    if (this.input.envRaw === "__none__") {
-      return false;
-    }
-    return getMissingConfiguredDirectToolServers(
-      this.state.config,
-      this.cache,
-      this.input.envDirectToolOverride,
-    ).includes(name);
   }
 
   private refreshFooter(): void {

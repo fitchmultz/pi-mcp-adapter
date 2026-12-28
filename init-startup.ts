@@ -111,11 +111,13 @@ type StartupResult = {
   nonRetryable?: true;
 };
 
+export type StartupPolicy = "boot" | "pin" | "restore";
+
 export type StartupRequest = {
   readonly name: string;
   readonly definition: ServerDefinition;
   readonly closeGeneration: number;
-  readonly policy: "boot" | "lazy-pin";
+  readonly policy: StartupPolicy;
 };
 
 type StartupTask = StartupRequest & {
@@ -149,19 +151,15 @@ export function currentStartupDefinition(
     return undefined;
   }
   if (request.policy === "boot") {
-    if (
-      startsAtBoot(request.definition) &&
-      !startsAtBoot(current) &&
-      !sameStartupDefinition(request.definition, current)
-    ) {
+    if (startsAtBoot(request.definition) && !startsAtBoot(current)) {
       return undefined;
     }
     return current;
   }
-  return isDeepStrictEqual(current, request.definition) ||
-    sameStartupDefinition(request.definition, current)
-    ? current
-    : undefined;
+  if (startsAtBoot(request.definition) && startsAtBoot(current)) {
+    return current;
+  }
+  return sameStartupDefinition(request.definition, current) ? current : undefined;
 }
 
 function sameStartupDefinition(left: ServerDefinition, right: ServerDefinition): boolean {
@@ -401,7 +399,7 @@ export function connectStartupServers(
       name,
       definition,
       closeGeneration: state.manager.getCloseGeneration(name),
-      policy: "boot",
+      policy: coldPin ? "pin" : "boot",
       coldPin,
       deferred,
     };
@@ -582,7 +580,7 @@ async function bootstrapServer(
     name,
     definition,
     closeGeneration,
-    policy: "lazy-pin",
+    policy: "pin",
   };
   try {
     const result = await connectStartup(state, request, startup);

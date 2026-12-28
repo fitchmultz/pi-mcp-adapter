@@ -1,8 +1,20 @@
 import type { ServerEntry } from "./config-types.ts";
 import { copyNativeOAuthCallbackUrl, getNativeOAuthCallbackUrl } from "./config-native-pi-oauth.ts";
 
-export function connectionFingerprint(definition: ServerEntry): Record<string, unknown> {
+export function authBindingFingerprint(definition: ServerEntry): Record<string, unknown> {
   const nativeCallbackUrl = getNativeOAuthCallbackUrl(definition.oauth);
+  return {
+    url: definition.url,
+    headers: definition.headers,
+    auth: definition.auth,
+    bearerToken: definition.bearerToken,
+    bearerTokenEnv: definition.bearerTokenEnv,
+    oauth: definition.oauth,
+    ...(nativeCallbackUrl !== undefined ? { nativeCallbackUrl } : {}),
+  };
+}
+
+export function connectionFingerprint(definition: ServerEntry): Record<string, unknown> {
   return {
     command: definition.command,
     args: definition.args,
@@ -11,13 +23,7 @@ export function connectionFingerprint(definition: ServerEntry): Record<string, u
     cwd: definition.cwd,
     protocolVersion: definition.protocolVersion,
     retryOnTransportFailure: definition.retryOnTransportFailure,
-    url: definition.url,
-    headers: definition.headers,
-    auth: definition.auth,
-    bearerToken: definition.bearerToken,
-    bearerTokenEnv: definition.bearerTokenEnv,
-    oauth: definition.oauth,
-    ...(nativeCallbackUrl !== undefined ? { nativeCallbackUrl } : {}),
+    ...authBindingFingerprint(definition),
     debug: definition.debug,
     trace: definition.trace,
     requestTimeoutMs: definition.requestTimeoutMs,
