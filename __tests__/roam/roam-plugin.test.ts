@@ -3,6 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   cp,
+  glob,
   mkdir,
   mkdtemp,
   readFile,
@@ -12,8 +13,9 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { buildFacet, discoverPlugins } from "@earendil-works/chord/plugins";
 import {
@@ -46,7 +48,8 @@ import type {
 import { HarnessPlugins } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type JSONRPCMessage, ReadBuffer, serializeMessage } from "@modelcontextprotocol/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDurableMcpAdapter, hasAdapterSpecificServerConfig } from "../../dist/durable.js";
+import { createDurableMcpAdapter, hasAdapterSpecificServerConfig } from "../../durable.ts";
+import manifest from "../../package.json" with { type: "json" };
 import type { ServerEntry } from "../../config-types.ts";
 import { Coexistence, type Ownership } from "../../roam/coexistence.ts";
 import { McpAdapterOAuthService } from "../../roam/oauth-contract.ts";
@@ -62,12 +65,28 @@ const session = ids.session("session");
 const directory = await mkdtemp(join(tmpdir(), "mcp-roam-"));
 const pkg = join(directory, "package");
 const pluginDir = join(pkg, "roam");
+const installed = join(directory, "node_modules", manifest.name);
 
 beforeAll(async () => {
-  // Match an installed package: the host's published API files live outside the plugin's source root.
+  // Chord installs production dependencies without running the Git checkout's prepare script.
   await cp("roam", pluginDir, { recursive: true });
-  await cp("package.json", join(pkg, "package.json"));
-  await symlink(resolve("dist"), join(pkg, "dist"), "dir");
+  for await (const file of glob([
+    "*.ts",
+    "package.json",
+    "docs/client-metadata.json",
+    "mcp-keyring-helper.cjs",
+  ])) {
+    await cp(file, join(pkg, file));
+  }
+  // npm ships only the compiled SDK. Keep the actual files under node_modules.
+  for (const file of ["roam", "package.json", "dist"]) {
+    await cp(file, join(installed, file), { recursive: true });
+  }
+  for (const name of Object.keys(manifest.dependencies)) {
+    const link = join(directory, "node_modules", name);
+    await mkdir(dirname(link), { recursive: true });
+    await symlink(resolve("node_modules", name), link, "junction");
+  }
 });
 
 afterAll(async () => {
@@ -85,7 +104,7 @@ function supportsPiRoamCli(nodeVersion: string): boolean {
   return patch >= 1;
 }
 
-it("discovers and builds all Pi Roam plugin facets in the published layout", async () => {
+it("discovers and builds all Pi Roam plugin facets in the Git layout", async () => {
   const { plugins, problems } = await discoverPlugins(
     [directory],
     { kinds: ["server", "worker", "web"] },
@@ -166,7 +185,7 @@ it.skipIf(!supportsPiRoamCli(process.versions.node))(
       resolve("node_modules/@earendil-works/pi-roam/dist/pi-roam.js"),
       "plugin",
       "check",
-      pkg,
+      installed,
       "--json",
     ]);
     const findings: unknown = JSON.parse(stdout);
@@ -657,6 +676,7 @@ async function oauthServer(): Promise<Tested> {
 async function withWorker(
   mcpServers: Record<string, ServerEntry>,
   exercise: (worker: Tested) => Promise<void>,
+  dir = pluginDir,
 ): Promise<void> {
   const home = await mkdtemp(join(directory, "worker-"));
   const agent = join(home, ".pi", "agent");
@@ -666,7 +686,7 @@ async function withWorker(
   vi.stubEnv("HOME", home);
   vi.stubEnv("PI_CODING_AGENT_DIR", agent);
   try {
-    const worker = await testPlugin(pluginDir, { kind: "worker", session }, context);
+    const worker = await testPlugin(dir, { kind: "worker", session }, context);
     try {
       await exercise(worker);
     } finally {
@@ -696,6 +716,22 @@ async function gateway(worker: Tested, args: object): Promise<string> {
 }
 
 describe("Chord facets", () => {
+  it.each([
+    { layout: "Git", dir: pluginDir, absent: "../dist/durable.js" },
+    { layout: "npm", dir: join(installed, "roam"), absent: "../durable.ts" },
+  ])("starts the $layout worker without TypeBox", async ({ dir, absent }) => {
+    const load = createRequire(join(dir, "plugin.json"));
+    assert.throws(() => load.resolve(absent), { code: "MODULE_NOT_FOUND" });
+    assert.throws(() => load.resolve("typebox/compile"), { code: "MODULE_NOT_FOUND" });
+    await withWorker(
+      { example: { command: "node", lifecycle: "lazy" } },
+      async (worker) => {
+        expect(await gateway(worker, { action: "status" })).toContain("example");
+      },
+      dir,
+    );
+  });
+
   const principal = { kind: "worker", session } satisfies {
     kind: "worker";
     session: typeof session;
