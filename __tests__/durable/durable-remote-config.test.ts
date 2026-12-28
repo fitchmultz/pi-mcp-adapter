@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -78,11 +78,12 @@ function makeRemoteEnv(
 
 describe("remote durable configuration isolation and diagnostics", () => {
   const machinePath = "/home/remote/.config/pi/mcp.json";
+  const adapterPath = "/home/remote/.pi/agent/fitch-mcp-adapter/mcp.json";
   const projectPath = "/srv/workspace/.mcp.json";
   const key = createContextKey<string>("workspace");
 
   async function remoteAdapter(observe?: Parameters<typeof makeRemoteEnv>[1]) {
-    await createIsolatedHome();
+    const { home, agentDir } = await createIsolatedHome();
     const files = new Map([
       [
         machinePath,
@@ -94,10 +95,123 @@ describe("remote durable configuration isolation and diagnostics", () => {
       ],
     ]);
     const env = makeRemoteEnv(files, observe);
+    const sources = new Map<string, string | undefined>();
+    const adapter = createDurableMcpAdapter({
+      env,
+      metadataCache: false,
+      shouldManageServer: (name, _definition, source) => {
+        sources.set(name, source);
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    return { adapter, env, files, home, agentDir, sources };
+  }
+
+  async function writeWorkerConfig(agentDir: string, mcpServers: object) {
+    const dir = join(agentDir, "fitch-mcp-adapter");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "mcp.json"), JSON.stringify({ mcpServers }));
+  }
+
+  it("replaces only the worker adapter layer, below projects, and falls back when removed", async () => {
+    const { adapter, files, home, agentDir, sources } = await remoteAdapter();
+    const worker = { url: "https://worker.example/mcp", lifecycle: "lazy" };
+    const target = { url: "https://target.example/mcp", lifecycle: "lazy" };
+    const project = { url: "https://project.example/mcp", lifecycle: "lazy" };
+    await writeWorkerConfig(agentDir, { shared: worker, workerOnly: worker });
+    const generic = join(home, ".config", "mcp");
+    await mkdir(generic, { recursive: true });
+    await writeFile(join(generic, "mcp.json"), JSON.stringify({ mcpServers: { generic: worker } }));
+    files.set(adapterPath, JSON.stringify({ mcpServers: { shared: target, targetOnly: target } }));
+    files.set(projectPath, JSON.stringify({ mcpServers: { shared: project } }));
+    await adapter.start();
+    expect(adapter.serverInfo("shared")?.authTarget).toBe(project.url);
+    expect(adapter.serverInfo("generic")?.authTarget).toBe(worker.url);
+    expect(adapter.serverInfo("targetOnly")?.authTarget).toBe(target.url);
+    expect(sources.get("targetOnly")).toBe(adapterPath);
+    expect(adapter.serverInfo("workerOnly")).toBeUndefined();
+    files.delete(projectPath);
+    await adapter.reconcile({});
+    expect(adapter.serverInfo("shared")?.authTarget).toBe(target.url);
+    files.delete(adapterPath);
+    await adapter.reconcile({});
+    expect(adapter.serverInfo("shared")?.authTarget).toBe(worker.url);
+    expect(adapter.serverInfo("workerOnly")?.authTarget).toBe(worker.url);
+    expect(adapter.serverInfo("targetOnly")).toBeUndefined();
+  });
+
+  it.each(["{", '{"mcpServers":[]}'])("rejects invalid target adapter text: %s", async (text) => {
+    const { adapter, files } = await remoteAdapter();
+    files.set(adapterPath, text);
+    await expect(adapter.start()).rejects.toThrow(`Invalid MCP config in "${adapterPath}"`);
+  });
+
+  it("keeps local NodeExecutionEnv credentials on the worker even with Roam's reader", async () => {
+    const { home, agentDir } = await createIsolatedHome();
+    const worker = {
+      url: "https://worker.example/mcp",
+      lifecycle: "lazy",
+      bearerToken: "!echo local",
+    };
+    await writeWorkerConfig(agentDir, { worker });
+    const reads: string[] = [];
+    const adapter = createDurableMcpAdapter({
+      env: new NodeExecutionEnv({ cwd: home }),
+      metadataCache: false,
+      readEnvTextFile: ({ path }) => {
+        reads.push(path);
+        return Promise.resolve(undefined);
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start();
+    expect(adapter.serverInfo("worker")?.authTarget).toBe(worker.url);
+    expect(reads).toContain(join(home, ".config", "pi", "mcp.json"));
+    expect(reads).not.toContain(join(agentDir, "fitch-mcp-adapter", "mcp.json"));
+  });
+
+  it("does not fall back on an unreadable target adapter file", async () => {
+    await createIsolatedHome();
+    const env = makeRemoteEnv(
+      new Map([[adapterPath, { code: "permission_denied", message: "EACCES" }]]),
+    );
     const adapter = createDurableMcpAdapter({ env, metadataCache: false });
     activeAdapters.push(adapter);
-    return { adapter, env, files };
-  }
+    await expect(adapter.start()).rejects.toThrow(
+      `Failed to read remote MCP config "${adapterPath}": EACCES`,
+    );
+  });
+
+  it("uses worker-owned command secrets only for identical target adapter definitions", async () => {
+    const { adapter, files, agentDir } = await remoteAdapter();
+    const shared = {
+      url: "https://shared.example/mcp",
+      lifecycle: "lazy",
+      bearerToken: "!echo local",
+    };
+    await writeWorkerConfig(agentDir, { shared });
+    files.set(adapterPath, JSON.stringify({ mcpServers: { shared } }));
+    await adapter.start();
+    expect(adapter.serverInfo("shared")?.authTarget).toBe(shared.url);
+    for (const override of [
+      { bearerToken: "!echo remote" },
+      { url: "https://different.example/mcp" },
+    ]) {
+      files.set(
+        adapterPath,
+        JSON.stringify({ mcpServers: { shared: { ...shared, ...override } } }),
+      );
+      await expect(adapter.reconcile({})).rejects.toThrow(
+        `Remote MCP config "${adapterPath}" server "shared"`,
+      );
+    }
+    files.set(adapterPath, JSON.stringify({ mcpServers: { shared } }));
+    files.set(projectPath, JSON.stringify({ mcpServers: { shared } }));
+    await expect(adapter.reconcile({})).rejects.toThrow(
+      `Remote MCP config "${projectPath}" server "shared"`,
+    );
+  });
 
   it("loads both remote layers without a caller context and supplies Chord-compatible env calls", async () => {
     const calls = new Map<string, Context>();

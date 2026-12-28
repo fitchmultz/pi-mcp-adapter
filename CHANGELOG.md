@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Roam workers now start from Git installs without a build step and use the SSH target's adapter configuration when present. Secret commands remain worker-owned.
+
 ## 9.0.36 - 2026-12-27
 
 <!-- npm-release:unreleased:start -->

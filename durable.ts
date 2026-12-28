@@ -1,15 +1,18 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { Context, ContextKey } from "@earendil-works/chord/context";
 import { throwIfAborted } from "./abort.ts";
 import {
   cloneMcpConfig,
+  getPiGlobalConfigPath,
   getServerProvenance,
   loadMcpConfig,
   loadMcpConfigWithBase,
 } from "./config.ts";
-import { mergeConfigs } from "./config-merge.ts";
+import { expandImports, mergeConfigs } from "./config-merge.ts";
+import { mergeConfigLayers } from "./config-snapshot.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
 import { completeAuthFromInput, startAuth } from "./mcp-auth-flow.ts";
@@ -412,41 +415,6 @@ function loadLocal(
   );
 }
 
-async function mergeRemoteProjectLayers(input: {
-  readonly base: McpConfig;
-  readonly provenance: Map<string, string>;
-  readonly remoteSources: Map<string, RemoteServerSourceLayer[]>;
-  readonly options: DurableMcpAdapterOptions;
-  readonly cwd: string;
-  readonly env: DurableExecutionEnv;
-  readonly includeNativePi: boolean;
-  readonly context: Context;
-}): Promise<McpConfig> {
-  const { options, cwd, env, includeNativePi, context, provenance, remoteSources } = input;
-  const projectFiles: string[][] = [
-    [cwd, ".mcp.json"],
-    ...(includeNativePi ? [[cwd, ".pi", "mcp.json"]] : []),
-    [cwd, ".pi", "fitch-mcp-adapter", "mcp.json"],
-  ];
-  let merged = input.base;
-  for (const parts of projectFiles) {
-    const remotePath = await resolveRemotePath(env, parts, context);
-    const rawText = await readEnvFile(env, remotePath, context, options.readEnvTextFile);
-    if (rawText === undefined) {
-      continue;
-    }
-    const parsed = parseConfigTextStrict(rawText, remotePath);
-    for (const [name, def] of Object.entries(parsed.mcpServers)) {
-      provenance.set(name, remotePath);
-      const list = remoteSources.get(name) ?? [];
-      list.push({ filePath: remotePath, definition: def });
-      remoteSources.set(name, list);
-    }
-    merged = mergeConfigs(merged, parsed);
-  }
-  return merged;
-}
-
 async function loadRemote(input: {
   readonly options: DurableMcpAdapterOptions;
   readonly cwd: string;
@@ -459,41 +427,82 @@ async function loadRemote(input: {
     return loadLocal(options, cwd, trusted);
   }
   const includeNativePi = options.includeNativePi ?? true;
-  const globalOpts = { includeProject: false, includeNativePi, includeNativePiProject: false };
-  const baseGlobal = loadMcpConfig(options.configPath, cwd, globalOpts);
-  const rawProvenance = getServerProvenance(options.configPath, cwd, globalOpts);
   const provenance = new Map<string, string>();
   const remoteSources = new Map<string, RemoteServerSourceLayer[]>();
   let merged: McpConfig = { mcpServers: {} };
 
-  if (options.configPath === undefined && includeNativePi) {
-    const roamPath = await resolveRemotePath(env, "~/.config/pi/mcp.json", context);
-    const roamText = await readEnvFile(env, roamPath, context, options.readEnvTextFile);
-    if (roamText !== undefined) {
-      const roamParsed = parseConfigTextStrict(roamText, roamPath);
-      for (const [name, def] of Object.entries(roamParsed.mcpServers)) {
-        setGlobalServerDefinition(def, true);
-        provenance.set(name, roamPath);
-        remoteSources.set(name, [{ filePath: roamPath, definition: def }]);
+  async function readLayer(path: string | string[]) {
+    const filePath = await resolveRemotePath(env, path, context);
+    const text = await readEnvFile(env, filePath, context, options.readEnvTextFile);
+    return text === undefined
+      ? undefined
+      : { filePath, config: parseConfigTextStrict(text, filePath) };
+  }
+
+  function mergeLayer(
+    layer: { filePath: string; config: McpConfig },
+    global: boolean,
+    workerAdapter?: McpConfig | null,
+  ): void {
+    const { config, filePath } = layer;
+    for (const [name, definition] of Object.entries(config.mcpServers)) {
+      provenance.set(name, filePath);
+      // A synced entry may use the worker's own secret commands. Never trust a
+      // remote command, changed endpoint, or partial match.
+      const local = workerAdapter?.mcpServers[name];
+      if (local && isDeepStrictEqual(local, definition)) {
+        config.mcpServers[name] = setGlobalServerDefinition(local, true);
+        continue;
       }
-      merged = mergeConfigs(merged, roamParsed);
+      setGlobalServerDefinition(definition, global);
+      const list = remoteSources.get(name) ?? [];
+      list.push({ filePath, definition });
+      remoteSources.set(name, list);
+    }
+    merged = mergeConfigs(merged, config);
+  }
+
+  const readGlobals = options.configPath === undefined && includeNativePi;
+  if (readGlobals) {
+    const machine = await readLayer("~/.config/pi/mcp.json");
+    if (machine) {
+      mergeLayer(machine, true);
     }
   }
-  merged = mergeConfigs(merged, baseGlobal);
-  for (const [name, entry] of rawProvenance) {
+  // Roam supplies a machine reader even for the worker's own NodeExecutionEnv.
+  const adapterLayer =
+    readGlobals && !["node:local", "local"].includes(env.id)
+      ? await readLayer("~/.pi/agent/fitch-mcp-adapter/mcp.json")
+      : undefined;
+  const worker = mergeConfigLayers({
+    overridePath: options.configPath,
+    cwd,
+    loadOptions: { includeProject: false, includeNativePi, includeNativePiProject: false },
+    sourceFilter: (source) => !adapterLayer || source.id !== "pi-global",
+    collectProvenance: true,
+  });
+  merged = mergeConfigs(merged, worker.config);
+  for (const [name, entry] of worker.provenance) {
     provenance.set(name, resolve(cwd, entry.path));
   }
+  if (adapterLayer) {
+    const path = getPiGlobalConfigPath();
+    const { config } = worker.cache.readValidated(path, `MCP config from ${path}`);
+    adapterLayer.config = expandImports(adapterLayer.config, cwd, false);
+    mergeLayer(adapterLayer, true, config);
+  }
   if (trusted && options.configPath === undefined) {
-    merged = await mergeRemoteProjectLayers({
-      base: merged,
-      provenance,
-      remoteSources,
-      options,
-      cwd,
-      env,
-      includeNativePi,
-      context,
-    });
+    const projectFiles = [
+      [cwd, ".mcp.json"],
+      ...(includeNativePi ? [[cwd, ".pi", "mcp.json"]] : []),
+      [cwd, ".pi", "fitch-mcp-adapter", "mcp.json"],
+    ];
+    for (const parts of projectFiles) {
+      const project = await readLayer(parts);
+      if (project) {
+        mergeLayer(project, false);
+      }
+    }
   }
   const filtered = filterManagedConfig(
     { config: bindServerWorkingDirectories(merged, cwd), provenance },

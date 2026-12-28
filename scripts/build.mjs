@@ -106,8 +106,7 @@ async function bundleRuntime(stagingDir) {
       {
         name: "bundle-typebox-compile",
         setup(builder) {
-          // Standalone @fitchmultz/pi-mcp-adapter/durable and Pi Roam hosts do not install
-          // the optional typebox peer; inline only the pure-JS metadata-cache compiler.
+          // Inline the compiler used by host-working-session.ts.
           const compileEntry = fileURLToPath(import.meta.resolve("typebox/compile"));
           builder.onResolve({ filter: /^typebox\/compile$/ }, () => ({
             path: compileEntry,

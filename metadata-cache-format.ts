@@ -1,4 +1,4 @@
-import { Compile } from "typebox/compile";
+import { Ajv, AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 import {
   formatPromptCommandName,
   resolveToolPrefix,
@@ -28,20 +28,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return asObjectRecord(value) !== undefined && !Array.isArray(value);
 }
 
+// The generated schema enforces date-time via its exact pattern. Require finite
+// JSON numbers too, which the SDK's default non-strict engine does not.
+const validator = new AjvJsonSchemaValidator(
+  new Ajv({ strict: false, strictNumbers: true, validateSchema: false, validateFormats: false }),
+);
 // JSON.parse already guarantees recursive JSON values except numeric overflow,
 // checked while freezing. Keep every typed descriptor constraint in both paths.
-const parsedValidator = Compile({
+const parsedSchema = {
   ...cacheEntrySchema,
   $defs: { ...cacheEntrySchema.$defs, JSONValue: {} },
-});
+};
+let parsedValidator: ReturnType<typeof validator.getValidator> | undefined;
 export function isParsedCacheEntry(entry: unknown): entry is ServerCacheEntry {
-  return parsedValidator.Check(entry);
+  parsedValidator ??= validator.getValidator(parsedSchema);
+  return parsedValidator(entry).valid;
 }
 
-let strictValidator: { Check: (entry: unknown) => boolean } | undefined;
+let strictValidator: ReturnType<typeof validator.getValidator> | undefined;
 export function isCacheEntry(entry: unknown): entry is ServerCacheEntry {
-  strictValidator ??= Compile(cacheEntrySchema);
-  return strictValidator.Check(entry);
+  strictValidator ??= validator.getValidator(cacheEntrySchema);
+  return strictValidator(entry).valid;
 }
 
 export function readCacheEnvelope(
