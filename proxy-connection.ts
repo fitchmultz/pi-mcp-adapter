@@ -160,7 +160,6 @@ function saveConnectedMetadata(
     definition,
     reason: "proxy-connect",
   });
-  updateStatusBar(state);
 }
 function refreshCallMetadata(
   state: McpExtensionState,

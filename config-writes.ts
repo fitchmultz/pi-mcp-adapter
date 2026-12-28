@@ -28,7 +28,6 @@ function compatibilityImportsUpdate(
   targetPath: string,
   importKinds: ImportKind[],
 ): {
-  source: RawConfigSource;
   added: ImportKind[];
   nextRaw: Record<string, unknown>;
   edits: RawConfigEdit[];
@@ -37,7 +36,7 @@ function compatibilityImportsUpdate(
   const currentImports = readImportsList(raw);
   const added = [...new Set(importKinds)].filter((kind) => !currentImports.includes(kind));
   if (added.length === 0) {
-    return { source, added, nextRaw: raw, edits: [] };
+    return { added, nextRaw: raw, edits: [] };
   }
   const rawImports = isUnknownArray(raw.imports) ? raw.imports : undefined;
   let merged: unknown[];
@@ -55,7 +54,6 @@ function compatibilityImportsUpdate(
   }
   const servers = getServersObject(raw, targetPath);
   return {
-    source,
     added,
     nextRaw: withServersObject({ ...raw, imports: merged }, servers),
     edits,
@@ -68,14 +66,12 @@ function sharedServerUpdate(
   serverName: string,
   entry: ServerEntry,
 ): {
-  source: RawConfigSource;
   nextRaw: Record<string, unknown>;
   edits: RawConfigEdit[];
 } {
   const raw = source.raw;
   const servers = getServersObject(raw, filePath);
   return {
-    source,
     nextRaw: withServersObject(raw, { ...servers, [serverName]: entry }),
     edits: [{ path: ["mcpServers", serverName], value: entry }],
   };

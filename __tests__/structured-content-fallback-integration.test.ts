@@ -153,6 +153,21 @@ describe("structuredContent and CallToolResult parity — direct tool executor",
     expect(missingState.isError).toBe(true);
     expect(missingState.structuredContent).toBeUndefined();
     expect(textOf(missingState)).toBe("MCP not initialized");
+
+    const failedInit = createDirectToolExecutor(
+      () => null,
+      () => Promise.reject(new Error("init boom")),
+      { serverName: "demo", originalName: "noop", prefixedName: "demo_noop", description: "Noop" },
+    );
+    const failedState = await failedInit(
+      "failed-init",
+      {},
+      undefined,
+      undefined,
+      host.runner.createToolContext("failed-init", state.owner.signal),
+    );
+    expect(failedState.isError).toBe(true);
+    expect(failedState.details).toMatchObject({ error: "init_failed", message: "init boom" });
   });
 });
 

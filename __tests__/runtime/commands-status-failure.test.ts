@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reconnectServer, showStatus, showTools } from "../../commands.ts";
@@ -185,6 +185,77 @@ describe("MCP status failure reasons", () => {
       expect(call?.[1]).toBe("warning");
     } finally {
       rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  it("respects disabled native Pi discovery when /mcp tools explains an unavailable target", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-mcp-tools-native-pi-"));
+    const previousHome = process.env.HOME;
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    try {
+      const home = join(root, "home");
+      const agentDir = join(home, ".pi", "agent");
+      const project = join(root, "project");
+      mkdirSync(join(agentDir, "fitch-mcp-adapter"), { recursive: true });
+      mkdirSync(project, { recursive: true });
+      writeFileSync(
+        join(agentDir, "mcp.json"),
+        JSON.stringify({ mcpServers: { blockedSrv: { command: "node" } } }),
+        "utf-8",
+      );
+      writeFileSync(
+        join(agentDir, "fitch-mcp-adapter", "mcp.json"),
+        JSON.stringify({ mcpServers: { brokenSrv: { command: 99 } } }),
+        "utf-8",
+      );
+      writeFileSync(
+        join(project, ".mcp.json"),
+        JSON.stringify({ mcpServers: { blockedSrv: { command: "node" } } }),
+        "utf-8",
+      );
+      process.env.HOME = home;
+      process.env.PI_CODING_AGENT_DIR = agentDir;
+      const ctx = { ...host.context, cwd: project, isProjectTrusted: () => false };
+
+      const disabled = createTestState({
+        config: { mcpServers: {} },
+        includeNativePi: false,
+      });
+      states.push(disabled);
+      await showTools(disabled, ctx, "blockedSrv");
+      expect(host.context.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining('Server "blockedSrv" is blocked in'),
+        "warning",
+      );
+
+      await showTools(disabled, ctx, "brokenSrv");
+      expect(host.context.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("was rejected by config validation"),
+        "error",
+      );
+
+      const active = createTestState({
+        config: { mcpServers: {} },
+        includeNativePi: true,
+      });
+      states.push(active);
+      await showTools(active, ctx, "blockedSrv");
+      expect(host.context.ui.notify).toHaveBeenLastCalledWith(
+        'Server "blockedSrv" not found in config',
+        "error",
+      );
+    } finally {
+      if (previousHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = previousHome;
+      }
+      if (previousAgentDir === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR;
+      } else {
+        process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+      }
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

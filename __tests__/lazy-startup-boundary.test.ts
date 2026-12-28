@@ -325,6 +325,7 @@ describe("lazy startup boundary (M4)", () => {
 
       const toolResult = await host.tool("mcp").execute("call-before-start", { action: "status" });
       expect(toolResult.details).toMatchObject({ error: "not_initialized" });
+      expect(toolResult.isError).toBe(true);
     } finally {
       await host.dispose();
     }

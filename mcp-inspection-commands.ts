@@ -55,6 +55,7 @@ export function findUnavailableServerTarget(input: {
       ? undefined
       : inspectMcpConfigSnapshot(state.configPath, ctx.cwd, {
           includeProject: ctx.isProjectTrusted(),
+          ...(state.includeNativePi === false ? { includeNativePi: false } : {}),
         }));
   const blocked = snapshot?.blockedServers.find((entry) => entry.name === targetServer);
   if (blocked !== undefined) {
