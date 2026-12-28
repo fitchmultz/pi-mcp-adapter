@@ -1524,9 +1524,11 @@ describe("MCP elicitation", () => {
   it("keeps both ends of an oversized distinguishing span visible at 80x14", async () => {
     const { collectValidField } = await import("../../elicitation-form-dialog.ts");
     onTestFinished(setTerminalSize({ columns: 80, rows: 14 }));
+    const prefix = "deployments/platform/very-long-organization-name/";
     const middle = "shared-middle-segment-".repeat(12);
-    const production = `production/${middle}us-east-1`;
-    const staging = `staging/${middle}us-west-2`;
+    const suffix = "/services/checkout-api/namespace";
+    const production = `${prefix}production/${middle}us-east-1${suffix}`;
+    const staging = `${prefix}staging/${middle}us-west-2${suffix}`;
     let advanced = false;
     const { ui, frames } = createDrivenSelectorUi((title, actions) => {
       if (!title.startsWith("Deployment")) {
