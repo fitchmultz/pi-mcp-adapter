@@ -996,16 +996,24 @@ describe("buildHostHtmlTemplate", () => {
       });
       observer.observe(status, { childList: true, characterData: true, subtree: true });
 
-      const patch = { content: [{ type: "text", text: "progress" }] };
-      const result = { content: [{ type: "text", text: "final" }] };
-      host.handle.sendResultPatch(patch);
-      host.handle.sendResultPatch(patch);
-      host.handle.sendToolResult(result);
+      const firstPatch = { content: [{ type: "text" as const, text: "progress 1" }] };
+      const secondPatch = { content: [{ type: "text" as const, text: "progress 2" }] };
+      const finalResult = { content: [{ type: "text" as const, text: "final" }] };
+      host.handle.sendResultPatch(firstPatch);
+      host.handle.sendResultPatch(secondPatch);
+      host.handle.sendToolResult(finalResult);
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          method: "notifications/pi-mcp-adapter/ui-result-patch",
+          params: secondPatch,
+        }),
+      );
       await vi.waitFor(() =>
         expect(host.appMessages).toContainEqual({
           jsonrpc: "2.0",
           method: "ui/notifications/tool-result",
-          params: result,
+          params: finalResult,
         }),
       );
       await waitForStatus(host, "Connected");
