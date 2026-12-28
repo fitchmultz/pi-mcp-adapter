@@ -310,3 +310,760 @@ export async function paginateDialogRows(
     pageCount = nextPageCount;
   }
 }
+
+type DialogActionSelect = (title: string, actions: string[]) => Promise<string | undefined>;
+
+interface DialogActionPages {
+  readonly titles: string[];
+  readonly actions: string[][];
+  readonly nextPage: string;
+  readonly previousPage: string;
+  readonly displayToChoice?: readonly (ReadonlyMap<string, string> | undefined)[];
+}
+
+const SELECTOR_VISIBLE_ACTIONS = 10;
+
+interface DialogActionPagination {
+  readonly columns: number;
+  readonly terminalRows: number;
+  readonly previousPage: string;
+  readonly nextPage: string;
+  readonly chromeRows: Map<string, number>;
+}
+
+interface ActionPageContext {
+  readonly leading: readonly string[];
+  readonly trailing: readonly string[];
+}
+
+interface ActionPage {
+  readonly title: string;
+  readonly actions: string[];
+  readonly displayToChoice?: ReadonlyMap<string, string>;
+}
+
+interface FittedActionPage {
+  readonly actions: string[];
+  readonly count: number;
+}
+
+interface ActionRowMetrics {
+  readonly rows: readonly number[];
+  readonly prefixSums: readonly number[];
+  readonly suffixMaxWindow: readonly number[];
+}
+
+interface OptionRowsWindow {
+  recentRows: number[];
+  totalRows: number;
+  maxInteriorRows: number;
+  actionCount: number;
+}
+
+function uniqueDialogAction(label: string, used: ReadonlySet<string>): string {
+  let unique = label;
+  while (used.has(unique)) {
+    unique += "…";
+  }
+  return unique;
+}
+
+function sumRows(rows: readonly number[]): number {
+  let total = 0;
+  for (const rowsCount of rows) {
+    total += rowsCount;
+  }
+  return total;
+}
+
+async function measureOptionRows(
+  labels: readonly string[],
+  columns: number,
+  rowCache: Map<string, number>,
+): Promise<Map<string, number>> {
+  const wrapText = await loadTuiWrapper();
+  const width = Math.max(1, columns - 2);
+  const measured = new Map<string, number>();
+  for (const label of labels) {
+    if (measured.has(label)) {
+      continue;
+    }
+    const key = `${columns}\u0000${label}`;
+    const cached = rowCache.get(key);
+    if (cached !== undefined) {
+      measured.set(label, cached);
+      continue;
+    }
+    const text = `  ${label}`;
+    const rows = (wrapText ? wrapText(text, width) : wrapPlainText(text, width)).length;
+    rowCache.set(key, rows);
+    measured.set(label, rows);
+  }
+  return measured;
+}
+
+async function fitFallbackOptionLabel(
+  choice: string,
+  maxRows: number,
+  columns: number,
+  avoid: readonly string[],
+): Promise<string> {
+  const wrapText = await loadTuiWrapper();
+  const width = Math.max(1, columns - 2);
+  const renderedRows = (label: string): number =>
+    (wrapText ? wrapText(`  ${label}`, width) : wrapPlainText(`  ${label}`, width)).length;
+  const normalized = normalizeDialogLine(choice);
+  if (renderedRows(normalized) <= maxRows && !avoid.includes(normalized)) {
+    return normalized;
+  }
+  const characters = Array.from(normalized);
+  const truncated = (kept: number): string => {
+    const headCount = Math.round(kept * 0.6);
+    const tailCount = kept - headCount;
+    const head = characters.slice(0, headCount).join("");
+    const tail = characters.slice(characters.length - tailCount).join("");
+    return `${head}…${tail}`;
+  };
+  let low = 0;
+  let high = characters.length - 1;
+  let best = 0;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    if (renderedRows(truncated(mid)) <= maxRows) {
+      best = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  for (let kept = best; kept >= Math.max(0, best - avoid.length); kept--) {
+    const candidate = truncated(kept);
+    if (!avoid.includes(candidate)) {
+      return candidate;
+    }
+  }
+  return truncated(0);
+}
+
+function actionRowCounts(
+  actions: readonly string[],
+  rowsByLabel: ReadonlyMap<string, number>,
+): number[] {
+  return actions.map((action) => rowsByLabel.get(action) ?? 1);
+}
+
+function createActionRowMetrics(rows: readonly number[]): ActionRowMetrics {
+  const count = rows.length;
+  const prefixSums = Array.from({ length: count + 1 }, () => 0);
+  for (let index = 0; index < count; index++) {
+    prefixSums[index + 1] = (prefixSums[index] ?? 0) + (rows[index] ?? 0);
+  }
+  const suffixMaxWindow = Array.from({ length: count + 1 }, () => 0);
+  let nextMax = 0;
+  for (let index = count - 1; index >= 0; index--) {
+    const end = Math.min(count, index + SELECTOR_VISIBLE_ACTIONS);
+    const windowSum = (prefixSums[end] ?? 0) - (prefixSums[index] ?? 0);
+    nextMax = Math.max(nextMax, windowSum);
+    suffixMaxWindow[index] = nextMax;
+  }
+  return { rows, prefixSums, suffixMaxWindow };
+}
+
+async function actionAvailableOptionRows(
+  title: string,
+  pagination: DialogActionPagination,
+): Promise<number> {
+  const key = `${pagination.columns}\u0000${title}`;
+  let chromeRows = pagination.chromeRows.get(key);
+  if (chromeRows === undefined) {
+    chromeRows = (await selectorRows(title, ["x"], pagination.columns)) - 1;
+    pagination.chromeRows.set(key, chromeRows);
+  }
+  return pagination.terminalRows - FULLSCREEN_HOST_CHROME_ROWS - chromeRows;
+}
+
+function actionRowsFit(rows: readonly number[], availableOptionRows: number): boolean {
+  if (rows.length === 0) {
+    return availableOptionRows >= 0;
+  }
+  if (rows.length <= SELECTOR_VISIBLE_ACTIONS) {
+    return sumRows(rows) <= availableOptionRows;
+  }
+  let windowSum = 0;
+  for (let index = 0; index < SELECTOR_VISIBLE_ACTIONS; index++) {
+    windowSum += rows[index] ?? 0;
+  }
+  let maxRows = windowSum;
+  for (let index = SELECTOR_VISIBLE_ACTIONS; index < rows.length; index++) {
+    windowSum += (rows[index] ?? 0) - (rows[index - SELECTOR_VISIBLE_ACTIONS] ?? 0);
+    if (windowSum > maxRows) {
+      maxRows = windowSum;
+    }
+  }
+  return maxRows + 1 <= availableOptionRows;
+}
+
+async function actionTitleFits(
+  title: string,
+  actions: readonly string[],
+  rowsByLabel: ReadonlyMap<string, number>,
+  pagination: DialogActionPagination,
+): Promise<boolean> {
+  const availableOptionRows = await actionAvailableOptionRows(title, pagination);
+  return actionRowsFit(actionRowCounts(actions, rowsByLabel), availableOptionRows);
+}
+
+async function actionPageTitle(
+  title: string,
+  pageIndex: number,
+  pageCount: number,
+  minimumActions: readonly string[],
+  rowsByLabel: ReadonlyMap<string, number>,
+  pagination: DialogActionPagination,
+): Promise<string> {
+  const suffix = pageCount > 1 ? ` (Page ${pageIndex + 1} of ${pageCount})` : "";
+  const combined = `${title}${suffix}`;
+  if (await actionTitleFits(combined, minimumActions, rowsByLabel, pagination)) {
+    return combined;
+  }
+  const characters = Array.from(title);
+  let low = 0;
+  let high = characters.length;
+  let fitted: string | undefined;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = `${characters.slice(0, mid).join("")}…${suffix}`;
+    if (await actionTitleFits(candidate, minimumActions, rowsByLabel, pagination)) {
+      fitted = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  if (fitted !== undefined) {
+    return fitted;
+  }
+  const width = Math.max(1, pagination.columns - 2);
+  if ((await wrapRows(combined, width)).length <= 1) {
+    return combined;
+  }
+  return `${await fitLineWidth(title, Math.max(1, width - stringWidth(suffix)))}${suffix}`;
+}
+
+function tailActionRowsFit(
+  leadingRows: readonly number[],
+  metrics: ActionRowMetrics,
+  offset: number,
+  trailingRows: readonly number[],
+  availableOptionRows: number,
+): boolean {
+  const choiceCount = metrics.rows.length - offset;
+  const totalActions = leadingRows.length + choiceCount + trailingRows.length;
+  if (totalActions === 0) {
+    return availableOptionRows >= 0;
+  }
+  if (totalActions <= SELECTOR_VISIBLE_ACTIONS) {
+    const choicesSum =
+      (metrics.prefixSums[metrics.rows.length] ?? 0) - (metrics.prefixSums[offset] ?? 0);
+    return sumRows(leadingRows) + choicesSum + sumRows(trailingRows) <= availableOptionRows;
+  }
+  const maxStart = totalActions - SELECTOR_VISIBLE_ACTIONS;
+  let maxRows = 0;
+  const rowAt = (index: number): number => {
+    if (index < leadingRows.length) {
+      return leadingRows[index] ?? 0;
+    }
+    const choiceIndex = offset + index - leadingRows.length;
+    if (choiceIndex < metrics.rows.length) {
+      return metrics.rows[choiceIndex] ?? 0;
+    }
+    const trailingIndex = index - leadingRows.length - choiceCount;
+    return trailingRows[trailingIndex] ?? 0;
+  };
+  const windowSum = (start: number): number => {
+    let total = 0;
+    for (let index = start; index < start + SELECTOR_VISIBLE_ACTIONS; index++) {
+      total += rowAt(index);
+    }
+    return total;
+  };
+  const leadingStarts = Math.min(leadingRows.length, maxStart + 1);
+  for (let start = 0; start < leadingStarts; start++) {
+    maxRows = Math.max(maxRows, windowSum(start));
+  }
+  if (choiceCount >= SELECTOR_VISIBLE_ACTIONS) {
+    maxRows = Math.max(maxRows, metrics.suffixMaxWindow[offset] ?? 0);
+  }
+  if (trailingRows.length > 0) {
+    const choicesEnd = leadingRows.length + choiceCount;
+    const firstTrailingStart = Math.max(0, choicesEnd - (SELECTOR_VISIBLE_ACTIONS - 1));
+    for (let start = firstTrailingStart; start <= maxStart; start++) {
+      maxRows = Math.max(maxRows, windowSum(start));
+    }
+  }
+  return maxRows + 1 <= availableOptionRows;
+}
+
+function createOptionRowsWindow(): OptionRowsWindow {
+  return { recentRows: [], totalRows: 0, maxInteriorRows: 0, actionCount: 0 };
+}
+
+function pushOptionRows(window: OptionRowsWindow, rows: number): void {
+  window.actionCount += 1;
+  window.totalRows += rows;
+  window.recentRows.push(rows);
+  if (window.recentRows.length > SELECTOR_VISIBLE_ACTIONS) {
+    window.recentRows.shift();
+  }
+  if (window.actionCount >= SELECTOR_VISIBLE_ACTIONS) {
+    const sum = sumRows(window.recentRows);
+    if (sum > window.maxInteriorRows) {
+      window.maxInteriorRows = sum;
+    }
+  }
+}
+
+function optionRowsWindowFits(
+  window: OptionRowsWindow,
+  trailingRows: readonly number[],
+  availableOptionRows: number,
+): boolean {
+  const totalActions = window.actionCount + trailingRows.length;
+  if (totalActions === 0) {
+    return availableOptionRows >= 0;
+  }
+  if (totalActions <= SELECTOR_VISIBLE_ACTIONS) {
+    return window.totalRows + sumRows(trailingRows) <= availableOptionRows;
+  }
+  let maxRows = window.maxInteriorRows;
+  if (trailingRows.length > 0) {
+    const boundary = [...window.recentRows, ...trailingRows];
+    const firstStart = Math.max(0, window.recentRows.length - (SELECTOR_VISIBLE_ACTIONS - 1));
+    const lastStart = window.recentRows.length + trailingRows.length - SELECTOR_VISIBLE_ACTIONS;
+    for (let start = firstStart; start <= lastStart; start++) {
+      let sum = 0;
+      for (let index = start; index < start + SELECTOR_VISIBLE_ACTIONS; index++) {
+        sum += boundary[index] ?? 0;
+      }
+      if (sum > maxRows) {
+        maxRows = sum;
+      }
+    }
+  }
+  return maxRows + 1 <= availableOptionRows;
+}
+
+function fitFinalPage(
+  choices: readonly string[],
+  metrics: ActionRowMetrics,
+  offset: number,
+  context: ActionPageContext,
+  rowsByLabel: ReadonlyMap<string, number>,
+  availableOptionRows: number,
+): FittedActionPage | undefined {
+  const remainingCount = choices.length - offset;
+  if (remainingCount < 1) {
+    return undefined;
+  }
+  const leadingRows = actionRowCounts(context.leading, rowsByLabel);
+  const trailingRows = actionRowCounts(context.trailing, rowsByLabel);
+  if (!tailActionRowsFit(leadingRows, metrics, offset, trailingRows, availableOptionRows)) {
+    return undefined;
+  }
+  return {
+    actions: [...context.leading, ...choices.slice(offset, choices.length), ...context.trailing],
+    count: remainingCount,
+  };
+}
+
+function fitContinuingPage(
+  choices: readonly string[],
+  metrics: ActionRowMetrics,
+  offset: number,
+  context: ActionPageContext,
+  rowsByLabel: ReadonlyMap<string, number>,
+  availableOptionRows: number,
+): FittedActionPage | undefined {
+  const remainingCount = choices.length - offset;
+  if (remainingCount < 1) {
+    return undefined;
+  }
+  const window = createOptionRowsWindow();
+  for (const rows of actionRowCounts(context.leading, rowsByLabel)) {
+    pushOptionRows(window, rows);
+  }
+  const trailingRows = actionRowCounts(context.trailing, rowsByLabel);
+  let fitted = 0;
+  for (let count = 1; count <= remainingCount; count++) {
+    pushOptionRows(window, metrics.rows[offset + count - 1] ?? 1);
+    if (!optionRowsWindowFits(window, trailingRows, availableOptionRows)) {
+      break;
+    }
+    fitted = count;
+  }
+  if (fitted === 0) {
+    return undefined;
+  }
+  return {
+    actions: [...context.leading, ...choices.slice(offset, offset + fitted), ...context.trailing],
+    count: fitted,
+  };
+}
+
+function finalActionContexts(
+  pinned: readonly string[],
+  navigation: readonly string[],
+): ActionPageContext[] {
+  if (pinned.length > 0) {
+    return [{ leading: pinned, trailing: navigation }];
+  }
+  return [{ leading: [], trailing: navigation }];
+}
+
+function continuingActionContexts(
+  pageIndex: number,
+  pinned: readonly string[],
+  previous: readonly string[],
+  nextPage: string,
+): ActionPageContext[] {
+  const contexts: ActionPageContext[] = [];
+  if (pageIndex === 0) {
+    if (pinned.length > 0) {
+      contexts.push({ leading: pinned, trailing: [nextPage] });
+    }
+    contexts.push({ leading: [], trailing: [nextPage] });
+    return contexts;
+  }
+  if (pinned.length > 0) {
+    contexts.push({ leading: pinned, trailing: [...previous, nextPage] });
+  }
+  contexts.push({ leading: [], trailing: [...previous, nextPage] });
+  contexts.push({ leading: [], trailing: [nextPage] });
+  return contexts;
+}
+
+function findFinalPage(
+  choices: readonly string[],
+  metrics: ActionRowMetrics,
+  offset: number,
+  pinned: readonly string[],
+  navigation: readonly string[],
+  rowsByLabel: ReadonlyMap<string, number>,
+  availableOptionRows: number,
+): FittedActionPage | undefined {
+  for (const context of finalActionContexts(pinned, navigation)) {
+    const fitted = fitFinalPage(
+      choices,
+      metrics,
+      offset,
+      context,
+      rowsByLabel,
+      availableOptionRows,
+    );
+    if (fitted !== undefined) {
+      return fitted;
+    }
+  }
+  return undefined;
+}
+
+function findContinuingPage(
+  choices: readonly string[],
+  metrics: ActionRowMetrics,
+  offset: number,
+  contexts: readonly ActionPageContext[],
+  rowsByLabel: ReadonlyMap<string, number>,
+  availableOptionRows: number,
+): FittedActionPage | undefined {
+  for (const context of contexts) {
+    const fitted = fitContinuingPage(
+      choices,
+      metrics,
+      offset,
+      context,
+      rowsByLabel,
+      availableOptionRows,
+    );
+    if (fitted !== undefined) {
+      return fitted;
+    }
+  }
+  return undefined;
+}
+
+function pagesIncludeActions(pages: readonly ActionPage[], pinned: readonly string[]): boolean {
+  return pages.some((page) => pinned.every((action) => page.actions.includes(action)));
+}
+
+function minimumPageActions(
+  choices: readonly string[],
+  offset: number,
+  navigation: readonly string[],
+): string[] {
+  const choice = choices[offset];
+  return choice === undefined ? [...navigation] : [choice, ...navigation];
+}
+
+function minimumPageNavigation(
+  pageIndex: number,
+  finalNavigation: readonly string[],
+  nextPage: string,
+): readonly string[] {
+  return pageIndex > 0 ? finalNavigation : [nextPage];
+}
+
+async function fitFallbackActionPage(
+  choice: string,
+  remainingCount: number,
+  pageIndex: number,
+  pinned: readonly string[],
+  rowsByLabel: ReadonlyMap<string, number>,
+  availableOptionRows: number,
+  pagination: DialogActionPagination,
+): Promise<string[]> {
+  const pageActions =
+    remainingCount > 1 || pageIndex > 0 || pinned.length > 0
+      ? [choice, pagination.nextPage]
+      : [choice];
+  const hasNextPage = pageActions.includes(pagination.nextPage);
+  const nextPageRows = rowsByLabel.get(pagination.nextPage) ?? 1;
+  const reservedNavRows = hasNextPage ? nextPageRows : 0;
+  const maxChoiceRows = Math.max(1, availableOptionRows - reservedNavRows);
+  if ((rowsByLabel.get(choice) ?? 1) <= maxChoiceRows) {
+    return pageActions;
+  }
+  const displayedChoice = await fitFallbackOptionLabel(choice, maxChoiceRows, pagination.columns, [
+    pagination.nextPage,
+    pagination.previousPage,
+  ]);
+  return pageActions.map((action) => (action === choice ? displayedChoice : action));
+}
+
+async function layoutActionPages(
+  title: string,
+  choices: readonly string[],
+  pinned: readonly string[],
+  pageCount: number,
+  pagination: DialogActionPagination,
+  metrics: ActionRowMetrics,
+  rowsByLabel: Map<string, number>,
+): Promise<ActionPage[]> {
+  const pages: ActionPage[] = [];
+  let offset = 0;
+  let pageIndex = 0;
+  let droppedPrevious = false;
+  while (offset < choices.length) {
+    const remainingCount = choices.length - offset;
+    const previous = pageIndex > 0 ? [pagination.previousPage] : [];
+    const finalNavigation = droppedPrevious ? [pagination.nextPage] : previous;
+    let pageTitle = await actionPageTitle(
+      title,
+      pageIndex,
+      pageCount,
+      minimumPageActions(
+        choices,
+        offset,
+        minimumPageNavigation(pageIndex, finalNavigation, pagination.nextPage),
+      ),
+      rowsByLabel,
+      pagination,
+    );
+    const availableOptionRows = await actionAvailableOptionRows(pageTitle, pagination);
+    let fitted = findFinalPage(
+      choices,
+      metrics,
+      offset,
+      pinned,
+      finalNavigation,
+      rowsByLabel,
+      availableOptionRows,
+    );
+    fitted ??= findContinuingPage(
+      choices,
+      metrics,
+      offset,
+      continuingActionContexts(pageIndex, pinned, previous, pagination.nextPage),
+      rowsByLabel,
+      availableOptionRows,
+    );
+    let pageActions: string[];
+    let pageChoiceCount = 1;
+    let displayToChoice: Map<string, string> | undefined;
+    if (fitted === undefined) {
+      const choice = choices[offset];
+      if (choice === undefined) {
+        break;
+      }
+      pageActions = await fitFallbackActionPage(
+        choice,
+        remainingCount,
+        pageIndex,
+        pinned,
+        rowsByLabel,
+        availableOptionRows,
+        pagination,
+      );
+      const shortened = pageActions.find((a) => a !== choice && a !== pagination.nextPage);
+      if (shortened !== undefined) {
+        displayToChoice = new Map([[shortened, choice]]);
+        rowsByLabel.set(
+          shortened,
+          (await wrapRows(`  ${shortened}`, Math.max(1, pagination.columns - 2))).length,
+        );
+        pageTitle = await actionPageTitle(
+          title,
+          pageIndex,
+          pageCount,
+          pageActions,
+          rowsByLabel,
+          pagination,
+        );
+      }
+    } else {
+      pageActions = fitted.actions;
+      pageChoiceCount = fitted.count;
+    }
+    if (pageIndex > 0 && !pageActions.includes(pagination.previousPage)) {
+      droppedPrevious = true;
+    }
+    pages.push({
+      title: pageTitle,
+      actions: pageActions,
+      ...(displayToChoice ? { displayToChoice } : {}),
+    });
+    offset += pageChoiceCount;
+    pageIndex += 1;
+  }
+  if (pinned.length > 0 && !pagesIncludeActions(pages, pinned)) {
+    const pageTitle = await actionPageTitle(
+      title,
+      pages.length,
+      pageCount,
+      [...pinned, pagination.nextPage],
+      rowsByLabel,
+      pagination,
+    );
+    pages.push({ title: pageTitle, actions: [...pinned, pagination.nextPage] });
+  }
+  return pages;
+}
+
+async function paginateDialogActions(
+  title: string,
+  choices: readonly string[],
+  pinned: readonly string[],
+  pagination: DialogActionPagination,
+  rowCache: Map<string, number>,
+): Promise<DialogActionPages> {
+  const rowsByLabel = await measureOptionRows(
+    [...pinned, ...choices, pagination.previousPage, pagination.nextPage],
+    pagination.columns,
+    rowCache,
+  );
+  const metrics = createActionRowMetrics(choices.map((choice) => rowsByLabel.get(choice) ?? 1));
+  const availableOptionRows = await actionAvailableOptionRows(title, pagination);
+  if (
+    tailActionRowsFit(actionRowCounts(pinned, rowsByLabel), metrics, 0, [], availableOptionRows)
+  ) {
+    return {
+      titles: [title],
+      actions: [[...pinned, ...choices]],
+      nextPage: pagination.nextPage,
+      previousPage: pagination.previousPage,
+    };
+  }
+  if (choices.length === 0) {
+    return {
+      titles: [await fitDialogLine(title)],
+      actions: [[...pinned]],
+      nextPage: pagination.nextPage,
+      previousPage: pagination.previousPage,
+    };
+  }
+  let pageCount = 2;
+  let pages: ActionPage[] = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    pages = await layoutActionPages(
+      title,
+      choices,
+      pinned,
+      pageCount,
+      pagination,
+      metrics,
+      rowsByLabel,
+    );
+    const nextPageCount = Math.max(1, pages.length);
+    if (nextPageCount === pageCount) {
+      break;
+    }
+    pageCount = nextPageCount;
+  }
+  return {
+    titles: pages.map((page) => page.title),
+    actions: pages.map((page) => page.actions),
+    nextPage: pagination.nextPage,
+    previousPage: pagination.previousPage,
+    displayToChoice: pages.map((page) => page.displayToChoice),
+  };
+}
+
+function resolveSelectedAction(
+  pages: DialogActionPages,
+  pageIndex: number,
+  selected: string,
+): string {
+  return pages.displayToChoice?.[pageIndex]?.get(selected) ?? selected;
+}
+
+export async function selectPagedDialogAction(
+  select: DialogActionSelect,
+  title: string,
+  choices: readonly string[],
+  options: {
+    readonly pinnedActions?: readonly string[];
+    readonly pageIndex?: number;
+    readonly rowCache?: Map<string, number>;
+  } = {},
+): Promise<{ readonly action: string | undefined; readonly pageIndex: number }> {
+  const pinned = options.pinnedActions ?? [];
+  const rowCache = options.rowCache ?? new Map<string, number>();
+  const used = new Set([...pinned, ...choices]);
+  const nextPage = uniqueDialogAction("Next page", used);
+  used.add(nextPage);
+  const previousPage = uniqueDialogAction("Previous page", used);
+  const { columns, rows: terminalRows } = terminalSize();
+  const pages = await paginateDialogActions(
+    title,
+    choices,
+    pinned,
+    {
+      columns,
+      terminalRows,
+      previousPage,
+      nextPage,
+      chromeRows: new Map(),
+    },
+    rowCache,
+  );
+  let pageIndex = Math.min(
+    Math.max(0, Math.floor(options.pageIndex ?? 0)),
+    pages.actions.length - 1,
+  );
+  while (true) {
+    const selected = await select(pages.titles[pageIndex] ?? title, [
+      ...(pages.actions[pageIndex] ?? []),
+    ]);
+    if (selected === undefined) {
+      return { action: undefined, pageIndex };
+    }
+    if (selected === nextPage && pages.actions.length > 1) {
+      pageIndex = (pageIndex + 1) % pages.actions.length;
+      continue;
+    }
+    if (selected === previousPage && pageIndex > 0) {
+      pageIndex--;
+      continue;
+    }
+    return { action: resolveSelectedAction(pages, pageIndex, selected), pageIndex };
+  }
+}

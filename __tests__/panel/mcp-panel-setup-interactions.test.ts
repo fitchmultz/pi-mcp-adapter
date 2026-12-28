@@ -14,6 +14,7 @@ import {
 } from "../../mcp-setup-panel.ts";
 import type { McpDiscoverySummary } from "../../config.ts";
 import { computeServerHash } from "../../metadata-cache.ts";
+import type { PanelThemeInput } from "../../mcp-panel-text.ts";
 import type { McpConfig, McpPanelCallbacks } from "../../types.ts";
 
 const tempDirs: string[] = [];
@@ -37,6 +38,18 @@ function strip(input: string): string {
   return stripVTControlCharacters(input)
     .replaceAll("\x1b_pi:fc\x07", "")
     .replaceAll("\x1b_pi:/fc\x07", "");
+}
+
+function taggedTheme(): PanelThemeInput {
+  return {
+    fg: vi.fn<PanelThemeInput["fg"]>((token, text) => {
+      const tag = token[0] ?? "x";
+      return `<${tag}>${text}</${tag}>`;
+    }),
+    bold: vi.fn<PanelThemeInput["bold"]>((text) => `<b>${text}</b>`),
+    italic: vi.fn<PanelThemeInput["italic"]>((text) => `<i>${text}</i>`),
+    inverse: vi.fn<PanelThemeInput["inverse"]>((text) => `<v>${text}</v>`),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -510,6 +523,75 @@ describe("setup preview controls and references", () => {
         errorsVisible = renderText(panel, 64).includes("issue-0");
       }
       expect(errorsVisible).toBe(true);
+    } finally {
+      panel.dispose();
+    }
+  });
+
+  it("labels compact warning-only diagnostics as warnings with warning styling", () => {
+    const panel = setupPanel({
+      rows: 6,
+      columns: 100,
+      callbacks: { previewKnownServer: () => longWritePreview() },
+      options: {
+        theme: taggedTheme(),
+        configErrors: Array.from({ length: 4 }, (_, index) => ({
+          severity: "warning" as const,
+          kind: "invalid_server" as const,
+          filePath: "/x",
+          message: `warn-${index}`,
+        })),
+      },
+    });
+    try {
+      pressDown(panel, 3);
+      const lines = panel.render(100);
+      const initial = lines.join("\n");
+      expect(lines.length).toBeLessThanOrEqual(6);
+      expect(initial).toContain("4 config warnings");
+      expect(initial).not.toContain("4 config errors");
+      expect(initial).toContain("<w>4 config warnings</w>");
+      let warningLine: string | undefined;
+      for (let attempt = 0; attempt < 20 && warningLine === undefined; attempt++) {
+        panel.handleInput("\x15");
+        warningLine = panel.render(100).find((line) => line.includes("Config warning:"));
+      }
+      expect(warningLine).toContain("warn-");
+      expect(warningLine).toContain("<w>Config warning:");
+    } finally {
+      panel.dispose();
+    }
+  });
+
+  it("counts compact errors and warnings separately and styles error summaries", () => {
+    const panel = setupPanel({
+      rows: 6,
+      columns: 100,
+      callbacks: { previewKnownServer: () => longWritePreview() },
+      options: {
+        theme: taggedTheme(),
+        configErrors: [
+          ...Array.from({ length: 2 }, (_, index) => ({
+            severity: "error" as const,
+            kind: "invalid_server" as const,
+            filePath: "/x",
+            message: `error-${index}`,
+          })),
+          ...Array.from({ length: 2 }, (_, index) => ({
+            severity: "warning" as const,
+            kind: "invalid_server" as const,
+            filePath: "/x",
+            message: `warning-${index}`,
+          })),
+        ],
+      },
+    });
+    try {
+      pressDown(panel, 3);
+      const initial = panel.render(100).join("\n");
+      expect(initial).toContain("2 config errors, 2 config warnings");
+      expect(initial).not.toContain("4 config errors");
+      expect(initial).toContain("<e>2 config errors, 2 config warnings</e>");
     } finally {
       panel.dispose();
     }

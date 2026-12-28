@@ -15,6 +15,7 @@ import {
   fitDialogPair,
   paginateDialogRows,
   pagerDialogActions,
+  selectPagedDialogAction,
   type PaginatedDialog,
 } from "./dialog-pages.ts";
 import { sanitizeTerminalText, sanitizeTerminalDisplayText } from "./utils.ts";
@@ -380,7 +381,11 @@ async function editFormField(
       ([name, schema]) => `${fieldDisplayName(name, schema)} (${sanitizeTerminalText(name)})`,
     ),
   );
-  const selected = await ui.select("Choose a field to edit", labels);
+  const { action: selected } = await selectPagedDialogAction(
+    (dialogTitle, dialogActions) => ui.select(dialogTitle, dialogActions),
+    "Choose a field to edit",
+    labels,
+  );
   if (selected === undefined) {
     return { kind: "cancel" };
   }

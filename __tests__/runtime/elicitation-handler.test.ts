@@ -4,7 +4,7 @@ import { ExtensionSelectorComponent, initTheme } from "@earendil-works/pi-coding
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import assert from "node:assert/strict";
 import { ChildProcess } from "node:child_process";
-import type { ElicitRequest } from "@modelcontextprotocol/client";
+import type { ElicitRequest, ElicitRequestFormParams } from "@modelcontextprotocol/client";
 import type open from "open";
 import type { ElicitationUIContext } from "../../elicitation-handler.ts";
 import { createElicitationUi } from "./fixtures/elicitation-ui.ts";
@@ -53,6 +53,36 @@ function createRenderedSelectorUi(
       select,
       input: scripted.input,
       notify: scripted.notify,
+    },
+    frames,
+  };
+}
+
+function createDrivenSelectorUi(
+  respond: (title: string, actions: readonly string[]) => string | undefined,
+): {
+  ui: ElicitationUIContext;
+  frames: RenderedSelectorFrame[];
+} {
+  initTheme("dark");
+  const frames: RenderedSelectorFrame[] = [];
+  const select: ElicitationUIContext["select"] = async (title, options) => {
+    const selector = new ExtensionSelectorComponent(
+      title,
+      options,
+      () => {},
+      () => {},
+    );
+    const lines = selector.render(80).map((line) => stripTerminalSequences(line));
+    selector.dispose();
+    frames.push({ title, actions: [...options], lines });
+    return respond(title, options);
+  };
+  return {
+    ui: {
+      select,
+      input: vi.fn<ElicitationUIContext["input"]>(async () => undefined),
+      notify: vi.fn<ElicitationUIContext["notify"]>(),
     },
     frames,
   };
@@ -917,6 +947,538 @@ describe("MCP elicitation", () => {
     for (const frame of frames) {
       expectFitsFullscreen(frame, 16);
     }
+  });
+
+  it("paginates long enum field choices and preserves the current selection at 80x16", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const regions = Array.from({ length: 10 }, (_, index) => `region-${index}`);
+    let pickedInitial = false;
+    let editEnumChecked = false;
+    let reviewAction = "Edit";
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      if (actions.includes("Continue")) {
+        return "Continue";
+      }
+      if (title === "Choose a field to edit") {
+        return "Region (region)";
+      }
+      if (title.startsWith("Region (required)")) {
+        if (!pickedInitial) {
+          if (actions.includes("region-9")) {
+            pickedInitial = true;
+            return "region-9";
+          }
+          return actions.includes("Next page") ? "Next page" : actions[0];
+        }
+        if (!editEnumChecked && actions.includes("✓ region-9")) {
+          editEnumChecked = true;
+          return "✓ region-9";
+        }
+      }
+      if (title.includes("Review input")) {
+        const action = reviewAction;
+        reviewAction = "Submit";
+        return action;
+      }
+      return actions[0];
+    });
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: false },
+      request({
+        mode: "form",
+        message: "Choose a region",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            region: { type: "string", title: "Region", enum: regions },
+          },
+          required: ["region"],
+        },
+      }),
+    );
+
+    expect(result).toEqual({ action: "accept", content: { region: "region-9" } });
+    const fieldFrames = frames.filter((frame) => frame.title.startsWith("Region (required)"));
+    expect(fieldFrames.length).toBeGreaterThan(1);
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 16);
+    }
+    const renderedChoices = fieldFrames.flatMap((frame) => frame.actions);
+    for (const region of regions) {
+      expect(renderedChoices).toContain(region);
+    }
+    expect(fieldFrames.some((frame) => frame.actions.includes("Next page"))).toBe(true);
+    const editEnumFrame = fieldFrames.find((frame) => frame.actions.includes("✓ region-9"));
+    assert.ok(editEnumFrame !== undefined);
+    expect(editEnumFrame.actions[0]).toBe("✓ region-9");
+    expect(editEnumChecked).toBe(true);
+  });
+
+  it("keeps 12 short enum options on one unpaginated selector at 80x24 while paginating 10 at 80x16", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    const renderEnum = async (
+      rows: number,
+      regions: string[],
+      target: string,
+    ): Promise<{
+      result: Awaited<ReturnType<typeof collectValidField>>;
+      frames: RenderedSelectorFrame[];
+    }> => {
+      const restore = setTerminalSize({ columns: 80, rows });
+      try {
+        const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+          if (title.startsWith("Region (required)")) {
+            if (actions.includes(target)) {
+              return target;
+            }
+            return actions.includes("Next page") ? "Next page" : actions[0];
+          }
+          return actions[0];
+        });
+        const formParams: ElicitRequestFormParams = {
+          mode: "form",
+          message: "Choose a region",
+          requestedSchema: {
+            type: "object",
+            properties: {
+              region: { type: "string", title: "Region", enum: regions },
+            },
+            required: ["region"],
+          },
+        };
+        const schema = formParams.requestedSchema.properties.region;
+        assert.ok(schema !== undefined);
+        const result = await collectValidField(ui, formParams, { name: "region", schema });
+        return { result, frames };
+      } finally {
+        restore();
+      }
+    };
+    const twelveRegions = Array.from({ length: 12 }, (_, index) => `region-${index}`);
+    const tenRegions = Array.from({ length: 10 }, (_, index) => `region-${index}`);
+
+    const wide = await renderEnum(24, twelveRegions, "region-11");
+    expect(wide.result).toEqual({ cancelled: false, value: "region-11" });
+    expect(wide.frames).toHaveLength(1);
+    const wideFrame = wide.frames[0];
+    assert.ok(wideFrame !== undefined);
+    expect(wideFrame.title).toBe("Region (required)");
+    expect(wideFrame.actions).toEqual(twelveRegions);
+    expect(wideFrame.lines.length + 4).toBeLessThanOrEqual(24);
+    expect(wideFrame.lines.join("\n")).toContain("(1/12)");
+
+    const narrow = await renderEnum(16, tenRegions, "region-9");
+    expect(narrow.result).toEqual({ cancelled: false, value: "region-9" });
+    const narrowFrames = narrow.frames.filter((frame) =>
+      frame.title.startsWith("Region (required)"),
+    );
+    expect(narrowFrames.length).toBeGreaterThan(1);
+    expect(narrowFrames.some((frame) => frame.actions.includes("Next page"))).toBe(true);
+    for (const frame of narrow.frames) {
+      expectFitsFullscreen(frame, 16);
+    }
+  });
+
+  it("preserves multiselect checked state across pages at 80x16", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    let toggledAlpha = false;
+    let toggledGamma = false;
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      if (actions.includes("Continue")) {
+        return "Continue";
+      }
+      if (title.startsWith("Tags")) {
+        if (!toggledAlpha && actions.includes("alpha")) {
+          toggledAlpha = true;
+          return "alpha";
+        }
+        if (toggledAlpha && !toggledGamma) {
+          if (actions.includes("gamma")) {
+            toggledGamma = true;
+            return "gamma";
+          }
+          if (actions.includes("Next page")) {
+            return "Next page";
+          }
+        }
+        if (toggledGamma && !actions.includes("✓ alpha") && actions.includes("Previous page")) {
+          return "Previous page";
+        }
+        if (toggledGamma && actions.includes("✓ alpha")) {
+          return "Done";
+        }
+      }
+      if (title.includes("Review input")) {
+        return "Submit";
+      }
+      return actions[0];
+    });
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: false },
+      request({
+        mode: "form",
+        message: "Choose tags",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            tags: {
+              type: "array",
+              title: "Tags",
+              items: {
+                type: "string",
+                enum: ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"],
+              },
+            },
+          },
+          required: ["tags"],
+        },
+      }),
+    );
+
+    expect(result).toEqual({ action: "accept", content: { tags: ["alpha", "gamma"] } });
+    const multiFrames = frames.filter((frame) => frame.title.startsWith("Tags"));
+    expect(multiFrames.length).toBeGreaterThan(1);
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 16);
+    }
+    expect(multiFrames.some((frame) => frame.actions.includes("Next page"))).toBe(true);
+    expect(multiFrames.some((frame) => frame.actions.includes("✓ gamma"))).toBe(true);
+    expect(multiFrames.some((frame) => frame.actions.includes("✓ alpha"))).toBe(true);
+  });
+
+  it("keeps choices and Next page visible on a short viewport with pinned actions", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 14 }));
+    const choiceValues = ["alpha", "beta", "gamma", "delta"];
+    let checked = 0;
+    let wrapped = false;
+    let returnedToBeta = false;
+    let sawDone = false;
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      if (title.startsWith("Tags")) {
+        const unchecked = choiceValues.find((choice) => actions.includes(choice));
+        if (unchecked !== undefined) {
+          checked += 1;
+          return unchecked;
+        }
+        if (actions.includes("Done")) {
+          sawDone = true;
+          if (!wrapped) {
+            wrapped = true;
+            return "Next page";
+          }
+          if (returnedToBeta) {
+            return "Done";
+          }
+        }
+        if (checked === choiceValues.length && actions.includes("✓ beta")) {
+          returnedToBeta = true;
+        }
+        if (actions.includes("Next page")) {
+          return "Next page";
+        }
+      }
+      return actions[0];
+    });
+    const formParams: ElicitRequestFormParams = {
+      mode: "form",
+      message: "Choose tags",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          tags: {
+            type: "array",
+            title: "Tags",
+            items: {
+              type: "string",
+              enum: choiceValues,
+            },
+          },
+        },
+        required: ["tags"],
+      },
+    };
+    const schema = formParams.requestedSchema.properties.tags;
+    assert.ok(schema !== undefined);
+    const result = await collectValidField(ui, formParams, { name: "tags", schema });
+
+    expect(result).toEqual({ cancelled: false, value: choiceValues });
+    const multiFrames = frames.filter((frame) => frame.title.startsWith("Tags"));
+    expect(multiFrames.length).toBeGreaterThan(1);
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 14);
+    }
+    expect(multiFrames.every((frame) => frame.actions.length <= 2)).toBe(true);
+    for (const choice of choiceValues) {
+      expect(multiFrames.some((frame) => frame.actions.includes(`✓ ${choice}`))).toBe(true);
+    }
+    expect(multiFrames.some((frame) => frame.actions.includes("Done"))).toBe(true);
+    expect(wrapped).toBe(true);
+    expect(returnedToBeta).toBe(true);
+    expect(sawDone).toBe(true);
+  });
+
+  it("cycles from the last page back to the first on a two-action viewport", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 14 }));
+    const titles: string[] = [];
+    let wrapped = false;
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      titles.push(title);
+      if (title.includes("(Page 1 of 3)") && titles.length > 1) {
+        wrapped = true;
+        return "one";
+      }
+      return actions.includes("Next page") ? "Next page" : actions[0];
+    });
+    const formParams: ElicitRequestFormParams = {
+      mode: "form",
+      message: "Choose a region",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          region: { type: "string", title: "Region", enum: ["one", "two", "three"] },
+        },
+        required: ["region"],
+      },
+    };
+    const schema = formParams.requestedSchema.properties.region;
+    assert.ok(schema !== undefined);
+    const result = await collectValidField(ui, formParams, { name: "region", schema });
+
+    expect(result).toEqual({ cancelled: false, value: "one" });
+    expect(wrapped).toBe(true);
+    expect(frames.map((frame) => frame.title)).toEqual([
+      "Region (required) (Page 1 of 3)",
+      "Region (required) (Page 2 of 3)",
+      "Region (required) (Page 3 of 3)",
+      "Region (required) (Page 1 of 3)",
+    ]);
+    expect(frames[2]?.actions).toEqual(["three", "Next page"]);
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 14);
+      expect(frame.actions.length).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it("keeps a multi-line field description intact in paginated selector titles at 80x24", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 24 }));
+    const regions = Array.from({ length: 11 }, (_, index) => `region-${index}`);
+    const description = "Select the deployment region used for production traffic. "
+      .repeat(4)
+      .trim();
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      if (title.startsWith("Region (required)")) {
+        if (actions.includes("region-10")) {
+          return "region-10";
+        }
+        return actions.includes("Next page") ? "Next page" : actions[0];
+      }
+      return actions[0];
+    });
+    const formParams: ElicitRequestFormParams = {
+      mode: "form",
+      message: "Choose a region",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          region: { type: "string", title: "Region", description, enum: regions },
+        },
+        required: ["region"],
+      },
+    };
+    const schema = formParams.requestedSchema.properties.region;
+    assert.ok(schema !== undefined);
+    const result = await collectValidField(ui, formParams, { name: "region", schema });
+
+    expect(result).toEqual({ cancelled: false, value: "region-10" });
+    const fieldFrames = frames.filter((frame) => frame.title.startsWith("Region (required)"));
+    expect(fieldFrames.length).toBeGreaterThan(1);
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 24);
+    }
+    for (const frame of fieldFrames) {
+      expect(frame.title).toContain(description);
+      expect(frame.title).toMatch(/\(Page \d+ of \d+\)$/);
+    }
+  });
+
+  it("drops the page suffix when a shortened title fits every choice on one page", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const regions = ["region-0", "region-1"];
+    const description = "Select the deployment region used for production traffic. "
+      .repeat(12)
+      .trim();
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      if (title.startsWith("Region (required)") && actions.includes("region-1")) {
+        return "region-1";
+      }
+      return actions[0];
+    });
+    const formParams: ElicitRequestFormParams = {
+      mode: "form",
+      message: "Choose a region",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          region: { type: "string", title: "Region", description, enum: regions },
+        },
+        required: ["region"],
+      },
+    };
+    const schema = formParams.requestedSchema.properties.region;
+    assert.ok(schema !== undefined);
+    const result = await collectValidField(ui, formParams, { name: "region", schema });
+
+    expect(result).toEqual({ cancelled: false, value: "region-1" });
+    expect(frames).toHaveLength(1);
+    const frame = frames[0];
+    assert.ok(frame !== undefined);
+    expect(frame.title.startsWith("Region (required)")).toBe(true);
+    expect(frame.title).not.toContain("(Page ");
+    expect(frame.title.length).toBeGreaterThan(80);
+    expect(frame.actions).toEqual(regions);
+    expectFitsFullscreen(frame, 16);
+  });
+
+  it("bounds wrapped field titles so choices and navigation stay visible at 80x14", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 14 }));
+    const regions = Array.from({ length: 6 }, (_, index) => `region-${index}`);
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      if (title.startsWith("Region (required)")) {
+        if (actions.includes("region-5")) {
+          return "region-5";
+        }
+        return actions.includes("Next page") ? "Next page" : actions[0];
+      }
+      return actions[0];
+    });
+    const formParams: ElicitRequestFormParams = {
+      mode: "form",
+      message: "Choose a region",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          region: {
+            type: "string",
+            title: "Region",
+            description: Array.from({ length: 12 }, () => "deployment zone").join(" "),
+            enum: regions,
+          },
+        },
+        required: ["region"],
+      },
+    };
+    const schema = formParams.requestedSchema.properties.region;
+    assert.ok(schema !== undefined);
+    const result = await collectValidField(ui, formParams, { name: "region", schema });
+
+    expect(result).toEqual({ cancelled: false, value: "region-5" });
+    const fieldFrames = frames.filter((frame) => frame.title.startsWith("Region (required)"));
+    expect(fieldFrames.length).toBeGreaterThan(1);
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 14);
+    }
+    expect(fieldFrames.every((frame) => frame.title.split("\n").length === 1)).toBe(true);
+    expect(fieldFrames.every((frame) => frame.actions.length <= 2)).toBe(true);
+  });
+
+  it("fits an oversized enum choice beside Next page and returns the original value at 80x14", async () => {
+    const { collectValidField } = await import("../../elicitation-form-dialog.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 14 }));
+    const longChoice = `long-region-${"east-".repeat(40)}end`;
+    const regions = [longChoice, "short-region"];
+    const { ui, frames } = createDrivenSelectorUi((_title, actions) =>
+      actions.find((action) => action !== "Next page" && action !== "Previous page"),
+    );
+    const formParams: ElicitRequestFormParams = {
+      mode: "form",
+      message: "Choose a region",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          region: { type: "string", title: "Region", enum: regions },
+        },
+        required: ["region"],
+      },
+    };
+    const schema = formParams.requestedSchema.properties.region;
+    assert.ok(schema !== undefined);
+    const result = await collectValidField(ui, formParams, { name: "region", schema });
+
+    expect(result).toEqual({ cancelled: false, value: longChoice });
+    const fallbackFrame = frames.find((frame) => frame.actions.includes("Next page"));
+    assert.ok(fallbackFrame !== undefined);
+    expect(fallbackFrame.title).toContain("Region (required)");
+    expect(fallbackFrame.title).not.toBe("(Page 1 of 2)");
+    const displayedChoice = fallbackFrame.actions.find((action) => action !== "Next page");
+    assert.ok(displayedChoice !== undefined);
+    expect(displayedChoice).not.toBe(longChoice);
+    expect(displayedChoice).toContain("…");
+    expect(displayedChoice.startsWith("long-region-")).toBe(true);
+    expect(displayedChoice.endsWith("end")).toBe(true);
+    expect(fallbackFrame.lines.join("\n")).toContain("Next page");
+    expectFitsFullscreen(fallbackFrame, 14);
+  });
+
+  it("paginates the field edit selector in the real selector at 80x16", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const names = Array.from({ length: 10 }, (_, index) => `field${index}`);
+    const properties = Object.fromEntries(
+      names.map((name) => [name, { type: "string" as const, enum: [`${name}-value`] }]),
+    );
+    let edited = false;
+    const { ui, frames } = createDrivenSelectorUi((title, actions) => {
+      if (actions.includes("Continue")) {
+        return "Continue";
+      }
+      if (title.startsWith("Choose a field to edit")) {
+        if (actions.includes("Field9 (field9)")) {
+          return "Field9 (field9)";
+        }
+        return actions.includes("Next page") ? "Next page" : actions[0];
+      }
+      if (title.includes("Review input")) {
+        if (!edited) {
+          edited = true;
+          return "Edit";
+        }
+        return "Submit";
+      }
+      return actions[0];
+    });
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: false },
+      request({
+        mode: "form",
+        message: "Edit a field",
+        requestedSchema: { type: "object", properties, required: names },
+      }),
+    );
+
+    expect(result).toEqual({
+      action: "accept",
+      content: Object.fromEntries(names.map((name) => [name, `${name}-value`])),
+    });
+    const editFrames = frames.filter((frame) => frame.title.startsWith("Choose a field to edit"));
+    expect(editFrames.length).toBeGreaterThan(1);
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 16);
+    }
+    const labels = editFrames.flatMap((frame) => frame.actions);
+    for (const name of names) {
+      expect(labels).toContain(`${name.charAt(0).toUpperCase()}${name.slice(1)} (${name})`);
+    }
+    expect(editFrames.some((frame) => frame.actions.includes("Next page"))).toBe(true);
   });
 
   it("lets Review fields accept Escape and return to Submit on a 14-row viewport", async () => {

@@ -383,6 +383,37 @@ describe("mcp-panel rendering", () => {
     panel.dispose();
   });
 
+  it("keeps both discard choices visible at 30x6 when a failed server reserves body rows", () => {
+    const config = createConfig();
+    const panel = createMcpPanel({
+      config,
+      cache: createCache(config),
+      provenance: new Map(),
+      callbacks: {
+        ...createCallbacks(),
+        getConnectionStatus: () => "failed",
+        getFailureMessage: () => "Cannot connect to the Docker daemon.",
+      },
+      tui: { requestRender: noop, terminal: { rows: 6, columns: 30 } },
+      done: noop,
+    });
+    try {
+      panel.handleInput(" ");
+      panel.handleInput("\x1b");
+      const lines = panel.render(30);
+      const text = stripAnsi(lines.join("\n"));
+      expect(lines.length).toBeLessThanOrEqual(6);
+      expect(lines.every((line) => visibleWidth(line) <= 30)).toBe(true);
+      expect(text).toContain("Discard unsaved changes?");
+      expect(text).toContain("←/→ switch  enter choose");
+      const choices = discardChoices(lines);
+      expect(choices.labels.sort()).toEqual(["Discard", "Keep & Close"]);
+      expect(choices.selected).toBe("Keep & Close");
+    } finally {
+      panel.dispose();
+    }
+  });
+
   it("shows ctrl+s save during description search without hiding the selected row", () => {
     const done = vi.fn<(result: McpPanelResult) => void>();
     const panel = createPinnedPanel({ terminal: { rows: 6, columns: 30 }, done });
@@ -406,5 +437,36 @@ describe("mcp-panel rendering", () => {
     panel.handleInput("\x13");
     expect(done).toHaveBeenCalledWith({ cancelled: false, changes: new Map([["docs", false]]) });
     panel.dispose();
+  });
+
+  it("keeps ctrl+s save visible during description search at 30x6 when a failed server reserves body rows", () => {
+    const done = vi.fn<(result: McpPanelResult) => void>();
+    const config = createConfig();
+    const panel = createMcpPanel({
+      config,
+      cache: createCache(config),
+      provenance: new Map(),
+      callbacks: {
+        ...createCallbacks(),
+        getConnectionStatus: () => "failed",
+        getFailureMessage: () => "Cannot connect to the Docker daemon.",
+      },
+      tui: { requestRender: noop, terminal: { rows: 6, columns: 30 } },
+      done,
+    });
+    try {
+      panel.handleInput("?");
+      const lines = panel.render(30);
+      const text = stripAnsi(lines.join("\n"));
+      expect(lines.length).toBeLessThanOrEqual(6);
+      expect(lines.every((line) => visibleWidth(line) <= 30)).toBe(true);
+      expect(text).toContain("desc:");
+      expect(text).toContain("enter exit description");
+      expect(text).toContain("ctrl+s save");
+      panel.handleInput("\x13");
+      expect(done).toHaveBeenCalledWith({ cancelled: false, changes: new Map() });
+    } finally {
+      panel.dispose();
+    }
   });
 });

@@ -130,24 +130,23 @@ export class PanelView {
     const discardRows = this.state.confirmingDiscard ? this.renderDiscardPrompt(layout, true) : [];
     const statusRows = this.state.confirmingDiscard ? [] : footerParts.statusRows;
     const hintRows = footerParts.hintRows;
+    const essentialHintCount = this.state.descriptionSearchActive ? 2 : 1;
     const allocation = allocateRowGroups(
       [
-        discardRows.slice(0, 2),
-        hintRows.slice(0, 1),
+        discardRows,
+        hintRows.slice(0, essentialHintCount),
         rows.searchRows,
-        discardRows.slice(2),
         rows.feedbackRows,
-        hintRows.slice(1),
+        hintRows.slice(essentialHintCount),
         statusRows,
         [rows.titleRow],
       ],
       rowBudget,
     );
     const [
-      selectedDiscardLead = [],
+      selectedDiscard = [],
       selectedEssentialHint = [],
       selectedSearch = [],
-      selectedDiscardRest = [],
       selectedFeedback = [],
       selectedPrimary = [],
       selectedSecondary = [],
@@ -156,8 +155,7 @@ export class PanelView {
     return {
       header: [...selectedTitle, ...selectedSearch, ...selectedFeedback],
       footer: [
-        ...selectedDiscardLead,
-        ...selectedDiscardRest,
+        ...selectedDiscard,
         ...selectedEssentialHint,
         ...selectedPrimary,
         ...selectedSecondary,
@@ -560,11 +558,11 @@ export class PanelView {
     }
     if (this.state.descriptionSearchActive) {
       addHint(confirm, "exit description search");
-      addHint(back, "clear/exit search");
       if (!this.state.authOnly) {
-        addHint("space", "pin/unpin");
         addHint("ctrl+s", "save");
+        addHint("space", "pin/unpin");
       }
+      addHint(back, "clear/exit search");
       addHint(navigate, "navigate");
       addHint(quit, "quit");
       return this.wrapHints(layout, hints);

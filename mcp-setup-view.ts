@@ -250,16 +250,28 @@ export class SetupView {
       const scope = [error.serverName, error.field].filter(Boolean).join(".");
       const location = scope.length > 0 ? `${error.filePath} (${scope})` : error.filePath;
       const text = `Config ${error.severity}: ${sanitizeDisplayText(location)} — ${sanitizeDisplayText(error.message)}`;
+      const style = error.severity === "warning" ? this.s.needsAuth : this.s.cancel;
       for (const line of wrapText(text, contentW)) {
-        lines.push(this.s.needsAuth(line));
+        lines.push(style(line));
       }
     }
     return lines;
   }
 
   private configErrorSummaryLine(innerW: number): string {
-    const count = this.state.options.configErrors?.length ?? 0;
-    return this.padLine(this.s.needsAuth(`${count} config error${count === 1 ? "" : "s"}`), innerW);
+    const configErrors = this.state.options.configErrors ?? [];
+    const errors = configErrors.filter((error) => error.severity === "error").length;
+    const warnings = configErrors.length - errors;
+    const parts: string[] = [];
+    if (errors > 0) {
+      parts.push(`${errors} config error${errors === 1 ? "" : "s"}`);
+    }
+    if (warnings > 0) {
+      parts.push(`${warnings} config warning${warnings === 1 ? "" : "s"}`);
+    }
+    const summary = parts.join(", ");
+    const style = errors > 0 ? this.s.cancel : this.s.needsAuth;
+    return this.padLine(style(summary), innerW);
   }
 
   private noticeLines(innerW: number, contentW: number): string[] {

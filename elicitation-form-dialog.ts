@@ -1,6 +1,7 @@
 import type { ExtensionInputComponent } from "@earendil-works/pi-coding-agent";
 import { sanitizeTerminalText } from "./utils.ts";
 import type { ElicitRequestFormParams } from "@modelcontextprotocol/client";
+import { selectPagedDialogAction } from "./dialog-pages.ts";
 import {
   coerceAndValidateFormValues,
   humanizeName,
@@ -250,7 +251,16 @@ async function selectFieldAction(
   if (omit !== undefined) {
     actions.push(omit);
   }
-  const action = actions.length === 1 ? actions[0] : await ui.select(title, actions);
+  const action =
+    actions.length === 1
+      ? actions[0]
+      : (
+          await selectPagedDialogAction(
+            (dialogTitle, dialogActions) => ui.select(dialogTitle, dialogActions),
+            title,
+            actions,
+          )
+        ).action;
   if (action === undefined) {
     return { cancelled: true };
   }
@@ -343,6 +353,8 @@ async function collectMulti(
 ): Promise<FieldResult> {
   const choices = extractMultiSelectOptions(schema);
   const selected = new Set(Array.isArray(current) ? current : []);
+  const rowCache = new Map<string, number>();
+  let pageIndex = 0;
   while (true) {
     const displays = uniqueLabels(
       choices.map((choice) =>
@@ -350,7 +362,14 @@ async function collectMulti(
       ),
     );
     const done = uniqueAction("Done", displays);
-    const picked = await ui.select(title, [done, ...displays]);
+    const selection = await selectPagedDialogAction(
+      (dialogTitle, dialogActions) => ui.select(dialogTitle, dialogActions),
+      title,
+      displays,
+      { pinnedActions: [done], pageIndex, rowCache },
+    );
+    pageIndex = selection.pageIndex;
+    const picked = selection.action;
     if (picked === undefined) {
       return { cancelled: true };
     }
