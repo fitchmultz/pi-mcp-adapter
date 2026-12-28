@@ -114,6 +114,50 @@ describe("remote durable configuration isolation and diagnostics", () => {
     await writeFile(join(dir, "mcp.json"), JSON.stringify({ mcpServers, imports }));
   }
 
+  it("loads the target adapter but not native machine config when native Pi is disabled", async () => {
+    await createIsolatedHome();
+    const server = { command: "node", lifecycle: "lazy" };
+    const env = makeRemoteEnv(
+      new Map([
+        [machinePath, JSON.stringify({ mcpServers: { native: server } })],
+        [adapterPath, JSON.stringify({ mcpServers: { target: server } })],
+      ]),
+    );
+    const adapter = createDurableMcpAdapter({ env, includeNativePi: false, metadataCache: false });
+    activeAdapters.push(adapter);
+    await adapter.start();
+    expect(adapter.status().servers.map(({ name }) => name)).toEqual(["target"]);
+  });
+
+  it("does not discover worker host configs through an excluded adapter layer", async () => {
+    const { adapter, files, home, agentDir } = await remoteAdapter();
+    const config = (hostConfigDiscovery: string) =>
+      JSON.stringify({ mcpServers: {}, settings: { hostConfigDiscovery } });
+    const dir = join(agentDir, "fitch-mcp-adapter");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "mcp.json"), config("on"));
+    await mkdir(join(home, ".cursor"), { recursive: true });
+    await writeFile(
+      join(home, ".cursor", "mcp.json"),
+      JSON.stringify({ mcpServers: { worker: { command: "node", lifecycle: "lazy" } } }),
+    );
+    files.set(adapterPath, config("off"));
+    await adapter.start();
+    expect(adapter.serverInfo("worker")).toBeUndefined();
+    files.delete(adapterPath);
+    await adapter.reconcile({});
+    expect(adapter.serverInfo("worker")).toBeDefined();
+  });
+
+  it("prunes target adapter overrides without a backing transport", async () => {
+    const { adapter, files } = await remoteAdapter();
+    const override = { directTools: true };
+    files.set(adapterPath, JSON.stringify({ mcpServers: { machine: override, orphan: override } }));
+    await adapter.start();
+    expect(adapter.serverInfo("machine")).toBeDefined();
+    expect(adapter.serverInfo("orphan")).toBeUndefined();
+  });
+
   it("replaces only the worker adapter layer, below projects, and falls back when removed", async () => {
     const { adapter, files, home, agentDir, sources } = await remoteAdapter();
     const worker = { url: "https://worker.example/mcp", lifecycle: "lazy" };

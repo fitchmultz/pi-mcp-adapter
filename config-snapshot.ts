@@ -165,27 +165,13 @@ function deduplicateConfigErrors(
   return result;
 }
 
-function supportsHostDiscoverySetting(
-  source: ConfigSourceSpec,
-  cwd: string,
-  includeProject: boolean,
-): boolean {
-  return (
-    source.id !== "native-pi-global" &&
-    source.id !== "native-pi-project" &&
-    (includeProject || !isProjectConfigSource(source, cwd))
-  );
-}
-
 function resolveHostConfigDiscovery(
-  allSources: readonly ConfigSourceSpec[],
-  cwd: string,
-  includeProject: boolean,
+  filteredSources: readonly ConfigSourceSpec[],
   cache: ConfigReadCache,
 ): HostConfigDiscovery {
   let configured: HostConfigDiscovery = "off";
-  for (const source of allSources) {
-    if (!supportsHostDiscoverySetting(source, cwd, includeProject)) {
+  for (const source of filteredSources) {
+    if (source.id === "native-pi-global" || source.id === "native-pi-project") {
       continue;
     }
     const { config } = cache.readValidated(source.readPath, `MCP config from ${source.readPath}`);
@@ -446,7 +432,7 @@ function readConfigLayers(options: MergeConfigLayersOptions): MergeConfigLayersR
   const hostConfigDiscovery =
     options.includeHostDiscovery === false
       ? "off"
-      : resolveHostConfigDiscovery(allSources, cwd, includeProject, cache);
+      : resolveHostConfigDiscovery(filteredSources, cache);
   const acc = createLayerAccumulation({ options, cwd, includeProject, cache });
   acc.config = applyDiscoveredHostLayerIfEnabled(hostConfigDiscovery, acc);
   for (const source of filteredSources) {

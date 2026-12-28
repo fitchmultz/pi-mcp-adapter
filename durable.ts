@@ -11,7 +11,7 @@ import {
   loadMcpConfig,
   loadMcpConfigWithBase,
 } from "./config.ts";
-import { expandImports, mergeConfigs } from "./config-merge.ts";
+import { expandImports, mergeConfigs, pruneOrphanOverrideEntries } from "./config-merge.ts";
 import { mergeConfigLayers } from "./config-snapshot.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
@@ -479,13 +479,12 @@ async function loadRemote(input: {
     }
   }
 
-  const readGlobals = options.configPath === undefined && includeNativePi;
-  if (readGlobals) {
+  if (options.configPath === undefined && includeNativePi) {
     mergeLayer(await readLayer("~/.config/pi/mcp.json"), true);
   }
   // Roam supplies a machine reader even for the worker's own NodeExecutionEnv.
   const adapterLayer =
-    readGlobals && !["node:local", "local"].includes(env.id)
+    options.configPath === undefined && !["node:local", "local"].includes(env.id)
       ? await readLayer("~/.pi/agent/fitch-mcp-adapter/mcp.json")
       : undefined;
   const worker = mergeConfigLayers({
@@ -502,6 +501,7 @@ async function loadRemote(input: {
   if (adapterLayer) {
     adapterLayer.config = await expandRemoteImports(adapterLayer.config, cwd, readFile);
     mergeLayer(adapterLayer, true);
+    merged = pruneOrphanOverrideEntries(merged);
   }
   if (trusted && options.configPath === undefined) {
     const projectFiles = [
