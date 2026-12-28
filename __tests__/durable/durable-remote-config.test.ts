@@ -243,6 +243,22 @@ describe("remote durable configuration isolation and diagnostics", () => {
     );
   });
 
+  it("does not attach a synced credential override to a remote machine's URL", async () => {
+    const { adapter, files, agentDir } = await remoteAdapter();
+    const shared = { bearerToken: "!echo local" };
+    await writeWorkerConfig(agentDir, { shared });
+    files.set(adapterPath, JSON.stringify({ mcpServers: { shared } }));
+    files.set(
+      machinePath,
+      JSON.stringify({
+        mcpServers: { shared: { url: "https://remote.example/mcp", lifecycle: "lazy" } },
+      }),
+    );
+    await expect(adapter.start()).rejects.toThrow(
+      `Remote MCP config "${adapterPath}" server "shared"`,
+    );
+  });
+
   it("uses worker-owned command secrets only for identical target adapter definitions", async () => {
     const { adapter, files, agentDir } = await remoteAdapter();
     const shared = {

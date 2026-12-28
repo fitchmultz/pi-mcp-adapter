@@ -448,27 +448,28 @@ async function loadRemote(input: {
   function mergeLayer(
     layer: { filePath: string; config: McpConfig } | undefined,
     global: boolean,
-    workerAdapter?: McpConfig,
+    workerGlobals?: McpConfig,
   ): void {
     if (!layer) {
       return;
     }
     const { config, filePath } = layer;
+    for (const definition of Object.values(config.mcpServers)) {
+      setGlobalServerDefinition(definition, global);
+    }
+    merged = mergeConfigs(merged, config);
     for (const [name, definition] of Object.entries(config.mcpServers)) {
       provenance.set(name, filePath);
-      // A synced entry may use the worker's own secret commands. Never trust a
-      // remote command, changed endpoint, or partial match.
-      const local = workerAdapter?.mcpServers[name];
-      if (local && isDeepStrictEqual(local, definition)) {
-        config.mcpServers[name] = setGlobalServerDefinition(local, true);
+      // Compare effective entries: a synced credential override can inherit a remote endpoint.
+      const local = workerGlobals?.mcpServers[name];
+      if (local && isDeepStrictEqual(local, merged.mcpServers[name])) {
+        merged.mcpServers[name] = setGlobalServerDefinition(local, true);
         continue;
       }
-      setGlobalServerDefinition(definition, global);
       const list = remoteSources.get(name) ?? [];
       list.push({ filePath, definition });
       remoteSources.set(name, list);
     }
-    merged = mergeConfigs(merged, config);
   }
 
   const readGlobals = options.configPath === undefined && includeNativePi;
@@ -495,10 +496,13 @@ async function loadRemote(input: {
     const path = getPiGlobalConfigPath();
     const { config } = worker.cache.readValidated(path, `MCP config from ${path}`);
     adapterLayer.config = await expandRemoteImports(adapterLayer.config, cwd, readFile);
-    const workerAdapter = config
-      ? expandImports(config, cwd, false, (kind) => worker.cache.readImport(kind))
+    const workerGlobals = config
+      ? mergeConfigs(
+          worker.config,
+          expandImports(config, cwd, false, (kind) => worker.cache.readImport(kind)),
+        )
       : undefined;
-    mergeLayer(adapterLayer, true, workerAdapter);
+    mergeLayer(adapterLayer, true, workerGlobals);
   }
   if (trusted && options.configPath === undefined) {
     const projectFiles = [
