@@ -1,10 +1,5 @@
 import { addAbortListener } from "node:events";
-import {
-  BACKGROUND_CONTEXT,
-  type Context,
-  withAbortSignal,
-  withCancel,
-} from "@earendil-works/pi-roam/v1";
+import { type Context, withAbortSignal, withCancel } from "@earendil-works/pi-roam/v1";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import type {
@@ -109,13 +104,14 @@ export async function readMachineTextFile(
 export function createMachineFetch(
   fetcher: MachineFetcher,
   environment: Environment,
+  lifetime: Context,
 ): typeof globalThis.fetch {
   return async (input, init) => {
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-    const context = signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT;
-    signal?.throwIfAborted();
+    const context = signal ? withAbortSignal(signal, lifetime) : lifetime;
+    context.abortSignal?.throwIfAborted();
     const env = await environment(context);
-    signal?.throwIfAborted();
+    context.abortSignal?.throwIfAborted();
     return fetcher.fetch(env, context)(input, init);
   };
 }
@@ -124,11 +120,10 @@ export function createMachineStdioTransport(
   starter: MachineProcessStarter,
   environment: Environment,
   sdk: Framing,
+  lifetime: Context,
 ): (input: DurableStdioTransportInput) => Transport {
   return ({ command, args, cwd, envOverrides, signal, onStderr }) => {
-    const { context, cancel } = withCancel(
-      signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT,
-    );
+    const { context, cancel } = withCancel(signal ? withAbortSignal(signal, lifetime) : lifetime);
     const reader = new sdk.ReadBuffer();
     const stderr = new TextDecoder();
     let pipe: MachineProcess | undefined;

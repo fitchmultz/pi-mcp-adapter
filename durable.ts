@@ -512,6 +512,7 @@ async function loadRemote(input: {
     for (const parts of projectFiles) {
       mergeLayer(await readLayer(parts), false);
     }
+    merged = pruneOrphanOverrideEntries(merged);
   }
   if (adapterLayer) {
     const path = getPiGlobalConfigPath();
