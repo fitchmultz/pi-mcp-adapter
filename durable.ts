@@ -7,14 +7,18 @@ import {
   loadMcpConfig,
   loadMcpConfigWithBase,
 } from "./config.ts";
-import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
-import { parseJsonConfig } from "./config-imports.ts";
 import { mergeConfigs } from "./config-merge.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
 import { completeAuthFromInput, startAuth } from "./mcp-auth-flow.ts";
 import { isAbortError } from "./runtime-owner.ts";
 import { resolveServerUrl } from "./utils.ts";
+import {
+  assertNoRemoteDynamicSecrets,
+  parseConfigText,
+  parseConfigTextStrict,
+  type RemoteServerSourceLayer,
+} from "./durable-remote-config.ts";
 import { hasCwdSafeSshArgs, isAbsoluteLocalPath, isSshBinary } from "./stdio-cwd.ts";
 import {
   createOAuthRuntime,
@@ -25,13 +29,7 @@ import {
   type OAuthExternalCallbackResult,
 } from "./mcp-oauth-runtime.ts";
 import { McpServerManager, type ServerConnection } from "./server-manager.ts";
-import type {
-  McpConfig,
-  McpSettings,
-  NativeToolExposure,
-  ServerEntry,
-  ToolPrefix,
-} from "./config-types.ts";
+import type { McpConfig, McpSettings, ServerEntry, ToolPrefix } from "./config-types.ts";
 import { isServerToolAllowed, resolveToolPrefix } from "./tool-names.ts";
 import type {
   McpPrompt,
@@ -156,68 +154,6 @@ export function hasAdapterSpecificServerConfig(definition: ServerEntry): boolean
   return false;
 }
 
-function isNativeExposureValue(value: unknown): value is NativeToolExposure {
-  return value === "codemode" || value === "deferred" || value === "direct" || value === "hidden";
-}
-
-function normalizeNativeServerRecord(raw: unknown): unknown {
-  const rec = asObjectRecord(raw);
-  if (!rec || Array.isArray(rec)) {
-    return raw;
-  }
-  const normalized: Record<string, unknown> = { ...rec };
-  if (typeof normalized.enabled === "boolean") {
-    if (!normalized.enabled && normalized.disabled === undefined) {
-      normalized.disabled = true;
-    }
-    delete normalized.enabled;
-  }
-  if (
-    typeof normalized.timeout === "number" &&
-    Number.isFinite(normalized.timeout) &&
-    normalized.timeout > 0
-  ) {
-    if (normalized.requestTimeoutMs === undefined) {
-      normalized.requestTimeoutMs = Math.round(normalized.timeout * 1000);
-    }
-    delete normalized.timeout;
-  }
-  const rawExposure =
-    normalized.exposure === "codemode-deferred" ? "codemode" : normalized.exposure;
-  if (isNativeExposureValue(rawExposure)) {
-    const existing = asObjectRecord(normalized.toolExposure);
-    normalized.toolExposure = { "*": rawExposure, ...existing };
-    delete normalized.exposure;
-  }
-  return normalized;
-}
-
-function parseConfigText(rawText: string, filePath: string): McpConfig | null {
-  try {
-    const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
-    const parsed = parseJsonConfig(text);
-    const rec = asObjectRecord(parsed);
-    if (!rec || Array.isArray(rec)) {
-      return null;
-    }
-    const rawServers = asObjectRecord(rec.mcpServers);
-    const normalizedObj: Record<string, unknown> = rawServers
-      ? {
-          ...rec,
-          mcpServers: Object.fromEntries(
-            Object.entries(rawServers).map(([name, entry]) => [
-              name,
-              normalizeNativeServerRecord(entry),
-            ]),
-          ),
-        }
-      : rec;
-    return validateConfigWithDiagnostics(normalizedObj, filePath).config;
-  } catch {
-    return null;
-  }
-}
-
 function readLocalRoamMachineConfig(): {
   readonly config: McpConfig;
   readonly path: string;
@@ -303,6 +239,38 @@ async function resolveRemotePath(
   return pathOrParts;
 }
 
+function formatReadEnvFailure(error: unknown): string {
+  const err = asObjectRecord(error);
+  if (typeof err?.message === "string" && err.message !== "") {
+    return err.message;
+  }
+  if (typeof err?.code === "string" && err.code !== "") {
+    return err.code;
+  }
+  if (typeof error === "string" && error !== "") {
+    return error;
+  }
+  return "unreadable file";
+}
+
+function unwrapEnvReadResult(
+  result: Record<string, unknown> | undefined,
+  path: string,
+): string | undefined {
+  if (result?.ok === true && typeof result.value === "string") {
+    return result.value;
+  }
+  if (result?.ok !== false) {
+    return undefined;
+  }
+  if (asObjectRecord(result.error)?.code === "not_found") {
+    return undefined;
+  }
+  throw new Error(
+    `Failed to read remote MCP config "${path}": ${formatReadEnvFailure(result.error)}`,
+  );
+}
+
 async function readEnvFile(
   env: DurableExecutionEnv,
   path: string,
@@ -317,7 +285,7 @@ async function readEnvFile(
   if (!isChordContext(context) || !isEnvStringFn(readFn)) {
     return undefined;
   }
-  return extractOkString(await readFn.call(env, path, context));
+  return unwrapEnvReadResult(asObjectRecord(await readFn.call(env, path, context)), path);
 }
 
 function filterManagedConfig(
@@ -399,6 +367,7 @@ function loadLocal(
 async function mergeRemoteProjectLayers(input: {
   readonly base: McpConfig;
   readonly provenance: Map<string, string>;
+  readonly remoteSources: Map<string, RemoteServerSourceLayer[]>;
   readonly options: DurableMcpAdapterOptions;
   readonly cwd: string;
   readonly env: DurableExecutionEnv;
@@ -406,7 +375,7 @@ async function mergeRemoteProjectLayers(input: {
   readonly context: DurableContext;
   readonly signal: AbortSignal | undefined;
 }): Promise<McpConfig> {
-  const { options, cwd, env, includeNativePi, context, signal, provenance } = input;
+  const { options, cwd, env, includeNativePi, context, signal, provenance, remoteSources } = input;
   const projectFiles: string[][] = [
     [cwd, ".mcp.json"],
     ...(includeNativePi ? [[cwd, ".pi", "mcp.json"]] : []),
@@ -416,12 +385,15 @@ async function mergeRemoteProjectLayers(input: {
   for (const parts of projectFiles) {
     const remotePath = await resolveRemotePath(env, parts, context);
     const rawText = await readEnvFile(env, remotePath, context, options.readEnvTextFile, signal);
-    const parsed = rawText !== undefined ? parseConfigText(rawText, remotePath) : null;
-    if (!parsed) {
+    if (rawText === undefined) {
       continue;
     }
-    for (const name of Object.keys(parsed.mcpServers)) {
+    const parsed = parseConfigTextStrict(rawText, remotePath);
+    for (const [name, def] of Object.entries(parsed.mcpServers)) {
       provenance.set(name, remotePath);
+      const list = remoteSources.get(name) ?? [];
+      list.push({ filePath: remotePath, definition: def });
+      remoteSources.set(name, list);
     }
     merged = mergeConfigs(merged, parsed);
   }
@@ -445,16 +417,18 @@ async function loadRemote(input: {
   const baseGlobal = loadMcpConfig(options.configPath, cwd, globalOpts);
   const rawProvenance = getServerProvenance(options.configPath, cwd, globalOpts);
   const provenance = new Map<string, string>();
+  const remoteSources = new Map<string, RemoteServerSourceLayer[]>();
   let merged: McpConfig = { mcpServers: {} };
 
   if (options.configPath === undefined && includeNativePi) {
     const roamPath = await resolveRemotePath(env, "~/.config/pi/mcp.json", context);
     const roamText = await readEnvFile(env, roamPath, context, options.readEnvTextFile, signal);
-    const roamParsed = roamText !== undefined ? parseConfigText(roamText, roamPath) : null;
-    if (roamParsed) {
+    if (roamText !== undefined) {
+      const roamParsed = parseConfigTextStrict(roamText, roamPath);
       for (const [name, def] of Object.entries(roamParsed.mcpServers)) {
         setGlobalServerDefinition(def, true);
         provenance.set(name, roamPath);
+        remoteSources.set(name, [{ filePath: roamPath, definition: def }]);
       }
       merged = mergeConfigs(merged, roamParsed);
     }
@@ -467,6 +441,7 @@ async function loadRemote(input: {
     merged = await mergeRemoteProjectLayers({
       base: merged,
       provenance,
+      remoteSources,
       options,
       cwd,
       env,
@@ -475,10 +450,12 @@ async function loadRemote(input: {
       signal,
     });
   }
-  return filterManagedConfig(
+  const filtered = filterManagedConfig(
     { config: bindServerWorkingDirectories(merged, cwd), provenance },
     options.shouldManageServer,
   );
+  assertNoRemoteDynamicSecrets(filtered.config.mcpServers, remoteSources);
+  return filtered;
 }
 
 function bridgeOAuthCallback(handler: DurableOAuthCallbackHandler): OAuthExternalCallbackHandler {

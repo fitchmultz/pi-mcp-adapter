@@ -813,7 +813,9 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
         observedContexts.push(ctx);
         const content = path === "/srv/remote-repo/.mcp.json" ? remoteConfig : undefined;
         return Promise.resolve(
-          content !== undefined ? { ok: true, value: content } : { ok: false, error: "ENOENT" },
+          content !== undefined
+            ? { ok: true, value: content }
+            : { ok: false, error: { code: "not_found", message: "ENOENT" } },
         );
       },
     };
