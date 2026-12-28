@@ -257,9 +257,7 @@ export class PrintDeferredController {
 
   constructor(host: PrintDeferredHost) {
     this.host = host;
-    host.pi.on("input", (event, ctx) =>
-      this.handleInput(event, withResolvedExecutionCwd(host.pi, ctx)),
-    );
+    host.pi.on("input", (event, ctx) => this.handleInput(event, ctx));
   }
 
   get active(): boolean {
@@ -402,11 +400,12 @@ export class PrintDeferredController {
     ) {
       return undefined;
     }
+    const resolvedCtx = withResolvedExecutionCwd(this.host.pi, ctx);
     const generation = this.state?.generation ?? this.host.currentGeneration();
     try {
       if (this.state !== null) {
-        await this.ensureHydrated(ctx);
-        if (!this.isCurrentInput(generation, ctx)) {
+        await this.ensureHydrated(resolvedCtx);
+        if (!this.isCurrentInput(generation, resolvedCtx)) {
           return { action: "handled" };
         }
       }
@@ -416,7 +415,7 @@ export class PrintDeferredController {
       const transformed = await this.host.transformPromptCommand(
         commandName,
         args,
-        ctx,
+        resolvedCtx,
         event.images,
       );
       return this.isCurrentInput(generation, ctx) ? transformed : { action: "handled" };
