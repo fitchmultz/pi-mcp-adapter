@@ -103,22 +103,66 @@ describe("authenticateServer", () => {
 
   it("reports only bearer credentials that remain configured after logout", async () => {
     const url = "https://example.test/mcp";
+    vi.stubEnv("PI_MCP_LOGOUT_MISSING_TOKEN", "");
     const state = createTestState({
       config: {
         mcpServers: {
           modeOnly: { url, auth: "bearer" },
+          disabledAuth: { url, auth: false, bearerToken: "configured" },
           token: { url, auth: "bearer", bearerToken: "configured" },
           header: { url, headers: { authorization: "Bearer configured" } },
+          headers: { url, headers: { "Accept-Language": "en-US" } },
+          unresolvedHeader: {
+            url,
+            headers: { authorization: "Bearer ${PI_MCP_LOGOUT_MISSING_TOKEN}" },
+          },
         },
       },
     });
-    expect((await logoutServer("modeOnly", state, host.context)).message).toBe(
-      'OAuth credentials cleared for "modeOnly".',
-    );
+    for (const name of ["modeOnly", "disabledAuth"]) {
+      expect((await logoutServer(name, state, host.context)).message).toBe(
+        `OAuth credentials cleared for "${name}".`,
+      );
+    }
     for (const name of ["token", "header"]) {
       expect((await logoutServer(name, state, host.context)).message).toContain(
         "Configured bearer credentials remain active.",
       );
+    }
+    expect((await logoutServer("headers", state, host.context)).message).toContain(
+      "Custom headers are still configured.",
+    );
+    expect((await logoutServer("unresolvedHeader", state, host.context)).message).toContain(
+      "Custom headers are still configured.",
+    );
+  });
+
+  it("uses the HTTP URL when local transport fields are empty", async () => {
+    const url = "https://example.test/mcp";
+    const cases = [
+      {
+        name: "enabled",
+        definition: { url, auth: false as const, command: "", socket: "" },
+        level: "error" as const,
+        prefix: 'Server "enabled" cannot use OAuth authentication.',
+      },
+      {
+        name: "disabled",
+        definition: { url, auth: false as const, command: "", socket: "", disabled: true },
+        level: "warning" as const,
+        prefix: 'Server "disabled" is disabled and cannot use OAuth authentication.',
+      },
+    ];
+    for (const { name, definition, level, prefix } of cases) {
+      const message = `${prefix} Authentication is disabled by "auth": false. Remove it to use OAuth.`;
+      const result = await authenticateServer({
+        serverName: name,
+        config: { mcpServers: { [name]: definition } },
+        ctx: host.context,
+        runtime: createOAuthRuntime(),
+      });
+      expect(result).toEqual({ ok: false, message });
+      expect(host.context.ui.notify).toHaveBeenCalledWith(message, level);
     }
   });
 

@@ -17,13 +17,13 @@ import {
 import { isServerDisabled, type McpConfigValidationError, type ServerEntry } from "./types.ts";
 import {
   getMissingEnvVars,
+  interpolateSecretExpression,
   isCommandSecret,
   resolveBearerToken,
   resolveServerUrl,
   sanitizeTerminalText,
 } from "./utils.ts";
 import { resolveConfiguredCallbackPort } from "./connection-stdio.ts";
-import { hasExplicitAuthorizationHeader } from "./connection-http.ts";
 import { findUnavailableServerTarget } from "./mcp-inspection-commands.ts";
 
 export interface DoctorOptions {
@@ -83,8 +83,12 @@ async function formatCredentialHealthLine(name: string, entry: ServerEntry): Pro
     return formatBearerCredentialStatus(displayName, entry);
   }
   if (authEligibility(entry) !== "eligible") {
-    if (hasExplicitAuthorizationHeader(entry.headers)) {
+    const authorizationHeader = inspectAuthorizationHeader(entry.headers);
+    if (authorizationHeader.kind === "configured") {
       return `  • ${displayName}: explicit Authorization header configured`;
+    }
+    if (authorizationHeader.kind === "missing") {
+      return `  • ${displayName}: explicit Authorization header missing (unset environment variables: ${authorizationHeader.missingEnvVars.join(", ")})`;
     }
     return `  • ${displayName}: non-OAuth`;
   }
@@ -101,6 +105,32 @@ async function formatCredentialHealthLine(name: string, entry: ServerEntry): Pro
   return formatStoredCredentialStatus(name, url);
 }
 
+type AuthorizationHeaderStatus =
+  | { readonly kind: "configured" }
+  | { readonly kind: "missing"; readonly missingEnvVars: readonly string[] }
+  | { readonly kind: "absent" };
+
+function inspectAuthorizationHeader(
+  headers: Record<string, string> | undefined,
+): AuthorizationHeaderStatus {
+  const authorization = Object.entries(headers ?? {}).find(
+    ([key]) => key.toLowerCase() === "authorization",
+  )?.[1];
+  if (authorization === undefined) {
+    return { kind: "absent" };
+  }
+  if (!isCommandSecret(authorization)) {
+    const missingEnvVars = getMissingEnvVars(authorization);
+    if (missingEnvVars.length > 0) {
+      return { kind: "missing", missingEnvVars };
+    }
+  }
+  const interpolated = interpolateSecretExpression(authorization).trim();
+  return interpolated.length === 0 || interpolated.toLowerCase() === "bearer"
+    ? { kind: "absent" }
+    : { kind: "configured" };
+}
+
 function formatBearerCredentialStatus(displayName: string, entry: ServerEntry): string {
   if (entry.bearerToken !== undefined && isCommandSecret(entry.bearerToken)) {
     return `  • ${displayName}: bearer token auth (command secret configured)`;
@@ -109,14 +139,19 @@ function formatBearerCredentialStatus(displayName: string, entry: ServerEntry): 
   if (token !== undefined && token.trim() !== "") {
     return `  • ${displayName}: bearer token auth (configured)`;
   }
-  if (hasExplicitAuthorizationHeader(entry.headers)) {
+  const authorizationHeader = inspectAuthorizationHeader(entry.headers);
+  if (authorizationHeader.kind === "configured") {
     return `  • ${displayName}: bearer token auth (explicit Authorization header)`;
   }
+  const missingBearerTokenEnvVars =
+    entry.bearerToken === undefined ? [] : getMissingEnvVars(entry.bearerToken);
+  if (missingBearerTokenEnvVars.length > 0) {
+    return `  • ${displayName}: bearer credentials missing (unset environment variables: ${missingBearerTokenEnvVars.join(", ")})`;
+  }
+  if (authorizationHeader.kind === "missing") {
+    return `  • ${displayName}: bearer credentials missing (unset environment variables: ${authorizationHeader.missingEnvVars.join(", ")})`;
+  }
   if (entry.bearerToken !== undefined) {
-    const missing = getMissingEnvVars(entry.bearerToken);
-    if (missing.length > 0) {
-      return `  • ${displayName}: bearer credentials missing (unset environment variables: ${missing.join(", ")})`;
-    }
     return `  • ${displayName}: bearer credentials missing (bearerToken resolved empty)`;
   }
   if (entry.bearerTokenEnv !== undefined && entry.bearerTokenEnv !== "") {
@@ -215,30 +250,19 @@ function appendProgrammaticProvenanceSection(
 function appendConfigSections(
   lines: string[],
   state: McpExtensionState,
-  ctx: ExtensionContext,
-  input: {
-    options: DoctorOptions;
-    targetServer: string | undefined;
-    snapshot: ReturnType<typeof inspectMcpConfigSnapshot> | undefined;
-  },
+  snapshot: ReturnType<typeof inspectMcpConfigSnapshot> | undefined,
+  targetServer: string | undefined,
 ): void {
-  const { targetServer, snapshot } = input;
-  if (state.programmaticConfig === true) {
+  if (snapshot === undefined) {
     lines.push("Config Sources: in-memory programmatic config (file discovery disabled)");
     appendProgrammaticProvenanceSection(lines, state, targetServer);
     appendValidationErrorsSection(lines, state.configErrors ?? []);
     return;
   }
 
-  const resolved =
-    snapshot ??
-    inspectMcpConfigSnapshot(input.options.configOverridePath ?? state.configPath, ctx.cwd, {
-      ...input.options.discoveryOptions,
-      includeProject: ctx.isProjectTrusted(),
-    });
-  appendConfigSourcesSection(lines, resolved.sources);
-  appendProvenanceSection(lines, resolved, state, targetServer);
-  appendValidationErrorsSection(lines, mergeValidationErrors(state.configErrors, resolved.errors));
+  appendConfigSourcesSection(lines, snapshot.sources);
+  appendProvenanceSection(lines, snapshot, state, targetServer);
+  appendValidationErrorsSection(lines, mergeValidationErrors(state.configErrors, snapshot.errors));
 }
 
 function readServerStderrTail(state: McpExtensionState, name: string): string {
@@ -444,7 +468,7 @@ export async function showDoctor(
   }
 
   const lines: string[] = ["MCP Doctor:", ""];
-  appendConfigSections(lines, state, ctx, { options, targetServer, snapshot });
+  appendConfigSections(lines, state, snapshot, targetServer);
   lines.push("");
   await appendCredentialHealthSection(lines, state, targetServer);
   lines.push("");

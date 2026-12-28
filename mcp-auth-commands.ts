@@ -4,6 +4,7 @@ import { isServerDisabled, type McpConfig, type McpAuthResult, type ServerEntry 
 import { supportsOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import { updateStatusBar } from "./init-catalog.ts";
 import {
+  interpolateSecretExpression,
   resolveBearerToken,
   hasServerUrl,
   resolveServerUrl,
@@ -20,11 +21,10 @@ export function authEligibility(definition: ServerEntry): "eligible" | "disabled
 }
 
 function unsupportedOAuthReason(definition: ServerEntry): string {
-  if (
-    definition.command !== undefined ||
-    definition.socket !== undefined ||
-    !hasServerUrl(definition)
-  ) {
+  const hasLocalTransport = [definition.command, definition.socket].some(
+    (value) => typeof value === "string" && value.length > 0,
+  );
+  if (!hasServerUrl(definition) || hasLocalTransport) {
     return "OAuth authentication requires an HTTP server URL; stdio and socket servers do not support OAuth.";
   }
   if (definition.auth === false) {
@@ -43,10 +43,14 @@ function unsupportedOAuthReason(definition: ServerEntry): string {
 }
 
 function hasConfiguredBearer(definition: ServerEntry): boolean {
+  const bearerTokenActive =
+    definition.auth === "bearer" && (resolveBearerToken(definition)?.trim() ?? "") !== "";
   return (
-    (resolveBearerToken(definition)?.trim() ?? "") !== "" ||
+    bearerTokenActive ||
     Object.entries(definition.headers ?? {}).some(
-      ([key, value]) => key.toLowerCase() === "authorization" && /^Bearer\s+\S/i.test(value.trim()),
+      ([key, value]) =>
+        key.toLowerCase() === "authorization" &&
+        /^Bearer\s+\S/i.test(interpolateSecretExpression(value).trim()),
     )
   );
 }
@@ -226,7 +230,7 @@ function logoutMessage(serverName: string, definition: ServerEntry): string {
     return message + " Configured bearer credentials remain active.";
   }
   if (definition.headers && Object.keys(definition.headers).length > 0) {
-    return message + " Configured header credentials remain active.";
+    return message + " Custom headers are still configured.";
   }
   return message;
 }

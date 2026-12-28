@@ -190,7 +190,9 @@ describe("MCP status failure reasons", () => {
 
   it("checks only the credentials used by each HTTP auth mode", async () => {
     const previous = process.env.PI_MCP_DOCTOR_MISSING_TOKEN;
+    const previousEmpty = process.env.PI_MCP_DOCTOR_EMPTY_TOKEN;
     delete process.env.PI_MCP_DOCTOR_MISSING_TOKEN;
+    process.env.PI_MCP_DOCTOR_EMPTY_TOKEN = "";
     try {
       const state = createTestState({
         programmaticConfig: true,
@@ -215,6 +217,24 @@ describe("MCP status failure reasons", () => {
               auth: "bearer",
               bearerToken: "secret-${PI_MCP_DOCTOR_MISSING_TOKEN}",
             },
+            missingHeader: {
+              url: "https://missing-header.example.test/mcp",
+              headers: { Authorization: "Bearer ${PI_MCP_DOCTOR_MISSING_TOKEN}" },
+            },
+            missingBearerHeader: {
+              url: "https://missing-bearer-header.example.test/mcp",
+              auth: "bearer",
+              bearerToken: "",
+              headers: { Authorization: "Bearer ${PI_MCP_DOCTOR_MISSING_TOKEN}" },
+            },
+            commandHeader: {
+              url: "https://command-header.example.test/mcp",
+              headers: { Authorization: '!node -e "process.exit(1)"' },
+            },
+            bareBearerHeader: {
+              url: "https://bare-bearer-header.example.test/mcp",
+              headers: { Authorization: "Bearer ${PI_MCP_DOCTOR_EMPTY_TOKEN}" },
+            },
           },
         },
       });
@@ -231,10 +251,23 @@ describe("MCP status failure reasons", () => {
       expect(output).toContain(
         "interpolated: bearer credentials missing (unset environment variables: PI_MCP_DOCTOR_MISSING_TOKEN)",
       );
+      expect(output).toContain(
+        "missingHeader: explicit Authorization header missing (unset environment variables: PI_MCP_DOCTOR_MISSING_TOKEN)",
+      );
+      expect(output).toContain(
+        "missingBearerHeader: bearer credentials missing (unset environment variables: PI_MCP_DOCTOR_MISSING_TOKEN)",
+      );
+      expect(output).toContain("commandHeader: explicit Authorization header configured");
+      expect(output).toContain("bareBearerHeader: non-OAuth");
       expect(output).not.toContain("secret-");
     } finally {
       if (previous !== undefined) {
         process.env.PI_MCP_DOCTOR_MISSING_TOKEN = previous;
+      }
+      if (previousEmpty === undefined) {
+        delete process.env.PI_MCP_DOCTOR_EMPTY_TOKEN;
+      } else {
+        process.env.PI_MCP_DOCTOR_EMPTY_TOKEN = previousEmpty;
       }
     }
   });
