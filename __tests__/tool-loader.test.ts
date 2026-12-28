@@ -7,7 +7,7 @@ import { createToolLoader } from "../tool-loader.ts";
 import { computeServerHash } from "../metadata-cache.ts";
 import { executeCall, executeDescribe, executeSearch } from "../proxy-modes.ts";
 import { buildToolMetadata } from "../tool-metadata.ts";
-import type { DirectToolSpec, McpConfig, McpTool, MetadataCache } from "../types.ts";
+import type { McpConfig, McpTool, MetadataCache } from "../types.ts";
 import { createLoaderHost, loaderFixtureTool } from "./fixtures/loader-host.ts";
 import { firstText, proxyRuntimeConnection } from "./fixtures/proxy-runtime.ts";
 import { createTestState } from "./test-state.ts";
@@ -78,13 +78,12 @@ describe("MCP catalog registration", () => {
   it("registers pins as active direct tools and the rest of the catalog deferred", async () => {
     const h = await host();
     const loader = createToolLoader(h.api, { getState: () => null, getInitPromise: () => null });
-    const pins: DirectToolSpec[][] = [];
-    expect(
-      loader.sync(config, cache(), undefined, (specs) => {
-        pins.push(specs);
-      }),
-    ).toHaveLength(1);
-    expect(pins[0]?.map((spec) => spec.prefixedName)).toEqual(["mcp__demo__pinned"]);
+    const gatewayPins: number[] = [];
+    const pins = loader.sync(config, cache(), undefined, (pinnedCount) => {
+      gatewayPins.push(pinnedCount);
+    });
+    expect(pins.map((spec) => spec.prefixedName)).toEqual(["mcp__demo__pinned"]);
+    expect(gatewayPins).toEqual([1]);
     expect(h.definitions.size).toBe(3);
     expect(h.active()).toEqual([{ name: "mcp" }, { name: "read" }, { name: "mcp__demo__pinned" }]);
     expect(definition(h, "mcp__demo__pinned")).not.toHaveProperty("exposure");
@@ -256,16 +255,16 @@ describe("MCP catalog registration", () => {
     const initial = loader.sync({ mcpServers: { ...config.mcpServers, other } }, cached);
     expect(initial.map((spec) => spec.prefixedName)).toEqual([removed, retained]);
 
-    const gatewayPins: string[][] = [];
-    const pins = loader.sync({ mcpServers: { other } }, cached, undefined, (specs) => {
-      gatewayPins.push(specs.map((spec) => spec.prefixedName));
+    const gatewayPins: number[] = [];
+    const pins = loader.sync({ mcpServers: { other } }, cached, undefined, (pinnedCount) => {
+      gatewayPins.push(pinnedCount);
     });
     expect(definition(h, removed).exposure).toBe("hidden");
     expect(h.api.getAllTools().map((entry) => entry.name)).toContain(removed);
     expect(h.active()).not.toContainEqual({ name: removed });
     expect(h.active()).toContainEqual({ name: retained });
     expect(pins.map((spec) => spec.prefixedName)).toEqual([retained]);
-    expect(gatewayPins).toEqual([[retained]]);
+    expect(gatewayPins).toEqual([1]);
   });
 
   it("defers images when replaying a recorded tool removal", () => {
@@ -454,6 +453,55 @@ describe("MCP catalog registration", () => {
       expect(h.active().map((entry) => entry.name)).not.toContain(oldName);
     }
     expect(loader.serverForTool("search")).toBe("alpha");
+  });
+
+  it("keeps a new owner active when a demoted tool is renamed off its old name", async () => {
+    const h = await host();
+    const loader = createToolLoader(h.api, { getState: () => null, getInitPromise: () => null });
+    const initial: McpConfig = {
+      settings: { toolPrefix: "none" },
+      mcpServers: { alpha: { command: "unused", directTools: ["search"] } },
+    };
+    const updated: McpConfig = {
+      settings: { toolPrefix: "none" },
+      mcpServers: {
+        alpha: { command: "unused", directTools: ["search"], toolPrefix: "short" },
+        beta: { command: "unused" },
+      },
+    };
+    const buildCache = (cfg: McpConfig, demoted: boolean): MetadataCache => ({
+      version: 2,
+      servers: Object.fromEntries(
+        Object.entries(cfg.mcpServers).map(([server, entry]) => [
+          server,
+          {
+            configHash: computeServerHash(entry),
+            tools: [
+              server === "alpha" && demoted
+                ? {
+                    ...tool("search"),
+                    inputSchema: {
+                      ...schema,
+                      properties: { ...schema.properties, $invalid: { type: "string" } },
+                    },
+                  }
+                : tool("search"),
+            ],
+            resources: [],
+            cachedAt: Date.now(),
+          },
+        ]),
+      ),
+    });
+
+    loader.sync(initial, buildCache(initial, false));
+    expect(h.active().map((entry) => entry.name)).toContain("search");
+
+    loader.sync(updated, buildCache(updated, true));
+    expect(definition(h, "alpha_search").exposure).toBe("codemode");
+    expect(definition(h, "search").exposure).toBe("deferred");
+    expect(loader.serverForTool("search")).toBe("beta");
+    expect(h.active().map((entry) => entry.name)).toContain("search");
   });
 
   it("propagates disambiguated catalog names into state.toolMetadata for gateway search, describe, and call", async () => {

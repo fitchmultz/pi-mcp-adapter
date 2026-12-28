@@ -5,7 +5,7 @@ import {
   type McpAdapterHost,
   type HostToolExecute,
 } from "./host-contract.ts";
-import { parseEnvDirectToolOverride, type DirectToolSpec, type McpConfig } from "./types.ts";
+import { parseEnvDirectToolOverride, type McpConfig } from "./types.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
 import {
   buildProxyDescription,
@@ -120,20 +120,18 @@ export class McpHostTools {
     });
   }
 
-  syncGateways(
-    config: McpConfig,
-    cache: MetadataCache | null,
-    directSpecs: DirectToolSpec[],
-  ): boolean {
+  syncGateways(config: McpConfig, cache: MetadataCache | null, pinnedCount: number): boolean {
+    // Live metadata proves discovery even when the cache projection omits live servers.
+    const missingConfiguredDirectToolServers = getMissingConfiguredDirectToolServers(
+      config,
+      cache,
+      this.envRaw === "__none__" ? undefined : this.envDirectToolOverride,
+    ).filter((server) => this.host.state?.toolMetadata.get(server) === undefined);
     const shouldRegisterProxyTool =
       config.settings?.disableProxyTool !== true ||
-      directSpecs.length === 0 ||
+      pinnedCount === 0 ||
       this.hasPinnedResources(config, cache) ||
-      getMissingConfiguredDirectToolServers(
-        config,
-        cache,
-        this.envRaw === "__none__" ? undefined : this.envDirectToolOverride,
-      ).length > 0;
+      missingConfiguredDirectToolServers.length > 0;
 
     if (shouldRegisterProxyTool) {
       if (!this.registered("mcp")) {
