@@ -973,4 +973,69 @@ exec "$@"
     ).rejects.toThrow(/OS secure credential store/);
     expect(writes).toEqual([]);
   });
+
+  it("drains old stale refs before rotation at budget limit and fails cleanly if draining fails", async () => {
+    const account = getAuthEntryAccount({
+      serverName: "drain-before-rotate",
+      serverUrl: "https://example.com/mcp",
+    });
+    const staleAccount = `${account}.stale`;
+    const previousPayload = JSON.stringify({ tokens: { accessToken: "a".repeat(2000) } });
+    const previousManifest = {
+      __piMcpAdapterOAuthChunked: 1,
+      chunkCount: 2,
+      chunkDigest: hash("sha256", previousPayload, "hex").slice(0, 16),
+    };
+    const existingStale = [
+      { chunkCount: 1024, chunkDigest: "0123456789abcde0" },
+      { chunkCount: 1024, chunkDigest: "0123456789abcde1" },
+      { chunkCount: 1024, chunkDigest: "0123456789abcde2" },
+      { chunkCount: 1024, chunkDigest: "0123456789abcde3" },
+    ];
+    const records = new Map<string, string>([
+      [account, JSON.stringify(previousManifest)],
+      [
+        staleAccount,
+        JSON.stringify({ __piMcpAdapterOAuthStaleChunks: 1, staleChunks: existingStale }),
+      ],
+    ]);
+    let failRemoves = true;
+    const writes: string[] = [];
+    const removedDigests = new Set<string>();
+    const store: AuthSecretStore = {
+      read: async (key) => records.get(key),
+      write: async (key, value) => {
+        writes.push(key);
+        records.set(key, value);
+      },
+      remove: async (key) => {
+        if (failRemoves) {
+          throw new Error("keyring busy");
+        }
+        const match = /\.chunk\.([a-f0-9]{16})\./.exec(key);
+        if (match?.[1] !== undefined) {
+          removedDigests.add(match[1]);
+        }
+        records.delete(key);
+      },
+    };
+
+    await expect(
+      writeSecureAuthEntryToStore(store, "drain-before-rotate", account, {
+        tokens: { accessToken: "b".repeat(2000) },
+      }),
+    ).rejects.toThrow(/OS secure credential store/);
+    expect(writes).toEqual([]);
+    expect(JSON.parse(records.get(staleAccount) ?? "{}")).toEqual({
+      __piMcpAdapterOAuthStaleChunks: 1,
+      staleChunks: existingStale,
+    });
+
+    failRemoves = false;
+    await writeSecureAuthEntryToStore(store, "drain-before-rotate", account, {
+      tokens: { accessToken: "b".repeat(2000) },
+    });
+    expect(removedDigests.has("0123456789abcde0")).toBe(true);
+    expect(records.has(staleAccount)).toBe(false);
+  });
 });

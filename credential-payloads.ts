@@ -89,30 +89,57 @@ function sameChunkRef(
   );
 }
 
+function totalChunkCount(refs: readonly AuthEntryChunkRef[]): number {
+  return refs.reduce((sum, ref) => sum + ref.chunkCount, 0);
+}
+
 function collectStaleChunkRefs(
   previousManifest: AuthEntryChunkManifest | undefined,
   previousStale: readonly AuthEntryChunkRef[],
   currentRef: AuthEntryChunkRef | undefined,
 ): AuthEntryChunkRef[] {
   const stale: AuthEntryChunkRef[] = [];
-  let totalChunks = 0;
   const add = (ref: AuthEntryChunkRef | undefined): void => {
     if (
       !ref ||
       sameChunkRef(ref, currentRef) ||
-      stale.some((existing) => sameChunkRef(existing, ref)) ||
-      totalChunks + ref.chunkCount > AUTH_STALE_MAX_TOTAL_CHUNKS
+      stale.some((existing) => sameChunkRef(existing, ref))
     ) {
       return;
     }
-    totalChunks += ref.chunkCount;
     stale.push({ chunkCount: ref.chunkCount, chunkDigest: ref.chunkDigest });
   };
-  add(previousManifest);
   for (const ref of previousStale) {
     add(ref);
   }
+  add(previousManifest);
   return stale;
+}
+
+async function drainStaleRefsToBudget(
+  store: AuthSecretStore,
+  account: string,
+  previousManifest: AuthEntryChunkManifest | undefined,
+  staleRefs: readonly AuthEntryChunkRef[],
+): Promise<AuthEntryChunkRef[]> {
+  const remaining = [...staleRefs];
+  let total = totalChunkCount(remaining);
+  for (let index = 0; index < remaining.length && total > AUTH_STALE_MAX_TOTAL_CHUNKS;) {
+    const candidate = remaining[index];
+    if (!candidate || sameChunkRef(candidate, previousManifest)) {
+      index += 1;
+      continue;
+    }
+    await removeChunkPayloads(store, account, candidate);
+    remaining.splice(index, 1);
+    total -= candidate.chunkCount;
+  }
+  if (total > AUTH_STALE_MAX_TOTAL_CHUNKS) {
+    throw new Error(
+      `Pending stale OAuth credential chunks exceed cleanup budget (${AUTH_STALE_MAX_TOTAL_CHUNKS})`,
+    );
+  }
+  return remaining;
 }
 
 function parseStaleChunkRefs(serverName: string, payload: string): AuthEntryChunkRef[] {
@@ -130,8 +157,7 @@ function parseStaleChunkRefs(serverName: string, payload: string): AuthEntryChun
       `Invalid OAuth credential record for ${serverName} at OS secure credential store stale chunks`,
     );
   }
-  const totalChunks = parsed.staleChunks.reduce((sum, ref) => sum + ref.chunkCount, 0);
-  if (totalChunks > AUTH_STALE_MAX_TOTAL_CHUNKS) {
+  if (totalChunkCount(parsed.staleChunks) > AUTH_STALE_MAX_TOTAL_CHUNKS) {
     throw new InvalidOAuthCredentialRecordError(
       `Invalid OAuth credential record for ${serverName} at OS secure credential store stale chunks`,
     );
@@ -379,7 +405,12 @@ export async function writeSecureAuthEntryToStore(
     const chunked = payload.length > AUTH_SECRET_CHUNK_SIZE;
     const currentRef = chunked ? payloadRef : undefined;
     currentChunkRef = currentRef;
-    const pendingStale = collectStaleChunkRefs(previous.manifest, previous.stale, currentRef);
+    const pendingStale = await drainStaleRefsToBudget(
+      store,
+      account,
+      previous.manifest,
+      collectStaleChunkRefs(previous.manifest, previous.stale, currentRef),
+    );
 
     if (chunked && currentRef !== undefined) {
       // A matching manifest may still have missing chunks after interrupted cleanup/removal.
