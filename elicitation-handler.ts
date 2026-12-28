@@ -531,7 +531,7 @@ async function runCompactUrlDialog(
   parsed: URL,
   params: ElicitRequestURLParams,
   initialFailure: string | undefined,
-): Promise<UrlLoopOutcome> {
+): Promise<ElicitResult> {
   const serverLabel = `Server: ${sanitizeTerminalText(options.serverName)}`;
   const hostLabel = `Host: ${parsed.host}`;
   const identity = await fitDialogPair(serverLabel, " - ", hostLabel);
@@ -547,7 +547,7 @@ async function runCompactUrlDialog(
     const title = failure === undefined ? identity : `${identity}\n${failureNotice}`;
     const decision = await ui.select(title, actions);
     if (decision === undefined || options.signal?.aborted === true) {
-      return { done: { action: "cancel" } };
+      return { action: "cancel" };
     }
     if (decision === "Show full details") {
       const detailLines = [
@@ -564,27 +564,16 @@ async function runCompactUrlDialog(
         context: serverContext,
       });
       if (pager === "cancel") {
-        return { done: { action: "cancel" } };
+        return { action: "cancel" };
       }
       continue;
     }
     const outcome = await advanceUrlDialog(options, params, decision, 1, 0, failure);
     if ("done" in outcome) {
-      return outcome;
+      return outcome.done;
     }
     failure = outcome.failure;
   }
-}
-
-async function finishCompactUrlDialog(
-  options: ElicitationHandlerOptions,
-  ui: ElicitationUIContext,
-  parsed: URL,
-  params: ElicitRequestURLParams,
-  failure: string | undefined,
-): Promise<ElicitResult> {
-  const outcome = await runCompactUrlDialog(options, ui, parsed, params, failure);
-  return "done" in outcome ? outcome.done : { action: "cancel" };
 }
 
 type UrlAction = "open" | "decline" | "cancel" | "next" | "previous" | "ignore";
@@ -673,7 +662,7 @@ export async function handleUrlElicitation(
     } else {
       const paged = await paginateUrlDialog(options, parsed, failure, body);
       if (!paged.fits) {
-        return await finishCompactUrlDialog(options, ui, parsed, params, failure);
+        return await runCompactUrlDialog(options, ui, parsed, params, failure);
       }
       pageIndex = Math.min(pageIndex, paged.pageCount - 1);
       title = paged.titles[pageIndex] ?? "";

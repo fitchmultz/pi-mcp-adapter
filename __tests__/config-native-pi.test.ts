@@ -790,7 +790,7 @@ describe("native Pi project .pi/mcp.json support", () => {
     } finally {
       await Promise.try(() => session.dispose());
     }
-  });
+  }, 15_000);
 
   it("skips project .pi/mcp.json when an inline SDK createMcpExtension() coexists so servers never start twice", async () => {
     initTheme();

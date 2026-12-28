@@ -160,6 +160,7 @@
     "vitest": "5.1.2"
   },
   "peerDependencies": {
+    "@earendil-works/chord": "*",
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-durable": "*",
@@ -168,6 +169,9 @@
     "typebox": "*"
   },
   "peerDependenciesMeta": {
+    "@earendil-works/chord": {
+      "optional": true
+    },
     "@earendil-works/pi-ai": {
       "optional": true
     },
@@ -188,7 +192,7 @@
     }
   },
   "engines": {
-    "node": ">=24.22.3 <25 || >=26.13.1"
+    "node": ">=26.13.1"
   },
   "packageManager": "npm@12.2.3",
   "chord": {

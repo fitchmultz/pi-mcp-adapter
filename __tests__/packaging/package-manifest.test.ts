@@ -30,6 +30,7 @@ const packageJson = z
   .parse(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf-8")));
 
 const hostPeerPackages = [
+  "@earendil-works/chord",
   "@earendil-works/pi-ai",
   "@earendil-works/pi-coding-agent",
   "@earendil-works/pi-durable",

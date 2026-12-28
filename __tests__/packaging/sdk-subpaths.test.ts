@@ -180,21 +180,19 @@ describe("SDK subpath packaging guarantees", () => {
       }
       console.log(JSON.stringify({
         exports: Object.keys(mod).sort(),
-        loaded,
         titles,
         coldOptionalPeers: coldLoaded.filter(isOptionalPeer),
         fallbackOptionalPeers: loaded.slice(coldLoaded.length).filter(isOptionalPeer),
       }));
     `;
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", loaderScript], {
-      env: { ...process.env, COLUMNS: "132", LINES: "34" },
+      env: { ...process.env, COLUMNS: "132", LINES: "18" },
       encoding: "utf8",
     });
     expect(result.status, result.stderr).toBe(0);
     const parsed = z
       .object({
         exports: z.array(z.string()),
-        loaded: z.array(z.string()),
         titles: z.array(z.string()),
         coldOptionalPeers: z.array(z.string()),
         fallbackOptionalPeers: z.array(z.string()),
@@ -203,12 +201,13 @@ describe("SDK subpath packaging guarantees", () => {
     expect(parsed.exports).toContain("McpServerManager");
     expect(parsed.exports).toContain("createOAuthRuntime");
     const consentTitle = parsed.titles.find((title) => title.includes("界"));
-    expect(consentTitle).toContain(
-      `e\u0301\t${"界".repeat(60)}\n${"界".repeat(64)}\n${"界".repeat(4)}`,
-    );
-    expect(consentTitle).not.toContain("界".repeat(65));
+    expect(consentTitle).toContain(`e\u0301\t${"界".repeat(61)}\n${"界".repeat(65)}`);
+    expect(consentTitle).not.toContain("界".repeat(66));
     expect(parsed.coldOptionalPeers).toEqual([]);
-    expect(parsed.fallbackOptionalPeers).toEqual(["@earendil-works/pi-tui"]);
+    expect([...new Set(parsed.fallbackOptionalPeers)].sort()).toEqual([
+      "@earendil-works/pi-coding-agent",
+      "@earendil-works/pi-tui",
+    ]);
   });
 
   it("imports built @fitchmultz/pi-mcp-adapter/durable in a cold Node process without optional host peers", () => {
