@@ -164,6 +164,7 @@ interface PrintDeferredState {
   ctx: ExtensionContext;
   readonly cwd: string;
   readonly trusted: boolean;
+  readonly cacheEnabled: boolean;
   readonly resolved: ResolvedHostConfig;
   readonly generation: number;
   readonly needs: ReturnType<typeof printDiscovererNeeds>;
@@ -199,7 +200,8 @@ function sameContext(ctx: ExtensionContext, resolved: PrintDeferredState): boole
 }
 
 function metadataCacheEnabled(ctx: ExtensionContext): boolean {
-  return ctx.isProjectTrusted() || !isPathInsideProject(getAdapterPath("mcp-cache.json"), ctx.cwd);
+  // Check the adapter directory so cold print staging does not probe the cache file.
+  return ctx.isProjectTrusted() || !isPathInsideProject(getAdapterPath(), ctx.cwd);
 }
 
 function canKeepFrozenPrompt(
@@ -211,7 +213,7 @@ function canKeepFrozenPrompt(
     return false;
   }
   if (
-    metadataCacheEnabled(previous.ctx) !== metadataCacheEnabled(ctx) ||
+    metadataCacheEnabled(ctx) !== previous.cacheEnabled ||
     next.configPath !== previous.resolved.configPath ||
     !isDeepStrictEqual(next.config, previous.resolved.config)
   ) {
@@ -309,6 +311,7 @@ export class PrintDeferredController {
       ctx,
       cwd: ctx.cwd,
       trusted: ctx.isProjectTrusted(),
+      cacheEnabled: metadataCacheEnabled(ctx),
       resolved,
       generation,
       needs: printDiscovererNeeds(resolved.config),
