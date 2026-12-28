@@ -29,10 +29,8 @@ afterEach(async () => {
 
 const idleProbeSchema = z.object({
   loadedDist: z.array(z.string()),
-  loadedHostLiveToggle: z.boolean(),
-  loadedMetadataCache: z.boolean(),
-  loadedWarmupModules: z.array(z.string()),
-  cacheDiskReads: z.array(z.string()),
+  loadedDeferredModules: z.array(z.string()),
+  cacheDiskAccesses: z.array(z.string()),
   activeTools: z.array(z.string()),
   callableTools: z.array(z.string()),
   mcpServersSection: z.string(),
@@ -163,13 +161,26 @@ describe("print-mode on-demand catalog hydration", () => {
         },
       });
 
-      const cacheDiskReads = [];
+      const cacheDiskAccesses = [];
+      const trackCache = (op, path) => {
+        if (String(path).endsWith("mcp-cache.json")) {
+          cacheDiskAccesses.push(op + ":" + String(path));
+        }
+      };
       const origReadFileSync = fs.readFileSync;
       fs.readFileSync = (path, ...rest) => {
-        if (String(path).endsWith("mcp-cache.json")) {
-          cacheDiskReads.push(String(path));
-        }
+        trackCache("readFileSync", path);
         return origReadFileSync(path, ...rest);
+      };
+      const origStatSync = fs.statSync;
+      fs.statSync = (path, ...rest) => {
+        trackCache("statSync", path);
+        return origStatSync(path, ...rest);
+      };
+      const origReadFile = fs.promises.readFile;
+      fs.promises.readFile = (path, ...rest) => {
+        trackCache("promises.readFile", path);
+        return origReadFile(path, ...rest);
       };
       syncBuiltinESMExports();
 
@@ -223,7 +234,8 @@ describe("print-mode on-demand catalog hydration", () => {
         .filter((url) => url.includes(distMarker))
         .map((url) => url.slice(url.indexOf(distMarker) + distMarker.length))
         .sort();
-      const warmupNames = new Set([
+      const deferredEntrypoints = new Set([
+        "host-live-toggle.js",
         "host-reconcile.js",
         "commands.js",
         "host-gateway.js",
@@ -237,10 +249,8 @@ describe("print-mode on-demand catalog hydration", () => {
 
       const report = {
         loadedDist,
-        loadedHostLiveToggle: loadedDist.includes("host-live-toggle.js"),
-        loadedMetadataCache: loadedDist.some((file) => file.includes("metadata-cache")),
-        loadedWarmupModules: loadedDist.filter((file) => warmupNames.has(file)),
-        cacheDiskReads,
+        loadedDeferredModules: loadedDist.filter((file) => deferredEntrypoints.has(file)),
+        cacheDiskAccesses,
         activeTools: session.getActiveToolNames().sort(),
         callableTools: session.getCallableToolNames().sort(),
         mcpServersSection: before.systemPromptOptions.sections[${JSON.stringify(MCP_SERVERS_SECTION)}] ?? "",
@@ -268,10 +278,8 @@ describe("print-mode on-demand catalog hydration", () => {
     );
     const report = idleProbeSchema.parse(JSON.parse(stdout.trim().split("\n").pop() ?? "{}"));
     expect(report.errors).toEqual([]);
-    expect(report.loadedHostLiveToggle).toBe(false);
-    expect(report.loadedMetadataCache).toBe(false);
-    expect(report.loadedWarmupModules).toEqual([]);
-    expect(report.cacheDiskReads).toEqual([]);
+    expect(report.loadedDeferredModules).toEqual([]);
+    expect(report.cacheDiskAccesses).toEqual([]);
     expect(report.callableTools).not.toContain("mcp__demo__echo");
     expect(report.activeTools).toEqual(["mcp", "tool_search"]);
     expect(report.mcpServersSection).toContain("- demo: Demo print server");

@@ -442,7 +442,7 @@ export class McpHostRuntime implements McpAdapterHost {
       if (this.printController?.active === true) {
         const handled = await this.printController.handleBeforeAgentStart(
           event,
-          ctx,
+          this.resolveContextCwd(ctx),
           this.config,
           isBuiltinMcpActive(this.pi),
         );
@@ -899,7 +899,9 @@ export class McpHostRuntime implements McpAdapterHost {
     if (this.printController?.active !== true) {
       return;
     }
-    const pending = this.printController.ensureHydrated(ctx);
+    const pending = this.printController.ensureHydrated(
+      ctx ? this.resolveContextCwd(ctx) : undefined,
+    );
     await (signal ? abortable(pending, signal) : pending);
   }
 
