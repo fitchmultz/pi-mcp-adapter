@@ -14,6 +14,7 @@ import type { PreparedMcpConnection } from "./proxy-connection.ts";
 import { parsePromptArgs, resolvePromptArgs } from "./prompt-args.ts";
 import { formatPromptContent } from "./prompt-content.ts";
 import { createPromptArgumentCompleter } from "./prompt-completions.ts";
+import { isAbortError, isSessionCancellation } from "./runtime-owner.ts";
 
 export { parsePromptArgs, resolvePromptArgs, type ResolvedPromptArgs } from "./prompt-args.ts";
 export { formatPromptContent, formatPromptResult } from "./prompt-content.ts";
@@ -247,6 +248,14 @@ async function fetchPrompt(
     logger.debug(
       `MCP prompt "${metadata.originalName}" on ${metadata.serverName} failed: ${message}`,
     );
+    if (
+      !state.owner.isActive() ||
+      isSessionCancellation(error) ||
+      isAbortError(error, state.owner.signal) ||
+      ctx.signal?.aborted === true
+    ) {
+      return undefined;
+    }
     notifyPromptError(ctx, `MCP prompt "${metadata.originalName}" failed: ${message}`);
     return undefined;
   }

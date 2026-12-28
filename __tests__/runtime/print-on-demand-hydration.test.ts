@@ -738,6 +738,7 @@ describe("print-mode on-demand catalog hydration", () => {
       await Promise.all([prompt, restart]);
       expect(h.session.messages.filter((message) => message.role === "user")).toEqual([]);
       expect(h.session.messages.filter((message) => message.role === "assistant")).toEqual([]);
+      expect(writeError).not.toHaveBeenCalled();
       expect(h.errors).toEqual([]);
     } finally {
       writeFileSync(release, "release");
