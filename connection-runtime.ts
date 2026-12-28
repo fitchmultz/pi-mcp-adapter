@@ -111,6 +111,7 @@ export class ManagedClient extends Client {
   private async track<T>(
     start: (signal?: AbortSignal) => Promise<T>,
     signal?: AbortSignal,
+    lifetime?: (result: T) => Promise<unknown>,
   ): Promise<T> {
     const provider = this.oauthProvider;
     const controller = new AbortController();
@@ -129,11 +130,20 @@ export class ManagedClient extends Client {
     const operation = this.operationSignals.run(controller.signal, () =>
       provider ? provider.runWithSignal(controller.signal, run) : run(),
     );
+    // One-shot operations release the caller listener at settlement; subscriptions keep it until closed.
+    const release = () => removeAbortListener?.();
     void operation.then(
-      () => removeAbortListener?.(),
+      (result) => {
+        const pending = lifetime?.(result);
+        if (pending !== undefined) {
+          void pending.then(release, release);
+        } else {
+          release();
+        }
+      },
       () => {
         controller.abort();
-        removeAbortListener?.();
+        release();
       },
     );
     this.record(operation, "request/refresh");
@@ -230,14 +240,18 @@ export class ManagedClient extends Client {
   }
 
   override listen(...args: Parameters<Client["listen"]>): ReturnType<Client["listen"]> {
-    return this.track(async (signal) => {
-      const subscription = await super.listen(args[0], {
-        ...args[1],
-        ...(signal ? { signal } : {}),
-      });
-      this.record(subscription.closed, "subscription");
-      return subscription;
-    }, args[1]?.signal);
+    return this.track(
+      async (signal) => {
+        const subscription = await super.listen(args[0], {
+          ...args[1],
+          ...(signal ? { signal } : {}),
+        });
+        this.record(subscription.closed, "subscription");
+        return subscription;
+      },
+      args[1]?.signal,
+      (subscription) => subscription.closed,
+    );
   }
 
   override subscribeResource(
