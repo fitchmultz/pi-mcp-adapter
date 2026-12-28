@@ -94,6 +94,87 @@ export async function mutateConfig(operation) {
 }
 
 /**
+ * @param {string} text
+ * @param {import("jsonc-parser").Node} node
+ * @returns {number | undefined}
+ */
+function commaAfter(text, node) {
+  const scanner = createScanner(text, true);
+  scanner.setPosition(node.offset + node.length);
+  scanner.scan();
+  const offset = scanner.getTokenOffset();
+  return text[offset] === "," ? offset : undefined;
+}
+
+/**
+ * @param {string} text
+ * @param {number} start
+ * @param {number} end
+ * @returns {boolean}
+ */
+function isWhitespaceOnly(text, start, end) {
+  return text.slice(start, end).trim() === "";
+}
+
+/**
+ * @param {string} text
+ * @param {import("jsonc-parser").Node} property
+ * @param {number} comma
+ * @param {import("jsonc-parser").Node | undefined} next
+ * @returns {import("jsonc-parser").Edit[]}
+ */
+function followingCommaDeletion(text, property, comma, next) {
+  const end = property.offset + property.length;
+  if (!isWhitespaceOnly(text, end, comma)) {
+    return [
+      { offset: property.offset, length: property.length, content: "" },
+      { offset: comma, length: 1, content: "" },
+    ];
+  }
+  if (next && isWhitespaceOnly(text, comma + 1, next.offset)) {
+    return [{ offset: property.offset, length: next.offset - property.offset, content: "" }];
+  }
+  return [{ offset: property.offset, length: comma + 1 - property.offset, content: "" }];
+}
+
+/**
+ * @param {string} text
+ * @param {import("jsonc-parser").Node} property
+ * @returns {import("jsonc-parser").Edit[]}
+ */
+function propertyDeletionEdits(text, property) {
+  const siblings = property.parent?.children ?? [];
+  const index = siblings.indexOf(property);
+  const followingComma = commaAfter(text, property);
+  if (followingComma !== undefined) {
+    return followingCommaDeletion(
+      text,
+      property,
+      followingComma,
+      index >= 0 ? siblings[index + 1] : undefined,
+    );
+  }
+  const previous = siblings[index - 1];
+  const precedingComma = previous ? commaAfter(text, previous) : undefined;
+  if (precedingComma === undefined) {
+    return [{ offset: property.offset, length: property.length, content: "" }];
+  }
+  if (isWhitespaceOnly(text, precedingComma + 1, property.offset)) {
+    return [
+      {
+        offset: precedingComma,
+        length: property.offset + property.length - precedingComma,
+        content: "",
+      },
+    ];
+  }
+  return [
+    { offset: precedingComma, length: 1, content: "" },
+    { offset: property.offset, length: property.length, content: "" },
+  ];
+}
+
+/**
  * @typedef {{ text: string, tree: import("jsonc-parser").Node, servers: Record<string, unknown> | null | undefined }} ConfigSource
  * @param {ConfigSource | undefined} source
  * @param {Record<string, unknown>} [entry]
@@ -102,20 +183,11 @@ function updatedConfig(source, entry) {
   const text = source?.text ?? "";
   const servers = source?.servers;
   const key = ["mcpServers", serverName];
-  // modify() removes leading comments and leaves a dangling comma for the last property.
-  if (source && servers && entry === undefined && Object.keys(servers).length === 1) {
+  // modify() drops adjacent comments and reformats when removing a property.
+  if (source && entry === undefined) {
     const property = findNodeAtLocation(source.tree, key)?.parent;
     if (property) {
-      const { offset, length } = property;
-      const scanner = createScanner(text, true);
-      scanner.setPosition(offset + length);
-      scanner.scan();
-      const comma = scanner.getTokenOffset();
-      const edits = [{ offset, length, content: "" }];
-      if (text[comma] === ",") {
-        edits.push({ offset: comma, length: 1, content: "" });
-      }
-      return applyEdits(text, edits);
+      return applyEdits(text, propertyDeletionEdits(text, property));
     }
   }
   const edits = modify(
@@ -198,7 +270,11 @@ const installedEntrySchema = z.looseObject({
 /** @param {unknown} entry @returns {boolean} */
 export function isInstalledExample(entry) {
   const parsed = installedEntrySchema.safeParse(entry);
-  return parsed.success && resolvePath(parsed.data.args[0]) === resolvePath(distServer);
+  if (!parsed.success) {
+    return false;
+  }
+  const scriptPath = parsed.data.args[0];
+  return path.isAbsolute(scriptPath) && resolvePath(scriptPath) === resolvePath(distServer);
 }
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */

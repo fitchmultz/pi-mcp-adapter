@@ -48,13 +48,13 @@ function fixture(configuredAgentDir?: string) {
   return {
     root,
     cwd,
-    run(script: "install" | "uninstall", disappearAt?: string) {
+    run(script: "install" | "uninstall", disappearAt?: string, runCwd = cwd) {
       const preload = disappearAt === undefined ? [] : ["--import", disappearingConfig];
       return spawnSync(
         process.execPath,
         [...preload, join(example, "scripts", `${script}-local.mjs`)],
         {
-          cwd,
+          cwd: runCwd,
           env: { ...env, PI_MCP_EXAMPLE_DISAPPEAR_PATH: disappearAt },
           encoding: "utf8",
           timeout: 30_000,
@@ -250,6 +250,29 @@ describe("standalone interactive visualizer installation", () => {
     expect(readFileSync(path)).toEqual(before);
   });
 
+  it("leaves a foreign relative script path untouched when run from the example directory", () => {
+    const f = fixture("$ROOT/agent");
+    const path = join(f.root, "agent", "fitch-mcp-adapter", "mcp.json");
+    const foreign = {
+      command: "node",
+      args: ["dist/server.js"],
+      cwd: join(f.root, "other-project"),
+    };
+    writeConfig(path, { ...initial, mcpServers: { ...initial.mcpServers, [serverName]: foreign } });
+    const before = readFileSync(path);
+    expect(f.run("install", undefined, example)).toMatchObject({
+      status: 1,
+      stderr: `Refusing to overwrite existing ${serverName} entry in ${path} because it does not match this local example install.\n`,
+    });
+    expect(readFileSync(path)).toEqual(before);
+    expect(f.run("uninstall", undefined, example)).toMatchObject({
+      status: 0,
+      stderr: "",
+      stdout: `Left ${serverName} unchanged because the existing entry does not match this local example install.\n`,
+    });
+    expect(readFileSync(path)).toEqual(before);
+  });
+
   it("recognizes its installed server by resolved script path regardless of node binary", () => {
     const f = fixture("agent");
     const path = join(f.cwd, "agent", "fitch-mcp-adapter", "mcp.json");
@@ -333,6 +356,43 @@ describe("standalone interactive visualizer installation", () => {
     expect(text).toContain("// Server list");
     expect(text).toContain("// End");
   });
+
+  it.each(["first", "last"] as const)(
+    "removes the %s server while retaining comments and other entries",
+    (position) => {
+      const f = fixture("$ROOT/agent");
+      const path = join(f.root, "agent", "fitch-mcp-adapter", "mcp.json");
+      const entry = `"${serverName}": ${JSON.stringify(installedEntry)}`;
+      const other = `"other": { "command": "retained" }`;
+      const first = position === "first" ? entry : other;
+      const second = position === "first" ? other : entry;
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(
+        path,
+        `{
+  // Keep root
+  "mcpServers": {
+    // Keep before
+    ${first},
+    // Keep middle
+    ${second}
+  }
+}
+`,
+      );
+      expect(f.run("uninstall")).toMatchObject({
+        status: 0,
+        stderr: "",
+        stdout: `Removed ${serverName} from ${path}\n`,
+      });
+      const text = readFileSync(path, "utf8");
+      expect(parseJsonConfig(text)).toEqual({ mcpServers: { other: { command: "retained" } } });
+      expect(text).toContain("// Keep root");
+      expect(text).toContain("// Keep before");
+      expect(text).toContain("// Keep middle");
+      expect(text).toContain(other);
+    },
+  );
 
   it("accepts a UTF-8 BOM in the config document", () => {
     const f = fixture("agent");
