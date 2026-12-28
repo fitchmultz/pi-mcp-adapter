@@ -4,10 +4,16 @@ import type {
   UiHostContext,
   UiModelContextUpdate,
   UiSessionMessages,
+  UiStreamHostContext,
   UiStreamSummary,
 } from "./types.ts";
 
 export type UiViewerConnectionState = "waiting" | "connected" | "disconnected";
+
+export interface UiReplayBoundaryUpdate {
+  toolArgs: Record<string, unknown>;
+  streamHostContext: UiStreamHostContext | undefined;
+}
 
 export interface UiServerHandle {
   url: string;
@@ -17,8 +23,8 @@ export interface UiServerHandle {
   toolName: string;
   viewer?: "browser" | "glimpse";
   close: (reason?: string) => void;
-  /** Start a fresh replay boundary for a reused session without emitting a viewer event. */
-  beginReplayBoundary?: () => void;
+  /** Start a fresh replay boundary for a reused session and refresh its bootstrap context. */
+  beginReplayBoundary?: (update: UiReplayBoundaryUpdate) => void;
   sendToolInput: (args: Record<string, unknown>) => void;
   sendToolResult: (result: CallToolResult) => void;
   sendResultPatch: (result: CallToolResult) => void;

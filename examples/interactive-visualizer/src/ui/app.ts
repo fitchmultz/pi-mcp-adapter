@@ -31,9 +31,24 @@ status.setAttribute("role", "status");
 status.setAttribute("aria-live", "polite");
 root.appendChild(status);
 
+const retryList = document.createElement("div");
+retryList.className = "retry-list";
+retryList.hidden = true;
+root.appendChild(retryList);
+
+interface FailedMessage {
+  text: string;
+  row: HTMLElement;
+  retryButton: HTMLButtonElement;
+}
+
 let chartInstance: Chart<ChartType, unknown> | null = null;
 let submissionPending = false;
+let sendStatus = "";
+let cancelStatus: string | undefined;
+let statusSource: "send" | "cancel" | undefined;
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
+const failedMessages: FailedMessage[] = [];
 
 function getAppRoot(): HTMLElement {
   const element = document.getElementById("app");
@@ -56,17 +71,50 @@ function destroyChart(): void {
   chartInstance = null;
 }
 
-function setStatus(message: string, clearAfterMs?: number): void {
+function renderStatus(): void {
+  if (statusSource === "cancel") {
+    status.textContent = cancelStatus ?? "";
+  } else if (statusSource === "send") {
+    status.textContent = sendStatus;
+  } else {
+    status.textContent = "";
+  }
+}
+
+function setSendStatus(message: string, clearAfterMs?: number): void {
   if (statusTimer !== undefined) {
     clearTimeout(statusTimer);
     statusTimer = undefined;
   }
-  status.textContent = message;
+  sendStatus = message;
+  statusSource = "send";
+  renderStatus();
   if (clearAfterMs !== undefined) {
     statusTimer = setTimeout(() => {
       statusTimer = undefined;
-      status.textContent = "";
+      sendStatus = "";
+      if (statusSource === "send") {
+        statusSource = cancelStatus === undefined ? undefined : "cancel";
+        renderStatus();
+      }
     }, clearAfterMs);
+  }
+}
+
+function setCancelStatus(message: string): void {
+  cancelStatus = message;
+  statusSource = "cancel";
+  renderStatus();
+}
+
+function clearCancelStatus(): void {
+  if (cancelStatus === undefined) {
+    return;
+  }
+  cancelStatus = undefined;
+  if (statusSource === "cancel") {
+    statusSource = sendStatus === "" ? undefined : "send";
+    renderStatus();
   }
 }
 
@@ -93,30 +141,26 @@ function renderChart(spec: ChartSpec): void {
   wrapper.appendChild(canvas);
   content.append(header, wrapper);
 
-  try {
-    chartInstance = new Chart<ChartType, unknown>(canvas, {
-      type: spec.type,
-      data: {
-        labels: spec.labels,
-        datasets: spec.datasets.map((dataset) => {
-          const color = dataset.color === null || dataset.color === "" ? undefined : dataset.color;
-          return {
-            ...dataset,
-            label: dataset.label,
-            data: dataset.data,
-            ...(color === undefined ? {} : { backgroundColor: color, borderColor: color }),
-          };
-        }),
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: { duration: 400 },
-      },
-    });
-  } catch (error) {
-    renderError(errorMessage(error));
-  }
+  chartInstance = new Chart<ChartType, unknown>(canvas, {
+    type: spec.type,
+    data: {
+      labels: spec.labels,
+      datasets: spec.datasets.map((dataset) => {
+        const color = dataset.color === null || dataset.color === "" ? undefined : dataset.color;
+        return {
+          ...dataset,
+          label: dataset.label,
+          data: dataset.data,
+          ...(color === undefined ? {} : { backgroundColor: color, borderColor: color }),
+        };
+      }),
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 400 },
+    },
+  });
 }
 
 function renderSvg(svg: string): void {
@@ -128,36 +172,90 @@ function renderSvg(svg: string): void {
   content.appendChild(container);
 }
 
-function sendUserMessage(text: string, restoreDraft?: string): void {
+function setSubmitting(pending: boolean): void {
+  submissionPending = pending;
+  sendButton.disabled = pending;
+  for (const failed of failedMessages) {
+    failed.retryButton.disabled = pending;
+  }
+}
+
+function addFailedMessage(text: string): void {
+  const row = document.createElement("div");
+  row.className = "retry-row";
+  const label = document.createElement("span");
+  label.className = "retry-text";
+  label.textContent = text;
+  const retryButton = document.createElement("button");
+  retryButton.type = "button";
+  retryButton.textContent = "Retry";
+  const dismissButton = document.createElement("button");
+  dismissButton.type = "button";
+  dismissButton.textContent = "Dismiss";
+  const failed: FailedMessage = { text, row, retryButton };
+  retryButton.addEventListener("click", () => {
+    sendUserMessage(text, { failed });
+  });
+  dismissButton.addEventListener("click", () => removeFailedMessage(failed));
+  row.append(label, retryButton, dismissButton);
+  failedMessages.push(failed);
+  retryButton.disabled = submissionPending;
+  retryList.hidden = false;
+  retryList.appendChild(row);
+}
+
+function removeFailedMessage(failed: FailedMessage): void {
+  const index = failedMessages.indexOf(failed);
+  if (index !== -1) {
+    failedMessages.splice(index, 1);
+  }
+  failed.row.remove();
+  retryList.hidden = failedMessages.length === 0;
+}
+
+function handleSendFailure(
+  reason: string,
+  text: string,
+  options: { restoreDraft?: string; failed?: FailedMessage },
+): void {
+  setSendStatus(`Failed: ${reason}`);
+  if (options.failed !== undefined) {
+    return;
+  }
+  if (options.restoreDraft !== undefined) {
+    if (messageInput.value === "") {
+      messageInput.value = options.restoreDraft;
+    } else {
+      addFailedMessage(text);
+    }
+  }
+}
+
+function sendUserMessage(
+  text: string,
+  options: { restoreDraft?: string; failed?: FailedMessage } = {},
+): void {
   if (submissionPending) {
     return;
   }
-  submissionPending = true;
-  sendButton.disabled = true;
-  setStatus("Sending...");
-  const finishSend = () => {
-    submissionPending = false;
-    sendButton.disabled = false;
-  };
+  setSubmitting(true);
+  setSendStatus("Sending...");
   Promise.resolve()
     .then(() => app.sendMessage({ role: "user", content: [{ type: "text", text }] }))
     .then((result) => {
       if (result.isError === true) {
-        setStatus("Failed: host rejected the message");
-        if (restoreDraft !== undefined && messageInput.value === "") {
-          messageInput.value = restoreDraft;
-        }
+        handleSendFailure("host rejected the message", text, options);
       } else {
-        setStatus("Sent!", 2000);
+        if (options.failed !== undefined) {
+          removeFailedMessage(options.failed);
+        }
+        setSendStatus("Sent!", 2000);
       }
-      finishSend();
+      setSubmitting(false);
     })
     .catch((error: unknown) => {
-      setStatus(`Failed: ${errorMessage(error)}`);
-      if (restoreDraft !== undefined && messageInput.value === "") {
-        messageInput.value = restoreDraft;
-      }
-      finishSend();
+      handleSendFailure(errorMessage(error), text, options);
+      setSubmitting(false);
     });
 }
 
@@ -210,7 +308,7 @@ form.addEventListener("submit", (event) => {
     return;
   }
   messageInput.value = "";
-  sendUserMessage(text, draft);
+  sendUserMessage(text, { restoreDraft: draft });
 });
 
 function renderContent(rendered: ReturnType<typeof extractContent>): void {
@@ -223,6 +321,7 @@ function renderContent(rendered: ReturnType<typeof extractContent>): void {
     } else {
       renderChart(rendered.chart);
     }
+    clearCancelStatus();
   } catch (error) {
     renderError(errorMessage(error));
   }
@@ -263,7 +362,9 @@ app.addEventListener("toolresult", (result) => {
 });
 
 app.addEventListener("toolcancelled", ({ reason }) => {
-  setStatus(reason === undefined || reason.length === 0 ? "Cancelled" : `Cancelled: ${reason}`);
+  setCancelStatus(
+    reason === undefined || reason.length === 0 ? "Cancelled" : `Cancelled: ${reason}`,
+  );
 });
 
 app.addEventListener("toolinput", ({ arguments: args }) => {
@@ -274,6 +375,7 @@ app.addEventListener("toolinput", ({ arguments: args }) => {
     const chart = parseChartInput(args);
     if (chart) {
       renderChart(chart);
+      clearCancelStatus();
     }
   } catch (error) {
     renderError(errorMessage(error));

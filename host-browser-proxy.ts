@@ -28,6 +28,13 @@ export class HostBrowserConsentRequiredError extends Error {
   }
 }
 
+export class HostBrowserConsentDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "HostBrowserConsentDeniedError";
+  }
+}
+
 function isEmptyResult(value: unknown): value is EmptyResult {
   return EmptyResultSchema.safeParse(value).success;
 }
@@ -66,6 +73,9 @@ export class HostBrowserProxy {
         body.error !== undefined && body.error.length > 0 ? body.error : `HTTP ${response.status}`;
       if (body.code === "consent_required") {
         throw new HostBrowserConsentRequiredError(message);
+      }
+      if (body.code === "consent_denied") {
+        throw new HostBrowserConsentDeniedError(message);
       }
       throw new Error(message);
     }

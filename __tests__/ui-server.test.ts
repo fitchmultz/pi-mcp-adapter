@@ -923,6 +923,11 @@ describe("UiServer", () => {
         },
       });
       expect(callRes.status).toBe(403);
+      expect(callRes.body).toMatchObject({
+        ok: false,
+        code: "consent_denied",
+        error: 'Tool calls from UI are denied by configuration for "test-server"',
+      });
       expect(vi.spyOn(mockClient, "callTool")).not.toHaveBeenCalled();
     });
 

@@ -638,8 +638,19 @@ describe("UI Streaming", () => {
           result: { structuredContent: { selected: "node" } },
         },
       });
-      await expect.poll(() => events.length).toBe(2);
-      expect(events[1]).toEqual({
+      await expect.poll(() => events.length).toBe(3);
+      expect(events[1]).toMatchObject({
+        name: "host-context",
+        data: {
+          [UI_STREAM_HOST_CONTEXT_KEY]: {
+            mode: "stream-first",
+            streamId: reused.streamId,
+            intermediateResultPatches: true,
+            partialInput: false,
+          },
+        },
+      });
+      expect(events[2]).toEqual({
         name: "result-patch",
         data: {
           structuredContent: {
@@ -663,9 +674,10 @@ describe("UI Streaming", () => {
       ).toBe(200);
       const sendResult = fresh.sendToolResult;
       sendResult({ content: [{ type: "text", text: "settled" }] });
-      await expect.poll(() => events.length).toBe(3);
+      await expect.poll(() => events.length).toBe(4);
       expect(events.map((entry) => entry.name)).toEqual([
         "result-patch",
+        "host-context",
         "result-patch",
         "tool-result",
       ]);
@@ -694,8 +706,8 @@ describe("UI Streaming", () => {
           },
         },
       });
-      await expect.poll(() => events.length).toBe(5);
-      const terminal = events[4];
+      await expect.poll(() => events.length).toBe(6);
+      const terminal = events[5];
       assert(terminal !== undefined);
       assert(
         terminal.data !== null &&

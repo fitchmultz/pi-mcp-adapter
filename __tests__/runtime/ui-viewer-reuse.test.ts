@@ -5,6 +5,7 @@ import { maybeStartUiSession, summarizeUiSessionResult } from "../../ui-session.
 import { startUiServer, type UiServerHandle } from "../../ui-server.ts";
 import {
   SERVER_STREAM_RESULT_PATCH_METHOD,
+  UI_STREAM_HOST_CONTEXT_KEY,
   UI_STREAM_STRUCTURED_CONTENT_KEY,
 } from "../../ui-stream-types.ts";
 import { createTestState } from "../test-state.ts";
@@ -15,6 +16,7 @@ import {
   createMockManager,
 } from "../fixtures/strict-ui-boundaries-manager.ts";
 import { UiBoundaryWire, connectUiBoundaryWire } from "../fixtures/strict-ui-boundaries-wire.ts";
+import { hostConfiguration } from "../fixtures/host-document.ts";
 
 const MAX_BODY_SIZE = 2 * 1024 * 1024;
 
@@ -349,7 +351,11 @@ describe("UI viewer reuse and HTTP body handling", () => {
 
     reused.sendToolResult({ content: [{ type: "text", text: "final result" }] });
     await expect.poll(() => events.some((event) => event.name === "tool-result")).toBe(true);
-    expect(events.map((event) => event.name)).toEqual(["result-patch", "tool-result"]);
+    expect(events.map((event) => event.name)).toEqual([
+      "host-context",
+      "result-patch",
+      "tool-result",
+    ]);
     expect(events.find((event) => event.name === "tool-result")?.data).toMatchObject({
       content: [{ type: "text", text: "final result" }],
       structuredContent: {
@@ -386,20 +392,36 @@ describe("UI viewer reuse and HTTP body handling", () => {
     expect(reused.reused).toBe(true);
     expect(openBrowser).toHaveBeenCalledTimes(1);
     expect(state.uiServer).toBe(handle);
-    expect(connected.events).toHaveLength(1);
+    await expect
+      .poll(() => connected.events.map(({ name }) => name))
+      .toEqual(["tool-result", "host-context"]);
+    expect(connected.events[1]?.data).toMatchObject({
+      [UI_STREAM_HOST_CONTEXT_KEY]: { mode: "stream-first", streamId: reused.streamId },
+    });
 
     const fresh = await openViewerEvents(handle);
-    await notifyStreamPatch(wire, reused.streamToken, reused.streamId, "node");
     await expect.poll(() => fresh.events.length).toBe(1);
-    expect(fresh.events.map(({ name }) => name)).toEqual(["result-patch"]);
-    await expect.poll(() => connected.events.length).toBe(2);
-    expect(connected.events.map(({ name }) => name)).toEqual(["tool-result", "result-patch"]);
+    expect(fresh.events.map(({ name }) => name)).toEqual(["host-context"]);
+    await notifyStreamPatch(wire, reused.streamToken, reused.streamId, "node");
+    await expect.poll(() => fresh.events.length).toBe(2);
+    expect(fresh.events.map(({ name }) => name)).toEqual(["host-context", "result-patch"]);
+    await expect.poll(() => connected.events.length).toBe(3);
+    expect(connected.events.map(({ name }) => name)).toEqual([
+      "tool-result",
+      "host-context",
+      "result-patch",
+    ]);
     expect(connected.events[1]).toEqual(fresh.events[0]);
+    expect(connected.events[2]).toEqual(fresh.events[1]);
 
     reused.sendToolResult({ content: [{ type: "text", text: "second result" }] });
-    await expect.poll(() => fresh.events.length).toBe(2);
-    await expect.poll(() => connected.events.length).toBe(3);
-    expect(fresh.events.map(({ name }) => name)).toEqual(["result-patch", "tool-result"]);
+    await expect.poll(() => fresh.events.length).toBe(3);
+    await expect.poll(() => connected.events.length).toBe(4);
+    expect(fresh.events.map(({ name }) => name)).toEqual([
+      "host-context",
+      "result-patch",
+      "tool-result",
+    ]);
     expect(connected.events.slice(1)).toEqual(fresh.events);
     reused.close("call-complete");
     first.close("test-cleanup");
@@ -424,11 +446,11 @@ describe("UI viewer reuse and HTTP body handling", () => {
     assert.ok(eager);
     await expect
       .poll(() => connected.events.map(({ name }) => name))
-      .toEqual(["tool-result", "tool-input"]);
+      .toEqual(["tool-result", "host-context", "tool-input"]);
     eager.sendToolResult({ content: [{ type: "text", text: "eager result" }] });
     await expect
       .poll(() => connected.events.map(({ name }) => name))
-      .toEqual(["tool-result", "tool-input", "tool-result"]);
+      .toEqual(["tool-result", "host-context", "tool-input", "tool-result"]);
     eager.close("call-complete");
 
     const reused = await maybeStartUiSession(state, {
@@ -438,17 +460,77 @@ describe("UI viewer reuse and HTTP body handling", () => {
     assert.ok(reused);
     assert(reused.streamToken !== undefined && reused.streamToken !== "");
     const fresh = await openViewerEvents(handle);
-    await notifyStreamPatch(wire, reused.streamToken, reused.streamId, "next");
     await expect.poll(() => fresh.events.length).toBe(1);
-    expect(fresh.events.map(({ name }) => name)).toEqual(["result-patch"]);
-    await expect.poll(() => connected.events.length).toBe(4);
-    expect(connected.events.at(-1)).toEqual(fresh.events[0]);
-    reused.sendToolResult({ content: [{ type: "text", text: "reused result" }] });
+    expect(fresh.events.map(({ name }) => name)).toEqual(["host-context"]);
+    await notifyStreamPatch(wire, reused.streamToken, reused.streamId, "next");
     await expect.poll(() => fresh.events.length).toBe(2);
-    await expect.poll(() => connected.events.length).toBe(5);
-    expect(fresh.events.map(({ name }) => name)).toEqual(["result-patch", "tool-result"]);
+    expect(fresh.events.map(({ name }) => name)).toEqual(["host-context", "result-patch"]);
+    await expect.poll(() => connected.events.length).toBe(6);
     expect(connected.events.at(-1)).toEqual(fresh.events[1]);
+    reused.sendToolResult({ content: [{ type: "text", text: "reused result" }] });
+    await expect.poll(() => fresh.events.length).toBe(3);
+    await expect.poll(() => connected.events.length).toBe(7);
+    expect(fresh.events.map(({ name }) => name)).toEqual([
+      "host-context",
+      "result-patch",
+      "tool-result",
+    ]);
+    expect(connected.events.at(-1)).toEqual(fresh.events[2]);
     expect(connected.events.filter(({ name }) => name === "tool-input")).toHaveLength(1);
+    reused.close("call-complete");
+    first.close("test-cleanup");
+  });
+
+  it("refreshes reused stream-first HTML bootstrap and stream context", async () => {
+    vi.stubEnv("MCP_UI_VIEWER", "browser");
+    const { wire, state } = await makeWireUiState();
+    const first = await maybeStartUiSession(state, {
+      ...streamFirstRequest,
+      streamMode: "eager",
+      toolArgs: { graph: "eager" },
+    });
+    assert.ok(first);
+    assert(first.streamId !== undefined && first.streamId !== "");
+    const handle = state.uiServer;
+    assert.ok(handle);
+    const connected = await openViewerEvents(handle);
+
+    const reused = await maybeStartUiSession(state, {
+      ...streamFirstRequest,
+      toolArgs: { graph: "stream-first" },
+    });
+    assert.ok(reused);
+    assert(reused.streamId !== undefined && reused.streamId !== "");
+    assert(reused.streamToken !== undefined && reused.streamToken !== "");
+    expect(reused.streamId).not.toBe(first.streamId);
+    expect(reused.reused).toBe(true);
+    expect(connected.events.map(({ name }) => name)).not.toContain("tool-input");
+    await expect
+      .poll(() => connected.events.find(({ name }) => name === "host-context"))
+      .toBeDefined();
+    const expectedContext = {
+      mode: "stream-first",
+      streamId: reused.streamId,
+      intermediateResultPatches: true,
+      partialInput: false,
+    };
+    expect(connected.events.find(({ name }) => name === "host-context")?.data).toMatchObject({
+      [UI_STREAM_HOST_CONTEXT_KEY]: expectedContext,
+    });
+
+    const page = hostConfiguration(await (await fetch(handle.url)).text());
+    expect(page.toolArgs).toEqual({});
+    expect(page.hostContext).toMatchObject({ [UI_STREAM_HOST_CONTEXT_KEY]: expectedContext });
+
+    const fresh = await openViewerEvents(handle);
+    await expect.poll(() => fresh.events.map(({ name }) => name)).toEqual(["host-context"]);
+    expect(fresh.events[0]?.data).toMatchObject({
+      [UI_STREAM_HOST_CONTEXT_KEY]: expectedContext,
+    });
+    await notifyStreamPatch(wire, reused.streamToken, reused.streamId, "node");
+    await expect
+      .poll(() => fresh.events.map(({ name }) => name))
+      .toEqual(["host-context", "result-patch"]);
     reused.close("call-complete");
     first.close("test-cleanup");
   });

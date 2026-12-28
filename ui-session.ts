@@ -1,6 +1,11 @@
 import { UrlElicitationRequiredError } from "@modelcontextprotocol/client";
 import type { McpExtensionState } from "./state.ts";
-import type { UiHostContext, UiSessionMessages, UiStreamSummary } from "./types.ts";
+import type {
+  UiHostContext,
+  UiSessionMessages,
+  UiStreamHostContext,
+  UiStreamSummary,
+} from "./types.ts";
 import { UI_STREAM_HOST_CONTEXT_KEY } from "./ui-stream-types.ts";
 import { logger } from "./logger.ts";
 import { startUiServer } from "./ui-server.ts";
@@ -108,6 +113,21 @@ export function summarizeUiSessionResult(
   };
 }
 
+function uiStreamHostContext(
+  streamMode: UiSessionRequest["streamMode"],
+  streamId: string | undefined,
+): UiStreamHostContext | undefined {
+  if (streamMode === undefined || streamId === undefined) {
+    return undefined;
+  }
+  return {
+    mode: streamMode,
+    streamId,
+    intermediateResultPatches: streamMode === "stream-first",
+    partialInput: false,
+  };
+}
+
 export async function maybeStartUiSession(
   state: McpExtensionState,
   request: UiSessionRequest,
@@ -173,11 +193,15 @@ class UiSession {
 
   private async reuse(existing: UiServerHandle): Promise<UiSessionRuntime | null> {
     const request = this.request;
+    const identity = createUiStreamIdentity(request.streamMode);
     const stream = new UiSessionStream(this.state, request, existing, {
-      ...createUiStreamIdentity(request.streamMode),
+      ...identity,
       reused: true,
     });
-    existing.beginReplayBoundary?.();
+    existing.beginReplayBoundary?.({
+      toolArgs: request.streamMode === "stream-first" ? {} : request.toolArgs,
+      streamHostContext: uiStreamHostContext(request.streamMode, identity.streamId),
+    });
     if (request.streamMode !== "stream-first") {
       existing.sendToolInput(request.toolArgs);
     }
@@ -288,16 +312,10 @@ class UiSession {
     );
     throwIfAborted(this.signal);
     const identity = createUiStreamIdentity(request.streamMode);
+    const streamHostContext = uiStreamHostContext(request.streamMode, identity.streamId);
     const hostContext: UiHostContext | undefined =
-      request.streamMode !== undefined && identity.streamId !== undefined
-        ? {
-            [UI_STREAM_HOST_CONTEXT_KEY]: {
-              mode: request.streamMode,
-              streamId: identity.streamId,
-              intermediateResultPatches: request.streamMode === "stream-first",
-              partialInput: false,
-            },
-          }
+      streamHostContext !== undefined
+        ? { [UI_STREAM_HOST_CONTEXT_KEY]: streamHostContext }
         : undefined;
     const events = new UiSessionEvents(state, request);
     const handle = await startUiServer({

@@ -5,7 +5,11 @@ import {
   McpUiMessageRequestSchema,
   McpUiMessageResultSchema,
 } from "@modelcontextprotocol/ext-apps";
-import { HostBrowserConsentRequiredError, type HostBrowserProxy } from "./host-browser-proxy.ts";
+import {
+  HostBrowserConsentDeniedError,
+  HostBrowserConsentRequiredError,
+  type HostBrowserProxy,
+} from "./host-browser-proxy.ts";
 import type { HostBrowserView } from "./host-browser-view.ts";
 import type { HostConfiguration } from "./host-browser-contracts.ts";
 import { isSafeOpenLinkUrl } from "./ui-link-url.ts";
@@ -52,7 +56,6 @@ function deniedToolResult(): CallToolResult {
 type ToolCallParams = CallToolRequest["params"];
 
 interface ConsentBatch {
-  prompt: boolean;
   decision?: Promise<boolean>;
 }
 
@@ -72,7 +75,7 @@ export class HostBrowserActions {
     this.bridge = bridge;
     this.proxy = proxy;
     this.view = view;
-    this.consentBatch = { prompt: config.requireToolConsent };
+    this.consentBatch = {};
     this.glimpse = config.viewer === "glimpse";
   }
 
@@ -88,29 +91,31 @@ export class HostBrowserActions {
   private bindRequests(): void {
     this.bridge.oncalltool = async (params) => {
       const batch = this.consentBatch;
-      if (batch.prompt) {
-        if (!(await this.promptForBatch(batch, params))) {
-          return deniedToolResult();
-        }
-      }
-      let result: CallToolResult;
       try {
-        result = await this.proxy.callTool(params);
-      } catch (error) {
-        if (!(error instanceof HostBrowserConsentRequiredError)) {
-          throw error;
+        let result: CallToolResult;
+        try {
+          result = await this.proxy.callTool(params);
+        } catch (error) {
+          if (!(error instanceof HostBrowserConsentRequiredError)) {
+            throw error;
+          }
+          if (!(await this.promptForBatch(batch, params))) {
+            return deniedToolResult();
+          }
+          result = await this.proxy.callTool(params);
         }
-        if (!(await this.promptForBatch(batch, params))) {
+        await this.proxy.advisory("/proxy/ui/message", {
+          type: "intent",
+          intent: "call_tool",
+          params: { tool: params.name, arguments: params.arguments, isError: result.isError },
+        });
+        return result;
+      } catch (error) {
+        if (error instanceof HostBrowserConsentDeniedError) {
           return deniedToolResult();
         }
-        result = await this.proxy.callTool(params);
+        throw error;
       }
-      await this.proxy.advisory("/proxy/ui/message", {
-        type: "intent",
-        intent: "call_tool",
-        params: { tool: params.name, arguments: params.arguments, isError: result.isError },
-      });
-      return result;
     };
     this.bridge.setRequestHandler(
       "ui/message",
@@ -151,9 +156,8 @@ export class HostBrowserActions {
   }
 
   private async promptAndRecord(params: ToolCallParams): Promise<boolean> {
-    let accepted = false;
     try {
-      accepted = await this.view.requestToolConsent(params.name, params.arguments ?? {});
+      const accepted = await this.view.requestToolConsent(params.name, params.arguments ?? {});
       if (accepted) {
         await this.proxy.post("/proxy/ui/consent", { approved: true });
       } else {
@@ -161,7 +165,7 @@ export class HostBrowserActions {
       }
       return accepted;
     } finally {
-      this.consentBatch = { prompt: !accepted };
+      this.consentBatch = {};
     }
   }
 

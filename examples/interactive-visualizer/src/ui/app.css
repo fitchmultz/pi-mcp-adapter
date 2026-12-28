@@ -83,6 +83,55 @@ h2 {
   min-height: 1.2em;
 }
 
+.retry-list {
+  margin-top: 8px;
+  display: grid;
+  gap: 6px;
+}
+
+.retry-list[hidden] {
+  display: none;
+}
+
+.retry-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid #e2e5e9;
+  border-radius: 8px;
+  background: white;
+  font-size: 0.8rem;
+}
+
+.retry-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #1a1a1a;
+}
+
+.retry-row button {
+  padding: 6px 10px;
+  border: 1px solid #d0d5dd;
+  background: transparent;
+  color: #3f6771;
+  border-radius: 6px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.retry-row button:hover {
+  background: #f2f7f8;
+}
+
+.retry-row button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .svg-container {
   background: #0a0e1a;
   border-radius: 12px;

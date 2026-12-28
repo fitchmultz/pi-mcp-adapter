@@ -2,6 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { buildAllowAttribute } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { buildHostHtmlTemplate, buildCspMetaContent } from "./host-html-template.ts";
@@ -9,7 +10,7 @@ import { resolveUiToolConsent } from "./consent-manager.ts";
 import { logger } from "./logger.ts";
 import { formatAuthRequiredMessage } from "./utils.ts";
 import { SessionRecoveryAuthRequiredError } from "./session-recovery.ts";
-import type { UiHostContext } from "./types.ts";
+import type { UiHostContext, UiStreamHostContext } from "./types.ts";
 import type { UiServerHandle, UiViewerConnectionState } from "./ui-server-contracts.ts";
 import type { UiServerOptions } from "./ui-server-options.ts";
 import { UiEventStream } from "./ui-event-stream.ts";
@@ -20,6 +21,7 @@ import { parseBody, requestUrl, sendJson, sendText, validateTokenQuery } from ".
 import { isUiJsonObject } from "./ui-json.ts";
 import { UI_ABANDONED_GRACE_MS, UI_WATCHDOG_INTERVAL_MS } from "./ui-session-timing.ts";
 import { isAbortError } from "./runtime-owner.ts";
+import { UI_STREAM_HOST_CONTEXT_KEY } from "./ui-stream-constants.ts";
 
 export type { UiServerHandle } from "./ui-server-contracts.ts";
 export type { UiServerOptions } from "./ui-server-options.ts";
@@ -39,6 +41,7 @@ class UiHttpServer {
   private readonly sessionToken: string;
   private readonly resourceToken = randomUUID();
   private readonly hostContext: UiHostContext;
+  private bootstrapToolArgs: Record<string, unknown>;
   private readonly events: UiEventStream;
   private readonly proxy: UiProxyRoutes;
   private readonly tools: UiToolProxy;
@@ -55,6 +58,7 @@ class UiHttpServer {
 
   constructor(options: UiServerOptions) {
     this.options = options;
+    this.bootstrapToolArgs = options.toolArgs;
     this.sessionToken = options.sessionToken ?? randomUUID();
     this.log = logger.child({
       component: "UiServer",
@@ -161,9 +165,11 @@ class UiHttpServer {
       {
         hostContext: this.hostContext,
         push: (name, payload) => this.pushEvent(name, payload),
-        beginReplayBoundary: () => {
+        beginReplayBoundary: (update) => {
           if (this.phase === "open") {
+            this.bootstrapToolArgs = update.toolArgs;
             this.events.beginReplayBoundary();
+            this.refreshStreamHostContext(update.streamHostContext);
           }
         },
         sendInput: (args) => {
@@ -185,6 +191,19 @@ class UiHttpServer {
         getSummary: () => this.events.getSummary(),
       },
     );
+  }
+
+  private refreshStreamHostContext(streamContext: UiStreamHostContext | undefined): void {
+    const previous = this.hostContext[UI_STREAM_HOST_CONTEXT_KEY];
+    if (isDeepStrictEqual(previous, streamContext)) {
+      return;
+    }
+    if (streamContext === undefined) {
+      delete this.hostContext[UI_STREAM_HOST_CONTEXT_KEY];
+    } else {
+      this.hostContext[UI_STREAM_HOST_CONTEXT_KEY] = streamContext;
+    }
+    this.pushEvent("host-context", { ...this.hostContext });
   }
 
   private viewerConnectionState(): UiViewerConnectionState {
@@ -313,7 +332,7 @@ class UiHttpServer {
       uiResourceToken: this.resourceToken,
       serverName: options.serverName,
       toolName: options.toolName,
-      toolArgs: currentInput?.arguments ?? options.toolArgs,
+      toolArgs: currentInput?.arguments ?? this.bootstrapToolArgs,
       ...(currentInput !== undefined ? { toolInputEventId: currentInput.eventId } : {}),
       resource: options.resource,
       allowAttribute: buildAllowAttribute(options.resource.meta.permissions),

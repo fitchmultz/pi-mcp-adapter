@@ -29,6 +29,7 @@ export interface UiProxyResult<T = Record<string, unknown>> {
   ok: boolean;
   result?: T;
   error?: string;
+  code?: string;
   warning?: string;
 }
 

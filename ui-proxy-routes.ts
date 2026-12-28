@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
 import type { UiServerOptions } from "./ui-server-options.ts";
-import { resolveUiToolConsent } from "./consent-manager.ts";
+import { resolveUiToolConsent, uiToolConsentDeniedMessage } from "./consent-manager.ts";
 import { createUiMessageHistory } from "./ui-message-history.ts";
 import { isUiMessageParams, isUiModelContextParams } from "./ui-message-schema.ts";
 import {
@@ -107,7 +107,8 @@ export class UiProxyRoutes {
     if (consentPolicy === "never") {
       sendJson(res, 403, {
         ok: false,
-        error: `Tool calls from UI are denied by configuration for "${this.options.serverName}"`,
+        error: uiToolConsentDeniedMessage(this.options.serverName),
+        code: "consent_denied",
       });
       return;
     }

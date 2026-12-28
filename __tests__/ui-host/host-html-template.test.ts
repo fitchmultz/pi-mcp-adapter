@@ -332,7 +332,7 @@ describe("buildHostHtmlTemplate", () => {
       expect(host.requests("/proxy/ui/consent").map((request) => request.status)).toEqual([200]);
       expect(registerDecision).toHaveBeenCalledExactlyOnceWith("test-server", false);
       expect(consentManager.requiresPrompt("test-server")).toBe(true);
-      expect(host.requests("/proxy/tools/call")).toHaveLength(0);
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([403]);
 
       host.dispatchWindow({
         jsonrpc: "2.0",
@@ -353,6 +353,10 @@ describe("buildHostHtmlTemplate", () => {
           }),
         ),
       );
+      await host.settleRequests();
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([
+        403, 403,
+      ]);
     });
 
     it("dismisses consent from the dialog cancel/close events without closing the UI session", async () => {
@@ -391,7 +395,7 @@ describe("buildHostHtmlTemplate", () => {
       expect(host.requests("/proxy/ui/complete")).toHaveLength(0);
       await host.settleRequests();
       expect(host.requests("/proxy/ui/consent").map((request) => request.status)).toEqual([200]);
-      expect(host.requests("/proxy/tools/call")).toHaveLength(0);
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([403]);
 
       host.dispatchWindow({
         jsonrpc: "2.0",
@@ -439,7 +443,9 @@ describe("buildHostHtmlTemplate", () => {
         ),
       );
       await host.settleRequests();
-      expect(host.requests("/proxy/tools/call")).toHaveLength(0);
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([
+        403, 403, 403,
+      ]);
     });
 
     it("grants consent for the session and calls the requested server tool", async () => {
@@ -472,7 +478,9 @@ describe("buildHostHtmlTemplate", () => {
       expect(registerDecision).toHaveBeenCalledExactlyOnceWith("test-server", true);
       expect(consentManager.requiresPrompt("test-server")).toBe(false);
       expect(host.requests("/proxy/ui/consent").map((request) => request.status)).toEqual([200]);
-      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([200]);
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([
+        403, 200,
+      ]);
 
       host.dispatchWindow({
         jsonrpc: "2.0",
@@ -490,7 +498,9 @@ describe("buildHostHtmlTemplate", () => {
       await host.settleRequests();
       expect(dialog.hasAttribute("open")).toBe(false);
       expect(host.requests("/proxy/ui/consent")).toHaveLength(1);
-      expect(host.requests("/proxy/tools/call")).toHaveLength(2);
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([
+        403, 200, 200,
+      ]);
     });
 
     it("does not show the dialog when server consent is not required", async () => {
@@ -598,6 +608,119 @@ describe("buildHostHtmlTemplate", () => {
       expect(dialog.hasAttribute("open")).toBe(false);
       expect(host.requests("/proxy/ui/consent").map((r) => r.status)).toEqual([200]);
       expect(host.requests("/proxy/tools/call").map((r) => r.status)).toEqual([403, 403, 200, 200]);
+      expect(callTool).toHaveBeenCalledTimes(2);
+    });
+
+    it("follows live server policy changes and re-prompts after a prior denial", async () => {
+      const callTool = vi.fn<Client["callTool"]>().mockResolvedValue({
+        content: [{ type: "text", text: "result" }],
+      });
+      const manager = createMockManager({
+        getConnection: vi.fn<McpServerManager["getConnection"]>().mockReturnValue(
+          createConnection({
+            status: "connected",
+            client: createClient({ callTool }),
+            tools: [{ name: "some_tool", inputSchema: { type: "object" } }],
+          }),
+        ),
+      });
+      const config: McpConfig = {
+        mcpServers: { "test-server": { command: "demo", uiToolConsent: "once-per-server" } },
+      };
+      const state = createTestState({ config, manager });
+      const host = await openHost({ manager, state });
+      const initialPage = await fetch(host.handle.url);
+      expect(hostConfiguration(await initialPage.text()).requireToolConsent).toBe(true);
+      const dialog = host.element("consent-dialog");
+      const setPolicy = (policy: "once-per-server" | "always" | "never") => {
+        const current = state.config.mcpServers["test-server"];
+        assert(current);
+        state.config = {
+          ...state.config,
+          mcpServers: {
+            ...state.config.mcpServers,
+            "test-server": { ...current, uiToolConsent: policy },
+          },
+        };
+      };
+      const deniedResult = {
+        isError: true,
+        content: [{ type: "text", text: "Tool call denied by user." }],
+      };
+
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "denied",
+        method: "tools/call",
+        params: { name: "some_tool", arguments: {} },
+      });
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      host.element("consent-deny-btn").click();
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual(
+          expect.objectContaining({ id: "denied", result: deniedResult }),
+        ),
+      );
+      await host.settleRequests();
+      expect(callTool).not.toHaveBeenCalled();
+
+      setPolicy("always");
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "always",
+        method: "tools/call",
+        params: { name: "some_tool", arguments: { query: "always" } },
+      });
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          id: "always",
+          result: { content: [{ type: "text", text: "result" }] },
+        }),
+      );
+      expect(dialog.hasAttribute("open")).toBe(false);
+      expect(callTool).toHaveBeenCalledTimes(1);
+
+      setPolicy("never");
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "never",
+        method: "tools/call",
+        params: { name: "some_tool", arguments: { query: "never" } },
+      });
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual(
+          expect.objectContaining({ id: "never", result: deniedResult }),
+        ),
+      );
+      expect(dialog.hasAttribute("open")).toBe(false);
+      await host.settleRequests();
+      expect(callTool).toHaveBeenCalledTimes(1);
+
+      setPolicy("once-per-server");
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "reprompt",
+        method: "tools/call",
+        params: { name: "some_tool", arguments: { query: "again" } },
+      });
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      host.element("consent-allow-btn").click();
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          id: "reprompt",
+          result: { content: [{ type: "text", text: "result" }] },
+        }),
+      );
+      await host.settleRequests();
+      expect(dialog.hasAttribute("open")).toBe(false);
+      expect(host.requests("/proxy/ui/consent").map((request) => request.status)).toEqual([
+        200, 200,
+      ]);
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([
+        403, 200, 403, 403, 200,
+      ]);
       expect(callTool).toHaveBeenCalledTimes(2);
     });
 

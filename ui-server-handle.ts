@@ -1,6 +1,10 @@
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import type { CallToolResult } from "@modelcontextprotocol/client";
-import type { UiServerHandle, UiViewerConnectionState } from "./ui-server-contracts.ts";
+import type {
+  UiReplayBoundaryUpdate,
+  UiServerHandle,
+  UiViewerConnectionState,
+} from "./ui-server-contracts.ts";
 import type {
   UiHostContext,
   UiModelContextUpdate,
@@ -51,8 +55,8 @@ export class UiServerSessionHandle implements UiServerHandle {
     this.#channel.close(reason);
   };
 
-  beginReplayBoundary = (): void => {
-    this.#channel.beginReplayBoundary();
+  beginReplayBoundary = (update: UiReplayBoundaryUpdate): void => {
+    this.#channel.beginReplayBoundary(update);
   };
 
   sendToolInput = (args: Record<string, unknown>): void => {

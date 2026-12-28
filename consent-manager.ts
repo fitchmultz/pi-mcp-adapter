@@ -5,6 +5,10 @@ export function uiToolConsentRequiredMessage(serverName: string): string {
   return `Tool call approval required for "${serverName}"`;
 }
 
+export function uiToolConsentDeniedMessage(serverName: string): string {
+  return `Tool calls from UI are denied by configuration for "${serverName}"`;
+}
+
 export function resolveUiToolConsent(
   config: McpConfig | undefined,
   serverName: string,
@@ -32,7 +36,7 @@ export class ConsentManager {
   }
 
   requiresDecision(serverName: string, policy: McpUiToolConsent = "once-per-server"): boolean {
-    return policy === "once-per-server" && this.decisions.get(serverName) === undefined;
+    return policy === "once-per-server" && this.decisions.get(serverName) !== true;
   }
 
   registerDecision(serverName: string, approved: boolean): void {
@@ -49,7 +53,7 @@ export class ConsentManager {
       return;
     }
     if (policy === "never") {
-      throw new Error(`Tool calls from UI are denied by configuration for "${serverName}"`);
+      throw new Error(uiToolConsentDeniedMessage(serverName));
     }
     const decision = this.decisions.get(serverName);
     if (decision === true) {
