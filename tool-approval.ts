@@ -124,13 +124,10 @@ async function inspectApprovalArgs(
       `All arguments${pageCount > 1 ? ` (page ${pageIndex + 1}/${pageCount})` : ""}:`,
     ],
     compactHeaderLines: (pageIndex, pageCount) => [
-      `All arguments (page ${pageIndex + 1}/${pageCount})`,
+      `All arguments (page ${pageIndex + 1}/${pageCount}):`,
     ],
     actions: pagerDialogActions,
   });
-  if (!paged.fits) {
-    return;
-  }
   let pageIndex = 0;
   while (true) {
     const decision = await abortable(

@@ -519,7 +519,11 @@ async function runCompactUrlDialog(
       "Show full details",
       failure === undefined ? "Decline" : "Cancel",
     ];
-    const title = (await dialogFits(header, actions)) ? header : "MCP Browser Request";
+    const failureNotice = "Could not open browser";
+    let title = failure === undefined ? header : `${header}\n${failureNotice}`;
+    if (!(await dialogFits(title, actions))) {
+      title = failure === undefined ? "MCP Browser Request" : failureNotice;
+    }
     const decision = await ui.select(title, actions);
     if (decision === undefined || options.signal?.aborted === true) {
       return { done: { action: "cancel" } };

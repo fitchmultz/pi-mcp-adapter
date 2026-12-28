@@ -388,51 +388,57 @@ describe("tool approval", () => {
   });
 
   it.each([
-    { columns: 40, rows: 24 },
-    { columns: 144, rows: 30 },
-  ])("sizes full approval pages to $columns by $rows", async ({ columns, rows }) => {
-    const restore = setTerminalSize({ columns, rows });
-    try {
-      const { state, select } = await createState({ approveTools: true });
-      select.mockReset();
-      select
-        .mockResolvedValueOnce("Show full arguments")
-        .mockResolvedValueOnce("Next page")
-        .mockResolvedValueOnce("Back")
-        .mockResolvedValueOnce("Allow once");
-      const args: Record<string, string> = {};
-      for (let index = 0; index < rows; index++) {
-        args[`field-${index}`] = `value-${index}-${"界".repeat(55)}`;
-      }
+    { columns: 40, rows: 14, hasArgumentsPreview: false, minPageLines: 1 },
+    { columns: 144, rows: 30, hasArgumentsPreview: true, minPageLines: 2 },
+  ])(
+    "sizes full approval pages to $columns by $rows",
+    async ({ columns, rows, hasArgumentsPreview, minPageLines }) => {
+      const restore = setTerminalSize({ columns, rows });
+      try {
+        const { state, select } = await createState({ approveTools: true });
+        select.mockReset();
+        select
+          .mockResolvedValueOnce("Show full arguments")
+          .mockResolvedValueOnce("Next page")
+          .mockResolvedValueOnce("Back")
+          .mockResolvedValueOnce("Allow once");
+        const args: Record<string, string> = {};
+        for (let index = 0; index < rows; index++) {
+          args[`field-${index}`] = `value-${index}-${"界".repeat(55)}`;
+        }
 
-      const result = await ensureToolCallApproved(state, {
-        serverName: "demo",
-        toolMeta: tool,
-        args,
-      });
+        const result = await ensureToolCallApproved(state, {
+          serverName: "demo",
+          toolMeta: tool,
+          args,
+        });
 
-      expect(result).toEqual({ ok: true });
-      expect(select).toHaveBeenCalledTimes(4);
-      const previewCall = select.mock.calls[0];
-      const previewLines = (previewCall?.[0] ?? "").split("Arguments:\n")[1]?.split("\n") ?? [];
-      expect(previewCall?.[1]).toContain("Show full arguments");
-      expect(previewLines.at(-1)).toBe("…");
-      expect(previewLines.length).toBeGreaterThan(1);
-      for (const line of previewLines) {
-        expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 2);
+        expect(result).toEqual({ ok: true });
+        expect(select).toHaveBeenCalledTimes(4);
+        const previewCall = select.mock.calls[0];
+        expect(previewCall?.[1]).toContain("Show full arguments");
+        const previewText = previewCall?.[0] ?? "";
+        const previewLines = previewText.includes("Arguments:\n")
+          ? (previewText.split("Arguments:\n")[1]?.split("\n") ?? [])
+          : [];
+        expect(previewText.includes("Arguments:\n")).toBe(hasArgumentsPreview);
+        expect(previewLines.at(-1) ?? "").toBe(hasArgumentsPreview ? "…" : "");
+        for (const line of previewLines) {
+          expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 2);
+        }
+        const pageCall = select.mock.calls[1];
+        expect(pageCall?.[0]).toContain("All arguments (page 1/");
+        expect(pageCall?.[1]).toEqual(["Next page", "Back"]);
+        const pageLines = (pageCall?.[0] ?? "").split("):\n")[1]?.split("\n") ?? [];
+        expect(pageLines.length).toBeGreaterThanOrEqual(minPageLines);
+        for (const line of pageLines) {
+          expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 2);
+        }
+      } finally {
+        restore();
       }
-      const pageCall = select.mock.calls[1];
-      expect(pageCall?.[0]).toContain("All arguments (page 1/");
-      expect(pageCall?.[1]).toEqual(["Next page", "Back"]);
-      const pageLines = (pageCall?.[0] ?? "").split("):\n")[1]?.split("\n") ?? [];
-      expect(pageLines.length).toBeGreaterThan(1);
-      for (const line of pageLines) {
-        expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 2);
-      }
-    } finally {
-      restore();
-    }
-  });
+    },
+  );
 
   it("keeps approval and argument-inspection actions in the real selector at 80x24", async () => {
     const restore = setTerminalSize({ columns: 80, rows: 24 });

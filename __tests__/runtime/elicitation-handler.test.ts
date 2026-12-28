@@ -769,6 +769,39 @@ describe("MCP elicitation", () => {
     }
   });
 
+  it("shows the browser-open failure notice in compact URL actions at 80x16", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const { ui, frames } = createRenderedSelectorUi(["Open", "Cancel"]);
+    const url = `https://authorize.example.com/callback?${"x".repeat(1450)}`;
+
+    const result = await handleElicitationRequest(
+      {
+        serverName: "payments",
+        ui,
+        allowUrl: true,
+        openBrowser: () => Promise.reject(new Error("browser launch failed")),
+      },
+      request({
+        mode: "url",
+        message: "Authorize the payment provider",
+        elicitationId: "payment-fail-16",
+        url,
+      }),
+    );
+
+    expect(result).toEqual({ action: "cancel" });
+    expect(frames).toHaveLength(2);
+    const failed = frames[1];
+    assert.ok(failed !== undefined);
+    expect(failed.title).toContain("Could not open browser");
+    expect(failed.actions).toEqual(["Retry", "Show full details", "Cancel"]);
+    expect(failed.lines.join("\n")).toContain("Could not open browser");
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 16);
+    }
+  });
+
   it("keeps long reviewed field values reviewable in the real selector at 80x16", async () => {
     const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
     onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));

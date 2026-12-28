@@ -205,7 +205,14 @@ export async function paginateDialogRows(
         pageCount = 1;
         continue;
       }
-      return { titles: [], actions: [], pageCount: 0, fits: false };
+      const pages = rows.length === 0 ? [""] : rows;
+      const actualPageCount = pages.length;
+      return {
+        titles: pages.map((page, pageIndex) => titleFor(compact, pageIndex, actualPageCount, page)),
+        actions: pages.map((_, pageIndex) => options.actions(pageIndex, actualPageCount).slice()),
+        pageCount: actualPageCount,
+        fits: false,
+      };
     }
     const nextPageCount = Math.max(1, Math.ceil(rows.length / available));
     if (nextPageCount === pageCount) {
