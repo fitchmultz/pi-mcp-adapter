@@ -161,6 +161,11 @@ class UiHttpServer {
       {
         hostContext: this.hostContext,
         push: (name, payload) => this.pushEvent(name, payload),
+        beginReplayBoundary: () => {
+          if (this.phase === "open") {
+            this.events.beginReplayBoundary();
+          }
+        },
         sendInput: (args) => {
           if (this.phase === "open") {
             this.events.setToolInput(args);

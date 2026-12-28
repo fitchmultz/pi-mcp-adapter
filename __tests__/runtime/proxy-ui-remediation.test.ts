@@ -51,6 +51,40 @@ function streamPatch(sequence: number, frameType: "patch" | "checkpoint" = "patc
   };
 }
 
+const replayHeaders: Array<Record<string, string>> = [{}, { "Last-Event-ID": "1" }];
+
+async function serveEvents(stream: UiEventStream): Promise<string> {
+  const server = http.createServer((req, res) => {
+    const lastEventId = req.headers["last-event-id"];
+    stream.connect(res, typeof lastEventId === "string" ? lastEventId : undefined);
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  onTestFinished(async () => {
+    stream.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+    });
+  });
+  const address = server.address();
+  assert(address !== null && typeof address !== "string");
+  return `http://127.0.0.1:${String(address.port)}/events`;
+}
+
+async function openEventReader(url: string, headers: Record<string, string> = {}) {
+  const events: Array<{ name: string; data: unknown; id?: string | undefined }> = [];
+  const connection = await connectSSE(
+    url,
+    (name, data, id) => events.push({ name, data, id }),
+    headers,
+  );
+  return { events, names: () => events.map(({ name }) => name), close: connection.close };
+}
+
 describe("proxy, output, and UI host behavior", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -238,43 +272,21 @@ describe("proxy, output, and UI host behavior", () => {
     for (let sequence = 1; sequence <= 130; sequence += 1) {
       stream.push("result-patch", streamPatch(sequence));
     }
-    const server = http.createServer((req, res) => {
-      const lastEventId = req.headers["last-event-id"];
-      stream.connect(res, typeof lastEventId === "string" ? lastEventId : undefined);
-    });
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    onTestFinished(async () => {
-      stream.close();
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => {
-        server.close(() => {
-          resolve();
-        });
-      });
-    });
-    const address = server.address();
-    assert(address !== null && typeof address !== "string");
-    const url = `http://127.0.0.1:${String(address.port)}/events`;
-
-    const recovered: Array<{ data: unknown; id?: string | undefined }> = [];
-    const connection = await connectSSE(url, (_name, data, id) => recovered.push({ data, id }), {
-      "Last-Event-ID": "1",
-    });
+    const url = await serveEvents(stream);
+    const { events, close } = await openEventReader(url, { "Last-Event-ID": "1" });
     try {
       stream.push("result-patch", streamPatch(200));
       stream.push("result-patch", streamPatch(201, "checkpoint"));
       stream.push("result-patch", streamPatch(202));
-      await vi.waitFor(() => expect(recovered).toHaveLength(2));
-      const sequences = recovered.map(
+      await vi.waitFor(() => expect(events).toHaveLength(2));
+      const sequences = events.map(
         ({ data }) =>
           streamEnvelopeSchema.parse(data).structuredContent[UI_STREAM_STRUCTURED_CONTENT_KEY]
             .sequence,
       );
       expect(sequences).toEqual([201, 202]);
     } finally {
-      connection.close();
+      close();
     }
   });
 
@@ -283,41 +295,21 @@ describe("proxy, output, and UI host behavior", () => {
     for (let sequence = 0; sequence <= 130; sequence += 1) {
       stream.push("result-patch", streamPatch(sequence));
     }
-    const server = http.createServer((_req, res) => {
-      stream.connect(res, undefined);
-    });
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    onTestFinished(async () => {
-      stream.close();
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => {
-        server.close(() => {
-          resolve();
-        });
-      });
-    });
-    const address = server.address();
-    assert(address !== null && typeof address !== "string");
-    const recovered: Array<{ data: unknown; name: string }> = [];
-    const connection = await connectSSE(
-      `http://127.0.0.1:${String(address.port)}/events`,
-      (name, data) => recovered.push({ data, name }),
-    );
+    const url = await serveEvents(stream);
+    const { events, close } = await openEventReader(url);
     try {
       stream.push("result-patch", streamPatch(190));
       stream.push("result-patch", streamPatch(200, "checkpoint"));
       stream.push("result-patch", streamPatch(201));
-      await vi.waitFor(() => expect(recovered).toHaveLength(2));
-      const sequences = recovered.map(
+      await vi.waitFor(() => expect(events).toHaveLength(2));
+      const sequences = events.map(
         ({ data }) =>
           streamEnvelopeSchema.parse(data).structuredContent[UI_STREAM_STRUCTURED_CONTENT_KEY]
             .sequence,
       );
       expect(sequences).toEqual([200, 201]);
     } finally {
-      connection.close();
+      close();
     }
   });
 
@@ -327,37 +319,57 @@ describe("proxy, output, and UI host behavior", () => {
     for (let sequence = 1; sequence <= 130; sequence += 1) {
       stream.push("result-patch", streamPatch(sequence));
     }
-    const server = http.createServer((req, res) => {
-      const lastEventId = req.headers["last-event-id"];
-      stream.connect(res, typeof lastEventId === "string" ? lastEventId : undefined);
-    });
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    onTestFinished(async () => {
-      stream.close();
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => {
-        server.close(() => {
-          resolve();
-        });
-      });
-    });
-    const address = server.address();
-    assert(address !== null && typeof address !== "string");
-    const received: string[] = [];
-    const connection = await connectSSE(
-      `http://127.0.0.1:${String(address.port)}/events`,
-      (name) => received.push(name),
-      { "Last-Event-ID": "1" },
-    );
+    const url = await serveEvents(stream);
+    const { names, close } = await openEventReader(url, { "Last-Event-ID": "1" });
     try {
       stream.push("result-patch", streamPatch(190));
       stream.push("session-complete", { reason: "done" });
-      await vi.waitFor(() => expect(received).toContain("session-complete"));
-      expect(received).toEqual(["session-complete"]);
+      await vi.waitFor(() => expect(names()).toEqual(["session-complete"]));
     } finally {
-      connection.close();
+      close();
+    }
+  });
+
+  it("delivers tool-cancelled and session-complete after a pruned gap to fresh, resuming, and live clients", async () => {
+    const stream = new UiEventStream({});
+    for (let sequence = 0; sequence <= 130; sequence += 1) {
+      stream.push("result-patch", streamPatch(sequence));
+    }
+    const url = await serveEvents(stream);
+    const live = await openEventReader(url);
+    try {
+      stream.push("tool-cancelled", { reason: "cancelled" });
+      stream.push("session-complete", { reason: "done" });
+      await vi.waitFor(() => expect(live.names()).toEqual(["tool-cancelled", "session-complete"]));
+      for (const headers of replayHeaders) {
+        const replay = await openEventReader(url, headers);
+        try {
+          await vi.waitFor(() =>
+            expect(replay.names()).toEqual(["tool-cancelled", "session-complete"]),
+          );
+        } finally {
+          replay.close();
+        }
+      }
+    } finally {
+      live.close();
+    }
+  });
+
+  it("delivers session-complete after a pruned gap without a snapshot", async () => {
+    const stream = new UiEventStream({});
+    for (let sequence = 0; sequence <= 130; sequence += 1) {
+      stream.push("result-patch", streamPatch(sequence));
+    }
+    stream.push("session-complete", { reason: "done" });
+    const url = await serveEvents(stream);
+    for (const headers of replayHeaders) {
+      const replay = await openEventReader(url, headers);
+      try {
+        await vi.waitFor(() => expect(replay.names()).toEqual(["session-complete"]));
+      } finally {
+        replay.close();
+      }
     }
   });
 
@@ -366,40 +378,20 @@ describe("proxy, output, and UI host behavior", () => {
     for (let sequence = 0; sequence <= 130; sequence += 1) {
       stream.push("result-patch", streamPatch(sequence));
     }
-    const server = http.createServer((_req, res) => {
-      stream.connect(res, undefined);
-    });
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    onTestFinished(async () => {
-      stream.close();
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => {
-        server.close(() => {
-          resolve();
-        });
-      });
-    });
-    const address = server.address();
-    assert(address !== null && typeof address !== "string");
-    const received: Array<{ name: string; data: unknown }> = [];
-    const connection = await connectSSE(
-      `http://127.0.0.1:${String(address.port)}/events`,
-      (name, data) => received.push({ name, data }),
-    );
+    const url = await serveEvents(stream);
+    const { events, names, close } = await openEventReader(url);
     try {
       stream.setToolInput({ graph: "next-call" });
       stream.push("result-patch", streamPatch(300));
-      await vi.waitFor(() => expect(received).toHaveLength(2));
-      expect(received.map(({ name }) => name)).toEqual(["tool-input", "result-patch"]);
+      await vi.waitFor(() => expect(events).toHaveLength(2));
+      expect(names()).toEqual(["tool-input", "result-patch"]);
       expect(
-        streamEnvelopeSchema.parse(received[1]?.data).structuredContent[
+        streamEnvelopeSchema.parse(events[1]?.data).structuredContent[
           UI_STREAM_STRUCTURED_CONTENT_KEY
         ].sequence,
       ).toBe(300);
     } finally {
-      connection.close();
+      close();
     }
   });
 

@@ -17,6 +17,11 @@ interface UiEventClient {
   awaitingCheckpoint: boolean;
   onDrain: () => void;
 }
+interface ReplayPlan {
+  cursorId: number;
+  before: UiEvent[];
+  awaitingCheckpoint: boolean;
+}
 
 function streamEnvelope(payload: unknown): ReturnType<typeof getVisualizationStreamEnvelope> {
   return getVisualizationStreamEnvelope(
@@ -35,6 +40,7 @@ export class UiEventStream {
   private nextId = 1;
   private summary: UiStreamSummary | undefined;
   private toolInput: { event: UiEvent; arguments: Record<string, unknown> } | undefined;
+  private replayBoundaryId: number | undefined;
 
   constructor(hostContext: UiHostContext) {
     const initial = getUiStreamHostContext(hostContext);
@@ -58,6 +64,11 @@ export class UiEventStream {
     return this.toolInput
       ? { arguments: this.toolInput.arguments, eventId: this.toolInput.event.id }
       : undefined;
+  }
+
+  beginReplayBoundary(): void {
+    this.replayBoundaryId = this.nextId - 1;
+    this.toolInput = undefined;
   }
 
   hasClients(): boolean {
@@ -176,11 +187,7 @@ export class UiEventStream {
     this.flushClient(client);
   }
 
-  private replayPlan(lastEventId: string | undefined): {
-    cursorId: number;
-    before: UiEvent[];
-    awaitingCheckpoint: boolean;
-  } {
+  private replayPlan(lastEventId: string | undefined): ReplayPlan {
     const parsedLastId =
       lastEventId !== undefined && lastEventId !== "" ? Number(lastEventId) : Number.NaN;
     const input = this.toolInput?.event;
@@ -188,7 +195,7 @@ export class UiEventStream {
       if (!this.isContiguousAfter(parsedLastId)) {
         return this.recoveryPlan(parsedLastId, input);
       }
-      return this.resumeReplayPlan(parsedLastId, input);
+      return { cursorId: parsedLastId, before: [], awaitingCheckpoint: false };
     }
     return this.freshReplayPlan(input);
   }
@@ -207,33 +214,29 @@ export class UiEventStream {
     return true;
   }
 
-  private resumeReplayPlan(
-    parsedLastId: number,
-    input: UiEvent | undefined,
-  ): { cursorId: number; before: UiEvent[]; awaitingCheckpoint: boolean } {
-    const before: UiEvent[] = [];
-    if (input !== undefined && input.id > parsedLastId && !this.inputRetained(input)) {
-      before.push(input);
+  private freshReplayPlan(input: UiEvent | undefined): ReplayPlan {
+    const boundaryId = this.replayBoundaryId;
+    if (boundaryId !== undefined) {
+      const entries = this.eventLog.filter((entry) => entry.id > boundaryId);
+      if (this.isContiguous(entries, boundaryId + 1)) {
+        return this.chainPlan(entries, input);
+      }
     }
-    const cursorId =
-      before.length > 0 ? Math.max(parsedLastId, input?.id ?? parsedLastId) : parsedLastId;
-    return { cursorId, before, awaitingCheckpoint: false };
-  }
-
-  private freshReplayPlan(input: UiEvent | undefined): {
-    cursorId: number;
-    before: UiEvent[];
-    awaitingCheckpoint: boolean;
-  } {
-    const checkpointIndex = this.latestCheckpointIndex();
-    const checkpoint = Math.max(0, checkpointIndex);
-    const entries = this.eventLog
-      .slice(checkpoint)
-      .filter((entry) => input === undefined || entry.id >= input.id);
-    if (this.startsFreshChain(entries, checkpointIndex, input) && this.isContiguous(entries)) {
-      return this.chainPlan(entries, input);
+    const minimumId = boundaryId === undefined ? 0 : boundaryId + 1;
+    const checkpointIndex = this.latestCheckpointIndex(minimumId);
+    let startIndex = checkpointIndex;
+    if (startIndex < 0 && boundaryId === undefined) {
+      startIndex = 0;
     }
-    const snapshotIndex = this.latestSnapshotIndex();
+    if (startIndex >= 0) {
+      const entries = this.eventLog
+        .slice(startIndex)
+        .filter((entry) => input === undefined || entry.id >= input.id);
+      if (this.startsFreshChain(entries, checkpointIndex, input) && this.isContiguous(entries)) {
+        return this.chainPlan(entries, input);
+      }
+    }
+    const snapshotIndex = this.latestSnapshotIndex(minimumId);
     if (snapshotIndex >= 0) {
       const snapshotEntry = this.eventLog[snapshotIndex];
       const snapshotEntries = this.eventLog.slice(snapshotIndex);
@@ -245,7 +248,7 @@ export class UiEventStream {
         return this.chainPlan(snapshotEntries, input);
       }
     }
-    return this.awaitCheckpointPlan(input);
+    return this.awaitCheckpointPlan(input, undefined, minimumId);
   }
 
   private startsFreshChain(
@@ -267,10 +270,7 @@ export class UiEventStream {
     return firstId === input?.id;
   }
 
-  private recoveryPlan(
-    parsedLastId: number,
-    input: UiEvent | undefined,
-  ): { cursorId: number; before: UiEvent[]; awaitingCheckpoint: boolean } {
+  private recoveryPlan(parsedLastId: number, input: UiEvent | undefined): ReplayPlan {
     const snapshotIndex = this.latestSnapshotIndex();
     if (snapshotIndex >= 0) {
       const entry = this.eventLog[snapshotIndex];
@@ -286,7 +286,7 @@ export class UiEventStream {
     entries: UiEvent[],
     input: UiEvent | undefined,
     parsedLastId?: number,
-  ): { cursorId: number; before: UiEvent[]; awaitingCheckpoint: boolean } {
+  ): ReplayPlan {
     const before: UiEvent[] = [];
     if (
       input !== undefined &&
@@ -306,20 +306,23 @@ export class UiEventStream {
   private awaitCheckpointPlan(
     input: UiEvent | undefined,
     parsedLastId?: number,
-  ): {
-    cursorId: number;
-    before: UiEvent[];
-    awaitingCheckpoint: boolean;
-  } {
+    minimumId = 0,
+  ): ReplayPlan {
     const before: UiEvent[] = [];
-    if (input !== undefined && (parsedLastId === undefined || input.id > parsedLastId)) {
+    const inputId = input?.id;
+    if (input !== undefined && input.id > (parsedLastId ?? minimumId - 1)) {
       before.push(input);
     }
-    const minimumSnapshotId =
-      parsedLastId === undefined ? (input?.id ?? 0) : Math.max(parsedLastId + 1, input?.id ?? 0);
-    const snapshot = this.latestCoherentSnapshot(minimumSnapshotId);
-    if (snapshot !== undefined && snapshot.id !== input?.id) {
+    const minimumSnapshotId = Math.max(minimumId, inputId ?? 0, (parsedLastId ?? -1) + 1);
+    const snapshot = this.eventLog[this.latestSnapshotIndex(minimumSnapshotId)];
+    if (snapshot !== undefined && snapshot.id !== inputId) {
       before.push(snapshot);
+    }
+    const terminal = this.eventLog.findLast(
+      (entry) => entry.id >= minimumSnapshotId && this.isTerminalSessionComplete(entry),
+    );
+    if (terminal !== undefined && !before.some((entry) => entry.id === terminal.id)) {
+      before.push(terminal);
     }
     return {
       cursorId: this.eventLog.at(-1)?.id ?? this.nextId - 1,
@@ -328,35 +331,18 @@ export class UiEventStream {
     };
   }
 
-  private isContiguous(entries: UiEvent[]): boolean {
-    for (let index = 1; index < entries.length; index += 1) {
-      const previous = entries[index - 1];
-      const entry = entries[index];
-      if (previous !== undefined && entry !== undefined && entry.id !== previous.id + 1) {
-        return false;
-      }
-    }
-    return true;
+  private isContiguous(entries: UiEvent[], startId = entries[0]?.id ?? 0): boolean {
+    return entries.every((entry, index) => entry.id === startId + index);
   }
 
-  private latestSnapshotIndex(): number {
+  private latestSnapshotIndex(minimumId = 0): number {
     for (let index = this.eventLog.length - 1; index >= 0; index -= 1) {
       const entry = this.eventLog[index];
-      if (entry !== undefined && this.isSnapshotEvent(entry)) {
+      if (entry !== undefined && entry.id >= minimumId && this.isSnapshotEvent(entry)) {
         return index;
       }
     }
     return -1;
-  }
-
-  private latestCoherentSnapshot(minimumId: number): UiEvent | undefined {
-    for (let index = this.eventLog.length - 1; index >= 0; index -= 1) {
-      const entry = this.eventLog[index];
-      if (entry !== undefined && entry.id >= minimumId && this.isSnapshotEvent(entry)) {
-        return entry;
-      }
-    }
-    return undefined;
   }
 
   private isSnapshotEvent(entry: UiEvent): boolean {
@@ -365,17 +351,14 @@ export class UiEventStream {
       frameType === "checkpoint" ||
       frameType === "final" ||
       entry.name === "tool-input" ||
-      entry.name === "tool-result"
+      entry.name === "tool-result" ||
+      entry.name === "tool-cancelled"
     );
   }
 
   private isTerminalSessionComplete(entry: UiEvent): boolean {
     const payloadType = isUiJsonObject(entry.payload) ? entry.payload.type : undefined;
     return entry.name === "session-complete" || payloadType === "session-complete";
-  }
-
-  private inputRetained(input: UiEvent): boolean {
-    return this.eventLog.some((entry) => entry.id === input.id);
   }
 
   disconnect(res: ServerResponse): void {
@@ -444,10 +427,10 @@ export class UiEventStream {
     return this.summary ? { ...this.summary, phases: [...this.summary.phases] } : undefined;
   }
 
-  private latestCheckpointIndex(): number {
+  private latestCheckpointIndex(minimumId = 0): number {
     for (let index = this.eventLog.length - 1; index >= 0; index -= 1) {
       const entry = this.eventLog[index];
-      if (!entry) {
+      if (!entry || entry.id < minimumId) {
         continue;
       }
       const envelope = streamEnvelope(entry.payload);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { maybeStartUiSession, summarizeUiSessionResult } from "../../ui-session.ts";
-import { startUiServer } from "../../ui-server.ts";
+import { startUiServer, type UiServerHandle } from "../../ui-server.ts";
 import {
   SERVER_STREAM_RESULT_PATCH_METHOD,
   UI_STREAM_STRUCTURED_CONTENT_KEY,
@@ -32,6 +32,68 @@ async function makeUiState() {
     state.uiServer?.close("test-cleanup");
   });
   return { state, openBrowser };
+}
+
+const streamFirstRequest = {
+  serverName: "test-server",
+  toolName: "some_tool",
+  toolArgs: { graph: "first" },
+  uiResourceUri: "ui://test/widget",
+  streamMode: "stream-first" as const,
+};
+
+async function makeWireUiState() {
+  const wire = new UiBoundaryWire();
+  const manager = await connectUiBoundaryWire(wire);
+  const openBrowser = vi.fn<() => Promise<void>>(async () => {});
+  const state = createTestState({
+    manager,
+    config: { mcpServers: { "test-server": wire.definition() }, settings: {} },
+    openBrowser,
+  });
+  onTestFinished(async () => {
+    state.uiServer?.close("test-cleanup");
+    await manager.closeAll();
+    await wire.close();
+  });
+  return { wire, state, openBrowser };
+}
+
+async function openViewerEvents(handle: UiServerHandle, headers?: Record<string, string>) {
+  const events: Array<{ name: string; data: unknown }> = [];
+  const connection = await connectSSE(
+    `http://127.0.0.1:${handle.port}/events?session=${handle.sessionToken}`,
+    (name, data) => events.push({ name, data }),
+    headers ?? {},
+  );
+  onTestFinished(connection.close);
+  return { events, close: connection.close };
+}
+
+async function notifyStreamPatch(
+  wire: UiBoundaryWire,
+  streamToken: string,
+  streamId: string | undefined,
+  selected: string,
+): Promise<void> {
+  await wire.notify({
+    method: SERVER_STREAM_RESULT_PATCH_METHOD,
+    params: {
+      streamToken,
+      result: {
+        structuredContent: {
+          selected,
+          [UI_STREAM_STRUCTURED_CONTENT_KEY]: {
+            streamId,
+            sequence: 1,
+            frameType: "patch",
+            phase: "detail",
+            status: "ok",
+          },
+        },
+      },
+    },
+  });
 }
 
 function postJsonBody(url: string, body: string): Promise<{ status: number; body: unknown }> {
@@ -118,9 +180,7 @@ describe("UI viewer reuse and HTTP body handling", () => {
     assert.ok(handle);
     expect(openBrowser).toHaveBeenCalledTimes(1);
 
-    const events: Array<{ name: string; data: unknown }> = [];
-    const eventsUrl = `http://127.0.0.1:${handle.port}/events?session=${handle.sessionToken}`;
-    const sse = await connectSSE(eventsUrl, (name, data) => events.push({ name, data }));
+    const { events, close } = await openViewerEvents(handle);
     try {
       await expect.poll(() => handle.getViewerConnectionState?.()).toBe("connected");
       const connected = await maybeStartUiSession(state, {
@@ -141,7 +201,7 @@ describe("UI viewer reuse and HTTP body handling", () => {
       });
       connected.close("call-complete");
     } finally {
-      sse.close();
+      close();
     }
 
     await expect.poll(() => handle.getViewerConnectionState?.()).toBe("disconnected");
@@ -158,8 +218,7 @@ describe("UI viewer reuse and HTTP body handling", () => {
       message: "Updated the open UI.",
     });
 
-    const replayed: Array<{ name: string; data: unknown }> = [];
-    const replayedSse = await connectSSE(eventsUrl, (name, data) => replayed.push({ name, data }));
+    const { events: replayed, close: closeReplayed } = await openViewerEvents(handle);
     try {
       await expect.poll(() => replayed.some((event) => event.name === "tool-input")).toBe(true);
       expect(replayed.find((event) => event.name === "tool-input")?.data).toEqual({
@@ -167,7 +226,7 @@ describe("UI viewer reuse and HTTP body handling", () => {
       });
       expect(handle.getViewerConnectionState?.()).toBe("connected");
     } finally {
-      replayedSse.close();
+      closeReplayed();
     }
     reopened.close("call-complete");
     handle.close("test-cleanup");
@@ -227,8 +286,7 @@ describe("UI viewer reuse and HTTP body handling", () => {
     assert.ok(first);
     const handle = state.uiServer;
     assert.ok(handle);
-    const eventsUrl = `http://127.0.0.1:${handle.port}/events?session=${handle.sessionToken}`;
-    const initialSse = await connectSSE(eventsUrl, () => {});
+    const initialSse = await openViewerEvents(handle);
     await expect.poll(() => handle.getViewerConnectionState?.()).toBe("connected");
     initialSse.close();
     await expect.poll(() => handle.getViewerConnectionState?.()).toBe("disconnected");
@@ -239,7 +297,7 @@ describe("UI viewer reuse and HTTP body handling", () => {
     });
     const reopening = maybeStartUiSession(state, { ...request, toolArgs: { call: 2 } });
     await expect.poll(() => openBrowser.mock.calls.length).toBe(2);
-    const duringSse = await connectSSE(eventsUrl, () => {});
+    const duringSse = await openViewerEvents(handle);
     await expect.poll(() => handle.getViewerConnectionState?.()).toBe("connected");
     duringSse.close();
     await expect.poll(() => handle.getViewerConnectionState?.()).toBe("disconnected");
@@ -262,77 +320,174 @@ describe("UI viewer reuse and HTTP body handling", () => {
 
   it("reuses a stream-first UI without eager input and delivers the final result over HTTP", async () => {
     vi.stubEnv("MCP_UI_VIEWER", "browser");
-    const wire = new UiBoundaryWire();
-    const manager = await connectUiBoundaryWire(wire);
-    let state: ReturnType<typeof createTestState> | undefined;
-    let sse: Awaited<ReturnType<typeof connectSSE>> | undefined;
+    const { wire, state, openBrowser } = await makeWireUiState();
+    const fresh = await maybeStartUiSession(state, streamFirstRequest);
+    assert.ok(fresh);
+    const handle = state.uiServer;
+    assert.ok(handle);
+    const { events } = await openViewerEvents(handle);
+    await expect.poll(() => handle.getViewerConnectionState?.()).toBe("connected");
+
+    const reused = await maybeStartUiSession(state, {
+      ...streamFirstRequest,
+      toolArgs: { graph: "second" },
+    });
+    assert.ok(reused);
+    assert(reused.streamToken !== undefined && reused.streamToken !== "");
+    expect(reused.reused).toBe(true);
+    expect(openBrowser).toHaveBeenCalledTimes(1);
+    expect(state.uiServer).toBe(handle);
+    await wire.notify({
+      method: SERVER_STREAM_RESULT_PATCH_METHOD,
+      params: {
+        streamToken: reused.streamToken,
+        result: { structuredContent: { selected: "node" } },
+      },
+    });
+    await expect.poll(() => events.some((event) => event.name === "result-patch")).toBe(true);
+    expect(events.map((event) => event.name)).not.toContain("tool-input");
+
+    reused.sendToolResult({ content: [{ type: "text", text: "final result" }] });
+    await expect.poll(() => events.some((event) => event.name === "tool-result")).toBe(true);
+    expect(events.map((event) => event.name)).toEqual(["result-patch", "tool-result"]);
+    expect(events.find((event) => event.name === "tool-result")?.data).toMatchObject({
+      content: [{ type: "text", text: "final result" }],
+      structuredContent: {
+        [UI_STREAM_STRUCTURED_CONTENT_KEY]: {
+          frameType: "final",
+          phase: "settled",
+          status: "ok",
+          streamId: reused.streamId,
+        },
+      },
+    });
+    reused.close("call-complete");
+    fresh.close("test-cleanup");
+  });
+
+  it("replays only the new stream-first call after reuse while keeping connected viewers ordered", async () => {
+    vi.stubEnv("MCP_UI_VIEWER", "browser");
+    const { wire, state, openBrowser } = await makeWireUiState();
+    const first = await maybeStartUiSession(state, streamFirstRequest);
+    assert.ok(first);
+    const handle = state.uiServer;
+    assert.ok(handle);
+    first.sendToolResult({ content: [{ type: "text", text: "first result" }] });
+    const connected = await openViewerEvents(handle);
+    await expect.poll(() => connected.events.length).toBe(1);
+    expect(connected.events[0]?.name).toBe("tool-result");
+
+    const reused = await maybeStartUiSession(state, {
+      ...streamFirstRequest,
+      toolArgs: { graph: "second" },
+    });
+    assert.ok(reused);
+    assert(reused.streamToken !== undefined && reused.streamToken !== "");
+    expect(reused.reused).toBe(true);
+    expect(openBrowser).toHaveBeenCalledTimes(1);
+    expect(state.uiServer).toBe(handle);
+    expect(connected.events).toHaveLength(1);
+
+    const fresh = await openViewerEvents(handle);
+    await notifyStreamPatch(wire, reused.streamToken, reused.streamId, "node");
+    await expect.poll(() => fresh.events.length).toBe(1);
+    expect(fresh.events.map(({ name }) => name)).toEqual(["result-patch"]);
+    await expect.poll(() => connected.events.length).toBe(2);
+    expect(connected.events.map(({ name }) => name)).toEqual(["tool-result", "result-patch"]);
+    expect(connected.events[1]).toEqual(fresh.events[0]);
+
+    reused.sendToolResult({ content: [{ type: "text", text: "second result" }] });
+    await expect.poll(() => fresh.events.length).toBe(2);
+    await expect.poll(() => connected.events.length).toBe(3);
+    expect(fresh.events.map(({ name }) => name)).toEqual(["result-patch", "tool-result"]);
+    expect(connected.events.slice(1)).toEqual(fresh.events);
+    reused.close("call-complete");
+    first.close("test-cleanup");
+  });
+
+  it("does not inject previous eager input into a reused stream-first call", async () => {
+    vi.stubEnv("MCP_UI_VIEWER", "browser");
+    const { wire, state } = await makeWireUiState();
+    const first = await maybeStartUiSession(state, streamFirstRequest);
+    assert.ok(first);
+    const handle = state.uiServer;
+    assert.ok(handle);
+    first.sendToolResult({ content: [{ type: "text", text: "first result" }] });
+    const connected = await openViewerEvents(handle);
+    await expect.poll(() => connected.events.length).toBe(1);
+
+    const eager = await maybeStartUiSession(state, {
+      ...streamFirstRequest,
+      streamMode: "eager",
+      toolArgs: { graph: "eager" },
+    });
+    assert.ok(eager);
+    await expect
+      .poll(() => connected.events.map(({ name }) => name))
+      .toEqual(["tool-result", "tool-input"]);
+    eager.sendToolResult({ content: [{ type: "text", text: "eager result" }] });
+    await expect
+      .poll(() => connected.events.map(({ name }) => name))
+      .toEqual(["tool-result", "tool-input", "tool-result"]);
+    eager.close("call-complete");
+
+    const reused = await maybeStartUiSession(state, {
+      ...streamFirstRequest,
+      toolArgs: { graph: "stream-first" },
+    });
+    assert.ok(reused);
+    assert(reused.streamToken !== undefined && reused.streamToken !== "");
+    const fresh = await openViewerEvents(handle);
+    await notifyStreamPatch(wire, reused.streamToken, reused.streamId, "next");
+    await expect.poll(() => fresh.events.length).toBe(1);
+    expect(fresh.events.map(({ name }) => name)).toEqual(["result-patch"]);
+    await expect.poll(() => connected.events.length).toBe(4);
+    expect(connected.events.at(-1)).toEqual(fresh.events[0]);
+    reused.sendToolResult({ content: [{ type: "text", text: "reused result" }] });
+    await expect.poll(() => fresh.events.length).toBe(2);
+    await expect.poll(() => connected.events.length).toBe(5);
+    expect(fresh.events.map(({ name }) => name)).toEqual(["result-patch", "tool-result"]);
+    expect(connected.events.at(-1)).toEqual(fresh.events[1]);
+    expect(connected.events.filter(({ name }) => name === "tool-input")).toHaveLength(1);
+    reused.close("call-complete");
+    first.close("test-cleanup");
+  });
+
+  it("prefers a live SSE attachment over a stale launcher failure", async () => {
+    vi.stubEnv("MCP_UI_VIEWER", "browser");
+    const { state, openBrowser } = await makeUiState();
+    openBrowser.mockRejectedValue(new Error("xdg-open unavailable"));
+    const request = {
+      serverName: "demo",
+      toolName: "app",
+      toolArgs: { call: 1 },
+      uiResourceUri: "ui://app",
+    };
+    const first = await maybeStartUiSession(state, request);
+    assert.ok(first);
+    const handle = state.uiServer;
+    assert.ok(handle);
+    const failedSummary = summarizeUiSessionResult(first);
+    expect(failedSummary.uiOpen).toBe(false);
+    expect(failedSummary.message).toContain("xdg-open unavailable");
+
+    const sse = await openViewerEvents(handle);
     try {
-      const openBrowser = vi.fn<() => Promise<void>>(async () => {});
-      state = createTestState({
-        manager,
-        config: { mcpServers: { "test-server": wire.definition() }, settings: {} },
-        openBrowser,
-      });
-      const request = {
-        serverName: "test-server",
-        toolName: "some_tool",
-        toolArgs: { graph: "first" },
-        uiResourceUri: "ui://test/widget",
-        streamMode: "stream-first" as const,
-      };
-      const fresh = await maybeStartUiSession(state, request);
-      assert.ok(fresh);
-      const handle = state.uiServer;
-      assert.ok(handle);
-      const events: Array<{ name: string; data: unknown }> = [];
-      sse = await connectSSE(
-        `http://127.0.0.1:${handle.port}/events?session=${handle.sessionToken}`,
-        (name, data) => events.push({ name, data }),
-      );
       await expect.poll(() => handle.getViewerConnectionState?.()).toBe("connected");
-
-      const reused = await maybeStartUiSession(state, {
-        ...request,
-        toolArgs: { graph: "second" },
+      expect(first.getViewerError?.()).toBeUndefined();
+      expect(summarizeUiSessionResult(first)).toMatchObject({
+        uiOpen: true,
+        uiViewer: "browser",
+        uiUrl: first.url,
+        message:
+          "Interactive UI is open. The app can send chat requests; other activity stays in UI history.",
       });
-      assert.ok(reused);
-      assert(reused.streamToken !== undefined && reused.streamToken !== "");
-      expect(reused.reused).toBe(true);
-      expect(openBrowser).toHaveBeenCalledTimes(1);
-      expect(state.uiServer).toBe(handle);
-      await wire.notify({
-        method: SERVER_STREAM_RESULT_PATCH_METHOD,
-        params: {
-          streamToken: reused.streamToken,
-          result: { structuredContent: { selected: "node" } },
-        },
-      });
-      await expect.poll(() => events.some((event) => event.name === "result-patch")).toBe(true);
-      expect(events.map((event) => event.name)).not.toContain("tool-input");
-
-      reused.sendToolResult({ content: [{ type: "text", text: "final result" }] });
-      await expect.poll(() => events.some((event) => event.name === "tool-result")).toBe(true);
-      expect(events.map((event) => event.name)).toEqual(["result-patch", "tool-result"]);
-      const finalEvent = events.find((event) => event.name === "tool-result");
-      expect(finalEvent?.data).toMatchObject({
-        content: [{ type: "text", text: "final result" }],
-        structuredContent: {
-          [UI_STREAM_STRUCTURED_CONTENT_KEY]: {
-            frameType: "final",
-            phase: "settled",
-            status: "ok",
-            streamId: reused.streamId,
-          },
-        },
-      });
-      reused.close("call-complete");
-      fresh.close("test-cleanup");
     } finally {
-      sse?.close();
-      state?.uiServer?.close("test-cleanup");
-      await manager.closeAll();
-      await wire.close();
+      sse.close();
     }
+    await expect.poll(() => handle.getViewerConnectionState?.()).toBe("disconnected");
+    expect(summarizeUiSessionResult(first).message).toContain("disconnected");
+    first.close("test-cleanup");
   });
 
   it("drains oversized authenticated POST bodies and returns a structured size error", async () => {

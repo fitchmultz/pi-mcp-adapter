@@ -18,6 +18,7 @@ interface SessionChannel {
   push: (name: string, payload: unknown) => void;
   sendInput: (args: Record<string, unknown>) => void;
   close: UiServerHandle["close"];
+  beginReplayBoundary: NonNullable<UiServerHandle["beginReplayBoundary"]>;
   getMessages: UiServerHandle["getSessionMessages"];
   takeModelContext: UiServerHandle["takeModelContext"];
   getHostError: NonNullable<UiServerHandle["getHostError"]>;
@@ -48,6 +49,10 @@ export class UiServerSessionHandle implements UiServerHandle {
 
   close = (reason?: string): void => {
     this.#channel.close(reason);
+  };
+
+  beginReplayBoundary = (): void => {
+    this.#channel.beginReplayBoundary();
   };
 
   sendToolInput = (args: Record<string, unknown>): void => {

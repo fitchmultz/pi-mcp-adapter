@@ -17,6 +17,8 @@ export interface UiServerHandle {
   toolName: string;
   viewer?: "browser" | "glimpse";
   close: (reason?: string) => void;
+  /** Start a fresh replay boundary for a reused session without emitting a viewer event. */
+  beginReplayBoundary?: () => void;
   sendToolInput: (args: Record<string, unknown>) => void;
   sendToolResult: (result: CallToolResult) => void;
   sendResultPatch: (result: CallToolResult) => void;

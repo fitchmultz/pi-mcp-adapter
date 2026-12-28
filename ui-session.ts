@@ -49,10 +49,17 @@ function viewerBinding(handle: UiServerHandle): UiViewerBinding {
 
 function viewerErrorFor(handle: UiServerHandle): string | undefined {
   const binding = viewerBindings.get(handle);
+  const connection = handle.getViewerConnectionState?.();
+  if (connection === "connected") {
+    if (binding !== undefined) {
+      binding.launchError = undefined;
+    }
+    return undefined;
+  }
   if (binding?.launchError !== undefined) {
     return `Couldn't open the MCP UI viewer: ${binding.launchError}. Open manually: ${handle.url}`;
   }
-  if (handle.getViewerConnectionState?.() === "disconnected") {
+  if (connection === "disconnected") {
     return `MCP UI viewer disconnected. Reopen: ${handle.url}`;
   }
   return undefined;
@@ -170,6 +177,7 @@ class UiSession {
       ...createUiStreamIdentity(request.streamMode),
       reused: true,
     });
+    existing.beginReplayBoundary?.();
     if (request.streamMode !== "stream-first") {
       existing.sendToolInput(request.toolArgs);
     }
