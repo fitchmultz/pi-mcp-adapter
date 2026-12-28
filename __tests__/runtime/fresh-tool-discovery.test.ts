@@ -396,7 +396,7 @@ it.each(["remove", "disable", "reconfigure"] as const)(
       initial: undefined,
       isCurrent: state.owner.isActive,
     });
-    let reconcile: Promise<void> | undefined;
+    let reconcile: ReturnType<typeof reconcileSessionState> | undefined;
     try {
       await expect
         .poll(() => slow.methods.filter((method) => method === "tools/list").length)

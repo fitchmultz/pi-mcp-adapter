@@ -80,7 +80,7 @@ export function resolveHostConfig(input: {
     if (builtinActive) {
       config = loadMcpConfig(configPath, ctx.cwd, loadOptions);
     } else {
-      const registered = pi.getMcpServers();
+      const registered = typeof pi.getMcpServers === "function" ? pi.getMcpServers() : [];
       config =
         registered.length > 0
           ? loadMcpConfigWithBase(
@@ -111,6 +111,7 @@ export interface StagedHostReconcile {
 }
 
 export function stageHostReconcile(input: {
+  readonly agentDir: string;
   readonly pi: ExtensionAPI;
   readonly ctx: ExtensionContext;
   readonly options: McpAdapterOptions;
@@ -129,7 +130,8 @@ export function stageHostReconcile(input: {
     sessionConfig: input.sessionConfig,
   });
   const cacheEnabled =
-    effectiveCtx.isProjectTrusted() || !isPathInsideProject(getMetadataCachePath(), cwd);
+    effectiveCtx.isProjectTrusted() ||
+    !isPathInsideProject(getMetadataCachePath(input.agentDir), cwd);
   const directToolsFrozen = canPreserveFrozenTools(input.directToolsFrozen, input.previous, {
     config: resolved.config,
     configPath: resolved.configPath,
@@ -251,7 +253,7 @@ export class HostPromptRegistry {
   private readonly getState: () => McpExtensionState | null;
   private readonly syncWorkingDirectory: (ctx: ExtensionContext) => Promise<ExtensionContext>;
   private readonly active = new Map<string, PromptMetadata>();
-  private readonly registeredDescriptions = new Map<string, string>();
+  private readonly registeredSpecs = new Map<string, PromptMetadata>();
 
   constructor(
     pi: ExtensionAPI,
@@ -306,7 +308,7 @@ export class HostPromptRegistry {
     for (const [commandName, spec] of nextActive) {
       this.active.set(commandName, spec);
       const description = buildCommandDescription(spec);
-      if (this.registeredDescriptions.get(commandName) !== description) {
+      if (!isDeepStrictEqual(this.registeredSpecs.get(commandName), spec)) {
         let command: ReturnType<typeof Prompts.createPromptCommand> | undefined;
         const loadCommand = async () => {
           const { createPromptCommand } = await import("./prompts.ts");
@@ -320,11 +322,15 @@ export class HostPromptRegistry {
           getArgumentCompletions: async (prefix) =>
             (await loadCommand()).getArgumentCompletions?.(prefix) ?? null,
           handler: async (args, ctx) => {
+            const owner = this.getState()?.owner;
             await this.syncWorkingDirectory(ctx);
-            await (await loadCommand()).handler(args, ctx);
+            owner?.throwIfInactive();
+            const current = await loadCommand();
+            owner?.throwIfInactive();
+            await current.handler(args, ctx);
           },
         });
-        this.registeredDescriptions.set(commandName, description);
+        this.registeredSpecs.set(commandName, spec);
       }
     }
   }

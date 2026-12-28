@@ -27,8 +27,13 @@ import {
   InsufficientScopeError,
   UnauthorizedError,
 } from "@modelcontextprotocol/client";
+import { isDeepStrictEqual } from "node:util";
+import { connectionFingerprint } from "./config-server-scope.ts";
+import { stdioWorkingDirectory } from "./connection-stdio.ts";
+import type { McpExtensionState } from "./state.ts";
 import { logger } from "./logger.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
+import { combineAbortSignals } from "./runtime-owner.ts";
 import {
   isServerDisabled,
   isNonInteractiveOAuth,
@@ -94,6 +99,12 @@ export interface AuthChallengeContext {
 }
 
 export interface SessionRecoveryDeps {
+  state?:
+    | Pick<
+        McpExtensionState,
+        "owner" | "config" | "configRevision" | "cwd" | "retiringServers" | "serverRevisions"
+      >
+    | undefined;
   manager: McpServerManager;
   config: McpConfig;
   signal?: AbortSignal;
@@ -106,8 +117,22 @@ export interface SessionRecoveryDeps {
   ) => Promise<ServerConnection | undefined>;
 }
 
+function recoveryFingerprint(
+  definition: ServerDefinition,
+  cwd: string | undefined,
+): Record<string, unknown> {
+  return {
+    ...connectionFingerprint(definition),
+    launchDirectory:
+      definition.command !== undefined ? stdioWorkingDirectory(definition, cwd) : undefined,
+  };
+}
+
 class RecoveryAttempt<T> {
   private readonly deps: SessionRecoveryDeps;
+  private readonly revision: number | undefined;
+  private readonly expectedServerRevision: number;
+  private readonly fingerprint: Record<string, unknown> | undefined;
   private readonly serverName: string;
   private readonly dispatch: (connection: ServerConnection) => Promise<T>;
 
@@ -116,9 +141,46 @@ class RecoveryAttempt<T> {
     serverName: string,
     dispatch: (connection: ServerConnection) => Promise<T>,
   ) {
-    this.deps = deps;
+    const signal = combineAbortSignals(deps.signal, deps.state?.owner.signal);
+    this.deps = signal ? { ...deps, signal } : deps;
+    this.revision = deps.state?.configRevision;
+    this.expectedServerRevision = deps.state?.serverRevisions.get(serverName) ?? 0;
+    const definition = deps.config.mcpServers[serverName];
+    this.fingerprint = definition && recoveryFingerprint(definition, deps.state?.cwd);
     this.serverName = serverName;
     this.dispatch = dispatch;
+  }
+
+  private checkCurrent(): void {
+    throwIfAborted(this.deps.signal);
+    const { state } = this.deps;
+    if (state?.owner.isActive() === false) {
+      throw new Error("MCP extension runtime stopped");
+    }
+    if (
+      state?.retiringServers?.has(this.serverName) === true ||
+      (state?.serverRevisions.get(this.serverName) ?? 0) !== this.expectedServerRevision ||
+      !this.bindingIsCurrent()
+    ) {
+      throw new Error(`MCP server "${this.serverName}" configuration changed during recovery`);
+    }
+  }
+
+  private bindingIsCurrent(): boolean {
+    const { state, config } = this.deps;
+    if (
+      state === undefined ||
+      !this.fingerprint ||
+      (state.configRevision === this.revision && state.config === config)
+    ) {
+      return true;
+    }
+    const definition = state.config.mcpServers[this.serverName];
+    return (
+      definition !== undefined &&
+      !isServerDisabled(definition) &&
+      isDeepStrictEqual(recoveryFingerprint(definition, state.cwd), this.fingerprint)
+    );
   }
 
   private async reconnect(stale: ServerConnection, error: Error): Promise<ServerConnection> {
@@ -126,25 +188,25 @@ class RecoveryAttempt<T> {
     if (!definition) {
       throw error;
     }
-    throwIfAborted(this.deps.signal);
+    this.checkCurrent();
     let fresh = stale;
     if (
       fresh.status !== "needs-auth" ||
       (await this.deps.manager.hasFreshOAuthCredentials(this.serverName, definition, fresh))
     ) {
-      throwIfAborted(this.deps.signal);
+      this.checkCurrent();
       fresh = this.deps.signal
         ? await this.deps.manager.reconnect(this.serverName, definition, stale, this.deps.signal)
         : await this.deps.manager.reconnect(this.serverName, definition, stale);
     }
-    throwIfAborted(this.deps.signal);
+    this.checkCurrent();
     if (fresh.status === "needs-auth" && this.deps.onNeedsAuth) {
       fresh =
         (await abortable(
           this.deps.onNeedsAuth(this.serverName, this.deps.signal),
           this.deps.signal,
         )) ?? fresh;
-      throwIfAborted(this.deps.signal);
+      this.checkCurrent();
     }
     if (fresh.status === "needs-auth") {
       throw new SessionRecoveryAuthRequiredError(this.serverName);
@@ -193,7 +255,7 @@ class RecoveryAttempt<T> {
    * recoverable auth failure becomes an auth-required error instead of another retry.
    */
   private async replay(fresh: ServerConnection): Promise<T> {
-    throwIfAborted(this.deps.signal);
+    this.checkCurrent();
     try {
       return await this.dispatch(fresh);
     } catch (error) {
@@ -226,7 +288,7 @@ class RecoveryAttempt<T> {
       failed,
       this.deps.signal,
     );
-    throwIfAborted(this.deps.signal);
+    this.checkCurrent();
     if (activated.status !== "connected") {
       return { kind: "challenge", challenge: { connection: activated, error } };
     }
@@ -263,11 +325,12 @@ class RecoveryAttempt<T> {
     if (isNonInteractiveOAuth(oauth)) {
       throw challenge.error;
     }
+    this.checkCurrent();
     const fresh = await abortable(
       Promise.resolve(this.deps.onNeedsAuth?.(this.serverName, this.deps.signal, challenge)),
       this.deps.signal,
     );
-    throwIfAborted(this.deps.signal);
+    this.checkCurrent();
     if (!fresh || fresh === challenge.connection || fresh.status !== "connected") {
       throw new SessionRecoveryAuthRequiredError(this.serverName);
     }
@@ -278,7 +341,7 @@ class RecoveryAttempt<T> {
     if (isServerDisabled(this.deps.config.mcpServers[this.serverName])) {
       throw new Error(`MCP server "${this.serverName}" is disabled`);
     }
-    throwIfAborted(this.deps.signal);
+    this.checkCurrent();
     let connection = this.deps.manager.getConnection(this.serverName);
     if (!connection) {
       throw new Error(`Server "${this.serverName}" is not connected`);
@@ -290,12 +353,14 @@ class RecoveryAttempt<T> {
         new Error(`Server "${this.serverName}" is not connected`),
       );
     }
+    this.checkCurrent();
     const hadSessionId = hasSessionId(connection);
     try {
       return await this.dispatch(connection);
     } catch (error) {
       throwIfAborted(this.deps.signal);
       if (this.isRecoverableAuth(error, connection)) {
+        this.checkCurrent();
         return this.recoverAuth(connection, error);
       }
       if (this.canRetryTransport(error, connection)) {

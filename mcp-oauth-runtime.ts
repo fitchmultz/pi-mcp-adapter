@@ -27,6 +27,34 @@ export class SessionRecoveryAuthRequiredError extends Error {
   }
 }
 
+export interface OAuthExternalCallbackResult {
+  readonly code?: string;
+  readonly state?: string;
+  readonly error?: string;
+  readonly errorDescription?: string;
+  readonly iss?: string;
+}
+
+export interface OAuthExternalCallbackRegistration {
+  readonly redirectUrl: string;
+  waitForCallback: (signal?: AbortSignal) => Promise<OAuthExternalCallbackResult>;
+  dispose: () => void;
+}
+
+export interface OAuthExternalCallbackHandler {
+  register: (input: {
+    readonly serverName: string;
+    readonly serverUrl: string;
+    readonly expectedState: string;
+    readonly signal?: AbortSignal;
+  }) => Promise<OAuthExternalCallbackRegistration | undefined>;
+}
+
+export interface CreateOAuthRuntimeOptions {
+  readonly externalCallback?: OAuthExternalCallbackHandler;
+  readonly fetch?: typeof globalThis.fetch;
+}
+
 export interface McpOAuthRuntime {
   readonly signal: AbortSignal;
 }
@@ -66,11 +94,14 @@ export type PendingAuth = {
   request?: OAuthRequest;
   /** Callback state this flow reserved; completing or cancelling it requires the match. */
   callbackState: string;
+  registration?: OAuthExternalCallbackRegistration;
   /** Cleanup deadline for a flow whose browser never returns. */
   cleanupTimer: ReturnType<typeof setTimeout>;
 };
 
 export type RuntimeState = {
+  externalCallback: OAuthExternalCallbackHandler | undefined;
+  fetch: typeof globalThis.fetch | undefined;
   controller: AbortController;
   generation: number;
   pendingAuths: Map<string, PendingAuth>;
@@ -88,12 +119,17 @@ export type PendingAuthStart = {
 const runtimeStates = new WeakMap<McpOAuthRuntime, RuntimeState>();
 const activeRuntimes = new Set<McpOAuthRuntime>();
 
-export function createOAuthRuntime(signal?: AbortSignal): McpOAuthRuntime {
+export function createOAuthRuntime(
+  options?: CreateOAuthRuntimeOptions | AbortSignal,
+): McpOAuthRuntime {
+  const signal = options instanceof AbortSignal ? options : undefined;
   const controller = new AbortController();
   const runtime = {
     signal: combineAbortSignals(signal, controller.signal) ?? controller.signal,
   } satisfies McpOAuthRuntime;
   runtimeStates.set(runtime, {
+    externalCallback: options instanceof AbortSignal ? undefined : options?.externalCallback,
+    fetch: options instanceof AbortSignal ? undefined : options?.fetch,
     controller,
     generation: 0,
     pendingAuths: new Map(),
@@ -243,6 +279,7 @@ export function cancelPendingAuth(
     clearTimeout(pendingAuth.cleanupTimer);
     pendingAuth.authProvider.deactivate();
     state.pendingAuths.delete(key);
+    pendingAuth.registration?.dispose();
     stateToRelease = pendingAuth.callbackState;
   }
   if (stateToRelease === undefined || stateToRelease === "") {

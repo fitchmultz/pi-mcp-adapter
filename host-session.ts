@@ -206,7 +206,7 @@ export class HostSession {
 
   /** Synchronous rebuilds may use verified startup entries or shareable disk metadata. */
   surfaceCache(config: McpConfig, enabled: boolean): MetadataCache | null {
-    const disk = loadMetadataCache(enabled, config);
+    const disk = loadMetadataCache(enabled, config, this.state?.agentDir);
     if (!disk) {
       return null;
     }
@@ -261,7 +261,7 @@ export class HostSession {
       return;
     }
     const config = this.catalogConfig(fallback);
-    const disk = loadMetadataCache(true, config);
+    const disk = loadMetadataCache(true, config, this.state?.agentDir);
     if (!disk) {
       return { changed: false, complete: true };
     }

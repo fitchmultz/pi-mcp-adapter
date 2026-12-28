@@ -1,3 +1,5 @@
+import { resolveOutputDirectory } from "./mcp-output-directory.ts";
+import { getAgentDir } from "./agent-dir.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { McpExtensionState, McpInitializationOptions } from "./state.ts";
 export type { McpInitializationOptions } from "./state.ts";
@@ -190,6 +192,9 @@ export function createInitialState(
   );
   const configErrors = copyConfigErrors(config);
   const state: McpExtensionState = {
+    agentDir: getAgentDir(),
+    configRevision: 0,
+    serverRevisions: new Map(),
     owner,
     manager,
     lifecycle,
@@ -209,7 +214,9 @@ export function createInitialState(
     failureMessages: new Map(),
     approvedToolCalls: new Map(),
     programmaticConfig: options.config !== undefined,
-    ...(options.outputDirectory !== undefined ? { outputDirectory: options.outputDirectory } : {}),
+    ...(options.outputDirectory !== undefined
+      ? { outputDirectory: resolveOutputDirectory(options.outputDirectory, cwd) }
+      : {}),
     oauthRuntime,
     metadataCacheEnabled: metadataCacheAllowed(ctx),
     uiResourceHandler: new UiResourceHandler(manager, config),

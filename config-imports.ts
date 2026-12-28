@@ -10,7 +10,7 @@ import {
   readNativePiProjectConfig,
   resolveNativeCwd,
 } from "./config-native-pi.ts";
-import { configPathExists, isPathInsideProject, IMPORT_PATHS } from "./config-paths.ts";
+import { configPathExists, isPathInsideProject, importPaths } from "./config-paths.ts";
 import { setGlobalServerDefinition } from "./config-server-scope.ts";
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
 import type {
@@ -63,7 +63,8 @@ function resolveImportCandidates(
   cwd: string,
   includeProject: boolean,
 ): string[] {
-  return IMPORT_PATHS[importKind]
+  const candidates = importPaths()[importKind];
+  return candidates
     .map((candidate) => {
       if (importKind === "opencode" && candidate === "./opencode.json") {
         return openCodeProjectPath(cwd);
@@ -76,7 +77,7 @@ function resolveImportCandidates(
 /** Locate host files for CLI init without parsing their contents. */
 export function findAvailableImports(cwd = process.cwd()): { kind: ImportKind; paths: string[] }[] {
   const found = [];
-  for (const kind of Object.keys(IMPORT_PATHS).filter(isImportKind)) {
+  for (const kind of Object.keys(importPaths()).filter(isImportKind)) {
     const paths = [];
     for (const path of new Set(resolveImportCandidates(kind, cwd, true))) {
       if (!configPathExists(path)) {
@@ -116,7 +117,7 @@ function readImportedConfig(path: string): unknown {
 }
 
 function isProjectImport(kind: ImportKind, path: string, cwd: string): boolean {
-  return !IMPORT_PATHS[kind].includes(path) || isPathInsideProject(path, cwd);
+  return !importPaths()[kind].includes(path) || isPathInsideProject(path, cwd);
 }
 
 function loadOpenCodeConfig(

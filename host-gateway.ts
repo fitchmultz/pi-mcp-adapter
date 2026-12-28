@@ -155,9 +155,11 @@ async function dispatchGateway(
     return executeUiMessages(ready);
   }
   const proxy = await import("./proxy-modes.ts");
+  ready.owner.throwIfInactive();
   const discovering = ["list", "search", "describe", "instructions"].includes(params.action);
   if (discovering) {
     await ready.manager.refreshStaleCatalogs(signal, params.server);
+    ready.owner.throwIfInactive();
   }
   if (
     params.server !== undefined &&
@@ -272,8 +274,14 @@ async function prepareGatewayState(
   },
 ): ReturnType<McpAdapterHost["getToolState"]> {
   const { ctx } = input;
+  const owner = host.owner;
   await beforeGateway(host, options.beforeExecute, { id: input.id, ctx, action: input.action });
+  owner?.throwIfInactive();
   await abortable(host.syncWorkingDirectory(ctx), input.signal);
+  owner?.throwIfInactive();
+  if (owner && owner !== host.owner) {
+    throw new Error("MCP session replaced");
+  }
   return host.getToolState(input.signal);
 }
 
@@ -300,6 +308,7 @@ export async function executeGateway(
   if ("content" in ready) {
     return formatGatewayResult(params, ready);
   }
+  ready.owner.throwIfInactive();
   const beforeExecute = options.beforeExecute;
   const beforeDispatch = beforeExecute
     ? (callSignal: AbortSignal | undefined, operation: McpOperationContext) =>
@@ -313,7 +322,7 @@ export async function executeGateway(
     getPiTools: () => pi.getAllTools(),
     beforeDispatch,
     sync: () => {
-      if (!host.directToolsFrozen) {
+      if (ready.owner.isActive() && !host.directToolsFrozen) {
         host.syncToolSurface();
       }
     },

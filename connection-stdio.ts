@@ -5,7 +5,8 @@ import { readFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import type { Stream } from "node:stream";
-import type { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import type { Transport } from "@modelcontextprotocol/client";
+import type { McpTransportFactoryHooks } from "./connection-factory.ts";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ConnectionSecrets } from "./connection-secrets.ts";
 import type { ServerConnection } from "./server-connection.ts";
@@ -329,7 +330,7 @@ function mcpRemoteConfigDir(env: ServerDefinition["env"]): string | undefined {
     : undefined;
 }
 
-function stdioWorkingDirectory(
+export function stdioWorkingDirectory(
   definition: ServerDefinition,
   defaultCwd: string | undefined,
 ): string | undefined {
@@ -625,38 +626,86 @@ export function appendStderrToError(
   return new Error(`${base}\n\nRecent server stderr:\n${stderrTail}`, { cause: error });
 }
 
-export async function createStdioConnection(
-  runtime: typeof ConnectionRuntime,
-  definition: ServerDefinition,
-  diagnostics: StdioDiagnostics,
-  options: {
-    name: string;
-    defaultCwd: string | undefined;
-    signal: AbortSignal | undefined;
-    watchBrowserOAuth: boolean;
-    secrets: ConnectionSecrets | undefined;
-    command: string;
-    args: string[];
-  },
-): Promise<StdioClientTransport> {
+interface StdioConnectionOptions {
+  name: string;
+  defaultCwd: string | undefined;
+  signal: AbortSignal | undefined;
+  watchBrowserOAuth: boolean;
+  createStdioTransport: McpTransportFactoryHooks["createStdioTransport"];
+  secrets: ConnectionSecrets | undefined;
+  command: string;
+  args: string[];
+}
+
+async function prepareStdioLaunch(definition: ServerDefinition, options: StdioConnectionOptions) {
   throwIfAborted(options.signal);
   const cwd = stdioWorkingDirectory(definition, options.defaultCwd);
-  const [env, sdk] = await Promise.all([
-    resolveEnv(definition.env, options.name, options.signal, options.secrets),
-    import("@modelcontextprotocol/client/stdio"),
-  ]);
-  const launch = await resolveStdioCommand(options.command, options.args, { ...options, cwd, env });
-  // The SDK probes stdio subclasses in place; its disposable sibling discards the OAuth prompt.
-  const transport = new (
-    options.watchBrowserOAuth ? class extends sdk.StdioClientTransport {} : sdk.StdioClientTransport
-  )({
+  const envOverrides = await resolveCommandSecretsRecord(
+    definition.env,
+    (key) => `MCP server "${options.name}" stdio env "${key}"`,
+    options.signal,
+    options.secrets?.resolve,
+  );
+  throwIfAborted(options.signal);
+  const env = launchEnvironment(envOverrides);
+  // A transport hook may launch on another machine. Only resolve local npm binaries here.
+  const launch = options.createStdioTransport
+    ? { command: options.command, args: options.args }
+    : await resolveStdioCommand(options.command, options.args, { ...options, cwd, env });
+  return {
+    ...(cwd !== undefined ? { cwd } : {}),
     command: launch.command,
-    // stderr is piped: removing --silent exposes the sign-in prompt only to diagnostics.
     args: options.watchBrowserOAuth
       ? enableMcpRemoteAuthPrompt(launch.command, launch.args)
       : launch.args,
     env: launch.binDirectories === undefined ? env : withBinPath(env, launch.binDirectories),
-    ...(cwd !== undefined ? { cwd } : {}),
+    envOverrides,
+  };
+}
+
+export async function createStdioConnection(
+  runtime: typeof ConnectionRuntime,
+  definition: ServerDefinition,
+  diagnostics: StdioDiagnostics,
+  options: StdioConnectionOptions,
+): Promise<Transport> {
+  const { envOverrides, ...params } = await prepareStdioLaunch(definition, options);
+  checkSdkTransportError = runtime.isSdkTransportError;
+  if (options.createStdioTransport) {
+    throwIfAborted(options.signal);
+    const creating = Promise.resolve(
+      options.createStdioTransport({
+        ...params,
+        ...(envOverrides !== undefined ? { envOverrides } : {}),
+        serverName: options.name,
+        definition,
+        cwd: params.cwd ?? process.cwd(),
+        ...(options.signal ? { signal: options.signal } : {}),
+        onStderr: (chunk) => diagnostics.append(chunk),
+      }),
+    );
+    return abortable(creating, options.signal).catch((error: unknown) => {
+      if (options.signal?.aborted === true) {
+        void creating
+          .then(
+            (late) => late.close(),
+            () => undefined,
+          )
+          .catch((failure: unknown) => {
+            logger.debug(
+              `MCP late stdio transport cleanup failed for ${options.name}: ${String(failure)}`,
+            );
+          });
+      }
+      throw error;
+    });
+  }
+  const sdk = await import("@modelcontextprotocol/client/stdio");
+  // The SDK probes stdio subclasses in place; its disposable sibling discards the OAuth prompt.
+  const transport = new (
+    options.watchBrowserOAuth ? class extends sdk.StdioClientTransport {} : sdk.StdioClientTransport
+  )({
+    ...params,
     stderr: definition.debug === true ? "inherit" : "pipe",
   });
   diagnostics.attach(transport.stderr);
@@ -668,7 +717,7 @@ export async function createStdioConnection(
     onclose?.();
   };
   const start = transport.start.bind(transport);
-  stdioCommands.set(transport, launch.command);
+  stdioCommands.set(transport, params.command);
   transport.start = () => withStdioProcessGroup(transport, start);
   const send = transport.send.bind(transport);
   transport.send = async (message) => {
@@ -677,7 +726,6 @@ export async function createStdioConnection(
     // onclose ends that stdio-only wait; other client operations still drain.
     await abortable(send(message), closed.signal);
   };
-  checkSdkTransportError = runtime.isSdkTransportError;
   return transport;
 }
 
@@ -734,25 +782,13 @@ function withBinPath(
   return augmented;
 }
 
-async function resolveEnv(
-  env: Record<string, string> | undefined,
-  serverName: string,
-  signal?: AbortSignal,
-  secrets?: ConnectionSecrets,
-): Promise<Record<string, string>> {
+function launchEnvironment(overrides: Record<string, string> | undefined): Record<string, string> {
   const resolved: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) {
       resolved[key] = value;
     }
   }
-  const overrides = await resolveCommandSecretsRecord(
-    env,
-    (key) => `MCP server "${serverName}" stdio env "${key}"`,
-    signal,
-    secrets?.resolve,
-  );
-  throwIfAborted(signal);
   if (overrides === undefined) {
     return resolved;
   }

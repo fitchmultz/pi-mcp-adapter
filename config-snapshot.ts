@@ -33,7 +33,7 @@ import {
   type NativeServerPolicy,
 } from "./config-native-pi-exposure.ts";
 import {
-  IMPORT_PATHS,
+  importPaths,
   getConfigSources,
   withConfigPaths,
   getPiGlobalWriteTarget,
@@ -203,7 +203,7 @@ function loadDiscoveredHostLayer(
   writePath: string,
 ): McpConfig {
   let config: McpConfig = { mcpServers: {} };
-  for (const importKind of Object.keys(IMPORT_PATHS).filter(isImportKind)) {
+  for (const importKind of Object.keys(importPaths()).filter(isImportKind)) {
     const imported = cache.readImport(
       importKind,
       `Failed to discover imported MCP config from ${importKind}:`,

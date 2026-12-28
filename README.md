@@ -43,7 +43,7 @@ Servers can also share files, prompts, skills and interactive apps. Run `/mcp pr
 
 ## Compatibility and privacy
 
-Tested on macOS, Linux and Android/Termux. Windows support is best-effort. On Android, prefer the npm package; [source builds](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/docs/development.md#androidtermux-source-builds) need a native compiler.
+Supports Official Pi and Fitch Pi across base `pi-coding-agent`, `@earendil-works/pi-durable` (`@fitchmultz/pi-mcp-adapter/durable`), and `@earendil-works/pi-roam` (bundled `roam/` Chord plugin `fitchmultz.mcpadapter`). Tested on macOS, Linux and Android/Termux. Windows support is best-effort. On Android, prefer the npm package; [source builds](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/docs/development.md#androidtermux-source-builds) need a native compiler.
 
 OAuth requires an unlocked OS credential store. On Android/Termux, [set up Termux:API](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/OAUTH.md#android--termux) to save logins with Android Keystore. No MCP configuration changes are needed. Unauthenticated, header-token and stdio servers work without Keystore.
 

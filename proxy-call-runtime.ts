@@ -286,6 +286,7 @@ class ToolCallRuntime {
     const signal = this.callerSignal;
     const onprogress = this.progressHandler();
     const deps: SessionRecoveryDeps = {
+      state,
       manager: state.manager,
       config: state.config,
       signal,
@@ -449,7 +450,9 @@ class ToolCallRuntime {
     error: sdk.UrlElicitationRequiredError,
   ): Promise<ProxyToolResult> {
     const { state, serverName, options } = this.request;
-    const action = await state.manager.handleUrlElicitationRequired(serverName, error);
+    const action = options.signal
+      ? await state.manager.handleUrlElicitationRequired(serverName, error, options.signal)
+      : await state.manager.handleUrlElicitationRequired(serverName, error);
     const message =
       action === "accept"
         ? "The original MCP tool did not run. Complete the opened browser interaction, then retry the tool."

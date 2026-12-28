@@ -32,6 +32,7 @@ function makeFixture(): string {
     "index.ts",
     "public-runtime.ts",
     "public-types.ts",
+    "durable.ts",
     "config-file.ts",
     "mcp-oauth-runtime.ts",
     "mcp-callback-server.ts",

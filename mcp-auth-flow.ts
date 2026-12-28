@@ -173,6 +173,9 @@ async function issueAuthorizationCode(
     runSdkAuth(pendingAuth.authProvider, {
       serverUrl: pendingAuth.serverUrl,
       authorizationCode: response.code,
+      ...(getRuntimeState(context.runtime).fetch
+        ? { fetchFn: pendingAuth.authProvider.fetch }
+        : {}),
       ...(response.iss !== undefined ? { iss: response.iss } : {}),
       ...pendingAuth.discovery,
     }),
@@ -201,6 +204,35 @@ async function cleanupFailedCompletion(
   }
 }
 
+async function waitForBrowserCallback(
+  pending: PendingAuth,
+  signal: AbortSignal,
+): Promise<AuthorizationResponseInput> {
+  const { registration, callbackState, authProvider } = pending;
+  if (!registration) {
+    return waitForCallback(callbackState);
+  }
+  const lifetime = AbortSignal.any([signal, authProvider.lifetimeSignal]);
+  const result = await abortable(registration.waitForCallback(lifetime), lifetime);
+  if (result.state !== callbackState) {
+    throw new Error("OAuth state mismatch");
+  }
+  const issuer = result.iss === undefined ? {} : { iss: result.iss };
+  if (result.error !== undefined) {
+    return {
+      error: result.error,
+      ...issuer,
+      ...(result.errorDescription !== undefined
+        ? { errorDescription: result.errorDescription }
+        : {}),
+    };
+  }
+  if (result.code === undefined || result.code === "") {
+    throw new Error("OAuth callback missing authorization code");
+  }
+  return { code: result.code, ...issuer };
+}
+
 /** Complete OAuth authentication with an explicit code or a captured callback. */
 export async function completeAuth(
   serverName: string,
@@ -208,7 +240,39 @@ export async function completeAuth(
   options: AuthenticateOptions,
 ): Promise<AuthStatus> {
   const context = completionContext(serverName, options);
-  const inFlight = completions.get(context.pendingAuth);
+  if (
+    authorizationCode === undefined &&
+    context.pendingAuth.registration &&
+    !completions.has(context.pendingAuth)
+  ) {
+    try {
+      const callback = await waitForBrowserCallback(context.pendingAuth, context.signal);
+      return await completePendingAuth(context, callback);
+    } catch (error) {
+      // An external wait consumes the receiver even on cancellation or an invalid response.
+      if (
+        !completions.has(context.pendingAuth) &&
+        getRuntimeState(context.runtime).pendingAuths.get(getPendingAuthKey(serverName)) ===
+          context.pendingAuth
+      ) {
+        await cleanupFailedCompletion(context, error);
+      }
+      throw error;
+    }
+  }
+  return completePendingAuth(context, authorizationCode);
+}
+
+async function completePendingAuth(
+  context: CompletionContext,
+  authorizationCode: string | AuthorizationResponseInput | undefined,
+): Promise<AuthStatus> {
+  const { runtime, serverName, pendingAuth, signal } = context;
+  throwIfAborted(signal);
+  if (getRuntimeState(runtime).pendingAuths.get(getPendingAuthKey(serverName)) !== pendingAuth) {
+    throw new Error(`OAuth flow for ${serverName} was cancelled or replaced`);
+  }
+  const inFlight = completions.get(pendingAuth);
   const response =
     inFlight && authorizationCode === undefined
       ? inFlight.response
@@ -234,20 +298,25 @@ async function completeAuthOnce(
   context: CompletionContext,
   response: AuthorizationResponseInput,
 ): Promise<AuthStatus> {
-  const { serverName } = context;
-  // RFC 9207: a server that advertises `iss` support but omits it keeps the flow open for a retry.
+  const { serverName, pendingAuth } = context;
+  // A pasted code without the required issuer can still be retried with the full redirect.
   let keepPendingForRetry =
-    response.iss === undefined && context.pendingAuth.callbackIssuer.issParameterSupported === true;
+    response.iss === undefined && pendingAuth.callbackIssuer.issParameterSupported === true;
   try {
-    validateCallbackIssuer(serverName, context.pendingAuth.callbackIssuer, response);
     if ("error" in response) {
-      keepPendingForRetry = true;
+      // One-shot receivers can report a denial without forwarding the provider's redirect.
+      // A loopback callback remains reusable and must be verified before displaying its text.
+      if (!pendingAuth.registration || response.iss !== undefined) {
+        validateCallbackIssuer(serverName, pendingAuth.callbackIssuer, response);
+      }
+      keepPendingForRetry = !pendingAuth.registration;
       throw new Error(
         (response.errorDescription ?? "") !== ""
           ? `${response.error}: ${response.errorDescription ?? ""}`
           : response.error,
       );
     }
+    validateCallbackIssuer(serverName, pendingAuth.callbackIssuer, response);
     await issueAuthorizationCode(context, response);
   } catch (error) {
     if (!keepPendingForRetry) {
@@ -255,9 +324,7 @@ async function completeAuthOnce(
     }
     throw error;
   }
-  if (!keepPendingForRetry) {
-    await clearPendingAuth(context.runtime, context.pendingAuth, context.oauthState);
-  }
+  await clearPendingAuth(context.runtime, pendingAuth, context.oauthState);
   return "authenticated";
 }
 
@@ -330,14 +397,19 @@ async function authenticateBrowserFlow(
     // Get the state that was already generated and stored in startAuth().
     // Keep this lookup and its abort check inside the cleanup boundary because
     // startAuth has already reserved callback state at this point.
-    pendingAuth = getRuntimeState(runtime).pendingAuths.get(getPendingAuthKey(serverName));
-    throwIfAborted(signal);
-    if (!pendingAuth) {
-      throw new Error("OAuth state not found - this should not happen");
+    const current = getRuntimeState(runtime).pendingAuths.get(getPendingAuthKey(serverName));
+    if (
+      !current ||
+      current.serverUrl !== serverUrl ||
+      current.authorizationUrl !== authorizationUrl
+    ) {
+      throw new Error("OAuth flow was cancelled or replaced");
     }
+    pendingAuth = current;
+    throwIfAborted(signal);
 
     // Register the callback BEFORE opening the browser.
-    const callbackPromise = waitForCallback(pendingAuth.callbackState);
+    const callbackPromise = waitForBrowserCallback(pendingAuth, signal);
     callbackPromise.catch(() => {
       // The callback is awaited after browser handoff; attach rejection ownership now.
     });
@@ -347,15 +419,10 @@ async function authenticateBrowserFlow(
     // Wait for callback
     const callbackResult = await abortable(callbackPromise, signal);
 
-    // The callback server accepted only the flow-local reserved state.
-    throwIfAborted(signal);
-
-    // Complete the auth
-    return await completeAuth(serverName, callbackResult, {
-      ...options,
-      signal,
-      runtime,
-    });
+    return await completePendingAuth(
+      { serverName, runtime, pendingAuth, oauthState: pendingAuth.callbackState, signal },
+      callbackResult,
+    );
   } catch (error) {
     const completion = pendingAuth && completions.get(pendingAuth);
     if (completion && !signal.aborted) {
@@ -364,7 +431,9 @@ async function authenticateBrowserFlow(
       return abortable(completion.operation, signal);
     }
     try {
-      await clearPendingAuth(runtime, { serverName, serverUrl }, pendingAuth?.callbackState);
+      if (pendingAuth) {
+        await clearPendingAuth(runtime, pendingAuth, pendingAuth.callbackState);
+      }
     } catch (cleanupError) {
       throw new AggregateError([error, cleanupError], "OAuth cancellation cleanup failed", {
         cause: cleanupError,

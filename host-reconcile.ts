@@ -1,6 +1,6 @@
 import { hasCwdSafeSshArgs, isAbsoluteLocalPath, isSshBinary } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
-import { isGlobalServerDefinition } from "./config-server-scope.ts";
+import { connectionFingerprint, isGlobalServerDefinition } from "./config-server-scope.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
 import {
@@ -51,27 +51,6 @@ export function isCwdSensitiveStdioServer(definition: ServerEntry): boolean {
   return !isCwdIndependentSshServer(definition);
 }
 
-function connectionFingerprint(definition: ServerEntry): Record<string, unknown> {
-  return {
-    command: definition.command,
-    args: definition.args,
-    socket: definition.socket,
-    env: definition.env,
-    cwd: definition.cwd,
-    protocolVersion: definition.protocolVersion,
-    retryOnTransportFailure: definition.retryOnTransportFailure,
-    url: definition.url,
-    headers: definition.headers,
-    auth: definition.auth,
-    bearerToken: definition.bearerToken,
-    bearerTokenEnv: definition.bearerTokenEnv,
-    oauth: definition.oauth,
-    debug: definition.debug,
-    trace: definition.trace,
-    requestTimeoutMs: definition.requestTimeoutMs,
-  };
-}
-
 function metadataFingerprint(definition: ServerEntry): Record<string, unknown> {
   return {
     global: isGlobalServerDefinition(definition),
@@ -100,6 +79,10 @@ function requestPolicyFingerprint(config: McpConfig): Record<string, boolean> {
   };
 }
 
+export interface ReconcileSessionResult {
+  readonly reconfiguredServers: ReadonlySet<string>;
+}
+
 export interface ReconcileSessionInput {
   readonly state: McpExtensionState;
   readonly ctx: ExtensionContext;
@@ -114,7 +97,7 @@ export interface ReconcileSessionInput {
   readonly interruptedServers?: ReadonlyMap<string, boolean>;
   readonly onReconcileInterrupted?: (name: string, wasConnected: boolean) => void;
   readonly onSurfaceChanged: () => void;
-  readonly onConfigApplied?: () => void;
+  readonly onConfigApplied?: (result: ReconcileSessionResult) => void;
 }
 
 type ServerTransition =
@@ -155,7 +138,7 @@ class SessionReconciler {
     );
   }
 
-  async run(): Promise<void> {
+  async run(): Promise<ReconcileSessionResult> {
     const { previousConfig, nextConfig } = this.input;
     const prefixChanged =
       resolveToolPrefix(undefined, previousConfig.settings?.toolPrefix) !==
@@ -166,12 +149,27 @@ class SessionReconciler {
     );
     const transitions = this.planTransitions(previousConfig, nextConfig, requestPolicyChanged);
 
-    // Unregister and tear down removed/reconnecting servers before awaiting close or mutating config,
-    // so health ticks during a slow close cannot resurrect stale keep-alive definitions and a close()
-    // failure never leaves half-applied cwd/config or permanently dropped connections across retries.
-    await this.closeRemovedAndReconnecting(transitions, previousConfig);
-
-    this.applyGlobalSettings();
+    // Fence recovery for the whole batch before the first close yields. Keep the
+    // old config intact until all closes succeed so a failed reconcile can retry.
+    const retiring = new Set(
+      transitions
+        .filter(({ kind }) => kind === "remove" || kind === "reconnect")
+        .map(({ name }) => name),
+    );
+    const result = { reconfiguredServers: retiring };
+    this.state.configRevision += 1;
+    const { serverRevisions } = this.state;
+    for (const name of retiring) {
+      serverRevisions.set(name, (serverRevisions.get(name) ?? 0) + 1);
+    }
+    this.state.retiringServers = retiring;
+    try {
+      await this.closeRemovedAndReconnecting(retiring, previousConfig);
+      this.input.owner.throwIfInactive();
+      this.applyGlobalSettings(result);
+    } finally {
+      delete this.state.retiringServers;
+    }
     for (const transition of transitions) {
       this.applyTransition(transition, prefixChanged);
     }
@@ -181,30 +179,28 @@ class SessionReconciler {
     this.refreshFooter();
     publishMcpStatusSnapshot(this.state);
     this.input.onSurfaceChanged();
+    return result;
   }
 
   private async closeRemovedAndReconnecting(
-    transitions: ServerTransition[],
+    retiring: ReadonlySet<string>,
     previousConfig: McpConfig,
   ): Promise<void> {
     const tornDown: Array<{ name: string; wasConnected: boolean; definition?: ServerEntry }> = [];
-    for (const transition of transitions) {
-      if (transition.kind !== "remove" && transition.kind !== "reconnect") {
-        continue;
-      }
+    for (const name of retiring) {
       const wasConnected =
-        this.state.manager.getConnection(transition.name)?.status === "connected" ||
-        this.input.interruptedServers?.get(transition.name) === true;
-      const prev = previousConfig.mcpServers[transition.name];
+        this.state.manager.getConnection(name)?.status === "connected" ||
+        this.input.interruptedServers?.get(name) === true;
+      const prev = previousConfig.mcpServers[name];
       tornDown.push({
-        name: transition.name,
+        name,
         wasConnected,
         ...(prev !== undefined && !isServerDisabled(prev) ? { definition: prev } : {}),
       });
-      this.state.lifecycle.unregisterServer(transition.name);
-      this.state.manager.invalidatePriorDiscovery(transition.name);
+      this.state.lifecycle.unregisterServer(name);
+      this.state.manager.invalidatePriorDiscovery(name);
       try {
-        await this.state.manager.close(transition.name);
+        await this.state.manager.close(name);
         this.input.owner.throwIfInactive();
       } catch (error) {
         this.rollbackInterruptedCloses(tornDown);
@@ -292,12 +288,12 @@ class SessionReconciler {
     }
   }
 
-  private applyGlobalSettings(): void {
+  private applyGlobalSettings(result: ReconcileSessionResult): void {
     const { nextConfig, ctx, cwd, cacheEnabled } = this.input;
     this.state.projectTrusted = ctx.isProjectTrusted();
     this.state.cwd = cwd;
     this.state.config = nextConfig;
-    this.input.onConfigApplied?.();
+    this.input.onConfigApplied?.(result);
     this.state.metadataCacheEnabled = cacheEnabled;
     this.state.manager.setDefaultCwd(cwd);
     this.state.manager.setDefaultRequestTimeoutMs(nextConfig.settings?.requestTimeoutMs);
@@ -483,13 +479,17 @@ class SessionReconciler {
   }
 }
 
-export async function reconcileSessionState(input: ReconcileSessionInput): Promise<void> {
+export async function reconcileSessionState(
+  input: ReconcileSessionInput,
+): Promise<ReconcileSessionResult> {
   const cache = await verifiedCatalogCache(
     input.nextConfig,
-    loadMetadataCache(input.cacheEnabled, input.nextConfig),
+    loadMetadataCache(input.cacheEnabled, input.nextConfig, input.state.agentDir),
   );
   input.owner.throwIfInactive();
-  await new SessionReconciler(input, cache).run();
+  const result = await new SessionReconciler(input, cache).run();
+  input.owner.throwIfInactive();
   reconcileLiveSkillDiscovery(input.state);
   syncAllStateSkills(input.state);
+  return result;
 }

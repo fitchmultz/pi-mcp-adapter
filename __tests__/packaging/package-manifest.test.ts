@@ -10,11 +10,15 @@ const stringRecord = z.record(z.string(), z.string());
 const packageJson = z
   .object({
     name: z.string().optional(),
+    version: z.string().optional(),
+    description: z.string().optional(),
+    keywords: z.array(z.string()).optional(),
     bin: stringRecord.optional(),
     repository: z.object({ url: z.string().optional() }).optional(),
     dependencies: stringRecord.optional(),
     devDependencies: stringRecord.optional(),
     files: z.array(z.string()).optional(),
+    chord: z.object({ plugins: z.array(z.string()).optional() }).optional(),
     peerDependencies: stringRecord.optional(),
     peerDependenciesMeta: z
       .record(z.string(), z.object({ optional: z.boolean().optional() }))
@@ -28,6 +32,8 @@ const packageJson = z
 const hostPeerPackages = [
   "@earendil-works/pi-ai",
   "@earendil-works/pi-coding-agent",
+  "@earendil-works/pi-durable",
+  "@earendil-works/pi-roam",
   "@earendil-works/pi-tui",
   "typebox",
 ];
@@ -42,21 +48,35 @@ describe("package.json files", () => {
     expect(packageJson.files).toContain("OAUTH.md");
   });
 
-  it("exports only the compiled runtime and its declarations", async () => {
+  it("exports only the compiled runtime, durable adapter, and declarations", async () => {
     expect(packageJson.types).toBe("./dist/index.d.ts");
     expect(packageJson.exports).toEqual({
       ".": { types: "./dist/index.d.ts", default: "./dist/index.js" },
       "./types": { types: "./dist/public-types.d.ts", default: "./dist/public-types.js" },
       "./runtime": { types: "./dist/public-runtime.d.ts", default: "./dist/public-runtime.js" },
+      "./durable": { types: "./dist/durable.d.ts", default: "./dist/durable.js" },
     });
     expect(packageJson.files).toEqual([
       "dist",
       "cli.js",
+      "roam",
       "README.md",
       "OAUTH.md",
       "CHANGELOG.md",
       "LICENSE",
     ]);
+    expect(packageJson.keywords).toContain("pi-roam-plugin");
+    expect(packageJson.chord).toEqual({ plugins: ["roam"] });
+    const roamManifest = z
+      .object({
+        name: z.string(),
+        version: z.string(),
+        description: z.string(),
+      })
+      .parse(JSON.parse(readFileSync(join(repoRoot, "roam/plugin.json"), "utf-8")));
+    expect(roamManifest.name).toBe("fitchmultz.mcpadapter");
+    expect(roamManifest.version).toBe(packageJson.version);
+    expect(roamManifest.description).toBe(packageJson.description);
     const runtimeExports: Record<string, unknown> = await import("../../dist/public-runtime.js");
     expect(Object.keys(runtimeExports).toSorted()).toEqual([
       "McpServerManager",
@@ -70,6 +90,11 @@ describe("package.json files", () => {
       "shutdownOAuth",
       "startAuth",
       "supportsOAuth",
+    ]);
+    const durableExports: Record<string, unknown> = await import("../../dist/durable.js");
+    expect(Object.keys(durableExports).toSorted()).toEqual([
+      "createDurableMcpAdapter",
+      "hasAdapterSpecificServerConfig",
     ]);
   });
 });
@@ -105,7 +130,12 @@ describe("package.json dependency policy", () => {
       expect(packageJson.dependencies?.[name]).toBeUndefined();
       expect(packageJson.devDependencies?.[name]).toMatch(/^\d+\.\d+\.\d+$/);
     }
-    for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-tui"]) {
+    for (const name of [
+      "@earendil-works/pi-ai",
+      "@earendil-works/pi-durable",
+      "@earendil-works/pi-roam",
+      "@earendil-works/pi-tui",
+    ]) {
       expect(packageJson.devDependencies?.[name]).toBe(
         packageJson.devDependencies?.["@earendil-works/pi-coding-agent"],
       );

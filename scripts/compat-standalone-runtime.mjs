@@ -5,8 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const OPTIONAL_HOST_PEERS = [
+  "@earendil-works/chord",
   "@earendil-works/pi-ai",
   "@earendil-works/pi-coding-agent",
+  "@earendil-works/pi-durable",
+  "@earendil-works/pi-roam",
   "@earendil-works/pi-tui",
   "typebox",
 ];
@@ -24,6 +27,14 @@ function importStandaloneRuntime(cwd, env) {
     mgr.setOAuthRuntime(oauth);
     await mgr.closeAll();
     await mod.shutdownOAuth(oauth);
+
+    const durable = await import("@fitchmultz/pi-mcp-adapter/durable");
+    const adapter = durable.createDurableMcpAdapter({
+      cwd: ${JSON.stringify(cwd)},
+      config: { mcpServers: {} },
+    });
+    await adapter.start();
+    await adapter.close();
   `;
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
     cwd,

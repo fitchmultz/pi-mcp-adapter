@@ -40,7 +40,7 @@ export function consumeStateUiModelContext(
   state: McpExtensionState | null,
 ): { message: UiModelContextMessage } | undefined {
   const currentState = state;
-  if (!currentState) {
+  if (currentState?.owner.isActive() !== true) {
     return undefined;
   }
   const message = takeUiModelContextMessage(
@@ -65,6 +65,9 @@ export class UiSessionEvents {
   }
 
   message(params: UiMessageParams, handle: UiServerHandle | undefined): void {
+    if (!this.state.owner.isActive()) {
+      return;
+    }
     const prompt = extractUiPromptText(params);
     if (prompt !== undefined && prompt !== "") {
       this.prompt(prompt, handle);

@@ -58,6 +58,7 @@ export type HostToolExecute<Params> = ToolDefinition<
 
 export type HostToolArguments<Params> = Parameters<HostToolExecute<Params>>;
 
+export const CLAIM_HOST_EVENT = "fitch-mcp-adapter/claim-host/v1";
 const BUILTIN_MCP_EXTENSION_PATH = "builtin:mcp";
 const MCP_COMMAND_NAME_PATTERN = /^mcp(?::\d+)?$/;
 export const RESOLVE_EXECUTION_CWD_EVENT = "pi-change-working-dir:resolve-execution-cwd";
@@ -165,10 +166,24 @@ export function isBuiltinMcpActive(pi: Pick<ExtensionAPI, "getCommands"> | undef
   if (commands.some((command) => command.sourceInfo.path === BUILTIN_MCP_EXTENSION_PATH)) {
     return true;
   }
+  // Inline factories have no stable package path. Pair the adapter's two commands
+  // by owner so a second installation cannot masquerade as native MCP.
+  const adapters = new Set(
+    commands
+      .filter((command) => /^mcp-auth(?::\d+)?$/.test(command.name))
+      .map((command) => command.sourceInfo.path),
+  );
   const mcpExtensionCommands = commands.filter(
     (command) => command.source === "extension" && MCP_COMMAND_NAME_PATTERN.test(command.name),
   );
-  return mcpExtensionCommands.length > 1;
+  return (
+    mcpExtensionCommands.length > 1 &&
+    mcpExtensionCommands.some(
+      (command) =>
+        !adapters.has(command.sourceInfo.path) &&
+        !/(?:^|[\\/])pi-mcp-adapter(?:[\\/]|$)/.test(command.sourceInfo.path),
+    )
+  );
 }
 
 export function nativePiConfigOptions(

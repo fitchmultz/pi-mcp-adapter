@@ -1,6 +1,5 @@
 import type { McpOutputGuardDetails } from "./mcp-output-contracts.ts";
 import type { ContentBlock } from "./types.ts";
-import { formatSize, truncateHead } from "@earendil-works/pi-coding-agent";
 import { StringDecoder } from "node:string_decoder";
 
 type TruncatedArtifactTarget =
@@ -26,9 +25,9 @@ export function truncatedOutput({
 }: TruncatedOutputInput): { content: ContentBlock[]; outputGuard: McpOutputGuardDetails } {
   const notice = formatTruncationNotice(stats, target);
   const previewBudget = reserveBudget(maxBytes, maxLines, notice);
-  // Preserve a partial final line within the byte budget; Pi then enforces the line budget.
+  // Preserve a partial final line within the byte budget before applying the line limit.
   const byteHead = utf8Head(text, previewBudget.maxBytes);
-  const head = truncateHead(byteHead, previewBudget).content;
+  const head = lineHead(byteHead, previewBudget.maxLines);
   const finalText = head === "" ? notice : `${head}\n\n${notice}`;
   const finalStats = textStats(finalText);
   return {
@@ -82,6 +81,28 @@ function reserveBudget(
     maxBytes: Math.max(0, maxBytes - noticeStats.bytes),
     maxLines: Math.max(0, maxLines - noticeStats.lines),
   };
+}
+
+function lineHead(text: string, maxLines: number): string {
+  if (maxLines === 0) {
+    return "";
+  }
+  let end = -1;
+  for (let line = 0; line < maxLines; line++) {
+    end = text.indexOf("\n", end + 1);
+    if (end < 0) {
+      return text;
+    }
+  }
+  return text.slice(0, end);
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes}B`;
+  }
+  const kb = bytes / 1024;
+  return kb < 1024 ? `${kb.toFixed(1)}KB` : `${(kb / 1024).toFixed(1)}MB`;
 }
 
 function formatTruncationNotice(

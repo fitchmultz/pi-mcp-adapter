@@ -46,6 +46,7 @@ export function readReloadSessionId(
 export function stashReloadSkillsMap(
   sessionId: string,
   servers: Map<string, VerifiedServerSkillEntry>,
+  agentDir = getAgentDir(),
 ): void {
   const store = getReloadSkillsStore();
   if (servers.size === 0) {
@@ -53,7 +54,7 @@ export function stashReloadSkillsMap(
     return;
   }
   store.set(sessionId, {
-    agentDir: getAgentDir(),
+    agentDir,
     stashedAt: Date.now(),
     servers: new Map(servers),
   });

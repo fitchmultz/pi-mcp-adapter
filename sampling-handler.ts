@@ -1,6 +1,7 @@
 import type { Api, AssistantMessage, Message, Model, TextContent } from "@earendil-works/pi-ai";
 import { truncateAtWord } from "./utils.ts";
 import { throwIfAborted } from "./abort.ts";
+import { combineAbortSignals } from "./runtime-owner.ts";
 import type {
   ExtensionUIContext,
   ModelRegistry,
@@ -35,8 +36,11 @@ export function registerSamplingHandler(
   own: (run: () => Promise<CreateMessageResult>) => Promise<CreateMessageResult> = (run) => run(),
 ): void {
   // Own the handler's real promise, not the SDK caller's cancellable response facade.
-  client.setRequestHandler("sampling/createMessage", (request) =>
-    own(() => handleSamplingRequest(options, request)),
+  client.setRequestHandler("sampling/createMessage", (request, ctx) =>
+    own(() => {
+      const signal = combineAbortSignals(options.getSignal(), ctx.mcpReq.signal);
+      return handleSamplingRequest({ ...options, getSignal: () => signal }, request);
+    }),
   );
 }
 

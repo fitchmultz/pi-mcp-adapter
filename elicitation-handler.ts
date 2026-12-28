@@ -8,6 +8,7 @@ import {
   type ElicitResult,
 } from "@modelcontextprotocol/client";
 
+import { abortable } from "./abort.ts";
 import {
   coerceAndValidateFormValues,
   humanizeName,
@@ -43,8 +44,18 @@ export function registerElicitationHandler(
   options: ElicitationHandlerOptions,
   own: (run: () => Promise<ElicitResult>) => Promise<ElicitResult> = (run) => run(),
 ): void {
-  client.setRequestHandler("elicitation/create", (request) =>
-    own(() => handleElicitationRequest(options, request)),
+  client.setRequestHandler("elicitation/create", (request, ctx) =>
+    own(() =>
+      handleElicitationRequest(
+        {
+          ...options,
+          signal: options.signal
+            ? AbortSignal.any([options.signal, ctx.mcpReq.signal])
+            : ctx.mcpReq.signal,
+        },
+        request,
+      ),
+    ),
   );
 }
 
@@ -52,11 +63,12 @@ export async function handleElicitationRequest(
   options: ElicitationHandlerOptions,
   request: ElicitRequest,
 ): Promise<ElicitResult> {
-  const ui =
-    options.signal === undefined ? options.ui : bindDialogSignal(options.ui, options.signal);
-  return request.params.mode === "url"
-    ? handleUrlElicitation({ ...options, ui }, request.params)
-    : handleFormElicitation({ ...options, ui }, request.params);
+  options.signal?.throwIfAborted();
+  if (request.params.mode === "url") {
+    return handleUrlElicitation(options, request.params);
+  }
+  const ui = options.signal ? bindDialogSignal(options.ui, options.signal) : options.ui;
+  return handleFormElicitation({ ...options, ui }, request.params);
 }
 
 export async function handleFormElicitation(
@@ -67,7 +79,7 @@ export async function handleFormElicitation(
     `MCP Input Request\nServer: ${options.serverName}\n\n${params.message}`,
     ["Continue", "Decline"],
   );
-  if (decision === undefined) {
+  if (decision === undefined || options.signal?.aborted === true) {
     return { action: "cancel" };
   }
   if (decision === "Decline") {
@@ -165,16 +177,18 @@ async function openElicitationBrowser(
 ): Promise<boolean> {
   try {
     if (options.openBrowser) {
-      await options.openBrowser(url);
+      await abortable(Promise.resolve(options.openBrowser(url)), options.signal);
     } else {
       const { default: open } = await import("open");
       options.signal?.throwIfAborted();
-      await open(url);
+      await abortable(open(url), options.signal);
     }
-    return true;
+    return options.signal?.aborted !== true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    options.ui.notify(`Could not open MCP elicitation URL: ${message}`, "error");
+    if (options.signal?.aborted !== true) {
+      options.ui.notify(`Could not open MCP elicitation URL: ${message}`, "error");
+    }
     return false;
   }
 }
@@ -203,7 +217,8 @@ export async function handleUrlElicitation(
     );
   }
 
-  const decision = await options.ui.select(
+  const ui = options.signal ? bindDialogSignal(options.ui, options.signal) : options.ui;
+  const decision = await ui.select(
     [
       "MCP Browser Request",
       `Server: ${options.serverName}`,
@@ -217,7 +232,7 @@ export async function handleUrlElicitation(
     ].join("\n"),
     ["Open", "Decline"],
   );
-  if (decision === undefined) {
+  if (decision === undefined || options.signal?.aborted === true) {
     return { action: "cancel" };
   }
   if (decision === "Decline") {

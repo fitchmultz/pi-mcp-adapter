@@ -77,6 +77,7 @@ export interface McpOAuthCallbacks {
 }
 
 interface McpOAuthProviderOptions {
+  fetch?: typeof globalThis.fetch | undefined;
   serverName: string;
   serverUrl: string;
   config: McpOAuthConfig;
@@ -112,6 +113,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
   private lastTokenGrantType: string | undefined;
   private readonly tokenCache = new ProviderTokenCache();
 
+  private readonly fetchFn: typeof globalThis.fetch | undefined;
   private readonly identity: AuthIdentity;
   private readonly config: McpOAuthConfig;
   private readonly callbacks: McpOAuthCallbacks;
@@ -119,6 +121,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
   constructor(options: McpOAuthProviderOptions) {
     const { serverName, serverUrl, config, callbacks, runtimeSignal, initialState } = options;
     this.identity = { serverName, serverUrl };
+    this.fetchFn = options.fetch;
     this.config = config;
     this.callbacks = callbacks;
     validateOAuthClientMetadataUrl(config.clientMetadataUrl);
@@ -489,7 +492,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   readonly fetch: FetchLike = (input, init) =>
-    fetch(input, {
+    (this.fetchFn ?? globalThis.fetch)(input, {
       ...init,
       signal: combineAbortSignals(init?.signal ?? undefined, this.signal) ?? this.signal,
     });

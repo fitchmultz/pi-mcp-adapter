@@ -30,6 +30,7 @@ import { isServerDisabled, type McpAdapterOptions, type McpConfig } from "./type
 import type { ServerEntry } from "./config-types.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import type { HostReconcileCoordinator, HostSession } from "./host-session.ts";
+import type { ReconcileSessionResult } from "./host-reconcile.ts";
 import type { MetadataCache } from "./metadata-cache.ts";
 import { stageHostReconcile } from "./host-registered-servers.ts";
 import type { McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
@@ -61,7 +62,7 @@ export interface LiveSessionReconcileContext {
     configPath: string | undefined;
     runtimeCacheEnabled: boolean;
     directToolsFrozen: boolean;
-    state: McpExtensionState;
+    result: ReconcileSessionResult;
   }) => void;
 }
 
@@ -73,6 +74,7 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
   const { state, owner } = ready;
   const current = input.getSnapshot();
   const staged = stageHostReconcile({
+    agentDir: state.agentDir,
     pi: input.pi,
     ctx: input.ctx,
     options: input.options,
@@ -104,7 +106,7 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
         envDirectToolOverride: input.envDirectToolOverride,
         owner,
         ...hooks,
-        onConfigApplied: () => {
+        onConfigApplied: (result) => {
           state.configPath = staged.nextConfigPath;
           state.configErrors = staged.nextConfig.configErrors
             ? [...staged.nextConfig.configErrors]
@@ -115,7 +117,7 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
             configPath: staged.nextConfigPath,
             runtimeCacheEnabled: staged.cacheEnabled,
             directToolsFrozen: staged.directToolsFrozen,
-            state,
+            result,
           });
         },
       });

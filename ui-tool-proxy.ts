@@ -36,7 +36,7 @@ export class UiToolProxy {
     this.options = options;
   }
 
-  async call(params: unknown, res: ServerResponse): Promise<void> {
+  async call(params: unknown, res: ServerResponse, isOpen: () => boolean): Promise<void> {
     const options = this.options;
     const consentPolicy = resolveUiToolConsent(options.config, options.serverName);
     options.consentManager.ensureApproved(options.serverName, consentPolicy);
@@ -57,6 +57,10 @@ export class UiToolProxy {
     const approval = await this.approve(meta, args.arguments);
     if (!approval.ok) {
       this.sendApprovalFailure(res, args.name, approval.reason);
+      return;
+    }
+    if (!isOpen() || options.manager.getConnection(options.serverName) !== connection) {
+      sendJson(res, 410, { ok: false, error: "UI session or connection changed during approval" });
       return;
     }
     await this.execute(connection, args, res);
@@ -152,7 +156,7 @@ export class UiToolProxy {
       );
     const result = config
       ? await withSessionRecovery(
-          { manager, config, ...(onNeedsAuth ? { onNeedsAuth } : {}) },
+          { manager, config, state: this.options.state, ...(onNeedsAuth ? { onNeedsAuth } : {}) },
           serverName,
           dispatch,
         )

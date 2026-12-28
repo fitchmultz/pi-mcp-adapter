@@ -76,7 +76,7 @@ export function cleanupServerSkills(state: McpExtensionState, serverName: string
   maps.paths.delete(serverName);
   maps.synced.delete(serverName);
   try {
-    safeRemovePath(getServerSkillsDir(maps.runtimeId, serverName), serverName);
+    safeRemovePath(getServerSkillsDir(maps.runtimeId, serverName, state.agentDir), serverName);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`MCP: failed to resolve skills directory for ${serverName}: ${message}`);
@@ -89,7 +89,7 @@ export function cleanupRuntimeSkills(state: McpExtensionState): void {
   maps.paths.clear();
   maps.synced.clear();
   try {
-    safeRemovePath(getRuntimeSkillsDir(maps.runtimeId), maps.runtimeId);
+    safeRemovePath(getRuntimeSkillsDir(maps.runtimeId, state.agentDir), maps.runtimeId);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(`MCP: failed to resolve skills runtime directory: ${message}`);
@@ -113,10 +113,11 @@ function materializeAndStoreServerSkills(
 ): void {
   if (!maps.prunedStaleRuntimes) {
     prunedStates.add(state);
-    pruneDeadRuntimeDirs(getSkillsRootDir(), maps.runtimeId);
+    pruneDeadRuntimeDirs(getSkillsRootDir(state.agentDir), maps.runtimeId);
   }
   maps.attempted.add(serverName);
   const materialized = materializeVerifiedSkills({
+    agentDir: state.agentDir,
     runtimeId: maps.runtimeId,
     serverName,
     bundles: entry.bundles,

@@ -193,8 +193,11 @@ class UiHttpServer {
   }
 
   private close(reason: string): void {
-    this.markCompleted(reason);
-    this.closeTransport();
+    try {
+      this.markCompleted(reason);
+    } finally {
+      this.closeTransport();
+    }
   }
 
   private closeTransport(): void {
@@ -344,7 +347,12 @@ class UiHttpServer {
     res: ServerResponse,
   ): Promise<void> {
     if (pathname === "/proxy/tools/call") {
-      await this.tools.call(params, res);
+      const isOpen = () => this.phase === "open" && this.options.state?.owner.isActive() !== false;
+      if (!isOpen()) {
+        sendJson(res, 410, { ok: false, error: "UI session is closed" });
+        return;
+      }
+      await this.tools.call(params, res, isOpen);
       return;
     }
     if (pathname === "/proxy/ui/complete") {

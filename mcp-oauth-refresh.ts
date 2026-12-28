@@ -71,11 +71,26 @@ export interface CoordinateOAuthRefreshOptions {
   readonly rejectedAccessToken?: string | undefined;
   readonly proactive?: boolean | undefined;
   readonly signal?: AbortSignal | undefined;
+  readonly runtimeSignal?: AbortSignal | undefined;
   readonly isUnauthorizedError: (error: unknown) => boolean;
   readonly runRefresh: (refreshSignal: AbortSignal) => Promise<"AUTHORIZED" | "REDIRECT">;
 }
 
-const inFlightRefreshes = new Map<string, InFlightRefresh>();
+const refreshesByLifetime = new WeakMap<AbortSignal, Map<string, InFlightRefresh>>();
+// Standalone clients without a runtime share process-local single-use tokens.
+const standaloneRefreshes = new Map<string, InFlightRefresh>();
+
+function refreshesFor(signal: AbortSignal | undefined): Map<string, InFlightRefresh> {
+  if (!signal) {
+    return standaloneRefreshes;
+  }
+  let entries = refreshesByLifetime.get(signal);
+  if (!entries) {
+    entries = new Map();
+    refreshesByLifetime.set(signal, entries);
+  }
+  return entries;
+}
 const proactiveCooldownUntil = new Map<string, number>();
 
 function refreshKey(identity: AuthIdentity): string {
@@ -411,6 +426,7 @@ export async function coordinateOAuthRefresh(
   throwIfAborted(options.signal);
   const baseline = initialRefreshBaseline(options);
   const key = refreshKey(options.identity);
+  const inFlightRefreshes = refreshesFor(options.runtimeSignal);
   let existing = inFlightRefreshes.get(key);
   while (existing) {
     if (existing.controller.signal.aborted) {

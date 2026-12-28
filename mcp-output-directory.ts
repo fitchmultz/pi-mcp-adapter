@@ -11,6 +11,10 @@ const STALE_DIRECTORY_AGE_MS = 3_600_000;
 const directories = new Map<string, string>();
 let sweptTempDirectory = false;
 
+export function resolveOutputDirectory(outputDirectory: string | undefined, cwd = ""): string {
+  return resolve(cwd, outputDirectory ?? tmpdir());
+}
+
 function outputDirectoryFor(parent: string, useDefault: boolean): string {
   let path = directories.get(parent);
   if (path === undefined) {
@@ -35,7 +39,7 @@ export async function writeOutputArtifact(
   options: { outputDirectory: string | undefined; kind: string; extension: string },
 ): Promise<string> {
   const { outputDirectory, kind, extension } = options;
-  const parent = resolve(outputDirectory ?? tmpdir());
+  const parent = resolveOutputDirectory(outputDirectory);
   for (let attempt = 0; ; attempt++) {
     const dir = outputDirectoryFor(parent, outputDirectory === undefined);
     const path = outputArtifactPath(dir, kind, extension);
@@ -63,7 +67,7 @@ export async function writeOutputArtifact(
 }
 
 export function createEmptyOutputFileSync(outputDirectory: string | undefined): string {
-  const parent = resolve(outputDirectory ?? tmpdir());
+  const parent = resolveOutputDirectory(outputDirectory);
   for (let attempt = 0; ; attempt++) {
     const dir = outputDirectoryFor(parent, outputDirectory === undefined);
     const path = outputArtifactPath(dir, "output", "txt");

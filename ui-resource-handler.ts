@@ -15,6 +15,7 @@ export const RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
 type ResourceContent = ReadResourceResult["contents"][number];
 
 interface ReadUiResourceOptions {
+  state?: SessionRecoveryDeps["state"];
   config?: McpConfig;
   signal?: AbortSignal;
   onNeedsAuth?: SessionRecoveryDeps["onNeedsAuth"];
@@ -85,6 +86,7 @@ export class UiResourceHandler {
     return withSessionRecovery(
       {
         manager: this.manager,
+        state: options.state,
         config,
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.onNeedsAuth ? { onNeedsAuth: options.onNeedsAuth } : {}),

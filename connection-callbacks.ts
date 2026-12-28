@@ -692,6 +692,7 @@ export class ConnectionCallbacks {
   async handleUrlElicitationRequired(
     serverName: string,
     error: UrlElicitationRequiredError,
+    requestSignal?: AbortSignal,
   ): Promise<"accept" | "decline" | "cancel"> {
     if (this.urlElicitationCancelled()) {
       return "cancel";
@@ -704,10 +705,19 @@ export class ConnectionCallbacks {
     ) {
       return "cancel";
     }
+    const signal = combineAbortSignals(
+      this.lifecycle.runtimeSignal,
+      this.elicitationConfig.signal,
+      requestSignal,
+    );
     for (const params of error.elicitations) {
+      if (signal?.aborted === true) {
+        return "cancel";
+      }
       const result = await handleUrlElicitation(
         {
           ...this.elicitationConfig,
+          ...(signal ? { signal } : {}),
           serverName,
           onUrlAccepted: (elicitationId) => this.rememberUrlElicitation(serverName, elicitationId),
         },

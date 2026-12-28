@@ -81,6 +81,7 @@ export async function reconnectServer(
   name: string,
   afterAuth = false,
 ): Promise<boolean> {
+  state.owner.throwIfInactive();
   const definition = state.config.mcpServers[name];
   const ui = ctx.hasUI ? ctx.ui : undefined;
   const signal = state.owner.signal;
@@ -99,6 +100,7 @@ export async function reconnectServer(
 
   try {
     const connection = await connectServer(state, name, definition, afterAuth);
+    state.owner.throwIfInactive();
     if (connection.status === "needs-auth") {
       return notifyAuthenticationRequired(state, ui, name);
     }
@@ -113,7 +115,7 @@ export async function reconnectServer(
     updateStatusBar(state);
     return true;
   } catch (error) {
-    if (isAbortError(error, signal)) {
+    if (!state.owner.isActive() || isAbortError(error, signal)) {
       throw error;
     }
     return handleReconnectFailure(state, ctx, name, error);
@@ -145,6 +147,7 @@ export async function reconnectServers(
   await parallelLimit(names, MAX_CONCURRENT_SERVER_CONNECTS, (name) =>
     reconnectServer(state, ctx, name),
   );
+  state.owner.throwIfInactive();
   // The explicit reconnect command may reload Pi to show the newly verified skills.
   await state.manager.waitForSkills(names);
 
@@ -175,7 +178,7 @@ export async function connectEnabledServerLive(
     });
     return { applied: true, outcome: "connected", toolCount: connection.tools.length };
   } catch (error) {
-    if (isAbortError(error, signal)) {
+    if (!state.owner.isActive() || isAbortError(error, signal)) {
       throw error;
     }
     const message = error instanceof Error ? error.message : String(error);

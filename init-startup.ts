@@ -153,7 +153,7 @@ function currentStartupDefinition(
 }
 
 function sharedCatalogCache(state: McpExtensionState): MetadataCache | null {
-  const disk = loadMetadataCache(state.metadataCacheEnabled, state.config);
+  const disk = loadMetadataCache(state.metadataCacheEnabled, state.config, state.agentDir);
   if (!disk) {
     return null;
   }

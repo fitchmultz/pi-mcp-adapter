@@ -24,6 +24,7 @@
   "include": [
     "cli.d.ts",
     "npm-normalize-package-bin.d.ts",
+    "roam/css.d.ts",
     "__tests__/fixtures/android-keyring-binding.d.cts"
   ]
 }

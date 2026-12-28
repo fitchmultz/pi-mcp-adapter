@@ -81,7 +81,7 @@ export class ConnectionLifecycle {
     publish: (connection: ServerConnection) => void;
     activate: (name: string, connection: ServerConnection) => void;
     cancelSkillDiscovery: (connection: ServerConnection) => void;
-    close: (name: string, reason: ServerCloseReason) => void;
+    close: (name: string, reason?: ServerCloseReason) => void;
     closeAll: () => void;
     invalidatePrior: (name: string) => void;
   };
@@ -185,6 +185,11 @@ export class ConnectionLifecycle {
       throwIfAborted(options.signal);
       throw new Error(`MCP connection for ${name} was closed while connecting`);
     }
+    const previous = this.connections.get(name);
+    if (previous && previous !== connection) {
+      this.callbacks.cancelSkillDiscovery(previous);
+      this.disposal.retire(name, previous);
+    }
     this.callbacks.publish(connection);
     this.connections.set(name, connection);
     this.callbacks.activate(name, connection);
@@ -269,6 +274,7 @@ export class ConnectionLifecycle {
     }
     current.status = "closed";
     this.callbacks.cancelSkillDiscovery(current);
+    this.callbacks.close(name);
     this.disposal.retire(name, current);
     this.onConnectionChange?.();
   }
@@ -276,6 +282,7 @@ export class ConnectionLifecycle {
   notifyTransportClosed(name: string, connection: ServerConnection): void {
     if (this.connections.get(name) === connection) {
       this.callbacks.cancelSkillDiscovery(connection);
+      this.callbacks.close(name);
       this.onConnectionChange?.();
     }
   }

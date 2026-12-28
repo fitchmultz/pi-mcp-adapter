@@ -13,6 +13,7 @@ import type { TokenSnapshot } from "./mcp-auth.ts";
 import {
   type CachedPriorDiscovery,
   type ServerDefinition,
+  type ServerEntry,
   type McpTraceSettings,
   validateServerProtocolConfig,
 } from "./types.ts";
@@ -81,7 +82,27 @@ async function waitForStdioCallbackPort(waiters: Set<() => void>, signal?: Abort
   }
 }
 
+export interface McpStdioTransportFactoryInput {
+  readonly serverName: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: Record<string, string>;
+  readonly envOverrides?: Record<string, string>;
+  readonly definition: ServerEntry;
+  readonly signal?: AbortSignal;
+  readonly onStderr?: (chunk: string) => void;
+}
+
+export interface McpTransportFactoryHooks {
+  readonly fetch?: typeof globalThis.fetch;
+  readonly createStdioTransport?: (
+    input: McpStdioTransportFactoryInput,
+  ) => Promise<Transport> | Transport;
+}
+
 export class ConnectionFactory {
+  transportHooks: McpTransportFactoryHooks | undefined;
   oauthRuntime: McpOAuthRuntime | undefined;
   defaultRequestTimeoutMs: number | undefined;
   traceSettings: McpTraceSettings | undefined;
@@ -345,6 +366,7 @@ class ConnectionSetup {
         name,
         defaultCwd: factory.defaultCwd,
         secrets: this.options.stdioSecrets,
+        createStdioTransport: factory.transportHooks?.createStdioTransport,
         signal,
         watchBrowserOAuth: this.watchBrowserOAuth,
         command: definition.command,
@@ -359,7 +381,10 @@ class ConnectionSetup {
       runtime.trackToolTransport(transport);
     }
     const traced = this.traceTransport(transport);
-    throwIfAborted(signal);
+    if (signal?.aborted === true) {
+      await traced.close();
+      signal.throwIfAborted();
+    }
     return traced;
   }
 
@@ -379,6 +404,7 @@ class ConnectionSetup {
         this.authError = error;
       },
       oauthRuntime: factory.oauthRuntime,
+      fetch: factory.transportHooks?.fetch,
       lifecycle: factory.lifecycle,
       signal,
     });

@@ -27,6 +27,7 @@ import {
 } from "./gateway-arguments.ts";
 import { McpHostCommands } from "./host-commands.ts";
 import {
+  CLAIM_HOST_EVENT,
   isBuiltinMcpActive,
   isPiRuntimeActive,
   withResolvedExecutionCwd,
@@ -94,6 +95,8 @@ export class McpHostRuntime implements McpAdapterHost {
   private startSessionPromise: Promise<void> | null = null;
   private bootstrapPromise: Promise<void> | null = null;
   private startGeneration = 0;
+  private disposed = false;
+  private releaseClaim: (() => void) | undefined;
   private readonly activeSaveSignals = new Set<AbortSignal>();
   private readonly deferredSaveActions = new Set<DeferredSaveAction>();
   private readonly envRaw = process.env.MCP_DIRECT_TOOLS;
@@ -127,7 +130,33 @@ export class McpHostRuntime implements McpAdapterHost {
       this.sessionConfig !== undefined ? structuredClone(this.sessionConfig) : { mcpServers: {} };
   }
 
+  private claimHost(): boolean {
+    const probe = { claimed: false };
+    const host: { events?: Partial<ExtensionAPI["events"]> } = this.pi;
+    host.events?.emit?.(CLAIM_HOST_EVENT, probe);
+    if (probe.claimed) {
+      logger.warn("MCP adapter already installed on this host; skipping duplicate registration.");
+      return false;
+    }
+    this.disposed = false;
+    this.releaseClaim = host.events?.on?.(CLAIM_HOST_EVENT, (request) => {
+      if (
+        !this.disposed &&
+        typeof request === "object" &&
+        request !== null &&
+        "claimed" in request &&
+        isPiRuntimeActive(this.pi)
+      ) {
+        request.claimed = true;
+      }
+    });
+    return true;
+  }
+
   install(): void {
+    if (!this.claimHost()) {
+      return;
+    }
     this.registerFallbackRenderer();
     this.pi.registerFlag("mcp-config", { description: "Path to MCP config file", type: "string" });
     this.registerEvents();
@@ -138,6 +167,9 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private registerFallbackRenderer(): void {
+    if (typeof this.pi.registerToolRenderer !== "function") {
+      return;
+    }
     this.pi.registerToolRenderer((toolName, next) => {
       const resolved = next();
       if (resolved !== undefined) {
@@ -244,6 +276,9 @@ export class McpHostRuntime implements McpAdapterHost {
           this.oauthRuntime !== null &&
             this.modules?.init?.hasAnyPendingAuth(this.oauthRuntime) === true,
         ) ?? [];
+      if (this.bootstrapPromise !== null || this.initPromise !== null) {
+        blockers.push("MCP initialization is in progress");
+      }
       // One save can span module loading and cached-to-live activation.
       // Keep its pending publications with the host for that entire interval.
       if (!event.signal.aborted) {
@@ -304,6 +339,9 @@ export class McpHostRuntime implements McpAdapterHost {
 
   private registerEvents(): void {
     this.pi.on("session_start", (event, ctx) => {
+      if (this.disposed && !this.claimHost()) {
+        return;
+      }
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
       this.sessionManager = ctx.sessionManager;
       this.services?.serversPrompt.clearSurfaced();
@@ -379,8 +417,11 @@ export class McpHostRuntime implements McpAdapterHost {
     this.registerWorkingSessionHook();
     this.pi.on("tool_call", async (event, ctx) => {
       if (event.toolName === "tool_search" || event.toolName === "codemode") {
+        const owner = this.owner;
         await this.syncDiskCatalog();
-        await this.state?.manager.refreshStaleCatalogs(ctx.signal);
+        if (this.services?.session.isLiveOwner(owner) === true) {
+          await this.state?.manager.refreshStaleCatalogs(ctx.signal);
+        }
       }
     });
     this.pi.on("tool_result", (event) => {
@@ -427,7 +468,7 @@ export class McpHostRuntime implements McpAdapterHost {
     if (!session || !this.cacheEnabled) {
       return;
     }
-    const revision = this.modules?.metadataCache.getMetadataCacheDiskRevision();
+    const revision = this.modules?.metadataCache.getMetadataCacheDiskRevision(this.state?.agentDir);
     if (revision === this.lastDiskRevision) {
       return;
     }
@@ -538,7 +579,10 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private async shutdown(event?: SessionShutdownEvent, ctx?: ExtensionContext): Promise<void> {
-    this.startGeneration += 1;
+    const shutdownGeneration = ++this.startGeneration;
+    this.disposed = true;
+    this.releaseClaim?.();
+    this.releaseClaim = undefined;
     const { state, owner, oauthRuntime, sessionManager } = this;
     try {
       const needsCleanup =
@@ -562,7 +606,9 @@ export class McpHostRuntime implements McpAdapterHost {
         publishMcpStatusShutdown(this.pi.events);
       }
     } finally {
-      logger.setUiHost(this, null);
+      if (shutdownGeneration === this.startGeneration) {
+        logger.setUiHost(this, null);
+      }
     }
   }
 
@@ -578,13 +624,14 @@ export class McpHostRuntime implements McpAdapterHost {
 
   async syncWorkingDirectory(ctx: ExtensionContext): Promise<ExtensionContext> {
     const resolvedCtx = this.resolveContextCwd(ctx);
+    const generation = this.startGeneration;
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
     }
     if (this.runtimeCwd !== undefined && this.services) {
       await this.services.reconcile.enqueue(async () => {
         if (this.needsWorkingDirectoryReconcile(resolvedCtx)) {
-          await this.reconcileLiveSession(resolvedCtx, resolvedCtx.cwd !== this.runtimeCwd);
+          await this.reconcileLiveSession(resolvedCtx, generation);
         }
       });
     }
@@ -593,6 +640,7 @@ export class McpHostRuntime implements McpAdapterHost {
 
   private async handleMcpServersChange(ctx: ExtensionContext): Promise<void> {
     const resolvedCtx = this.resolveContextCwd(ctx);
+    const generation = this.startGeneration;
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
     }
@@ -603,9 +651,7 @@ export class McpHostRuntime implements McpAdapterHost {
     if (!reconcile) {
       return;
     }
-    await reconcile.enqueue(() =>
-      this.reconcileLiveSession(resolvedCtx, resolvedCtx.cwd !== this.runtimeCwd),
-    );
+    await reconcile.enqueue(() => this.reconcileLiveSession(resolvedCtx, generation));
   }
 
   private snapshotRuntime() {
@@ -621,13 +667,21 @@ export class McpHostRuntime implements McpAdapterHost {
     };
   }
 
-  private async reconcileLiveSession(ctx: ExtensionContext, cwdChanged: boolean): Promise<void> {
+  private async reconcileLiveSession(ctx: ExtensionContext, generation: number): Promise<void> {
     const { services } = await this.ensureModulesAndServices();
+    if (generation !== this.startGeneration) {
+      return;
+    }
     await services.reconcileSession({
       ctx,
-      cwdChanged,
+      cwdChanged: ctx.cwd !== this.runtimeCwd,
       getSnapshot: () => this.snapshotRuntime(),
       commit: (next) => {
+        services.serversPrompt.clearReconfigured(
+          this.config,
+          next.config,
+          next.result.reconfiguredServers,
+        );
         this.applyBootstrapPatch({
           runtimeCwd: next.runtimeCwd,
           config: next.config,
@@ -675,6 +729,7 @@ export class McpHostRuntime implements McpAdapterHost {
             : definition;
         },
         applySurface: (nextConfig, state) => {
+          services.serversPrompt.clearReconfigured(this.config, nextConfig);
           this.config = nextConfig;
           services.serversPrompt.resetFrozen(false);
           this.refreshToggleSurface(state);

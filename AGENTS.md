@@ -2,7 +2,7 @@
 
 ## Overview
 
-`@fitchmultz/pi-mcp-adapter` ships a compiled extension (`dist/index.js`), SDK exports and `fitch-mcp-adapter init` (`cli.js`). Install with `pi install npm:@fitchmultz/pi-mcp-adapter` or from Git. Official Pi and Fitch Pi 1.9.0+ own tool discovery and codemode. Load one adapter per host.
+`@fitchmultz/pi-mcp-adapter` ships a compiled extension (`dist/index.js`), SDK exports (`dist/public-runtime.js`, `dist/public-types.js`, `dist/durable.js`), a Pi Roam Chord plugin (`roam/`, id `fitchmultz.mcpadapter`), and `fitch-mcp-adapter init` (`cli.js`). Install with `pi install npm:@fitchmultz/pi-mcp-adapter` or from Git. Official Pi and Fitch Pi 1.9.0+ own tool discovery and codemode. Load one adapter per host.
 
 macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is supported on a best-effort basis and is not tested in CI. If you encounter a Windows issue, please [file an issue](https://github.com/fitchmultz/pi-mcp-adapter/issues) or open a PR.
 
@@ -13,6 +13,7 @@ macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is suppo
 - Discovery: `config-*.ts` handles source discovery, trust, precedence, validation and writes. `metadata-cache.ts` stores catalogs independently of live connections. `host-tools.ts`, `tool-registrar.ts` and `direct-tools.ts` expose typed tools; `host-gateway.ts:executeGateway` handles `mcp` actions defined in `gateway-arguments.ts`.
 - Connection: `server-manager.ts:McpServerManager` coordinates per-server lifecycle, factories and callbacks. Follow `server-connection.ts` and `connection-*.ts` for handshake, transport, subscriptions and disposal. `session-recovery.ts` handles recovery; `mcp-auth*.ts` and `mcp-oauth-*.ts` handle credentials and authorization.
 - Calls: inspect `proxy-*.ts`, `tool-approval.ts` and `mcp-output-*.ts` for dispatch, confirmation and saved results. `resource-tools.ts`, `prompts.ts` and `mcp-skills*.ts` expose server resources, commands and verified skills. `ui-*.ts` and `host-browser-*.ts` serve MCP Apps and track messages.
+- Durable & Roam: `durable.ts` (`createDurableMcpAdapter`) exposes the standalone Pi-free `@fitchmultz/pi-mcp-adapter/durable` adapter (`durable-runtime.ts`, `durable-tools.ts`, `durable-prompt.ts`, `durable-types.ts`) for `@earendil-works/pi-durable`. `roam/` packages the Pi Roam Chord plugin (`roam/worker.ts`, `roam/server.ts`, `roam/transport-bridge.ts`, `roam/coexistence.ts`, `roam/status-worker.ts`, `roam/web.tsx`, `roam/status-pane.tsx`, `roam/tool-cards.ts`).
 
 ## Documentation map
 
