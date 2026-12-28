@@ -13,8 +13,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { buildFacet, discoverPlugins } from "@earendil-works/chord/plugins";
 import {
   BACKGROUND_CONTEXT as context,
   constant,
@@ -70,23 +71,111 @@ afterAll(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-it("passes Pi Roam's plugin check in the published layout", async () => {
-  const { stdout } = await promisify(execFile)(process.execPath, [
-    resolve("node_modules/@earendil-works/pi-roam/dist/pi-roam.js"),
-    "plugin",
-    "check",
-    pkg,
-    "--json",
-  ]);
-  const findings: unknown = JSON.parse(stdout);
-  // The dual-host package doesn't ship a standalone Roam project tsconfig.
-  const advisory = {
-    level: "warning",
-    path: "tsconfig.json",
-    text: "missing: extend \"@earendil-works/pi-roam/tsconfig.plugin.json\": Pi Roam's compiler options, which other plugins' contracts are checked with",
-  };
-  expect([[], [advisory]]).toContainEqual(findings);
+function supportsPiRoamCli(nodeVersion: string): boolean {
+  const [major = 0, minor = 0, patch = 0] = nodeVersion.split(".").map(Number);
+  if (major !== 26) {
+    return major > 26;
+  }
+  if (minor !== 15) {
+    return minor > 15;
+  }
+  return patch >= 1;
+}
+
+it("discovers and builds all Pi Roam plugin facets in the published layout", async () => {
+  const { plugins, problems } = await discoverPlugins(
+    [directory],
+    { kinds: ["server", "worker", "web"] },
+    context,
+  );
+  expect(problems).toEqual([]);
+  const found = plugins.find(({ dir }) => basename(dir) === "roam");
+  assert(found !== undefined, "Expected discovered fitchmultz.mcpadapter plugin");
+  const api = { name: "@earendil-works/pi-roam", versions: ["v1"] };
+  const server = await buildFacet(
+    found,
+    "server",
+    {
+      platform: "node",
+      plugins,
+      api,
+      hostPackages: [
+        "@earendil-works/pi-roam/v1",
+        "@earendil-works/pi-roam/v1/server",
+        "@earendil-works/pi-roam/v1/server/auth",
+      ],
+    },
+    context,
+  );
+  assert(
+    server.kind === "script",
+    server.kind === "failed" ? `server: ${server.errors.join("\n")}` : "Expected server script",
+  );
+  const worker = await buildFacet(
+    found,
+    "worker",
+    {
+      platform: "node",
+      plugins,
+      api,
+      hostPackages: [
+        "@earendil-works/pi-roam/v1",
+        "@earendil-works/pi-roam/v1/worker",
+        "@earendil-works/pi-roam/v1/worker/environments",
+        "@earendil-works/pi-roam/v1/worker/harness",
+      ],
+    },
+    context,
+  );
+  assert(
+    worker.kind === "script",
+    worker.kind === "failed" ? `worker: ${worker.errors.join("\n")}` : "Expected worker script",
+  );
+  const web = await buildFacet(
+    found,
+    "web",
+    {
+      platform: "browser",
+      plugins,
+      api,
+      hostPackages: [
+        "@earendil-works/pi-roam/v1",
+        "@earendil-works/pi-roam/v1/web",
+        "@earendil-works/pi-roam/v1/web/transcript",
+        "react",
+        "react/jsx-runtime",
+        "@earendil-works/elanor-react",
+      ],
+    },
+    context,
+  );
+  assert(
+    web.kind === "script",
+    web.kind === "failed" ? `web: ${web.errors.join("\n")}` : "Expected web script",
+  );
 });
+
+// `@earendil-works/pi-roam/dist/pi-roam.js` enforces Node >= 26.15.1 via `minimum-node.js`.
+it.skipIf(!supportsPiRoamCli(process.versions.node))(
+  "passes Pi Roam's plugin check in the published layout",
+  async () => {
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      resolve("node_modules/@earendil-works/pi-roam/dist/pi-roam.js"),
+      "plugin",
+      "check",
+      pkg,
+      "--json",
+    ]);
+    const findings: unknown = JSON.parse(stdout);
+    // The dual-host package doesn't ship a standalone Roam project tsconfig.
+    const advisory = {
+      level: "warning",
+      path: "tsconfig.json",
+      text: "missing: extend \"@earendil-works/pi-roam/tsconfig.plugin.json\": Pi Roam's compiler options, which other plugins' contracts are checked with",
+    };
+    expect([[], [advisory]]).toContainEqual(findings);
+  },
+);
 
 const project = "/project/.pi/mcp.json";
 const machine = "/home/user/.config/pi/mcp.json";

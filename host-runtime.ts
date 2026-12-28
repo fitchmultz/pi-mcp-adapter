@@ -276,9 +276,6 @@ export class McpHostRuntime implements McpAdapterHost {
           this.oauthRuntime !== null &&
             this.modules?.init?.hasAnyPendingAuth(this.oauthRuntime) === true,
         ) ?? [];
-      if (this.bootstrapPromise !== null || this.initPromise !== null) {
-        blockers.push("MCP initialization is in progress");
-      }
       // One save can span module loading and cached-to-live activation.
       // Keep its pending publications with the host for that entire interval.
       if (!event.signal.aborted) {
