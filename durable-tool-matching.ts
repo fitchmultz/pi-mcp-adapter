@@ -66,7 +66,7 @@ export function collectGatewayToolMatches(
   globalToolPrefix: ToolPrefix | undefined,
   toolName: string,
   serverFilter: string | undefined,
-): DurableGatewayToolMatch[] {
+): { readonly exactRegistered: boolean; readonly matches: DurableGatewayToolMatch[] } {
   const raw: DurableGatewayToolMatch[] = [];
   const qualified: DurableGatewayToolMatch[] = [];
   for (const { view, tools } of namedServerTools(views, globalToolPrefix)) {
@@ -75,7 +75,7 @@ export function collectGatewayToolMatches(
     }
     for (const { tool, registeredName } of tools) {
       if (registeredName === toolName) {
-        return [{ view, tool }];
+        return { exactRegistered: true, matches: [{ view, tool }] };
       }
       if (tool.name === toolName) {
         raw.push({ view, tool });
@@ -87,7 +87,7 @@ export function collectGatewayToolMatches(
       }
     }
   }
-  return raw.length > 0 ? raw : qualified;
+  return { exactRegistered: false, matches: raw.length > 0 ? raw : qualified };
 }
 
 export function ambiguousToolResult(
@@ -109,7 +109,11 @@ export async function resolveGatewayToolMatches(
   toolName: string,
 ): Promise<readonly DurableGatewayToolMatch[]> {
   let views = await host.getScopedCatalogViews(target.api.env, target.context, signal);
-  let matches = collectGatewayToolMatches(views, host.globalToolPrefix, toolName, undefined);
+  const initial = collectGatewayToolMatches(views, host.globalToolPrefix, toolName, undefined);
+  if (initial.exactRegistered) {
+    return initial.matches;
+  }
+  let matches = initial.matches;
   let emptyViews: readonly DurableServerCatalogView[] = [];
   if (matches.length > 0) {
     emptyViews = views.filter((view) => view.connected !== true && view.tools.length === 0);
@@ -129,7 +133,7 @@ export async function resolveGatewayToolMatches(
     await host.ensureToolsDiscovered(undefined, target.api.env, target.context, signal);
   }
   views = await host.getScopedCatalogViews(target.api.env, target.context, signal);
-  matches = collectGatewayToolMatches(views, host.globalToolPrefix, toolName, undefined);
+  matches = collectGatewayToolMatches(views, host.globalToolPrefix, toolName, undefined).matches;
   return matches;
 }
 

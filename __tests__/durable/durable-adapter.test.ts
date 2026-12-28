@@ -603,6 +603,71 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     ]);
   });
 
+  it("resolves exact registered gateway tool names without connecting unrelated lazy servers", async () => {
+    let coldConnects = 0;
+    const tools = [
+      { name: "whoami", inputSchema: { type: "object" } },
+      { name: "mcp__work__whoami", inputSchema: { type: "object" } },
+    ];
+    const work = await startHttpMcpServer({
+      serverLabel: "work",
+      tools,
+    });
+    const cold = await startHttpMcpServer({
+      serverLabel: "cold",
+      tools,
+      onInitialize: () => {
+        coldConnects += 1;
+        return Promise.resolve();
+      },
+    });
+    const adapter = trackAdapter({
+      config: {
+        mcpServers: {
+          work: { url: work.url, auth: false, lifecycle: "eager" },
+          cold: { url: cold.url, auth: false, lifecycle: "lazy" },
+        },
+      },
+    });
+    await adapter.start();
+    const gateway = findTool(adapter.extension, "mcp");
+    const named = { action: "describe", tool: "mcp__work__whoami" };
+    const described = await gateway.execute(named, makeToolApi(), {});
+    expect(asObjectRecord(described.details)).toMatchObject({
+      mode: "describe",
+      server: "work",
+      name: "whoami",
+    });
+    const called = await gateway.execute(
+      { action: "call", tool: "mcp__work__whoami", args: {} },
+      makeToolApi(),
+      {},
+    );
+    expect(called.isError).not.toBe(true);
+    expect(called.structuredOutput).toEqual({ label: "work", account: "none" });
+    expect(coldConnects).toBe(0);
+
+    const ambiguous = await gateway.execute(
+      { action: "describe", tool: "whoami" },
+      makeToolApi(),
+      {},
+    );
+    expect(ambiguous.isError).toBe(true);
+    expect(asObjectRecord(ambiguous.details)).toMatchObject({
+      error: "ambiguous_tool",
+      tool: "whoami",
+      servers: ["cold", "work"],
+    });
+    expect(coldConnects).toBe(1);
+
+    const afterDiscovery = await gateway.execute(named, makeToolApi(), {});
+    expect(asObjectRecord(afterDiscovery.details)).toMatchObject({
+      mode: "describe",
+      server: "work",
+      name: "whoami",
+    });
+  });
+
   it("keeps colliding namespaces stable across opposite config and lazy discovery orders", async () => {
     const { url } = await startHttpMcpServer({ serverLabel: "api" });
     const run = async (names: string[]) => {

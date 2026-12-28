@@ -562,7 +562,12 @@ async function handleGatewayCall(
       return connected;
     }
     const views = await host.getScopedCatalogViews(target.api.env, target.context, signal);
-    const matches = collectGatewayToolMatches(views, host.globalToolPrefix, toolName, serverName);
+    const { matches } = collectGatewayToolMatches(
+      views,
+      host.globalToolPrefix,
+      toolName,
+      serverName,
+    );
     if (matches.length > 1) {
       return ambiguousToolResult(toolName, matches);
     }
@@ -743,7 +748,12 @@ export async function dispatchDurableGatewayAction(
     if (serverOpt !== undefined) {
       await host.ensureToolsDiscovered(serverOpt, target.api.env, target.context, signal);
       const views = await host.getScopedCatalogViews(target.api.env, target.context, signal);
-      matches = collectGatewayToolMatches(views, host.globalToolPrefix, toolName, serverOpt);
+      matches = collectGatewayToolMatches(
+        views,
+        host.globalToolPrefix,
+        toolName,
+        serverOpt,
+      ).matches;
     } else {
       matches = await resolveGatewayToolMatches(host, target, signal, toolName);
     }
