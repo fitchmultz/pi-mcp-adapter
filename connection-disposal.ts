@@ -92,6 +92,7 @@ export class ConnectionDisposal {
     connection: ServerConnection,
     retired: Set<ServerConnection>,
   ): Promise<void> {
+    connection.cancelBackgroundOperations?.();
     await drainClientOperations(connection.client, "retire");
     await this.dispose(connection);
     retired.delete(connection);

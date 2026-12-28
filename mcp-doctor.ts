@@ -17,6 +17,7 @@ import {
 import { isServerDisabled, type McpConfigValidationError, type ServerEntry } from "./types.ts";
 import {
   getMissingEnvVars,
+  hasServerUrl,
   interpolateSecretExpression,
   isCommandSecret,
   resolveBearerToken,
@@ -83,7 +84,9 @@ async function formatCredentialHealthLine(name: string, entry: ServerEntry): Pro
     return formatBearerCredentialStatus(displayName, entry);
   }
   if (authEligibility(entry) !== "eligible") {
-    const authorizationHeader = inspectAuthorizationHeader(entry.headers);
+    const authorizationHeader = hasServerUrl(entry)
+      ? inspectAuthorizationHeader(entry.headers)
+      : { kind: "absent" as const };
     if (authorizationHeader.kind === "configured") {
       return `  • ${displayName}: explicit Authorization header configured`;
     }

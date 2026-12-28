@@ -27,6 +27,7 @@ import { lazyConnect } from "../init-status.ts";
 import { computeServerHash, saveMetadataCache, serializeTools } from "../metadata-cache.ts";
 import { catalogAuthHash } from "../catalog-auth.ts";
 import { disambiguateToolName, formatToolName } from "../tool-names.ts";
+import type { ServerEntry } from "../config-types.ts";
 import { createLifecycleHost, requireValue } from "./fixtures/extension-lifecycle.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 
@@ -1370,7 +1371,14 @@ describe("Pi host parity (MCP-212)", () => {
     },
   );
 
-  it.each([
+  it.each<{
+    scenario: string;
+    toolsByServer: Record<string, string[]>;
+    omitted: string;
+    exposesGateway: boolean;
+    definition?: ServerEntry;
+    activePin?: string;
+  }>([
     {
       scenario: "frozen active pin",
       toolsByServer: { docs: ["pin", "read"] },
@@ -1383,12 +1391,44 @@ describe("Pi host parity (MCP-212)", () => {
       omitted: "missing",
       exposesGateway: true,
     },
+    {
+      scenario: "directTools array with a deferred override and all effective pins registered",
+      definition: {
+        url: "https://example.invalid/mcp",
+        directTools: ["pin", "read"],
+        toolExposure: { pin: "deferred" },
+      },
+      toolsByServer: { docs: ["read"] },
+      omitted: "docs",
+      exposesGateway: false,
+      activePin: disambiguateToolName("read", "docs\0read"),
+    },
+    {
+      scenario: "directTools array with a missing explicit direct override",
+      definition: {
+        url: "https://example.invalid/mcp",
+        directTools: ["pin"],
+        toolExposure: { other: "direct" },
+      },
+      toolsByServer: { docs: ["pin"] },
+      omitted: "docs",
+      exposesGateway: true,
+    },
   ])(
     "keeps the gateway hidden only when a missing configured pin is registered ($scenario)",
-    async ({ toolsByServer, omitted, exposesGateway }) => {
+    async ({
+      toolsByServer,
+      omitted,
+      exposesGateway,
+      definition: configuredDefinition,
+      activePin = "pin",
+    }) => {
       createWorkspace();
       const fixture = await createTestExtensionContext("builtin");
-      const definition = { url: "https://example.invalid/mcp", directTools: ["pin"] };
+      const definition = configuredDefinition ?? {
+        url: "https://example.invalid/mcp",
+        directTools: ["pin"],
+      };
       const servers = Object.keys(toolsByServer);
       const runtime = new McpHostRuntime(fixture.api, {
         config: {
@@ -1422,13 +1462,13 @@ describe("Pi host parity (MCP-212)", () => {
       try {
         await fixture.runner.emit({ type: "session_start", reason: "startup" });
         expect(runtime.directToolsFrozen).toBe(true);
-        expect(fixture.api.getActiveTools()).toContain("pin");
+        expect(fixture.api.getActiveTools()).toContain(activePin);
         expect(fixture.api.getActiveTools()).not.toContain("mcp");
         await runtime.getToolState();
         const state = requireValue(runtime.state);
         state.toolMetadata.set(omitted, []);
         await requireValue(state.onToolMetadataUpdated)(omitted, "tools-list-changed");
-        expect(fixture.api.getActiveTools()).toContain("pin");
+        expect(fixture.api.getActiveTools()).toContain(activePin);
         expect(fixture.api.getActiveTools().includes("mcp")).toBe(exposesGateway);
         expect(fixture.runner.getToolDefinition("mcp")?.exposure).toBe(
           exposesGateway ? undefined : "hidden",

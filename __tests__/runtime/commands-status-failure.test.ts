@@ -306,6 +306,14 @@ describe("MCP status failure reasons", () => {
               url: "https://bare-bearer-header.example.test/mcp",
               headers: { Authorization: "Bearer ${PI_MCP_DOCTOR_EMPTY_TOKEN}" },
             },
+            stdioHeader: {
+              command: "node",
+              headers: { Authorization: "Bearer ${PI_MCP_DOCTOR_MISSING_TOKEN}" },
+            },
+            socketHeader: {
+              socket: "/tmp/pi-mcp-doctor.sock",
+              headers: { Authorization: "Bearer ${PI_MCP_DOCTOR_MISSING_TOKEN}" },
+            },
           },
         },
       });
@@ -330,6 +338,10 @@ describe("MCP status failure reasons", () => {
       );
       expect(output).toContain("commandHeader: explicit Authorization header configured");
       expect(output).toContain("bareBearerHeader: non-OAuth");
+      expect(output).toContain("stdioHeader: non-OAuth");
+      expect(output).toContain("socketHeader: non-OAuth");
+      expect(output).not.toContain("stdioHeader: explicit Authorization header");
+      expect(output).not.toContain("socketHeader: explicit Authorization header");
       expect(output).not.toContain("secret-");
     } finally {
       if (previous !== undefined) {

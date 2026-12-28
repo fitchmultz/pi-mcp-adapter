@@ -1,6 +1,10 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { createDirectToolExecutor, directToolSelection } from "./direct-tools.ts";
+import {
+  createDirectToolExecutor,
+  directToolSelection,
+  resolveDirectToolExposure,
+} from "./direct-tools.ts";
 import {
   isServerCacheUsable,
   isServerCacheValid,
@@ -22,7 +26,6 @@ import {
 } from "./types.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
 import { isMcpToolDemoted } from "./mcp-tool-demotion.ts";
-import { resolveToolExposure } from "./tool-names.ts";
 import { normalizeDirectToolInputSchema } from "./utils.ts";
 import { mcpCodemodeSummary } from "./mcp-servers-prompt.ts";
 
@@ -81,26 +84,6 @@ function serverMetadata(
   return { tools: live, allowPins };
 }
 
-function resolveCatalogToolExposure(
-  originalName: string,
-  selection: true | string[] | false,
-  definition: ServerEntry,
-  envActive: boolean,
-): "pinned" | UnpinnedToolExposure {
-  const configured = envActive
-    ? undefined
-    : resolveToolExposure(originalName, definition.toolExposure);
-  if (configured === "direct") {
-    return "pinned";
-  }
-  if (configured === "codemode" || configured === "deferred") {
-    return configured;
-  }
-  const pinned =
-    selection === true || (Array.isArray(selection) && selection.includes(originalName));
-  return pinned ? "pinned" : "deferred";
-}
-
 function trimmedDescription(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed !== undefined && trimmed !== "" ? trimmed : undefined;
@@ -122,7 +105,7 @@ function collectServerCatalog(input: {
     if (tool.resourceUri !== undefined && tool.resourceUri !== "") {
       continue;
     }
-    let exposure: CatalogTool["exposure"] = resolveCatalogToolExposure(
+    let exposure: CatalogTool["exposure"] = resolveDirectToolExposure(
       tool.originalName,
       selection,
       definition,

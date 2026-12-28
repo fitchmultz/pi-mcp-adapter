@@ -1,4 +1,4 @@
-import type { ServerEntry } from "./config-types.ts";
+import type { McpConfig, ServerEntry } from "./config-types.ts";
 import { copyNativeOAuthCallbackUrl, getNativeOAuthCallbackUrl } from "./config-native-pi-oauth.ts";
 
 export function authBindingFingerprint(definition: ServerEntry): Record<string, unknown> {
@@ -49,4 +49,15 @@ export function setGlobalServerDefinition(entry: ServerEntry, global: boolean): 
 export function copyServerDefinitionScope(target: ServerEntry, source: ServerEntry): ServerEntry {
   copyNativeOAuthCallbackUrl(target.oauth, source.oauth);
   return setGlobalServerDefinition(target, isGlobalServerDefinition(source));
+}
+
+export function cloneMcpConfig(config: McpConfig): McpConfig {
+  const clone = structuredClone(config);
+  for (const [name, definition] of Object.entries(clone.mcpServers)) {
+    const source = config.mcpServers[name];
+    if (source !== undefined) {
+      copyServerDefinitionScope(definition, source);
+    }
+  }
+  return clone;
 }

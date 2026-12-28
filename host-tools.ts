@@ -5,12 +5,13 @@ import {
   type McpAdapterHost,
   type HostToolExecute,
 } from "./host-contract.ts";
-import { parseEnvDirectToolOverride, type McpConfig } from "./types.ts";
+import { parseEnvDirectToolOverride, type McpConfig, type ServerEntry } from "./types.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
 import {
   buildProxyDescription,
   directToolSelection,
   getMissingConfiguredDirectToolServers,
+  resolveDirectToolExposure,
 } from "./direct-tools.ts";
 import {
   isServerCacheUsable,
@@ -38,6 +39,37 @@ async function executeGateway(
   const ctx = withResolvedExecutionCwd(pi, rawCtx);
   const gateway = await abortable(import("./host-gateway.ts"), signal);
   return gateway.executeGateway(pi, host, options, [id, params, signal, onUpdate, ctx]);
+}
+
+function configuredDirectPins(
+  selection: ReturnType<typeof directToolSelection>,
+  definition: Pick<ServerEntry, "toolExposure">,
+  envActive: boolean,
+): { pins: ReadonlySet<string>; wildcardDirect: boolean } {
+  const pins = new Set<string>();
+  if (Array.isArray(selection)) {
+    for (const tool of selection) {
+      if (resolveDirectToolExposure(tool, selection, definition, envActive) === "pinned") {
+        pins.add(tool);
+      }
+    }
+  }
+  let wildcardDirect = false;
+  if (!envActive) {
+    for (const [pattern, exposure] of Object.entries(definition.toolExposure ?? {})) {
+      if (exposure !== "direct") {
+        continue;
+      }
+      if (pattern.includes("*")) {
+        wildcardDirect = true;
+      } else if (
+        resolveDirectToolExposure(pattern, selection, definition, envActive) === "pinned"
+      ) {
+        pins.add(pattern);
+      }
+    }
+  }
+  return { pins, wildcardDirect };
 }
 
 export class McpHostTools {
@@ -156,25 +188,21 @@ export class McpHostTools {
     if (registered === undefined || registered.size === 0) {
       return false;
     }
-    const selection = directToolSelection(
-      config,
-      server,
-      this.envRaw === "__none__" ? undefined : this.envDirectToolOverride,
-    );
-    if (selection === true) {
+    const definition = config.mcpServers[server];
+    if (!definition) {
+      return false;
+    }
+    const envOverride = this.envRaw === "__none__" ? undefined : this.envDirectToolOverride;
+    const envActive = envOverride !== undefined;
+    const selection = directToolSelection(config, server, envOverride);
+    const { pins, wildcardDirect } = configuredDirectPins(selection, definition, envActive);
+    if (![...pins].every((tool) => registered.has(tool))) {
+      return false;
+    }
+    if (selection === true || Array.isArray(selection) || wildcardDirect) {
       return true;
     }
-    if (Array.isArray(selection)) {
-      return selection.every((tool) => registered.has(tool));
-    }
-    const exposure = config.mcpServers[server]?.toolExposure;
-    return (
-      exposure !== undefined &&
-      Object.entries(exposure).every(
-        ([pattern, value]) =>
-          value !== "direct" || pattern.includes("*") || registered.has(pattern),
-      )
-    );
+    return !envActive && definition.toolExposure !== undefined;
   }
 
   private hasPinnedResources(config: McpConfig, cache: MetadataCache | null): boolean {

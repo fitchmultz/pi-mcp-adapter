@@ -1670,6 +1670,28 @@ describe("mcpAdapter session lifecycle", () => {
     }
   });
 
+  it("returns the stored initialization failure from a gateway waiting for initialization", async () => {
+    const initialization = Promise.withResolvers<McpExtensionState>();
+    mocks.initializeMcp.mockReturnValue(initialization.promise);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {
+      // The assertion below owns the expected initialization diagnostic.
+    });
+    try {
+      const { createMcpAdapter } = await import("../index.ts");
+      const { api, handlers, tool: registeredTool } = await createPi();
+      createMcpAdapter()(api);
+      await handlers.get("session_start")({}, {});
+      const call = registeredTool("mcp").execute("init-wait", { action: "status" });
+      await nextTurn();
+      initialization.reject(new Error("init boom"));
+      const result = await call;
+      expect(result.isError).toBe(true);
+      expect(result.details).toMatchObject({ error: "init_failed", message: "init boom" });
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it("logs initialization errors when updateStatusBar throws", async () => {
     const state = createState();
     mocks.initializeMcp.mockResolvedValue(state);

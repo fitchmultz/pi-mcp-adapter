@@ -44,6 +44,7 @@ import {
 } from "./tool-result-renderer.ts";
 import { parseEnvDirectToolOverride, type McpConfig } from "./types.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
+import { cloneMcpConfig } from "./config-server-scope.ts";
 
 interface SessionBootstrap {
   ctx: ExtensionContext;
@@ -114,10 +115,10 @@ export class McpHostRuntime implements McpAdapterHost {
   constructor(pi: ExtensionAPI, options: McpAdapterOptions) {
     this.pi = pi;
     this.options = options;
-    this.sessionConfig = options.config !== undefined ? structuredClone(options.config) : undefined;
+    this.sessionConfig = options.config !== undefined ? cloneMcpConfig(options.config) : undefined;
     this.programmaticConfig = this.sessionConfig !== undefined;
     this.config =
-      this.sessionConfig !== undefined ? structuredClone(this.sessionConfig) : { mcpServers: {} };
+      this.sessionConfig !== undefined ? cloneMcpConfig(this.sessionConfig) : { mcpServers: {} };
   }
 
   private claimHost(sessionManager?: ExtensionContext["sessionManager"]): boolean {

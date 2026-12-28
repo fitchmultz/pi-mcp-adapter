@@ -44,7 +44,8 @@ import {
   getPiGlobalWriteTarget,
   isProjectConfigSource,
 } from "./config-paths.ts";
-import { copyServerDefinitionScope, setGlobalServerDefinition } from "./config-server-scope.ts";
+import { cloneMcpConfig, setGlobalServerDefinition } from "./config-server-scope.ts";
+export { cloneMcpConfig };
 import type {
   HostConfigDiscovery,
   ImportKind,
@@ -153,17 +154,6 @@ function partitionConfigSources(input: {
     }
   }
   return { allSources, filteredSources, excludedReasons };
-}
-
-export function cloneMcpConfig(config: McpConfig): McpConfig {
-  const clone = structuredClone(config);
-  for (const [name, definition] of Object.entries(clone.mcpServers)) {
-    const source = config.mcpServers[name];
-    if (source !== undefined) {
-      copyServerDefinitionScope(definition, source);
-    }
-  }
-  return clone;
 }
 
 function resolveHostConfigDiscovery(

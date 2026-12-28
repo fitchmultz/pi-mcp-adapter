@@ -9,7 +9,18 @@ import {
 import { translateRegisteredMcpServers } from "./config-native-pi.ts";
 import { isBuiltinMcpActive } from "./host-contract.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
-import type { McpConfig } from "./types.ts";
+import type { McpConfig, ServerEntry } from "./types.ts";
+
+function endpointAndOAuthFingerprint(definition: ServerEntry): Record<string, unknown> {
+  return {
+    url: definition.url,
+    command: definition.command,
+    args: definition.args,
+    socket: definition.socket,
+    auth: definition.auth,
+    oauth: definition.oauth,
+  };
+}
 
 function transformHostConfig(
   config: McpConfig,
@@ -19,7 +30,13 @@ function transformHostConfig(
   const transformed = structuredClone(transform(structuredClone(config), ctx));
   for (const [name, definition] of Object.entries(transformed.mcpServers)) {
     const original = config.mcpServers[name];
-    if (original !== undefined && isDeepStrictEqual(original, definition)) {
+    if (
+      original !== undefined &&
+      isDeepStrictEqual(
+        endpointAndOAuthFingerprint(original),
+        endpointAndOAuthFingerprint(definition),
+      )
+    ) {
       copyServerDefinitionScope(definition, original);
     }
   }

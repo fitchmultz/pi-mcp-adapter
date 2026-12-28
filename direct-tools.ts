@@ -9,9 +9,9 @@ import {
   type MetadataCache,
 } from "./metadata-cache.ts";
 export { getMissingConfiguredDirectToolServers };
-import { parseEnvDirectToolOverride } from "./tool-names.ts";
+import { parseEnvDirectToolOverride, resolveToolExposure } from "./tool-names.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
-import type { DirectToolSpec, McpConfig } from "./types.ts";
+import type { DirectToolSpec, McpConfig, ServerEntry } from "./types.ts";
 import { nativeMcpResult } from "./mcp-script-output.ts";
 export { buildProxyDescription } from "./gateway-arguments.ts";
 
@@ -47,6 +47,26 @@ export function directToolSelection(
     return tools ? [...tools] : false;
   }
   return config.mcpServers[serverName]?.directTools ?? config.settings?.directTools ?? false;
+}
+
+export type DirectToolExposure = "pinned" | "deferred" | "codemode";
+
+/** Resolve a tool's effective exposure from explicit overrides and the server/global selection. */
+export function resolveDirectToolExposure(
+  toolName: string,
+  selection: true | string[] | false,
+  definition: Pick<ServerEntry, "toolExposure">,
+  envActive: boolean,
+): DirectToolExposure {
+  const configured = envActive ? undefined : resolveToolExposure(toolName, definition.toolExposure);
+  if (configured === "direct") {
+    return "pinned";
+  }
+  if (configured === "codemode" || configured === "deferred") {
+    return configured;
+  }
+  const pinned = selection === true || (Array.isArray(selection) && selection.includes(toolName));
+  return pinned ? "pinned" : "deferred";
 }
 
 type DirectToolExecute = ToolDefinition<

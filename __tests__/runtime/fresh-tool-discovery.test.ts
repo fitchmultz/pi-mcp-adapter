@@ -10,7 +10,12 @@ import { HostSession } from "../../host-session.ts";
 import { reconcileSessionState } from "../../host-reconcile.ts";
 import * as authStore from "../../mcp-auth.ts";
 import { startAuth } from "../../mcp-auth-flow.ts";
-import { hasPendingAuth, shutdownOAuth } from "../../mcp-oauth-runtime.ts";
+import {
+  createOAuthRuntime,
+  hasPendingAuth,
+  shutdownOAuth,
+  type OAuthExternalCallbackRegistration,
+} from "../../mcp-oauth-runtime.ts";
 import * as proxyAuth from "../../proxy-auth.ts";
 import { clearTokens } from "../../mcp-auth.ts";
 import {
@@ -664,6 +669,60 @@ it("skips a queued eager server changed in place to lazy during reconciliation",
     expect(queued.methods).toEqual([]);
     expect(state.manager.getConnection("queued")).toBeUndefined();
     expect(state.toolMetadata.has("queued")).toBe(false);
+    expect(state.failureMessages.has("queued")).toBe(false);
+  } finally {
+    slow.release();
+    queued.release();
+    await startup.completion.catch(() => undefined);
+  }
+});
+
+it("discovers a queued eager server changed to lazy while enabling direct pins", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire();
+  const queued = await fixture.wire();
+  slow.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`slow${index}`] = { ...slow.definition, lifecycle: "eager" };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "eager" };
+  const state = fixture.state({ config: { mcpServers }, metadataCacheEnabled: false });
+  const startup = connectStartupServers(state, Object.entries(mcpServers), {
+    runtime: state.owner.signal,
+    initial: undefined,
+    isCurrent: state.owner.isActive,
+  });
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    expect(queued.methods).toEqual([]);
+    const nextQueued = { ...queued.definition, lifecycle: "lazy" as const, directTools: true };
+    const nextConfig: McpConfig = {
+      mcpServers: { ...mcpServers, queued: nextQueued },
+      settings: {},
+    };
+    await reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig,
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    slow.release();
+    queued.release();
+    await startup.completion;
+    expect(queued.methods.filter((method) => method === "tools/list")).toHaveLength(1);
+    expect(state.toolMetadata.get("queued")?.[0]?.originalName).toBe("echo");
+    expect(state.manager.getConnection("queued")?.definition).toEqual(nextQueued);
     expect(state.failureMessages.has("queued")).toBe(false);
   } finally {
     slow.release();
@@ -1676,6 +1735,71 @@ it.each(["policy", "url", "oauth", "removed"] as const)(
       onSurfaceChanged: vi.fn<() => void>(),
     });
     expect(hasPendingAuth(name, state.oauthRuntime)).toBe(change === "policy");
+  },
+);
+
+it.each(["removed", "rebound"] as const)(
+  "cancels a pending OAuth start before clearing its flow during reconciliation: %s",
+  async (change) => {
+    const fixture = await createActivationFixture();
+    const wire = await fixture.wire({ oauth: true });
+    const name = `starting-${crypto.randomUUID()}`;
+    const definition = { ...wire.definition };
+    const registration = Promise.withResolvers<OAuthExternalCallbackRegistration>();
+    const registerStarted = Promise.withResolvers<undefined>();
+    const dispose = vi.fn<() => void>();
+    const oauthRuntime = createOAuthRuntime({
+      externalCallback: {
+        register: () => {
+          registerStarted.resolve(undefined);
+          return registration.promise;
+        },
+      },
+    });
+    const state = fixture.state({
+      config: { mcpServers: { [name]: definition }, settings: {} },
+      oauthRuntime,
+      metadataCacheEnabled: false,
+    });
+    cleanups.push(async () => {
+      await shutdownOAuth(oauthRuntime);
+      await fixture.dispose();
+    });
+    const start = startAuth(name, wire.url, definition, { runtime: oauthRuntime }).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    try {
+      await registerStarted.promise;
+      const nextServers =
+        change === "removed" ? {} : { [name]: { ...definition, url: `${wire.url}/changed` } };
+      await reconcileSessionState({
+        state,
+        ctx: fixture.context,
+        previousConfig: state.config,
+        nextConfig: { mcpServers: nextServers, settings: { elicitation: false } },
+        cwdChanged: false,
+        cwd: fixture.context.cwd,
+        cacheEnabled: false,
+        envRaw: undefined,
+        envDirectToolOverride: undefined,
+        owner: state.owner,
+        onSurfaceChanged: vi.fn<() => void>(),
+      });
+      registration.resolve({
+        redirectUrl: "https://receiver.example/x/pi.auth/callback",
+        waitForCallback: async () => ({}),
+        dispose,
+      });
+      expect(await start).toMatchObject({ ok: false });
+      expect(hasPendingAuth(name, oauthRuntime)).toBe(false);
+    } finally {
+      registration.resolve({
+        redirectUrl: "https://receiver.example/x/pi.auth/callback",
+        waitForCallback: async () => ({}),
+        dispose,
+      });
+    }
   },
 );
 

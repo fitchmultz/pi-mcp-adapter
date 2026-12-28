@@ -14,10 +14,29 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import type { McpConfig } from "../config-types.ts";
 
 function writeJson(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, "utf-8");
+}
+
+function isMcpConfig(value: unknown): value is McpConfig {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "mcpServers" in value &&
+    typeof value.mcpServers === "object" &&
+    value.mcpServers !== null
+  );
+}
+
+function readHostConfig(
+  target: object,
+  property: "sessionConfig" | "config",
+): McpConfig | undefined {
+  const value: unknown = Reflect.get(target, property);
+  return isMcpConfig(value) ? value : undefined;
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 8000): Promise<void> {
@@ -557,6 +576,164 @@ describe("native Pi project .pi/mcp.json support", () => {
       vi.resetModules();
     }
   }, 15_000);
+
+  it("preserves native portless callback provenance across config copies and transforms", async () => {
+    const { project } = createWorkspace();
+    const callbackUrl = "http://127.0.0.1/oauth/callback";
+    writeJson(join(project, ".pi", "mcp.json"), {
+      mcpServers: {
+        portless: {
+          url: "https://mcp.example.com/portless",
+          oauth: { callbackUrl },
+        },
+      },
+    });
+    const { cloneMcpConfig, loadMcpConfig } = await import("../config.ts");
+    const { resolveRawHostConfig } = await import("../host-config-resolve.ts");
+    const { extractOAuthConfig } = await import("../mcp-oauth-discovery.ts");
+    const { createMcpAdapter } = await import("../index.ts");
+    const { McpHostRuntime } = await import("../host-runtime.ts");
+    const { createTestExtensionContext } = await import("./test-extension-context.ts");
+    const loaded = loadMcpConfig(undefined, project);
+    const cloned = cloneMcpConfig(loaded);
+    const clonedDefinition = cloned.mcpServers.portless;
+    if (!clonedDefinition) {
+      throw new Error("missing cloned portless server");
+    }
+    expect(extractOAuthConfig(clonedDefinition).nativeCallbackUrl).toBe(callbackUrl);
+    const host = await createTestExtensionContext();
+    let installed = false;
+    try {
+      const transformed = resolveRawHostConfig({
+        pi: host.api,
+        ctx: host.context,
+        options: {
+          transformConfig: (config) => {
+            const definition = config.mcpServers.portless;
+            if (!definition) {
+              throw new Error("missing portless server");
+            }
+            return {
+              ...config,
+              mcpServers: {
+                ...config.mcpServers,
+                portless: {
+                  ...definition,
+                  description: "Transformed",
+                  headers: { "X-Test": "1" },
+                  directTools: true,
+                  oauth: {
+                    ...(typeof definition.oauth === "object" ? definition.oauth : {}),
+                  },
+                },
+              },
+            };
+          },
+        },
+        sessionConfig: loaded,
+      }).config.mcpServers.portless;
+      if (!transformed) {
+        throw new Error("missing transformed portless server");
+      }
+      expect(extractOAuthConfig(transformed).nativeCallbackUrl).toBe(callbackUrl);
+
+      const rebound = resolveRawHostConfig({
+        pi: host.api,
+        ctx: host.context,
+        options: {
+          transformConfig: (config) => {
+            const definition = config.mcpServers.portless;
+            if (!definition) {
+              throw new Error("missing portless server");
+            }
+            return {
+              ...config,
+              mcpServers: {
+                ...config.mcpServers,
+                portless: {
+                  ...definition,
+                  oauth: {
+                    ...(typeof definition.oauth === "object" ? definition.oauth : {}),
+                    scope: "write",
+                  },
+                },
+              },
+            };
+          },
+        },
+        sessionConfig: loaded,
+      }).config.mcpServers.portless;
+      if (!rebound) {
+        throw new Error("missing rebound portless server");
+      }
+      expect(extractOAuthConfig(rebound).nativeCallbackUrl).toBeUndefined();
+
+      let capturedConfig: McpConfig | undefined;
+      const install = vi.spyOn(McpHostRuntime.prototype, "install").mockImplementation(function (
+        this: unknown,
+      ) {
+        if (typeof this !== "object" || this === null) {
+          throw new Error("missing adapter host instance");
+        }
+        capturedConfig = readHostConfig(this, "sessionConfig");
+      });
+      try {
+        const adapter = createMcpAdapter({ config: loaded });
+        adapter(host.api);
+      } finally {
+        install.mockRestore();
+      }
+      if (!capturedConfig) {
+        throw new Error("missing adapter host config");
+      }
+      const capturedDefinition = capturedConfig.mcpServers.portless;
+      if (!capturedDefinition) {
+        throw new Error("missing captured portless server");
+      }
+      expect(extractOAuthConfig(capturedDefinition).nativeCallbackUrl).toBe(callbackUrl);
+
+      const runtime = new McpHostRuntime(host.api, {
+        config: loaded,
+        transformConfig: (config) => {
+          const definition = config.mcpServers.portless;
+          if (!definition) {
+            throw new Error("missing portless server");
+          }
+          return {
+            ...config,
+            mcpServers: {
+              ...config.mcpServers,
+              portless: {
+                ...definition,
+                description: "Runtime transformed",
+                headers: { "X-Test": "1" },
+                oauth: {
+                  ...(typeof definition.oauth === "object" ? definition.oauth : {}),
+                },
+              },
+            },
+          };
+        },
+      });
+      runtime.install();
+      installed = true;
+      await host.runner.emit({ type: "session_start", reason: "startup" });
+      const finalConfig = readHostConfig(runtime, "config");
+      if (!finalConfig) {
+        throw new Error("missing final runtime config");
+      }
+      const finalDefinition = finalConfig.mcpServers.portless;
+      if (!finalDefinition) {
+        throw new Error("missing final portless server");
+      }
+      expect(extractOAuthConfig(finalDefinition).nativeCallbackUrl).toBe(callbackUrl);
+    } finally {
+      if (installed) {
+        await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+      }
+      await host.dispose();
+    }
+  });
 
   it("skips a legacy adapter-format .pi/mcp.json with top-level adapter keys instead of misinterpreting it", async () => {
     const { project } = createWorkspace();

@@ -34,7 +34,7 @@ import {
 import { publishMcpStatusSnapshot } from "./mcp-status.ts";
 import { verifiedCatalogCache } from "./host-catalog.ts";
 import { loadMetadataCache, type MetadataCache } from "./metadata-cache.ts";
-import { clearPendingAuth } from "./mcp-oauth-runtime.ts";
+import { clearPendingAuth, getRuntimeState } from "./mcp-oauth-runtime.ts";
 import { safeResolveServerUrl } from "./prior-discovery.ts";
 import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpExtensionState } from "./state.ts";
@@ -202,7 +202,7 @@ class SessionReconciler {
       delete this.state.retiringServers;
     }
     for (const transition of transitions) {
-      this.applyTransition(transition, prefixChanged);
+      await this.applyTransition(transition, prefixChanged);
     }
 
     await this.connectPendingServers(connectOutcomes);
@@ -297,17 +297,20 @@ class SessionReconciler {
     );
   }
 
-  private applyTransition(transition: ServerTransition, prefixChanged: boolean): void {
+  private async applyTransition(
+    transition: ServerTransition,
+    prefixChanged: boolean,
+  ): Promise<void> {
     switch (transition.kind) {
       case "remove":
-        this.cleanupRemovedServer(transition.name, true);
+        await this.cleanupRemovedServer(transition.name, true);
         break;
       case "add":
         this.addServer(transition.name, transition.next);
         break;
       case "reconnect": {
         const prev = this.input.previousConfig.mcpServers[transition.name];
-        this.cleanupRemovedServer(
+        await this.cleanupRemovedServer(
           transition.name,
           prev === undefined || authBindingChanged(prev, transition.next),
         );
@@ -343,7 +346,7 @@ class SessionReconciler {
     configureRequests(this.state.manager, ctx, this.state, { clearWhenDisabled: true });
   }
 
-  private cleanupRemovedServer(name: string, cancelPendingOAuth: boolean): void {
+  private async cleanupRemovedServer(name: string, cancelPendingOAuth: boolean): Promise<void> {
     this.state.lifecycle.unregisterServer(name);
     this.clearServerRecords(name);
     this.closeOwnedUiServer(name);
@@ -352,20 +355,34 @@ class SessionReconciler {
     }
     const previous = this.input.previousConfig.mcpServers[name];
     const serverUrl = previous ? safeResolveServerUrl(previous) : undefined;
-    if (serverUrl === undefined) {
+    const starting = getRuntimeState(this.state.oauthRuntime).pendingStarts.get(name);
+    if (starting === undefined && serverUrl === undefined) {
       return;
     }
-    const pending = clearPendingAuth(
-      this.state.oauthRuntime,
-      { serverName: name, serverUrl },
-      undefined,
-      `MCP server "${name}" configuration changed during reconciliation`,
-    ).catch((error: unknown) => {
+    const reason = `MCP server "${name}" configuration changed during reconciliation`;
+    const cleanup = (async () => {
+      if (starting !== undefined) {
+        starting.controller.abort(new Error(reason));
+        await Promise.allSettled([starting.operation]);
+      }
+      if (serverUrl === undefined) {
+        return;
+      }
+      await clearPendingAuth(
+        this.state.oauthRuntime,
+        { serverName: name, serverUrl },
+        undefined,
+        reason,
+      );
+    })();
+    this.input.owner.track(cleanup);
+    try {
+      await cleanup;
+    } catch (error: unknown) {
       logger.warn(
         `MCP: failed to clear pending OAuth flow for ${name}: ${sanitizeTerminalText(error instanceof Error ? error.message : String(error))}`,
       );
-    });
-    this.input.owner.track(pending);
+    }
   }
 
   private addServer(name: string, definition: ServerEntry): void {
@@ -422,6 +439,9 @@ class SessionReconciler {
     const interrupted = this.input.interruptedServers?.get(name);
     if (interrupted !== undefined) {
       return interrupted || this.shouldAutoConnect(name, next);
+    }
+    if (!startsAtBoot(next) && this.missingDirectTools.has(name)) {
+      return true;
     }
     return this.shouldAutoConnect(name, next) && !this.hasAttemptedStartup(prev);
   }
