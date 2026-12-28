@@ -227,7 +227,7 @@ function sameFileEnv(left: ServerEntry["env"], right: unknown): boolean {
 function sameFileTarget(
   definition: ServerEntry,
   raw: Record<string, unknown>,
-  placement: Coexistence,
+  baseCwd: string | undefined,
 ): boolean {
   if (typeof raw.url === "string") {
     return typeof definition.url === "string" && urlOf(definition) === URL.parse(raw.url)?.href;
@@ -240,8 +240,8 @@ function sameFileTarget(
   if (
     args.length !== configuredArgs.length ||
     !args.every((arg, i) => arg === configuredArgs[i]) ||
-    localDirectory(definition.cwd, placement.cwd) !==
-      localDirectory(typeof raw.cwd === "string" ? raw.cwd : undefined, placement.cwd)
+    localDirectory(definition.cwd, baseCwd) !==
+      localDirectory(typeof raw.cwd === "string" ? raw.cwd : undefined, baseCwd)
   ) {
     return false;
   }
@@ -261,6 +261,12 @@ function localDirectory(value: string | undefined, base: string | undefined): st
 
 function normalizedPath(path: string): string {
   return path.replaceAll("\\", "/");
+}
+
+function projectFolderFor(path: string): string {
+  const normalized = normalizedPath(path);
+  const folder = normalized.slice(0, -"/.pi/mcp.json".length);
+  return folder === "" ? "/" : folder;
 }
 
 function sameProjectFile(path: string, cwd: string | undefined): boolean {
@@ -662,9 +668,12 @@ export class Coexistence {
     if (native === undefined || !native.accepted) {
       return true;
     }
+    const isProject = this.#isNativeProjectFile(path);
+    const project = isProject ? native : this.#currentProjectFile();
+    const folder = isProject ? projectFolderFor(path) : this.cwd;
     const key = fileKey(name);
-    const server = this.#nativeKeyServer(key);
-    if (this.#nativeSupplies(name, definition, server)) {
+    const server = this.#nativeKeyServer(key, project);
+    if (this.#nativeSupplies(name, definition, server, folder)) {
       const first = this.#fileNames.get(key);
       if ((first !== undefined && first !== name) || !acceptsFileEntry(name, definition)) {
         return true;
@@ -675,7 +684,7 @@ export class Coexistence {
         delete config.env;
       }
       const machineEntry =
-        sameProjectFile(path, this.cwd) && this.ownership.machineFile
+        isProject && this.ownership.machineFile
           ? this.#machineNativeFile()?.entries.get(name)
           : undefined;
       removeNativeDerivedSettings(config, native.entries.get(name), machineEntry);
@@ -693,15 +702,16 @@ export class Coexistence {
     name: string,
     definition: ServerEntry,
     server: NativeKeyServer | undefined,
+    baseCwd: string | undefined,
   ): boolean {
     return (
       server?.runs === true &&
       server.name === name &&
-      sameFileTarget(definition, server.entry.raw, this)
+      sameFileTarget(definition, server.entry.raw, baseCwd)
     );
   }
 
-  #nativeKeyServer(key: string): NativeKeyServer | undefined {
+  #nativeKeyServer(key: string, project: NativeFile | undefined): NativeKeyServer | undefined {
     const machine = this.ownership.machineFile ? this.#machineNativeFile() : undefined;
     const machineName = machine?.names.get(key);
     if (machineName !== undefined) {
@@ -709,14 +719,12 @@ export class Coexistence {
       if (entry === undefined) {
         return undefined;
       }
-      const project = this.#currentProjectFile();
       const toggle =
         project?.accepted === true
           ? nativeOverrideEnabled(project.entries.get(machineName))
           : undefined;
       return { name: machineName, entry, runs: toggle ?? entry.raw.enabled !== false };
     }
-    const project = this.#currentProjectFile();
     if (project === undefined || !project.accepted) {
       return undefined;
     }
@@ -757,6 +765,16 @@ export class Coexistence {
       const observed = this.#projectFiles.get(normalized);
       if (observed !== undefined) {
         return observed;
+      }
+      const listed = this.#nativeFiles.find(
+        (file) =>
+          file.source === "project" &&
+          (file.machine === undefined || file.machine === this.#machineId) &&
+          file.folder !== undefined &&
+          sameProjectFile(normalized, file.folder),
+      );
+      if (listed !== undefined) {
+        return observedNativeFile(listed.text);
       }
       if (this.isLocalMachine) {
         let file = this.#localProjectFiles.get(normalized);
