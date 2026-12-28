@@ -42,10 +42,6 @@ export class HostBrowserSession {
   private resolveReady: (() => void) | undefined;
   private initialized = false;
   private streaming: boolean;
-  private renderedStatus: { text: string; isError: boolean } = {
-    text: "Loading UI...",
-    isError: false,
-  };
   private forwarding: Promise<void>;
   private readonly initialToolInputEventId: number | undefined;
   /** A completion is requested once and finished once; the reason is the request's. */
@@ -78,7 +74,7 @@ export class HostBrowserSession {
       if (this.phase !== "finished") {
         this.initialized = true;
         this.resolveReady?.();
-        this.setStatus(this.liveStatus());
+        this.view.setStatus(this.liveStatus());
       }
     });
     this.bridge.addEventListener("requestteardown", () => {
@@ -120,18 +116,13 @@ export class HostBrowserSession {
     return this.streaming ? "Streaming…" : "Connected";
   }
 
-  private setStatus(text: string, isError = false): void {
-    if (this.renderedStatus.text === text && this.renderedStatus.isError === isError) {
+  private setStreaming(streaming: boolean): void {
+    if (this.streaming === streaming) {
       return;
     }
-    this.renderedStatus = { text, isError };
-    this.view.setStatus(text, isError);
-  }
-
-  private setStreaming(streaming: boolean): void {
     this.streaming = streaming;
     if (this.phase !== "finished" && this.initialized) {
-      this.setStatus(this.liveStatus());
+      this.view.setStatus(this.liveStatus());
     }
   }
 
@@ -163,13 +154,13 @@ export class HostBrowserSession {
       if (this.phase === "finished") {
         return;
       }
-      this.setStatus("Connection lost", true);
+      this.view.setStatus("Connection lost", true);
     });
     this.eventSource.addEventListener("open", () => {
       if (this.phase === "finished") {
         return;
       }
-      this.setStatus(this.liveStatus());
+      this.view.setStatus(this.liveStatus());
     });
     this.eventSource.addEventListener("session-complete", () => {
       this.finish().catch((error: unknown) => this.reportLifecycleError(error));
@@ -221,7 +212,6 @@ export class HostBrowserSession {
 
   private reportHostError(message: string): void {
     this.view.showError(message);
-    this.renderedStatus = { text: "Error", isError: true };
     this.proxy
       .advisory("/proxy/ui/error", { message })
       .catch((error: unknown) => this.reportLifecycleError(error));

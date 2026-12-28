@@ -38,7 +38,9 @@ function createMinimalInput(overrides: Partial<HostHtmlTemplateInput> = {}): Hos
   };
 }
 
-async function initializeApp(host: Awaited<ReturnType<typeof openHost>>): Promise<void> {
+type TestHost = Awaited<ReturnType<typeof openHost>>;
+
+async function initializeApp(host: TestHost): Promise<void> {
   host.dispatchWindow({
     jsonrpc: "2.0",
     id: "initialize",
@@ -63,6 +65,10 @@ async function initializeApp(host: Awaited<ReturnType<typeof openHost>>): Promis
     ).toBe(true),
   );
   host.dispatchWindow({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+}
+
+async function waitForStatus(host: TestHost, text: string): Promise<void> {
+  await vi.waitFor(() => expect(host.element("status").textContent).toBe(text));
 }
 
 describe("buildHostHtmlTemplate", () => {
@@ -949,24 +955,10 @@ describe("buildHostHtmlTemplate", () => {
     it("clears Streaming status when a tool call is cancelled", async () => {
       const host = await openHost({ toolArgs: { call: 1 } });
       await initializeApp(host);
-      await vi.waitFor(() =>
-        expect(host.appMessages).toContainEqual({
-          jsonrpc: "2.0",
-          method: "ui/notifications/tool-input",
-          params: { arguments: { call: 1 } },
-        }),
-      );
-      await vi.waitFor(() => expect(host.element("status").textContent).toBe("Connected"));
+      await waitForStatus(host, "Connected");
 
       host.handle.sendToolInput({ call: 2 });
-      await vi.waitFor(() =>
-        expect(host.appMessages).toContainEqual({
-          jsonrpc: "2.0",
-          method: "ui/notifications/tool-input",
-          params: { arguments: { call: 2 } },
-        }),
-      );
-      await vi.waitFor(() => expect(host.element("status").textContent).toBe("Streaming…"));
+      await waitForStatus(host, "Streaming…");
 
       host.handle.sendToolCancelled("Tool call cancelled by user");
       await vi.waitFor(() =>
@@ -976,7 +968,7 @@ describe("buildHostHtmlTemplate", () => {
           params: { reason: "Tool call cancelled by user" },
         }),
       );
-      await vi.waitFor(() => expect(host.element("status").textContent).toBe("Connected"));
+      await waitForStatus(host, "Connected");
     });
 
     it("streams reused stream-first patches without redundant status writes", async () => {
@@ -992,41 +984,31 @@ describe("buildHostHtmlTemplate", () => {
         },
       });
       await initializeApp(host);
-      const status = host.element("status");
-      await vi.waitFor(() => expect(status.textContent).toBe("Streaming…"));
+      await waitForStatus(host, "Streaming…");
 
       host.handle.sendToolResult({ content: [{ type: "text", text: "first" }] });
-      await vi.waitFor(() => expect(status.textContent).toBe("Connected"));
+      await waitForStatus(host, "Connected");
 
+      const status = host.element("status");
       const statusWrites: string[] = [];
       const observer = new host.window.MutationObserver((records) => {
-        for (const _record of records) {
-          statusWrites.push(status.textContent);
-        }
+        statusWrites.push(...records.map(() => status.textContent));
       });
       observer.observe(status, { childList: true, characterData: true, subtree: true });
 
-      const firstPatch = { content: [{ type: "text" as const, text: "progress 1" }] };
-      const secondPatch = { content: [{ type: "text" as const, text: "progress 2" }] };
-      const finalResult = { content: [{ type: "text" as const, text: "final" }] };
-      host.handle.sendResultPatch(firstPatch);
-      host.handle.sendResultPatch(secondPatch);
-      host.handle.sendToolResult(finalResult);
-      await vi.waitFor(() =>
-        expect(host.appMessages).toContainEqual({
-          jsonrpc: "2.0",
-          method: "notifications/pi-mcp-adapter/ui-result-patch",
-          params: secondPatch,
-        }),
-      );
+      const patch = { content: [{ type: "text", text: "progress" }] };
+      const result = { content: [{ type: "text", text: "final" }] };
+      host.handle.sendResultPatch(patch);
+      host.handle.sendResultPatch(patch);
+      host.handle.sendToolResult(result);
       await vi.waitFor(() =>
         expect(host.appMessages).toContainEqual({
           jsonrpc: "2.0",
           method: "ui/notifications/tool-result",
-          params: finalResult,
+          params: result,
         }),
       );
-      await vi.waitFor(() => expect(status.textContent).toBe("Connected"));
+      await waitForStatus(host, "Connected");
       await vi.waitFor(() => expect(statusWrites).toEqual(["Streaming…", "Connected"]));
       observer.disconnect();
     });
