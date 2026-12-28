@@ -45,7 +45,7 @@ function resolvePath(filePath) {
     }
   }
   if (lstatSync(resolved, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
-    return resolvePath(path.resolve(path.dirname(resolved), readlinkSync(resolved)));
+    return resolvePath(path.resolve(realpathSync(path.dirname(resolved)), readlinkSync(resolved)));
   }
   return resolved;
 }
@@ -108,37 +108,6 @@ function commaAfter(text, node) {
 
 /**
  * @param {string} text
- * @param {number} start
- * @param {number} end
- * @returns {boolean}
- */
-function isWhitespaceOnly(text, start, end) {
-  return text.slice(start, end).trim() === "";
-}
-
-/**
- * @param {string} text
- * @param {import("jsonc-parser").Node} property
- * @param {number} comma
- * @param {import("jsonc-parser").Node | undefined} next
- * @returns {import("jsonc-parser").Edit[]}
- */
-function followingCommaDeletion(text, property, comma, next) {
-  const end = property.offset + property.length;
-  if (!isWhitespaceOnly(text, end, comma)) {
-    return [
-      { offset: property.offset, length: property.length, content: "" },
-      { offset: comma, length: 1, content: "" },
-    ];
-  }
-  if (next && isWhitespaceOnly(text, comma + 1, next.offset)) {
-    return [{ offset: property.offset, length: next.offset - property.offset, content: "" }];
-  }
-  return [{ offset: property.offset, length: comma + 1 - property.offset, content: "" }];
-}
-
-/**
- * @param {string} text
  * @param {import("jsonc-parser").Node} property
  * @returns {import("jsonc-parser").Edit[]}
  */
@@ -147,19 +116,17 @@ function propertyDeletionEdits(text, property) {
   const index = siblings.indexOf(property);
   const followingComma = commaAfter(text, property);
   if (followingComma !== undefined) {
-    return followingCommaDeletion(
-      text,
-      property,
-      followingComma,
-      index >= 0 ? siblings[index + 1] : undefined,
-    );
+    return [
+      { offset: property.offset, length: property.length, content: "" },
+      { offset: followingComma, length: 1, content: "" },
+    ];
   }
   const previous = siblings[index - 1];
   const precedingComma = previous ? commaAfter(text, previous) : undefined;
   if (precedingComma === undefined) {
     return [{ offset: property.offset, length: property.length, content: "" }];
   }
-  if (isWhitespaceOnly(text, precedingComma + 1, property.offset)) {
+  if (text.slice(precedingComma + 1, property.offset).trim() === "") {
     return [
       {
         offset: precedingComma,

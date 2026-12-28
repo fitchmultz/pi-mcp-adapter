@@ -443,6 +443,25 @@ describe("standalone interactive visualizer installation", () => {
     expect(readConfig(targetPath)).toEqual(initial);
   });
 
+  it("resolves a dangling relative config symlink against its physical parent", () => {
+    const f = fixture("$ROOT/agent");
+    const physicalAgent = join(f.root, "physical", "deep", "agent");
+    mkdirSync(physicalAgent, { recursive: true });
+    symlinkSync(physicalAgent, join(f.root, "agent"), "dir");
+    const linkPath = join(f.root, "agent", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(dirname(linkPath), { recursive: true });
+    symlinkSync("../../shared/mcp.json", linkPath);
+    const targetPath = join(f.root, "physical", "deep", "shared", "mcp.json");
+
+    expect(f.run("install")).toMatchObject({ status: 0, stderr: "" });
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+    expect(readConfig(targetPath)).toEqual({ mcpServers: { [serverName]: installedEntry } });
+    expect(existsSync(join(f.root, "shared", "mcp.json"))).toBe(false);
+
+    expect(f.run("uninstall")).toMatchObject({ status: 0, stderr: "" });
+    expect(readConfig(targetPath)).toEqual({ mcpServers: {} });
+  });
+
   it("recognizes the resolved script path even with extra arguments and fields", () => {
     const f = fixture("agent");
     const path = join(f.cwd, "agent", "fitch-mcp-adapter", "mcp.json");
