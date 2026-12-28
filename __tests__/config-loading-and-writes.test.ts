@@ -388,6 +388,45 @@ describe("config loading, discovery, diagnostics, and writes", () => {
     expect(loadMcpConfig(undefined, project).mcpServers.srv).toEqual({ command: "node" });
   });
 
+  it("preserves sibling comments when re-enabling server overrides", () => {
+    writeJson(join(project, ".mcp.json"), {
+      mcpServers: {
+        calendar: { command: "calendar-server" },
+        mail: { command: "mail-server" },
+      },
+    });
+    const path = join(project, ".pi", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(
+      path,
+      `{
+  "mcpServers": {
+    "calendar": {
+      // Keep the calendar field comment
+      "command": "calendar-local",
+      "disabled": true
+    },
+    // Keep the mail comment
+    "mail": { "disabled": true }
+  }
+}\n`,
+    );
+    expect(writeProjectServerDisabledOverride(undefined, project, "calendar", false)).toEqual({
+      path,
+      changed: true,
+    });
+    expect(writeProjectServerDisabledOverride(undefined, project, "mail", false)).toEqual({
+      path,
+      changed: true,
+    });
+    const text = readFileSync(path, "utf8");
+    expect(parseJsonc(text, [], { allowTrailingComma: true })).toEqual({
+      mcpServers: { calendar: { command: "calendar-local" } },
+    });
+    expect(text).toContain("// Keep the calendar field comment");
+    expect(text).toContain("// Keep the mail comment");
+  });
+
   it("does not block server re-enable on unrecognized import entries", () => {
     writeJson(join(project, ".mcp.json"), {
       mcpServers: { srv: { command: "node", disabled: true } },

@@ -92,13 +92,10 @@ function nextEnabledOverride(
   existing: Record<string, unknown> | undefined,
   inheritedDisabled: boolean,
 ): Record<string, unknown> {
-  const next = Object.fromEntries(
-    Object.entries(existing ?? {}).filter(([key]) => key !== "disabled"),
-  );
   if (inheritedDisabled) {
-    next.disabled = false;
+    return { ...existing, disabled: false };
   }
-  return next;
+  return Object.fromEntries(Object.entries(existing ?? {}).filter(([key]) => key !== "disabled"));
 }
 
 /** Persist only the local disabled field; inherited definitions and credentials remain in their source. */

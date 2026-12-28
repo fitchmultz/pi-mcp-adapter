@@ -253,6 +253,29 @@ describe("disabled MCP servers", () => {
     expect(lower.disabled).toBe(false);
   });
 
+  it("leaves an already enabled override unchanged when the lower config is disabled", () => {
+    const cwd = mkdtempSync(join(host.directory, "pi-mcp-disabled-noop-"));
+    const overridePath = join(cwd, "factory.json");
+    writeFileSync(
+      overridePath,
+      JSON.stringify({ mcpServers: { lower: { command: "node", disabled: true } } }),
+    );
+    const filePath = join(cwd, ".pi", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(join(cwd, ".pi", "fitch-mcp-adapter"), { recursive: true });
+    const text = `{
+  "mcpServers": {
+    "lower": { "disabled": false, "directTools": true }
+  }
+}
+`;
+    writeFileSync(filePath, text);
+    expect(writeProjectServerDisabledOverride(overridePath, cwd, "lower", false)).toEqual({
+      path: filePath,
+      changed: false,
+    });
+    expect(readFileSync(filePath, "utf8")).toBe(text);
+  });
+
   it("enables a server disabled by an import declared in the project override", () => {
     const cwd = mkdtempSync(join(host.directory, "pi-mcp-disabled-project-import-"));
     mkdirSync(join(cwd, ".vscode"));

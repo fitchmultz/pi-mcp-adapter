@@ -212,11 +212,11 @@ export function readRawConfigSource(filePath: string): RawConfigSource {
   return { existed: true, text, raw: readRawConfigObject(filePath, text) };
 }
 
-// modify() drops leading comments and leaves a dangling comma when removing an object's only property.
-function solePropertyDeletion(text: string, path: JSONPath): Edit[] | undefined {
+// modify() drops leading comments and leaves a dangling comma when removing an object property.
+function propertyDeletion(text: string, path: JSONPath): Edit[] | undefined {
   const root = parseTree(text, [], { allowTrailingComma: true });
   const property = root && findNodeAtLocation(root, path)?.parent;
-  if (property?.type !== "property" || property.parent?.children?.length !== 1) {
+  if (property?.type !== "property" || property.parent?.type !== "object") {
     return undefined;
   }
   const { offset, length } = property;
@@ -227,6 +227,18 @@ function solePropertyDeletion(text: string, path: JSONPath): Edit[] | undefined 
   const comma = scanner.getTokenOffset();
   if (text[comma] === ",") {
     edits.push({ offset: comma, length: 1, content: "" });
+    return edits;
+  }
+  const siblings = property.parent.children;
+  const index = siblings?.indexOf(property) ?? -1;
+  const previous = index > 0 ? siblings?.[index - 1] : undefined;
+  if (previous) {
+    scanner.setPosition(previous.offset + previous.length);
+    scanner.scan();
+    const previousComma = scanner.getTokenOffset();
+    if (text[previousComma] === ",") {
+      edits.push({ offset: previousComma, length: 1, content: "" });
+    }
   }
   return edits;
 }
@@ -247,7 +259,7 @@ function modifiedConfigText(
   const options = configModificationOptions(content);
   let text = content;
   for (const edit of edits) {
-    const deletion = edit.value === undefined ? solePropertyDeletion(text, edit.path) : undefined;
+    const deletion = edit.value === undefined ? propertyDeletion(text, edit.path) : undefined;
     text = applyEdits(
       text,
       deletion ??
