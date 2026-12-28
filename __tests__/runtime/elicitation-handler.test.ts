@@ -843,6 +843,38 @@ describe("MCP elicitation", () => {
     }
   });
 
+  it("lets Review fields open and return to Submit on a 14-row viewport", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 14 }));
+    const longValue = "界".repeat(320);
+    const { ui, frames } = createRenderedSelectorUi(
+      ["Continue", "Review fields", "Back", "Submit"],
+      [longValue],
+    );
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: false },
+      request({
+        mode: "form",
+        message: "Enter the deployment note",
+        requestedSchema: {
+          type: "object",
+          properties: { note: { type: "string", title: "Deployment note" } },
+          required: ["note"],
+        },
+      }),
+    );
+
+    expect(result).toEqual({ action: "accept", content: { note: longValue } });
+    expect(frames).toHaveLength(4);
+    const pager = frames[2];
+    assert.ok(pager !== undefined);
+    expect(pager.title).toContain("Review fields (Page 1 of ");
+    expect(pager.title).toContain("界");
+    expect(pager.actions).toEqual(["Next page", "Back"]);
+    expect(frames[3]?.actions).toEqual(["Submit", "Edit", "Review fields", "Decline"]);
+  });
+
   it("paginates multiline browser-launch failures and keeps retry controls available", async () => {
     const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
     onTestFinished(setTerminalSize({ columns: 130, rows: 24 }));

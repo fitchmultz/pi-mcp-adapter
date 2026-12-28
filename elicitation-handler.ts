@@ -96,9 +96,6 @@ async function selectCompactPager(
     compactHeaderLines: header,
     actions: pagerDialogActions,
   });
-  if (!paged.fits) {
-    return "cancel";
-  }
   let pageIndex = 0;
   while (true) {
     const decision = await ui.select(paged.titles[pageIndex] ?? "", paged.actions[pageIndex] ?? []);
