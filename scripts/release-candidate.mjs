@@ -141,6 +141,21 @@ run("npm", ["install", "--omit=dev", "--ignore-scripts", "--legacy-peer-deps"], 
   env,
 });
 verifyStandaloneRuntime(consumer, env);
+const installed = join(consumer, "node_modules", release.name);
+assert.equal(readObject(readJson(join(installed, "package.json"))).version, release.version);
+const runtimeEnv = {
+  ...env,
+  PI_COMPAT_HOST: hostName,
+  PI_COMPAT_EXPECTED_VERSION: host.version,
+  PI_COMPAT_EXPECTED_PACKAGE_DIR: selected.packageDir,
+  PI_HOST_INDEX: selected.index,
+  PI_HOST_CLI: selected.cli,
+};
+// Run type checks while the production tree still has no host peer packages linked in.
+run(process.execPath, ["scripts/check-consumer-types.mjs", installed], {
+  cwd: source,
+  env: runtimeEnv,
+});
 for (const name of [
   "@earendil-works/pi-ai",
   "@earendil-works/pi-coding-agent",
@@ -155,21 +170,7 @@ for (const name of [
   symlinkSync(packageDir, target, "junction");
   assert.equal(realpathSync.native(target), packageDir);
 }
-const installed = join(consumer, "node_modules", release.name);
-assert.equal(readObject(readJson(join(installed, "package.json"))).version, release.version);
-const runtimeEnv = {
-  ...env,
-  PI_COMPAT_HOST: hostName,
-  PI_COMPAT_EXPECTED_VERSION: host.version,
-  PI_COMPAT_EXPECTED_PACKAGE_DIR: selected.packageDir,
-  PI_HOST_INDEX: selected.index,
-  PI_HOST_CLI: selected.cli,
-};
 run(process.execPath, ["scripts/compat-package-smoke.mjs", installed], {
-  cwd: source,
-  env: runtimeEnv,
-});
-run(process.execPath, ["scripts/check-consumer-types.mjs", installed], {
   cwd: source,
   env: runtimeEnv,
 });

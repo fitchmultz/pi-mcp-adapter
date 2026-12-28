@@ -8,16 +8,20 @@ import {
   type ElicitResult,
 } from "@modelcontextprotocol/client";
 
+import { dialogPages } from "./dialog-pages.ts";
+import { sanitizeTerminalText, sanitizeTerminalDisplayText } from "./utils.ts";
 import { abortable } from "./abort.ts";
 import {
   coerceAndValidateFormValues,
-  humanizeName,
+  uniqueLabels,
   type ElicitationValue,
   type FormProperty,
 } from "./elicitation-form-values.ts";
 import {
   bindDialogSignal,
   collectValidField,
+  fieldDisplayName,
+  formatReviewValue,
   type ElicitationUIContext,
 } from "./elicitation-form-dialog.ts";
 export { coerceAndValidateFormValues, type ElicitationValue } from "./elicitation-form-values.ts";
@@ -71,25 +75,82 @@ export async function handleElicitationRequest(
   return handleFormElicitation({ ...options, ui }, request.params);
 }
 
+type FormConsent = "continue" | "decline" | "cancel";
+
+async function pagedFormConsent(
+  options: ElicitationHandlerOptions,
+  pages: string[],
+): Promise<FormConsent> {
+  let pageIndex = 0;
+  while (true) {
+    const actions = ["Continue"];
+    if (pageIndex > 0) {
+      actions.push("Previous page");
+    }
+    if (pageIndex < pages.length - 1) {
+      actions.push("Next page");
+    }
+    actions.push("Decline");
+    const title = [
+      "MCP Input Request",
+      `Server: ${sanitizeTerminalText(options.serverName)}`,
+      "",
+      pages[pageIndex] ?? "",
+      "",
+      `(Page ${pageIndex + 1} of ${pages.length})`,
+    ].join("\n");
+    const decision = await options.ui.select(title, actions);
+    if (decision === undefined || options.signal?.aborted === true) {
+      return "cancel";
+    }
+    if (decision === "Decline") {
+      return "decline";
+    }
+    if (decision === "Continue") {
+      return "continue";
+    }
+    if (decision === "Next page") {
+      pageIndex = Math.min(pages.length - 1, pageIndex + 1);
+    } else if (decision === "Previous page") {
+      pageIndex = Math.max(0, pageIndex - 1);
+    }
+  }
+}
+
+async function selectFormConsent(
+  options: ElicitationHandlerOptions,
+  params: ElicitRequestFormParams,
+): Promise<FormConsent> {
+  const { pages } = await dialogPages(params.message);
+  if (pages.length === 1) {
+    const decision = await options.ui.select(
+      `MCP Input Request\nServer: ${sanitizeTerminalText(options.serverName)}\n\n${pages[0] ?? ""}`,
+      ["Continue", "Decline"],
+    );
+    if (decision === undefined || options.signal?.aborted === true) {
+      return "cancel";
+    }
+    return decision === "Decline" ? "decline" : "continue";
+  }
+  return pagedFormConsent(options, pages);
+}
+
 export async function handleFormElicitation(
   options: ElicitationHandlerOptions,
   params: ElicitRequestFormParams,
 ): Promise<ElicitResult> {
-  const decision = await options.ui.select(
-    `MCP Input Request\nServer: ${options.serverName}\n\n${params.message}`,
-    ["Continue", "Decline"],
-  );
-  if (decision === undefined || options.signal?.aborted === true) {
+  const consent = await selectFormConsent(options, params);
+  if (consent === "cancel") {
     return { action: "cancel" };
   }
-  if (decision === "Decline") {
+  if (consent === "decline") {
     return { action: "decline" };
   }
 
   const values: Record<string, ElicitationValue> = {};
   const properties = Object.entries(params.requestedSchema.properties);
   for (const [name, schema] of properties) {
-    const value = await collectValidField(options.ui, params, { name, schema });
+    const value = await collectValidField(options.ui, params, { name, schema }, options.signal);
     if (!("value" in value)) {
       return { action: "cancel" };
     }
@@ -107,7 +168,7 @@ export async function handleFormElicitation(
       return result;
     }
 
-    const edit = await editFormField(options.ui, params, { properties, values });
+    const edit = await editFormField(options.ui, params, { properties, values }, options.signal);
     if (edit.kind === "cancel") {
       return { action: "cancel" };
     }
@@ -134,14 +195,17 @@ async function editFormField(
   ui: ElicitationUIContext,
   params: ElicitRequestFormParams,
   form: { properties: Array<[string, FormProperty]>; values: Record<string, ElicitationValue> },
+  signal?: AbortSignal,
 ): Promise<
   | { kind: "cancel" }
   | { kind: "unchanged" }
   | { kind: "edit"; name: string; value: ElicitationValue }
 > {
   const { properties, values } = form;
-  const labels = properties.map(
-    ([name, schema]) => `${schema.title ?? humanizeName(name)} (${name})`,
+  const labels = uniqueLabels(
+    properties.map(
+      ([name, schema]) => `${fieldDisplayName(name, schema)} (${sanitizeTerminalText(name)})`,
+    ),
   );
   const selected = await ui.select("Choose a field to edit", labels);
   if (selected === undefined) {
@@ -152,7 +216,12 @@ async function editFormField(
     return { kind: "unchanged" };
   }
   const [name, schema] = property;
-  const value = await collectValidField(ui, params, { name, schema, current: values[name] });
+  const value = await collectValidField(
+    ui,
+    params,
+    { name, schema, current: values[name] },
+    signal,
+  );
   if (!("value" in value)) {
     return { kind: "cancel" };
   }
@@ -164,17 +233,18 @@ function formatReview(
   properties: Array<[string, FormProperty]>,
   content: Record<string, string | number | boolean | string[]>,
 ): string {
-  const rows = properties.map(
-    ([name, schema]) =>
-      `${schema.title ?? humanizeName(name)}: ${content[name] === undefined ? "(omitted)" : String(content[name])}`,
-  );
-  return [`Review input for ${serverName}`, "", ...rows].join("\n");
+  const rows = properties.map(([name, schema]) => {
+    return `${fieldDisplayName(name, schema)}: ${sanitizeTerminalDisplayText(formatReviewValue(schema, content[name]))}`;
+  });
+  return [`Review input for ${sanitizeTerminalText(serverName)}`, "", ...rows].join("\n");
 }
+
+type BrowserOpenResult = { ok: true } | { ok: false; message: string };
 
 async function openElicitationBrowser(
   options: ElicitationHandlerOptions,
   url: string,
-): Promise<boolean> {
+): Promise<BrowserOpenResult> {
   try {
     if (options.openBrowser) {
       await abortable(Promise.resolve(options.openBrowser(url)), options.signal);
@@ -183,27 +253,24 @@ async function openElicitationBrowser(
       options.signal?.throwIfAborted();
       await abortable(open(url), options.signal);
     }
-    return options.signal?.aborted !== true;
+    return { ok: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (options.signal?.aborted !== true) {
-      options.ui.notify(`Could not open MCP elicitation URL: ${message}`, "error");
+      const firstLine = message.split(/\r?\n/)[0] ?? message;
+      options.ui.notify(
+        `Could not open MCP elicitation URL: ${sanitizeTerminalText(firstLine)}`,
+        "error",
+      );
     }
-    return false;
+    return { ok: false, message };
   }
 }
 
-export async function handleUrlElicitation(
-  options: ElicitationHandlerOptions,
-  params: ElicitRequestURLParams,
-): Promise<ElicitResult> {
-  if (!options.allowUrl) {
-    throw new ProtocolError(ProtocolErrorCode.InvalidParams, "URL elicitation is not supported");
-  }
-
+function parseUrlElicitationTarget(rawUrl: string): URL {
   let parsed: URL;
   try {
-    parsed = new URL(params.url);
+    parsed = new URL(rawUrl);
   } catch {
     throw new ProtocolError(
       ProtocolErrorCode.InvalidParams,
@@ -216,33 +283,151 @@ export async function handleUrlElicitation(
       "URL elicitation only supports HTTP and HTTPS URLs",
     );
   }
+  return parsed;
+}
 
+function urlDialogActions(
+  failure: string | undefined,
+  pageIndex: number,
+  pageCount: number,
+): string[] {
+  const actions = [failure === undefined ? "Open" : "Retry"];
+  if (pageIndex > 0) {
+    actions.push("Previous page");
+  }
+  if (pageIndex < pageCount - 1) {
+    actions.push("Next page");
+  }
+  actions.push(failure === undefined ? "Decline" : "Cancel");
+  return actions;
+}
+
+async function selectUrlAction(
+  ui: ElicitationUIContext,
+  options: ElicitationHandlerOptions,
+  parsed: URL,
+  params: ElicitRequestURLParams,
+  failure: string | undefined,
+  pages: { pages: string[]; wrapped: boolean },
+  pageIndex: number,
+): Promise<string | undefined> {
+  if (failure === undefined && pages.pages.length === 1 && !pages.wrapped) {
+    return ui.select(
+      [
+        "MCP Browser Request",
+        `Server: ${sanitizeTerminalText(options.serverName)}`,
+        "",
+        sanitizeTerminalDisplayText(params.message),
+        "",
+        `Host: ${parsed.host}`,
+        `Full URL: ${sanitizeTerminalText(params.url)}`,
+        "",
+        "Open this URL in your browser?",
+      ].join("\n"),
+      ["Open", "Decline"],
+    );
+  }
+  const title = [
+    "MCP Browser Request",
+    `Server: ${sanitizeTerminalText(options.serverName)}`,
+    `Host: ${parsed.host}`,
+    "",
+    pages.pages[pageIndex] ?? "",
+    "",
+    `(Page ${pageIndex + 1} of ${pages.pages.length})`,
+  ].join("\n");
+  return ui.select(title, urlDialogActions(failure, pageIndex, pages.pages.length));
+}
+
+type UrlAction = "open" | "decline" | "cancel" | "next" | "previous" | "ignore";
+
+function urlDecisionAction(decision: string): UrlAction {
+  switch (decision) {
+    case "Open":
+    case "Retry":
+      return "open";
+    case "Decline":
+      return "decline";
+    case "Cancel":
+      return "cancel";
+    case "Next page":
+      return "next";
+    case "Previous page":
+      return "previous";
+    default:
+      return "ignore";
+  }
+}
+
+type UrlLoopOutcome = { done: ElicitResult } | { pageIndex: number; failure: string | undefined };
+
+async function advanceUrlDialog(
+  options: ElicitationHandlerOptions,
+  params: ElicitRequestURLParams,
+  decision: string,
+  pages: { pages: string[]; wrapped: boolean },
+  pageIndex: number,
+  failure: string | undefined,
+): Promise<UrlLoopOutcome> {
+  const action = urlDecisionAction(decision);
+  if (action === "decline") {
+    return { done: { action: "decline" } };
+  }
+  if (action === "cancel") {
+    return { done: { action: "cancel" } };
+  }
+  if (action === "next") {
+    return { pageIndex: Math.min(pages.pages.length - 1, pageIndex + 1), failure };
+  }
+  if (action === "previous") {
+    return { pageIndex: Math.max(0, pageIndex - 1), failure };
+  }
+  if (action !== "open") {
+    return { pageIndex, failure };
+  }
+  const launch = await openElicitationBrowser(options, params.url);
+  if (launch.ok) {
+    if (options.signal?.aborted === true) {
+      return { done: { action: "cancel" } };
+    }
+    options.onUrlAccepted?.(params.elicitationId);
+    options.ui.notify("Opened browser for MCP elicitation.", "info");
+    return { done: { action: "accept" } };
+  }
+  if (options.signal?.aborted === true) {
+    return { done: { action: "cancel" } };
+  }
+  return { pageIndex: 0, failure: launch.message };
+}
+
+export async function handleUrlElicitation(
+  options: ElicitationHandlerOptions,
+  params: ElicitRequestURLParams,
+): Promise<ElicitResult> {
+  if (!options.allowUrl) {
+    throw new ProtocolError(ProtocolErrorCode.InvalidParams, "URL elicitation is not supported");
+  }
+  const parsed = parseUrlElicitationTarget(params.url);
   const ui = options.signal ? bindDialogSignal(options.ui, options.signal) : options.ui;
-  const decision = await ui.select(
-    [
-      "MCP Browser Request",
-      `Server: ${options.serverName}`,
-      "",
-      params.message,
-      "",
-      `Host: ${parsed.host}`,
-      `Full URL: ${params.url}`,
-      "",
-      "Open this URL in your browser?",
-    ].join("\n"),
-    ["Open", "Decline"],
-  );
-  if (decision === undefined || options.signal?.aborted === true) {
-    return { action: "cancel" };
-  }
-  if (decision === "Decline") {
-    return { action: "decline" };
-  }
+  const fullBody = `${params.message}\n\nFull URL: ${params.url}`;
+  let pageIndex = 0;
+  let failure: string | undefined;
 
-  if (!(await openElicitationBrowser(options, params.url))) {
-    return { action: "cancel" };
+  while (true) {
+    const body =
+      failure === undefined
+        ? fullBody
+        : `Full URL: ${params.url}\nCould not open browser:\n${failure}\n\n${params.message}`;
+    const pages = await dialogPages(body);
+    const decision = await selectUrlAction(ui, options, parsed, params, failure, pages, pageIndex);
+    if (decision === undefined || options.signal?.aborted === true) {
+      return { action: "cancel" };
+    }
+    const outcome = await advanceUrlDialog(options, params, decision, pages, pageIndex, failure);
+    if ("done" in outcome) {
+      return outcome.done;
+    }
+    pageIndex = outcome.pageIndex;
+    failure = outcome.failure;
   }
-  options.onUrlAccepted?.(params.elicitationId);
-  options.ui.notify("Opened browser for MCP elicitation.", "info");
-  return { action: "accept" };
 }

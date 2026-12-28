@@ -1,4 +1,5 @@
 export * from "./types.ts";
+export type { ContentBlock, McpAdapterOptions } from "./host-types.ts";
 export {
   UI_STREAM_HOST_CONTEXT_KEY,
   UI_STREAM_REQUEST_META_KEY,

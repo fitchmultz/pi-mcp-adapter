@@ -154,6 +154,8 @@ function restoreCachedResources(
         ? cachedEntry.resourceTemplates.filter((template) => !isUiResourceUri(template.uriTemplate))
         : [],
     );
+  } else {
+    state.resourceTemplates.delete(name);
   }
 }
 function recordServerCacheFreshness(
@@ -186,10 +188,10 @@ export function restoreCachedMetadata(
   recordServerCacheFreshness(state, name, definition, cachedEntry);
   state.toolMetadata.set(name, reconstructToolMetadata(name, cachedEntry, prefix, definition));
   restoreCachedResources(state, name, definition, cachedEntry);
-  if ((cachedEntry.prompts?.length ?? 0) > 0) {
+  if (cachedEntry.prompts !== undefined) {
     state.promptMetadata.set(
       name,
-      reconstructPromptMetadata(name, cachedEntry.prompts ?? [], prefix, definition),
+      reconstructPromptMetadata(name, cachedEntry.prompts, prefix, definition),
     );
   } else {
     state.promptMetadata.delete(name);

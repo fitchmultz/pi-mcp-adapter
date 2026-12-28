@@ -9,6 +9,19 @@ import {
 
 export type PanelThemeInput = Pick<Theme, "fg" | "bold" | "italic" | "inverse">;
 
+export function allocateRowGroups(
+  groups: readonly (readonly string[])[],
+  budget: number,
+): { groups: string[][]; remaining: number } {
+  let remaining = Math.max(0, budget);
+  const allocated = groups.map((rows) => {
+    const count = Math.min(rows.length, remaining);
+    remaining -= count;
+    return rows.slice(0, count);
+  });
+  return { groups: allocated, remaining };
+}
+
 interface PanelTheme {
   border: string;
   title: string;

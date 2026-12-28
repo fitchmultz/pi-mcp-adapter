@@ -166,15 +166,12 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(config.mcpServers.tildeBin).toEqual({
       command: join(homedir(), "bin", "server"),
       cwd: join(homedir(), "work"),
-      directTools: false,
+      toolExposure: { "*": "codemode" },
     });
   });
 
   it("honors enabled: false, exposure: hidden, and toolExposure safely", async () => {
     const { project } = createWorkspace();
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {
-      /* suppress expected warning */
-    });
     writeJson(join(project, ".pi", "mcp.json"), {
       mcpServers: {
         off: { command: "uv", enabled: false, exposure: "direct" },
@@ -240,54 +237,47 @@ describe("native Pi project .pi/mcp.json support", () => {
     });
 
     const { loadMcpConfig } = await import("../config.ts");
-    const { isServerToolAllowed, isToolAllowed } = await import("../tool-names.ts");
+    const { isServerToolAllowed } = await import("../tool-names.ts");
     const config = loadMcpConfig(undefined, project);
 
     expect(config.mcpServers.off).toMatchObject({ command: "uv", disabled: true });
-    expect(config.mcpServers.allHidden).toMatchObject({ command: "uv", disabled: true });
+    expect(config.mcpServers.allHidden).toEqual({
+      command: "uv",
+      disabled: false,
+      toolExposure: { "*": "hidden" },
+    });
     expect(config.mcpServers.allowlist).toEqual({
       command: "uv",
-      includeTools: ["search", "read_*"],
-      excludeTools: ["secret"],
-      directTools: ["search"],
+      toolExposure: {
+        search: "direct",
+        "read_*": "deferred",
+        secret: "hidden",
+        "*": "hidden",
+      },
     });
     expect(config.mcpServers.wildcardWithExactHidden).toEqual({
       command: "uv",
-      includeTools: ["*"],
-      excludeTools: ["delete_all"],
-      directTools: false,
+      toolExposure: {
+        "*": "codemode",
+        delete_all: "hidden",
+      },
     });
     const wildcardDef = config.mcpServers.wildcardWithExactHidden;
-    expect(
-      isToolAllowed(
-        "delete_all",
-        "srv",
-        "server",
-        wildcardDef?.includeTools,
-        wildcardDef?.excludeTools,
-      ),
-    ).toBe(false);
-    expect(
-      isToolAllowed(
-        "search",
-        "srv",
-        "server",
-        wildcardDef?.includeTools,
-        wildcardDef?.excludeTools,
-      ),
-    ).toBe(true);
+    expect(isServerToolAllowed("delete_all", "srv", "server", wildcardDef ?? {})).toBe(false);
+    expect(isServerToolAllowed("search", "srv", "server", wildcardDef ?? {})).toBe(true);
     expect(config.mcpServers.orderedHiddenBeforeWildcard).toEqual({
       command: "uv",
-      includeTools: ["*"],
-      excludeTools: ["delete_*"],
-      directTools: false,
+      toolExposure: {
+        "delete_*": "hidden",
+        "*": "codemode",
+      },
     });
     expect(config.mcpServers.conflictingExactVisible).toEqual({
       command: "uv",
-      directTools: true,
       toolExposure: {
         "read_*": "hidden",
         read_public: "direct",
+        "*": "direct",
       },
     });
     const exactVisibleDef = config.mcpServers.conflictingExactVisible;
@@ -299,22 +289,27 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(isServerToolAllowed("write_doc", "srv", "server", exactVisibleDef)).toBe(true);
     expect(config.mcpServers.conflictingPatternOrder).toEqual({
       command: "uv",
-      includeTools: ["read_*"],
-      directTools: false,
+      toolExposure: {
+        "read_*": "codemode",
+        "*": "hidden",
+      },
     });
     expect(config.mcpServers.selectiveDirect).toEqual({
       command: "uv",
-      excludeTools: ["admin_*"],
-      directTools: ["ping"],
+      toolExposure: {
+        ping: "direct",
+        "admin_*": "hidden",
+        "*": "deferred",
+      },
     });
     expect(config.mcpServers.directMinusHidden).toEqual({
       command: "uv",
-      directTools: true,
-      excludeTools: ["danger"],
+      toolExposure: {
+        danger: "hidden",
+        slow: "deferred",
+        "*": "direct",
+      },
     });
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("per-tool deferred overrides (slow)"),
-    );
   });
 
   it("translates HTTP OAuth fields and isolates invalid entries from valid siblings", async () => {
@@ -440,7 +435,7 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(config.mcpServers.remotePortlessCallback).toEqual({
       url: "https://mcp.example.com/portless",
       auth: "oauth",
-      oauth: {},
+      oauth: { redirectUri: "http://localhost:19876/oauth/callback" },
     });
     expect(config.mcpServers.remoteCustomHeaderOnly).toEqual({
       url: "https://mcp.example.com/tenant",
@@ -465,7 +460,7 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("legacyAdapterApproveTools"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("legacyAdapterGrantType"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("oauth.authServerMetadataUrl"));
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("oauth.callbackUrl without a port"));
+    expect(warn.mock.calls.flat().join("\n")).not.toContain("oauth.callbackUrl without a port");
   });
 
   it("skips a legacy adapter-format .pi/mcp.json with top-level adapter keys instead of misinterpreting it", async () => {
@@ -892,8 +887,11 @@ describe("native Pi project .pi/mcp.json support", () => {
       description: "Global company documentation",
       auth: "oauth",
       oauth: { clientRegistration: "cimd" },
-      includeTools: ["search_docs", "get_doc"],
-      directTools: ["search_docs"],
+      toolExposure: {
+        "*": "hidden",
+        search_docs: "direct",
+        get_doc: "deferred",
+      },
     });
     expect(config.mcpServers.globalOnly).toEqual({
       command: "global-bin",
@@ -971,7 +969,10 @@ describe("native Pi project .pi/mcp.json support", () => {
 
     expect(config.mcpServers.docs).toEqual({
       url: "https://docs.example.com/mcp",
-      directTools: true,
+      toolExposure: {
+        search: "direct",
+        "*": "direct",
+      },
     });
     expect(config.mcpServers.allHidden).toEqual({
       url: "https://hidden.example.com/mcp",
@@ -984,8 +985,10 @@ describe("native Pi project .pi/mcp.json support", () => {
     });
     expect(config.mcpServers.scoped).toEqual({
       url: "https://scoped.example.com/mcp",
-      includeTools: ["ping"],
-      directTools: ["ping"],
+      toolExposure: {
+        ping: "direct",
+        "*": "hidden",
+      },
     });
   });
 
@@ -1031,8 +1034,10 @@ describe("native Pi project .pi/mcp.json support", () => {
     const scoped = config.mcpServers.scoped;
     expect(scoped).toEqual({
       url: "https://scoped.example.com/mcp",
-      includeTools: ["ping"],
-      directTools: ["ping"],
+      toolExposure: {
+        ping: "direct",
+        "*": "hidden",
+      },
     });
     if (!scoped) {
       throw new Error("Expected scoped server entry");
@@ -1041,8 +1046,10 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(isServerToolAllowed("other", "scoped", "server", scoped)).toBe(false);
     expect(config.mcpServers.pinnedDisabled).toEqual({
       url: "https://disabled.example.com/mcp",
-      includeTools: ["ping"],
-      directTools: ["ping"],
+      toolExposure: {
+        ping: "direct",
+        "*": "hidden",
+      },
       disabled: true,
     });
     expect(config.mcpServers.reEnabled).toEqual({

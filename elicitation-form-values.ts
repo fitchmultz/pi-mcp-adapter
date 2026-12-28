@@ -1,11 +1,16 @@
 import type { ElicitRequestFormParams, JsonSchemaType } from "@modelcontextprotocol/client";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 
+import { sanitizeTerminalText } from "./utils.ts";
 import { validationProperty, type FormProperty } from "./elicitation-form-schema.ts";
 
 export type ElicitationValue = string | number | boolean | string[] | undefined;
 export type { FormProperty } from "./elicitation-form-schema.ts";
 type ProvidedValue = Exclude<ElicitationValue, undefined>;
+
+function characterCount(value: string): number {
+  return Array.from(value).length;
+}
 
 function stringValue(
   name: string,
@@ -13,10 +18,11 @@ function stringValue(
   value: ProvidedValue,
 ): string {
   const result = String(value);
-  if ("minLength" in schema && schema.minLength !== undefined && result.length < schema.minLength) {
+  const length = characterCount(result);
+  if ("minLength" in schema && schema.minLength !== undefined && length < schema.minLength) {
     throw new Error(`Elicitation field ${name} is shorter than minimum length ${schema.minLength}`);
   }
-  if ("maxLength" in schema && schema.maxLength !== undefined && result.length > schema.maxLength) {
+  if ("maxLength" in schema && schema.maxLength !== undefined && length > schema.maxLength) {
     throw new Error(`Elicitation field ${name} is longer than maximum length ${schema.maxLength}`);
   }
   validateStringChoices(name, schema, result);
@@ -154,7 +160,7 @@ export function formatChoice(value: string, title?: string): string {
 export function uniqueLabels(labels: string[]): string[] {
   const used = new Set<string>();
   return labels.map((label) => {
-    let unique = label;
+    let unique = sanitizeTerminalText(label);
     while (used.has(unique)) {
       unique += "…";
     }

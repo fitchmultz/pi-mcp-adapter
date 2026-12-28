@@ -5,11 +5,14 @@ import {
   ProtocolErrorCode,
   SdkError,
   SdkErrorCode,
+  type CacheableRequestOptions,
+  type RequestOptions,
 } from "@modelcontextprotocol/client";
 import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 import { toolSnapshotStamp, type ToolCatalogSnapshot } from "./catalog-snapshot.ts";
 import { clientOperations, type ClientOperation } from "./client-operations.ts";
 import { throwIfAborted } from "./abort.ts";
+import { combineAbortSignals } from "./runtime-owner.ts";
 
 const METHOD_NOT_FOUND_CODE: number = ProtocolErrorCode.MethodNotFound;
 
@@ -33,7 +36,41 @@ export class ManagedClient extends Client {
   observeCatalogVersion?: (meta: unknown, source: "list" | "call") => void;
   currentToolsEpoch?: () => number;
   authContext?: () => string | undefined;
+  defaultRequestOptions?: () => RequestOptions | undefined;
   readonly listSnapshots = new WeakMap<object, ToolCatalogSnapshot & { epoch: number }>();
+  private readonly operationSignals = new AsyncLocalStorage<AbortSignal | undefined>();
+  private readonly backgroundAbort = new AbortController();
+
+  abortBackground(): void {
+    if (!this.backgroundAbort.signal.aborted) {
+      this.backgroundAbort.abort(new Error("MCP connection retired"));
+    }
+  }
+
+  private listOptions(
+    options: CacheableRequestOptions | undefined,
+  ): CacheableRequestOptions | undefined {
+    const defaults = this.defaultRequestOptions?.();
+    const timeout = options?.timeout ?? defaults?.timeout;
+    const signal = combineAbortSignals(
+      defaults?.signal,
+      options?.signal,
+      options?.cacheMode === "refresh" ? this.backgroundAbort.signal : undefined,
+    );
+    if (!defaults && !options && !signal) {
+      return undefined;
+    }
+    return {
+      ...defaults,
+      ...options,
+      ...(timeout !== undefined ? { timeout } : {}),
+      ...(signal ? { signal } : {}),
+    };
+  }
+
+  currentOperationSignal(): AbortSignal | undefined {
+    return this.operationSignals.getStore();
+  }
 
   private record(operation: Promise<unknown>, kind: ClientOperation): void {
     let pending = clientOperations.get(this);
@@ -76,12 +113,9 @@ export class ManagedClient extends Client {
     signal?: AbortSignal,
   ): Promise<T> {
     const provider = this.oauthProvider;
-    if (!provider) {
-      return this.ownNative(() => start(signal));
-    }
     const controller = new AbortController();
     let removeAbortListener: (() => void) | undefined;
-    const operation = provider.runWithSignal(controller.signal, () => {
+    const run = () => {
       // Native legacy cancellation notifications retain their operation's auth context.
       const abort = AsyncLocalStorage.bind(() => controller.abort(signal?.reason));
       if (signal?.aborted === true) {
@@ -91,7 +125,10 @@ export class ManagedClient extends Client {
       }
       removeAbortListener = () => signal?.removeEventListener("abort", abort);
       return start(controller.signal);
-    });
+    };
+    const operation = this.operationSignals.run(controller.signal, () =>
+      provider ? provider.runWithSignal(controller.signal, run) : run(),
+    );
     void operation.then(
       () => removeAbortListener?.(),
       () => {
@@ -128,9 +165,10 @@ export class ManagedClient extends Client {
   }
 
   override listTools(...args: Parameters<Client["listTools"]>): ReturnType<Client["listTools"]> {
+    const options = this.listOptions(args[1]);
     return this.track(async (signal) => {
       const epoch = this.currentToolsEpoch?.() ?? 0;
-      const result = await super.listTools(args[0], { ...args[1], ...(signal ? { signal } : {}) });
+      const result = await super.listTools(args[0], { ...options, ...(signal ? { signal } : {}) });
       this.listSnapshots.set(result.tools, {
         epoch,
         result,
@@ -140,34 +178,37 @@ export class ManagedClient extends Client {
         this.observeCatalogVersion?.(result._meta, "list");
       }
       return result;
-    }, args[1]?.signal);
+    }, options?.signal);
   }
 
   override listResources(
     ...args: Parameters<Client["listResources"]>
   ): ReturnType<Client["listResources"]> {
+    const options = this.listOptions(args[1]);
     return this.track(
-      (signal) => super.listResources(args[0], { ...args[1], ...(signal ? { signal } : {}) }),
-      args[1]?.signal,
+      (signal) => super.listResources(args[0], { ...options, ...(signal ? { signal } : {}) }),
+      options?.signal,
     );
   }
 
   override listResourceTemplates(
     ...args: Parameters<Client["listResourceTemplates"]>
   ): ReturnType<Client["listResourceTemplates"]> {
+    const options = this.listOptions(args[1]);
     return this.track(
       (signal) =>
-        super.listResourceTemplates(args[0], { ...args[1], ...(signal ? { signal } : {}) }),
-      args[1]?.signal,
+        super.listResourceTemplates(args[0], { ...options, ...(signal ? { signal } : {}) }),
+      options?.signal,
     );
   }
 
   override listPrompts(
     ...args: Parameters<Client["listPrompts"]>
   ): ReturnType<Client["listPrompts"]> {
+    const options = this.listOptions(args[1]);
     return this.track(
-      (signal) => super.listPrompts(args[0], { ...args[1], ...(signal ? { signal } : {}) }),
-      args[1]?.signal,
+      (signal) => super.listPrompts(args[0], { ...options, ...(signal ? { signal } : {}) }),
+      options?.signal,
     );
   }
 
@@ -225,6 +266,7 @@ export {
   StreamableHTTPClientTransport,
   // oxlint-disable-next-line typescript/no-deprecated -- QX-024: load the supported native SSE constructor with the lazy runtime.
   SSEClientTransport,
+  InsufficientScopeError,
   auth,
   extractWWWAuthenticateParams,
   UnauthorizedError,

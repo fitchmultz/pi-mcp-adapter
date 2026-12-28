@@ -82,7 +82,7 @@ export class UiProxyRoutes {
         this.hostError(params, res);
         break;
       case "/proxy/ui/open-link":
-        openLink(params, res);
+        await this.openLink(params, res);
         break;
       case "/proxy/ui/download-file":
         sendJson(res, 200, { ok: true, result: { isError: true } });
@@ -100,7 +100,10 @@ export class UiProxyRoutes {
   }
 
   private consent(params: unknown, res: ServerResponse): void {
-    const consentPolicy = resolveUiToolConsent(this.options.config, this.options.serverName);
+    const consentPolicy = resolveUiToolConsent(
+      this.options.state?.config ?? this.options.config,
+      this.options.serverName,
+    );
     if (consentPolicy === "never") {
       sendJson(res, 403, {
         ok: false,
@@ -206,6 +209,10 @@ export class UiProxyRoutes {
     }
     this.latestHostError = message;
     const warning = this.history.append("notifications", `UI host error: ${message}`);
+    if (warning !== undefined && warning !== "") {
+      this.log.warn(warning);
+      this.options.state?.ui?.notify(warning, "warning");
+    }
     this.log.warn("UI host error reported", { message });
     this.options.state?.ui?.notify(
       `MCP UI error for ${this.options.toolName} (${this.options.serverName}): ${message}`,
@@ -232,15 +239,35 @@ export class UiProxyRoutes {
     this.pushEvent("host-context", { displayMode: this.currentDisplayMode });
     sendJson(res, 200, { ok: true, result: { mode: this.currentDisplayMode } });
   }
-}
 
-function openLink(params: unknown, res: ServerResponse): void {
-  if (!isUiJsonObject(params) || typeof params.url !== "string" || params.url === "") {
-    sendJson(res, 400, { ok: false, error: "Invalid open-link params" });
-    return;
+  private async openLink(params: unknown, res: ServerResponse): Promise<void> {
+    if (!isUiJsonObject(params) || typeof params.url !== "string" || params.url === "") {
+      sendJson(res, 400, { ok: false, error: "Invalid open-link params" });
+      return;
+    }
+    if (!isSafeOpenLinkUrl(params.url)) {
+      sendJson(res, 200, { ok: true, result: { isError: true } });
+      return;
+    }
+    if (params.openOnHost !== true) {
+      sendJson(res, 200, { ok: true, result: {} });
+      return;
+    }
+    const openBrowser = this.options.state?.openBrowser;
+    if (!openBrowser) {
+      const warning = "Failed to open link: host browser opening is unavailable";
+      this.log.warn(warning);
+      sendJson(res, 200, { ok: true, result: { isError: true }, warning });
+      return;
+    }
+    try {
+      await openBrowser(params.url);
+      sendJson(res, 200, { ok: true, result: {} });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const warning = `Failed to open link: ${message}`;
+      this.log.warn(warning);
+      sendJson(res, 200, { ok: true, result: { isError: true }, warning });
+    }
   }
-  sendJson(res, 200, {
-    ok: true,
-    result: isSafeOpenLinkUrl(params.url) ? {} : { isError: true },
-  });
 }

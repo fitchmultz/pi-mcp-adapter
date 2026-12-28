@@ -1,6 +1,12 @@
 import type { McpOutputGuardDetails } from "./mcp-output-contracts.ts";
-import type { ContentBlock } from "./types.ts";
+import type { ContentBlock } from "./host-types.ts";
 import { StringDecoder } from "node:string_decoder";
+import {
+  decodeUtf8Base64,
+  isImageMimeType,
+  isUtf8TextMimeType,
+  normalizeMimeType,
+} from "./mcp-output-media.ts";
 
 type TruncatedArtifactTarget =
   | { kind: "retained"; ref?: string; error?: string }
@@ -63,11 +69,27 @@ export function sanitizeContent(content: ContentBlock[]): ContentBlock[] {
     if (block.type !== "image") {
       return block;
     }
-    const mimeType =
-      typeof block.mimeType === "string" && block.mimeType.trim() !== ""
-        ? block.mimeType.trim().slice(0, 100)
-        : "image/png";
-    return { ...block, mimeType };
+    const mimeType = normalizeMimeType(block.mimeType) ?? "image/png";
+    const data = typeof block.data === "string" ? block.data.trim() : "";
+    if (data === "") {
+      return {
+        type: "text",
+        text: `[Image not rendered: empty image data (${mimeType}); raw image data is preserved in the saved MCP result.]`,
+      };
+    }
+    if (isImageMimeType(mimeType)) {
+      return { ...block, mimeType };
+    }
+    if (isUtf8TextMimeType(mimeType)) {
+      const text = decodeUtf8Base64(block.data);
+      if (text !== undefined) {
+        return { type: "text", text };
+      }
+    }
+    return {
+      type: "text",
+      text: `[Image not rendered: ${mimeType}; raw image data is preserved in the saved MCP result.]`,
+    };
   });
 }
 

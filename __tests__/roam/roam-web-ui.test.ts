@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -17,11 +17,15 @@ import {
   constant,
   defineFacet,
   memoryLinkPair,
+  NO_TIME,
   type Reference,
   Server,
   until,
 } from "@earendil-works/pi-roam/v1";
 import { callerKey, PublicAddresses, SessionAccess } from "@earendil-works/pi-roam/v1/server";
+import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+import { SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
   type OAuthReturnHandler,
   OAuthReturnReceiver,
@@ -105,10 +109,15 @@ async function withStatus(
   entries: (wire: OAuthRecoveryHttp) => Record<string, ServerEntry>,
   exercise: (
     board: Pick<Reference<typeof McpAdapterStatus>, "status" | "signInLinks"> &
-      Pick<Reference<typeof McpAdapterActions>, "startSignIn" | "reconnect">,
+      Pick<
+        Reference<typeof McpAdapterActions>,
+        "refresh" | "startSignIn" | "reconnect" | "cancelSignIn"
+      >,
     receiver: OAuthReturnHandler,
     wire: OAuthRecoveryHttp,
+    configFile: string,
   ) => Promise<void>,
+  machineEnv?: () => Promise<NodeExecutionEnv | undefined>,
 ): Promise<void> {
   const home = await mkdtemp(join(directory, "status-"));
   const agent = join(home, ".pi", "agent");
@@ -118,7 +127,8 @@ async function withStatus(
   wire.controls.protectedMethod = "initialize";
   await wire.listen();
   try {
-    await writeFile(join(config, "mcp.json"), JSON.stringify({ mcpServers: entries(wire) }));
+    const configFile = join(config, "mcp.json");
+    await writeFile(configFile, JSON.stringify({ mcpServers: entries(wire) }));
     vi.stubEnv("HOME", home);
     vi.stubEnv("PI_CODING_AGENT_DIR", agent);
     const server = await testPlugin(
@@ -138,7 +148,38 @@ async function withStatus(
       context,
     );
     try {
-      const worker = await testPlugin(pluginDir, { kind: "worker", session }, context);
+      const stubs = machineEnv
+        ? [
+            {
+              name: "harness",
+              facet: defineFacet((host) => {
+                const location = {
+                  machine: ids.thing("device", Machine),
+                  folder: ids.folder(directory),
+                };
+                host.serve(SessionHarness, {
+                  compose: () => ({
+                    get durable(): never {
+                      throw new Error("No conversation needed");
+                    },
+                    closing: false,
+                    active: constant(false),
+                    deadline: constant({ wakeAt: NO_TIME }),
+                    objects: undefined,
+                    locations: constant({ [ids.conversation("main")]: location }),
+                    location: async () => location,
+                    env: machineEnv,
+                    ready: async () => {},
+                    submit: async () => {
+                      throw new Error("No conversation needed");
+                    },
+                  }),
+                });
+              }),
+            },
+          ]
+        : [];
+      const worker = await testPlugin(pluginDir, { kind: "worker", session, stubs }, context);
       try {
         const [up, down] = memoryLinkPair();
         worker.host.connect(up, { principal: { kind: "server" }, trusted: true }, context);
@@ -156,12 +197,23 @@ async function withStatus(
             // testPlugin's server route starts no sessions. Run its actions on the linked worker.
             await worker.root(
               async (caller) => {
-                const { startSignIn, reconnect } = await caller.get(McpAdapterActions, { session });
+                const { refresh, startSignIn, reconnect, cancelSignIn } = await caller.get(
+                  McpAdapterActions,
+                  { session },
+                );
                 assert(board.signInLinks);
                 await exercise(
-                  { status: board.status, signInLinks: board.signInLinks, startSignIn, reconnect },
+                  {
+                    status: board.status,
+                    signInLinks: board.signInLinks,
+                    refresh,
+                    startSignIn,
+                    reconnect,
+                    cancelSignIn,
+                  },
                   receiver,
                   wire,
+                  configFile,
                 );
               },
               context,
@@ -233,6 +285,154 @@ describe("live status pane", () => {
         expect(wire.requests).toContainEqual(
           expect.objectContaining({ method: "tools/list", token: "issued-1" }),
         );
+      },
+    );
+  });
+
+  it("cancels an abandoned sign-in and allows an immediate retry", async () => {
+    await withStatus(
+      (wire) => ({ work: work(wire) }),
+      async (board, receiver, wire) => {
+        await board.reconnect(target, context);
+        const row = () => board.status.value?.servers[0];
+        await vi.waitFor(() => expect(row()?.status).toBe("needs-auth"));
+        const first = await board.startSignIn(target, context);
+        expect(row()?.signingIn).toBe(true);
+        expect(board.signInLinks?.value).toEqual({ work: first.authorizationUrl });
+        await board.cancelSignIn(target, context);
+        await vi.waitFor(() => {
+          expect(row()?.signingIn).toBeUndefined();
+          expect(row()?.status).toBe("needs-auth");
+          expect(row()?.error).toBeUndefined();
+          expect(board.signInLinks?.value).toEqual({});
+        });
+        const firstResponse = await fetch(first.authorizationUrl, { redirect: "manual" });
+        const firstLocation = firstResponse.headers.get("location");
+        assert(firstLocation !== null);
+        const firstCallback = new URL(firstLocation);
+        expect(
+          receiver.receive({
+            origin: firstCallback.origin,
+            path: firstCallback.pathname,
+            query: firstCallback.searchParams,
+          }),
+        ).toBe("invalid");
+
+        const second = await board.startSignIn(target, context);
+        expect(second.authorizationUrl).not.toBe(first.authorizationUrl);
+        const secondResponse = await fetch(second.authorizationUrl, { redirect: "manual" });
+        const secondLocation = secondResponse.headers.get("location");
+        assert(secondLocation !== null);
+        const secondCallback = new URL(secondLocation);
+        expect(
+          receiver.receive({
+            origin: secondCallback.origin,
+            path: secondCallback.pathname,
+            query: secondCallback.searchParams,
+          }),
+        ).toBe("received");
+        await vi.waitFor(() => {
+          expect(row()?.status).toBe("connected");
+          expect(row()?.signingIn).toBeUndefined();
+          expect(board.signInLinks?.value).toEqual({});
+        });
+        expect(wire.exchanges).toHaveLength(1);
+      },
+    );
+  });
+
+  it("recovers an unavailable machine on Refresh before an adapter exists", async () => {
+    let online = false;
+    const cwd = await mkdtemp(join(directory, "recovered-"));
+    await writeFile(
+      join(cwd, ".mcp.json"),
+      JSON.stringify({ mcpServers: { work: { command: "node" } } }),
+    );
+    const env = new NodeExecutionEnv({ cwd });
+    await withStatus(
+      () => ({}),
+      async (board) => {
+        await vi.waitFor(() =>
+          expect(board.status.value?.unavailableReason).toMatch(/unavailable/),
+        );
+        online = true;
+        await board.refresh({}, context);
+        await vi.waitFor(() => {
+          expect(board.status.value?.unavailableReason).toBeUndefined();
+          expect(board.status.value?.servers[0]?.name).toBe("work");
+        });
+      },
+      async () => (online ? env : undefined),
+    );
+  });
+
+  it("rejects malformed Refresh, preserves working servers and diagnostics, then recovers", async () => {
+    await withStatus(
+      (wire) => ({ work: work(wire) }),
+      async (board, _receiver, _wire, configFile) => {
+        const original = await readFile(configFile, "utf8");
+        await vi.waitFor(() => expect(board.status.value?.servers).toHaveLength(1));
+        const working = board.status.value?.servers[0];
+        assert(working);
+        await writeFile(configFile, "{");
+        await expect(board.refresh({}, context)).rejects.toThrow(/JSON|property name|Expected/i);
+        await vi.waitFor(() => {
+          expect(board.status.value?.diagnostics?.join("\n")).toMatch(/json|parse|config/i);
+          expect(board.status.value?.servers).toEqual([working]);
+        });
+        await writeFile(configFile, original);
+        await board.refresh({}, context);
+        await vi.waitFor(() => {
+          expect(board.status.value?.diagnostics).toBeUndefined();
+          expect(board.status.value?.servers).toEqual([working]);
+        });
+      },
+    );
+  });
+
+  it("retries failed servers on Refresh without restarting healthy connections", async () => {
+    const healthyLog = join(directory, "healthy-start.log");
+    const brokenLog = join(directory, "broken-start.log");
+    await withStatus(
+      (wire) => ({
+        work: work(wire),
+        healthy: {
+          command: process.execPath,
+          args: [resolve("__tests__/fixtures/tools-only-server.mjs")],
+          env: { MCP_START_LOG_FILE: healthyLog },
+          lifecycle: "lazy-keep-alive",
+        },
+        broken: {
+          command: process.execPath,
+          args: [
+            "-e",
+            `require("node:fs").appendFileSync(${JSON.stringify(brokenLog)}, "try\\n");process.exit(1)`,
+          ],
+          lifecycle: "lazy-keep-alive",
+        },
+      }),
+      async (board) => {
+        await board.reconnect({ serverName: "healthy" }, context);
+        await board.reconnect({ serverName: "broken" }, context);
+        await vi.waitFor(() => {
+          const byName = new Map(
+            board.status.value?.servers.map((server) => [server.name, server.status]),
+          );
+          expect(byName.get("healthy")).toBe("connected");
+          expect(byName.get("broken")).toBe("failed");
+        });
+        const healthyPid = Number((await readFile(healthyLog, "utf8")).trim());
+        expect(Number.isSafeInteger(healthyPid)).toBe(true);
+        expect((await readFile(brokenLog, "utf8")).trim().split("\n")).toHaveLength(1);
+        await board.refresh({}, context);
+        await vi.waitFor(async () => {
+          expect((await readFile(brokenLog, "utf8")).trim().split("\n")).toHaveLength(2);
+        });
+        expect(
+          board.status.value?.servers.find((server) => server.name === "healthy")?.status,
+        ).toBe("connected");
+        expect(Number((await readFile(healthyLog, "utf8")).trim())).toBe(healthyPid);
+        expect(process.kill(healthyPid, 0)).toBe(true);
       },
     );
   });
@@ -365,6 +565,7 @@ describe("sign-in from a browser gesture", () => {
                 pending.set(true);
                 return { authorizationUrl: url };
               },
+              cancelSignIn: async () => null,
               refresh: async () => null,
               reconnect: async () => null,
             };
@@ -396,6 +597,18 @@ describe("sign-in from a browser gesture", () => {
         expect(document.querySelector("a")?.textContent).toBe("Open sign-in page"),
       );
       expect(document.querySelector("a")?.href).toBe(url);
+      expect(document.querySelector("a")?.getAttribute("aria-label")).toBe(
+        `${messages("openSignIn")} · Work`,
+      );
+      await vi.waitFor(() => {
+        expect(document.querySelector("li [role=status]")?.textContent).toBe(
+          messages("signInTabBlocked", "Work"),
+        );
+      });
+      expect(document.querySelector("li button")?.textContent).toBe("Cancel sign-in");
+      expect(document.querySelector("li button")?.getAttribute("aria-label")).toBe(
+        `Cancel sign-in · Work`,
+      );
       root.render(
         createElement(
           HostProvider,
@@ -417,6 +630,134 @@ describe("sign-in from a browser gesture", () => {
     }
   });
 
+  it("cancels a pending sign-in tab and ignores the late start reply", async () => {
+    const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
+    for (const key of [
+      "window",
+      "document",
+      "HTMLElement",
+      "Element",
+      "Node",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+    ] as const) {
+      vi.stubGlobal(key, dom.window[key]);
+    }
+    const tab = {
+      opener: {},
+      closed: false,
+      location: { href: "about:blank" },
+      close: vi.fn<() => void>(),
+    };
+    const open = vi.fn<() => typeof tab>(() => tab);
+    Object.defineProperty(dom.window, "open", { value: open, configurable: true });
+    const reply = Promise.withResolvers<{ authorizationUrl: string }>();
+    const errors: unknown[] = [];
+    const host = createHost({
+      address: Server(),
+      principal: { kind: "server" },
+      onError: (error) => errors.push(error),
+    });
+    const root = createRoot(document.body);
+    try {
+      const url = "https://login.example/authorize";
+      const page = chordFacet((app, self) => {
+        app.serve(Components, {
+          compose: (table, ctx) =>
+            keyedEntries(
+              table,
+              (entries) => Object.fromEntries(entries.map((entry) => [entry.token.name, entry])),
+              (issue) => ctx.report(issue),
+            ),
+        });
+        self.contribute(Components, [
+          componentOf(RowNote, ({ children, end }) => createElement("div", null, children, end)),
+          componentOf(RowList, ({ children }) => createElement("ul", null, children)),
+          componentOf(ValueRow, ({ label, description, control }) =>
+            createElement("li", null, label, description, control),
+          ),
+        ]);
+        app.serve(
+          McpAdapterStatus,
+          (_params, _principal, _admission, object) => {
+            const pending = object.writable(false);
+            return {
+              status: object.derive([pending], ([signingIn]): StatusSnapshot => ({
+                servers: [
+                  {
+                    name: "Work",
+                    status: "needs-auth",
+                    signingIn,
+                    toolCount: 0,
+                    resourceCount: 0,
+                    supportsAuth: true,
+                    managedBy: "adapter",
+                  },
+                ],
+                connectedCount: 0,
+                totalTools: 0,
+                updatedAt: 1,
+              })),
+              signInLinks: () =>
+                object.derive([pending], ([active]): Record<string, string> =>
+                  active ? { Work: url } : {},
+                ),
+              startSignIn: async ({ serverName }) => {
+                assert.equal(serverName, "Work");
+                pending.set(true);
+                return reply.promise;
+              },
+              cancelSignIn: async ({ serverName }) => {
+                assert.equal(serverName, "Work");
+                pending.set(false);
+                return null;
+              },
+              refresh: async () => null,
+              reconnect: async () => null,
+            };
+          },
+          { admit: () => constant(allow({ granted: ["manage"] })) },
+        );
+      });
+      const loaded = await host.load(
+        [
+          { name: "translations", facet: translationsFacet() },
+          { name: "pane", facet: page },
+        ],
+        context,
+      );
+      expect(loaded.failed).toEqual([]);
+      root.render(
+        createElement(HostProvider, { host }, createElement(McpServersPane, { session })),
+      );
+      const button = await vi.waitFor(() => {
+        const signIn = document.querySelector<HTMLButtonElement>("li button");
+        assert(signIn);
+        return signIn;
+      });
+      button.click();
+      expect(open).toHaveBeenCalledWith("about:blank", "_blank");
+      await vi.waitFor(() => {
+        expect(document.querySelector("li button")?.textContent).toBe("Cancel sign-in");
+      });
+      document.querySelector<HTMLButtonElement>("li button")?.click();
+      expect(tab.close).toHaveBeenCalled();
+      await vi.waitFor(() => {
+        expect(document.querySelector("li button")?.textContent).toBe("Sign in");
+      });
+      reply.resolve({ authorizationUrl: url });
+      await setImmediate();
+      expect(tab.location.href).toBe("about:blank");
+      expect(document.querySelector("[role=alert]")).toBeNull();
+      expect(errors).toEqual([]);
+    } finally {
+      root.unmount();
+      await host.close(context);
+      await setImmediate();
+      dom.window.close();
+    }
+  });
+
   it.each([true, false])("returns a usable link with popup blocking: %s", async (blocked) => {
     const opener = {};
     const tab = {
@@ -428,17 +769,29 @@ describe("sign-in from a browser gesture", () => {
     const open = vi.fn<() => typeof tab | null>(() => (blocked ? null : tab));
     vi.stubGlobal("window", { open });
     const reply = Promise.withResolvers<string>();
+    const onFallback = vi.fn<() => void>();
     const attempt = openProviderTab(() => {
       expect(open).toHaveBeenCalledWith("about:blank", "_blank");
       expect(tab.opener).toBe(blocked ? opener : null);
       return reply.promise;
-    });
+    }, onFallback);
     expect(open).toHaveBeenCalledOnce();
     const url = "https://login.example/authorize";
     reply.resolve(url);
     expect(await attempt.link).toBe(url);
     expect(tab.location.href).toBe(blocked ? "about:blank" : url);
     expect(tab.close).not.toHaveBeenCalled();
+    expect(onFallback).toHaveBeenCalledTimes(blocked ? 1 : 0);
+  });
+
+  it("announces the fallback when a reserved tab was closed", async () => {
+    const tab = { closed: true, location: { href: "about:blank" }, close: vi.fn<() => void>() };
+    vi.stubGlobal("window", { open: () => tab });
+    const onFallback = vi.fn<() => void>();
+    const attempt = openProviderTab(async () => "https://login.example/authorize", onFallback);
+    await expect(attempt.link).resolves.toBe("https://login.example/authorize");
+    expect(onFallback).toHaveBeenCalledOnce();
+    expect(tab.location.href).toBe("about:blank");
   });
 
   it("closes the reserved tab when authorization completes without navigation", async () => {
@@ -452,8 +805,10 @@ describe("sign-in from a browser gesture", () => {
   it.each([true, false])("closes a blank tab on failure or unmount: %s", async (unmount) => {
     const tab = { location: { href: "about:blank" }, close: vi.fn<() => void>() };
     vi.stubGlobal("window", { open: () => tab });
-    const attempt = openProviderTab(async () =>
-      unmount ? "https://login.example/authorize" : undefined,
+    const onFallback = vi.fn<() => void>();
+    const attempt = openProviderTab(
+      async () => (unmount ? "https://login.example/authorize" : undefined),
+      onFallback,
     );
     if (unmount) {
       attempt.cancel();
@@ -461,32 +816,187 @@ describe("sign-in from a browser gesture", () => {
     await attempt.link;
     expect(tab.close).toHaveBeenCalledOnce();
     expect(tab.location.href).toBe("about:blank");
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it("completes sign-in through the local callback fallback without external receiver", async () => {
+    const home = await mkdtemp(join(directory, "local-signin-"));
+    const agent = join(home, ".pi", "agent");
+    const config = join(agent, "fitch-mcp-adapter");
+    await mkdir(config, { recursive: true });
+    const wire = new OAuthRecoveryHttp("legacy");
+    wire.controls.protectedMethod = "initialize";
+    await wire.listen();
+    try {
+      await writeFile(
+        join(config, "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            work: {
+              url: `${wire.origin}/mcp`,
+              auth: "oauth",
+              protocolVersion: "legacy",
+              lifecycle: "lazy-keep-alive",
+            },
+          },
+        }),
+      );
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("PI_CODING_AGENT_DIR", agent);
+      const server = await testPlugin(pluginDir, { kind: "server" }, context);
+      try {
+        const worker = await testPlugin(pluginDir, { kind: "worker", session }, context);
+        try {
+          const [up, down] = memoryLinkPair();
+          worker.host.connect(up, { principal: { kind: "server" }, trusted: true }, context);
+          server.host.connect(
+            down,
+            { principal: { kind: "worker", session }, trusted: true },
+            context,
+          );
+          await server.root(
+            async (root) => {
+              const board = await root.get(McpAdapterStatus, { session });
+              await vi.waitFor(() => expect(board.status.value).not.toBeNull(), { timeout: 5000 });
+              await worker.root(
+                async (caller) => {
+                  const { reconnect, startSignIn } = await caller.get(McpAdapterActions, {
+                    session,
+                  });
+                  await reconnect({ serverName: "work" }, context);
+                  await vi.waitFor(
+                    () => expect(board.status.value?.servers[0]?.status).toBe("needs-auth"),
+                    { timeout: 5000 },
+                  );
+                  const started = await startSignIn({ serverName: "work" }, context);
+                  const authorizationUrl = new URL(started.authorizationUrl);
+                  expect(authorizationUrl.searchParams.get("redirect_uri")).toMatch(
+                    /^http:\/\/localhost:\d+\/callback$/u,
+                  );
+                  const authorizeResponse = await fetch(started.authorizationUrl, {
+                    redirect: "manual",
+                  });
+                  const location = authorizeResponse.headers.get("location");
+                  assert(location !== null);
+                  const callback = new URL(location);
+                  expect(callback.origin).toMatch(/^http:\/\/localhost:\d+$/u);
+                  expect((await fetch(callback)).status).toBe(200);
+                  await vi.waitFor(
+                    () => {
+                      expect(board.status.value?.servers[0]?.status).toBe("connected");
+                      expect(board.status.value?.servers[0]?.signingIn).toBeUndefined();
+                    },
+                    { timeout: 5000 },
+                  );
+                  expect(wire.exchanges).toHaveLength(1);
+                },
+                context,
+                { principal: { kind: "server" } },
+              );
+            },
+            context,
+            { principal: { kind: "server" } },
+          );
+        } finally {
+          await worker.close(context);
+        }
+      } finally {
+        await server.close(context);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await wire.close();
+    }
   });
 });
 
 const actions = [
-  ["status", "read", "Checked MCP servers", "Checking MCP servers", undefined],
-  ["search", "search", "Searched MCP tools", "Searching MCP tools", "invoices"],
-  ["describe", "read", "Described MCP tool", "Describing MCP tool", "Work/find"],
-  ["call", "tool", "Called MCP tool", "Calling MCP tool", "Work/find"],
-  ["read-result", "read", "Read MCP result", "Reading MCP result", "result.txt"],
-  ["read-resource", "read", "Read MCP resource", "Reading MCP resource", "doc://invoice"],
-  ["list-resources", "read", "Listed MCP resources", "Listing MCP resources", "Work"],
-  ["list-prompts", "read", "Listed MCP prompts", "Listing MCP prompts", "Work"],
-  ["get-prompt", "read", "Read MCP prompt", "Reading MCP prompt", "Work/review"],
-  ["connect", "command", "Connected MCP server", "Connecting MCP server", "Work"],
-  ["reconnect", "command", "Connected MCP server", "Connecting MCP server", "Work"],
-  ["auth-start", "tool", "Signed in to MCP server", "Signing in to MCP server", "Work"],
-  ["auth-complete", "tool", "Signed in to MCP server", "Signing in to MCP server", "Work"],
-  ["mcp_list_resources", "read", "Listed MCP resources", "Listing MCP resources", "Work"],
+  ["status", "read", "Checked MCP servers", "Checking MCP servers", "Check MCP servers", undefined],
+  ["search", "search", "Searched MCP tools", "Searching MCP tools", "Search MCP tools", "invoices"],
+  [
+    "describe",
+    "read",
+    "Described MCP tool",
+    "Describing MCP tool",
+    "Describe MCP tool",
+    "Work/find",
+  ],
+  ["call", "tool", "Called MCP tool", "Calling MCP tool", "Call MCP tool", "Work/find"],
+  ["read-result", "read", "Read MCP result", "Reading MCP result", "Read MCP result", "result.txt"],
+  [
+    "read-resource",
+    "read",
+    "Read MCP resource",
+    "Reading MCP resource",
+    "Read MCP resource",
+    "doc://invoice",
+  ],
+  [
+    "list-resources",
+    "read",
+    "Listed MCP resources",
+    "Listing MCP resources",
+    "List MCP resources",
+    "Work",
+  ],
+  ["list-prompts", "read", "Listed MCP prompts", "Listing MCP prompts", "List MCP prompts", "Work"],
+  ["get-prompt", "read", "Read MCP prompt", "Reading MCP prompt", "Read MCP prompt", "Work/review"],
+  [
+    "connect",
+    "command",
+    "Connected MCP server",
+    "Connecting MCP server",
+    "Connect MCP server",
+    "Work",
+  ],
+  [
+    "reconnect",
+    "command",
+    "Connected MCP server",
+    "Connecting MCP server",
+    "Connect MCP server",
+    "Work",
+  ],
+  [
+    "auth-start",
+    "tool",
+    "Started MCP sign-in",
+    "Signing in to MCP server",
+    "Start MCP sign-in",
+    "Work",
+  ],
+  [
+    "auth-complete",
+    "tool",
+    "Signed in to MCP server",
+    "Signing in to MCP server",
+    "Sign in to MCP server",
+    "Work",
+  ],
+  [
+    "mcp_list_resources",
+    "read",
+    "Listed MCP resources",
+    "Listing MCP resources",
+    "List MCP resources",
+    "Work",
+  ],
   [
     "mcp_list_resource_templates",
     "read",
     "Listed MCP resource templates",
     "Listing MCP resource templates",
+    "List MCP resource templates",
     "Work",
   ],
-  ["mcp_read_resource", "read", "Read MCP resource", "Reading MCP resource", "doc://invoice"],
+  [
+    "mcp_read_resource",
+    "read",
+    "Read MCP resource",
+    "Reading MCP resource",
+    "Read MCP resource",
+    "doc://invoice",
+  ],
 ] as const;
 
 function toolCall(name: string, action: string): ToolCall {
@@ -513,6 +1023,68 @@ function toolCall(name: string, action: string): ToolCall {
   };
 }
 
+function cardForAction(action: string): {
+  readonly name: string;
+  readonly card: (typeof toolCards)[keyof typeof toolCards];
+} {
+  if (action === "mcp_list_resources") {
+    return { name: action, card: toolCards.mcp_list_resources };
+  }
+  if (action === "mcp_list_resource_templates") {
+    return { name: action, card: toolCards.mcp_list_resource_templates };
+  }
+  if (action === "mcp_read_resource") {
+    return { name: action, card: toolCards.mcp_read_resource };
+  }
+  return { name: "mcp", card: toolCards.mcp };
+}
+
+function assertCardLabels(
+  card: (typeof toolCards)[keyof typeof toolCards],
+  call: ToolCall,
+  kind: string,
+  past: string,
+  present: string,
+  neutral: string,
+  object: string | undefined,
+): void {
+  const done = card.describe?.(call);
+  const running = card.running?.({ ...call, status: "running" });
+  const parked = card.describe?.({ ...call, status: "parked" });
+  const failed = card.describe?.({ ...call, status: "error" });
+  const interrupted = card.describe?.({ ...call, status: "interrupted" });
+  const cancelled = card.describe?.({ ...call, status: "cancelled" });
+  const failure = card.failure?.({ ...call, status: "error" });
+  const summary = card.summary?.(3, "later");
+  assert(done);
+  assert(running);
+  assert(parked);
+  assert(failed);
+  assert(interrupted);
+  assert(cancelled);
+  assert(failure);
+  assert(summary);
+  expect(messages.render(done.verb)).toBe(past);
+  expect(messages.render(running.verb)).toBe(present);
+  expect(messages.render(parked.verb)).toBe(present);
+  for (const label of [failed, interrupted, cancelled]) {
+    expect(messages.render(label.verb)).toBe(neutral);
+  }
+  for (const label of [done, running, parked, failed, interrupted, cancelled]) {
+    expect(label.kind).toBe(kind);
+    expect(label.object).toBe(object);
+    expect(messages.render(label.verb)).toMatch(/^[A-Z]/u);
+  }
+  expect(card.failure?.({ ...call, status: "interrupted" })).toBeUndefined();
+  expect(card.failure?.({ ...call, status: "cancelled" })).toBeUndefined();
+  expect(summary.count).toBe(3);
+  for (const label of [failure, summary.message]) {
+    expect(messages.render(label)).toMatch(/^[A-Za-z]/u);
+    expect(messages.render(label)).not.toMatch(/_|undefined|[{}]/u);
+  }
+  expect(card.outputLanguage?.(call)).toBe("json");
+}
+
 describe("MCP transcript", () => {
   it("leaves pi.mcp's cards unclaimed and labels failed adapter reads", () => {
     expect(Object.keys(toolCards).sort()).toEqual([
@@ -529,30 +1101,63 @@ describe("MCP transcript", () => {
     expect(messages.render(failure)).toBe("Couldn't read MCP resource");
   });
 
-  it.each(actions)("labels %s in every state", (action, kind, past, present, object) => {
-    const name =
-      action === "mcp_read_resource" ||
-      action === "mcp_list_resources" ||
-      action === "mcp_list_resource_templates"
-        ? action
-        : "mcp";
-    const card = toolCards[name];
+  it.each(actions)("labels %s in every state", (action, kind, past, present, neutral, object) => {
+    const { name, card } = cardForAction(action);
     const call = toolCall(name, action);
-    const done = card.describe?.(call);
-    const running = card.running?.({ ...call, status: "running" });
-    const failure = card.failure?.({ ...call, status: "error" });
-    const summary = card.summary?.(3, "later");
-    assert(done && running && failure && summary);
-    expect(messages.render(done.verb)).toBe(past);
-    expect(messages.render(running.verb)).toBe(present);
-    expect([done.kind, running.kind]).toEqual([kind, kind]);
-    expect([done.object, running.object]).toEqual([object, object]);
-    expect(summary.count).toBe(3);
-    for (const label of [failure, summary.message]) {
-      expect(messages.render(label)).toMatch(/^[A-Za-z]/u);
-      expect(messages.render(label)).not.toMatch(/_|undefined|[{}]/u);
+    assertCardLabels(card, call, kind, past, present, neutral, object);
+    const label = card.describe?.(call);
+    assert(label);
+    expect(label.kind).toBe(kind);
+  });
+
+  it("labels noninteractive auth-start as completed and interactive auth-start as started", () => {
+    const call = toolCall("mcp", "auth-start");
+    const completedCall: ToolCall = {
+      ...call,
+      details: { mode: "auth-start", server: "Work", authorizationUrl: "" },
+    };
+    const startedCall: ToolCall = {
+      ...call,
+      details: {
+        mode: "auth-start",
+        server: "Work",
+        authorizationUrl: "https://login.example/authorize",
+      },
+    };
+    const completed = toolCards.mcp.describe?.(completedCall);
+    const started = toolCards.mcp.describe?.(startedCall);
+    assert(completed && started);
+    expect(messages.render(completed.verb)).toBe("Signed in to MCP server");
+    expect(messages.render(started.verb)).toBe("Started MCP sign-in");
+  });
+
+  it("normalizes listing aliases and shows the saved-result filename", () => {
+    const resources = toolCards.mcp.describe?.(toolCall("mcp", "resources"));
+    const prompts = toolCards.mcp.describe?.(toolCall("mcp", "prompts"));
+    assert(resources && prompts);
+    expect(messages.render(resources.verb)).toBe("Listed MCP resources");
+    expect(resources).toMatchObject({ kind: "read", object: "Work" });
+    expect(messages.render(prompts.verb)).toBe("Listed MCP prompts");
+    expect(prompts).toMatchObject({ kind: "read", object: "Work" });
+    const readResult = toolCards.mcp.describe?.({
+      ...toolCall("mcp", "read-result"),
+      args: {
+        kind: "object",
+        value: {
+          action: "read-result",
+          ref: "/worker/mcp-outputs/session/mcp-result-1.txt",
+        },
+      },
+    });
+    assert(readResult);
+    expect(readResult.object).toBe("mcp-result-1.txt");
+  });
+
+  it("leaves failed step descriptions to the host failure and error output", () => {
+    const call = toolCall("mcp", "call");
+    for (const status of ["error", "interrupted", "cancelled"] as const) {
+      expect(toolCards.mcp.description?.({ ...call, status })).toBeUndefined();
     }
-    expect(card.outputLanguage?.(call)).toBe("json");
   });
 
   it("keeps raw response text, incomplete calls, and arguments out of headers", () => {

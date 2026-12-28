@@ -22,6 +22,46 @@ import type {
 import { messages } from "./messages.ts";
 import { mcpAdapterPlugin } from "./plugin.ts";
 import { McpAdapterActions, McpAdapterReport, type StatusSnapshot } from "./status-contract.ts";
+import { sanitizeTerminalText } from "./terminal-text.ts";
+
+function sanitizeDiagnostic(text: string): string | undefined {
+  const clean = sanitizeTerminalText(text);
+  return clean === "" ? undefined : clean;
+}
+
+function sanitizeDiagnostics(entries: readonly string[]): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const clean = sanitizeDiagnostic(entry);
+    if (clean !== undefined && !seen.has(clean)) {
+      seen.add(clean);
+      result.push(clean);
+    }
+  }
+  return result;
+}
+
+function signInDiagnostic(result: DurableToolExecutionResult): string | undefined {
+  const details = result.details;
+  if (
+    typeof details === "object" &&
+    details !== null &&
+    !Array.isArray(details) &&
+    "message" in details &&
+    typeof details.message === "string"
+  ) {
+    return sanitizeDiagnostic(details.message);
+  }
+  return undefined;
+}
+
+function errorDiagnostic(error: unknown): string {
+  return (
+    sanitizeDiagnostic(error instanceof Error ? error.message : String(error)) ??
+    messages("signInFailed")
+  );
+}
 
 // Use the same OAuth runtime, callback, and busy accounting as sign-in through the gateway.
 async function auth(
@@ -36,12 +76,14 @@ async function auth(
     throw new Error(messages("signInFailed"));
   }
   const result = await gateway.execute(
-    { action, server },
+    action === "auth-complete"
+      ? { action, server, args: { waitForCallback: true } }
+      : { action, server },
     { callId: crypto.randomUUID(), caller: "tools", env },
     context,
   );
   if (result.isError === true) {
-    throw new Error(messages("signInFailed"));
+    throw new Error(signInDiagnostic(result) ?? messages("signInFailed"));
   }
   return result;
 }
@@ -76,18 +118,22 @@ function authorizationUrl(details: DurableToolExecutionResult["details"]): strin
 interface SignIn {
   readonly target: string | undefined;
   readonly abort: AbortController;
+  readonly released: Promise<undefined>;
+  readonly resolveReleased: () => void;
   authorizationUrl?: string;
 }
 
 export class StatusWorker {
   env: DurableExecutionEnv | undefined;
+  reload: (() => Promise<void>) | undefined;
   private adapter: DurableMcpAdapter | undefined;
-  private reload: (() => Promise<void>) | undefined;
   private send: (() => Promise<void>) | undefined;
   private readonly connecting = new Map<string, Promise<void>>();
   private refreshing: Promise<void> | undefined;
   private readonly signingIn = new Map<string, SignIn>();
-  private readonly failed = new Set<string>();
+  private readonly failed = new Map<string, string>();
+  private diagnostics: readonly string[] = [];
+  private unavailableReason: string | undefined;
 
   constructor(host: Parameters<Parameters<typeof defineFacet>[0]>[0]) {
     // The worker holds the report even with no pane open. Keep this dependency separate from tool registration.
@@ -130,29 +176,27 @@ export class StatusWorker {
         const refresh = async (): Promise<void> => {
           await Promise.allSettled(this.connecting.values());
           const previouslyConnected = new Set(
-            current()
-              .status()
+            this.adapter
+              ?.status()
               .servers.filter(({ status }) => status === "connected")
               .map(({ name }) => name),
           );
           // Use the worker's serialized placement/configuration pass, including when the list is empty.
           await this.reload?.();
           const active = current();
-          await active.refresh(undefined, BACKGROUND_CONTEXT);
+          const targets = active
+            .status()
+            .servers.filter(
+              ({ name, disabled, status }) =>
+                !disabled &&
+                (status === "failed" ||
+                  (previouslyConnected.has(name) &&
+                    (status === "not-connected" || status === "cached"))),
+            )
+            .map(({ name }) => active.refresh(name, BACKGROUND_CONTEXT));
+          await Promise.allSettled(targets);
           if (this.adapter !== active) {
             throw new Error(messages("offline"));
-          }
-          for (const { name, disabled, status } of active.status().servers) {
-            if (
-              previouslyConnected.has(name) &&
-              !disabled &&
-              (status === "not-connected" || status === "cached")
-            ) {
-              await active.refresh(name, BACKGROUND_CONTEXT);
-              if (this.adapter !== active) {
-                throw new Error(messages("offline"));
-              }
-            }
           }
           this.publish();
         };
@@ -160,6 +204,9 @@ export class StatusWorker {
           reconnect: ({ serverName }, ctx) =>
             this.reconnect(serverName, ctx, () => current(serverName)),
           refresh: async (_input, ctx) => {
+            if (session !== runtime.value.session) {
+              throw new Error(messages("offline"));
+            }
             this.refreshing ??= refresh().finally(() => {
               this.refreshing = undefined;
             });
@@ -173,7 +220,13 @@ export class StatusWorker {
               throw new Error(messages("signInFailed"));
             }
             this.failed.delete(serverName);
-            const attempt: SignIn = { target: info.authTarget, abort: new AbortController() };
+            const released = Promise.withResolvers<undefined>();
+            const attempt: SignIn = {
+              target: info.authTarget,
+              abort: new AbortController(),
+              released: released.promise,
+              resolveReleased: () => released.resolve(undefined),
+            };
             this.signingIn.set(serverName, attempt);
             this.publish();
             try {
@@ -192,7 +245,8 @@ export class StatusWorker {
               }
               const url = authorizationUrl(details);
               if (url === "") {
-                await this.finishSignIn(adapter, serverName, attempt);
+                const completion = this.finishSignIn(adapter, serverName, attempt);
+                await completion;
                 return { authorizationUrl: url };
               }
               const send = this.send;
@@ -205,18 +259,29 @@ export class StatusWorker {
                 throw new Error(messages("signInFailed"));
               }
               // The action returns immediately. Completion belongs to the adapter, not to the tab or the RPC.
-              this.finishSignIn(adapter, serverName, attempt).catch((error: unknown) =>
-                reportError("MCP sign-in", error),
-              );
+              const completion = this.finishSignIn(adapter, serverName, attempt);
+              completion.catch((error: unknown) => reportError("MCP sign-in", error));
               return { authorizationUrl: attempt.authorizationUrl };
             } catch (error) {
               if (this.signingIn.get(serverName) === attempt) {
-                this.signingIn.delete(serverName);
                 attempt.abort.abort();
-                this.publish();
+                this.releaseSignIn(serverName, attempt);
               }
               throw error;
             }
+          },
+          cancelSignIn: async ({ serverName }, ctx) => {
+            if (session !== runtime.value.session || this.adapter === undefined) {
+              throw new Error(messages("offline"));
+            }
+            const attempt = this.signingIn.get(serverName);
+            if (attempt) {
+              delete attempt.authorizationUrl;
+              attempt.abort.abort();
+              this.publish();
+              await awaitWithContext(attempt.released, ctx);
+            }
+            return null;
           },
         };
       },
@@ -231,15 +296,17 @@ export class StatusWorker {
     );
   }
 
-  setAdapter(adapter: DurableMcpAdapter | undefined, reload?: () => Promise<void>): void {
+  setAdapter(adapter: DurableMcpAdapter | undefined): void {
     if (adapter === undefined) {
       this.env = undefined;
+      this.diagnostics = [];
+      this.unavailableReason = undefined;
     }
     this.adapter = adapter;
-    this.reload = reload;
     this.connecting.clear();
     for (const attempt of this.signingIn.values()) {
       attempt.abort.abort();
+      attempt.resolveReleased();
     }
     this.signingIn.clear();
     this.failed.clear();
@@ -248,11 +315,26 @@ export class StatusWorker {
     }
   }
 
+  setDiagnostics(entries: readonly string[]): void {
+    this.diagnostics = sanitizeDiagnostics(entries);
+    this.publish();
+  }
+
+  setUnavailableReason(reason: string | undefined): void {
+    const next = reason === undefined ? undefined : sanitizeDiagnostic(reason);
+    if (this.unavailableReason === next) {
+      return;
+    }
+    this.unavailableReason = next;
+    this.publish();
+  }
+
   publish(): void {
     for (const [name, attempt] of this.signingIn) {
       if (!this.adapter || !this.currentSignIn(this.adapter, name, attempt)) {
         this.signingIn.delete(name);
         attempt.abort.abort();
+        attempt.resolveReleased();
       }
     }
     this.send?.().catch((error: unknown) => reportError("MCP server status", error));
@@ -300,11 +382,11 @@ export class StatusWorker {
     };
     try {
       watch.start(async (change) => {
-        if (change.kind === "value" && change.value && this.adapter) {
+        if (change.kind === "value" && change.value && this.hasReport()) {
           this.publish();
         }
       });
-      if (this.adapter) {
+      if (this.hasReport()) {
         this.publish();
       }
       await until(sink.state, (state) => state.kind !== "live", ctx);
@@ -390,30 +472,58 @@ export class StatusWorker {
           ? adapter
           : undefined,
       );
-    } catch {
-      if (this.currentSignIn(adapter, name, attempt)) {
-        this.failed.add(name);
+    } catch (error) {
+      if (!attempt.abort.signal.aborted && this.currentSignIn(adapter, name, attempt)) {
+        this.failed.set(name, errorDiagnostic(error));
       }
     } finally {
-      if (this.signingIn.get(name) === attempt) {
-        this.signingIn.delete(name);
-        this.publish();
-      }
+      this.releaseSignIn(name, attempt);
     }
+  }
+
+  private releaseSignIn(name: string, attempt: SignIn): void {
+    if (this.signingIn.get(name) === attempt) {
+      this.signingIn.delete(name);
+      this.publish();
+    }
+    attempt.resolveReleased();
+  }
+
+  private hasReport(): boolean {
+    return (
+      this.adapter !== undefined ||
+      this.unavailableReason !== undefined ||
+      this.diagnostics.length > 0
+    );
   }
 
   private snapshot(): StatusSnapshot | null {
     const adapter = this.adapter;
+    const diagnostics = sanitizeDiagnostics([
+      ...this.diagnostics,
+      ...(adapter?.configDiagnostics() ?? []),
+    ]);
+    const unavailableReason = this.unavailableReason;
     if (!adapter) {
-      return null;
+      if (diagnostics.length === 0 && unavailableReason === undefined) {
+        return null;
+      }
+      return {
+        updatedAt: Date.now(),
+        totalTools: 0,
+        connectedCount: 0,
+        servers: [],
+        ...(diagnostics.length > 0 ? { diagnostics } : {}),
+        ...(unavailableReason !== undefined ? { unavailableReason } : {}),
+      };
     }
     const { servers, totalTools, connectedCount } = adapter.status();
-    for (const name of this.failed) {
+    for (const name of this.failed.keys()) {
       if (!servers.some((server) => server.name === name && server.status === "needs-auth")) {
         this.failed.delete(name);
       }
     }
-    return {
+    const snapshot: StatusSnapshot = {
       updatedAt: Date.now(),
       totalTools,
       connectedCount,
@@ -436,10 +546,20 @@ export class StatusWorker {
         if (status === "failed" && info?.error !== undefined) {
           entry.error = info.error;
         } else if (this.failed.has(name)) {
-          entry.error = messages("signInFailed");
+          const error = this.failed.get(name);
+          if (error !== undefined) {
+            entry.error = error;
+          }
         }
         return entry;
       }),
     };
+    if (diagnostics.length > 0) {
+      snapshot.diagnostics = diagnostics;
+    }
+    if (unavailableReason !== undefined) {
+      snapshot.unavailableReason = unavailableReason;
+    }
+    return snapshot;
   }
 }

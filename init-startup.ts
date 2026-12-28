@@ -108,9 +108,10 @@ type StartupResult = {
   connection: ServerConnection | null;
   error: string | null;
   timedOut?: boolean;
+  nonRetryable?: true;
 };
 
-type StartupRequest = {
+export type StartupRequest = {
   readonly name: string;
   readonly definition: ServerDefinition;
   readonly closeGeneration: number;
@@ -132,7 +133,11 @@ function skippedStartupResult(name: string, definition: ServerDefinition): Start
   return { name, definition, connection: null, error: null };
 }
 
-function currentStartupDefinition(
+function isPermanentStartupError(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+export function currentStartupDefinition(
   state: McpExtensionState,
   request: StartupRequest,
 ): ServerDefinition | undefined {
@@ -144,12 +149,26 @@ function currentStartupDefinition(
     return undefined;
   }
   if (request.policy === "boot") {
-    if (startsAtBoot(request.definition) && !startsAtBoot(current)) {
+    if (
+      startsAtBoot(request.definition) &&
+      !startsAtBoot(current) &&
+      !sameStartupDefinition(request.definition, current)
+    ) {
       return undefined;
     }
     return current;
   }
-  return isDeepStrictEqual(current, request.definition) ? current : undefined;
+  return isDeepStrictEqual(current, request.definition) ||
+    sameStartupDefinition(request.definition, current)
+    ? current
+    : undefined;
+}
+
+function sameStartupDefinition(left: ServerDefinition, right: ServerDefinition): boolean {
+  return isDeepStrictEqual(
+    { ...left, lifecycle: undefined, idleTimeout: undefined },
+    { ...right, lifecycle: undefined, idleTimeout: undefined },
+  );
 }
 
 function sharedCatalogCache(state: McpExtensionState): MetadataCache | null {
@@ -236,6 +255,7 @@ async function connectStartup(
         definition,
         connection: null,
         error: `OAuth authentication required. Run /mcp-auth ${name}.`,
+        nonRetryable: true,
       };
     }
     return { name, definition, connection, error: null };
@@ -260,6 +280,7 @@ async function connectStartup(
       definition,
       connection: null,
       error: error instanceof Error ? error.message : String(error),
+      ...(isPermanentStartupError(error) ? { nonRetryable: true as const } : {}),
     };
   }
 }
@@ -477,8 +498,13 @@ async function retryFailedPin(
 ): Promise<StartupResult> {
   // Complete each server's follow-up independently, even after the host's
   // initial wait ends. Never enqueue a second attempt for a timed-out peer.
-  if (result.error !== null && result.timedOut !== true && startup.initial?.aborted !== true) {
-    const [recovered] = await bootstrapDirectTools(state, [result.name], startup);
+  if (
+    result.error !== null &&
+    result.timedOut !== true &&
+    result.nonRetryable !== true &&
+    startup.initial?.aborted !== true
+  ) {
+    const [recovered] = await bootstrapDirectTools(state, [result.name], startup, "retry");
     return recovered ?? result;
   }
   return result;
@@ -488,17 +514,26 @@ export async function bootstrapDirectTools(
   state: McpExtensionState,
   missingCacheServers: string[],
   startup: McpStartup,
+  attempt: "initial" | "retry" = "initial",
 ): Promise<StartupResult[]> {
   const { owner, ui } = state;
-  const runtimeSignal = startup.runtime;
   if (missingCacheServers.length > 0) {
+    const reportFailure = (name: string, message: string) => {
+      recordFailure(state, name, message);
+      logger.debug(
+        `MCP: direct-tools bootstrap failed for ${name}: ${sanitizeTerminalText(message)}`,
+      );
+      if (attempt === "initial") {
+        notifyStartupFailure(state, name, message);
+      }
+    };
     const tasks: DirectToolTask[] = missingCacheServers.map((name) => ({
       name,
       definition: state.config.mcpServers[name],
       closeGeneration: state.manager.getCloseGeneration(name),
     }));
     const bootstrapResults = await parallelLimit(tasks, MAX_CONCURRENT_SERVER_CONNECTS, (task) =>
-      bootstrapServer(state, task, startup, runtimeSignal),
+      bootstrapServer(state, task, startup, reportFailure),
     );
     const updates = getMetadataCacheUpdates(state);
     if (updates.entries.size > 0) {
@@ -517,21 +552,29 @@ export async function bootstrapDirectTools(
   return [];
 }
 
-function reportBootstrapFailure(state: McpExtensionState, name: string, message: string): void {
-  recordFailure(state, name, message);
-  logger.debug(`MCP: direct-tools bootstrap failed for ${name}: ${sanitizeTerminalText(message)}`);
+export function notifyStartupFailure(
+  state: McpExtensionState,
+  name: string,
+  message: string,
+): void {
+  const displayError = sanitizeTerminalText(message);
+  if (state.ui) {
+    state.ui.notify(`MCP: Failed to connect to ${name}: ${displayError}`, "error");
+  } else {
+    writeTerminalError(`MCP: Failed to connect to ${name}: ${displayError}`);
+  }
 }
 
 async function bootstrapServer(
   state: McpExtensionState,
   task: DirectToolTask,
   startup: McpStartup,
-  runtimeSignal: AbortSignal | undefined,
+  reportFailure: (name: string, message: string) => void,
 ): Promise<StartupResult | null> {
   const { name, definition, closeGeneration } = task;
   if (!definition) {
     if (startup.isCurrent()) {
-      reportBootstrapFailure(state, name, `MCP server "${name}" is not configured`);
+      reportFailure(name, `MCP server "${name}" is not configured`);
     }
     return null;
   }
@@ -543,16 +586,16 @@ async function bootstrapServer(
   };
   try {
     const result = await connectStartup(state, request, startup);
-    return acceptBootstrapResult(state, request, result, startup);
+    return acceptBootstrapResult(state, request, result, startup, reportFailure);
   } catch (error) {
-    if (!startup.isCurrent() || isAbortError(error, runtimeSignal)) {
+    if (!startup.isCurrent() || isAbortError(error, startup.runtime)) {
       // Let all workers unwind before propagating owner shutdown below.
       return null;
     }
     if (currentStartupDefinition(state, request) === undefined) {
       return null;
     }
-    reportBootstrapFailure(state, name, error instanceof Error ? error.message : String(error));
+    reportFailure(name, error instanceof Error ? error.message : String(error));
     return null;
   }
 }
@@ -562,6 +605,7 @@ function acceptBootstrapResult(
   request: StartupRequest,
   result: StartupResult,
   startup: McpStartup,
+  reportFailure: (name: string, message: string) => void,
 ): StartupResult | null {
   if (!startup.isCurrent()) {
     return null;
@@ -575,7 +619,7 @@ function acceptBootstrapResult(
   }
   if (!result.connection) {
     if (result.error !== null) {
-      recordFailure(state, request.name, result.error);
+      reportFailure(request.name, result.error);
     }
     return null;
   }
@@ -654,15 +698,9 @@ function reportStartupFailure(
   { name, error }: StartupResult,
   cache: MetadataCacheUpdates,
 ): void {
-  const ui = state.ui;
   cache.save(state);
   if (error !== null && error.length > 0) {
     recordFailure(state, name, error);
   }
-  const displayError = sanitizeTerminalText(error ?? "Unknown connection failure");
-  if (ui) {
-    ui.notify(`MCP: Failed to connect to ${name}: ${displayError}`, "error");
-  } else {
-    writeTerminalError(`MCP: Failed to connect to ${name}: ${displayError}`);
-  }
+  notifyStartupFailure(state, name, error ?? "Unknown connection failure");
 }

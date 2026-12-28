@@ -20,6 +20,7 @@ const hostConfigurationSchema = z.object({
   hostContext: z.unknown(),
   allowAttribute: z.string(),
   requireToolConsent: z.boolean(),
+  viewer: z.enum(["browser", "glimpse"]).optional(),
 });
 
 export function readHostConfiguration(): z.infer<typeof hostConfigurationSchema> {

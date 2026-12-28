@@ -6,6 +6,7 @@ import {
   createMcpRuntimeOwner,
   combineAbortSignals,
   type McpRuntimeOwner,
+  STARTUP_FAST_RETURN_MS,
   waitForInitialization,
 } from "./runtime-owner.ts";
 import { createInitialState, type McpInitializationOptions } from "./init-state.ts";
@@ -38,25 +39,6 @@ async function flushPendingCache(state: McpExtensionState): Promise<void> {
   }
 }
 
-export { MAX_CONCURRENT_SERVER_CONNECTS } from "./utils.ts";
-export {
-  clearFailure,
-  recordFailure,
-  updateStatusBar,
-  getFailureAgeSeconds,
-  getFailureRemainingSeconds,
-  getFailureMessage,
-  lazyConnect,
-} from "./init-status.ts";
-export {
-  applyConnectionMetadata,
-  markKeepAliveAfterConnect,
-  updateServerMetadata,
-  updateMetadataCache,
-  notifyToolMetadataUpdated,
-  flushMetadataCache,
-} from "./init-metadata.ts";
-
 async function connectInitialServers(
   state: McpExtensionState,
   startupServers: Array<[string, McpExtensionState["config"]["mcpServers"][string]]>,
@@ -76,7 +58,9 @@ async function connectInitialServers(
   // Retain only the completion signal, not every startup connection, until shutdown.
   const finished = Promise.all([discovery, pins]).then(() => undefined);
   state.owner.addCleanup(() => finished);
-  const discoveryWait = backgroundEager ? waitForInitialization(discovery, 1000) : undefined;
+  const discoveryWait = backgroundEager
+    ? waitForInitialization(discovery, STARTUP_FAST_RETURN_MS)
+    : undefined;
   if (discoveryWait) {
     const cacheFlush = (async () => {
       await discoveryWait;
@@ -115,6 +99,7 @@ export async function initializeMcp(
   const allServerEntries = Object.entries(state.config.mcpServers);
   const serverEntries = allServerEntries.filter(([, definition]) => !isServerDisabled(definition));
   if (serverEntries.length === 0) {
+    bindLifecycle(state, owner.signal);
     publishMcpStatusSnapshot(state);
     return state;
   }

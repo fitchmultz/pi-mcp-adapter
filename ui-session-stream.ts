@@ -116,7 +116,7 @@ export class UiSessionStream {
     return this.active && this.state.uiServer === this.handle;
   }
 
-  runtime(viewer: UiSessionViewer): UiSessionRuntime {
+  runtime(viewer: UiSessionViewer, getViewerError?: () => string | undefined): UiSessionRuntime {
     const request = this.request;
     return {
       serverName: request.serverName,
@@ -134,6 +134,7 @@ export class UiSessionStream {
       viewer,
       isActive: () => this.isActive(),
       getHostError: () => this.handle.getHostError?.(),
+      ...(getViewerError !== undefined ? { getViewerError } : {}),
       sendToolResult: (result) => this.sendResult(result, false),
       sendResultPatch: (result) => this.sendResult(result, true),
       sendToolCancelled: (reason) => this.cancel(reason),

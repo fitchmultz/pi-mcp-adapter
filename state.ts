@@ -3,13 +3,13 @@ import type { ConsentManager } from "./consent-manager.ts";
 import type { McpLifecycleManager } from "./lifecycle.ts";
 import type { McpServerManager } from "./server-manager.ts";
 import type { McpConfigValidationError } from "./config-types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
 import type {
   ToolMetadata,
   PromptMetadata,
   SkillMetadata,
   McpConfig,
   MetadataCache,
-  McpAdapterOptions,
   UiModelContextUpdate,
   McpResourceTemplate,
   UiSessionMessages,

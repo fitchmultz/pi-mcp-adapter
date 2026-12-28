@@ -61,12 +61,12 @@ function clientConfiguration(oauth: OAuthConfig): McpOAuthConfig {
   if (id !== undefined) {
     config.clientId = id;
   }
-  const secret: unknown = oauth.clientSecret;
+  const secret =
+    typeof oauth.clientSecret === "string" && oauth.clientSecret.startsWith("!")
+      ? oauth.clientSecret
+      : configuredString(oauth.clientSecret, "clientSecret");
   if (secret !== undefined) {
-    if (typeof secret !== "string") {
-      throw new Error("OAuth clientSecret must be a string");
-    }
-    config.clientSecret = secret.startsWith("!") ? secret : interpolateEnvVars(secret);
+    config.clientSecret = secret;
   }
   return config;
 }
@@ -78,7 +78,7 @@ function documentConfiguration(value: unknown): Pick<McpOAuthConfig, "clientMeta
   if (value !== false && typeof value !== "string") {
     throw new Error("OAuth clientMetadataUrl must be a string or false");
   }
-  const clientMetadataUrl = value === false ? false : interpolateEnvVars(value);
+  const clientMetadataUrl = value === false ? false : interpolateEnvVars(value).trim();
   validateOAuthClientMetadataUrl(clientMetadataUrl);
   return { clientMetadataUrl };
 }
@@ -142,9 +142,10 @@ export function extractOAuthConfig(definition: ServerEntry): McpOAuthConfig {
   if (oauth.crossAppAccess !== undefined) {
     config.crossAppAccess = oauth.crossAppAccess;
   }
-  validateOAuthPrivateKeyJwt(config);
-  validateOAuthCrossAppAccess(config);
-  return { ...config, ...authorizationConfiguration(oauth) };
+  const result = { ...config, ...authorizationConfiguration(oauth) };
+  validateOAuthPrivateKeyJwt(result);
+  validateOAuthCrossAppAccess(result);
+  return result;
 }
 
 function discoveryHeaders(definition?: ServerEntry): Headers {
@@ -227,7 +228,8 @@ function recordedChallengeDiscovery(request: OAuthRequest | undefined): AuthDisc
     return undefined;
   }
   const resourceMetadataUrl = recordedResourceMetadataUrl(request);
-  const hasScope = (request.challenge?.requiredScope ?? "") !== "";
+  const hasScope =
+    (request.discovered?.scope ?? "") !== "" || (request.challenge?.requiredScope ?? "") !== "";
   if (!resourceMetadataUrl && !hasScope) {
     return undefined;
   }

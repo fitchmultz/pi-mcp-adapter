@@ -1,5 +1,5 @@
 import type { GetPromptResult, PromptMessage } from "@modelcontextprotocol/client";
-import type { ContentBlock } from "./types.ts";
+import type { ContentBlock } from "./host-types.ts";
 import { classifyResourceBlob, isImageMimeType, normalizeMimeType } from "./mcp-output-media.ts";
 
 /**
@@ -99,11 +99,12 @@ function renderPromptMessageBlock(message: PromptMessage): ContentBlock | null {
 }
 
 function renderPromptImage(data: string, mimeType: string): ContentBlock {
-  if (data !== "" && isImageMimeType(mimeType)) {
+  const normalizedMimeType = normalizeMimeType(mimeType);
+  if (data !== "" && normalizedMimeType !== undefined && isImageMimeType(normalizedMimeType)) {
     return {
       type: "image",
       data,
-      mimeType: normalizeMimeType(mimeType) ?? "image/png",
+      mimeType: normalizedMimeType,
     };
   }
   return {

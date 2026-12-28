@@ -1,3 +1,4 @@
+import { setTerminalSize } from "./fixtures/terminal-size.ts";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -10,6 +11,7 @@ import { ensureToolCallApproved, isToolCallApprovalRequired } from "../tool-appr
 import { toolErrorOverride } from "../error-signal.ts";
 import { nativeMcpResult } from "../mcp-script-output.ts";
 import type { McpConfig, ToolMetadata } from "../types.ts";
+import { visibleWidth } from "@earendil-works/pi-tui";
 
 const tool: ToolMetadata = {
   name: "demo_search-records",
@@ -183,9 +185,11 @@ describe("tool approval", () => {
   it("dismisses the approval dialog when its operation aborts", async () => {
     const { state, select } = await createState({ approveTools: true });
     let dismissed = false;
+    const opened = Promise.withResolvers<AbortSignal | undefined>();
     // Mirror Pi's dialog behavior: an aborted dialog signal resolves the dialog as dismissed.
     select.mockImplementation(async (_title, _choices, opts) => {
       const signal = opts?.signal;
+      opened.resolve(signal);
       if (signal === undefined) {
         throw new Error("test dialog expected a bound signal");
       }
@@ -214,7 +218,7 @@ describe("tool approval", () => {
       args: {},
       signal: controller.signal,
     });
-    expect(select.mock.calls[0]?.[2]?.signal).toBeDefined();
+    expect(await opened.promise).toBeDefined();
     controller.abort(reason);
 
     await expect(pending).rejects.toBe(reason);
@@ -370,5 +374,79 @@ describe("tool approval", () => {
     await expect(Promise.all([p1, p3])).resolves.toEqual([{ ok: true }, { ok: true }]);
     expect(select).toHaveBeenCalledTimes(2);
     expect(maxConcurrent).toBe(1);
+  });
+
+  it("shows arguments that fill one page without an inspection action", async () => {
+    const args = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 };
+    const json = JSON.stringify(args, null, 2);
+    onTestFinished(setTerminalSize({ columns: 80, rows: json.split("\n").length + 10 }));
+    const { state, select } = await createState({ approveTools: true });
+    await ensureToolCallApproved(state, { serverName: "demo", toolMeta: tool, args });
+    expect(select.mock.calls[0]?.[0]).toContain(`Arguments:\n${json}`);
+    expect(select.mock.calls[0]?.[1]).toEqual(["Allow once", "Allow for session", "Deny"]);
+  });
+
+  it.each([
+    { columns: 40, rows: 14 },
+    { columns: 144, rows: 30 },
+  ])("sizes full approval pages to $columns by $rows", async ({ columns, rows }) => {
+    const restore = setTerminalSize({ columns, rows });
+    try {
+      const { state, select } = await createState({ approveTools: true });
+      select.mockReset();
+      select
+        .mockResolvedValueOnce("Show full arguments")
+        .mockResolvedValueOnce("Next page")
+        .mockResolvedValueOnce("Back")
+        .mockResolvedValueOnce("Allow once");
+      const args: Record<string, string> = {};
+      for (let index = 0; index < rows; index++) {
+        args[`field-${index}`] = `value-${index}-${"界".repeat(55)}`;
+      }
+
+      const result = await ensureToolCallApproved(state, {
+        serverName: "demo",
+        toolMeta: tool,
+        args,
+      });
+
+      expect(result).toEqual({ ok: true });
+      expect(select).toHaveBeenCalledTimes(4);
+      const previewCall = select.mock.calls[0];
+      const previewLines = (previewCall?.[0] ?? "").split("Arguments:\n")[1]?.split("\n") ?? [];
+      expect(previewCall?.[1]).toContain("Show full arguments");
+      expect(previewLines.at(-1)).toBe("…");
+      expect(previewLines).toHaveLength(rows - 10);
+      for (const line of previewLines) {
+        expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 4);
+      }
+      const pageCall = select.mock.calls[1];
+      expect(pageCall?.[0]).toContain("All arguments (page 1/");
+      expect(pageCall?.[1]).toEqual(["Next page", "Back"]);
+      const pageLines = (pageCall?.[0] ?? "").split("):\n")[1]?.split("\n") ?? [];
+      expect(pageLines).toHaveLength(rows - 10);
+      expect(Math.max(...pageLines.map(visibleWidth))).toBeGreaterThanOrEqual(
+        Math.min(columns - 6, 110),
+      );
+      for (const line of pageLines) {
+        expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 4);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("maps dialog dismissal to a dismissed result", async () => {
+    const { state, select } = await createState({ approveTools: true });
+    select.mockReset();
+    select.mockResolvedValueOnce(undefined);
+
+    const result = await ensureToolCallApproved(state, {
+      serverName: "demo",
+      toolMeta: tool,
+      args: {},
+    });
+
+    expect(result).toEqual({ ok: false, reason: "dismissed" });
   });
 });

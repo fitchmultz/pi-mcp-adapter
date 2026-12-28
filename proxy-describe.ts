@@ -1,6 +1,7 @@
 import type { McpExtensionState } from "./state.ts";
 import { type ProxyToolResult, disabledResult } from "./proxy-result.ts";
 import { isServerDisabled, resolveToolPrefix } from "./types.ts";
+import { enabledServerPrefixes, getServerToolPrefix, guessOwnerByPrefix } from "./tool-names.ts";
 import {
   catalogCoverage,
   findToolByName,
@@ -27,26 +28,48 @@ function matchesDisabledTool(
   return tools.some((tool) => matchesBackwardCompatibleToolName(tool, server, toolName, prefix));
 }
 
+function inferDisabledServer(state: McpExtensionState, toolName: string): string | undefined {
+  const globalPrefix = state.config.settings?.toolPrefix;
+  const prefixes = new Map<string, string>();
+  const disabledMatches: string[] = [];
+  for (const [server, definition] of Object.entries(state.config.mcpServers)) {
+    if (!isServerDisabled(definition)) {
+      continue;
+    }
+    prefixes.set(server, getServerToolPrefix(server, resolveToolPrefix(definition, globalPrefix)));
+    const tools = state.toolMetadata.get(server);
+    if (tools && matchesDisabledTool(state, server, tools, toolName)) {
+      disabledMatches.push(server);
+    }
+  }
+  if (disabledMatches.length === 1) {
+    return disabledMatches[0];
+  }
+  return guessOwnerByPrefix(toolName, prefixes) ?? undefined;
+}
+
 function missingDescription(
   state: McpExtensionState,
   toolName: string,
   serverFilter?: string,
 ): ProxyToolResult {
-  const disabled = [...state.toolMetadata].find(
-    ([server, tools]) =>
-      isServerDisabled(state.config.mcpServers[server]) &&
-      matchesDisabledTool(state, server, tools, toolName),
-  );
-  if (disabled) {
-    return disabledResult("describe", disabled[0]);
+  const scope = (serverFilter ?? "").length > 0 ? serverFilter : undefined;
+  const owner = scope ?? guessOwnerByPrefix(toolName, enabledServerPrefixes(state.config));
+  if (owner === undefined) {
+    const disabled = inferDisabledServer(state, toolName);
+    if (disabled !== undefined) {
+      return disabledResult("describe", disabled);
+    }
   }
-  const suggestions = rankSuggestions(state, toolName, 5, serverFilter);
-  const { unknownServers } = catalogCoverage(state, serverFilter);
+  const inferredServer = owner ?? undefined;
+  const suggestions = rankSuggestions(state, toolName, 5, inferredServer);
+  const { unknownServers } = catalogCoverage(state, inferredServer);
+  const suggestionServer = scope !== undefined ? `, server: ${JSON.stringify(scope)}` : "";
   const baseHint =
     suggestions.length > 0
-      ? `Did you mean: ${suggestions.join(", ")}. Inspect with mcp({ action: "describe", tool: "${String(suggestions[0])}" }).`
+      ? `Did you mean: ${suggestions.join(", ")}. Inspect with mcp({ action: "describe", tool: "${String(suggestions[0])}"${suggestionServer} }).`
       : `Use mcp({ action: "search", query: "..." }) to search.`;
-  const hint = `${baseHint}${undiscoveredServersHint(state, serverFilter)}`;
+  const hint = `${baseHint}${undiscoveredServersHint(state, inferredServer)}`;
   return {
     content: [{ type: "text", text: `Tool "${toolName}" not found. ${hint}` }],
     details: {

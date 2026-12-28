@@ -1,8 +1,10 @@
+import type { CompleteRequestParams } from "@modelcontextprotocol/client";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type PromptMetadata } from "./types.ts";
 import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import { logger } from "./logger.ts";
+import { abortable } from "./abort.ts";
 import {
   parsePromptTokens,
   type ScannedArgToken,
@@ -62,17 +64,36 @@ async function fetchCompletionItems(
 ): Promise<AutocompleteItem[] | null> {
   const { live, target, controller } = input;
   const signal = combineAbortSignals(state.owner.signal, controller.signal);
+  const params: CompleteRequestParams = {
+    ref: { type: "ref/prompt", name: live.originalName },
+    argument: { name: target.name, value: target.value },
+    ...(Object.keys(target.contextArgs).length > 0
+      ? { context: { arguments: target.contextArgs } }
+      : {}),
+  };
   try {
-    const result = await state.manager.complete(
-      live.serverName,
+    const { withSessionRecovery } = await import("./session-recovery.ts");
+    const result = await withSessionRecovery(
       {
-        ref: { type: "ref/prompt", name: live.originalName },
-        argument: { name: target.name, value: target.value },
-        ...(Object.keys(target.contextArgs).length > 0
-          ? { context: { arguments: target.contextArgs } }
-          : {}),
+        state,
+        manager: state.manager,
+        config: state.config,
+        ...(signal ? { signal } : {}),
       },
-      signal,
+      live.serverName,
+      async (connection) => {
+        if (!connection.client.getServerCapabilities()?.completions) {
+          return { completion: { values: [] } };
+        }
+        const call =
+          state.manager.getConnection(live.serverName) === connection
+            ? state.manager.complete(live.serverName, params, signal)
+            : connection.client.complete(
+                params,
+                state.manager.getRequestOptions(live.serverName, signal),
+              );
+        return abortable(call, signal);
+      },
     );
     if (controller.signal.aborted || result.completion.values.length === 0) {
       return null;
@@ -83,6 +104,10 @@ async function fetchCompletionItems(
     }));
   } catch (error) {
     if (!controller.signal.aborted && !isAbortError(error, signal)) {
+      const { isMethodNotFoundError } = await import("./connection-runtime.ts");
+      if (isMethodNotFoundError(error)) {
+        return null;
+      }
       const message = error instanceof Error ? error.message : String(error);
       logger.debug(
         `MCP: completion/complete failed for ${live.serverName}/${live.originalName}: ${message}`,

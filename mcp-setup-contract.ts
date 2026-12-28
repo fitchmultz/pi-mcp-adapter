@@ -1,6 +1,7 @@
 import type { PanelKeybindings } from "./panel-keys.ts";
-import type { ImportKind } from "./types.ts";
-import type { ConfigWritePreview, KnownServerPreset } from "./config.ts";
+import type { McpConfigValidationError, ImportKind } from "./types.ts";
+import type { ConfigWritePreview, KnownServerPreset, McpDiscoverySummary } from "./config.ts";
+import type { PanelThemeInput } from "./mcp-panel-text.ts";
 import type { McpOnboardingState } from "./onboarding-state.ts";
 
 export interface SetupPanelCallbacks {
@@ -14,18 +15,19 @@ export interface SetupPanelCallbacks {
   addKnownServer: (preset: KnownServerPreset) => Promise<{ path: string; serverName: string }>;
   openPath: (path: string) => Promise<void>;
   markSetupCompleted: () => void;
+  refreshDiscovery?: () => McpDiscoverySummary;
 }
 
 export interface SetupPanelOptions {
-  mode: "empty" | "setup";
   onboardingState: McpOnboardingState;
   keybindings?: PanelKeybindings;
+  theme?: PanelThemeInput;
+  configErrors?: readonly McpConfigValidationError[];
 }
 
-export type Screen = "empty" | "setup" | "imports" | "paths";
+export type Screen = "actions" | "imports" | "paths";
 
 type ActionId =
-  | "run-setup"
   | "adopt-imports"
   | "view-example"
   | "show-precedence"

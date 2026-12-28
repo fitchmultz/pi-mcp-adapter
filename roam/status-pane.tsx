@@ -24,6 +24,8 @@ import styles from "./status-pane.module.css";
 
 type Manage = Access<typeof McpAdapterStatus, "manage">;
 type Server = StatusSnapshot["servers"][number];
+const problemText = (value: string | undefined): string | undefined =>
+  value?.trim() === "" ? undefined : value;
 const chips = {
   "needs-auth": { semantic: "warning", label: "needsAuth" },
   "not-connected": { semantic: "neutral", label: "onDemand" },
@@ -59,7 +61,166 @@ function serverAction(server: Server): "signIn" | "connect" | "reconnect" {
   if (server.status === "needs-auth" && server.supportsAuth) {
     return "signIn";
   }
-  return server.status === "not-connected" || server.status === "cached" ? "connect" : "reconnect";
+  return server.status === "not-connected" ||
+    server.status === "cached" ||
+    server.status === "connecting"
+    ? "connect"
+    : "reconnect";
+}
+
+function hasSignInLink(server: Server, pendingLink: string | undefined): pendingLink is string {
+  return server.signingIn === true && typeof pendingLink === "string" && pendingLink !== "";
+}
+
+function ServerDescription({
+  server,
+  problem,
+  pendingLink,
+  announcement,
+}: {
+  readonly server: Server;
+  readonly problem: string | undefined;
+  readonly pendingLink: string | undefined;
+  readonly announcement: string | undefined;
+}): ReactElement {
+  const { t } = useMessages(messages);
+  const link = hasSignInLink(server, pendingLink) ? pendingLink : undefined;
+  return (
+    <span className={styles.details}>
+      <Status server={server} />
+      {problem === undefined ? (
+        server.description
+      ) : (
+        <span className={styles.problem} role="alert">
+          {problem}
+        </span>
+      )}
+      {link === undefined ? null : (
+        <Link
+          href={link}
+          target="_blank"
+          rel="noopener"
+          aria-label={`${t("openSignIn")} · ${server.name}`}
+        >
+          {t("openSignIn")}
+        </Link>
+      )}
+      <span className={styles.visuallyHidden} role="status">
+        {announcement ?? ""}
+      </span>
+    </span>
+  );
+}
+
+function ServerControl({
+  server,
+  manage,
+  signIn,
+  mode,
+  label,
+  actionPending,
+  cancelPending,
+  choose,
+  stopSignIn,
+}: {
+  readonly server: Server;
+  readonly manage: Manage | undefined;
+  readonly signIn: boolean;
+  readonly mode: "signIn" | "connect" | "reconnect";
+  readonly label: string;
+  readonly actionPending: boolean;
+  readonly cancelPending: boolean;
+  readonly choose: (access: Manage) => Promise<void>;
+  readonly stopSignIn: (access: Manage) => void;
+}): ReactElement | null {
+  const { t } = useMessages(messages);
+  if (manage === undefined || server.status === "disabled") {
+    return null;
+  }
+  if (server.signingIn === true) {
+    return (
+      <Button
+        aria-label={`${t("cancelSignIn")} · ${server.name}`}
+        hierarchy="tertiary"
+        pending={cancelPending}
+        onClick={() => stopSignIn(manage)}
+      >
+        {t("cancelSignIn")}
+      </Button>
+    );
+  }
+  return (
+    <Button
+      aria-label={`${label} · ${server.name}`}
+      hierarchy={signIn ? "secondary" : "tertiary"}
+      iconStart={signIn ? <KeyIcon /> : mode === "connect" && <PlugConnectIcon />}
+      pending={actionPending || server.status === "connecting"}
+      onClick={() => {
+        choose(manage).catch((error: unknown) => reportError("MCP connection", error));
+      }}
+    >
+      {label}
+    </Button>
+  );
+}
+
+function EmptyState({
+  unavailableReason,
+  manage,
+  refreshPending,
+  reload,
+}: {
+  readonly unavailableReason: string | undefined;
+  readonly manage: Manage | undefined;
+  readonly refreshPending: boolean;
+  readonly reload: () => void;
+}): ReactElement | null {
+  const { t } = useMessages(messages);
+  if (unavailableReason !== undefined) {
+    return manage === undefined ? null : (
+      <RowList>
+        <ActionRow
+          Icon={RefreshIcon}
+          label={t("refresh")}
+          disabled={refreshPending}
+          onChoose={reload}
+        />
+      </RowList>
+    );
+  }
+  return (
+    <>
+      <RowHeading>{t("empty")}</RowHeading>
+      <RowNote>{t("emptyNative")}</RowNote>
+      {manage === undefined ? null : (
+        <RowList>
+          <ActionRow
+            Icon={RefreshIcon}
+            label={t("refresh")}
+            disabled={refreshPending}
+            onChoose={reload}
+          />
+        </RowList>
+      )}
+    </>
+  );
+}
+
+function ProblemLines({
+  unavailableReason,
+  diagnostics,
+}: {
+  readonly unavailableReason: string | undefined;
+  readonly diagnostics: readonly string[];
+}): ReactElement {
+  return (
+    <>
+      {unavailableReason === undefined ? null : <ErrorLine text={unavailableReason} />}
+      {diagnostics.map((diagnostic, index) => (
+        <ErrorLine key={`${index}-${diagnostic}`} text={diagnostic} />
+      ))}
+    </>
+  );
 }
 
 function ServerRow({
@@ -73,24 +234,51 @@ function ServerRow({
 }): ReactElement {
   const { t } = useMessages(messages);
   const action = useAction(manage);
+  const cancel = useAction(manage);
   const [localError, setLocalError] = useState<string>();
+  const [fallback, setFallback] = useState(false);
+  const [announcement, setAnnouncement] = useState<string>();
+  const inFlight = useRef<{ cancelled: boolean } | null>(null);
   useEffect(() => {
     if (server.status === "connected" || server.error !== undefined) {
       setLocalError(undefined);
     }
   }, [server.status, server.error, localError]);
+  const serverName = server.name;
+  const linkVisible = hasSignInLink(server, pendingLink);
+  useEffect(() => {
+    if (!fallback || !linkVisible) {
+      return;
+    }
+    setFallback(false);
+    setAnnouncement(t("signInTabBlocked", serverName));
+  }, [fallback, linkVisible, serverName, t]);
+  useEffect(() => {
+    if (server.signingIn !== true) {
+      setFallback(false);
+      setAnnouncement(undefined);
+    }
+  }, [server.signingIn]);
   const blank = useRef<ReturnType<typeof openProviderTab> | null>(null);
   useEffect(
     () => () => {
+      if (inFlight.current) {
+        inFlight.current.cancelled = true;
+        inFlight.current = null;
+      }
       blank.current?.cancel();
       blank.current = null;
     },
     [],
   );
-  const serverName = server.name;
   const mode = serverAction(server);
   const signIn = mode === "signIn";
-  const label = t(mode);
+  let label = t(mode);
+  if (signIn) {
+    label = t("signIn");
+  } else if (server.status === "connecting") {
+    label = t("connecting");
+  }
   async function choose(access: Manage): Promise<void> {
     setLocalError(undefined);
     if (!signIn) {
@@ -100,18 +288,50 @@ function ServerRow({
       }
       return;
     }
-    const tab = openProviderTab(async () => {
-      const result = await action.run((ctx) => access.startSignIn({ serverName }, ctx));
-      if (result.kind === "failed") {
-        setLocalError(result.error);
-      }
-      return result.kind === "done" ? result.value.authorizationUrl : undefined;
-    });
+    const attempt = { cancelled: false };
+    inFlight.current = attempt;
+    const tab = openProviderTab(
+      async (): Promise<string | undefined> => {
+        const result = await action.run((ctx) => access.startSignIn({ serverName }, ctx));
+        if (attempt.cancelled) {
+          return;
+        }
+        if (result.kind === "failed") {
+          setLocalError(result.error);
+        }
+        return result.kind === "done" ? result.value.authorizationUrl : undefined;
+      },
+      () => {
+        if (!attempt.cancelled) {
+          setFallback(true);
+        }
+      },
+    );
     blank.current = tab;
     await tab.link;
     if (blank.current === tab) {
       blank.current = null;
+      if (inFlight.current === attempt) {
+        inFlight.current = null;
+      }
     }
+  }
+  function stopSignIn(access: Manage): void {
+    setLocalError(undefined);
+    if (inFlight.current) {
+      inFlight.current.cancelled = true;
+      inFlight.current = null;
+    }
+    blank.current?.cancel();
+    blank.current = null;
+    cancel
+      .run((ctx) => access.cancelSignIn({ serverName }, ctx))
+      .then((result) => {
+        if (result.kind === "failed") {
+          setLocalError(result.error);
+        }
+      })
+      .catch((error: unknown) => reportError("MCP sign-in", error));
   }
   const problem = server.error ?? (server.status === "connected" ? undefined : localError);
   return (
@@ -119,36 +339,25 @@ function ServerRow({
       data={{ "data-mcp-server": serverName }}
       label={<span className={styles.name}>{serverName}</span>}
       description={
-        <span className={styles.details}>
-          <Status server={server} />
-          {problem === undefined ? (
-            server.description
-          ) : (
-            <span className={styles.problem} role="alert">
-              {problem}
-            </span>
-          )}
-          {server.signingIn === true && typeof pendingLink === "string" && pendingLink !== "" ? (
-            <Link href={pendingLink} target="_blank" rel="noopener">
-              {t("openSignIn")}
-            </Link>
-          ) : null}
-        </span>
+        <ServerDescription
+          server={server}
+          problem={problem}
+          pendingLink={pendingLink}
+          announcement={announcement}
+        />
       }
       control={
-        manage === undefined || server.status === "disabled" ? null : (
-          <Button
-            aria-label={`${label} · ${serverName}`}
-            hierarchy={signIn ? "secondary" : "tertiary"}
-            iconStart={signIn ? <KeyIcon /> : mode === "connect" && <PlugConnectIcon />}
-            pending={action.pending || server.signingIn === true || server.status === "connecting"}
-            onClick={() => {
-              choose(manage).catch((error: unknown) => reportError("MCP connection", error));
-            }}
-          >
-            {label}
-          </Button>
-        )
+        <ServerControl
+          server={server}
+          manage={manage}
+          signIn={signIn}
+          mode={mode}
+          label={label}
+          actionPending={action.pending}
+          cancelPending={cancel.pending}
+          choose={choose}
+          stopSignIn={stopSignIn}
+        />
       }
     />
   );
@@ -162,12 +371,21 @@ export function McpServersPane({ session }: { readonly session: SessionId }): Re
   const manage = held?.can.manage;
   const signInLinks = useWatch(manage?.signInLinks);
   const refresh = useAction(manage);
+  if (hold.kind === "loading") {
+    return <RowNote>{t("loading")}</RowNote>;
+  }
+  if (hold.kind === "unavailable") {
+    return <ErrorLine text={hold.why ?? t("unavailable")} />;
+  }
   if (hold.kind === "failed") {
     return <ErrorLine text={hold.error} />;
   }
   if (!status) {
-    return <RowNote>{t(hold.kind === "loading" ? "loading" : "offline")}</RowNote>;
+    return <RowNote>{t("offline")}</RowNote>;
   }
+  const unavailableReason = problemText(status.unavailableReason);
+  const diagnostics =
+    status.diagnostics?.map(problemText).filter((text): text is string => text !== undefined) ?? [];
   const reload = (): void => {
     if (manage) {
       refresh
@@ -177,20 +395,14 @@ export function McpServersPane({ session }: { readonly session: SessionId }): Re
   };
   return (
     <Stack className={styles.pane} align="stretch" gap="small">
+      <ProblemLines unavailableReason={unavailableReason} diagnostics={diagnostics} />
       {status.servers.length === 0 ? (
-        <>
-          <RowHeading>{t("empty")}</RowHeading>
-          {manage === undefined ? null : (
-            <RowList>
-              <ActionRow
-                Icon={RefreshIcon}
-                label={t("refresh")}
-                disabled={refresh.pending}
-                onChoose={reload}
-              />
-            </RowList>
-          )}
-        </>
+        <EmptyState
+          unavailableReason={unavailableReason}
+          manage={manage}
+          refreshPending={refresh.pending}
+          reload={reload}
+        />
       ) : (
         <>
           <RowNote

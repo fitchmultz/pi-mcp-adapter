@@ -36,10 +36,10 @@ import {
   getServerPrefix,
   isServerDisabled,
   resolveToolPrefix,
-  type McpAdapterOptions,
   type McpConfig,
   type PromptMetadata,
 } from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
 
 const NATIVE_MCP_TOOL_PATTERN = /^mcp__(.+?)__(.+)$/;
 

@@ -38,6 +38,8 @@ export interface ServerConnection {
   prompts: McpPrompt[];
   /** True when prompts were advertised but prompts/list failed. */
   promptDiscoveryFailed?: boolean;
+  /** True after prompts/list_changed or subscription loss until a prompt refresh succeeds. */
+  promptsInvalidated?: boolean;
   /** Undefined while skill discovery is incomplete or invalidated; true on transient failure. */
   skillDiscoveryFailed?: boolean;
   /** Verified MCP skill metadata discovered from SEP-2640 skills extension. */
@@ -53,6 +55,8 @@ export interface ServerConnection {
   oauthProvider?: boolean;
   /** Recent sanitized stderr tail captured for live stdio connections. */
   getStderrTail?: () => string;
+  /** Cancels background catalog refreshes owned by this connection. */
+  cancelBackgroundOperations?: () => void;
 }
 
 export type UiStreamListener = (
@@ -66,5 +70,5 @@ export type MetadataListChangedListener = (
   reason: string,
   source?: "refresh" | "unchanged",
 ) => void;
-export type ServerCloseReason = "disconnect" | "reconnect";
+export type ServerCloseReason = "disconnect" | "reconnect" | "idle";
 export type ServerClosedListener = (serverName?: string, reason?: ServerCloseReason) => void;

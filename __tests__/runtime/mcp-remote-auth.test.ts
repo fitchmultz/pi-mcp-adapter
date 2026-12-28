@@ -211,6 +211,19 @@ describe("mcp-remote OAuth during stdio connection", () => {
   });
 
   it.each([
+    ["--header-command", "--silent"],
+    ["--instructions-file", "instructions.txt"],
+  ])("removes mcp-remote %s before reading the URL and port", (flag, value) => {
+    const args = ["-y", "mcp-remote", flag, value, serverUrl, "8787", "--silent"];
+    expect(parseStdioMcpRemote("npx", args)).toEqual({
+      browserOAuth: true,
+      port: 8787,
+      tokenUrl: undefined,
+    });
+    expect(enableMcpRemoteAuthPrompt("npx", args)).toEqual(args.slice(0, -1));
+  });
+
+  it.each([
     ["--static-oauth-client-info", '{"client_id":"fixture"}'],
     ["--static-oauth-client-metadata", '{"client_name":"fixture"}'],
     ["--client-metadata-url", "https://auth.example.test/client.json"],

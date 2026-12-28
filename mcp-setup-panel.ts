@@ -22,27 +22,40 @@ interface McpSetupPanelInput {
   discovery: McpDiscoverySummary;
   callbacks: SetupPanelCallbacks;
   options: SetupPanelOptions;
-  tui: Pick<TUI, "requestRender">;
+  tui: Pick<TUI, "requestRender"> & {
+    readonly terminal?: { readonly rows: number; readonly columns?: number };
+  };
   done: () => void;
 }
 
 type SetupCursor = "actionCursor" | "importCursor" | "pathCursor";
 
 export class McpSetupPanel implements Component {
-  private screen: Screen;
+  private screen: Screen = "actions";
   private actionCursor = 0;
   private importCursor = 0;
   private pathCursor = 0;
   private renderedItems: { screen: Screen; itemRows: ReadonlyMap<number, number> } | undefined;
+  private renderedPageSize: number | undefined;
+  private previewScroll: number | null = null;
+  private lastPreviewScroll = 0;
+  private previewMaxScroll = 0;
+  private previewPageStep = 1;
+  private renderedPreviewRange: { start: number; end: number } | undefined;
   private readonly selectedImports = new Set<ImportKind>();
+  private readonly committedImports = new Set<ImportKind>();
   private busy = false;
+  private closed = false;
+  private actions: Action[];
   private notice: { text: string; tone: "success" | "warning" | "muted" } | null = null;
-  private readonly tui: Pick<TUI, "requestRender">;
+  private readonly tui: Pick<TUI, "requestRender"> & {
+    readonly terminal?: { readonly rows: number; readonly columns?: number };
+  };
   private readonly keys: PanelKeys;
   private inactivityTimeout: ReturnType<typeof setTimeout> | null = null;
   private static readonly INACTIVITY_MS = 60_000;
 
-  private readonly discovery: McpDiscoverySummary;
+  private discovery: McpDiscoverySummary;
   private readonly callbacks: SetupPanelCallbacks;
   private readonly options: SetupPanelOptions;
   private readonly done: () => void;
@@ -50,29 +63,106 @@ export class McpSetupPanel implements Component {
   constructor(input: McpSetupPanelInput) {
     const { discovery, callbacks, options, tui, done } = input;
     this.discovery = discovery;
+    this.actions = getSetupActions(discovery);
     this.callbacks = callbacks;
     this.options = options;
     this.done = done;
     this.tui = tui;
     this.keys = createPanelKeys(options.keybindings);
-    this.screen = options.mode;
     for (const entry of discovery.imports) {
       this.selectedImports.add(entry.kind);
+      this.committedImports.add(entry.kind);
     }
     this.resetInactivityTimeout();
   }
 
+  private importSelectionsDirty(): boolean {
+    if (this.selectedImports.size !== this.committedImports.size) {
+      return true;
+    }
+    for (const kind of this.committedImports) {
+      if (!this.selectedImports.has(kind)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private refreshDiscoveryAfterWrite(): void {
+    const next = this.callbacks.refreshDiscovery?.();
+    if (!next) {
+      return;
+    }
+    const previousKinds = new Set(this.discovery.imports.map((entry) => entry.kind));
+    const selected = this.getSelectedAction();
+    this.discovery = next;
+    this.actions = getSetupActions(next);
+    const index = this.actions.findIndex(
+      (action) => action.id === selected?.id && action.preset?.id === selected.preset?.id,
+    );
+    if (index >= 0) {
+      this.actionCursor = index;
+    } else {
+      this.actionCursor = Math.min(this.actionCursor, this.actions.length - 1);
+      this.resetPreviewScroll();
+    }
+    const available = new Set(next.imports.map((entry) => entry.kind));
+    for (const kind of this.selectedImports) {
+      if (!available.has(kind)) {
+        this.selectedImports.delete(kind);
+      }
+    }
+    for (const kind of this.committedImports) {
+      if (!available.has(kind)) {
+        this.committedImports.delete(kind);
+      }
+    }
+    for (const kind of available) {
+      if (!previousKinds.has(kind)) {
+        this.selectedImports.add(kind);
+        this.committedImports.add(kind);
+      }
+    }
+  }
+
+  private shouldPauseInactivityTimeout(): boolean {
+    return this.busy || this.importSelectionsDirty();
+  }
+
   private resetInactivityTimeout(): void {
+    if (this.closed) {
+      return;
+    }
     if (this.inactivityTimeout) {
       clearTimeout(this.inactivityTimeout);
+      this.inactivityTimeout = null;
+    }
+    if (this.shouldPauseInactivityTimeout()) {
+      return;
     }
     this.inactivityTimeout = setTimeout(() => {
-      this.cleanup();
-      this.done();
+      this.inactivityTimeout = null;
+      if (this.shouldPauseInactivityTimeout()) {
+        this.resetInactivityTimeout();
+        return;
+      }
+      this.close();
     }, McpSetupPanel.INACTIVITY_MS);
   }
 
-  private cleanup(): void {
+  private close(): void {
+    if (!this.closed) {
+      this.markClosed();
+      this.done();
+    }
+  }
+
+  dispose(): void {
+    this.markClosed();
+  }
+
+  private markClosed(): void {
+    this.closed = true;
     if (this.inactivityTimeout) {
       clearTimeout(this.inactivityTimeout);
       this.inactivityTimeout = null;
@@ -80,8 +170,18 @@ export class McpSetupPanel implements Component {
   }
 
   private getSelectedAction(): Action | undefined {
-    const actions = getSetupActions(this.discovery, this.screen);
-    return actions[this.actionCursor];
+    return this.actions[this.actionCursor];
+  }
+
+  private resetPreviewScroll(): void {
+    this.previewScroll = null;
+  }
+
+  private changeScreen(screen: Screen): void {
+    this.screen = screen;
+    this.renderedPageSize = undefined;
+    this.renderedPreviewRange = undefined;
+    this.resetPreviewScroll();
   }
 
   handleInput(data: string): void {
@@ -91,23 +191,25 @@ export class McpSetupPanel implements Component {
     }
 
     if (this.keys.quit(data)) {
-      this.cleanup();
-      this.done();
+      this.close();
       return;
     }
 
     if (this.keys.back(data)) {
       if (this.screen === "imports" || this.screen === "paths") {
-        this.screen = this.discovery.hasAnyConfig ? "setup" : "empty";
+        this.changeScreen("actions");
         this.tui.requestRender();
         return;
       }
-      this.cleanup();
-      this.done();
+      this.close();
       return;
     }
 
     if (this.busy) {
+      return;
+    }
+
+    if (this.handlePreviewScrollInput(data)) {
       return;
     }
 
@@ -125,6 +227,14 @@ export class McpSetupPanel implements Component {
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "wheel") {
+      if (
+        this.renderedPreviewRange !== undefined &&
+        event.y >= this.renderedPreviewRange.start &&
+        event.y < this.renderedPreviewRange.end &&
+        this.previewMaxScroll > 0
+      ) {
+        return this.scrollPreview(event.wheelDelta);
+      }
       return this.handleWheel(event.wheelDelta);
     }
 
@@ -159,6 +269,42 @@ export class McpSetupPanel implements Component {
     return { handled: true, render: this.selectItem(cursor, index) };
   }
 
+  private handlePreviewScrollInput(data: string): boolean {
+    if (this.previewMaxScroll <= 0) {
+      return false;
+    }
+    let direction = 0;
+    if (matchesKey(data, "ctrl+u")) {
+      direction = -1;
+    } else if (matchesKey(data, "ctrl+d")) {
+      direction = 1;
+    }
+    if (direction === 0) {
+      return false;
+    }
+    const base = this.previewScroll ?? this.lastPreviewScroll;
+    const next = Math.max(
+      0,
+      Math.min(this.previewMaxScroll, base + direction * this.previewPageStep),
+    );
+    this.previewScroll = next;
+    this.tui.requestRender();
+    return true;
+  }
+
+  private scrollPreview(wheelDelta: number | undefined): TuiMouseEventResult {
+    this.resetInactivityTimeout();
+    if (this.busy || wheelDelta === undefined || wheelDelta === 0 || this.previewMaxScroll <= 0) {
+      return { handled: true, render: false };
+    }
+    const base = this.previewScroll ?? this.lastPreviewScroll;
+    const delta = wheelDelta > 0 ? 1 : -1;
+    const next = Math.max(0, Math.min(this.previewMaxScroll, base + delta));
+    const changed = next !== this.lastPreviewScroll;
+    this.previewScroll = next;
+    return { handled: true, render: changed };
+  }
+
   private activeList(): { cursor: SetupCursor; count: number } {
     if (this.screen === "imports") {
       return { cursor: "importCursor", count: this.discovery.imports.length };
@@ -166,20 +312,37 @@ export class McpSetupPanel implements Component {
     if (this.screen === "paths") {
       return { cursor: "pathCursor", count: getDetectedPaths(this.discovery).length };
     }
-    return { cursor: "actionCursor", count: getSetupActions(this.discovery, this.screen).length };
+    return { cursor: "actionCursor", count: this.actions.length };
   }
 
   private selectItem(cursor: SetupCursor, index: number): boolean {
     const changed = this[cursor] !== index;
     this[cursor] = index;
+    if (changed && cursor === "actionCursor") {
+      this.resetPreviewScroll();
+    }
     return changed;
   }
 
+  private pageSizeFor(defaultPageSize: number): number {
+    return this.renderedItems?.screen === this.screen && this.renderedPageSize !== undefined
+      ? this.renderedPageSize
+      : defaultPageSize;
+  }
+
   private handleActionInput(data: string): void {
-    const actions = getSetupActions(this.discovery, this.screen);
-    const moved = this.moveListCursor(data, this.actionCursor, actions.length, COMPACT_ACTION_ROWS);
+    const actions = this.actions;
+    const moved = this.moveListCursor(
+      data,
+      this.actionCursor,
+      actions.length,
+      this.pageSizeFor(COMPACT_ACTION_ROWS),
+    );
     if (moved !== undefined) {
-      this.actionCursor = moved;
+      if (moved !== this.actionCursor) {
+        this.actionCursor = moved;
+        this.resetPreviewScroll();
+      }
       this.tui.requestRender();
       return;
     }
@@ -197,7 +360,7 @@ export class McpSetupPanel implements Component {
       data,
       this.importCursor,
       imports.length,
-      Math.max(1, imports.length - 1),
+      this.pageSizeFor(Math.max(1, imports.length - 1)),
     );
     if (moved !== undefined) {
       this.importCursor = moved;
@@ -214,6 +377,8 @@ export class McpSetupPanel implements Component {
       } else {
         this.selectedImports.add(current.kind);
       }
+      this.resetPreviewScroll();
+      this.resetInactivityTimeout();
       this.tui.requestRender();
       return;
     }
@@ -228,7 +393,7 @@ export class McpSetupPanel implements Component {
       data,
       this.pathCursor,
       paths.length,
-      Math.max(1, paths.length - 1),
+      this.pageSizeFor(Math.max(1, paths.length - 1)),
     );
     if (moved !== undefined) {
       this.pathCursor = moved;
@@ -263,21 +428,19 @@ export class McpSetupPanel implements Component {
   }
 
   private async runAction(action: Action): Promise<void> {
-    if (action.id === "run-setup") {
-      this.screen = "setup";
-      this.actionCursor = 0;
-      this.tui.requestRender();
-      return;
-    }
     if (action.id === "adopt-imports") {
-      this.screen = "imports";
+      this.changeScreen("imports");
       this.importCursor = 0;
       this.tui.requestRender();
       return;
     }
     if (action.id === "open-paths") {
-      this.screen = "paths";
+      this.changeScreen("paths");
       this.pathCursor = 0;
+      this.tui.requestRender();
+      return;
+    }
+    if (action.id === "view-example" || action.id === "show-precedence") {
       this.tui.requestRender();
       return;
     }
@@ -285,6 +448,7 @@ export class McpSetupPanel implements Component {
       await this.runBusy(async () => {
         const result = await this.callbacks.scaffoldProjectConfig();
         this.callbacks.markSetupCompleted();
+        this.refreshDiscoveryAfterWrite();
         this.notice = {
           text: `Wrote starter config to ${result.path}. Pi will reload after this panel closes.`,
           tone: "success",
@@ -296,6 +460,7 @@ export class McpSetupPanel implements Component {
       await this.runBusy(async () => {
         const result = await this.callbacks.addRepoPrompt();
         this.callbacks.markSetupCompleted();
+        this.refreshDiscoveryAfterWrite();
         this.notice = {
           text: `Added ${result.serverName} to ${result.path}. Pi will reload after this panel closes.`,
           tone: "success",
@@ -308,6 +473,7 @@ export class McpSetupPanel implements Component {
       await this.runBusy(async () => {
         const result = await this.callbacks.addKnownServer(preset);
         this.callbacks.markSetupCompleted();
+        this.refreshDiscoveryAfterWrite();
         this.notice = {
           text: `Added ${result.serverName} to ${result.path}. Pi will reload after this panel closes.`,
           tone: "success",
@@ -316,16 +482,8 @@ export class McpSetupPanel implements Component {
       return;
     }
     if (action.id === "close") {
-      this.cleanup();
-      this.done();
-      return;
+      this.close();
     }
-
-    this.notice = {
-      text: "Review the details below before applying a change.",
-      tone: "muted",
-    };
-    this.tui.requestRender();
   }
 
   private async applySelectedImports(): Promise<void> {
@@ -348,8 +506,12 @@ export class McpSetupPanel implements Component {
               tone: "success",
             }
           : { text: `No changes needed in ${result.path}.`, tone: "muted" };
-      this.screen = this.discovery.hasAnyConfig ? "setup" : "empty";
-      this.actionCursor = 0;
+      this.committedImports.clear();
+      for (const kind of selected) {
+        this.committedImports.add(kind);
+      }
+      this.changeScreen("actions");
+      this.refreshDiscoveryAfterWrite();
     });
   }
 
@@ -360,6 +522,7 @@ export class McpSetupPanel implements Component {
 
   private async runBusy(fn: () => Promise<void>): Promise<void> {
     this.busy = true;
+    this.resetInactivityTimeout();
     this.notice = { text: "Working...", tone: "muted" };
     this.tui.requestRender();
     try {
@@ -371,14 +534,18 @@ export class McpSetupPanel implements Component {
       };
     } finally {
       this.busy = false;
-      this.tui.requestRender();
+      this.resetInactivityTimeout();
+      if (!this.closed) {
+        this.tui.requestRender();
+      }
     }
   }
 
   render(width: number): string[] {
-    const { lines, itemRows } = new SetupView({
+    const rendered = new SetupView({
       keyLabels: this.keys.labels(),
       discovery: this.discovery,
+      actions: this.actions,
       callbacks: this.callbacks,
       options: this.options,
       screen: this.screen,
@@ -387,17 +554,20 @@ export class McpSetupPanel implements Component {
       pathCursor: this.pathCursor,
       selectedImports: this.selectedImports,
       notice: this.notice,
+      previewScroll: this.previewScroll,
+      ...(this.tui.terminal?.rows !== undefined ? { maxRows: this.tui.terminal.rows } : {}),
     }).render(width);
-    this.renderedItems = { screen: this.screen, itemRows };
-    return lines;
+    this.renderedItems = { screen: this.screen, itemRows: rendered.itemRows };
+    this.renderedPageSize = rendered.pageSize;
+    this.renderedPreviewRange = rendered.previewRange;
+    this.lastPreviewScroll = rendered.previewScroll;
+    this.previewMaxScroll = rendered.previewMaxScroll;
+    this.previewPageStep = rendered.previewPageStep;
+    return rendered.lines;
   }
 
   invalidate(): void {
     // The hit targets are replaced along with the lines on the next render.
-  }
-
-  dispose(): void {
-    this.cleanup();
   }
 }
 

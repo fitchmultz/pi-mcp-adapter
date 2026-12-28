@@ -1,13 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { McpAdapterOptions } from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
 import { McpHostRuntime } from "./host-runtime.ts";
 
-export type {
-  McpAdapterOptions,
-  McpOperationContext,
-  McpToolCallEvent,
-  McpToolCallIdentity,
-} from "./types.ts";
+export type { McpAdapterOptions } from "./host-types.ts";
+export type { McpOperationContext, McpToolCallEvent, McpToolCallIdentity } from "./types.ts";
 export {
   MCP_STATUS_EVENT,
   MCP_STATUS_SNAPSHOT_VERSION,

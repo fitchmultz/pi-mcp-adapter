@@ -4,11 +4,12 @@
  * records and excess lines arriving under stream backpressure are dropped best-effort and reported
  * with a count. The file rotates to `mcp.log.1` once it grows past `MAX_MCP_LOG_BYTES`.
  */
-import { appendFile, mkdir, rename, stat } from "node:fs/promises";
+import { mkdir, open, rename, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Writable } from "node:stream";
 import { callbackify, inspect } from "node:util";
 import { getAgentPath } from "./agent-dir.ts";
+import { sanitizeTerminalDisplayText } from "./utils.ts";
 
 // Matches Pi's builtin:mcp MAX_LOG_BYTES (5 MiB) for <agentDir>/mcp.log.
 export const MAX_MCP_LOG_BYTES = 5 * 1024 * 1024;
@@ -40,11 +41,28 @@ function formatData(data: unknown): string {
   }
 }
 
+function sanitizeLogText(value: string): string {
+  return sanitizeTerminalDisplayText(value.replace(/\r\n?/g, "\n"));
+}
+
+function sanitizeLogLabel(value: string): string {
+  return sanitizeLogText(value).replace(/\n/g, " ");
+}
+
 function toBuffer(chunk: unknown): Buffer {
   if (Buffer.isBuffer(chunk)) {
     return chunk;
   }
   return Buffer.from(typeof chunk === "string" ? chunk : String(chunk), "utf8");
+}
+
+async function restrictFileMode(filePath: string): Promise<void> {
+  const handle = await open(filePath, "r+");
+  try {
+    await handle.chmod(0o600);
+  } finally {
+    await handle.close();
+  }
 }
 
 function waitForDrain(stream: Writable): Promise<void> {
@@ -107,10 +125,11 @@ export function formatMcpLogMessage(server: string, params: unknown, now = new D
   const message = isRecord(params) ? params : { data: params };
   const level =
     typeof message.level === "string" && message.level.length > 0 ? message.level : "info";
-  const logger =
+  const loggerName =
     typeof message.logger === "string" && message.logger.length > 0 ? ` ${message.logger}:` : "";
-  const text = formatData(message.data).replace(/\r?\n/g, "\n    ");
-  return `${now.toISOString()} [${server}] ${level}${logger} ${text}\n`;
+  const logger = sanitizeLogLabel(loggerName);
+  const text = sanitizeLogText(formatData(message.data)).replace(/\n/g, "\n    ");
+  return `${now.toISOString()} [${sanitizeLogLabel(server)}] ${sanitizeLogLabel(level)}${logger} ${text}\n`;
 }
 
 /** Appends server log messages to one file with size-based rotation (`<path>.1`). */
@@ -246,17 +265,25 @@ export class McpServerLog {
     }
     try {
       if (this.size === undefined) {
-        await mkdir(dirname(this.logPath), { recursive: true });
+        const directory = dirname(this.logPath);
+        await mkdir(directory, { recursive: true, mode: 0o700 });
         this.size = await this.currentSizeAsync();
       }
       if (this.size > this.maxBytes) {
         // Check actual disk size before rotating so concurrent processes do not double-rotate.
         if ((await this.currentSizeAsync()) > this.maxBytes) {
           await rename(this.logPath, `${this.logPath}.1`);
+          await restrictFileMode(`${this.logPath}.1`);
         }
         this.size = await this.currentSizeAsync();
       }
-      await appendFile(this.logPath, payload);
+      const handle = await open(this.logPath, "a", 0o600);
+      try {
+        await handle.chmod(0o600);
+        await handle.appendFile(payload);
+      } finally {
+        await handle.close();
+      }
       this.size += payload.byteLength;
     } catch {
       // Logging is best effort and must never disrupt MCP traffic.

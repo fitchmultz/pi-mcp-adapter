@@ -29,6 +29,8 @@ import {
   type AuthStatus,
   type McpOAuthRuntime,
   type ServerConnection,
+  type ServerElicitationConfig,
+  type ServerSamplingConfig,
 } from "@fitchmultz/pi-mcp-adapter/runtime";
 import {
   createDurableMcpAdapter,
@@ -91,7 +93,14 @@ const authIdentity: AuthIdentity = { serverName: "atlas", serverUrl: "https://ex
 const authOpts: AuthenticateOptions = { runtime: oauthRuntime };
 const oauthSupported: boolean = supportsOAuth({ url: authIdentity.serverUrl });
 const manager: McpServerManager = new McpServerManager("/tmp");
-const checkRuntimeSurface = (_conn?: ServerConnection, _status?: AuthStatus): void => {
+const checkRuntimeSurface = (
+  _conn?: ServerConnection,
+  _status?: AuthStatus,
+  sampling?: ServerSamplingConfig,
+  elicitation?: ServerElicitationConfig,
+): void => {
+  manager.setSamplingConfig(sampling);
+  manager.setElicitationConfig(elicitation);
   // @ts-expect-error The /runtime authenticate export must require an explicit OAuth runtime.
   ({}) satisfies Parameters<typeof authenticate>[3];
 };

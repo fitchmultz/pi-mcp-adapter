@@ -105,6 +105,7 @@ export class ConnectionDisposal {
     if (existing) {
       return existing;
     }
+    connection.cancelBackgroundOperations?.();
     const closing = (async () => {
       const results = await Promise.allSettled([
         // The SDK client owns its transport.

@@ -226,6 +226,7 @@ export interface DurableMcpAdapter {
   readonly generation: number;
   readonly extension: DurableExtension;
   readonly manager: McpServerManager;
+  readonly configDiagnostics: () => readonly string[];
   readonly attach: (registry: DurableRegistry) => () => void;
   readonly start: (context?: DurableContext) => Promise<void>;
   readonly reconcile: (options?: {

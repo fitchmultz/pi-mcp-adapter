@@ -16,11 +16,11 @@ import {
   disambiguateToolName,
   isServerDisabled,
   type DirectToolSpec,
-  type McpAdapterOptions,
   type McpConfig,
   type ServerEntry,
   type ToolMetadata,
 } from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
 import { isMcpToolDemoted } from "./mcp-tool-demotion.ts";
 import { resolveToolExposure } from "./tool-names.ts";
 import { normalizeDirectToolInputSchema } from "./utils.ts";
@@ -41,6 +41,7 @@ export type CatalogTool = {
 export type LoaderDependencies = {
   getState: () => McpExtensionState | null;
   getInitPromise: () => Promise<McpExtensionState> | null;
+  getFailureMessage?: (() => string | null) | undefined;
   beforeExecute?: McpAdapterOptions["beforeExecute"];
   syncWorkingDirectory?: McpAdapterHost["syncWorkingDirectory"] | undefined;
   /** Whether the current branch's recorded tool loadout ends with this tool removed. */
@@ -255,6 +256,7 @@ export function hiddenCatalogDefinition(
       {
         beforeExecute: dependencies.beforeExecute,
         syncWorkingDirectory: dependencies.syncWorkingDirectory,
+        getFailureMessage: dependencies.getFailureMessage,
       },
     ),
     renderCall: createMcpDirectToolCallRenderer(name),
@@ -294,6 +296,7 @@ export function catalogDefinition(
     execute: createDirectToolExecutor(dependencies.getState, dependencies.getInitPromise, spec, {
       beforeExecute: dependencies.beforeExecute,
       syncWorkingDirectory: dependencies.syncWorkingDirectory,
+      getFailureMessage: dependencies.getFailureMessage,
     }),
     renderCall: createMcpDirectToolCallRenderer(spec.prefixedName),
     renderResult: renderMcpToolResult,

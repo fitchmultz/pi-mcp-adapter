@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { Client, InMemoryTransport, ProtocolErrorCode } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -14,7 +15,7 @@ type SamplingRequest = Parameters<typeof HandleSamplingRequest>[1];
 type SamplingPreferences = NonNullable<SamplingRequest["params"]["modelPreferences"]>;
 
 const mocks = {
-  complete: vi.fn<SamplingHandlerOptions["modelRegistry"]["complete"]>(),
+  complete: vi.fn<ModelRegistry["complete"]>(),
 };
 let native: Awaited<ReturnType<typeof createTestExtensionContext>>;
 
@@ -52,7 +53,10 @@ const midModel = {
   maxTokens: 8192,
 } satisfies Model<"anthropic-messages">;
 
-function makeOptions(available: Model<Api>[], current?: Model<Api>): SamplingHandlerOptions {
+function makeOptions(
+  available: Model<Api>[],
+  current?: Model<Api>,
+): SamplingHandlerOptions<Model<Api>> {
   const modelRegistry = native.context.modelRegistry;
   vi.spyOn(modelRegistry, "getAvailable").mockReturnValue(available);
   vi.spyOn(modelRegistry, "getApiKeyAndHeaders").mockResolvedValue({

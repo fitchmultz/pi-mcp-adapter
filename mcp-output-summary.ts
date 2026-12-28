@@ -1,6 +1,6 @@
 // mcp-output-summary.ts - Compact summaries that replace oversized raw MCP results.
 import { byteLength, textStats } from "./mcp-output-preview.ts";
-import type { McpResultSummary } from "./mcp-output-contracts.ts";
+import type { McpPayloadFile, McpResultSummary } from "./mcp-output-contracts.ts";
 import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
 
 const CONTENT_SUMMARY_LIMIT = 20;
@@ -16,7 +16,12 @@ export function summarizeMcpResult(
 ): McpResultSummary {
   const { path: fullResultPath, error: resultWriteError } = artifact;
   const record = asObjectRecord(result);
-  const content = isUnknownArray(record?.content) ? record.content : [];
+  let content: unknown[] = [];
+  if (isUnknownArray(record?.content)) {
+    content = record.content;
+  } else if (isUnknownArray(record?.contents)) {
+    content = record.contents.map((resource) => ({ type: "resource", resource }));
+  }
   const summary: McpResultSummary = {
     omitted: true,
     reason:
@@ -52,16 +57,22 @@ function summarizeRecordExtras(
 
 /** Non-standard top-level keys, previewed compactly. */
 function summarizeExtraFields(record: Recordish): Array<Record<string, unknown>> {
-  const standard = new Set(["content", "isError", "structuredContent", "_meta"]);
+  const standard = new Set(["content", "contents", "isError", "structuredContent", "_meta"]);
   return Object.keys(record)
     .filter((key) => !standard.has(key))
     .slice(0, KEY_PREVIEW_LIMIT)
-    .map((key) => ({
-      key: truncateKey(key),
-      type: typeof record[key],
-      estimatedBytes: estimateValueBytes(record[key]),
-      omitted: true,
-    }));
+    .map((key) => {
+      const field: Record<string, unknown> = {
+        key: truncateKey(key),
+        type: typeof record[key],
+      };
+      const estimated = estimatedBytesField(record[key]);
+      if (estimated.estimatedBytes !== undefined) {
+        field.estimatedBytes = estimated.estimatedBytes;
+      }
+      field.omitted = true;
+      return field;
+    });
 }
 
 function summarizeContent(content: unknown[]): Array<Record<string, unknown>> {
@@ -90,11 +101,18 @@ function summarizeContent(content: unknown[]): Array<Record<string, unknown>> {
           dataOmitted: true,
         };
       }
-      return {
+      if (record.type === "resource") {
+        return summarizeResource(record.resource);
+      }
+      const summary: Record<string, unknown> = {
         type: typeof record.type === "string" ? record.type : "unknown",
-        estimatedBytes: estimateValueBytes(record),
-        omitted: true,
       };
+      const estimated = estimatedBytesField(record);
+      if (estimated.estimatedBytes !== undefined) {
+        summary.estimatedBytes = estimated.estimatedBytes;
+      }
+      summary.omitted = true;
+      return summary;
     });
   if (content.length > CONTENT_SUMMARY_LIMIT) {
     summaries.push({ type: "omitted", count: content.length - CONTENT_SUMMARY_LIMIT });
@@ -102,23 +120,72 @@ function summarizeContent(content: unknown[]): Array<Record<string, unknown>> {
   return summaries;
 }
 
+type PayloadPreview = Pick<McpPayloadFile, "uri" | "mimeType" | "uriOmitted" | "mimeTypeOmitted">;
+
+export function summarizePayloadFields(payload: {
+  uri?: unknown;
+  mimeType?: unknown;
+}): PayloadPreview {
+  const summary: PayloadPreview = {};
+  for (const field of ["uri", "mimeType"] as const) {
+    const text = payload[field];
+    if (typeof text === "string") {
+      summary[field] = truncateKey(text);
+      if (summary[field] !== text) {
+        summary[`${field}Omitted`] = true;
+      }
+    }
+  }
+  return summary;
+}
+
+function summarizeResource(value: unknown): Record<string, unknown> {
+  const resource = asObjectRecord(value);
+  const summary = { type: "resource", ...summarizePayloadFields(resource ?? {}) };
+  if (typeof resource?.text === "string") {
+    return {
+      ...summary,
+      bytes: byteLength(resource.text),
+      lines: textStats(resource.text).lines,
+      textOmitted: true,
+    };
+  }
+  if (typeof resource?.blob === "string") {
+    return {
+      ...summary,
+      blobBytes: byteLength(resource.blob),
+      blobOmitted: true,
+    };
+  }
+  return {
+    ...summary,
+    ...estimatedBytesField(resource),
+    omitted: true,
+  };
+}
+
 function summarizeValue(value: unknown): Record<string, unknown> {
   const record = asObjectRecord(value);
   if (!record) {
     return {
       type: value === null ? "null" : typeof value,
-      estimatedBytes: estimateValueBytes(value),
+      ...estimatedBytesField(value),
       omitted: true,
     };
   }
   const keys = Object.keys(record);
   return {
     type: Array.isArray(value) ? "array" : "object",
-    estimatedBytes: estimateValueBytes(value),
+    ...estimatedBytesField(value),
     keyCount: keys.length,
     keysPreview: keys.slice(0, KEY_PREVIEW_LIMIT).map(truncateKey),
     omitted: true,
   };
+}
+
+function estimatedBytesField(value: unknown): { estimatedBytes?: number } {
+  const bytes = estimateValueBytes(value);
+  return bytes === undefined ? {} : { estimatedBytes: bytes };
 }
 
 /** Byte size of a primitive leaf, or undefined when value is composite. */
@@ -132,7 +199,7 @@ function primitiveValueBytes(value: unknown): number | undefined {
   return undefined;
 }
 
-function estimateValueBytes(value: unknown, depth = 0): number {
+function estimateValueBytes(value: unknown, depth = 0): number | undefined {
   if (value === null || value === undefined) {
     return 0;
   }
@@ -141,16 +208,24 @@ function estimateValueBytes(value: unknown, depth = 0): number {
     return primitiveBytes;
   }
   const record = asObjectRecord(value);
-  if (!record || depth >= 2) {
-    return 0;
+  if (!record) {
+    return undefined;
+  }
+  if (depth >= 2) {
+    return undefined;
   }
   const values = isUnknownArray(value)
     ? value.slice(0, KEY_PREVIEW_LIMIT)
     : Object.values(record).slice(0, KEY_PREVIEW_LIMIT);
-  return values.reduce(
-    (total: number, item: unknown) => total + estimateValueBytes(item, depth + 1),
-    0,
-  );
+  let total = 0;
+  for (const item of values) {
+    const bytes = estimateValueBytes(item, depth + 1);
+    if (bytes === undefined) {
+      return undefined;
+    }
+    total += bytes;
+  }
+  return total;
 }
 
 function truncateKey(key: string): string {

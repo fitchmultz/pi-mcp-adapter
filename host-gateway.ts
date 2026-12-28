@@ -7,7 +7,8 @@ import {
   type HostToolArguments,
 } from "./host-contract.ts";
 import type { ProxyToolUpdateCallback } from "./proxy-result.ts";
-import type { McpAdapterOptions, McpOperationContext } from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
+import type { McpOperationContext } from "./types.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
   parseGatewayArguments,
@@ -22,6 +23,7 @@ import {
 } from "./mcp-output-guard.ts";
 import { withMcpScriptOutput } from "./mcp-script-output.ts";
 import { normalizeServerTarget } from "./utils.ts";
+import { combineAbortSignals } from "./runtime-owner.ts";
 
 type GatewayResult = Awaited<ReturnType<typeof Proxy.executeCall>>;
 type Dispatch = {
@@ -245,15 +247,24 @@ function readResult(ready: McpExtensionState, params: GatewayArguments): Promise
 async function beforeGateway(
   host: McpAdapterHost,
   hook: McpAdapterOptions["beforeExecute"],
-  call: { id: string; ctx: ExtensionContext; action: GatewayArguments["action"] },
+  call: {
+    id: string;
+    ctx: ExtensionContext;
+    action: GatewayArguments["action"];
+    signal: AbortSignal | undefined;
+  },
 ): Promise<void> {
   if (!hook || call.action === "call" || call.action === "read-resource") {
     return;
   }
+  const ctx = { ...call.ctx, signal: call.signal };
   if (host.owner) {
-    await host.owner.runCallback("beforeExecute", () => hook(call.id, call.ctx));
+    await abortable(
+      host.owner.runCallback("beforeExecute", () => hook(call.id, ctx)),
+      call.signal,
+    );
   } else {
-    await hook(call.id, call.ctx);
+    await abortable(hook(call.id, ctx), call.signal);
   }
 }
 
@@ -275,14 +286,20 @@ async function prepareGatewayState(
 ): ReturnType<McpAdapterHost["getToolState"]> {
   const { ctx } = input;
   const owner = host.owner;
-  await beforeGateway(host, options.beforeExecute, { id: input.id, ctx, action: input.action });
+  const signal = combineAbortSignals(input.signal, owner?.signal);
+  await beforeGateway(host, options.beforeExecute, {
+    id: input.id,
+    ctx,
+    action: input.action,
+    signal,
+  });
   owner?.throwIfInactive();
-  await abortable(host.syncWorkingDirectory(ctx), input.signal);
+  await abortable(host.syncWorkingDirectory(ctx), signal);
   owner?.throwIfInactive();
   if (owner && owner !== host.owner) {
     throw new Error("MCP session replaced");
   }
-  return host.getToolState(input.signal);
+  return host.getToolState(signal);
 }
 
 export async function executeGateway(

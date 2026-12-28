@@ -203,6 +203,28 @@ describe("session recovery — Streamable HTTP wire path", () => {
     expect(fixture.toolCallSessionIds).toHaveLength(2);
     expect(fixture.toolCallSessionIds[0]).not.toBe(fixture.toolCallSessionIds[1]);
   });
+
+  it("publishes replacement metadata once after session recovery", async () => {
+    const fixture = await recoveryFixture("terminated");
+    const reasons: string[] = [];
+    const notifiedConnections: ServerConnection[] = [];
+    fixture.state.onToolMetadataUpdated = () => {
+      const connection = fixture.state.manager.getConnection("demo");
+      reasons.push("updated");
+      if (connection) {
+        notifiedConnections.push(connection);
+      }
+    };
+    const result = await executeCall(fixture.state, {
+      toolName: "mcp__demo__search",
+      args: {},
+      serverOverride: "demo",
+    });
+    expect(result.details.error).toBeUndefined();
+    expect(reasons).toEqual(["updated"]);
+    expect(notifiedConnections[0]).toBe(fixture.state.manager.getConnection("demo"));
+    expect(fixture.state.toolMetadata.get("demo")?.[0]?.originalName).toBe("search");
+  });
 });
 
 describe("session recovery — proxy path (proxy-modes.ts executeCall)", () => {

@@ -46,6 +46,7 @@ export class HostBrowserActions {
   private readonly bridge: AppBridge;
   private readonly proxy: HostBrowserProxy;
   private readonly view: HostBrowserView;
+  private readonly glimpse: boolean;
 
   constructor(
     bridge: AppBridge,
@@ -57,6 +58,7 @@ export class HostBrowserActions {
     this.proxy = proxy;
     this.view = view;
     this.consentGranted = !config.requireToolConsent;
+    this.glimpse = config.viewer === "glimpse";
   }
 
   listen(): void {
@@ -71,7 +73,7 @@ export class HostBrowserActions {
   private bindRequests(): void {
     this.bridge.oncalltool = async (params) => {
       if (!this.consentGranted) {
-        const accepted = window.confirm("Allow this UI to call server tools for this session?");
+        const accepted = await this.view.requestToolConsent(params.name, params.arguments ?? {});
         if (!accepted) {
           await this.proxy.advisory("/proxy/ui/consent", { approved: false });
           return { isError: true, content: [{ type: "text", text: "Tool call denied by user." }] };
@@ -100,17 +102,32 @@ export class HostBrowserActions {
       if (!isSafeOpenLinkUrl(url)) {
         return { isError: true };
       }
+      if (this.glimpse) {
+        const result = await this.proxy.openLink({ ...params, url, openOnHost: true });
+        if (result.isError !== true) {
+          await this.recordOpenLink(url);
+        }
+        return result;
+      }
       const result = await this.proxy.openLink({ ...params, url });
       if (result.isError !== true) {
-        window.open(url, "_blank", "noopener,noreferrer");
-        await this.proxy.advisory("/proxy/ui/message", {
-          type: "intent",
-          intent: "open_link",
-          params: { url },
-        });
+        try {
+          window.open(url, "_blank", "noopener,noreferrer");
+        } catch {
+          return { isError: true };
+        }
+        await this.recordOpenLink(url);
       }
       return result;
     };
+  }
+
+  private async recordOpenLink(url: string): Promise<void> {
+    await this.proxy.advisory("/proxy/ui/message", {
+      type: "intent",
+      intent: "open_link",
+      params: { url },
+    });
   }
 
   private async forwardRawMessage(event: MessageEvent<unknown>): Promise<void> {

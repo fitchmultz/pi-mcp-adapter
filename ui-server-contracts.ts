@@ -7,6 +7,8 @@ import type {
   UiStreamSummary,
 } from "./types.ts";
 
+export type UiViewerConnectionState = "waiting" | "connected" | "disconnected";
+
 export interface UiServerHandle {
   url: string;
   port: number;
@@ -26,5 +28,11 @@ export interface UiServerHandle {
   takeModelContext: () => UiModelContextUpdate | undefined;
   /** Latest error reported by the browser host page for this session, if any. */
   getHostError?: () => string | undefined;
+  /** Live viewer SSE attachment state, used to reopen viewers on session reuse. */
+  getViewerConnectionState?: () => UiViewerConnectionState;
+  /** Monotonic count of authenticated viewer SSE attachments for one session. */
+  getViewerAttachmentCount?: () => number;
+  /** A new viewer launch replaces any prior viewer connection generation. */
+  resetViewerConnectionState?: (attachmentCount: number) => void;
   getStreamSummary: () => UiStreamSummary | undefined;
 }

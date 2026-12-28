@@ -1,7 +1,10 @@
 // metadata-cache.ts - Persistent MCP metadata cache
 import {
   closeSync,
+  fchmodSync,
   fstatSync,
+  chmodSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -11,8 +14,8 @@ import {
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
-import { mkdir, open, readFile, stat, unlink } from "node:fs/promises";
-import { dirname, isAbsolute } from "node:path";
+import { chmod, lstat, mkdir, open, readFile, stat, unlink } from "node:fs/promises";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { hasCwdSafeSshArgs, isSshBinary } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
 import { adapterPathIn, getAgentDir } from "./agent-dir.ts";
@@ -51,6 +54,7 @@ import {
 import { freezeMetadata } from "./metadata-freeze.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import {
+  getMissingEnvVars,
   interpolateEnvRecord,
   interpolateSecretExpression,
   resolveBearerToken,
@@ -255,6 +259,50 @@ export interface SaveMetadataCacheAsyncOptions extends Partial<AsyncStorageLockO
   readonly onSave?: (revisions: MetadataCacheSaveRevisions) => void;
 }
 
+function enforcePrivateCacheFileSync(cachePath: string): void {
+  try {
+    const stats = statSync(cachePath);
+    if (stats.isFile() && (stats.mode & 0o777) !== 0o600) {
+      chmodSync(cachePath, 0o600);
+    }
+  } catch {
+    // Missing cache files are created privately by the atomic write path.
+  }
+}
+
+async function enforcePrivateCacheFileAsync(cachePath: string): Promise<void> {
+  try {
+    const stats = await stat(cachePath);
+    if (stats.isFile() && (stats.mode & 0o777) !== 0o600) {
+      await chmod(cachePath, 0o600);
+    }
+  } catch {
+    // Missing cache files are created privately by the atomic write path.
+  }
+}
+
+function enforcePrivateDirectorySync(cacheDir: string): void {
+  try {
+    const stats = lstatSync(cacheDir);
+    if (stats.isDirectory() && (stats.mode & 0o777) !== 0o700) {
+      chmodSync(cacheDir, 0o700);
+    }
+  } catch {
+    // Missing or non-local directories are left as created by the write path.
+  }
+}
+
+async function enforcePrivateDirectoryAsync(cacheDir: string): Promise<void> {
+  try {
+    const stats = await lstat(cacheDir);
+    if (stats.isDirectory() && (stats.mode & 0o777) !== 0o700) {
+      await chmod(cacheDir, 0o700);
+    }
+  } catch {
+    // Missing or non-local directories are left as created by the write path.
+  }
+}
+
 export function saveMetadataCache(
   cache: MetadataCache,
   enabled = true,
@@ -266,11 +314,14 @@ export function saveMetadataCache(
     return "disabled";
   }
   const cachePath = getMetadataCachePath(agentDir);
-  mkdirSync(dirname(cachePath), { recursive: true });
+  const cacheDir = dirname(cachePath);
+  mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+  enforcePrivateDirectorySync(cacheDir);
 
   try {
     let revisions: MetadataCacheSaveRevisions | undefined;
     withStorageLock(`${cachePath}.lock.sqlite`, () => {
+      enforcePrivateCacheFileSync(cachePath);
       const existing = readCacheForSave(cachePath);
       const plan = prepareCacheWritePlan({
         cachePath,
@@ -307,7 +358,9 @@ export async function saveMetadataCacheAsync(
     return "disabled";
   }
   const cachePath = getMetadataCachePath(options?.agentDir);
-  await mkdir(dirname(cachePath), { recursive: true });
+  const cacheDir = dirname(cachePath);
+  await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+  await enforcePrivateDirectoryAsync(cacheDir);
   const lockOptions: AsyncStorageLockOptions = { ...DEFAULT_ASYNC_CACHE_LOCK, ...options };
 
   try {
@@ -315,6 +368,7 @@ export async function saveMetadataCacheAsync(
     await withAsyncStorageLock(
       `${cachePath}.lock.sqlite`,
       async () => {
+        await enforcePrivateCacheFileAsync(cachePath);
         const existing = await readCacheForSaveAsync(cachePath);
         const plan = prepareCacheWritePlan({
           cachePath,
@@ -384,9 +438,10 @@ function matchesFreshEntry(existing: unknown, incoming: ServerCacheEntry, now: n
 
 function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
-  const fd = openSync(tmpPath, "w");
+  const fd = openSync(tmpPath, "w", 0o600);
   try {
     try {
+      fchmodSync(fd, 0o600);
       writeFileSync(fd, plan.serialized, "utf-8");
       renameSync(tmpPath, cachePath);
     } catch (error) {
@@ -408,9 +463,10 @@ function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
 
 async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan): Promise<string> {
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
-  const handle = await open(tmpPath, "w");
+  const handle = await open(tmpPath, "w", 0o600);
   try {
     try {
+      await handle.chmod(0o600);
       await handle.writeFile(plan.serialized, "utf-8");
       renameSync(tmpPath, cachePath);
     } catch (error) {
@@ -457,7 +513,7 @@ export function bindServerWorkingDirectories(config: McpConfig, cwd: string): Mc
     if (
       typeof definition.command === "string" &&
       definition.command !== "" &&
-      definition.cwd === undefined
+      !isAbsolute(resolveConfigPath(definition.cwd) ?? "")
     ) {
       defaultStdioDirectories.set(definition, cwd);
     }
@@ -525,6 +581,25 @@ function usesPortableStdioCache(definition: ServerEntry): boolean {
   );
 }
 
+function effectiveStdioCwd(
+  definition: ServerEntry,
+  defaultCwd: string | undefined,
+): string | undefined {
+  if (typeof definition.command !== "string" || definition.command === "") {
+    return resolveConfigPath(definition.cwd);
+  }
+  if (definition.cwd !== undefined && getMissingEnvVars(definition.cwd).length > 0) {
+    return definition.cwd;
+  }
+  const configured = resolveConfigPath(definition.cwd);
+  if (configured === undefined || configured === "") {
+    return defaultCwd;
+  }
+  return isAbsolute(configured) || defaultCwd === undefined
+    ? configured
+    : resolve(defaultCwd, configured);
+}
+
 function currentServerHash(
   identity: ReturnType<typeof serverHashIdentity>,
   definition: ServerEntry,
@@ -532,11 +607,7 @@ function currentServerHash(
 ): string {
   const currentIdentity = {
     ...identity,
-    cwd:
-      identity.cwd ??
-      (typeof definition.command === "string" && definition.command !== ""
-        ? defaultCwd
-        : undefined),
+    cwd: effectiveStdioCwd(definition, defaultCwd),
     protocolVersion: definition.protocolVersion,
   };
   return hashServerIdentity(currentIdentity);

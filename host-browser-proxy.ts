@@ -17,6 +17,7 @@ const envelopeSchema = z.looseObject({
   ok: z.boolean(),
   error: z.string().optional(),
   result: z.unknown().optional(),
+  warning: z.string().optional(),
 });
 
 function isEmptyResult(value: unknown): value is EmptyResult {
@@ -56,6 +57,9 @@ export class HostBrowserProxy {
       throw new Error(
         body.error !== undefined && body.error.length > 0 ? body.error : `HTTP ${response.status}`,
       );
+    }
+    if (body.warning !== undefined && body.warning !== "") {
+      console.warn(`[host] ${body.warning}`);
     }
     return body.result ?? {};
   }

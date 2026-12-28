@@ -75,9 +75,17 @@ export async function executePromptList(
     signal?: AbortSignal | undefined;
   },
 ): Promise<ProxyToolResult> {
-  throwIfAborted(combineAbortSignals(state.owner.signal, signal));
+  const ownedSignal = combineAbortSignals(state.owner.signal, signal);
+  throwIfAborted(ownedSignal);
   if (server !== undefined && server.length > 0) {
     return executeServerPromptList(state, { server, limit, offset, signal });
+  }
+  const stale = [...state.manager.getAllConnections()].filter(
+    ([, connection]) => connection.status === "connected" && connection.promptsInvalidated === true,
+  );
+  if (stale.length > 0) {
+    await Promise.all(stale.map(([name]) => state.manager.refreshPromptCatalog(name, ownedSignal)));
+    throwIfAborted(ownedSignal);
   }
   const descriptors = collectAllPrompts(state);
   const page = paginate(descriptors, offset, limit);
@@ -111,6 +119,9 @@ async function executeServerPromptList(
   if (prepared.error) {
     return { ...prepared.error, details: { ...prepared.error.details, mode: "prompts" } };
   }
+  const ownedSignal = combineAbortSignals(state.owner.signal, signal);
+  await state.manager.refreshPromptCatalog(server, ownedSignal);
+  throwIfAborted(ownedSignal);
   const descriptors = (state.promptMetadata.get(server) ?? [])
     .map(toPromptDescriptor)
     .sort((a, b) => a.name.localeCompare(b.name));

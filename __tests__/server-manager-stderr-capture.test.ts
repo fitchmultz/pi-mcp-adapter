@@ -108,6 +108,7 @@ describe("McpServerManager stderr capture", () => {
     await expect(requireValue(connect.mock.results[0]).value).rejects.toBe(error.cause);
     expect(Buffer.byteLength(error.message, "utf8")).toBeLessThan(8192 + 200);
     expect(error.message).toContain("line-2 — line-3 — line-4");
+    expect(error.message).not.toContain("\x1b");
     expect(error.message).not.toContain("line-1");
     expect(error.cause).toBeInstanceOf(Error);
     assert(error.cause instanceof Error);
@@ -258,5 +259,40 @@ describe("McpServerManager stderr capture", () => {
     expect(result.details.stderr).toBeUndefined();
     expect(connection.getStderrTail?.()).toContain("benign startup warning");
     expect(instance.getConnection("crashy")?.status).toBe("connected");
+  });
+
+  it("clears retained stderr after replacing a noisy server with a silent process", async () => {
+    const instance = manager();
+    const noisy = await instance.connect("demo", stdio("crash-mid-session"));
+    await noisy.client.callTool({ name: "warn" });
+    await vi.waitFor(() => {
+      expect(instance.getStderrTail("demo")).toContain("benign startup warning");
+    });
+    const replacement = await instance.reconnect("demo", stdio("serve"), noisy);
+    expect(replacement.status).toBe("connected");
+    expect(instance.getStderrTail("demo")).toBe("");
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(instance.getStderrTail("demo")).toBe("");
+  });
+
+  it("emits reconnect close and connection state events for an unexpected stdio exit", async () => {
+    const instance = manager();
+    const closed = Promise.withResolvers<undefined>();
+    const closeEvents: Array<[string | undefined, string | undefined]> = [];
+    instance.setServerClosedListener((name, reason) => {
+      closeEvents.push([name, reason]);
+      closed.resolve(undefined);
+    });
+    const stateChanges = vi.fn<() => void>();
+    instance.setConnectionStateListener(stateChanges);
+    const connection = await instance.connect("crashy", stdio("crash-mid-session"));
+    stateChanges.mockClear();
+    await expect(connection.client.callTool({ name: "crash" })).rejects.toBeInstanceOf(Error);
+    await closed.promise;
+    expect(closeEvents).toEqual([["crashy", "reconnect"]]);
+    expect(connection.status).toBe("closed");
+    expect(stateChanges).toHaveBeenCalled();
   });
 });

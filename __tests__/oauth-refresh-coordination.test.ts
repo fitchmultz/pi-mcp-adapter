@@ -878,67 +878,73 @@ describe("OAuth refresh coordination and MCP-204 recovery", () => {
     expect(secondManager.getConnection("remote")?.status).toBe("connected");
   });
 
-  it("observes OAuth challenges on legacy SSE servers and records challenge metadata", async () => {
-    let sseOrigin = "";
-    const sseServer = new MachineHttpServer(async (req, res) => {
-      const url = new URL(req.url ?? "/", sseOrigin);
-      if (url.pathname === "/.well-known/oauth-protected-resource") {
-        machineJson(res, {
-          resource: `${sseOrigin}/sse`,
-          authorization_servers: [sseOrigin],
-        });
-        return;
-      }
-      if (url.pathname === "/.well-known/oauth-authorization-server") {
-        machineJson(res, {
-          issuer: sseOrigin,
-          authorization_endpoint: `${sseOrigin}/authorize`,
-          token_endpoint: `${sseOrigin}/token`,
-          registration_endpoint: `${sseOrigin}/register`,
-          response_types_supported: ["code"],
-          grant_types_supported: ["authorization_code", "refresh_token"],
-          code_challenge_methods_supported: ["S256"],
-        });
-        return;
-      }
-      if (url.pathname === "/register") {
-        const body = OAuthClientMetadataSchema.parse(JSON.parse(await readMachineBody(req)));
-        machineJson(res, { client_id: "sse-client", ...body }, 201);
-        return;
-      }
-      if (req.method === "POST" && url.pathname === "/sse") {
-        // Force fallback from Streamable HTTP to legacy SSE transport.
-        res.writeHead(405).end("Method Not Allowed");
-        return;
-      }
-      if (req.method === "GET" && url.pathname === "/sse") {
-        res
-          .writeHead(401, {
-            "www-authenticate": `Bearer resource_metadata="${sseOrigin}/.well-known/oauth-protected-resource", scope="sse:read"`,
-          })
-          .end("Unauthorized");
-        return;
-      }
-      res.writeHead(404).end();
-    });
-    rawServers.push(sseServer);
-    sseOrigin = await sseServer.listen();
-    const sseUrl = `${sseOrigin}/sse`;
+  it.each(["explicit oauth", "URL-only implicit oauth"])(
+    "observes OAuth challenges on legacy SSE servers and records challenge metadata (%s)",
+    async (mode) => {
+      let sseOrigin = "";
+      const sseServer = new MachineHttpServer(async (req, res) => {
+        const url = new URL(req.url ?? "/", sseOrigin);
+        if (url.pathname === "/.well-known/oauth-protected-resource") {
+          machineJson(res, {
+            resource: `${sseOrigin}/sse`,
+            authorization_servers: [sseOrigin],
+          });
+          return;
+        }
+        if (url.pathname === "/.well-known/oauth-authorization-server") {
+          machineJson(res, {
+            issuer: sseOrigin,
+            authorization_endpoint: `${sseOrigin}/authorize`,
+            token_endpoint: `${sseOrigin}/token`,
+            registration_endpoint: `${sseOrigin}/register`,
+            response_types_supported: ["code"],
+            grant_types_supported: ["authorization_code", "refresh_token"],
+            code_challenge_methods_supported: ["S256"],
+          });
+          return;
+        }
+        if (url.pathname === "/register") {
+          const body = OAuthClientMetadataSchema.parse(JSON.parse(await readMachineBody(req)));
+          machineJson(res, { client_id: "sse-client", ...body }, 201);
+          return;
+        }
+        if (req.method === "POST" && url.pathname === "/sse") {
+          // Force fallback from Streamable HTTP to legacy SSE transport.
+          res.writeHead(405).end("Method Not Allowed");
+          return;
+        }
+        if (req.method === "GET" && url.pathname === "/sse") {
+          res
+            .writeHead(401, {
+              "www-authenticate": `Bearer resource_metadata="${sseOrigin}/.well-known/oauth-protected-resource", scope="sse:read"`,
+            })
+            .end("Unauthorized");
+          return;
+        }
+        res.writeHead(404).end();
+      });
+      rawServers.push(sseServer);
+      sseOrigin = await sseServer.listen();
+      const sseUrl = `${sseOrigin}/sse`;
 
-    const manager = trackManager();
-    const oauthRuntime = createOAuthRuntime();
-    manager.setOAuthRuntime(oauthRuntime);
+      const manager = trackManager();
+      const oauthRuntime = createOAuthRuntime();
+      manager.setOAuthRuntime(oauthRuntime);
 
-    const connection = await manager.connect("legacy-sse", { url: sseUrl, auth: "oauth" });
-    expect(connection.status).toBe("needs-auth");
+      const connection = await manager.connect(
+        "legacy-sse",
+        mode === "explicit oauth" ? { url: sseUrl, auth: "oauth" } : { url: sseUrl },
+      );
+      expect(connection.status).toBe("needs-auth");
 
-    const recorded = getOAuthRequest("legacy-sse", sseUrl, oauthRuntime);
-    expect(recorded).toBeDefined();
-    expect(recorded?.discovered?.resourceMetadataUrl?.href).toBe(
-      `${sseOrigin}/.well-known/oauth-protected-resource`,
-    );
-    expect(recorded?.discovered?.scope).toBe("sse:read");
-  });
+      const recorded = getOAuthRequest("legacy-sse", sseUrl, oauthRuntime);
+      expect(recorded).toBeDefined();
+      expect(recorded?.discovered?.resourceMetadataUrl?.href).toBe(
+        `${sseOrigin}/.well-known/oauth-protected-resource`,
+      );
+      expect(recorded?.discovered?.scope).toBe("sse:read");
+    },
+  );
 
   it("ignores partial-scope credentials for a 401 discovered scope until a peer saves the required scope", async () => {
     let origin = "";

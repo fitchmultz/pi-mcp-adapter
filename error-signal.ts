@@ -15,7 +15,10 @@ export function toolErrorOverride(details: unknown): { isError: true } | undefin
       code === "tool_error" ||
       code === "call_failed" ||
       code === "approval_denied" ||
-      code === "approval_required"
+      code === "approval_required" ||
+      code === "init_timeout" ||
+      code === "init_failed" ||
+      code === "not_initialized"
     ) {
       return { isError: true };
     }

@@ -11,7 +11,22 @@ import {
   type ImportedConfig,
 } from "./config-imports.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
-import { hasServerUrl } from "./utils.ts";
+import { configuredTransportFields } from "./config-validation.ts";
+
+export function deduplicateConfigErrors(
+  errors: readonly McpConfigValidationError[],
+): McpConfigValidationError[] {
+  const seen = new Set<string>();
+  const result: McpConfigValidationError[] = [];
+  for (const error of errors) {
+    const key = `${error.severity}\0${error.kind}\0${error.filePath}\0${error.serverName ?? ""}\0${error.field ?? ""}\0${error.message}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(error);
+    }
+  }
+  return result;
+}
 
 function mergeConfigErrors(
   left: readonly McpConfigValidationError[] | undefined,
@@ -21,24 +36,11 @@ function mergeConfigErrors(
   if (combined.length === 0) {
     return undefined;
   }
-  const seen = new Set<string>();
-  const merged: McpConfigValidationError[] = [];
-  for (const error of combined) {
-    const key = `${error.severity}\0${error.kind}\0${error.filePath}\0${error.serverName ?? ""}\0${error.field ?? ""}\0${error.message}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      merged.push(error);
-    }
-  }
-  return merged;
+  return deduplicateConfigErrors(combined);
 }
 
 export function hasConfiguredTransport(entry: ServerEntry): boolean {
-  return (
-    (typeof entry.command === "string" && entry.command.trim() !== "") ||
-    hasServerUrl(entry) ||
-    (typeof entry.socket === "string" && entry.socket.trim() !== "")
-  );
+  return configuredTransportFields(entry).length > 0;
 }
 
 /** True for adapter override stubs (such as `{ directTools: true }`) whose backing transport was removed. */
@@ -142,12 +144,20 @@ function inheritableServerFields(
 
 function transportBase(existing: ServerEntry | undefined, definition: ServerEntry): ServerEntry {
   const base: ServerEntry = { ...existing };
-  if (existing && typeof definition.socket === "string") {
+  if (!existing) {
+    return base;
+  }
+  const nextTransports = new Set(configuredTransportFields(definition));
+  if (nextTransports.size === 0) {
+    return base;
+  }
+  if (!nextTransports.has("command")) {
+    for (const field of ["command", "args", "env", "cwd"] as const) {
+      delete base[field];
+    }
+  }
+  if (!nextTransports.has("url")) {
     for (const field of [
-      "command",
-      "args",
-      "env",
-      "cwd",
       "url",
       "headers",
       "auth",
@@ -157,14 +167,9 @@ function transportBase(existing: ServerEntry | undefined, definition: ServerEntr
     ] as const) {
       delete base[field];
     }
-  } else {
-    const hasCommand = typeof definition.command === "string" && definition.command !== "";
-    if (hasCommand) {
-      delete base.url;
-    }
-    if ((base.socket ?? "") !== "" && (hasCommand || hasServerUrl(definition))) {
-      delete base.socket;
-    }
+  }
+  if (!nextTransports.has("socket")) {
+    delete base.socket;
   }
   return base;
 }
@@ -193,6 +198,7 @@ export function expandImports(
   cwd: string,
   includeProject: boolean,
   readImport?: (importKind: ImportKind) => ImportedConfig | null,
+  serverPaths?: Map<string, string>,
 ): McpConfig {
   if (config.imports === undefined || config.imports.length === 0) {
     return config;
@@ -217,6 +223,9 @@ export function expandImports(
     for (const [name, definition] of Object.entries(servers)) {
       if (!importedServers[name]) {
         importedServers[name] = definition;
+        if (hasConfiguredTransport(definition)) {
+          serverPaths?.set(name, imported.path);
+        }
       }
     }
   }

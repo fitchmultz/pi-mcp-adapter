@@ -68,7 +68,7 @@ export class ConnectionLifecycle {
   readonly closeGenerations = new Map<string, number>();
   readonly disposal: ConnectionDisposal;
   runtimeSignal: AbortSignal | undefined;
-  onConnectionChange: (() => void) | undefined;
+  onConnectionChange: ((name: string) => void) | undefined;
   stopped = false;
   private readonly createConnection: (
     name: string,
@@ -193,7 +193,7 @@ export class ConnectionLifecycle {
     this.callbacks.publish(connection);
     this.connections.set(name, connection);
     this.callbacks.activate(name, connection);
-    this.onConnectionChange?.();
+    this.onConnectionChange?.(name);
     return connection;
   }
 
@@ -276,14 +276,15 @@ export class ConnectionLifecycle {
     this.callbacks.cancelSkillDiscovery(current);
     this.callbacks.close(name);
     this.disposal.retire(name, current);
-    this.onConnectionChange?.();
+    this.onConnectionChange?.(name);
   }
 
   notifyTransportClosed(name: string, connection: ServerConnection): void {
     if (this.connections.get(name) === connection) {
+      connection.cancelBackgroundOperations?.();
       this.callbacks.cancelSkillDiscovery(connection);
-      this.callbacks.close(name);
-      this.onConnectionChange?.();
+      this.callbacks.close(name, "reconnect");
+      this.onConnectionChange?.(name);
     }
   }
 
@@ -292,7 +293,7 @@ export class ConnectionLifecycle {
     if (connection) {
       this.connections.delete(name);
       this.callbacks.cancelSkillDiscovery(connection);
-      this.onConnectionChange?.();
+      this.onConnectionChange?.(name);
     }
     this.callbacks.close(name, reason);
   }

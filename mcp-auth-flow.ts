@@ -22,6 +22,7 @@ import {
 } from "./mcp-auth.ts";
 import { isServerDisabled, type ServerEntry } from "./types.ts";
 import { writeTerminalLog, writeTerminalWarn } from "./logger.ts";
+import { formatTerminalError } from "./utils.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import {
@@ -29,6 +30,7 @@ import {
   clearPendingAuth,
   getPendingAuthKey,
   getRuntimeState,
+  oauthCleanupFailure,
   useRuntime,
   pendingAuthState,
   type AuthStatus,
@@ -77,13 +79,15 @@ export async function completeAuthFromInput(
   input: string | undefined,
   options: AuthenticateOptions,
 ): Promise<AuthStatus> {
+  if (input === undefined) {
+    return completeAuth(serverName, undefined, options);
+  }
   const runtime = useRuntime(options.runtime);
   const signal = combineAbortSignals(runtime.signal, options.signal) ?? runtime.signal;
   throwIfAborted(signal);
   const oauthState = pendingAuthState(runtime, serverName);
   throwIfAborted(signal);
-  const parsed =
-    input === undefined ? undefined : parseAuthorizationRedirectInput(input, oauthState);
+  const parsed = parseAuthorizationRedirectInput(input, oauthState);
   return completeAuth(serverName, parsed, options);
 }
 
@@ -104,15 +108,14 @@ function completionContext(serverName: string, options: AuthenticateOptions): Co
   const runtime = useRuntime(options.runtime);
   const state = getRuntimeState(runtime);
   const signal = combineAbortSignals(runtime.signal, options.signal) ?? runtime.signal;
-  throwIfAborted(signal);
   const pendingAuth = state.pendingAuths.get(getPendingAuthKey(serverName));
   if (!pendingAuth) {
+    throwIfAborted(signal);
     throw new Error(
       `No pending OAuth flow for server: ${serverName}. Run auth-start for this server first.`,
     );
   }
   const oauthState = pendingAuth.callbackState;
-  throwIfAborted(signal);
   return {
     runtime,
     serverName,
@@ -170,15 +173,17 @@ async function issueAuthorizationCode(
 ): Promise<void> {
   const { pendingAuth, signal } = context;
   const result = await abortable(
-    runSdkAuth(pendingAuth.authProvider, {
-      serverUrl: pendingAuth.serverUrl,
-      authorizationCode: response.code,
-      ...(getRuntimeState(context.runtime).fetch
-        ? { fetchFn: pendingAuth.authProvider.fetch }
-        : {}),
-      ...(response.iss !== undefined ? { iss: response.iss } : {}),
-      ...pendingAuth.discovery,
-    }),
+    pendingAuth.authProvider.runWithSignal(signal, () =>
+      runSdkAuth(pendingAuth.authProvider, {
+        serverUrl: pendingAuth.serverUrl,
+        authorizationCode: response.code,
+        ...(getRuntimeState(context.runtime).fetch
+          ? { fetchFn: pendingAuth.authProvider.fetch }
+          : {}),
+        ...(response.iss !== undefined ? { iss: response.iss } : {}),
+        ...pendingAuth.discovery,
+      }),
+    ),
     signal,
   );
   throwIfAborted(signal);
@@ -196,9 +201,7 @@ async function cleanupFailedCompletion(
     await clearPendingAuth(context.runtime, context.pendingAuth, context.oauthState);
   } catch (cleanupError) {
     if (primary !== undefined) {
-      throw new AggregateError([primary, cleanupError], "OAuth completion cleanup failed", {
-        cause: cleanupError,
-      });
+      throw oauthCleanupFailure(primary, cleanupError, "completion");
     }
     throw cleanupError;
   }
@@ -210,7 +213,7 @@ async function waitForBrowserCallback(
 ): Promise<AuthorizationResponseInput> {
   const { registration, callbackState, authProvider } = pending;
   if (!registration) {
-    return waitForCallback(callbackState);
+    return abortable(waitForCallback(callbackState), signal);
   }
   const lifetime = AbortSignal.any([signal, authProvider.lifetimeSignal]);
   const result = await abortable(registration.waitForCallback(lifetime), lifetime);
@@ -242,10 +245,11 @@ export async function completeAuth(
   const context = completionContext(serverName, options);
   if (
     authorizationCode === undefined &&
-    context.pendingAuth.registration &&
+    (context.pendingAuth.registration !== undefined || options.waitForCallback === true) &&
     !completions.has(context.pendingAuth)
   ) {
     try {
+      throwIfAborted(context.signal);
       const callback = await waitForBrowserCallback(context.pendingAuth, context.signal);
       return await completePendingAuth(context, callback);
     } catch (error) {
@@ -260,6 +264,7 @@ export async function completeAuth(
       throw error;
     }
   }
+  throwIfAborted(context.signal);
   return completePendingAuth(context, authorizationCode);
 }
 
@@ -435,9 +440,7 @@ async function authenticateBrowserFlow(
         await clearPendingAuth(runtime, pendingAuth, pendingAuth.callbackState);
       }
     } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], "OAuth cancellation cleanup failed", {
-        cause: cleanupError,
-      });
+      throw oauthCleanupFailure(error, cleanupError, "cancellation");
     }
     throw error;
   }
@@ -462,9 +465,9 @@ async function showAuthorizationUrl(
     if (isAbortError(error, signal)) {
       throw error;
     }
+    const detail = formatTerminalError(error);
     writeTerminalWarn(
-      `MCP Auth: Failed to open browser for ${serverName}; waiting for manual callback`,
-      { error },
+      `MCP Auth: Failed to open browser for ${serverName}; waiting for manual callback${detail === "" ? "" : `: ${detail}`}`,
     );
   }
 }

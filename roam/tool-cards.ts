@@ -33,18 +33,19 @@ function subject(server: string | undefined, name: string | undefined): string |
 }
 
 const labels = {
-  status: ["read", "checked", "checking"],
-  search: ["search", "searched", "searching"],
-  describe: ["read", "described", "describing"],
-  call: ["tool", "called", "calling"],
-  "read-result": ["read", "readResult", "readingResult"],
-  "list-resources": ["read", "listedResources", "listingResources"],
-  "read-resource": ["read", "readResource", "readingResource"],
-  "list-templates": ["read", "listedTemplates", "listingTemplates"],
-  "list-prompts": ["read", "listedPrompts", "listingPrompts"],
-  "get-prompt": ["read", "gotPrompt", "gettingPrompt"],
-  connect: ["command", "connectedServer", "connectingServer"],
-  "auth-start": ["tool", "signedIn", "signingInServer"],
+  status: ["read", "checked", "checking", "checkServers"],
+  search: ["search", "searched", "searching", "searchTools"],
+  describe: ["read", "described", "describing", "describeTool"],
+  call: ["tool", "called", "calling", "callTool"],
+  "read-result": ["read", "readResult", "readingResult", "readResult"],
+  "list-resources": ["read", "listedResources", "listingResources", "listResources"],
+  "read-resource": ["read", "readResource", "readingResource", "readResource"],
+  "list-templates": ["read", "listedTemplates", "listingTemplates", "listTemplates"],
+  "list-prompts": ["read", "listedPrompts", "listingPrompts", "listPrompts"],
+  "get-prompt": ["read", "gotPrompt", "gettingPrompt", "gotPrompt"],
+  connect: ["command", "connectedServer", "connectingServer", "connectServer"],
+  "auth-start": ["tool", "startedSignIn", "signingInServer", "startSignIn"],
+  "auth-complete": ["tool", "signedIn", "signingInServer", "signInServer"],
 } as const;
 
 type Action = keyof typeof labels;
@@ -60,11 +61,34 @@ function actionOf(name: string, args: JsonObject): Action {
       return "read-resource";
     case "reconnect":
       return "connect";
-    case "auth-complete":
-      return "auth-start";
+    case "resources":
+      return "list-resources";
+    case "prompts":
+      return "list-prompts";
     default:
       return Object.keys(labels).find((action): action is Action => key === action) ?? "call";
   }
+}
+
+function baseName(ref: string | undefined): string | undefined {
+  if (ref === undefined) {
+    return undefined;
+  }
+  const parts = ref.replace(/[\\/]+$/u, "").split(/[\\/]/u);
+  const part = parts.at(-1);
+  return part !== undefined && part !== "" ? part : ref;
+}
+
+function completedWithoutBrowser(call: CardCall): boolean {
+  const details = "details" in call ? call.details : undefined;
+  if (typeof details !== "object" || details === null || Array.isArray(details)) {
+    return false;
+  }
+  const record: Record<string, unknown> = { ...details };
+  return (
+    record.mode === "auth-start" &&
+    (record.authorizationUrl === "" || record.authenticated === true)
+  );
 }
 
 function objectOf(action: Action, args: JsonObject): string | undefined {
@@ -78,7 +102,7 @@ function objectOf(action: Action, args: JsonObject): string | undefined {
     case "call":
       return subject(server, field(args, "tool"));
     case "read-result":
-      return field(args, "ref");
+      return baseName(field(args, "ref"));
     case "read-resource":
       return field(args, "uri") ?? server;
     case "get-prompt":
@@ -88,31 +112,43 @@ function objectOf(action: Action, args: JsonObject): string | undefined {
     case "list-resources":
     case "connect":
     case "auth-start":
+    case "auth-complete":
       return server;
   }
 }
 
 function line(call: CardCall, running: boolean): Label {
   const args = call.args.kind === "object" ? call.args.value : {};
-  const action = actionOf(call.name, args);
-  const [kind, past, present] = labels[action];
-  const verb = messages.message(running ? present : past);
+  let action = actionOf(call.name, args);
+  const present =
+    running || call.status === "parked" || call.status === "pending" || call.status === "running";
+  const neutral =
+    call.status === "error" || call.status === "interrupted" || call.status === "cancelled";
+  if (action === "auth-start" && !present && !neutral && completedWithoutBrowser(call)) {
+    action = "auth-complete";
+  }
+  const [kind, pastKey, presentKey, neutralKey] = labels[action];
+  let verb: MessageData;
+  if (present) {
+    verb = messages.message(presentKey);
+  } else if (neutral) {
+    verb = messages.message(neutralKey);
+  } else {
+    verb = messages.message(pastKey);
+  }
   const object = objectOf(action, args);
   return object === undefined ? { kind, verb } : { kind, verb, object };
 }
 
-function failure(call: ToolCall): MessageData {
-  if (call.status === "cancelled") {
-    return messages.message("cancelled");
-  }
-  if (call.status === "interrupted") {
-    return messages.message("interrupted");
+function failure(call: ToolCall): MessageData | undefined {
+  if (call.status !== "error") {
+    return undefined;
   }
   const action = actionOf(call.name, call.args.kind === "object" ? call.args.value : {});
   if (action === "connect") {
     return messages.message("failed");
   }
-  if (action === "auth-start") {
+  if (action === "auth-start" || action === "auth-complete") {
     return messages.message("signInFailed");
   }
   if (action === "search") {
@@ -123,7 +159,7 @@ function failure(call: ToolCall): MessageData {
 
 function description(call: ToolCall): MessageData | string | undefined {
   if (call.status === "error" || call.status === "interrupted" || call.status === "cancelled") {
-    return failure(call);
+    return undefined;
   }
   const details = call.details;
   if (typeof details === "object" && details !== null && !Array.isArray(details)) {

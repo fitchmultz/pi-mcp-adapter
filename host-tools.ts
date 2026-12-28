@@ -5,12 +5,8 @@ import {
   type McpAdapterHost,
   type HostToolExecute,
 } from "./host-contract.ts";
-import {
-  parseEnvDirectToolOverride,
-  type DirectToolSpec,
-  type McpAdapterOptions,
-  type McpConfig,
-} from "./types.ts";
+import { parseEnvDirectToolOverride, type DirectToolSpec, type McpConfig } from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
 import {
   buildProxyDescription,
   directToolSelection,

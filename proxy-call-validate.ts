@@ -58,6 +58,12 @@ function isValidationFailureMessage(message: string): boolean {
   );
 }
 
+/** Pi's validator echoes the full received arguments; local errors already have the schema hint. */
+function omitReceivedArguments(message: string): string {
+  const marker = message.search(/\r?\n(?:[ \t]*\r?\n)?Received arguments:/);
+  return marker === -1 ? message : message.slice(0, marker);
+}
+
 function runPiValidation(tool: Tool, toolName: string, args: JsonObject): unknown {
   return validateToolArguments(tool, {
     type: "toolCall",
@@ -101,7 +107,7 @@ export function validateGatewayCallArguments(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (isValidationFailureMessage(message)) {
-      return { ok: false, message };
+      return { ok: false, message: omitReceivedArguments(message) };
     }
     // Broken or non-standard server schemas must not block a valid remote tool call.
     logger.debug(`MCP: skipped local argument validation for "${toolName}": ${message}`);
@@ -201,17 +207,18 @@ export function approvalFailure(
   serverName: string,
   toolMeta: ToolMetadata,
 ): ProxyToolResult {
-  const denied = reason === "denied";
+  const denied = reason === "denied" || reason === "dismissed";
+  let text: string;
+  if (reason === "dismissed") {
+    text = `Approval request for MCP tool "${toolMeta.originalName}" on server "${serverName}" was dismissed without a decision.`;
+  } else if (denied) {
+    text = `The user declined approval to run MCP tool "${toolMeta.originalName}" on server "${serverName}".`;
+  } else {
+    text = `MCP tool "${toolMeta.originalName}" on server "${serverName}" is approval-gated and requires an interactive session.`;
+  }
   return {
     isError: true,
-    content: [
-      {
-        type: "text",
-        text: denied
-          ? `The user declined approval to run MCP tool "${toolMeta.originalName}" on server "${serverName}".`
-          : `MCP tool "${toolMeta.originalName}" on server "${serverName}" is approval-gated and requires an interactive session.`,
-      },
-    ],
+    content: [{ type: "text", text }],
     details: {
       mode: "call",
       error: denied ? "approval_denied" : "approval_required",

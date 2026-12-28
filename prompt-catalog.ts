@@ -4,7 +4,7 @@ import {
   loadMetadataCache,
   reconstructPromptMetadata,
 } from "./metadata-cache.ts";
-import { truncateAtWord } from "./utils.ts";
+import { sanitizeTerminalText, truncateAtWord } from "./utils.ts";
 
 /**
  * Resolve prompt metadata for slash-command registration at extension load
@@ -34,11 +34,11 @@ export function resolveCachedPrompts(
 }
 
 export function buildCommandDescription(metadata: PromptMetadata): string {
-  const fallback = `MCP prompt from ${metadata.serverName}`;
-  const base = metadata.description !== "" ? metadata.description : metadata.title;
-  const description = truncateAtWord(
-    `MCP: ${base === undefined || base === "" ? fallback : base}`,
-    120,
-  );
+  const sanitizedFallback = sanitizeTerminalText(`MCP prompt from ${metadata.serverName}`);
+  const fallback = sanitizedFallback !== "" ? sanitizedFallback : "MCP prompt";
+  const candidate = metadata.description !== "" ? metadata.description : metadata.title;
+  const base =
+    candidate === undefined || candidate === "" ? fallback : sanitizeTerminalText(candidate);
+  const description = truncateAtWord(`MCP: ${base === "" ? fallback : base}`, 120);
   return description !== "" ? description : fallback;
 }

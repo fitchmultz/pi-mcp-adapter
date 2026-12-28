@@ -71,6 +71,30 @@ try {
     [join(repo, "scripts/tsc.mjs"), "--project", join(consumer, "tsconfig.json")],
     { cwd: repo, stdio: "inherit" },
   );
+  copyFileSync(
+    join(repo, "__tests__/fixtures/published-pi-free-consumer.test-d.mts"),
+    join(consumer, "pi-free-consumer.mts"),
+  );
+  writeFileSync(
+    join(consumer, "tsconfig.pi-free.json"),
+    JSON.stringify({
+      // Same strict NodeNext settings, but declarations are checked without paths aliases.
+      extends: join(repo, "tsconfig.json"),
+      compilerOptions: {
+        skipLibCheck: false,
+        paths: {},
+        types: [],
+        typeRoots: [],
+      },
+      include: [],
+      files: ["pi-free-consumer.mts", join(repo, "node_modules/@types/node/index.d.ts")],
+    }),
+  );
+  execFileSync(
+    process.execPath,
+    [join(repo, "scripts/tsc.mjs"), "--project", join(consumer, "tsconfig.pi-free.json")],
+    { cwd: repo, stdio: "inherit" },
+  );
 } finally {
   rmSync(consumer, { recursive: true, force: true });
 }

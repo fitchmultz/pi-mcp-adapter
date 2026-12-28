@@ -80,7 +80,6 @@ function publicTools(entry: ServerCacheEntry, retryAuth = false): ServerCacheEnt
     ...(authContextHash !== undefined ? { authContextHash } : {}),
     resources: [],
     resourceTemplates: [],
-    prompts: [],
   };
   freezeMetadata(projected);
   if (retryAuth) {

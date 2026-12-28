@@ -47,6 +47,7 @@ export interface McpAdapterHost {
     | {
         content: Array<{ type: "text"; text: string }>;
         details: { error: string; message?: string; timeoutMs?: number };
+        isError?: boolean;
       }
   >;
 }

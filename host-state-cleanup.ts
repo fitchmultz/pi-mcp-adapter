@@ -4,7 +4,8 @@ import type {
   SessionShutdownEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { McpExtensionState, McpInitializationOptions } from "./state.ts";
-import type { McpAdapterOptions, McpConfig } from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
+import type { McpConfig } from "./types.ts";
 import { publishMcpStatusShutdown } from "./mcp-status.ts";
 import { shutdownOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { ReloadedServerSkills } from "./mcp-skills.ts";

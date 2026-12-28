@@ -41,12 +41,8 @@ import {
   renderMcpProxyToolCall,
   renderMcpToolResult,
 } from "./tool-result-renderer.ts";
-import {
-  isServerDisabled,
-  parseEnvDirectToolOverride,
-  type McpAdapterOptions,
-  type McpConfig,
-} from "./types.ts";
+import { isServerDisabled, parseEnvDirectToolOverride, type McpConfig } from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
 
 interface WorkingSessionEventHost {
   readonly on: (
@@ -448,7 +444,11 @@ export class McpHostRuntime implements McpAdapterHost {
       await this.ensureBeforeAgentSession(ctx);
       await this.syncDiskCatalog();
       const services = this.services;
-      if (this.envRaw !== "__none__" && services?.session.hasCatalog === true) {
+      if (
+        this.envRaw !== "__none__" &&
+        services !== null &&
+        (services.session.hasCatalog || services.session.pendingInitialization !== null)
+      ) {
         await services.workingSession.recoverSavedMcpTools(this.state, ctx, {
           config: this.state?.config ?? this.config,
           activate: () => services.session.awaitReadyState(),
@@ -554,6 +554,7 @@ export class McpHostRuntime implements McpAdapterHost {
     }
     this.lastDiskRevision = adoption.complete ? revision : undefined;
     if (adoption.changed) {
+      this.syncPromptCommands();
       this.syncDiscoveredTools();
     }
   }
@@ -979,6 +980,7 @@ export class McpHostRuntime implements McpAdapterHost {
       return {
         content: [{ type: "text", text: "MCP not initialized" }],
         details: { error: "not_initialized" },
+        isError: true,
       };
     }
     const ready = await this.services.session.getToolState(signal);

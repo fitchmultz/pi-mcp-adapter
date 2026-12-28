@@ -238,6 +238,11 @@ export function resolvePromptArgs(
     }
   }
 
+  const leftover = parsed.positional.slice(positionalIndex);
+  if (leftover.length > 0) {
+    return { ok: false, error: buildUnexpectedPositionalMessage(metadata, leftover) };
+  }
+
   // Preserve named arguments the prompt did not declare so servers with
   // permissive schemas still receive them. The MCP spec allows arbitrary
   // string key/values in `prompts/get` params.arguments.
@@ -258,9 +263,21 @@ export function resolvePromptArgs(
 }
 
 function buildUsageMessage(metadata: PromptMetadata, missing: PromptMetadata["arguments"]): string {
+  const missingList = missing.map((a) => a.name).join(", ");
+  return `Missing required argument${missing.length > 1 ? "s" : ""}: ${missingList}.\n${buildUsageLine(metadata)}`.trim();
+}
+
+function buildUsageLine(metadata: PromptMetadata): string {
   const usage = metadata.arguments
     .map((a) => (a.required === true ? `<${a.name}>` : `[${a.name}]`))
     .join(" ");
-  const missingList = missing.map((a) => a.name).join(", ");
-  return `Missing required argument${missing.length > 1 ? "s" : ""}: ${missingList}.\nUsage: /${metadata.commandName} ${usage}`.trim();
+  return `Usage: /${metadata.commandName} ${usage}`.trim();
+}
+
+function buildUnexpectedPositionalMessage(
+  metadata: PromptMetadata,
+  leftover: readonly string[],
+): string {
+  const values = leftover.map((value) => JSON.stringify(value)).join(" ");
+  return `Unexpected positional argument${leftover.length > 1 ? "s" : ""}: ${values}.\n${buildUsageLine(metadata)}\nQuote arguments containing spaces in double quotes, or pass them as name=value.`;
 }

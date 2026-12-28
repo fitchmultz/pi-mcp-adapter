@@ -86,6 +86,7 @@ describe("UiServer /proxy/tools/call session recovery", () => {
       "test-server",
       fixture.config.mcpServers["test-server"],
       fixture.stale,
+      expect.any(AbortSignal),
     );
   });
 
@@ -128,7 +129,8 @@ describe("UiServer /proxy/tools/call session recovery", () => {
       ok: true,
       result: { content: [{ type: "text", text: "after auth" }] },
     });
-    expect(onNeedsAuth).toHaveBeenCalledWith("test-server", undefined);
+    expect(onNeedsAuth).toHaveBeenCalledWith("test-server", expect.any(AbortSignal));
+    expect(onNeedsAuth.mock.calls[0]?.[1]).toBe(fixture.reconnect.mock.calls[0]?.[3]);
     expect(
       fixture.wire.calls.filter(
         (call) => call.method === "tools/call" && call.session === "session-2",
@@ -144,5 +146,18 @@ describe("UiServer /proxy/tools/call session recovery", () => {
     expect(res.status).toBe(500);
     expect(fixture.reconnect).not.toHaveBeenCalled();
     expect(fixture.callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 410 when closing the UI cancels an in-flight SDK request", async () => {
+    const fixture = await setup();
+    fixture.wire.expired = false;
+    const { config: _config, ...options } = fixture.options;
+    const server = await startUiServer(options);
+    handle = server;
+    fixture.wire.beforeOperationReply = () => server.close("viewer-closed");
+    const response = await requestTool(server);
+    expect(response.status).toBe(410);
+    expect(response.body).toEqual({ ok: false, error: "UI session is closed" });
+    expect(fixture.manager.inFlightCount(fixture.stale)).toBe(0);
   });
 });

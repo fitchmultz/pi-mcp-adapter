@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { ChildProcess } from "node:child_process";
+import { ChildProcess, spawn as spawnNodeProcess } from "node:child_process";
 import type * as childProcess from "node:child_process";
 import { PassThrough } from "node:stream";
 
@@ -246,7 +246,10 @@ describe("npx-resolver", () => {
       start.resolve(null);
       return child;
     });
-    const execFile = vi.fn<() => ChildProcess>(() => child);
+    const execFile = vi.fn<() => ChildProcess>(() => {
+      child.emit("close", null, "SIGTERM");
+      return child;
+    });
     vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
     vi.doMock("cross-spawn", () => ({ spawn }));
     vi.doMock("node:child_process", async (original) => ({
@@ -699,6 +702,131 @@ describe("npx-resolver", () => {
     expect(resultA?.binPath).toBe(binA);
     expect(resultB?.binPath).toBe(binB);
   });
+
+  it("shares signaled npm cache lookups while honoring independent waiter cancellation", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pi-mcp-npx-home-"));
+    const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
+    const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
+    onTestFinished(() => {
+      for (const dir of [home, agentDir, npmCache]) {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+    process.env.HOME = home;
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    delete process.env.NPM_CONFIG_CACHE;
+
+    writeCachedPackage(npmCache, "pkg-alpha", "1.0.0", "alpha");
+    const binB = writeCachedPackage(npmCache, "pkg-beta", "1.0.0", "beta");
+    const binC = writeCachedPackage(npmCache, "pkg-gamma", "1.0.0", "gamma");
+    let releaseConfig!: () => void;
+    const configGate = new Promise<void>((resolve) => {
+      releaseConfig = resolve;
+    });
+    const child = new ChildProcess();
+    const stdout = new PassThrough();
+    child.stdout = stdout;
+    const kill = vi.spyOn(child, "kill").mockImplementation(() => {
+      child.emit("close", null, "SIGTERM");
+      return true;
+    });
+    const spawn = vi.fn<() => ChildProcess>(() => {
+      configGate
+        .then(() => {
+          stdout.end(`${npmCache}\n`);
+          child.emit("close", 0, null);
+        })
+        .catch(() => {
+          // Test gate never rejects.
+        });
+      return child;
+    });
+    vi.doMock("cross-spawn", () => ({ spawn }));
+
+    const { resolveNpxBinary } = await import("../npx-resolver.ts");
+    const firstController = new AbortController();
+    const first = resolveNpxBinary("npx", ["-y", "pkg-alpha"], firstController.signal);
+    const second = resolveNpxBinary("npx", ["-y", "pkg-beta"], new AbortController().signal);
+    const third = resolveNpxBinary("npx", ["-y", "pkg-gamma"], new AbortController().signal);
+    await expect.poll(() => spawn.mock.calls.length).toBe(1);
+    firstController.abort(new Error("first waiter left"));
+    await expect(first).rejects.toThrow("first waiter left");
+    expect(kill).not.toHaveBeenCalled();
+    expect(stdout.destroyed).toBe(false);
+
+    releaseConfig();
+    const [resultB, resultC] = await Promise.all([second, third]);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(kill).not.toHaveBeenCalled();
+    expect(resultB?.binPath).toBe(binB);
+    expect(resultC?.binPath).toBe(binC);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "terminates the real npm config process when its last signal waiter cancels",
+    async () => {
+      const home = mkdtempSync(join(tmpdir(), "pi-mcp-npx-home-"));
+      const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
+      onTestFinished(() => {
+        for (const dir of [home, agentDir]) {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+      process.env.HOME = home;
+      process.env.PI_CODING_AGENT_DIR = agentDir;
+      delete process.env.NPM_CONFIG_CACHE;
+
+      let exited: Promise<void> | undefined;
+      let closed: Promise<void> | undefined;
+      const spawn = vi.fn<() => ChildProcess>(() => {
+        const proc = spawnNodeProcess(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+          stdio: ["ignore", "pipe", "ignore"],
+          detached: true,
+        });
+        exited = new Promise<void>((resolve) => {
+          proc.once("exit", () => resolve());
+        });
+        closed = new Promise<void>((resolve) => {
+          proc.once("close", () => resolve());
+        });
+        onTestFinished(async () => {
+          if (proc.exitCode === null && proc.signalCode === null) {
+            proc.kill("SIGKILL");
+          }
+          await closed;
+        });
+        return proc;
+      });
+      vi.doMock("cross-spawn", () => ({ spawn }));
+
+      const { resolveNpxBinary } = await import("../npx-resolver.ts");
+      const firstController = new AbortController();
+      const secondController = new AbortController();
+      const first = resolveNpxBinary("npx", ["-y", "pkg-alpha"], firstController.signal);
+      const second = resolveNpxBinary("npx", ["-y", "pkg-beta"], secondController.signal);
+      await expect.poll(() => spawn.mock.calls.length).toBe(1);
+      const child: unknown = spawn.mock.results[0]?.value;
+      if (!(child instanceof ChildProcess)) {
+        throw new Error("expected spawned npm config child");
+      }
+      let isClosed = false;
+      child.once("close", () => {
+        isClosed = true;
+      });
+      firstController.abort(new Error("first cancelled"));
+      await expect(first).rejects.toThrow("first cancelled");
+      expect(child.exitCode).toBeNull();
+      expect(child.signalCode).toBeNull();
+      expect(child.killed).toBe(false);
+
+      secondController.abort(new Error("last cancelled"));
+      await expect(second).rejects.toThrow("last cancelled");
+      expect(isClosed).toBe(true);
+      await exited;
+      await closed;
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+    },
+  );
 
   it.each(["/usr/local/bin/npx", "/opt/homebrew/bin/npx"])(
     "resolves absolute npx executable path %s",

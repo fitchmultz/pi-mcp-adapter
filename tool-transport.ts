@@ -141,28 +141,26 @@ class ToolSend {
     options: SendOptions,
   ): Promise<void> {
     try {
-      if (!options?.requestSignal) {
-        await toolSend.run(this, () => send(message, options));
-        return;
+      const observed = new Promise<void>((resolve, reject) => {
+        this.finishSend = resolve;
+        void toolSend
+          .run(this, () =>
+            send(message, {
+              ...options,
+              onRequestStreamEnd: () => this.streamEnd(options, resolve, reject),
+            }),
+          )
+          .then(() => {
+            if (!this.streaming) {
+              resolve();
+            }
+          }, reject);
+      });
+      if (options?.requestSignal) {
+        await abortable(observed, options.requestSignal);
+      } else {
+        await observed;
       }
-      await abortable(
-        new Promise<void>((resolve, reject) => {
-          this.finishSend = resolve;
-          void toolSend
-            .run(this, () =>
-              send(message, {
-                ...options,
-                onRequestStreamEnd: () => this.streamEnd(options, resolve, reject),
-              }),
-            )
-            .then(() => {
-              if (!this.streaming) {
-                resolve();
-              }
-            }, reject);
-        }),
-        options.requestSignal,
-      );
     } catch (error) {
       if (!this.http) {
         this.phase("not-sent");

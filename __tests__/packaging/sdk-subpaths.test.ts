@@ -125,6 +125,7 @@ describe("SDK subpath packaging guarantees", () => {
     const loaderScript = `
       import { registerHooks } from "node:module";
       const forbidden = [
+        "@modelcontextprotocol/client",
         "@earendil-works/pi-ai",
         "@earendil-works/pi-coding-agent",
         "@earendil-works/pi-tui",
@@ -177,6 +178,7 @@ describe("SDK subpath packaging guarantees", () => {
     const loaderScript = `
       import { registerHooks } from "node:module";
       const forbidden = [
+        "@modelcontextprotocol/client",
         "@earendil-works/chord",
         "@earendil-works/pi-ai",
         "@earendil-works/pi-coding-agent",

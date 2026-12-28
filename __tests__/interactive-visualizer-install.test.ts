@@ -3,17 +3,20 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseJsonConfig } from "../config-imports.ts";
 import { withStorageLock } from "../storage-lock.ts";
 
 const example = fileURLToPath(new URL("../examples/interactive-visualizer/", import.meta.url));
@@ -104,6 +107,7 @@ describe("standalone interactive visualizer installation", () => {
     { mode: "relative", configured: "custom-agent", agent: "project/custom-agent" },
     { mode: "tilde", configured: "~", agent: "home" },
     { mode: "tilde child", configured: "~/custom-agent", agent: "home/custom-agent" },
+    { mode: "tilde backslash child", configured: "~\\custom-agent", agent: "home/custom-agent" },
   ])(
     "preserves unrelated config and idempotency with $mode paths",
     { timeout: 20_000 },
@@ -116,6 +120,8 @@ describe("standalone interactive visualizer installation", () => {
         stdout: `No MCP config found at ${path}\n`,
       });
       expect(existsSync(path)).toBe(false);
+      expect(existsSync(dirname(path))).toBe(false);
+      expect(existsSync(`${path}.lock.sqlite`)).toBe(false);
 
       writeConfig(path, initial);
       chmodSync(path, 0o600);
@@ -225,7 +231,6 @@ describe("standalone interactive visualizer installation", () => {
 
   it.each([
     { command: process.execPath, args: ["/another/server.js"] },
-    { command: "another-node", args: [server] },
     { command: process.execPath, args: ["--flag", server] },
   ])("leaves a foreign entry untouched: $command $args", (entry) => {
     const f = fixture("agent");
@@ -245,7 +250,140 @@ describe("standalone interactive visualizer installation", () => {
     expect(readFileSync(path)).toEqual(before);
   });
 
-  it("matches only the command and first argument when installing or removing its own entry", () => {
+  it("recognizes its installed server by resolved script path regardless of node binary", () => {
+    const f = fixture("agent");
+    const path = join(f.cwd, "agent", "fitch-mcp-adapter", "mcp.json");
+    const linkedServer = join(f.root, "linked-server.js");
+    symlinkSync(server, linkedServer);
+    const entry = { command: "another-node", args: [linkedServer], lifecycle: "lazy" };
+    const config = { ...initial, mcpServers: { ...initial.mcpServers, [serverName]: entry } };
+
+    writeConfig(path, config);
+    expect(f.run("uninstall")).toMatchObject({
+      status: 0,
+      stderr: "",
+      stdout: `Removed ${serverName} from ${path}\n`,
+    });
+    expect(readConfig(path)).toEqual(initial);
+
+    writeConfig(path, config);
+    expect(f.run("install")).toMatchObject({
+      status: 0,
+      stderr: "",
+      stdout: `Installed ${serverName} at ${path}\n`,
+    });
+    expect(readConfig(path)).toEqual({
+      ...initial,
+      mcpServers: { ...initial.mcpServers, [serverName]: installedEntry },
+    });
+  });
+
+  it.skipIf(process.platform === "win32")("creates private config directories and files", () => {
+    const f = fixture("agent");
+    const path = join(f.cwd, "agent", "fitch-mcp-adapter", "mcp.json");
+    expect(f.run("install")).toMatchObject({ status: 0, stderr: "" });
+    expect(readConfig(path)).toEqual({ mcpServers: { [serverName]: installedEntry } });
+    expect(statSync(dirname(dirname(path))).mode & 0o777).toBe(0o700);
+    expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(statSync(`${path}.lock.sqlite`).mode & 0o777).toBe(0o600);
+  });
+
+  it("atomically updates JSONC without losing comments, other servers, or permissions", () => {
+    const f = fixture("agent");
+    const path = join(f.cwd, "agent", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(
+      path,
+      `{
+      // Keep these settings
+      "mcpServers": {
+        "other": { "command": "retained", },
+      },
+    }\n`,
+    );
+    chmodSync(path, 0o640);
+    const original = statSync(path);
+    expect(f.run("install")).toMatchObject({ status: 0, stderr: "" });
+    expect(statSync(path).ino).not.toBe(original.ino);
+    expect(statSync(path).mode).toBe(original.mode);
+    expect(parseJsonConfig(readFileSync(path, "utf8"))).toEqual({
+      mcpServers: { other: { command: "retained" }, [serverName]: installedEntry },
+    });
+    expect(f.run("uninstall")).toMatchObject({ status: 0, stderr: "" });
+    const restored = readFileSync(path, "utf8");
+    expect(restored).toContain("// Keep these settings");
+    expect(parseJsonConfig(restored)).toEqual({ mcpServers: { other: { command: "retained" } } });
+  });
+
+  it("retains comments around a sole server with a trailing comma", () => {
+    const f = fixture("agent");
+    const path = join(f.cwd, "agent", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(
+      path,
+      `{"mcpServers":{
+      // Server list
+      "${serverName}": ${JSON.stringify(installedEntry)}, // End
+    }}\n`,
+    );
+    expect(f.run("uninstall")).toMatchObject({ status: 0, stderr: "" });
+    const text = readFileSync(path, "utf8");
+    expect(parseJsonConfig(text)).toEqual({ mcpServers: {} });
+    expect(text).toContain("// Server list");
+    expect(text).toContain("// End");
+  });
+
+  it("accepts a UTF-8 BOM in the config document", () => {
+    const f = fixture("agent");
+    const path = join(f.cwd, "agent", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `\uFEFF${JSON.stringify(initial, null, 2)}\n`);
+    expect(f.run("install")).toMatchObject({ status: 0, stderr: "" });
+    expect(readConfig(path)).toEqual({
+      ...initial,
+      mcpServers: { ...initial.mcpServers, [serverName]: installedEntry },
+    });
+
+    writeFileSync(
+      path,
+      `\uFEFF${JSON.stringify({
+        ...initial,
+        mcpServers: { ...initial.mcpServers, [serverName]: installedEntry },
+      })}\n`,
+    );
+    expect(f.run("uninstall")).toMatchObject({ status: 0, stderr: "" });
+    expect(readConfig(path)).toEqual(initial);
+  });
+
+  it("resolves a symlinked config target before locking and replacing", () => {
+    const f = fixture("agent");
+    const linkPath = join(f.cwd, "agent", "fitch-mcp-adapter", "mcp.json");
+    const targetDir = join(f.root, "target-config");
+    const targetPath = join(targetDir, "mcp.json");
+    mkdirSync(targetDir, { recursive: true });
+    writeConfig(targetPath, initial);
+    mkdirSync(dirname(linkPath), { recursive: true });
+    symlinkSync(targetPath, linkPath);
+
+    withStorageLock(`${targetPath}.lock.sqlite`, () => {
+      const locked = f.run("install");
+      expect(locked.status).not.toBe(0);
+      expect(locked.stderr).toContain("database is locked");
+    });
+    expect(existsSync(`${linkPath}.lock.sqlite`)).toBe(false);
+
+    expect(f.run("install")).toMatchObject({ status: 0, stderr: "" });
+    expect(readConfig(targetPath)).toEqual({
+      ...initial,
+      mcpServers: { ...initial.mcpServers, [serverName]: installedEntry },
+    });
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+    expect(f.run("uninstall")).toMatchObject({ status: 0, stderr: "" });
+    expect(readConfig(targetPath)).toEqual(initial);
+  });
+
+  it("recognizes the resolved script path even with extra arguments and fields", () => {
     const f = fixture("agent");
     const path = join(f.cwd, "agent", "fitch-mcp-adapter", "mcp.json");
     const config = {
@@ -278,7 +416,7 @@ describe("standalone interactive visualizer installation", () => {
     });
     expect(existsSync(dirname(path))).toBe(false);
 
-    writeConfig(path, config);
+    writeConfig(path, initial);
     const install = f.run("install", path);
     expect(install.status).toBe(1);
     expect(install.stderr).toContain("ENOENT");
@@ -298,10 +436,12 @@ describe("standalone interactive visualizer installation", () => {
     const install = f.run("install");
     expect(install.status).toBe(1);
     expect(install.stderr).toContain(error);
+    expect(install.stderr).not.toContain("    at ");
     expect(readFileSync(path, "utf8")).toBe(document);
     const uninstall = f.run("uninstall");
     expect(uninstall.status).toBe(1);
     expect(uninstall.stderr).toContain(error);
+    expect(uninstall.stderr).not.toContain("    at ");
     expect(readFileSync(path, "utf8")).toBe(document);
   });
 });

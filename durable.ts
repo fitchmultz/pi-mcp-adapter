@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, posix, resolve } from "node:path";
-import type { Context, ContextKey } from "@earendil-works/chord/context";
-import { throwIfAborted } from "./abort.ts";
+import { join, resolve } from "node:path";
+import type { Context } from "@earendil-works/chord/context";
 import {
   cloneMcpConfig,
   getServerProvenance,
@@ -12,13 +11,15 @@ import {
 import { mergeConfigs } from "./config-merge.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
-import { completeAuthFromInput, startAuth } from "./mcp-auth-flow.ts";
 import { isAbortError } from "./runtime-owner.ts";
 import { resolveServerUrl } from "./utils.ts";
 import {
   assertNoRemoteDynamicSecrets,
-  parseConfigText,
+  isRemoteEnv,
+  mergeRemoteProjectLayers,
   parseConfigTextStrict,
+  readEnvFile,
+  resolveRemotePath,
   type RemoteServerSourceLayer,
 } from "./durable-remote-config.ts";
 import { hasCwdSafeSshArgs, isAbsoluteLocalPath, isSshBinary } from "./stdio-cwd.ts";
@@ -63,9 +64,8 @@ import {
   formatDurableToolCallOutcome,
   type DurableToolCallTarget,
 } from "./durable-tools.ts";
-import { withSessionRecovery } from "./session-recovery.ts";
-import { trackToolCallOutcome } from "./tool-transport.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
+import { writeTerminalWarn } from "./logger.ts";
 
 import type {
   DurableContext,
@@ -164,176 +164,56 @@ function readLocalRoamMachineConfig(): {
   if (!existsSync(path)) {
     return null;
   }
+  const resolvedPath = resolve(path);
   try {
-    const parsed = parseConfigText(readFileSync(path, "utf-8"), path);
-    if (!parsed) {
-      return null;
-    }
+    const parsed = parseConfigTextStrict(readFileSync(path, "utf-8"), resolvedPath);
     for (const entry of Object.values(parsed.mcpServers)) {
       setGlobalServerDefinition(entry, true);
     }
-    return { config: parsed, path: resolve(path) };
-  } catch {
-    return null;
+    return { config: parsed, path: resolvedPath };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    writeTerminalWarn(`Failed to load MCP config from ${resolvedPath}:`, error);
+    return {
+      config: {
+        mcpServers: {},
+        configErrors: [
+          {
+            severity: "error",
+            kind: "parse_error",
+            filePath: resolvedPath,
+            message,
+          },
+        ],
+      },
+      path: resolvedPath,
+    };
   }
 }
-
-function isEnvStringFn(
-  value: unknown,
-): value is (this: DurableExecutionEnv, arg: string, context: Context) => Promise<unknown> {
-  return typeof value === "function";
-}
-
-function isEnvJoinFn(
-  value: unknown,
-): value is (this: DurableExecutionEnv, parts: string[], context: Context) => Promise<unknown> {
-  return typeof value === "function";
-}
-
-function isRemoteEnv(
-  env: DurableExecutionEnv | undefined,
-  options: DurableMcpAdapterOptions,
-): boolean {
-  if (!env) {
-    return false;
-  }
-  return options.readEnvTextFile !== undefined || env.id !== "local";
-}
-
-// The standalone adapter cannot load Chord or Pi telemetry at runtime.
-const noop = () => undefined;
-const counter = Object.freeze({ add: noop });
-const histogram = Object.freeze({ record: noop });
-const NOOP_TELEMETRY_SPAN: Context["telemetry"] = Object.freeze<Context["telemetry"]>({
-  metrics: Object.freeze({
-    counter: () => counter,
-    upDownCounter: () => counter,
-    histogram: () => histogram,
-  }),
-  propagation: Object.freeze({ inject: noop, extract: () => NOOP_TELEMETRY_SPAN }),
-  startSpan: async (_options, callback) => callback(NOOP_TELEMETRY_SPAN),
-  addLink: noop,
-  addEvent: noop,
-  setAttributes: noop,
-  setStatus: noop,
-});
 
 function isChordContext(context: DurableContext | undefined): context is Context {
   return typeof asObjectRecord(context)?.value === "function";
 }
 
-function toChordEnvContext(
+async function toChordEnvContext(
   context: DurableContext | undefined,
   signal: AbortSignal | undefined,
-): Context {
+): Promise<DurableContext> {
   const parent = isChordContext(context) ? context : undefined;
   if (parent && (signal === undefined || signal === parent.abortSignal)) {
     return parent;
   }
   const abortSignal = signal ?? context?.abortSignal;
-  // Chord children inherit these through value(), not the parent's properties. The
-  // private keys aren't exported, and the standalone adapter has no Chord runtime.
-  function value<T>(key: ContextKey<T>): T | undefined;
-  function value(key: Pick<ContextKey<unknown>, "token">): unknown {
-    const description = typeof key.token === "symbol" ? key.token.description : undefined;
-    if (description === "chord.abortSignal") {
-      return abortSignal;
+  const chord = await import("@earendil-works/chord/context").catch((error: unknown) => {
+    if (asObjectRecord(error)?.code !== "ERR_MODULE_NOT_FOUND") {
+      throw error;
     }
-    if (parent) {
-      return parent.value(key);
-    }
-    return description === "chord.telemetry" ? NOOP_TELEMETRY_SPAN : undefined;
-  }
-  return Object.freeze({
-    abortSignal,
-    telemetry: parent?.telemetry ?? NOOP_TELEMETRY_SPAN,
-    value,
-    toString: () => parent?.toString() ?? "[Context DurableFallback]",
   });
-}
-
-async function resolveRemotePath(
-  env: DurableExecutionEnv,
-  pathOrParts: string | string[],
-  context: Context,
-): Promise<string> {
-  const rec = asObjectRecord(env);
-  throwIfAborted(context.abortSignal);
-  if (Array.isArray(pathOrParts)) {
-    const path = posix.join(...pathOrParts);
-    const joinFn = rec?.joinPath;
-    if (!isEnvJoinFn(joinFn)) {
-      return path;
-    }
-    const result = await joinFn.call(env, pathOrParts, context);
-    return unwrapEnvResult(result, "resolve", path, context) ?? path;
+  if (!chord) {
+    return { ...context, abortSignal };
   }
-  const absFn = rec?.absolutePath;
-  if (!isEnvStringFn(absFn)) {
-    return pathOrParts;
-  }
-  const result = await absFn.call(env, pathOrParts, context);
-  return unwrapEnvResult(result, "resolve", pathOrParts, context) ?? pathOrParts;
-}
-
-function formatEnvFailure(error: unknown): string {
-  const err = asObjectRecord(error);
-  if (typeof err?.message === "string" && err.message !== "") {
-    return err.message;
-  }
-  if (typeof err?.code === "string" && err.code !== "") {
-    return err.code;
-  }
-  if (typeof error === "string" && error !== "") {
-    return error;
-  }
-  return "unreadable file";
-}
-
-function unwrapEnvResult(
-  raw: unknown,
-  operation: "read" | "resolve",
-  path: string,
-  context: Context,
-): string | undefined {
-  throwIfAborted(context.abortSignal);
-  const result = asObjectRecord(raw);
-  if (result?.ok === true && typeof result.value === "string") {
-    return result.value;
-  }
-  if (result?.ok !== false) {
-    return undefined;
-  }
-  const code = asObjectRecord(result.error)?.code;
-  if (code === "aborted") {
-    throw new DOMException("Aborted", "AbortError");
-  }
-  if (operation === "read" && code === "not_found") {
-    return undefined;
-  }
-  throw new Error(
-    `Failed to ${operation} remote MCP config "${path}": ${formatEnvFailure(result.error)}`,
-  );
-}
-
-async function readEnvFile(
-  env: DurableExecutionEnv,
-  path: string,
-  context: Context,
-  customReader: DurableMcpAdapterOptions["readEnvTextFile"],
-): Promise<string | undefined> {
-  const signal = context.abortSignal;
-  throwIfAborted(signal);
-  if (customReader !== undefined) {
-    const text = await customReader({ env, path, ...(signal !== undefined ? { signal } : {}) });
-    throwIfAborted(signal);
-    return text;
-  }
-  const readFn = asObjectRecord(env)?.readTextFile;
-  if (!isEnvStringFn(readFn)) {
-    return undefined;
-  }
-  return unwrapEnvResult(await readFn.call(env, path, context), "read", path, context);
+  const base = parent ?? chord.BACKGROUND_CONTEXT;
+  return abortSignal === undefined ? base : chord.withAbortSignal(abortSignal, base);
 }
 
 function filterManagedConfig(
@@ -412,47 +292,12 @@ function loadLocal(
   );
 }
 
-async function mergeRemoteProjectLayers(input: {
-  readonly base: McpConfig;
-  readonly provenance: Map<string, string>;
-  readonly remoteSources: Map<string, RemoteServerSourceLayer[]>;
-  readonly options: DurableMcpAdapterOptions;
-  readonly cwd: string;
-  readonly env: DurableExecutionEnv;
-  readonly includeNativePi: boolean;
-  readonly context: Context;
-}): Promise<McpConfig> {
-  const { options, cwd, env, includeNativePi, context, provenance, remoteSources } = input;
-  const projectFiles: string[][] = [
-    [cwd, ".mcp.json"],
-    ...(includeNativePi ? [[cwd, ".pi", "mcp.json"]] : []),
-    [cwd, ".pi", "fitch-mcp-adapter", "mcp.json"],
-  ];
-  let merged = input.base;
-  for (const parts of projectFiles) {
-    const remotePath = await resolveRemotePath(env, parts, context);
-    const rawText = await readEnvFile(env, remotePath, context, options.readEnvTextFile);
-    if (rawText === undefined) {
-      continue;
-    }
-    const parsed = parseConfigTextStrict(rawText, remotePath);
-    for (const [name, def] of Object.entries(parsed.mcpServers)) {
-      provenance.set(name, remotePath);
-      const list = remoteSources.get(name) ?? [];
-      list.push({ filePath: remotePath, definition: def });
-      remoteSources.set(name, list);
-    }
-    merged = mergeConfigs(merged, parsed);
-  }
-  return merged;
-}
-
 async function loadRemote(input: {
   readonly options: DurableMcpAdapterOptions;
   readonly cwd: string;
   readonly env: DurableExecutionEnv;
   readonly trusted: boolean;
-  readonly context: Context;
+  readonly context: DurableContext;
 }): Promise<DurableLoadedConfigBundle> {
   const { options, cwd, env, trusted, context } = input;
   if (options.config !== undefined) {
@@ -474,7 +319,7 @@ async function loadRemote(input: {
       for (const [name, def] of Object.entries(roamParsed.mcpServers)) {
         setGlobalServerDefinition(def, true);
         provenance.set(name, roamPath);
-        remoteSources.set(name, [{ filePath: roamPath, definition: def }]);
+        remoteSources.set(name, [{ filePath: roamPath, definition: def, beforeWorkerLocal: true }]);
       }
       merged = mergeConfigs(merged, roamParsed);
     }
@@ -499,7 +344,7 @@ async function loadRemote(input: {
     { config: bindServerWorkingDirectories(merged, cwd), provenance },
     options.shouldManageServer,
   );
-  assertNoRemoteDynamicSecrets(filtered.config.mcpServers, remoteSources);
+  assertNoRemoteDynamicSecrets(filtered.config.mcpServers, remoteSources, baseGlobal.mcpServers);
   return filtered;
 }
 
@@ -580,6 +425,7 @@ async function runDurableAuthStart(options: {
     );
   }
   try {
+    const { startAuth } = await import("./mcp-auth-flow.ts");
     const started = await startAuth(server, serverUrl, definition, {
       runtime: oauthRuntime,
       ...(signal !== undefined ? { signal } : {}),
@@ -604,18 +450,21 @@ async function runDurableAuthStart(options: {
 async function runDurableAuthComplete(options: {
   readonly server: string;
   readonly input: string | undefined;
+  readonly waitForCallback?: boolean;
   readonly oauthRuntime: McpOAuthRuntime;
   readonly signal: AbortSignal | undefined;
   readonly onAuthenticated: () => void;
 }): Promise<DurableToolExecutionResult> {
-  const { server, input, oauthRuntime, signal, onAuthenticated } = options;
+  const { server, input, waitForCallback = false, oauthRuntime, signal, onAuthenticated } = options;
   if (server === "") {
     return durableTextResult('auth-complete requires "server".', { error: "missing_server" }, true);
   }
   try {
+    const { completeAuthFromInput } = await import("./mcp-auth-flow.ts");
     await completeAuthFromInput(server, input, {
       runtime: oauthRuntime,
       ...(signal !== undefined ? { signal } : {}),
+      ...(waitForCallback ? { waitForCallback: true } : {}),
     });
     onAuthenticated();
     return durableTextResult(`Authentication completed for "${server}".`, {
@@ -674,6 +523,27 @@ function hydrateCacheIntoRuntime(input: {
   }
 }
 
+function seedPriorDiscoveryIntoManager(manager: McpServerManager, config: McpConfig): void {
+  const cache = loadMetadataCache(true, config);
+  if (!cache) {
+    return;
+  }
+  for (const [name, definition] of Object.entries(config.mcpServers)) {
+    if (isServerDisabled(definition)) {
+      continue;
+    }
+    const entry = cache.servers[name];
+    if (
+      entry !== undefined &&
+      isServerCacheUsable(entry, definition) &&
+      entry.priorDiscovery !== undefined &&
+      isServerCacheValid(entry, definition)
+    ) {
+      manager.seedPriorDiscovery(name, definition, entry.priorDiscovery);
+    }
+  }
+}
+
 function persistServerCacheEntry(
   serverName: string,
   connection: ServerConnection,
@@ -724,6 +594,10 @@ async function invokePoolToolCall(input: {
     );
   }
   try {
+    const [{ withSessionRecovery }, { trackToolCallOutcome }] = await Promise.all([
+      import("./session-recovery.ts"),
+      import("./tool-transport.ts"),
+    ]);
     const raw = await trackToolCallOutcome(
       () =>
         withSessionRecovery(
@@ -743,6 +617,7 @@ async function invokePoolToolCall(input: {
       serverName: target.serverName,
       toolName: target.toolName,
       hasOutputSchema: target.hasOutputSchema,
+      preserveStructuredContent: target.preserveStructuredContent === true,
       raw,
       settings,
       outputDirectory,
@@ -825,20 +700,21 @@ function applyManagerConfigSettings(
 ): void {
   manager.setDefaultRequestTimeoutMs(config.settings?.requestTimeoutMs);
   manager.setTraceConfig(config.settings?.trace);
-  if (config.settings?.idleTimeout !== undefined) {
-    lifecycle.setGlobalIdleTimeout(config.settings.idleTimeout);
-  }
+  lifecycle.setGlobalIdleTimeout(config.settings?.idleTimeout ?? 10);
   for (const [name, definition] of Object.entries(config.mcpServers)) {
     if (isServerDisabled(definition)) {
       lifecycle.unregisterServer(name);
       continue;
     }
+    const mode = definition.lifecycle ?? "lazy";
+    const persistent = mode === "eager" || mode === "lazy-keep-alive";
+    const idleOverride = definition.idleTimeout ?? (persistent ? 0 : undefined);
     lifecycle.registerServer(
       name,
       definition,
-      definition.idleTimeout !== undefined ? { idleTimeout: definition.idleTimeout } : undefined,
+      idleOverride !== undefined ? { idleTimeout: idleOverride } : undefined,
     );
-    if (definition.lifecycle === "keep-alive") {
+    if (mode === "keep-alive") {
       lifecycle.markKeepAlive(name, definition);
     }
   }
@@ -858,7 +734,7 @@ async function loadScopeBundle(input: {
       cwd: input.cwd,
       env: input.env,
       trusted: input.trusted,
-      context: toChordEnvContext(input.context, input.signal),
+      context: await toChordEnvContext(input.context, input.signal),
     });
   }
   return loadLocal(input.options, input.cwd, input.trusted);
@@ -898,6 +774,7 @@ const DEFAULT_CONFIG_DISCOVERY = {
   runAuthStart: runDurableAuthStart,
   runAuthComplete: runDurableAuthComplete,
   hydrateCache: hydrateCacheIntoRuntime,
+  seedPriorDiscovery: seedPriorDiscoveryIntoManager,
   persistServerCache: persistServerCacheEntry,
   invokeToolCall: invokePoolToolCall,
   invokeResourceRead: invokePoolResourceRead,

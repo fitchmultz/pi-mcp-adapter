@@ -305,6 +305,35 @@ describe("MCP-214 commands routing, live enable/disable, and doctor observabilit
     expect(resourcesAfter.details).toMatchObject({ server: "alpha", total: 1 });
   });
 
+  it("reports an enable failure once when live reconciliation connects the server", async () => {
+    const { project, host, ui } = await bootWorkspaceHost("pi-mcp-enable-failure-");
+    writeJson(join(project, ".mcp.json"), {
+      mcpServers: {
+        failed: {
+          command: process.execPath,
+          args: ["-e", "process.exit(1)"],
+          disabled: true,
+          lifecycle: "eager",
+        },
+      },
+    });
+    const ctx = {
+      cwd: project,
+      hasUI: true,
+      mode: "tui" as const,
+      isProjectTrusted: () => true,
+      ui,
+    };
+    await host.handlers.get("session_start")({}, ctx);
+    ui.notify.mockClear();
+    await host.command("mcp").handler("enable failed", ctx);
+    const notices = ui.notify.mock.calls.filter(
+      ([, level]) => level === "warning" || level === "error",
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.[0]).toContain('Enabled server "failed", but connection failed');
+  });
+
   it.each([true, false])(
     "uses the persisted scope when enabling a server with inherited disabled=%s",
     async (inheritedDisabled) => {

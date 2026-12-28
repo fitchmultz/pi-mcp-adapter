@@ -1439,6 +1439,43 @@ describe("published SDK v2 over real local HTTP", () => {
     },
   );
 
+  it.each([
+    { auth: "oauth" as const, label: "OAuth" },
+    { auth: false as const, label: "configured" },
+  ])(
+    "aborts a legacy $label tool POST on timeout while delivering notifications/cancelled",
+    async ({ auth }) => {
+      let heldResponse: ServerResponse | undefined;
+      let heldClosed = false;
+      let cancelledRequests = 0;
+      const f = await fixture((e) => {
+        if (e.body.method === "notifications/cancelled") {
+          cancelledRequests++;
+          e.res.writeHead(202).end();
+          return true;
+        }
+        if (e.body.method !== "tools/call") {
+          return;
+        }
+        heldResponse = e.res;
+        e.res.on("close", () => {
+          heldClosed = !e.res.writableEnded;
+        });
+        return true;
+      });
+      const { connection } = await f.connect({ auth, protocolVersion: "legacy" });
+
+      await expect(
+        connection.client.callTool({ name: "echo", arguments: {} }, { timeout: 80 }),
+      ).rejects.toMatchObject({ code: SdkErrorCode.RequestTimeout });
+      await expect.poll(() => cancelledRequests).toBe(1);
+      await expect.poll(() => heldClosed).toBe(true);
+      expect(requireValue(heldResponse).writableEnded).toBe(false);
+      expect(f.calls()).toHaveLength(1);
+      await expect.poll(() => f.manager.isIdle("local", 0)).toBe(true);
+    },
+  );
+
   it("closes an in-flight native discover request when connect is cancelled", async () => {
     let closed = false;
     const f = await fixture((e) => {

@@ -8,6 +8,7 @@ import {
   type ToolPrefix,
 } from "./types.ts";
 import {
+  isServerCacheUsable,
   reconstructToolMetadata,
   type MetadataCache,
   type ServerCacheEntry,
@@ -63,6 +64,9 @@ export class PanelServer {
     this.data.failureMessage = callbacks.getFailureMessage?.(this.data.name) ?? null;
   }
   rebuildTools(entry: ServerCacheEntry): void {
+    if (!isServerCacheUsable(entry, this.data.definition)) {
+      return;
+    }
     const existingState = new Map(this.data.tools.map((tool) => [tool.name, tool]));
     const metadata = reconstructToolMetadata(
       this.data.name,
@@ -116,7 +120,6 @@ function createPanelServer(
   definition: ServerEntry,
 ): PanelServer {
   const provenance = input.provenance.get(name);
-  const cache = input.cache?.servers[name];
   const defaults = panelServerDefaults(input.config, definition);
   return new PanelServer(
     {
@@ -131,7 +134,7 @@ function createPanelServer(
       connectionStatus: input.callbacks.getConnectionStatus(name),
       failureMessage: input.callbacks.getFailureMessage?.(name) ?? null,
       tools: [],
-      hasCachedData: Boolean(cache),
+      hasCachedData: false,
     },
     defaults.prefix,
   );
@@ -143,9 +146,9 @@ export function buildPanelServers(input: PanelServersInput): PanelServer[] {
     if (input.authOnly && !input.callbacks.canAuthenticate(name)) {
       continue;
     }
+    const cache = input.cache?.servers[name];
     const server = createPanelServer(input, name, definition);
     servers.push(server);
-    const cache = input.cache?.servers[name];
     if (cache && !input.authOnly) {
       server.rebuildTools(cache);
     }
@@ -154,17 +157,27 @@ export function buildPanelServers(input: PanelServersInput): PanelServer[] {
 }
 
 interface PanelQuery {
-  text: string;
-  mode: "name" | "desc";
+  name: string;
+  desc: string;
+  descActive: boolean;
 }
 
 function matchesTool(tool: ToolState, serverName: string, query: PanelQuery): boolean {
-  if (query.text.length === 0) {
-    return true;
+  if (
+    query.name.length > 0 &&
+    !matchesFuzzy(query.name, tool.name) &&
+    !matchesFuzzy(query.name, serverName)
+  ) {
+    return false;
   }
-  return query.mode === "name"
-    ? matchesFuzzy(query.text, tool.name) || matchesFuzzy(query.text, serverName)
-    : matchesFuzzy(query.text, tool.description);
+  if (query.descActive && query.desc.length > 0 && !matchesFuzzy(query.desc, tool.description)) {
+    return false;
+  }
+  return true;
+}
+
+function hasActiveQuery(query: PanelQuery): boolean {
+  return query.name.length > 0 || (query.descActive && query.desc.length > 0);
 }
 
 function getServerItems(
@@ -173,13 +186,13 @@ function getServerItems(
   query: PanelQuery,
   authOnly: boolean,
 ): VisibleItem[] {
-  if (query.text.length > 0 && authOnly) {
-    return query.mode === "name" && matchesFuzzy(query.text, server.name)
+  if (authOnly) {
+    return query.name.length === 0 || matchesFuzzy(query.name, server.name)
       ? [{ type: "server", serverIndex }]
       : [];
   }
   const items: VisibleItem[] = [{ type: "server", serverIndex }];
-  if (server.expanded || query.text.length > 0) {
+  if (server.expanded || hasActiveQuery(query)) {
     server.tools.forEach((tool, toolIndex) => {
       if (matchesTool(tool, server.name, query)) {
         items.push({ type: "tool", serverIndex, toolIndex });
@@ -192,16 +205,20 @@ function getServerItems(
 function serverMatchesSearchWithoutTools(server: ServerState, query: PanelQuery): boolean {
   const keepsWithoutMatchingTools =
     !server.hasCachedData ||
+    server.tools.length === 0 ||
     server.connectionStatus === "failed" ||
     server.connectionStatus === "needs-auth";
   if (!keepsWithoutMatchingTools) {
     return false;
   }
-  if (query.mode === "name") {
-    return matchesFuzzy(query.text, server.name);
+  if (query.name.length > 0 && !matchesFuzzy(query.name, server.name)) {
+    return false;
+  }
+  if (!query.descActive || query.desc.length === 0) {
+    return true;
   }
   const extra = [server.definition.description ?? "", server.failureMessage ?? ""].join(" ");
-  return matchesFuzzy(query.text, server.name) || matchesFuzzy(query.text, extra);
+  return matchesFuzzy(query.desc, server.name) || matchesFuzzy(query.desc, extra);
 }
 
 export function buildVisibleItems(input: {
@@ -212,13 +229,14 @@ export function buildVisibleItems(input: {
   authOnly: boolean;
 }): VisibleItem[] {
   const query: PanelQuery = {
-    text: input.descSearchActive ? input.descQuery : input.nameQuery,
-    mode: input.descSearchActive ? "desc" : "name",
+    name: input.nameQuery,
+    desc: input.descSearchActive && !input.authOnly ? input.descQuery : "",
+    descActive: input.descSearchActive && !input.authOnly,
   };
   const items = input.servers.flatMap((server, index) =>
     getServerItems(server.data, index, query, input.authOnly),
   );
-  if (query.text.length === 0 || input.authOnly) {
+  if (!hasActiveQuery(query) || input.authOnly) {
     return items;
   }
   const matchingServers = new Set(

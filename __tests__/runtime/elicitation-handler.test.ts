@@ -1,9 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setTerminalSize } from "../fixtures/terminal-size.ts";
+import { createPanelHost } from "../fixtures/panel-host.ts";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { ChildProcess } from "node:child_process";
 import type { ElicitRequest } from "@modelcontextprotocol/client";
 import type open from "open";
 import type { ElicitationUIContext } from "../../elicitation-handler.ts";
 import { createElicitationUi } from "./fixtures/elicitation-ui.ts";
+import { visibleWidth } from "@earendil-works/pi-tui";
 
 const mocks = vi.hoisted(() => ({
   open: vi.fn<typeof open>(),
@@ -45,7 +49,7 @@ describe("MCP elicitation", () => {
       "MCP Input Request\nServer: github\n\nPlease provide your GitHub username",
       ["Continue", "Decline"],
     ]);
-    expect(ui.input).toHaveBeenCalledWith("GitHub username (required)", undefined);
+    expect(ui.input).toHaveBeenCalledWith("GitHub username (required, min 1 char)", undefined);
     expect(ui.select.mock.calls[1]?.[0]).toContain("GitHub username: octocat");
     expect(result).toEqual({ action: "accept", content: { username: "octocat" } });
   });
@@ -72,6 +76,58 @@ describe("MCP elicitation", () => {
     expect(ui.input.mock.calls[1]).toEqual(["Name", "Old"]);
     expect(result).toEqual({ action: "accept", content: { name: "New" } });
   });
+
+  it.each(["custom", "editor", "custom without signal"])(
+    "prefills rejected input in the %s dialog",
+    async (mode) => {
+      const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+      initTheme("dark");
+      const host = await createPanelHost();
+      onTestFinished(host.dispose);
+      const ui = createElicitationUi(["Continue", "Submit"], ["a"]);
+      const editor = vi.fn<NonNullable<ElicitationUIContext["editor"]>>(
+        async (_title, prefill) => `${prefill ?? ""}b`,
+      );
+      const custom = vi.spyOn(host.context.ui, "custom");
+      const dialogs = {
+        ...ui,
+        editor,
+        ...(mode === "editor" ? {} : { custom: host.context.ui.custom }),
+      };
+      const pending = handleElicitationRequest(
+        {
+          serverName: "demo",
+          ui: dialogs,
+          allowUrl: false,
+          ...(mode === "custom without signal" ? {} : { signal: new AbortController().signal }),
+        },
+        request({
+          message: "Name",
+          requestedSchema: {
+            type: "object",
+            properties: { raw_key: { type: "string", title: "Team name", minLength: 2 } },
+            required: ["raw_key"],
+          },
+        }),
+      );
+      if (mode !== "editor") {
+        await vi.waitFor(() => {
+          if (!host.component()) {
+            throw new Error("Input did not open");
+          }
+        });
+        host.input("b");
+        host.input("\r");
+      }
+      expect(await pending).toEqual({ action: "accept", content: { raw_key: "ab" } });
+      expect(editor).toHaveBeenCalledTimes(mode === "editor" ? 1 : 0);
+      expect((mode === "editor" ? editor : custom).mock.contexts[0]).toBe(dialogs);
+      expect(ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining("Team name is shorter"),
+        "error",
+      );
+    },
+  );
 
   it("validates form values and lets the user correct invalid input", async () => {
     const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
@@ -122,7 +178,7 @@ describe("MCP elicitation", () => {
       }),
     );
 
-    expect(ui.notify).toHaveBeenCalledWith("Elicitation field quantity must be a number", "error");
+    expect(ui.notify).toHaveBeenCalledWith("Elicitation field Quantity must be a number", "error");
     expect(ui.input).toHaveBeenCalledTimes(2);
     expect(result).toEqual({ action: "accept", content: { quantity: 7 } });
   });
@@ -197,7 +253,7 @@ describe("MCP elicitation", () => {
         requestedSchema: { type: "object", properties: {} },
       }),
     );
-    expect(ui.select).toHaveBeenCalled();
+    await expect.poll(() => ui.select.mock.calls.length).toBeGreaterThan(0);
     expect(ui.select.mock.calls[0]?.[2]?.signal).toBe(controller.signal);
     controller.abort(new Error("session ended"));
     await expect(pending).resolves.toEqual({ action: "cancel" });
@@ -332,10 +388,9 @@ describe("MCP elicitation", () => {
     const ui = createElicitationUi(
       [
         "Continue",
-        "Use default",
+        "Use default (Untitled)",
         "Medium (medium)",
         "No",
-        "Choose values",
         "Red",
         "Done",
         "Omit",
@@ -442,5 +497,101 @@ describe("MCP elicitation", () => {
     expect(result).toEqual({ action: "accept" });
     expect(openBrowser).toHaveBeenCalledWith("https://example.com/custom");
     expect(mocks.open).not.toHaveBeenCalled();
+  });
+
+  it("wraps paged form consent by terminal display width and pages the message", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    const ui = createElicitationUi(["Continue", "Submit"]);
+    onTestFinished(setTerminalSize({ columns: 132, rows: 22 }));
+    const message = "\x1b[31m" + "界".repeat(64 * 13) + "\x1b[0m";
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: false },
+      request({
+        mode: "form",
+        message,
+        requestedSchema: { type: "object", properties: {} },
+      }),
+    );
+
+    expect(result).toEqual({ action: "accept", content: {} });
+    expect(ui.select).toHaveBeenCalledTimes(2);
+    const consentCall = ui.select.mock.calls[0];
+    expect(consentCall?.[0]).toContain("(Page 1 of ");
+    expect(consentCall?.[1]).toContain("Next page");
+    const text = consentCall?.[0] ?? "";
+    expect(text).not.toContain("\x1b");
+    expect(
+      text
+        .split("\n")
+        .filter((line) => line.includes("界"))
+        .map(visibleWidth),
+    ).toEqual(Array<number>(12).fill(128));
+  });
+
+  it("paginates multiline browser-launch failures and keeps retry controls available", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 130, rows: 24 }));
+    const details = Array.from({ length: 20 }, (_, index) => `detail-${index}`).join("\n");
+    mocks.open.mockRejectedValueOnce(new Error(`first line\n${details}`));
+    const ui = createElicitationUi(["Open", "Cancel"]);
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: true },
+      request({
+        mode: "url",
+        message: "Authorize",
+        elicitationId: "auth-fail",
+        url: "https://example.com/authorize",
+      }),
+    );
+
+    expect(result).toEqual({ action: "cancel" });
+    expect(ui.notify).toHaveBeenCalledWith(
+      "Could not open MCP elicitation URL: first line",
+      "error",
+    );
+    expect(ui.select.mock.calls[0]?.[0]).not.toContain("Could not open browser:");
+    const retryCall = ui.select.mock.calls[1];
+    expect(retryCall?.[0]).toContain("Full URL: https://example.com/authorize");
+    expect(retryCall?.[0]).toContain("Could not open browser:");
+    expect((retryCall?.[0] ?? "").indexOf("Full URL:")).toBeLessThan(
+      (retryCall?.[0] ?? "").indexOf("Could not open browser:"),
+    );
+    expect(retryCall?.[0]).toContain("(Page 1 of ");
+    expect(retryCall?.[1]).toContain("Retry");
+    expect(retryCall?.[1]).toContain("Cancel");
+    expect(retryCall?.[1]).toContain("Next page");
+  });
+
+  it("does not accept when the runtime signal aborts while the browser opens", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    const controller = new AbortController();
+    const onUrlAccepted = vi.fn<(elicitationId: string) => void>();
+    const openBrowser = vi.fn<(url: string) => Promise<void>>(async () => {
+      queueMicrotask(() => controller.abort(new Error("session ended")));
+    });
+    const ui = createElicitationUi(["Open"]);
+
+    const result = await handleElicitationRequest(
+      {
+        serverName: "demo",
+        ui,
+        allowUrl: true,
+        signal: controller.signal,
+        onUrlAccepted,
+        openBrowser,
+      },
+      request({
+        mode: "url",
+        message: "Authorize",
+        elicitationId: "auth-abort",
+        url: "https://example.com/authorize",
+      }),
+    );
+
+    expect(result).toEqual({ action: "cancel" });
+    expect(onUrlAccepted).not.toHaveBeenCalled();
+    expect(ui.notify).not.toHaveBeenCalled();
   });
 });

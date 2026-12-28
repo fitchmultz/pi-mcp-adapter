@@ -218,7 +218,10 @@ describe("McpServerManager configuration", () => {
           await expect.poll(() => captures.deliveries.length).toBe(2);
           fixture.release();
           const connection = await connecting;
-          expect(connection[catalog]).toEqual([expect.objectContaining({ name: "v3" })]);
+          await expect
+            .poll(() => connection[catalog])
+            .toEqual([expect.objectContaining({ name: "v3" })]);
+          expect(connection.resourceTemplatesStale).not.toBe(true);
           expect(connection.promptDiscoveryFailed).not.toBe(true);
         } finally {
           releaseOlder?.();
@@ -256,7 +259,10 @@ describe("McpServerManager configuration", () => {
         expect(instance.getConnection("demo")).toBeUndefined();
         fixture.release();
         const connection = await connecting;
-        expect(connection[catalog]).toEqual([expect.objectContaining({ name: "updated" })]);
+        await expect
+          .poll(() => connection[catalog])
+          .toEqual([expect.objectContaining({ name: "updated" })]);
+        expect(connection.resourceTemplatesStale).not.toBe(true);
       } finally {
         fixture.release();
         await connecting.catch(() => {

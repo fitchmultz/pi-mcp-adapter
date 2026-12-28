@@ -11,7 +11,7 @@ afterEach(async () => {
   await stopCallbackServer();
 });
 
-it("serves a success page whose browser script closes the window after two seconds", async () => {
+it("serves a neutral receipt page whose browser script closes the window after two seconds", async () => {
   await ensureCallbackServer();
   const callback = waitForCallback("success-page-state");
   const response = await fetch(
@@ -50,7 +50,7 @@ it("serves a success page whose browser script closes the window after two secon
     },
   });
   try {
-    expect(dom.window.document.title).toBe("Pi - Authorization Successful");
+    expect(dom.window.document.title).toBe("Pi - Authorization Received");
     expect(scriptErrors).toEqual([]);
     expect(close?.mock.calls).toEqual([]);
     expect(scheduled).toHaveLength(1);

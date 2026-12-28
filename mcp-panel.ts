@@ -29,7 +29,9 @@ interface McpPanelInput {
   cache: MetadataCache | null;
   provenance: Map<string, ServerProvenance>;
   callbacks: McpPanelCallbacks;
-  tui: Pick<TUI, "requestRender">;
+  tui: Pick<TUI, "requestRender"> & {
+    readonly terminal?: { readonly rows: number; readonly columns?: number };
+  };
   done: (result: McpPanelResult) => void;
   options?: {
     noticeLines?: string[];
@@ -62,9 +64,13 @@ class McpPanel implements Component, Focusable {
   private inactivityTimeout: ReturnType<typeof setTimeout> | null = null;
   private visibleItems: VisibleItem[] = [];
   private itemRows: ReadonlyMap<number, number> | undefined;
+  private pageSize = PANEL_PAGE_SIZE;
   private readonly authOnly: boolean;
   private readonly keys: PanelKeys;
   private readonly theme: PanelThemeInput | undefined;
+  private readonly tui: Pick<TUI, "requestRender"> & {
+    readonly terminal?: { readonly rows: number; readonly columns?: number };
+  };
 
   private static readonly INACTIVITY_MS = 60_000;
 
@@ -84,6 +90,7 @@ class McpPanel implements Component, Focusable {
     this.authOnly = options.authOnly === true;
     this.keys = createPanelKeys(options.keybindings);
     this.theme = options.theme;
+    this.tui = tui;
     const styler = createPanelStyler(this.theme);
     const searchIcon = styler.border("◎");
     this.nameInput = new Input({
@@ -286,7 +293,7 @@ class McpPanel implements Component, Focusable {
       data,
       this.cursorIndex,
       this.visibleItems.length,
-      PANEL_PAGE_SIZE,
+      this.pageSize,
     );
     if (paged !== undefined) {
       this.cursorIndex = paged;
@@ -509,22 +516,71 @@ class McpPanel implements Component, Focusable {
   }
 
   private rebuildServerTools(server: PanelServer, entry: ServerCacheEntry): void {
+    const previous = this.visibleItems[this.cursorIndex];
+    const previousToolName =
+      previous?.type === "tool" && previous.toolIndex !== undefined
+        ? this.servers[previous.serverIndex]?.data.tools[previous.toolIndex]?.name
+        : undefined;
     server.rebuildTools(entry);
     this.rebuildVisibleItems();
+    this.restoreSelectionAfterRebuild(previous, previousToolName);
     this.updateDirty();
   }
 
+  private restoreSelectionAfterRebuild(
+    previous: VisibleItem | undefined,
+    previousToolName: string | undefined,
+  ): void {
+    if (previous === undefined) {
+      this.refreshSelection();
+      return;
+    }
+    if (previous.type === "tool" && previousToolName !== undefined) {
+      const toolItem = this.visibleItems.findIndex(
+        (item) =>
+          item.type === "tool" &&
+          item.serverIndex === previous.serverIndex &&
+          item.toolIndex !== undefined &&
+          this.servers[item.serverIndex]?.data.tools[item.toolIndex]?.name === previousToolName,
+      );
+      if (toolItem >= 0) {
+        this.cursorIndex = toolItem;
+        return;
+      }
+    }
+    const serverItem = this.visibleItems.findIndex(
+      (item) => item.type === "server" && item.serverIndex === previous.serverIndex,
+    );
+    if (serverItem >= 0) {
+      this.cursorIndex = serverItem;
+      return;
+    }
+    this.cursorIndex = Math.min(this.cursorIndex, Math.max(0, this.visibleItems.length - 1));
+  }
+
   render(width: number): string[] {
-    const activeInput = this.mode.kind === "description-search" ? this.descInput : this.nameInput;
-    const [searchLine = ""] = activeInput.render(Math.max(1, width - 4));
-    const { lines, itemRows } = new PanelView({
+    const searchWidth = Math.max(1, width - 4);
+    const searchLines: string[] = [];
+    if (this.mode.kind === "description-search") {
+      if (this.nameInput.getValue().length > 0) {
+        const [nameLine = ""] = this.nameInput.render(searchWidth);
+        searchLines.push(nameLine);
+      }
+      const [descLine = ""] = this.descInput.render(searchWidth);
+      searchLines.push(descLine);
+    } else {
+      const [searchLine = ""] = this.nameInput.render(searchWidth);
+      searchLines.push(searchLine);
+    }
+    const { lines, itemRows, pageSize } = new PanelView({
       keyLabels: this.keys.labels(),
       servers: this.servers.map((server) => server.data),
       visibleItems: this.visibleItems,
       cursorIndex: this.cursorIndex,
       noticeLines: this.noticeLines,
       authOnly: this.authOnly,
-      searchLine,
+      searchLines,
+      descriptionSearchActive: this.mode.kind === "description-search",
       importNotice: this.importNotice,
       authNotice: this.connections.notice,
       authInFlight: this.connections.inFlight,
@@ -532,8 +588,9 @@ class McpPanel implements Component, Focusable {
       discardSelected: this.mode.kind === "confirm-discard" ? this.mode.selected : 1,
       dirty: this.dirty,
       ...(this.theme !== undefined ? { theme: this.theme } : {}),
-    }).render(width);
+    }).render(width, this.tui.terminal?.rows);
     this.itemRows = itemRows;
+    this.pageSize = pageSize;
     return lines;
   }
   invalidate(): void {

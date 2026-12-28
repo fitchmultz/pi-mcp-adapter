@@ -621,6 +621,7 @@ describe("mcp-auth storage paths", () => {
     PI_MCP_ADAPTER_KEYRING_RECOVERY_NODE: process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_NODE,
     PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER: process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER,
     PI_MCP_ADAPTER_FAKE_KEYRING_STORE: process.env.PI_MCP_ADAPTER_FAKE_KEYRING_STORE,
+    PI_MCP_ADAPTER_FAKE_KEYRING_FAIL: process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL,
   };
 
   afterEach(() => {
@@ -739,6 +740,34 @@ describe("mcp-auth storage paths", () => {
       expect(manifest.__piMcpAdapterOAuthChunked).toBe(1);
       expect(chunkEntries).toHaveLength(manifest.chunkCount);
       expect(chunkEntries.every(([, payload]) => payload.length <= 1800)).toBe(true);
+    });
+
+    it("keeps the committed chunks readable after an identical rewrite fails midway", async () => {
+      const identity = { serverName: "rewrite", serverUrl: "https://example.com/mcp" };
+      const entry = { tokens: { accessToken: "x".repeat(5000) } };
+      await saveAuthEntry(identity, entry);
+      const before = readRecoveryStore(storePath);
+      const chunk = z.string().parse(Object.keys(before).find((key) => key.endsWith(".1")));
+      process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL = `write:${chunk}`;
+      await expect(saveAuthEntry(identity, entry)).rejects.toThrow(OAuthCredentialStoreError);
+      expect(readRecoveryStore(storePath)).toEqual(before);
+      expect((await getAuthEntry(identity))?.tokens).toEqual(entry.tokens);
+    });
+
+    it("removes obsolete chunks on logout after replacement cleanup failed", async () => {
+      const identity = { serverName: "stale", serverUrl: "https://example.com/mcp" };
+      await saveAuthEntry(identity, { tokens: { accessToken: "x".repeat(5000) } });
+      const chunk = z
+        .string()
+        .parse(Object.keys(readRecoveryStore(storePath)).find((key) => key.endsWith(".1")));
+      process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL = `remove:${chunk}`;
+      await saveAuthEntry(identity, { tokens: { accessToken: "replacement" } });
+      expect((await getAuthEntry(identity))?.tokens?.accessToken).toBe("replacement");
+      expect(readRecoveryStore(storePath)[chunk]).toBeDefined();
+
+      delete process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL;
+      await clearAllCredentials(identity);
+      expect(readRecoveryStore(storePath)).toEqual({});
     });
 
     it("reports unavailable status when a chunk is missing", async () => {

@@ -3,7 +3,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionManager, type SessionStartEvent } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
-import type { McpAdapterOptions, McpConfig, ToolMetadata } from "../types.ts";
+import type { McpAdapterOptions } from "../host-types.ts";
+import type { McpConfig, ToolMetadata } from "../types.ts";
 import { startUiServer } from "../ui-server.ts";
 import type { McpExtensionState } from "../state.ts";
 import type * as Init from "../init-catalog.ts";
@@ -866,7 +867,6 @@ describe("mcpAdapter session lifecycle", () => {
       pi: api,
       ctx: object,
       configOverridePath: "/host/mcp.json",
-      mode: "setup",
     });
     expect(mocks.openMcpAuthPanel).toHaveBeenCalledWith(
       expect.any(Object),
@@ -1431,7 +1431,6 @@ describe("mcpAdapter session lifecycle", () => {
       pi: api,
       ctx: object,
       configOverridePath: undefined,
-      mode: "setup",
     });
   });
 

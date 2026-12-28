@@ -5,7 +5,8 @@ import type { McpAdapterHost } from "./host-contract.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { parseDirectToolSelectors } from "./metadata-cache.ts";
 export { getMissingConfiguredDirectToolServers } from "./metadata-cache.ts";
-import type { DirectToolSpec, McpAdapterOptions, McpConfig } from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
+import type { DirectToolSpec, McpConfig } from "./types.ts";
 import { nativeMcpResult } from "./mcp-script-output.ts";
 export { buildProxyDescription } from "./gateway-arguments.ts";
 
@@ -35,12 +36,22 @@ type DirectToolExecutorOptions =
   | {
       readonly beforeExecute?: McpAdapterOptions["beforeExecute"] | undefined;
       readonly syncWorkingDirectory?: McpAdapterHost["syncWorkingDirectory"] | undefined;
+      readonly getFailureMessage?: (() => string | null) | undefined;
     };
+
+function initializationFailureResult(message: string): ReturnType<typeof nativeMcpResult> {
+  return nativeMcpResult({
+    content: [{ type: "text" as const, text: `MCP initialization failed: ${message}` }],
+    details: { error: "init_failed", message },
+    isError: true,
+  });
+}
 
 async function resolveDirectToolState(
   getState: () => McpExtensionState | null,
   getInitPromise: () => Promise<McpExtensionState> | null,
   signal: AbortSignal | undefined,
+  getFailureMessage: (() => string | null) | undefined,
 ): Promise<McpExtensionState | ReturnType<typeof nativeMcpResult>> {
   let state = getState();
   const initPromise = getInitPromise();
@@ -49,17 +60,20 @@ async function resolveDirectToolState(
       state = await abortable(initPromise, signal);
     } catch (error) {
       throwIfAborted(signal);
-      const message = error instanceof Error ? error.message : String(error);
-      return nativeMcpResult({
-        content: [{ type: "text" as const, text: `MCP initialization failed: ${message}` }],
-        details: { error: "init_failed", message },
-      });
+      const stored = getFailureMessage?.() ?? null;
+      const message = stored ?? (error instanceof Error ? error.message : String(error));
+      return initializationFailureResult(message);
     }
   }
   if (!state) {
+    const failure = getFailureMessage?.() ?? null;
+    if (failure !== null) {
+      return initializationFailureResult(failure);
+    }
     return nativeMcpResult({
       content: [{ type: "text" as const, text: "MCP not initialized" }],
       details: { error: "not_initialized" },
+      isError: true,
     });
   }
   return state;
@@ -74,6 +88,7 @@ export function createDirectToolExecutor(
   const beforeExecute = typeof options === "function" ? options : options?.beforeExecute;
   const syncWorkingDirectory =
     typeof options === "function" ? undefined : options?.syncWorkingDirectory;
+  const getFailureMessage = typeof options === "function" ? undefined : options?.getFailureMessage;
   return async function execute(toolCallId, params, signal, onUpdate, ctx) {
     throwIfAborted(signal);
     const owner = getState()?.owner;
@@ -84,7 +99,7 @@ export function createDirectToolExecutor(
     if (owner && owner !== getState()?.owner) {
       throw new Error("MCP session replaced");
     }
-    const ready = await resolveDirectToolState(getState, getInitPromise, signal);
+    const ready = await resolveDirectToolState(getState, getInitPromise, signal, getFailureMessage);
     if ("content" in ready) {
       return ready;
     }

@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setImmediate } from "node:timers/promises";
 import { once } from "node:events";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { OAuthRecoveryHttp } from "../fixtures/oauth-recovery-http.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -23,6 +23,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { namespacesOf } from "@earendil-works/pi-durable/codemode";
 import { asObjectRecord } from "../../mcp-output-values.ts";
+import * as metadataCache from "../../metadata-cache.ts";
+import { DurableScopedPoolStore } from "../../durable-pools.ts";
 import { McpServerManager } from "../../server-manager.ts";
 import { Coexistence } from "../../roam/coexistence.ts";
 import { z } from "zod";
@@ -34,6 +36,7 @@ import {
   type DurableExtension,
   type DurableMcpAdapter,
   type DurableMcpAdapterOptions,
+  type DurableOAuthReturnResult,
   type DurableToolExecutionApi,
   type DurableToolRegistration,
 } from "../../durable.ts";
@@ -49,6 +52,7 @@ const rpcRequestSchema = z.object({
 
 interface HttpFixtureOptions {
   readonly serverLabel: string;
+  readonly tools?: ReadonlyArray<{ name: string; inputSchema: Record<string, unknown> }>;
   readonly delayToolMs?: number;
   readonly onInitialize?: () => Promise<void>;
   readonly resources?: ReadonlyArray<{ readonly uri: string; readonly name: string }>;
@@ -115,7 +119,7 @@ async function buildHttpMcpResult(
   }
   if (message.method === "tools/list") {
     return {
-      tools: [
+      tools: options.tools ?? [
         {
           name: "whoami",
           description: `Return identity for ${options.serverLabel}`,
@@ -236,6 +240,95 @@ afterEach(async () => {
 describe("@fitchmultz/pi-mcp-adapter/durable", () => {
   const env = { id: "ssh:machine", cwd: "/workspace" };
 
+  it("retries an aborted remote startup with a live connection scope", async () => {
+    const abort = new AbortController();
+    const { url } = await startHttpMcpServer({
+      serverLabel: "retry",
+      onInitialize: async () => abort.abort(),
+    });
+    const adapter = trackAdapter({
+      env,
+      config: { mcpServers: { work: { url, auth: false, lifecycle: "eager" } } },
+      resolveTransportHooks: () => ({ fetch }),
+    });
+    await expect(adapter.start({ abortSignal: abort.signal })).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await adapter.start();
+    expect(adapter.status().connectedCount).toBe(1);
+    const tool = findTool(adapter.extension, "mcp__work__whoami");
+    expect((await tool.execute({}, makeToolApi(env), {})).structuredOutput).toMatchObject({
+      label: "retry",
+    });
+  });
+
+  it("applies new output settings to an existing remote connection on reconcile", async () => {
+    const onInitialize = vi.fn<() => Promise<void>>(async () => {});
+    const { url } = await startHttpMcpServer({ serverLabel: "retained", onInitialize });
+    const settings = { outputGuard: { maxBytes: 4096 } };
+    const adapter = trackAdapter({
+      env,
+      outputDirectory: await makeTempDir("durable-reconcile-"),
+      config: {
+        settings,
+        mcpServers: { work: { url, auth: false, lifecycle: "eager" } },
+      },
+      resolveTransportHooks: () => ({ fetch }),
+    });
+    await adapter.start();
+    const call = () =>
+      findTool(adapter.extension, "mcp__work__whoami").execute({ pad: 400 }, makeToolApi(env), {});
+    expect(textOf(await call())).toContain("x".repeat(400));
+    settings.outputGuard = { maxBytes: 120 };
+    await adapter.reconcile();
+    const result = await call();
+    expect(textOf(result)).not.toContain("x".repeat(400));
+    expect(asObjectRecord(result.details)?.resultRef).toBeTypeOf("string");
+    expect(onInitialize).toHaveBeenCalledOnce();
+  });
+
+  it("shares a pending transport pool across an unchanged reconcile", async () => {
+    const onInitialize = vi.fn<() => Promise<void>>(async () => {});
+    const { url } = await startHttpMcpServer({ serverLabel: "shared", onInitialize });
+    const creating = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const adapter = trackAdapter({
+      env,
+      config: { mcpServers: { work: { url, auth: false } } },
+      resolveTransportHooks: async () => {
+        creating.resolve(undefined);
+        await release.promise;
+        return { fetch };
+      },
+    });
+    const first = adapter.refresh("work");
+    await creating.promise;
+    await adapter.reconcile();
+    const second = adapter.refresh("work");
+    release.resolve(undefined);
+    await Promise.all([first, second]);
+    expect(adapter.status().connectedCount).toBe(1);
+    expect(onInitialize).toHaveBeenCalledOnce();
+  });
+
+  it("applies reordered overlapping exposure rules without reconnecting", async () => {
+    const onInitialize = vi.fn<() => Promise<void>>(async () => {});
+    const { url } = await startHttpMcpServer({ serverLabel: "exposure", onInitialize });
+    const work = {
+      url,
+      auth: false as const,
+      lifecycle: "eager" as const,
+      toolExposure: { "who*": "direct", "*": "hidden" } as const,
+    };
+    const adapter = trackAdapter({ config: { mcpServers: { work } } });
+    await adapter.start();
+    expect(findTool(adapter.extension, "mcp__work__whoami").deferred).toBeUndefined();
+    work.toolExposure = { "*": "hidden", "who*": "direct" };
+    await adapter.reconcile();
+    expect(adapter.extension.tools?.map((tool) => tool.name)).not.toContain("mcp__work__whoami");
+    expect(onInitialize).toHaveBeenCalledOnce();
+  });
+
   it("aborts a pending handshake and queues refresh across reconcile teardown", async () => {
     const started = Promise.withResolvers<undefined>();
     const release = Promise.withResolvers<undefined>();
@@ -344,7 +437,18 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
       }),
     });
     await adapter.start();
-    await findTool(adapter.extension, "mcp").execute({ action: "status" }, makeToolApi(env), {});
+    const resolveScope = vi.spyOn(DurableScopedPoolStore.prototype, "resolveScope");
+    const status = await findTool(adapter.extension, "mcp").execute(
+      { action: "status" },
+      makeToolApi(env),
+      {},
+    );
+    expect(resolveScope).toHaveBeenCalledOnce();
+    for (const name of ["one", "two"]) {
+      const error = adapter.serverInfo(name)?.error;
+      assert.isDefined(error);
+      expect(textOf(status)).toContain(`${name}: failed (0 tools) — ${error}`);
+    }
     expect(adapter.status().connectedCount).toBe(0);
     offline = false;
     routes.clear();
@@ -353,6 +457,53 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     await adapter.close();
     expect(local).not.toHaveBeenCalled();
     expect(routes).toEqual(new Set(["one:/mcp/one", "two:/mcp/two"]));
+  });
+
+  it("keeps a browser callback alive while an unrelated server changes", async () => {
+    vi.stubEnv("PI_CODING_AGENT_DIR", await makeTempDir("durable-browser-"));
+    const wire = new OAuthRecoveryHttp("legacy");
+    await wire.listen();
+    onTestFinished(() => wire.close());
+    const waiting = Promise.withResolvers<undefined>();
+    const callback = Promise.withResolvers<DurableOAuthReturnResult>();
+    const other = { url: `${wire.origin}/other` };
+    const adapter = trackAdapter({
+      env,
+      config: { mcpServers: { auth: { url: `${wire.origin}/mcp` }, other } },
+      resolveTransportHooks: () => ({ fetch }),
+      oauthCallbackHandler: {
+        register: async () => ({
+          redirectUrl: `${wire.origin}/callback`,
+          waitForCallback: () => {
+            waiting.resolve(undefined);
+            return callback.promise;
+          },
+          dispose: vi.fn<() => void>(),
+        }),
+      },
+    });
+    const run = (action: string) =>
+      findTool(adapter.extension, "mcp").execute(
+        { action, server: "auth", args: { waitForCallback: true } },
+        makeToolApi(env),
+        {},
+      );
+    const start = await run("auth-start");
+    expect(start.isError, textOf(start)).not.toBe(true);
+    const completion = Promise.allSettled([run("auth-complete")]);
+    await waiting.promise;
+    other.url = `${wire.origin}/new`;
+    await adapter.reconcile();
+    const browser = await fetch(String(asObjectRecord(start.details)?.authorizationUrl), {
+      redirect: "manual",
+    });
+    callback.resolve(
+      Object.fromEntries(new URL(browser.headers.get("location") ?? "").searchParams),
+    );
+    expect(await completion).toMatchObject([
+      { status: "fulfilled", value: { details: { status: "authenticated" } } },
+    ]);
+    expect(wire.exchanges).toHaveLength(1);
   });
 
   it.each(["complete", "remove", "replace"])(
@@ -414,6 +565,43 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
       }
     },
   );
+
+  it("resolves colliding gateway aliases in registration order, including codemode-only tools", async () => {
+    const { url } = await startHttpMcpServer({
+      serverLabel: "collisions",
+      tools: [
+        { name: "who-am-i", inputSchema: { type: "object" } },
+        {
+          name: "who-am_i",
+          inputSchema: { type: "object", properties: { "full name": { type: "string" } } },
+        },
+        { name: "who_am_i", inputSchema: { type: "object" } },
+      ],
+    });
+    const adapter = trackAdapter({
+      config: {
+        mcpServers: {
+          work: { url, auth: false, lifecycle: "eager", toolExposure: { "who-am-i": "hidden" } },
+        },
+      },
+    });
+    await adapter.start();
+    const tools =
+      adapter.extension.tools?.filter((tool) => tool.namespace?.name === "mcp__work") ?? [];
+    expect(tools).toHaveLength(2);
+    expect(tools[0]?.name).toBe("mcp__work__who_am_i");
+    expect(tools[0]?.callers).toEqual(["tools"]);
+    const gateway = findTool(adapter.extension, "mcp");
+    const described = await Promise.all(
+      tools.map((tool) =>
+        gateway.execute({ action: "describe", tool: tool.name }, makeToolApi(), {}),
+      ),
+    );
+    expect(described.map((result) => asObjectRecord(result.details)?.name)).toEqual([
+      "who-am_i",
+      "who_am_i",
+    ]);
+  });
 
   it("keeps colliding namespaces stable across opposite config and lazy discovery orders", async () => {
     const { url } = await startHttpMcpServer({ serverLabel: "api" });
@@ -543,12 +731,40 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
       gateway.execute({ action, server: "alpha", ...args }, makeToolApi(), {});
     const searchRes = await run("search", { query: "secret" });
     expect(textOf(searchRes)).toContain("No tools matching");
+    expect(searchRes.structuredOutput).toEqual({
+      text: textOf(searchRes),
+      count: 0,
+      hasMore: false,
+      nextOffset: null,
+    });
     const hidden = { tool: "secret_admin" };
     expect((await run("describe", hidden)).isError).toBe(true);
     const callExcluded = await run("call", { ...hidden, args: {} });
     expect(callExcluded.isError).toBe(true);
     expect(textOf(callExcluded)).toContain("excluded or hidden");
-    expect(textOf(await run("list-resources"))).toContain("mem://alpha/doc");
+    const first = await run("list-resources", { limit: 1 });
+    expect(textOf(first)).toContain("mem://alpha/doc");
+    expect(first.details).toMatchObject({
+      resources: [{ uri: "mem://alpha/doc" }],
+      resourceTemplates: [],
+      nextOffset: 1,
+    });
+    const second = await run("list-resources", { offset: 1 });
+    expect(second.details).toMatchObject({
+      resources: [],
+      resourceTemplates: [{ uriTemplate: "mem://alpha/{id}" }],
+      nextOffset: null,
+    });
+    const templates = await findTool(adapter.extension, "mcp_list_resource_templates").execute(
+      { server: "alpha" },
+      makeToolApi(),
+      {},
+    );
+    expect(templates.details).toMatchObject({
+      total: 1,
+      resourceTemplates: [{ uriTemplate: "mem://alpha/{id}" }],
+    });
+    expect(templates.details).not.toHaveProperty("resources");
     const readRes = await run("read-resource", { uri: "mem://alpha/doc" });
     expect(textOf(readRes)).toContain("resource:alpha:mem://alpha/doc");
     expect(textOf(await run("list-prompts"))).toContain("summary");
@@ -759,6 +975,40 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(readBack.isError).not.toBe(true);
     expect(textOf(readBack)).toContain("spiller:none:");
   });
+
+  it.each(["connect", "read-resource"])(
+    "shows the connection error and retry after %s fails only in the affected workspace",
+    async (action) => {
+      const { url } = await startHttpMcpServer({ serverLabel: "shared" });
+      const cwd = await makeTempDir("durable-scope-");
+      const other = { id: "local", cwd: await makeTempDir("durable-other-") };
+      let offline = true;
+      const adapter = trackAdapter({
+        cwd,
+        config: { mcpServers: { shared: { url, auth: false, lifecycle: "lazy" } } },
+        resolveTransportHooks: () => ({
+          fetch: (input, init) =>
+            offline ? Promise.reject(new Error("Machine unavailable")) : fetch(input, init),
+        }),
+      });
+      await adapter.start();
+      const gateway = findTool(adapter.extension, "mcp");
+      const run = (args: object) => gateway.execute(args, makeToolApi(other), {});
+      const failure = await run({ action, server: "shared", uri: "mem://shared/doc" });
+      expect(failure.isError).toBe(true);
+      const status = textOf(await run({ action: "status" }));
+      expect(status).toContain("shared: failed");
+      expect(status).toContain("Machine unavailable");
+      expect(status).toContain('mcp({ action: "connect", server: "shared" })');
+      expect(adapter.status().servers[0]?.status).toBe("not-connected");
+      expect(adapter.serverInfo("shared")?.error).toBeUndefined();
+      const separate = await gateway.execute({ action: "status" }, makeToolApi(), {});
+      expect(textOf(separate)).toContain("shared: not-connected");
+      offline = false;
+      expect((await run({ action: "connect", server: "shared" })).isError).not.toBe(true);
+      expect(textOf(await run({ action: "status" }))).toContain("shared: connected");
+    },
+  );
 
   it("isolates per-cwd scoped pools, deduplicates concurrent pool creation, reloads on reconcile, and supports resolveTransportHooks", async () => {
     const srvA = await startHttpMcpServer({
@@ -1034,6 +1284,34 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     await durableStorage.close(BACKGROUND_CONTEXT);
 
     expect(sideEffectCalls).toBe(1);
+  });
+
+  it("saves each eager connection once and keeps routed catalogs out of the local cache", async () => {
+    vi.stubEnv("PI_CODING_AGENT_DIR", await makeTempDir("durable-cache-scope-"));
+    const { url } = await startHttpMcpServer({ serverLabel: "local" });
+    const server = { url, auth: false, lifecycle: "eager" } as const;
+    const config = { mcpServers: { one: server, two: server } };
+    const save = vi.spyOn(metadataCache, "saveMetadataCacheAsync");
+    const local = trackAdapter({ config, metadataCache: true });
+    await local.start();
+    await Promise.all(
+      save.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
+    );
+    expect(local.status().connectedCount).toBe(2);
+    expect(save.mock.calls.flatMap(([cache]) => Object.keys(cache.servers)).sort()).toEqual([
+      "one",
+      "two",
+    ]);
+    save.mockClear();
+    const cached = trackAdapter({ config, metadataCache: true });
+    expect(cached.extension.tools?.some((tool) => tool.namespace !== undefined)).toBe(true);
+    for (const options of [{ env }, { resolveTransportHooks: () => ({ fetch }) }]) {
+      const routed = trackAdapter({ ...options, config, metadataCache: true });
+      expect(routed.extension.tools?.filter((tool) => tool.namespace)).toEqual([]);
+      await routed.start();
+      expect(routed.status().connectedCount).toBe(2);
+    }
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("hydrates lazy tools from metadata cache at turn zero without contacting the server until first call", async () => {

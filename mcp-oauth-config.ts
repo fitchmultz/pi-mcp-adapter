@@ -1,4 +1,4 @@
-import { validateClientMetadataUrl, type OAuthClientMetadata } from "@modelcontextprotocol/client";
+import type { OAuthClientMetadata } from "@modelcontextprotocol/client";
 import {
   isNonInteractiveOAuth,
   type OAuthPrivateKeyJwtConfig,
@@ -15,9 +15,14 @@ export function validateOAuthClientMetadataUrl(value: string | false | undefined
     if (typeof value !== "string" || value === "") {
       throw new Error();
     }
-    validateClientMetadataUrl(value);
     const url = new URL(value);
-    if (url.username !== "" || url.password !== "" || unsafeMetadataSpelling(value)) {
+    if (
+      url.protocol !== "https:" ||
+      url.pathname === "/" ||
+      url.username !== "" ||
+      url.password !== "" ||
+      unsafeMetadataSpelling(value)
+    ) {
       throw new Error();
     }
   } catch {
@@ -90,8 +95,25 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** Reject explicitly configured empty credentials instead of silently changing client identity. */
+function validateOAuthClientConfiguration(config: McpOAuthConfig): void {
+  if (config.clientId !== undefined && config.clientId.trim() === "") {
+    throw new Error("OAuth clientId must not be empty after environment interpolation");
+  }
+  if (config.clientSecret !== undefined && config.clientSecret.trim() === "") {
+    throw new Error("OAuth clientSecret must not be empty after environment interpolation");
+  }
+}
+
+function normalizedClientMetadataUrl(config: McpOAuthConfig): string | false | undefined {
+  return typeof config.clientMetadataUrl === "string"
+    ? config.clientMetadataUrl.trim()
+    : config.clientMetadataUrl;
+}
+
 /** Validate shapes and method conflicts without resolving or disclosing key sources. */
 export function validateOAuthPrivateKeyJwt(config: McpOAuthConfig): void {
+  validateOAuthClientConfiguration(config);
   const jwt: unknown = config.privateKeyJwt;
   if (jwt === undefined) {
     return;
@@ -104,10 +126,10 @@ export function validateOAuthPrivateKeyJwt(config: McpOAuthConfig): void {
   if (config.clientSecret !== undefined) {
     throw new Error("OAuth privateKeyJwt cannot be combined with clientSecret");
   }
+  const clientMetadataUrl = normalizedClientMetadataUrl(config);
   if (
-    (config.clientId ?? "") === "" &&
-    (typeof config.clientMetadataUrl !== "string" ||
-      config.clientMetadataUrl === sharedClientMetadata.client_id)
+    config.clientId === undefined &&
+    (typeof clientMetadataUrl !== "string" || clientMetadataUrl === sharedClientMetadata.client_id)
   ) {
     throw new Error(
       "OAuth privateKeyJwt requires a configured clientId or custom clientMetadataUrl, not the shared browser identity",
@@ -185,19 +207,20 @@ export function selectClientMetadataUrl(
   config: McpOAuthConfig,
   redirectUrl?: string,
 ): string | undefined {
+  const clientMetadataUrl = normalizedClientMetadataUrl(config);
   if (
     config.clientRegistration === "dcr" ||
-    config.clientMetadataUrl === false ||
-    config.clientSecret !== undefined
+    clientMetadataUrl === false ||
+    (config.clientSecret ?? "") !== ""
   ) {
     return undefined;
   }
   if (
-    config.clientMetadataUrl !== undefined &&
-    config.clientMetadataUrl !== "" &&
-    config.clientMetadataUrl !== sharedClientMetadata.client_id
+    clientMetadataUrl !== undefined &&
+    clientMetadataUrl !== "" &&
+    clientMetadataUrl !== sharedClientMetadata.client_id
   ) {
-    return config.clientMetadataUrl;
+    return clientMetadataUrl;
   }
   if (isNonInteractiveOAuth(config) || config.privateKeyJwt !== undefined) {
     return undefined;

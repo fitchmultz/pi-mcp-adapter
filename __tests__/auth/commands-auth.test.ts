@@ -53,7 +53,7 @@ describe("authenticateServer", () => {
     );
 
     expect(ui.notify).toHaveBeenCalledWith(
-      "No OAuth-capable MCP servers are configured.",
+      expect.stringContaining("/mcp enable disabled"),
       "warning",
     );
     expect(custom).not.toHaveBeenCalled();
@@ -99,6 +99,45 @@ describe("authenticateServer", () => {
       'Failed to authenticate "sentry": Missing environment variable in MCP server URL: MCP_AUTH_URL',
       "error",
     );
+  });
+
+  it("reports only bearer credentials that remain configured after logout", async () => {
+    const url = "https://example.test/mcp";
+    const state = createTestState({
+      config: {
+        mcpServers: {
+          modeOnly: { url, auth: "bearer" },
+          token: { url, auth: "bearer", bearerToken: "configured" },
+          header: { url, headers: { authorization: "Bearer configured" } },
+        },
+      },
+    });
+    expect((await logoutServer("modeOnly", state, host.context)).message).toBe(
+      'OAuth credentials cleared for "modeOnly".',
+    );
+    for (const name of ["token", "header"]) {
+      expect((await logoutServer(name, state, host.context)).message).toContain(
+        "Configured bearer credentials remain active.",
+      );
+    }
+  });
+
+  it("explains why an invalid server is unavailable for logout", async () => {
+    const state = createTestState({
+      programmaticConfig: true,
+      configErrors: [
+        {
+          severity: "error",
+          kind: "invalid_server",
+          serverName: "invalid",
+          filePath: "mcp.json",
+          message: "Invalid URL",
+        },
+      ],
+    });
+    const result = await logoutServer("invalid", state, host.context);
+    expect(result.message).toContain("rejected by config validation: Invalid URL");
+    expect(mocks.removeAuth).not.toHaveBeenCalled();
   });
 
   it("reports credential removal failures without escaping the logout command boundary", async () => {

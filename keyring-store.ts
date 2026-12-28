@@ -101,7 +101,11 @@ function keyringUnavailable(cause: unknown): Error {
 function keyringAuthSecretStore(service: string, Entry: KeyringEntryConstructor): AuthSecretStore {
   function entry(account: string): keyring.AsyncEntry {
     try {
-      return new Entry(service, account);
+      return new Entry(
+        service,
+        account,
+        process.platform === "linux" ? { linux: { store: "secret-service" } } : undefined,
+      );
     } catch (error) {
       throw keyringUnavailable(error);
     }

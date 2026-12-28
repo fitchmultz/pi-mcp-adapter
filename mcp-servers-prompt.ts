@@ -22,6 +22,8 @@ import { truncateAtWord } from "./utils.ts";
 
 /** System prompt section tag matching Pi's built-in MCP extension. */
 export const MCP_SERVERS_SECTION = "mcp_servers";
+/** Adapter-owned section tag when Pi's built-in MCP extension also writes `mcp_servers`. */
+export const MCP_ADAPTER_SERVERS_SECTION = "mcp_adapter_servers";
 
 /** Character cap per server summary in `<mcp_servers>`, matching Pi and Codex deferred namespaces. */
 const MAX_SERVER_SUMMARY_CHARS = 250;
@@ -267,16 +269,17 @@ export function applyMcpServersSection(
   if (!sections) {
     return;
   }
+  const key = builtinActive ? MCP_ADAPTER_SERVERS_SECTION : MCP_SERVERS_SECTION;
   if (section !== undefined) {
-    const existing = sections[MCP_SERVERS_SECTION];
-    sections[MCP_SERVERS_SECTION] =
-      builtinActive && existing !== undefined && existing !== ""
-        ? `${existing}\n\n${section}`
-        : section;
+    sections[key] = section;
+    if (!builtinActive) {
+      delete sections[MCP_ADAPTER_SERVERS_SECTION];
+    }
     return;
   }
+  delete sections[key];
   if (!builtinActive) {
-    delete sections[MCP_SERVERS_SECTION];
+    delete sections[MCP_ADAPTER_SERVERS_SECTION];
   }
 }
 
@@ -398,13 +401,11 @@ function matchUndiscoveredServer(
   if (exact) {
     return exact[0];
   }
-  if (name.startsWith("mcp__")) {
-    // Match the provider name as written: hyphens in the tool segment are significant.
-    // Even a loaded server can share a prefix with an undiscovered one.
-    const owner = guessOwnerByPrefix(name, prefixes);
-    if (owner !== undefined) {
-      return undiscovered.find(([server]) => server === owner)?.[0];
-    }
+  // Match the provider name as written: hyphens in the tool segment are significant.
+  // Even a loaded server can share a prefix with an undiscovered one.
+  const owner = guessOwnerByPrefix(name, prefixes);
+  if (owner !== undefined) {
+    return undiscovered.find(([server]) => server === owner)?.[0];
   }
   const normalized = getServerPrefix(name, "server").toLowerCase();
   // Avoid lossy punctuation/non-ASCII collisions (e.g. two distinct CJK names both becoming "__").

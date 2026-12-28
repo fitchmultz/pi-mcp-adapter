@@ -5,13 +5,6 @@ import {
   consumeReloadSkillsMap,
   type ReloadSessionContextLike,
 } from "./mcp-skills-stash.ts";
-export {
-  clearReloadSkillsMap,
-  readReloadSessionId,
-  stashReloadSkillsMap,
-  consumeReloadSkillsMap,
-  type ReloadSessionContextLike,
-} from "./mcp-skills-stash.ts";
 import type { ReloadedServerSkills, VerifiedServerSkillEntry } from "./mcp-skills.ts";
 import {
   applyReloadedServerSkills,

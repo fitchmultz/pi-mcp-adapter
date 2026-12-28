@@ -19,7 +19,6 @@ const manifest = z
 export const hostCli = realpathSync(join(hostRoot, manifest.bin.pi));
 
 const expectations = {
-  PI_PACKAGE_DIR: hostRoot,
   PI_COMPAT_EXPECTED_PACKAGE_DIR: hostRoot,
   PI_HOST_INDEX: hostIndex,
   PI_HOST_CLI: hostCli,

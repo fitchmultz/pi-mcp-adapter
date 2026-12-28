@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createMcpAdapter } from "../../index.ts";
-import type { McpAdapterOptions } from "../../types.ts";
+import type { McpAdapterOptions } from "../../host-types.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 
 const spillDetails = z.object({

@@ -16,12 +16,24 @@ h2 {
   margin-bottom: 16px;
 }
 
-canvas {
+.chart-container {
+  position: relative;
   width: 100%;
+  height: 400px;
+  max-height: 60vh;
   background: white;
   border-radius: 12px;
   padding: 16px;
   border: 1px solid #e2e5e9;
+}
+
+.chart-container canvas {
+  display: block;
+}
+
+.error {
+  color: #b42318;
+  overflow-wrap: anywhere;
 }
 
 .message-form {
@@ -59,6 +71,11 @@ canvas {
   background: #2d4f58;
 }
 
+.message-form button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .status {
   margin-top: 8px;
   font-size: 0.8rem;
@@ -79,4 +96,18 @@ canvas {
   width: 100%;
   max-width: 800px;
   height: auto;
+}
+
+.svg-container [data-choice] {
+  cursor: pointer;
+  outline: none;
+}
+
+.svg-container [data-choice]:focus rect {
+  stroke: #8fd3e8;
+  stroke-width: 2.5;
+}
+
+.svg-container [data-choice]:focus text {
+  fill: #e6fbff;
 }

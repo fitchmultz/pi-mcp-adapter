@@ -16,6 +16,7 @@ async function createAuthRecordSchemas() {
     clientSecret: z.string().exactOptional(),
     clientIdIssuedAt: z.number().exactOptional(),
     clientSecretExpiresAt: z.number().exactOptional(),
+    tokenEndpointAuthMethod: z.string().exactOptional(),
     // The OAuth flow validates legacy redirect metadata before reusing a registration.
     redirectUris: z.unknown().exactOptional(),
     // Only a positively identified CIMD registration permits loopback port changes.

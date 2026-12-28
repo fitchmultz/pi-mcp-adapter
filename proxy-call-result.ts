@@ -10,6 +10,7 @@ import { attachRawMcpResult } from "./mcp-script-output.ts";
 import { renderMcpResultContent } from "./tool-registrar.ts";
 import type { UiSessionResultSummary } from "./ui-session.ts";
 import type { ProxyToolResult } from "./proxy-result.ts";
+import type { ContentBlock } from "./host-types.ts";
 import type { ToolMetadata } from "./types.ts";
 import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
 import { formatSchema } from "./tool-metadata.ts";
@@ -65,14 +66,17 @@ export async function guardGenericCallFailure(options: {
   stderrTail: string;
   aborted: boolean;
   suffix: string;
+  truncationHint?: string | undefined;
   detailsBase: Record<string, unknown>;
   outputGuardOptions: McpOutputGuardOptions;
 }): Promise<ProxyToolResult> {
-  const { message, stderrTail, aborted, suffix, detailsBase, outputGuardOptions } = options;
+  const { message, stderrTail, aborted, suffix, truncationHint, detailsBase, outputGuardOptions } =
+    options;
   const guarded = await guardMcpOutput([{ type: "text", text: message }], {
     ...outputGuardOptions,
     prefix: "Failed to call tool: ",
     suffix,
+    ...(truncationHint !== undefined ? { truncationHint } : {}),
   });
   return {
     content: guarded.content,
@@ -92,6 +96,15 @@ interface CallResultRequest {
   uiSummary: UiSessionResultSummary | undefined;
   detailsBase: Record<string, unknown>;
   outputGuardOptions: McpOutputGuardOptions;
+}
+
+export function validationSchemaHint(detailsBase: Record<string, unknown>): string {
+  const tool = typeof detailsBase.tool === "string" ? detailsBase.tool : undefined;
+  const server = typeof detailsBase.server === "string" ? detailsBase.server : undefined;
+  if (tool === undefined) {
+    return "";
+  }
+  return `Inspect the input schema with mcp({ action: "describe", tool: ${JSON.stringify(tool)}${server !== undefined && server !== "" ? `, server: ${JSON.stringify(server)}` : ""} }).`;
 }
 export async function toolCallResult(
   result: Record<string, unknown>,
@@ -125,22 +138,11 @@ async function renderedCallResult(
 ): Promise<ProxyToolResult> {
   const isError = record.isError === true;
   const content = renderMcpResultContent(record, retained.payloadFiles);
-  const guarded = await guardMcpOutput(
-    content.length > 0
-      ? content
-      : [
-          {
-            type: "text",
-            text:
-              (request.target.resourceUri ?? "").length > 0 ? "(empty resource)" : "(empty result)",
-          },
-        ],
-    {
-      ...request.outputGuardOptions,
-      retainedMcpResult: retained,
-      ...resultAffixes(record, request, uiSummary),
-    },
-  );
+  const guarded = await guardMcpOutput(content, {
+    ...request.outputGuardOptions,
+    retainedMcpResult: retained,
+    ...resultAffixes(record, request, uiSummary, content),
+  });
   return attachRawMcpResult(
     {
       content: guarded.content,
@@ -169,7 +171,8 @@ function resultAffixes(
   result: Record<string, unknown>,
   request: CallResultRequest,
   uiSummary: UiSessionResultSummary | undefined,
-): McpOutputGuardOptions {
+  content: ContentBlock[],
+): McpOutputGuardOptions & { truncationHint?: string } {
   if (result.isError === true) {
     const hasValidationError = textDiagnostics(result.content).some((diagnostic) =>
       INPUT_VALIDATION.test(diagnostic.trimStart()),
@@ -178,9 +181,15 @@ function resultAffixes(
       prefix: "Error: ",
       suffix: hasValidationError ? expectedParametersHint(request.target.inputSchema) : "",
       emptyTextFallback: "Tool execution failed",
+      ...(hasValidationError ? { truncationHint: validationSchemaHint(request.detailsBase) } : {}),
     };
   }
-  return uiSummary ? { suffix: `\n\n${uiSummary.message}` } : {};
+  const emptyTextFallback =
+    (request.target.resourceUri ?? "").length > 0 ? "(empty resource)" : "(empty result)";
+  return {
+    ...(content.every((block) => block.type === "text") ? { emptyTextFallback } : {}),
+    ...(uiSummary ? { suffix: `\n\n${uiSummary.message}` } : {}),
+  };
 }
 
 export function appendStderrTail(baseMessage: string, stderrTail: string): string {

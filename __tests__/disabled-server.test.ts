@@ -17,7 +17,7 @@ import {
   executeSearch,
   executeStatus,
 } from "../proxy-modes.ts";
-import { updateStatusBar } from "../init.ts";
+import { updateStatusBar } from "../init-status.ts";
 import { loadMcpConfig, writeProjectServerDisabledOverride } from "../config.ts";
 import { computeServerHash, type MetadataCache } from "../metadata-cache.ts";
 import { McpServerManager } from "../server-manager.ts";
@@ -135,7 +135,7 @@ describe("disabled MCP servers", () => {
     expect(result.details).toMatchObject({ error: "server_disabled", server: "disabled" });
     const content = result.content[0];
     assert(content?.type === "text");
-    expect(content.text).toContain("/reload");
+    expect(content.text).toContain("/mcp enable disabled");
     expect(connect).not.toHaveBeenCalled();
   });
 

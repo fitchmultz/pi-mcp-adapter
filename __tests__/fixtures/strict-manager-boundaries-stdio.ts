@@ -6,7 +6,7 @@ if (mode === "docker" || mode === "tail") {
   const stderr =
     mode === "docker"
       ? "Cannot connect to the Docker daemon at unix:///var/run/docker.sock.\n"
-      : `${"x".repeat(8192)}\nline-1\nline-2\nline-3\nline-4\n`;
+      : `${"x".repeat(8192)}\nline-1\nline-2\nline-3\n\x1b[31mline-4\x1b[0m\n`;
   await new Promise<void>((resolve, reject) => {
     process.stderr.write(stderr, (error) => {
       if (error) {

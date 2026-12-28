@@ -12,11 +12,15 @@ import {
   type ToolCatalogSnapshot,
   type ToolSnapshotStamp,
 } from "./catalog-snapshot.ts";
+import type { McpResource } from "./types.ts";
 
 /** Read only catalogs the native SDK accepted into its generation-guarded cache. */
 export class ConnectionCatalogs extends InMemoryResponseCacheStore {
   private readonly keys = new Map<string, CacheKey>();
   startupToolsInvalidated = false;
+  startupResourcesInvalidated = false;
+  startupResourcesPending: McpResource[] | undefined;
+  startupPromptsInvalidated = false;
   invalidateTools?: () => void;
   authContext?: () => string | undefined;
   private toolSnapshot: ToolSnapshotStamp | undefined;

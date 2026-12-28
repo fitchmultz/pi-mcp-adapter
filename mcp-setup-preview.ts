@@ -3,12 +3,29 @@ import type { ConfigWritePreview, McpDiscoverySummary } from "./config.ts";
 import type { ImportKind } from "./types.ts";
 import type { Action, SetupPanelCallbacks } from "./mcp-setup-contract.ts";
 import { getDetectedPaths } from "./mcp-setup-actions.ts";
+
+function wrapAtWidth(text: string, width: number): string[] {
+  if (width <= 1) {
+    return [text];
+  }
+  return wrapTextWithAnsi(text, width);
+}
+
 export function wrapSetupText(text: string, width: number): string[] {
   if (width <= 8) {
     return [text];
   }
   const normalized = text.trim().replace(/\s+/g, " ");
   return normalized.length > 0 ? wrapTextWithAnsi(normalized, width) : [""];
+}
+
+/** Diff lines describe JSON bytes, so only wrap them; never collapse indentation or spacing. */
+function wrapDiffLine(line: string, width: number): string[] {
+  return wrapAtWidth(line, Math.max(1, width));
+}
+
+export function firstChangedPreviewLine(lines: readonly string[]): number {
+  return lines.findIndex((line) => /^[+-] /.test(line));
 }
 
 interface PreviewState {
@@ -24,27 +41,8 @@ export class SetupPreview {
   }
   getActionPreview(action: Action | undefined, previewW: number): string[] {
     switch (action?.id) {
-      case "run-setup":
-        return this.formatPreview(
-          [
-            "Run setup to adopt host-specific imports, inspect detected paths, and scaffold a minimal `.mcp.json` if needed.",
-          ],
-          previewW,
-        );
       case "adopt-imports":
-        return this.formatWritePreview(
-          "Compatibility import write preview",
-          this.state.callbacks.previewImports(
-            this.state.discovery.imports
-              .filter((entry) => this.state.selectedImports.has(entry.kind))
-              .map((entry) => entry.kind),
-          ),
-          [
-            `Detected imports: ${this.state.discovery.imports.map((entry) => `${entry.kind} (${entry.serverCount} servers)`).join(", ")}`,
-            "Selected imports are written into the Pi agent dir config as Pi-owned compatibility state.",
-          ],
-          previewW,
-        );
+        return this.getImportPreview(previewW);
       case "view-example":
       case "show-precedence":
         return this.referencePreview(action.id, previewW);
@@ -103,39 +101,75 @@ export class SetupPreview {
     }
   }
 
-  private referencePreview(id: "view-example" | "show-precedence", previewW: number): string[] {
-    if (id === "view-example") {
+  getImportPreview(previewW: number): string[] {
+    const selected = this.state.discovery.imports
+      .filter((entry) => this.state.selectedImports.has(entry.kind))
+      .map((entry) => entry.kind);
+    if (selected.length === 0) {
       return this.formatPreview(
         [
-          "Example shared `.mcp.json`:",
-          "{",
-          '  "mcpServers": {',
-          '    "chrome-devtools": {',
-          '      "command": "npx",',
-          '      "args": ["-y", "chrome-devtools-mcp"]',
-          "    }",
-          "  }",
-          "}",
-          "",
-          "Use Scaffold project `.mcp.json` when you want a safe empty shell instead of a live example server.",
+          "No compatibility imports are selected.",
+          "Use Space to select at least one import to preview the configuration write.",
         ],
         previewW,
       );
     }
+    return this.formatWritePreview(
+      "Compatibility import write preview",
+      this.state.callbacks.previewImports(selected),
+      [
+        `Detected imports: ${this.state.discovery.imports.map((entry) => `${entry.kind} (${entry.serverCount} servers)`).join(", ")}`,
+        "Selected imports are written into the Pi agent dir config as Pi-owned compatibility state.",
+      ],
+      previewW,
+    );
+  }
+
+  private referencePreview(id: "view-example" | "show-precedence", previewW: number): string[] {
+    if (id === "view-example") {
+      const jsonLines = [
+        "{",
+        '  "mcpServers": {',
+        '    "chrome-devtools": {',
+        '      "command": "npx",',
+        '      "args": ["-y", "chrome-devtools-mcp"]',
+        "    }",
+        "  }",
+        "}",
+      ];
+      return [
+        ...wrapSetupText("Example shared `.mcp.json`:", previewW),
+        ...jsonLines.flatMap((line) => wrapDiffLine(line, previewW)),
+        "",
+        ...wrapSetupText(
+          "Use Scaffold project `.mcp.json` when you want a safe empty shell instead of a live example server.",
+          previewW,
+        ),
+      ];
+    }
+    const { discovery } = this.state;
+    const sourceLines = discovery.sources.map((source, index) => {
+      const details = [source.label];
+      if (source.id === "native-pi-global" || source.id === "native-pi-project") {
+        details.push("read-only native Pi config");
+      }
+      if (!source.exists) {
+        details.push("missing");
+      }
+      if (source.serverCount > 0) {
+        details.push(`${source.serverCount} server${source.serverCount === 1 ? "" : "s"}`);
+      }
+      return `${index + 1}. ${source.path} (${details.join(", ")})`;
+    });
     return this.formatPreview(
       [
         "Read order (later entries win):",
-        "0. detected host configs (opt-in lowest-precedence fallback)",
-        "1. ~/.config/mcp/mcp.json",
-        "2. ~/.agents/mcp.json",
-        "3. ~/.agents/mcp/mcp.json",
-        "4. <Pi agent dir>/mcp.json (read-only native Pi global config)",
-        "5. <Pi agent dir>/fitch-mcp-adapter/mcp.json",
-        "6. .mcp.json",
-        "7. .pi/mcp.json (read-only native Pi project config)",
-        "8. .pi/fitch-mcp-adapter/mcp.json",
-        `Host discovery: ${this.state.discovery.hostConfigDiscovery}. Conflicts reported: ${this.state.discovery.conflicts.length}.`,
-        ...this.state.discovery.conflicts
+        "Detected host configs are an opt-in lowest-precedence fallback.",
+        ...(sourceLines.length > 0
+          ? sourceLines
+          : ["No config sources were resolved for this working directory."]),
+        `Host discovery: ${discovery.hostConfigDiscovery}. Conflicts reported: ${discovery.conflicts.length}.`,
+        ...discovery.conflicts
           .slice(0, 8)
           .map(
             (conflict) =>
@@ -178,19 +212,8 @@ export class SetupPreview {
       ),
     );
     lines.push("");
-    const diffLines = preview.diffText.split("\n");
-    const maxLines = 18;
-    const shown = diffLines.slice(0, maxLines);
-    for (const line of shown) {
-      lines.push(...wrapSetupText(line, width));
-    }
-    if (diffLines.length > maxLines) {
-      lines.push(
-        ...wrapSetupText(
-          `… ${diffLines.length - maxLines} more diff line${diffLines.length - maxLines === 1 ? "" : "s"}`,
-          width,
-        ),
-      );
+    for (const line of preview.diffText.split("\n")) {
+      lines.push(...wrapDiffLine(line, width));
     }
     return lines;
   }

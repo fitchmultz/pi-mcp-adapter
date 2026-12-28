@@ -37,10 +37,9 @@ import {
   retainMcpResult,
 } from "./mcp-output-guard.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
-import { isAbortError } from "./runtime-owner.ts";
+import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import type { McpServerManager, ServerConnection } from "./server-manager.ts";
 import { renderMcpResultContent } from "./tool-registrar.ts";
-import type { ContentBlock } from "./types.ts";
 
 export interface ScopedPool {
   readonly setHooks: (hooks: DurableTransportHooks | undefined) => void;
@@ -50,6 +49,7 @@ export interface ScopedPool {
   readonly lifecycle: McpLifecycleManager;
   readonly cwd: string;
   readonly envId: string;
+  env: DurableExecutionEnv | undefined;
   readonly serverName: string | undefined;
   config: McpConfig;
 }
@@ -72,6 +72,93 @@ export interface ListingScope {
   readonly isBaseWorkspace: boolean;
 }
 
+export interface ScopedPoolConnectionChange {
+  readonly manager: McpServerManager;
+  readonly serverName: string;
+  readonly isBaseWorkspace: boolean;
+}
+
+export interface DurableConnectionObserverHost {
+  readonly getConfig: () => McpConfig;
+  readonly isMetadataCacheEnabled: () => boolean;
+  readonly discovery: Pick<DurableConfigDiscovery, "persistServerCache">;
+  readonly catalog: {
+    readonly pendingServers: Set<string>;
+    readonly recordConnected: (serverName: string, connection: ServerConnection) => void;
+  };
+  readonly connectionGenerations: WeakMap<ServerConnection, number>;
+  readonly currentGeneration: () => number;
+  readonly isGenerationCurrent: (gen: number) => boolean;
+  readonly publishStatus: () => void;
+  readonly publishExtension: (gen: number) => void;
+  readonly findLiveConnection: (serverName: string) => ServerConnection | undefined;
+}
+
+export class DurableConnectionObserver {
+  private readonly host: DurableConnectionObserverHost;
+
+  constructor(host: DurableConnectionObserverHost) {
+    this.host = host;
+  }
+
+  handlePoolConnectionChanged(change: ScopedPoolConnectionChange): void {
+    const gen = this.host.currentGeneration();
+    if (!this.host.isGenerationCurrent(gen)) {
+      return;
+    }
+    if (!change.isBaseWorkspace) {
+      this.host.publishStatus();
+      return;
+    }
+    const { manager, serverName } = change;
+    const connection = manager.getConnection(serverName);
+    const definition = this.host.getConfig().mcpServers[serverName];
+    if (
+      connection &&
+      definition &&
+      !isServerDisabled(definition) &&
+      isDeepStrictEqual(connection.definition, definition)
+    ) {
+      this.host.connectionGenerations.set(connection, gen);
+      if (isDurableActiveStatus(connection.status)) {
+        this.host.catalog.pendingServers.delete(serverName);
+      }
+      if (connection.status === "connected") {
+        this.recordConnected(serverName, connection, definition);
+      }
+    }
+    this.host.publishExtension(gen);
+  }
+
+  handleMetadataChanged(manager: McpServerManager, serverName: string): void {
+    const conn = manager.getConnection(serverName);
+    const connGen = conn ? this.host.connectionGenerations.get(conn) : undefined;
+    const def = this.host.getConfig().mcpServers[serverName];
+    if (
+      conn?.status === "connected" &&
+      connGen !== undefined &&
+      this.host.isGenerationCurrent(connGen) &&
+      def !== undefined &&
+      !isServerDisabled(def) &&
+      this.host.findLiveConnection(serverName) === conn
+    ) {
+      this.recordConnected(serverName, conn, def);
+      this.host.publishExtension(connGen);
+    }
+  }
+
+  private recordConnected(
+    serverName: string,
+    connection: ServerConnection,
+    definition: ServerEntry,
+  ): void {
+    this.host.catalog.recordConnected(serverName, connection);
+    if (this.host.isMetadataCacheEnabled()) {
+      this.host.discovery.persistServerCache(serverName, connection, definition);
+    }
+  }
+}
+
 interface ScopeRequest {
   readonly discovery: DurableConfigDiscovery;
   readonly options: DurableMcpAdapterOptions;
@@ -87,11 +174,16 @@ interface ScopeRequest {
     env: DurableExecutionEnv | undefined,
   ) => Promise<{ config: McpConfig }>;
   readonly onMetadataChanged: (manager: McpServerManager, serverName: string) => void;
+  readonly seedPriorDiscovery?: (manager: McpServerManager, config: McpConfig) => void;
+  readonly onConnectionChanged?: (change: ScopedPoolConnectionChange) => void;
 }
 
 export class DurableScopedPoolStore {
   private readonly pools = new Map<string, ScopedPool>();
-  private readonly pending = new Map<string, Promise<ScopedPool>>();
+  private readonly pending = new Map<
+    string,
+    { generation: AbortSignal; task: Promise<ScopedPool> }
+  >();
 
   get(envId: string, cwd: string, name: string): ScopedPool | undefined {
     return this.pools.get(`${envId}\0${cwd}\0${name}`);
@@ -113,14 +205,23 @@ export class DurableScopedPoolStore {
       ? await this.getOrCreate({
           key: serverName === undefined ? workspace : `${workspace}\0${serverName}`,
           generation: input.generation,
-          refresh: (cached) => refreshPoolHooks(cached, meta.effectiveEnv, input),
+          refresh: (cached) => {
+            cached.env = meta.effectiveEnv;
+            return refreshPoolHooks(cached, meta.effectiveEnv, input);
+          },
           create: async () => {
-            const { config } =
-              isBaseWorkspace && options.config !== undefined
-                ? input
-                : await input.loadConfig(cwd, meta.effectiveEnv);
+            const { config } = isBaseWorkspace
+              ? { config: input.config }
+              : await input.loadConfig(cwd, meta.effectiveEnv);
             throwIfAborted(input.generation);
-            return createScopedPool({ ...input, config, cwd, envId, env: meta.effectiveEnv });
+            return createScopedPool({
+              ...input,
+              config,
+              cwd,
+              envId,
+              env: meta.effectiveEnv,
+              isBaseWorkspace,
+            });
           },
         })
       : undefined;
@@ -133,7 +234,10 @@ export class DurableScopedPoolStore {
     readonly refresh: (pool: ScopedPool) => Promise<void>;
     readonly create: () => Promise<ScopedPool>;
   }): Promise<ScopedPool> {
-    const existing = this.pools.get(input.key) ?? this.pending.get(input.key);
+    const pending = this.pending.get(input.key);
+    const existing =
+      this.pools.get(input.key) ??
+      (pending?.generation === input.generation ? pending.task : undefined);
     if (existing !== undefined) {
       const pool = await existing;
       throwIfAborted(input.generation);
@@ -149,11 +253,11 @@ export class DurableScopedPoolStore {
       this.pools.set(input.key, created);
       return created;
     })();
-    this.pending.set(input.key, task);
+    this.pending.set(input.key, { generation: input.generation, task });
     try {
       return await task;
     } finally {
-      if (this.pending.get(input.key) === task) {
+      if (this.pending.get(input.key)?.task === task) {
         this.pending.delete(input.key);
       }
     }
@@ -164,7 +268,6 @@ export class DurableScopedPoolStore {
     envId: string;
     servers: McpConfig["mcpServers"];
   }): Array<Promise<void>> {
-    this.pending.clear();
     const ops: Array<Promise<void>> = [];
     for (const [key, pool] of this.pools) {
       const name = pool.serverName;
@@ -184,18 +287,38 @@ export class DurableScopedPoolStore {
     return ops;
   }
 
-  resume(
-    config: McpConfig | undefined,
+  async resume(
     generation: AbortSignal,
     discovery: DurableConfigDiscovery,
     onLive: (conn: ServerConnection) => void,
-  ): void {
+    options: DurableMcpAdapterOptions,
+    base: {
+      readonly env: DurableExecutionEnv | undefined;
+      readonly cwd: string;
+      readonly config: McpConfig;
+    },
+  ): Promise<void> {
     for (const pool of this.pools.values()) {
+      if (pool.envId === (base.env?.id ?? "local") && pool.cwd === base.cwd) {
+        pool.env = base.env;
+        pool.config = base.config;
+      }
       const name = pool.serverName;
-      pool.config = config ?? pool.config;
       const definition = name === undefined ? undefined : pool.config.mcpServers[name];
       if (name === undefined || !definition) {
         continue;
+      }
+      if (!generation.aborted) {
+        try {
+          await refreshPoolHooksForResume(pool, definition, options, pool.env, generation);
+        } catch (error) {
+          if (generation.reason === undefined) {
+            throw error;
+          }
+        }
+      }
+      if (generation.aborted) {
+        return;
       }
       pool.manager.setRuntimeSignal(generation);
       discovery.applyConfigSettings(pool.manager, pool.lifecycle, {
@@ -303,22 +426,37 @@ async function refreshPoolHooks(
   env: DurableExecutionEnv | undefined,
   input: ScopeRequest,
 ): Promise<void> {
-  const { serverName, cwd, config } = pool;
-  const resolve = input.options.resolveTransportHooks;
-  if (!resolve || serverName === undefined || pool.reuseBase) {
-    return;
-  }
-  const definition = config.mcpServers[serverName];
+  const { serverName, config } = pool;
+  const definition = serverName === undefined ? undefined : config.mcpServers[serverName];
   if (!definition || isServerDisabled(definition)) {
     return;
   }
+  await refreshPoolHooksForResume(pool, definition, input.options, env, input.generation);
+}
+
+async function refreshPoolHooksForResume(
+  pool: ScopedPool,
+  definition: ServerEntry,
+  options: DurableMcpAdapterOptions | undefined,
+  env: DurableExecutionEnv | undefined,
+  generation: AbortSignal,
+): Promise<void> {
+  const { serverName, cwd } = pool;
+  const resolve = options?.resolveTransportHooks;
+  if (!resolve || serverName === undefined || pool.reuseBase) {
+    return;
+  }
   const hooks = await resolve({ cwd, env, serverName, definition });
-  throwIfAborted(input.generation);
+  throwIfAborted(generation);
   pool.setHooks(hooks);
 }
 
 async function createScopedPool(
-  input: ScopeRequest & { readonly cwd: string; readonly envId: string },
+  input: ScopeRequest & {
+    readonly cwd: string;
+    readonly envId: string;
+    readonly isBaseWorkspace: boolean;
+  },
 ): Promise<ScopedPool> {
   const { discovery, options, serverName, config, cwd, env, envId, generation: signal } = input;
   const definition = serverName === undefined ? undefined : config.mcpServers[serverName];
@@ -350,19 +488,62 @@ async function createScopedPool(
     onMetadataChanged: input.onMetadataChanged,
     hooks: transport,
   });
-  if (Object.keys(owned).length > 0) {
-    pool.lifecycle.startHealthChecks(signal);
-  }
   const setHooks = (next: DurableTransportHooks | undefined) => {
     const updated = bind(next);
     pool.manager.setTransportHooks(updated);
     getRuntimeState(pool.oauthRuntime).fetch = updated?.fetch;
   };
-  return { ...pool, cwd, envId, config, reuseBase, serverName, setHooks };
+  const scopedPool: ScopedPool = {
+    ...pool,
+    cwd,
+    envId,
+    env,
+    config,
+    reuseBase,
+    serverName,
+    setHooks,
+  };
+  input.seedPriorDiscovery?.(pool.manager, { ...config, mcpServers: owned });
+  pool.manager.setConnectionStateListener((name) => {
+    input.onConnectionChanged?.({
+      manager: pool.manager,
+      serverName: name,
+      isBaseWorkspace: input.isBaseWorkspace,
+    });
+  });
+  if (Object.keys(owned).length > 0) {
+    pool.lifecycle.startHealthChecks(signal);
+  }
+  return scopedPool;
 }
 
 async function disposeScopedPool(pool: ScopedPool): Promise<void> {
-  await Promise.allSettled([pool.lifecycle.gracefulShutdown(), shutdownOAuth(pool.oauthRuntime)]);
+  await settleCleanup(
+    [pool.lifecycle.gracefulShutdown(), shutdownOAuth(pool.oauthRuntime)],
+    "MCP scoped pool cleanup failed",
+  );
+}
+
+export async function settleCleanup(
+  operations: readonly Promise<unknown>[],
+  message: string,
+): Promise<void> {
+  const results = await Promise.allSettled(operations);
+  const errors: Error[] = [];
+  for (const result of results) {
+    if (result.status === "rejected") {
+      errors.push(
+        result.reason instanceof Error ? result.reason : new Error(String(result.reason)),
+      );
+    }
+  }
+  const single = errors.length === 1 ? errors[0] : undefined;
+  if (single !== undefined) {
+    throw single;
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, message);
+  }
 }
 
 export async function reconcileBaseAndScopedPools(input: {
@@ -456,8 +637,8 @@ export async function ensureDurablePoolConnection(input: {
   readonly signal: AbortSignal | undefined;
   readonly gen: number;
   readonly isGenerationCurrent: (gen: number) => boolean;
-  readonly onConnected: (connection: ServerConnection, gen: number) => void;
   readonly onFailure: (message: string) => void;
+  readonly includeGatewayTool?: boolean;
 }): Promise<DurableToolExecutionResult | undefined> {
   const { pool, serverName, signal, gen } = input;
   const existing = pool.manager.getConnection(serverName);
@@ -473,22 +654,109 @@ export async function ensureDurablePoolConnection(input: {
     );
     throwIfAborted(signal);
     if (connection.status !== "connected") {
-      return formatDurableConnectionError(serverName, connection.status);
+      return formatDurableConnectionError(serverName, connection.status, input.includeGatewayTool);
     }
     if (pool.definition.lifecycle === "lazy-keep-alive") {
       pool.lifecycle.markKeepAlive(serverName, pool.definition);
     }
-    input.onConnected(connection, gen);
     return undefined;
   } catch (error) {
     if (isAbortError(error, signal)) {
       throw error;
     }
     const message = error instanceof Error ? error.message : String(error);
-    if (pool.isBaseWorkspace && input.isGenerationCurrent(gen)) {
+    if (input.isGenerationCurrent(gen)) {
       input.onFailure(message);
     }
     return formatDurableConnectFailure(serverName, message);
+  }
+}
+
+export async function connectRuntimePoolServer(input: {
+  readonly serverName: string;
+  readonly signal: AbortSignal | undefined;
+  readonly gen: number;
+  readonly forceReconnect: boolean;
+  readonly runtimeSignal: AbortSignal;
+  readonly resolvePool: () => Promise<
+    ResolvedPool | { readonly error: DurableToolExecutionResult }
+  >;
+  readonly isGenerationCurrent: (gen: number) => boolean;
+  readonly onBasePendingCleared: () => void;
+  readonly onFailure: (pool: ResolvedPool, message: string) => void;
+}): Promise<ServerConnection | undefined> {
+  const { gen } = input;
+  const pool = await input.resolvePool();
+  if (pool.error !== undefined) {
+    return undefined;
+  }
+  if (!input.isGenerationCurrent(gen)) {
+    throw createStaleGenerationError();
+  }
+  try {
+    return await acquireRuntimePoolConnection(input, pool);
+  } catch (error) {
+    handleRuntimeConnectError(input, pool, error);
+    return;
+  }
+}
+
+async function acquireRuntimePoolConnection(
+  input: {
+    readonly serverName: string;
+    readonly signal: AbortSignal | undefined;
+    readonly gen: number;
+    readonly forceReconnect: boolean;
+    readonly runtimeSignal: AbortSignal;
+    readonly isGenerationCurrent: (gen: number) => boolean;
+  },
+  pool: ResolvedPool,
+): Promise<ServerConnection> {
+  const existing = pool.manager.getConnection(input.serverName);
+  if (input.forceReconnect && existing !== undefined) {
+    await pool.manager.close(input.serverName, "reconnect");
+    if (!input.isGenerationCurrent(input.gen)) {
+      throw createStaleGenerationError();
+    }
+  }
+  const connection =
+    !input.forceReconnect && existing?.status === "connected"
+      ? existing
+      : await connectDurablePool(
+          pool,
+          input.serverName,
+          combineAbortSignals(input.signal, input.runtimeSignal),
+          () => input.isGenerationCurrent(input.gen),
+        );
+  if (!input.isGenerationCurrent(input.gen)) {
+    throw createStaleGenerationError();
+  }
+  return connection;
+}
+
+function handleRuntimeConnectError(
+  input: {
+    readonly signal: AbortSignal | undefined;
+    readonly gen: number;
+    readonly isGenerationCurrent: (gen: number) => boolean;
+    readonly onBasePendingCleared: () => void;
+    readonly onFailure: (pool: ResolvedPool, message: string) => void;
+  },
+  pool: ResolvedPool,
+  error: unknown,
+): void {
+  if (!input.isGenerationCurrent(input.gen)) {
+    throw createStaleGenerationError();
+  }
+  if (isAbortError(error, input.signal)) {
+    if (pool.isBaseWorkspace) {
+      input.onBasePendingCleared();
+    }
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+  input.onFailure(pool, error instanceof Error ? error.message : String(error));
+  if (pool.isBaseWorkspace) {
+    input.onBasePendingCleared();
   }
 }
 
@@ -521,7 +789,9 @@ export function toStrictJsonValue(value: unknown): DurableJsonValue {
   return null;
 }
 
-export function toDurableContentBlocks(blocks: readonly ContentBlock[]): DurableContentBlock[] {
+export function toDurableContentBlocks(
+  blocks: readonly DurableContentBlock[],
+): DurableContentBlock[] {
   const out: DurableContentBlock[] = [];
   for (const block of blocks) {
     if (block.type === "text") {
@@ -582,16 +852,19 @@ function extractStructuredOutput(
   rawResult: Record<string, unknown>,
   outputBlocks: readonly DurableContentBlock[],
   hasOutputSchema: boolean,
+  preserveStructuredContent: boolean,
   isError: boolean,
 ): { readonly structuredOutput?: DurableJsonValue; readonly missingStructured: boolean } {
   if (isError) {
     return { missingStructured: false };
   }
   if (rawResult.structuredContent !== undefined) {
-    return {
-      structuredOutput: toStrictJsonValue(rawResult.structuredContent),
-      missingStructured: false,
-    };
+    return hasOutputSchema || preserveStructuredContent
+      ? {
+          structuredOutput: toStrictJsonValue(rawResult.structuredContent),
+          missingStructured: false,
+        }
+      : { missingStructured: false };
   }
   if (!hasOutputSchema) {
     return { missingStructured: false };
@@ -607,11 +880,20 @@ export async function formatDurableToolCallOutcome(options: {
   readonly serverName: string;
   readonly toolName: string;
   readonly hasOutputSchema: boolean;
+  readonly preserveStructuredContent?: boolean;
   readonly raw: unknown;
   readonly settings: McpSettings | undefined;
   readonly outputDirectory: string;
 }): Promise<DurableToolExecutionResult> {
-  const { serverName, toolName, hasOutputSchema, raw, settings, outputDirectory } = options;
+  const {
+    serverName,
+    toolName,
+    hasOutputSchema,
+    preserveStructuredContent = false,
+    raw,
+    settings,
+    outputDirectory,
+  } = options;
   const rawRecord = asObjectRecord(raw) ?? {};
   const isError = rawRecord.isError === true;
   const dir = ensurePrivateOutputDirectory(outputDirectory);
@@ -624,7 +906,13 @@ export async function formatDurableToolCallOutcome(options: {
     emptyTextFallback: "(empty tool response)",
   });
   const output = toDurableContentBlocks(guarded.content);
-  const structured = extractStructuredOutput(rawRecord, output, hasOutputSchema, isError);
+  const structured = extractStructuredOutput(
+    rawRecord,
+    output,
+    hasOutputSchema,
+    preserveStructuredContent,
+    isError,
+  );
   const finalIsError = isError || structured.missingStructured;
   const details = toStrictJsonValue({
     server: serverName,
@@ -660,8 +948,13 @@ export async function readDurableSavedResult(
   const outputDir = ensurePrivateOutputDirectory(outputDirectory);
   const readRes = await readMcpResult(args, resolveMcpOutputGuardOptions(settings, outputDir));
   const failed = "isError" in readRes && readRes.isError;
+  const structuredOutput =
+    !failed && "structuredContent" in readRes
+      ? toStrictJsonValue(readRes.structuredContent)
+      : undefined;
   return {
     output: toDurableContentBlocks(readRes.content),
+    ...(structuredOutput !== undefined ? { structuredOutput } : {}),
     ...(failed ? { isError: true } : {}),
     details: toStrictJsonValue(readRes.details),
   };

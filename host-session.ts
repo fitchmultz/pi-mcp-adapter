@@ -84,6 +84,7 @@ export class HostReconcileCoordinator {
 type ToolStateUnavailable = {
   content: Array<{ type: "text"; text: string }>;
   details: { error: string; message?: string; timeoutMs?: number };
+  isError: true;
 };
 
 function initializationFailure(error: unknown): string {
@@ -482,6 +483,7 @@ export class HostSession {
               { type: "text", text: "MCP initialization is still in progress. Try again shortly." },
             ],
             details: { error: "init_timeout", timeoutMs: INIT_WAIT_TIMEOUT_MS },
+            isError: true,
           };
         }
         owner?.throwIfInactive();
@@ -490,6 +492,15 @@ export class HostSession {
         }
         this.adopt(initialized);
       } catch (error) {
+        if (signal?.aborted === true) {
+          throw error;
+        }
+        if (owner !== this.owner) {
+          throw error;
+        }
+        if (this.currentPhase === "failed") {
+          return this.toolStateReport();
+        }
         if (cancelled(owner, signal, error)) {
           throw error;
         }
@@ -497,8 +508,12 @@ export class HostSession {
         return {
           content: [{ type: "text", text: `MCP initialization failed: ${message}` }],
           details: { error: "init_failed", message },
+          isError: true,
         };
       }
+    }
+    if (this.currentPhase === "failed" && owner === this.owner) {
+      return this.toolStateReport();
     }
     owner?.throwIfInactive();
     return this.toolStateReport();
@@ -512,11 +527,13 @@ export class HostSession {
       return {
         content: [{ type: "text", text: "MCP not initialized" }],
         details: { error: "not_initialized" },
+        isError: true,
       };
     }
     return {
       content: [{ type: "text", text: `MCP initialization failed: ${this.failure}` }],
       details: { error: "init_failed", message: this.failure },
+      isError: true,
     };
   }
 }

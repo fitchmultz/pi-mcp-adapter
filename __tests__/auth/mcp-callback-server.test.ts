@@ -294,7 +294,7 @@ describe("mcp-callback-server", () => {
       // Should get HTML success response
       assert.strictEqual(response.status, 200);
       const html = await response.text();
-      assert.ok(html.includes("Authorization Successful"));
+      assert.ok(html.includes("Authorization Received"));
 
       // Callback promise should resolve
       const result = await callbackPromise;
@@ -396,7 +396,7 @@ describe("mcp-callback-server", () => {
 
       assert.strictEqual(response.status, 400);
       const html = await response.text();
-      assert.ok(html.includes("Invalid or expired state parameter"));
+      assert.ok(html.includes("invalid, expired, or already used"));
       assert.ok(!html.includes("<script>"));
       assert.ok(!html.includes("bad()"));
     });
@@ -425,7 +425,7 @@ describe("mcp-callback-server", () => {
 
       assert.strictEqual(response.status, 400);
       const html = await response.text();
-      assert.ok(html.includes("Invalid or expired state parameter"));
+      assert.ok(html.includes("invalid, expired, or already used"));
 
       cancelPendingCallback("valid-state");
       await assert.rejects(pendingCallback, /Authorization cancelled/);

@@ -16,6 +16,7 @@ import {
 import { UiBoundaryWire, connectUiBoundaryWire } from "./fixtures/strict-ui-boundaries-wire.ts";
 import type { UiResourceContent } from "../types.ts";
 import { createTestState } from "./test-state.ts";
+import { executeUiMessages } from "../proxy-ui-messages.ts";
 import {
   maybeStartUiSession,
   summarizeUiSessionResult,
@@ -562,6 +563,11 @@ describe("UI Streaming", () => {
       expect(summary?.phases).toContain("settled");
       expect(summary?.finalStatus).toBe("ok");
       expect(summary?.lastMessage).toBe("Complete");
+      const messages = await executeUiMessages(createTestState({ uiServer: handle }));
+      expect(messages.details).toMatchObject({ activeSession: true, cleared: false });
+      const first = messages.content[0];
+      assert(first?.type === "text");
+      expect(first.text).toContain("summary-test: mode: stream-first; frames: 3");
     });
   });
 
@@ -632,8 +638,8 @@ describe("UI Streaming", () => {
           result: { structuredContent: { selected: "node" } },
         },
       });
-      await expect.poll(() => events.length).toBe(3);
-      expect(events[2]).toEqual({
+      await expect.poll(() => events.length).toBe(2);
+      expect(events[1]).toEqual({
         name: "result-patch",
         data: {
           structuredContent: {
@@ -657,10 +663,9 @@ describe("UI Streaming", () => {
       ).toBe(200);
       const sendResult = fresh.sendToolResult;
       sendResult({ content: [{ type: "text", text: "settled" }] });
-      await expect.poll(() => events.length).toBe(4);
+      await expect.poll(() => events.length).toBe(3);
       expect(events.map((entry) => entry.name)).toEqual([
         "result-patch",
-        "tool-input",
         "result-patch",
         "tool-result",
       ]);
@@ -689,8 +694,8 @@ describe("UI Streaming", () => {
           },
         },
       });
-      await expect.poll(() => events.length).toBe(6);
-      const terminal = events[5];
+      await expect.poll(() => events.length).toBe(5);
+      const terminal = events[4];
       assert(terminal !== undefined);
       assert(
         terminal.data !== null &&

@@ -11,7 +11,7 @@ import {
   executeSearch,
   executeStatus,
 } from "../proxy-modes.ts";
-import { clearFailure, recordFailure } from "../init.ts";
+import { clearFailure, recordFailure } from "../init-status.ts";
 import type { McpExtensionState } from "../state.ts";
 
 function createState(): McpExtensionState {

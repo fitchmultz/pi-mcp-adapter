@@ -7,11 +7,31 @@ import type {
 } from "./config-types.ts";
 import { validateUnknownServerProtocolConfig } from "./config-protocol.ts";
 import {
+  validateOAuthClientMetadataUrl,
+  validateOAuthCrossAppAccess,
+  validateOAuthPrivateKeyJwt,
+} from "./mcp-oauth-config.ts";
+import {
+  configuredTransportFields,
+  crossAppAccessFields,
+  crossAppAccessRequiredFields,
+  FOOTER_STATUSES,
+  HOST_CONFIG_DISCOVERY_MODES,
+  NATIVE_TOOL_EXPOSURES,
+  OAUTH_CLIENT_REGISTRATION_MODES,
+  OAUTH_GRANT_TYPES,
+  privateKeyJwtFields,
+  privateKeyJwtRequiredFields,
+  SERVER_AUTH_MODES,
+  SERVER_LIFECYCLES,
+  SERVER_PROTOCOL_VERSIONS,
+  TOOL_PREFIXES,
+  UI_TOOL_CONSENTS,
+  UI_VIEWERS,
   isBoolean,
   isConfigObject,
   isImportKind,
   isMcpSettings,
-  isPositiveNumber,
   isServerEntry,
   isUnknownArray,
   oauthFields,
@@ -69,6 +89,49 @@ function numericFieldRequirement(leaf: string): string | undefined {
   return undefined;
 }
 
+function fieldChoices(field: string): readonly unknown[] | undefined {
+  const leaf = field.includes(".") ? (field.split(".").at(-1) ?? field) : field;
+  switch (leaf) {
+    case "protocolVersion":
+      return SERVER_PROTOCOL_VERSIONS;
+    case "auth":
+      return [...SERVER_AUTH_MODES, false];
+    case "lifecycle":
+      return SERVER_LIFECYCLES;
+    case "toolPrefix":
+      return TOOL_PREFIXES;
+    case "uiViewer":
+      return UI_VIEWERS;
+    case "uiToolConsent":
+      return UI_TOOL_CONSENTS;
+    case "mcpFooterStatus":
+      return FOOTER_STATUSES;
+    case "hostConfigDiscovery":
+      return HOST_CONFIG_DISCOVERY_MODES;
+    case "grantType":
+      return OAUTH_GRANT_TYPES;
+    case "clientRegistration":
+      return OAUTH_CLIENT_REGISTRATION_MODES;
+    case "toolExposure":
+      return NATIVE_TOOL_EXPOSURES;
+    default:
+      return undefined;
+  }
+}
+
+function formatChoices(values: readonly unknown[]): string {
+  const formatted = values.map((value) =>
+    typeof value === "string" ? `"${value}"` : String(value),
+  );
+  if (formatted.length <= 1) {
+    return formatted[0] ?? "";
+  }
+  if (formatted.length === 2) {
+    return `${formatted[0] ?? ""} or ${formatted[1] ?? ""}`;
+  }
+  return `${formatted.slice(0, -1).join(", ")}, or ${formatted.at(-1) ?? ""}`;
+}
+
 function pushNumericOrFieldError(
   errors: McpConfigValidationError[],
   target: FieldDiagnosticTarget,
@@ -76,18 +139,26 @@ function pushNumericOrFieldError(
 ): void {
   const { filePath, scope, field, serverName } = target;
   const leaf = field.includes(".") ? (field.split(".").at(-1) ?? field) : field;
-  const requirement = typeof value === "number" ? numericFieldRequirement(leaf) : undefined;
+  const requirement = numericFieldRequirement(leaf);
   const isNumBound = requirement !== undefined;
+  const choices = isNumBound ? undefined : fieldChoices(field);
   const prefix = serverName !== undefined ? `Server "${serverName}" ` : "";
+  let message: string;
+  if (requirement !== undefined) {
+    const got = typeof value === "number" ? String(value) : typeof value;
+    message = `${prefix}field "${field}" must be ${requirement} (got ${got})`;
+  } else if (choices !== undefined) {
+    message = `${prefix}field "${field}" must be ${formatChoices(choices)}`;
+  } else {
+    message = `${prefix}invalid value for "${field}"`;
+  }
   errors.push({
     severity: "error",
     kind: resolveFieldErrorKind(isNumBound, scope),
     filePath,
     ...(serverName !== undefined ? { serverName } : {}),
     field,
-    message: isNumBound
-      ? `${prefix}field "${field}" must be ${requirement} (got ${String(value)})`
-      : `${prefix}invalid value for "${field}"`,
+    message,
   });
 }
 
@@ -96,32 +167,6 @@ function formatTargetLabel(scope: ValidationScope, serverName?: string): string 
     return scope === "oauth" ? `server "${serverName}" oauth` : `server "${serverName}"`;
   }
   return scope === "top" ? "config" : scope;
-}
-
-function maybePushTimeoutBoundError(
-  errors: McpConfigValidationError[],
-  input: {
-    key: string;
-    value: unknown;
-    scope: ValidationScope;
-    filePath: string;
-    qualifiedField: string;
-    serverName?: string;
-  },
-): void {
-  const { key, value, scope, filePath, qualifiedField, serverName } = input;
-  if (key === "timeout" && typeof value === "number" && (!Number.isFinite(value) || value <= 0)) {
-    pushNumericOrFieldError(
-      errors,
-      {
-        filePath,
-        scope: scope === "server" ? "server" : "setting",
-        field: qualifiedField,
-        ...(serverName !== undefined ? { serverName } : {}),
-      },
-      value,
-    );
-  }
 }
 
 function collectUnknownKeys(input: {
@@ -135,19 +180,11 @@ function collectUnknownKeys(input: {
   const { raw, allowed, scope, filePath, errors, serverName } = input;
   const hints = TYPO_HINTS[scope];
   const targetLabel = formatTargetLabel(scope, serverName);
-  for (const [key, value] of Object.entries(raw)) {
+  for (const key of Object.keys(raw)) {
     if (allowed.has(key)) {
       continue;
     }
     const qualifiedField = scope === "oauth" ? `oauth.${key}` : key;
-    maybePushTimeoutBoundError(errors, {
-      key,
-      value,
-      scope,
-      filePath,
-      qualifiedField,
-      ...(serverName !== undefined ? { serverName } : {}),
-    });
     const hint = hints[key];
     errors.push({
       severity: "warning",
@@ -163,22 +200,77 @@ function collectUnknownKeys(input: {
   }
 }
 
-function resolveOAuthFailureTarget(
-  oauth: Record<string, unknown>,
-  field: string,
-): { field: string; value: unknown } {
-  if (
-    field === "privateKeyJwt" &&
-    isConfigObject(oauth.privateKeyJwt) &&
-    "lifetimeSeconds" in oauth.privateKeyJwt &&
-    !isPositiveNumber(oauth.privateKeyJwt.lifetimeSeconds)
-  ) {
-    return {
-      field: "oauth.privateKeyJwt.lifetimeSeconds",
-      value: oauth.privateKeyJwt.lifetimeSeconds,
-    };
+function fieldTypeRequirement(field: string): string {
+  const leaf = field.includes(".") ? (field.split(".").at(-1) ?? field) : field;
+  switch (leaf) {
+    case "privateKey":
+      return "a string or JSON object";
+    case "privateKeyJwt":
+    case "crossAppAccess":
+    case "claims":
+      return "an object";
+    default:
+      return "a string";
   }
-  return { field: `oauth.${field}`, value: oauth[field] };
+}
+
+function diagnoseNestedOAuthObject(input: {
+  rawValue: unknown;
+  fieldName: "privateKeyJwt" | "crossAppAccess";
+  fields: Record<string, (value: unknown) => boolean>;
+  requiredFields: readonly string[];
+  filePath: string;
+  serverName: string;
+  errors: McpConfigValidationError[];
+}): void {
+  const { rawValue, fieldName, fields, requiredFields, filePath, serverName, errors } = input;
+  const fieldPath = `oauth.${fieldName}`;
+  if (!isConfigObject(rawValue)) {
+    errors.push({
+      severity: "error",
+      kind: "invalid_server",
+      filePath,
+      serverName,
+      field: fieldPath,
+      message: `Server "${serverName}" field "${fieldPath}" must be an object`,
+    });
+    return;
+  }
+  for (const [key, check] of Object.entries(fields)) {
+    const nestedPath = `${fieldPath}.${key}`;
+    if (!(key in rawValue)) {
+      if (requiredFields.includes(key)) {
+        errors.push({
+          severity: "error",
+          kind: "invalid_server",
+          filePath,
+          serverName,
+          field: nestedPath,
+          message: `Server "${serverName}" field "${nestedPath}" is required`,
+        });
+      }
+      continue;
+    }
+    if (check(rawValue[key])) {
+      continue;
+    }
+    if (numericFieldRequirement(key) !== undefined) {
+      pushNumericOrFieldError(
+        errors,
+        { filePath, scope: "server", field: nestedPath, serverName },
+        rawValue[key],
+      );
+      continue;
+    }
+    errors.push({
+      severity: "error",
+      kind: "invalid_server",
+      filePath,
+      serverName,
+      field: nestedPath,
+      message: `Server "${serverName}" field "${nestedPath}" must be ${fieldTypeRequirement(key)}`,
+    });
+  }
 }
 
 function diagnoseNestedOAuthFailure(
@@ -193,11 +285,34 @@ function diagnoseNestedOAuthFailure(
       continue;
     }
     reported = true;
-    const target = resolveOAuthFailureTarget(oauth, field);
+    if (field === "privateKeyJwt") {
+      diagnoseNestedOAuthObject({
+        rawValue: oauth[field],
+        fieldName: "privateKeyJwt",
+        fields: privateKeyJwtFields,
+        requiredFields: privateKeyJwtRequiredFields,
+        filePath,
+        serverName,
+        errors,
+      });
+      continue;
+    }
+    if (field === "crossAppAccess") {
+      diagnoseNestedOAuthObject({
+        rawValue: oauth[field],
+        fieldName: "crossAppAccess",
+        fields: crossAppAccessFields,
+        requiredFields: crossAppAccessRequiredFields,
+        filePath,
+        serverName,
+        errors,
+      });
+      continue;
+    }
     pushNumericOrFieldError(
       errors,
-      { filePath, scope: "server", field: target.field, serverName },
-      target.value,
+      { filePath, scope: "server", field: `oauth.${field}`, serverName },
+      oauth[field],
     );
   }
   if (!reported) {
@@ -388,6 +503,51 @@ function validateImportsField(
   return valid;
 }
 
+function hasDynamicConfigValue(value: string): boolean {
+  return value.includes("${") || value.includes("$env:") || value.includes("{env:");
+}
+
+function diagnoseOAuthSemantics(
+  entry: ServerEntry,
+  filePath: string,
+  serverName: string,
+  errors: McpConfigValidationError[],
+): void {
+  if (!isConfigObject(entry.oauth)) {
+    return;
+  }
+  const report = (error: unknown): void => {
+    errors.push({
+      severity: "warning",
+      kind: "invalid_server",
+      filePath,
+      serverName,
+      field: "oauth",
+      message: `Server "${serverName}": ${error instanceof Error ? error.message : String(error)}`,
+    });
+  };
+  try {
+    validateOAuthPrivateKeyJwt(entry.oauth);
+  } catch (error) {
+    report(error);
+  }
+  try {
+    validateOAuthCrossAppAccess(entry.oauth);
+  } catch (error) {
+    report(error);
+  }
+  if (
+    typeof entry.oauth.clientMetadataUrl === "string" &&
+    !hasDynamicConfigValue(entry.oauth.clientMetadataUrl)
+  ) {
+    try {
+      validateOAuthClientMetadataUrl(entry.oauth.clientMetadataUrl);
+    } catch (error) {
+      report(error);
+    }
+  }
+}
+
 export function validateServerEntryWithDiagnostics(input: {
   name: string;
   entry: unknown;
@@ -403,7 +563,7 @@ export function validateServerEntryWithDiagnostics(input: {
       kind: "invalid_server",
       filePath,
       serverName: name,
-      message: error instanceof Error ? error.message : String(error),
+      message: `Server "${name}": ${error instanceof Error ? error.message : String(error)}`,
     });
     return undefined;
   }
@@ -421,6 +581,7 @@ export function validateServerEntryWithDiagnostics(input: {
     diagnoseServerFailure(entry, filePath, name, errors);
     return undefined;
   }
+  diagnoseOAuthSemantics(entry, filePath, name, errors);
   collectUnknownKeys({
     raw: entry,
     allowed: SERVER_KEY_SET,
@@ -468,6 +629,30 @@ function extractValidatedServers(
     }
   }
   return mcpServers;
+}
+
+export function diagnoseEffectiveTransportConflicts(
+  config: McpConfig,
+  filePathForServer: (serverName: string) => string,
+): McpConfigValidationError[] {
+  const errors: McpConfigValidationError[] = [];
+  for (const [serverName, entry] of Object.entries(config.mcpServers)) {
+    const transports = configuredTransportFields(entry);
+    if (transports.length <= 1) {
+      continue;
+    }
+    errors.push({
+      severity: "error",
+      kind: "invalid_server",
+      filePath: filePathForServer(serverName),
+      serverName,
+      field: transports.slice(1).join(","),
+      message: `Server "${serverName}" configures multiple transports (${transports
+        .map((transport) => `"${transport}"`)
+        .join(" and ")}); set only one of "command", "url", or "socket"`,
+    });
+  }
+  return errors;
 }
 
 export function validateConfigWithDiagnostics(

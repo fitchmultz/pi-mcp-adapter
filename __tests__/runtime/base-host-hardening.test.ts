@@ -209,12 +209,11 @@ describe("transport seams", () => {
     ["~\\project", "project"],
     ["./sub", "project/sub"],
     ["", "project"],
-    ["${UNSET_CWD_VAR}", "project"],
+    [undefined, "project"],
   ])("launches local stdio cwd %j relative to the session or home", async (cwd, expected) => {
     const home = await mkdtemp(join(tmpdir(), "local-stdio-"));
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("UNSET_CWD_VAR", undefined);
     const project = join(home, "project");
     const manager = new McpServerManager(project);
     onTestFinished(async () => {
@@ -225,18 +224,40 @@ describe("transport seams", () => {
     const { client } = await manager.connect("local", {
       command: process.execPath,
       args: [join(import.meta.dirname, "fixtures/manager-cwd-server.ts")],
-      cwd,
+      ...(cwd === undefined ? {} : { cwd }),
     });
     expect(await client.callTool({ name: "cwd", arguments: {} })).toMatchObject({
       content: [{ type: "text", text: await realpath(join(homedir(), expected)) }],
     });
   });
 
+  it("diagnoses missing environment variables in an explicit local stdio cwd", async () => {
+    const home = await mkdtemp(join(tmpdir(), "local-stdio-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("UNSET_CWD_VAR", undefined);
+    const project = join(home, "project");
+    await mkdir(project, { recursive: true });
+    const manager = new McpServerManager(project);
+    onTestFinished(async () => {
+      await manager.closeAll();
+      await rm(home, { recursive: true, force: true });
+    });
+    for (const cwd of ["${UNSET_CWD_VAR}", "${UNSET_CWD_VAR}/sub"]) {
+      await expect(
+        manager.connect("missing-cwd", {
+          command: process.execPath,
+          args: [join(import.meta.dirname, "fixtures/manager-cwd-server.ts")],
+          cwd,
+        }),
+      ).rejects.toThrow("Missing environment variable in MCP server cwd: UNSET_CWD_VAR");
+    }
+  });
+
   const remoteCwd = "/remote/workspace";
   it.each([
     [undefined, remoteCwd],
     ["", remoteCwd],
-    ["${UNSET_CWD_VAR}", remoteCwd],
     ["./sub", "./sub"],
     ["~", "~"],
     ["~/project", "~/project"],
@@ -286,6 +307,27 @@ describe("transport seams", () => {
       expect(close).toHaveBeenCalled();
     },
   );
+
+  it("diagnoses missing environment variables in an explicit delegated stdio cwd", async () => {
+    const manager = new McpServerManager(remoteCwd);
+    let delegated = false;
+    manager.setTransportHooks({
+      createStdioTransport: () => {
+        delegated = true;
+        return new InMemoryTransport();
+      },
+    });
+    onTestFinished(() => manager.closeAll());
+    vi.stubEnv("UNSET_CWD_VAR", undefined);
+    await expect(
+      manager.connect("remote-missing-cwd", {
+        command: "remote-only",
+        args: ["--stdio"],
+        cwd: "${UNSET_CWD_VAR}",
+      }),
+    ).rejects.toThrow("Missing environment variable in MCP server cwd: UNSET_CWD_VAR");
+    expect(delegated).toBe(false);
+  });
 
   it("reports a lost legacy POST response before headers as ambiguous without replay", async () => {
     const http = await createAbortHttp("tools/call");
@@ -426,11 +468,18 @@ describe("external OAuth callbacks", () => {
 
   it("shuts down without waiting for a receiver and disposes its late registration once", async () => {
     const registering = Promise.withResolvers<OAuthExternalCallbackRegistration>();
+    const started = Promise.withResolvers<undefined>();
     const dispose = vi.fn<() => void>();
     const runtime = createOAuthRuntime({
-      externalCallback: { register: () => registering.promise },
+      externalCallback: {
+        register: () => {
+          started.resolve(undefined);
+          return registering.promise;
+        },
+      },
     });
     const pending = startAuth("late", "https://example.test/mcp", undefined, { runtime });
+    await started.promise;
     const stopping = shutdownOAuth(runtime);
     await expect(pending).rejects.toThrow("OAuth runtime stopped");
     await stopping;

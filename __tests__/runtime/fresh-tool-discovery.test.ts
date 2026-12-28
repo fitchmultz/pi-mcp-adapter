@@ -19,8 +19,10 @@ import {
 } from "../../metadata-cache.ts";
 import { executeCall } from "../../proxy-call.ts";
 import { catalogAuthHash, verifiedCatalogEntry } from "../../catalog-auth.ts";
+import { McpServerManager } from "../../server-manager.ts";
 import type { McpConfig, ServerCacheEntry, ServerDefinition } from "../../types.ts";
 import { createActivationFixture } from "../fixtures/strict-activation-boundaries.ts";
+import { createLifecycleHost } from "../fixtures/extension-lifecycle.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -259,6 +261,44 @@ it.each([1500.5, Number.MAX_VALUE])(
     expect(state.toolMetadata.get("first")?.[0]?.originalName).toBe("echo");
     expect(state.toolMetadata.get("second")?.[0]?.originalName).toBe("echo");
     expect(state.failureTracker.size).toBe(0);
+  },
+);
+
+it.each(["saved tools", "working directory change"])(
+  "waits for slow discovery before running the prompt: %s",
+  async (reason) => {
+    const fixture = await createActivationFixture();
+    cleanups.push(() => fixture.dispose());
+    const wire = await fixture.wire();
+    const host = await createLifecycleHost();
+    cleanups.push(() => host.dispose());
+    const next = fs.mkdtempSync(`${fixture.directory}/project-`);
+    const runtime = new McpHostRuntime(host.api, {
+      config: { mcpServers: { saved: wire.definition } },
+      transformConfig: (config, ctx) =>
+        ctx.cwd === next
+          ? { mcpServers: { saved: { ...wire.definition, directTools: true } } }
+          : config,
+    });
+    runtime.install();
+    const tool = "mcp__saved__echo";
+    await host.handlers.get("session_start")({}, { cwd: fixture.directory });
+    const context =
+      reason === "saved tools"
+        ? { cwd: fixture.directory, getPendingTools: () => [tool] }
+        : { cwd: next };
+    wire.delay("tools/list");
+    try {
+      const turn = host.handlers
+        .emitBeforeAgentStart(context)
+        .then(() => host.api.getAllTools().map(({ name }) => name));
+      await expect.poll(wire.started).toBe(true);
+      await delay(1100);
+      wire.release();
+      expect(await turn).toContain(tool);
+    } finally {
+      wire.release();
+    }
   },
 );
 
@@ -914,6 +954,46 @@ it("prioritizes cold pins ahead of queued warm eager servers", async () => {
   }
 }, 20_000);
 
+it("notifies once when both attempts to start an eager cold pin fail", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const connect = vi.spyOn(McpServerManager.prototype, "connect");
+  const state = await fixture.initialize({
+    config: {
+      mcpServers: {
+        bad: {
+          command: process.execPath,
+          args: ["-e", "process.exit(1)"],
+          lifecycle: "eager",
+          directTools: ["echo"],
+        },
+      },
+    },
+  });
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(state.failureMessages.has("bad")).toBe(true);
+  expect(fixture.ui.notify.mock.calls.filter(([, level]) => level === "error")).toHaveLength(1);
+});
+
+it("does not immediately retry a cold pin after a typed ENOENT spawn failure", async () => {
+  const connect = vi.spyOn(McpServerManager.prototype, "connect");
+  const host = await session({
+    mcpServers: {
+      bad: {
+        command: "/definitely/not/a/real/exe-ws4-cold-pin",
+        args: [],
+        lifecycle: "eager",
+        directTools: ["echo"],
+      },
+    },
+  });
+  await host.start();
+  expect(connect).toHaveBeenCalledTimes(1);
+  const state = await host.runtime.getToolState();
+  assert.ok(!("content" in state));
+  expect(state.failureMessages.get("bad")).toContain("ENOENT");
+}, 20_000);
+
 it("does not consume a peer revision while initial live discovery is blocked", async () => {
   const host = await createActivationFixture();
   const wire = await host.wire();
@@ -1136,7 +1216,7 @@ it("shares only public tools across OAuth grants at startup and during peer adop
   const pending = sessionState.surfaceCache(config, true)?.servers[name];
   expect(pending?.tools[2]?.name).toBe("shared");
   expect(pending?.instructions).toBeUndefined();
-  expect(pending?.prompts).toEqual([]);
+  expect(pending?.prompts).toBeUndefined();
   expect(pending?.resources).toEqual([]);
   sessionState.ready(state);
   const expectToolsOnly = (tool: string) => {

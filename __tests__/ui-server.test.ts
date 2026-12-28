@@ -600,7 +600,10 @@ describe("UiServer", () => {
         ok: true,
         result: { content: [{ type: "text", text: "tool result" }] },
       });
-      expect(vi.spyOn(manager, "getRequestOptions")).toHaveBeenCalledWith("test-server");
+      expect(vi.spyOn(manager, "getRequestOptions")).toHaveBeenCalledWith(
+        "test-server",
+        expect.any(AbortSignal),
+      );
       expect(vi.spyOn(mockClient, "callTool")).toHaveBeenCalledWith(
         {
           name: "some_tool",
@@ -661,10 +664,8 @@ describe("UiServer", () => {
         result: { content: [{ type: "text", text: "result" }] },
       });
       expect(callTool).toHaveBeenCalledTimes(1);
-      expect(callTool).toHaveBeenCalledWith(
-        { name: "open_ui", arguments: {} },
-        manager.getRequestOptions("test-server"),
-      );
+      expect(callTool.mock.calls[0]?.[0]).toEqual({ name: "open_ui", arguments: {} });
+      expect(callTool.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
       expect(wire.calls.filter((call) => call.method === "tools/call")).toHaveLength(1);
     });
 
@@ -1381,7 +1382,14 @@ describe("UiServer", () => {
 
   describe("POST /proxy/ui/request-display-mode", () => {
     it("changes display mode to fullscreen", async () => {
-      handle = await startUiServer(createServerOptions());
+      handle = await startUiServer(
+        createServerOptions({
+          hostContext: {
+            displayMode: "inline",
+            availableDisplayModes: ["inline", "fullscreen", "pip"],
+          },
+        }),
+      );
 
       const res = await request(`http://localhost:${handle.port}/proxy/ui/request-display-mode`, {
         method: "POST",
@@ -1396,7 +1404,14 @@ describe("UiServer", () => {
     });
 
     it("changes display mode to pip", async () => {
-      handle = await startUiServer(createServerOptions());
+      handle = await startUiServer(
+        createServerOptions({
+          hostContext: {
+            displayMode: "inline",
+            availableDisplayModes: ["inline", "fullscreen", "pip"],
+          },
+        }),
+      );
 
       const res = await request(`http://localhost:${handle.port}/proxy/ui/request-display-mode`, {
         method: "POST",

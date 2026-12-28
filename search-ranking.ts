@@ -355,6 +355,8 @@ function inferServerPrefix(
   name: string,
   globalPrefix: ToolPrefix | undefined,
 ): InferredServerPrefix | undefined {
+  // Resolve the prefix before checking availability. Otherwise a disabled
+  // server's name becomes an unscoped query during the OR fallback.
   return Object.entries(state.config.mcpServers)
     .flatMap(([candidateServer, definition]) =>
       candidatePrefixHeads(candidateServer, definition, globalPrefix).map((prefixHead) => ({

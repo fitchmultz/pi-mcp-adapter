@@ -235,6 +235,51 @@ describe("MCP tool result renderer", () => {
     });
   });
 
+  it("ignores one trailing newline without showing a false ellipsis", () => {
+    const display = formatMcpToolResultLines(
+      result([{ type: "text", text: "one\ntwo\nthree\n" }]),
+      false,
+    );
+
+    expect(display).toEqual({
+      lines: ["one", "two", "three"],
+      truncated: false,
+    });
+  });
+
+  it("shows the empty-result placeholder for whitespace-only text", () => {
+    const display = formatMcpToolResultLines(
+      result([{ type: "text", text: "   \n\t  \n" }]),
+      false,
+    );
+
+    expect(display).toEqual({ lines: ["(empty result)"], truncated: false });
+  });
+
+  it("preserves indentation, tabs and newlines while stripping terminal escapes", () => {
+    const display = formatMcpToolResultLines(
+      result([{ type: "text", text: "  indented\n\tTAB\x1b[31mred\x1b[0m\nnext" }]),
+      false,
+    );
+
+    expect(display).toEqual({
+      lines: ["  indented", "\tTABred", "next"],
+      truncated: false,
+    });
+  });
+
+  it("keeps leading blank lines when later lines contain visible content", () => {
+    const display = formatMcpToolResultLines(
+      result([{ type: "text", text: "\n\n\nvisible" }]),
+      false,
+    );
+
+    expect(display).toEqual({
+      lines: ["", "", "", "…"],
+      truncated: true,
+    });
+  });
+
   it("shows full text when expanded", () => {
     const display = formatMcpToolResultLines(
       result([{ type: "text", text: "one\ntwo\nthree\nfour" }]),
@@ -257,6 +302,28 @@ describe("MCP tool result renderer", () => {
     );
 
     expect(display.lines).toEqual(["before", "[image: image/png]"]);
+  });
+
+  it("sanitizes image MIME labels and result identity", () => {
+    const display = formatMcpToolResultLines(
+      result([
+        {
+          type: "image",
+          mimeType: "image/\x1b[31mpng",
+          data: "abc",
+        },
+      ]),
+      true,
+    );
+
+    expect(display.lines).toEqual(["[image: image/png]"]);
+    expect(
+      formatMcpToolResultIdentity({
+        mode: "call",
+        server: "\x1b[31mfigma\nteam",
+        tool: "get_nodes\tlist\x1b[0m",
+      }),
+    ).toBe("MCP figma team/get_nodes list");
   });
 
   it("uses an empty-result placeholder when content is empty", () => {

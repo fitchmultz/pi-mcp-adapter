@@ -20,33 +20,43 @@ interface PanelCredentialStatus {
   failureMessage: string | null;
 }
 
-function eligiblePanelCredentialUrl(
+interface PanelCredentialUrl {
+  url: string | undefined;
+  failureMessage?: string;
+}
+
+function resolvePanelCredentialUrl(
   definition: McpConfig["mcpServers"][string] | undefined,
-): string | null | undefined {
+): PanelCredentialUrl {
   let serverUrl: string | undefined;
   try {
     serverUrl = definition ? resolveServerUrl(definition) : undefined;
-  } catch {
-    return null;
+  } catch (error) {
+    return {
+      url: undefined,
+      failureMessage: error instanceof Error ? error.message : String(error),
+    };
   }
   const interactiveOAuth =
     definition?.auth === "oauth" &&
     definition.oauth !== false &&
     !isNonInteractiveOAuth(definition.oauth);
-  return interactiveOAuth && serverUrl !== undefined && serverUrl.length > 0
-    ? serverUrl
-    : undefined;
+  return {
+    url:
+      interactiveOAuth && serverUrl !== undefined && serverUrl.length > 0 ? serverUrl : undefined,
+  };
 }
 
 async function inspectPanelCredential(
   serverName: string,
   definition: McpConfig["mcpServers"][string] | undefined,
 ): Promise<OAuthCredentialStatus | undefined> {
-  const serverUrl = isServerDisabled(definition)
-    ? undefined
-    : eligiblePanelCredentialUrl(definition);
-  return typeof serverUrl === "string"
-    ? await inspectAuthForUrl({ serverName, serverUrl })
+  if (isServerDisabled(definition)) {
+    return undefined;
+  }
+  const resolution = resolvePanelCredentialUrl(definition);
+  return typeof resolution.url === "string"
+    ? await inspectAuthForUrl({ serverName, serverUrl: resolution.url })
     : undefined;
 }
 
@@ -70,11 +80,11 @@ function panelCredentialStatus(
   definition: McpConfig["mcpServers"][string] | undefined,
   credentialStatuses: ReadonlyMap<string, OAuthCredentialStatus>,
 ): PanelCredentialStatus | undefined {
-  const serverUrl = eligiblePanelCredentialUrl(definition);
-  if (serverUrl === null) {
-    return { status: "failed", failureMessage: getFailureMessage(state, serverName) };
+  const resolution = resolvePanelCredentialUrl(definition);
+  if (resolution.failureMessage !== undefined) {
+    return { status: "failed", failureMessage: resolution.failureMessage };
   }
-  const authStatus = serverUrl === undefined ? undefined : credentialStatuses.get(serverName);
+  const authStatus = resolution.url === undefined ? undefined : credentialStatuses.get(serverName);
   if (!authStatus) {
     return undefined;
   }
@@ -117,6 +127,7 @@ export async function buildMcpPanelCallbacks(
         ctx,
         signal: state.owner.signal,
         runtime: state.oauthRuntime,
+        state,
       });
       await refreshCredential(serverName);
       return result;
@@ -153,9 +164,7 @@ export async function buildMcpPanelCallbacks(
         : panelCredentialStatus(state, serverName, definition, credentialStatuses);
       return credentials?.failureMessage ?? getFailureMessage(state, serverName);
     },
-    refreshCacheAfterReconnect: (serverName: string) => {
-      const freshCache = loadLiveMetadataCache(state);
-      return freshCache?.servers[serverName] ?? null;
-    },
+    refreshCacheAfterReconnect: (serverName) =>
+      loadLiveMetadataCache(state)?.servers[serverName] ?? null,
   };
 }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { loadMcpConfig } from "../../config.ts";
 import { McpServerManager } from "../../server-manager.ts";
@@ -362,4 +362,92 @@ describe("McpServerManager StreamableHTTP transport", () => {
       }
     },
   );
+
+  it("observes live trace disable and redirection for an existing transport", async () => {
+    const server = http.createServer(
+      handler(async (req, res) => {
+        if (req.method !== "POST") {
+          res.writeHead(405).end();
+          return;
+        }
+        const message = await readRequest(req);
+        if (message.method === "notifications/initialized") {
+          res.writeHead(202).end();
+          return;
+        }
+        if (message.method === "server/discover") {
+          res.writeHead(200, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: message.id,
+              error: { code: -32601, message: "Method not found" },
+            }),
+          );
+          return;
+        }
+        let result: unknown = { content: [{ type: "text", text: "ok" }] };
+        if (message.method === "initialize") {
+          result = {
+            protocolVersion: "2025-11-25",
+            capabilities: { tools: {} },
+            serverInfo: { name: "traced", version: "1" },
+          };
+        } else if (message.method === "tools/list") {
+          result = { tools: [] };
+        }
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+      }),
+    );
+    servers.push(server);
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address !== null && typeof address !== "string");
+    const directory = await mkdtemp(join(tmpdir(), "pi-mcp-trace-live-"));
+    temporaryDirectories.push(directory);
+    const firstTrace = join(directory, "first.jsonl");
+    const secondTrace = join(directory, "second.jsonl");
+    const manager = new McpServerManager(directory);
+    manager.setTraceConfig({ enabled: true, file: firstTrace });
+    try {
+      const connection = await manager.connect("traced", {
+        url: `http://127.0.0.1:${address.port}/mcp`,
+        auth: false,
+      });
+      await connection.client.callTool({ name: "echo", arguments: {} });
+      await vi.waitFor(async () => {
+        const events = (await readFile(firstTrace, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => traceSchema.parse(JSON.parse(line)));
+        const callIndex = events.findIndex(
+          (event) => event.direction === "outbound" && event.method === "tools/call",
+        );
+        expect(callIndex).toBeGreaterThanOrEqual(0);
+        expect(events.slice(callIndex + 1).some((event) => event.direction === "inbound")).toBe(
+          true,
+        );
+      });
+      const initial = await readFile(firstTrace, "utf8");
+
+      manager.setTraceConfig(undefined);
+      await connection.client.callTool({ name: "echo", arguments: {} });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
+      expect(await readFile(firstTrace, "utf8")).toBe(initial);
+
+      manager.setTraceConfig({ enabled: true, file: secondTrace });
+      await connection.client.callTool({ name: "echo", arguments: {} });
+      await vi.waitFor(async () => {
+        expect(await readFile(secondTrace, "utf8")).toContain('"method":"tools/call"');
+      });
+      expect(await readFile(firstTrace, "utf8")).toBe(initial);
+    } finally {
+      await manager.closeAll();
+    }
+  });
 });

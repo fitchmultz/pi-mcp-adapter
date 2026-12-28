@@ -42,10 +42,15 @@ interface HttpTestHarness {
   methods: string[];
   mode: "modern" | "legacy";
   toolNames: string[];
+  resourceNames: string[];
+  templateNames: string[];
+  promptNames: string[];
   failResourcesList: boolean;
   capabilities: z.infer<typeof ServerCapabilitiesSchema>;
   subscriptionCount: () => number;
   notifyToolsListChanged: () => void;
+  notifyResourcesListChanged: () => void;
+  notifyPromptsListChanged: () => void;
   dropSubscriptionAbruptly: () => void;
   closeSubscriptionGracefully: () => void;
   close: () => Promise<void>;
@@ -54,6 +59,7 @@ interface HttpTestHarness {
 async function createHttpHarness(options?: {
   capabilities?: z.infer<typeof ServerCapabilitiesSchema>;
   failResourcesList?: boolean;
+  failFirstListen?: boolean;
   dropFirstListenImmediately?: boolean;
   toolsListDelayMs?: number;
   onList?: (send: () => void) => void;
@@ -63,7 +69,11 @@ async function createHttpHarness(options?: {
   const methods: string[] = [];
   let mode: "modern" | "legacy" = "modern";
   let toolNames = ["initial_tool"];
+  let resourceNames: string[] = [];
+  let templateNames: string[] = [];
+  let promptNames: string[] = [];
   let failResourcesList = options?.failResourcesList === true;
+  let failRemainingListen = options?.failFirstListen === true ? 1 : 0;
   const dropFirstListenImmediately = options?.dropFirstListenImmediately === true;
   const toolsListDelayMs = options?.toolsListDelayMs ?? 0;
   const sendList =
@@ -107,9 +117,20 @@ async function createHttpHarness(options?: {
           })),
         };
       case "resources/list":
-        return { ...complete, resources: [] };
+        return {
+          ...complete,
+          resources: resourceNames.map((name) => ({ name, uri: `docs://${name}` })),
+        };
+      case "resources/templates/list":
+        return {
+          ...complete,
+          resourceTemplates: templateNames.map((name) => ({
+            name,
+            uriTemplate: `docs://${name}/{id}`,
+          })),
+        };
       case "prompts/list":
-        return { ...complete, prompts: [] };
+        return { ...complete, prompts: promptNames.map((name) => ({ name })) };
       default:
         return {
           ...(mode === "modern" ? { resultType: "complete" } : {}),
@@ -160,6 +181,11 @@ async function createHttpHarness(options?: {
     if (body.method === "subscriptions/listen") {
       const sub = SubscriptionsListenRequestSchema.parse(body);
       subscriptions++;
+      if (failRemainingListen > 0) {
+        failRemainingListen--;
+        response.writeHead(503).end();
+        return;
+      }
       activeStream = response;
       activeSubId = body.id;
       response.writeHead(200, { "content-type": "text/event-stream" });
@@ -225,6 +251,16 @@ async function createHttpHarness(options?: {
   });
 
   const origin = await server.listen();
+  const notifyCatalog = (method: string) => {
+    assert.ok(activeStream && activeSubId !== undefined, "Expected active subscription stream");
+    activeStream.write(
+      `event: message\ndata: ${JSON.stringify({
+        jsonrpc: "2.0",
+        method,
+        params: { _meta: { [SUBSCRIPTION_ID_META_KEY]: activeSubId } },
+      })}\n\n`,
+    );
+  };
   return {
     url: `${origin}/mcp`,
     methods,
@@ -241,6 +277,24 @@ async function createHttpHarness(options?: {
     set toolNames(next) {
       toolNames = next;
     },
+    get resourceNames() {
+      return resourceNames;
+    },
+    set resourceNames(next) {
+      resourceNames = next;
+    },
+    get templateNames() {
+      return templateNames;
+    },
+    set templateNames(next) {
+      templateNames = next;
+    },
+    get promptNames() {
+      return promptNames;
+    },
+    set promptNames(next) {
+      promptNames = next;
+    },
     get failResourcesList() {
       return failResourcesList;
     },
@@ -249,16 +303,9 @@ async function createHttpHarness(options?: {
     },
     capabilities,
     subscriptionCount: () => subscriptions,
-    notifyToolsListChanged: () => {
-      assert.ok(activeStream && activeSubId !== undefined, "Expected active subscription stream");
-      activeStream.write(
-        `event: message\ndata: ${JSON.stringify({
-          jsonrpc: "2.0",
-          method: "notifications/tools/list_changed",
-          params: { _meta: { [SUBSCRIPTION_ID_META_KEY]: activeSubId } },
-        })}\n\n`,
-      );
-    },
+    notifyToolsListChanged: () => notifyCatalog("notifications/tools/list_changed"),
+    notifyResourcesListChanged: () => notifyCatalog("notifications/resources/list_changed"),
+    notifyPromptsListChanged: () => notifyCatalog("notifications/prompts/list_changed"),
     dropSubscriptionAbruptly: () => {
       assert.ok(activeStream, "Expected active subscription stream");
       const current = activeStream;
@@ -494,6 +541,87 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
     await expect.poll(() => connection.tools[0]?.name).toBe("missed");
     expect(harness.subscriptionCount()).toBe(2);
     expect(manager.getConnection("demo")).toBe(connection);
+  });
+
+  it("retries a refused initial modern subscription with bounded relisten", async () => {
+    const harness = await createHttpHarness({
+      failFirstListen: true,
+      capabilities: { tools: { listChanged: true } },
+    });
+    cleanups.push(harness.close);
+    const manager = new McpServerManager();
+    cleanups.push(() => manager.closeAll());
+    const connection = await manager.connect("demo", { url: harness.url, auth: false });
+    expect(connection.status).toBe("connected");
+    expect(harness.subscriptionCount()).toBe(1);
+    await expect.poll(harness.subscriptionCount, { timeout: 2_500 }).toBe(2);
+    harness.toolNames = ["after_relisten"];
+    harness.notifyToolsListChanged();
+    await expect.poll(() => connection.tools.map((tool) => tool.name)).toEqual(["after_relisten"]);
+  });
+
+  it("invalidates and refreshes resources, templates, and prompts after a subscription drop", async () => {
+    const harness = await createHttpHarness({
+      capabilities: {
+        tools: { listChanged: true },
+        resources: { listChanged: true },
+        prompts: { listChanged: true },
+      },
+    });
+    cleanups.push(harness.close);
+    const manager = new McpServerManager();
+    cleanups.push(() => manager.closeAll());
+    const connection = await manager.connect("demo", { url: harness.url, auth: false });
+    await expect.poll(harness.subscriptionCount).toBe(1);
+    harness.toolNames = ["tool_v2"];
+    harness.resourceNames = ["resource_v2"];
+    harness.templateNames = ["template_v2"];
+    harness.promptNames = ["prompt_v2"];
+    harness.dropSubscriptionAbruptly();
+    await expect.poll(harness.subscriptionCount, { timeout: 2_500 }).toBe(2);
+    await expect.poll(() => connection.tools.map((tool) => tool.name)).toEqual(["tool_v2"]);
+    await expect
+      .poll(() => connection.resources.map((resource) => resource.name))
+      .toEqual(["resource_v2"]);
+    await expect
+      .poll(() => connection.resourceTemplates?.map((template) => template.name))
+      .toEqual(["template_v2"]);
+    await expect.poll(() => connection.prompts.map((prompt) => prompt.name)).toEqual(["prompt_v2"]);
+    expect(connection.resourceTemplatesStale).toBe(false);
+    expect(connection.promptsInvalidated).toBe(false);
+  });
+
+  it("applies the configured timeout to notification-driven catalog refreshes", async () => {
+    let listCalls = 0;
+    const harness = await createHttpHarness({
+      capabilities: { tools: { listChanged: true } },
+      onList: (send) => {
+        listCalls++;
+        if (listCalls === 1) {
+          send();
+        }
+      },
+    });
+    cleanups.push(harness.close);
+    const manager = new McpServerManager();
+    cleanups.push(() => manager.closeAll());
+    manager.setDefaultRequestTimeoutMs(150);
+    const debugSpy = vi.spyOn(logger, "debug");
+    await manager.connect("demo", { url: harness.url, auth: false });
+    await expect.poll(harness.subscriptionCount).toBe(1);
+    harness.notifyToolsListChanged();
+    await expect.poll(() => listCalls, { timeout: 2_000 }).toBe(2);
+    await expect
+      .poll(
+        () =>
+          debugSpy.mock.calls.some(
+            ([message]) =>
+              typeof message === "string" &&
+              message.includes("tools/list_changed refresh failed for demo"),
+          ),
+        { timeout: 2_000 },
+      )
+      .toBe(true);
   });
 
   it.each([

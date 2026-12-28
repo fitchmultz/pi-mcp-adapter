@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   existsSync,
+  lstatSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -12,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { z } from "zod";
+import stripJsonComments from "strip-json-comments";
 
 type CliMain = (
   argv: string[],
@@ -340,28 +342,71 @@ describe("cli init helper", () => {
       input: "an array document",
       document: "[]",
       argv: ["init", "--discover-host-configs"],
-      path: [],
+      message: "expected an object",
+      cannotRead: false,
+    },
+    {
+      input: "malformed JSON",
+      document: '{"imports":',
+      argv: ["init"],
+      message: "",
+      cannotRead: true,
     },
     {
       input: "a string settings container",
       document: '{"settings":"on"}',
       argv: ["init", "--discover-host-configs"],
-      path: ["settings"],
+      message: "settings must be an object",
+      cannotRead: false,
     },
     {
       input: "an array settings container when only imports change",
       document: '{"settings":["on"]}',
       argv: ["init"],
-      path: ["settings"],
+      message: "settings must be an object",
+      cannotRead: false,
     },
-  ])("rejects $input before writing the Pi config", async ({ document, argv, path }) => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-malformed-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-malformed-project-"));
+  ])(
+    "rejects $input before writing the Pi config",
+    async ({ document, argv, message, cannotRead }) => {
+      const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-malformed-home-"));
+      const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-malformed-project-"));
+      process.env.HOME = home;
+      process.chdir(project);
+      writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
+      const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
+      mkdirSync(dirname(piConfigPath), { recursive: true });
+      writeFileSync(piConfigPath, document, "utf-8");
+
+      const logs: string[] = [];
+      const errors: string[] = [];
+      const main = await loadMain();
+      const expected = cannotRead
+        ? `Cannot read MCP config at ${piConfigPath}:`
+        : `Invalid MCP config at ${piConfigPath}: ${message}`;
+      await expect(
+        main(
+          argv,
+          (line) => logs.push(line),
+          (line) => errors.push(line),
+        ),
+      ).rejects.toThrow(expected);
+
+      expect(readFileSync(piConfigPath, "utf-8")).toBe(document);
+      expect(logs).toEqual([]);
+      expect(errors).toEqual([]);
+    },
+  );
+
+  it("refuses to replace a non-array imports value when adding host imports", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-imports-home-"));
+    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-imports-project-"));
     process.env.HOME = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
     const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
     mkdirSync(dirname(piConfigPath), { recursive: true });
+    const document = '{"imports":"vscode"}\n';
     writeFileSync(piConfigPath, document, "utf-8");
 
     const logs: string[] = [];
@@ -369,15 +414,177 @@ describe("cli init helper", () => {
     const main = await loadMain();
     await expect(
       main(
-        argv,
+        ["init"],
         (line) => logs.push(line),
         (line) => errors.push(line),
       ),
-    ).rejects.toMatchObject({ name: "ZodError", issues: [{ code: "invalid_type", path }] });
-
+    ).rejects.toThrow(
+      `Cannot add host imports to MCP config at ${piConfigPath}: existing imports is not an array`,
+    );
     expect(readFileSync(piConfigPath, "utf-8")).toBe(document);
-    expect(logs).toEqual([]);
+  });
+
+  it.each(["--dryrun", "junk"])(
+    "rejects unknown init argument %s before writing config",
+    async (argument) => {
+      const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-typo-home-"));
+      const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-typo-project-"));
+      process.env.HOME = home;
+      process.chdir(project);
+      writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
+      const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
+
+      const logs: string[] = [];
+      const errors: string[] = [];
+      const main = await loadMain();
+      const exitCode = await main(
+        ["init", argument],
+        (line) => logs.push(line),
+        (line) => errors.push(line),
+      );
+
+      expect(exitCode).toBe(1);
+      expect(errors).toEqual([`Unknown init option: ${argument}`]);
+      expect(logs).toEqual([]);
+      expect(existsSync(piConfigPath)).toBe(false);
+    },
+  );
+
+  it("retains supported and unsupported existing imports entries when appending", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-imports-home-"));
+    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-imports-project-"));
+    process.env.HOME = home;
+    process.chdir(project);
+    writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
+    const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(dirname(piConfigPath), { recursive: true });
+    writeFileSync(piConfigPath, '{"imports":["vscode",1]}\n', "utf-8");
+
+    const logs: string[] = [];
+    const errors: string[] = [];
+    const main = await loadMain();
+    const exitCode = await main(
+      ["init"],
+      (line) => logs.push(line),
+      (line) => errors.push(line),
+    );
+
+    expect(exitCode).toBe(0);
     expect(errors).toEqual([]);
+    const parsed: unknown = JSON.parse(readFileSync(piConfigPath, "utf-8"));
+    expect(parsed).toEqual({ imports: ["vscode", 1, "cursor"] });
+  });
+
+  it("preserves JSONC comments and trailing commas when updating existing Pi config", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-jsonc-edit-home-"));
+    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-jsonc-edit-project-"));
+    process.env.HOME = home;
+    process.chdir(project);
+    writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
+    const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(dirname(piConfigPath), { recursive: true });
+    const document = `{
+  // Existing config stays editable by humans.
+  "imports": [
+    "vscode", // keep existing import
+  ],
+  "settings": {
+    "toolPrefix": "short", // keep setting
+    "hostConfigDiscovery": "off",
+  },
+  "custom": 1,
+}
+`;
+    writeFileSync(piConfigPath, document, "utf-8");
+
+    const logs: string[] = [];
+    const errors: string[] = [];
+    const main = await loadMain();
+    const exitCode = await main(
+      ["init", "--discover-host-configs"],
+      (line) => logs.push(line),
+      (line) => errors.push(line),
+    );
+
+    expect(exitCode).toBe(0);
+    expect(errors).toEqual([]);
+    const updated = readFileSync(piConfigPath, "utf-8");
+    expect(updated).toContain("// Existing config stays editable by humans.");
+    expect(updated).toContain("// keep existing import");
+    expect(updated).toContain("// keep setting");
+    expect(updated).toContain('"custom": 1,');
+    const parsed: unknown = JSON.parse(stripJsonComments(updated, { trailingCommas: true }));
+    expect(parsed).toEqual({
+      imports: ["vscode", "cursor"],
+      settings: { toolPrefix: "short", hostConfigDiscovery: "on" },
+      custom: 1,
+    });
+  });
+
+  it("leaves an already current JSONC Pi config byte-for-byte untouched", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-noop-home-"));
+    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-noop-project-"));
+    process.env.HOME = home;
+    process.chdir(project);
+    writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
+    const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(dirname(piConfigPath), { recursive: true });
+    const document = `{
+  // Keep exact spacing and comments.
+  "imports_note": "unrelated", "imports": ["cursor",],
+  "settings": {"hostConfigDiscovery": "on",},
+}
+`;
+    writeFileSync(piConfigPath, document, "utf-8");
+
+    const logs: string[] = [];
+    const errors: string[] = [];
+    const main = await loadMain();
+    const exitCode = await main(
+      ["init", "--discover-host-configs"],
+      (line) => logs.push(line),
+      (line) => errors.push(line),
+    );
+
+    expect(exitCode).toBe(0);
+    expect(errors).toEqual([]);
+    expect(logs.join("\n")).toContain("No Pi config changes needed.");
+    expect(readFileSync(piConfigPath, "utf-8")).toBe(document);
+  });
+
+  it("updates a symlinked Pi config target without replacing the symlink", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-symlink-home-"));
+    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-symlink-project-"));
+    const targetDir = mkdtempSync(join(tmpdir(), "pi-mcp-cli-symlink-target-"));
+    process.env.HOME = home;
+    process.chdir(project);
+    writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
+    const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(dirname(piConfigPath), { recursive: true });
+    const targetPath = join(targetDir, "mcp.json");
+    writeJson(targetPath, { mcpServers: {} });
+    symlinkSync(targetPath, piConfigPath);
+
+    const logs: string[] = [];
+    const errors: string[] = [];
+    const main = await loadMain();
+    const exitCode = await main(
+      ["init", "--discover-host-configs"],
+      (line) => logs.push(line),
+      (line) => errors.push(line),
+    );
+
+    expect(exitCode).toBe(0);
+    expect(errors).toEqual([]);
+    expect(lstatSync(piConfigPath).isSymbolicLink()).toBe(true);
+    const targetConfig = z
+      .object({
+        imports: z.array(z.string()),
+        settings: z.object({ hostConfigDiscovery: z.string() }),
+      })
+      .parse(JSON.parse(readFileSync(targetPath, "utf-8")));
+    expect(targetConfig.imports).toContain("cursor");
+    expect(targetConfig.settings.hostConfigDiscovery).toBe("on");
   });
 
   it("writes detected host imports to PI_CODING_AGENT_DIR when set", async () => {

@@ -136,13 +136,16 @@ class ConnectionAuthRecovery {
     }
     emitProxyUpdate(this.onUpdate, `Connecting to ${serverName}…`, { server: serverName });
     state.ui?.setStatus("mcp", formatMcpStatus(state.config, `connecting to ${serverName}...`));
-    await state.manager.reconnect(serverName, definition, current, recoverySignal);
-    state.owner.throwIfInactive();
-    if (await lazyConnect(state, serverName, recoverySignal)) {
+    try {
+      await state.manager.reconnect(serverName, definition, current, recoverySignal);
+      state.owner.throwIfInactive();
+      if (await lazyConnect(state, serverName, recoverySignal)) {
+        return state.manager.getConnection(serverName);
+      }
+      return;
+    } finally {
       updateStatusBar(state);
-      return state.manager.getConnection(serverName);
     }
-    return;
   }
 }
 function saveConnectedMetadata(
@@ -323,7 +326,6 @@ export async function executeConnect(
     if (state.owner.isActive() && !isAbortError(error, ownedSignal)) {
       recordFailure(state, serverName, message);
     }
-    updateStatusBar(state);
     return {
       content: [
         { type: "text" as const, text: `Failed to connect to "${serverName}": ${message}` },
@@ -335,6 +337,8 @@ export async function executeConnect(
         message,
       },
     };
+  } finally {
+    updateStatusBar(state);
   }
 }
 

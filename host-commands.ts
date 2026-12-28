@@ -203,15 +203,16 @@ export class McpHostCommands {
       return;
     }
     const trimmed = args.trim();
-    const parts = trimmed.length === 0 ? [] : trimmed.split(/\s+/);
-    const subcommand = parts[0] ?? "";
+    const separator = trimmed.search(/\s/);
+    const subcommand = separator === -1 ? trimmed : trimmed.slice(0, separator);
+    const remainder = separator === -1 ? "" : trimmed.slice(separator).trim();
     const command: Command = {
       state,
       ctx,
       original,
       owner: state.owner,
-      target: parts[1],
-      rest: parts.slice(1).join(" "),
+      target: remainder.length > 0 ? remainder : undefined,
+      rest: remainder,
     };
     switch (subcommand) {
       case "":
@@ -292,7 +293,6 @@ export class McpHostCommands {
       pi: this.pi,
       ctx,
       configOverridePath: this.host.configPath,
-      mode: "setup",
     });
     if (result.configChanged || this.host.consumePendingSkillReload?.() === true) {
       owner?.throwIfInactive();
@@ -336,19 +336,19 @@ export class McpHostCommands {
     disabled: boolean,
   ): Promise<void> {
     const subcommand = disabled ? "disable" : "enable";
-    if (!ctx.isProjectTrusted()) {
-      this.notify(
-        ctx,
-        "Project MCP changes are unavailable until this project is trusted.",
-        "warning",
-      );
-      return;
-    }
     if (this.host.programmaticConfig) {
       this.notify(
         ctx,
         `/mcp ${subcommand} is unavailable when config is supplied by createMcpAdapter().`,
         "info",
+      );
+      return;
+    }
+    if (!ctx.isProjectTrusted()) {
+      this.notify(
+        ctx,
+        "Project MCP changes are unavailable until this project is trusted.",
+        "warning",
       );
       return;
     }
@@ -522,6 +522,7 @@ export class McpHostCommands {
       ctx,
       signal: ctx.signal,
       runtime: state.oauthRuntime,
+      state,
     });
     if (result.ok) {
       state.owner.throwIfInactive();

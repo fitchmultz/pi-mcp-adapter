@@ -18,11 +18,13 @@ import {
   isServerDisabled,
   isServerToolAllowed,
   resolveToolPrefix,
+  type McpConfig,
   type ToolMetadata,
   type McpTool,
 } from "./types.ts";
 import { isUiJsonObject } from "./ui-json.ts";
 import { sendJson } from "./ui-http.ts";
+import { combineAbortSignals } from "./runtime-owner.ts";
 
 type UiToolCall = Pick<CallToolRequest["params"], "name"> & {
   arguments: NonNullable<CallToolRequest["params"]["arguments"]>;
@@ -31,14 +33,27 @@ type UiToolCall = Pick<CallToolRequest["params"], "name"> & {
 /** App-originated tool calls retain consent, visibility, approval and native recovery. */
 export class UiToolProxy {
   private readonly options: UiServerOptions;
+  private readonly sessionSignal: AbortSignal;
 
-  constructor(options: UiServerOptions) {
+  constructor(options: UiServerOptions, sessionSignal: AbortSignal) {
     this.options = options;
+    this.sessionSignal = sessionSignal;
+  }
+
+  private get config(): McpConfig | undefined {
+    return this.options.state?.config ?? this.options.config;
+  }
+
+  private get signal(): AbortSignal {
+    return (
+      combineAbortSignals(this.options.state?.owner.signal, this.sessionSignal) ??
+      this.sessionSignal
+    );
   }
 
   async call(params: unknown, res: ServerResponse, isOpen: () => boolean): Promise<void> {
     const options = this.options;
-    const consentPolicy = resolveUiToolConsent(options.config, options.serverName);
+    const consentPolicy = resolveUiToolConsent(this.config, options.serverName);
     options.consentManager.ensureApproved(options.serverName, consentPolicy);
     const args = parseToolCall(params);
     if (!args) {
@@ -54,16 +69,34 @@ export class UiToolProxy {
       sendJson(res, 403, { ok: false, error: `MCP tool "${args.name}" is not callable by apps` });
       return;
     }
-    const approval = await this.approve(meta, args.arguments);
-    if (!approval.ok) {
-      this.sendApprovalFailure(res, args.name, approval.reason);
-      return;
+    const { manager, serverName } = options;
+    let activeConnection: ServerConnection | undefined = connection;
+    const releaseActive = (): void => {
+      if (activeConnection !== undefined) {
+        manager.decrementInFlight(activeConnection);
+        manager.touch(serverName);
+        activeConnection = undefined;
+      }
+    };
+    manager.touch(serverName);
+    manager.incrementInFlight(connection);
+    try {
+      const approval = await this.approve(meta, args.arguments);
+      if (!isOpen() || manager.getConnection(serverName) !== connection) {
+        sendJson(res, 410, {
+          ok: false,
+          error: "UI session or connection changed during approval",
+        });
+        return;
+      }
+      if (!approval.ok) {
+        this.sendApprovalFailure(res, args.name, approval.reason);
+        return;
+      }
+      await this.execute(connection, args, res, releaseActive);
+    } finally {
+      releaseActive();
     }
-    if (!isOpen() || options.manager.getConnection(options.serverName) !== connection) {
-      sendJson(res, 410, { ok: false, error: "UI session or connection changed during approval" });
-      return;
-    }
-    await this.execute(connection, args, res);
   }
 
   private connection(res: ServerResponse): ServerConnection | undefined {
@@ -74,7 +107,7 @@ export class UiToolProxy {
       return undefined;
     }
     if (
-      isServerDisabled(options.config?.mcpServers[options.serverName]) ||
+      isServerDisabled(this.config?.mcpServers[options.serverName]) ||
       isServerDisabled(connection.definition)
     ) {
       sendJson(res, 503, { ok: false, error: `Server "${options.serverName}" is disabled` });
@@ -85,14 +118,15 @@ export class UiToolProxy {
 
   private toolMeta(connection: ServerConnection, name: string): ToolMetadata | undefined {
     const options = this.options;
-    const definition = options.config?.mcpServers[options.serverName] ?? connection.definition;
+    const config = this.config;
+    const definition = config?.mcpServers[options.serverName] ?? connection.definition;
     const tool = connection.tools.find((entry) => entry.name === name);
     if (
       !tool ||
       !isServerToolAllowed(
         name,
         options.serverName,
-        resolveToolPrefix(definition, options.config?.settings?.toolPrefix),
+        resolveToolPrefix(definition, config?.settings?.toolPrefix),
         definition,
       )
     ) {
@@ -115,10 +149,11 @@ export class UiToolProxy {
         serverName: options.serverName,
         toolMeta: meta,
         args,
-        signal: options.state.owner.signal,
+        signal: this.signal,
       });
     }
-    if (options.config && isToolCallApprovalRequired(options.config, options.serverName, meta)) {
+    const config = this.config;
+    if (config && isToolCallApprovalRequired(config, options.serverName, meta)) {
       return { ok: false, reason: "approval_required_headless" };
     }
     return { ok: true };
@@ -127,13 +162,18 @@ export class UiToolProxy {
   private sendApprovalFailure(
     res: ServerResponse,
     name: string,
-    reason: "denied" | "approval_required_headless",
+    reason: "denied" | "dismissed" | "approval_required_headless",
   ): void {
     const server = this.options.serverName;
-    const denied = reason === "denied";
-    const message = denied
-      ? `The user declined approval to run MCP tool "${name}" on server "${server}".`
-      : `MCP tool "${name}" on server "${server}" is approval-gated and requires an interactive session.`;
+    const denied = reason === "denied" || reason === "dismissed";
+    let message: string;
+    if (reason === "dismissed") {
+      message = `Approval request for MCP tool "${name}" on server "${server}" was dismissed without a decision.`;
+    } else if (denied) {
+      message = `The user declined approval to run MCP tool "${name}" on server "${server}".`;
+    } else {
+      message = `MCP tool "${name}" on server "${server}" is approval-gated and requires an interactive session.`;
+    }
     sendJson(res, 200, {
       ok: true,
       result: {
@@ -148,15 +188,35 @@ export class UiToolProxy {
     connection: ServerConnection,
     args: UiToolCall,
     res: ServerResponse,
+    releaseInitial: () => void,
   ): Promise<void> {
-    const { manager, serverName, config, onNeedsAuth } = this.options;
-    const dispatch = (live: ServerConnection) =>
-      manager.withInFlight(serverName, live, () =>
-        live.client.callTool(args, manager.getRequestOptions(serverName)),
+    const { manager, serverName, onNeedsAuth } = this.options;
+    const config = this.config;
+    const signal = this.signal;
+    let usingInitial = true;
+    const dispatch = async (live: ServerConnection) => {
+      if (usingInitial && live === connection) {
+        usingInitial = false;
+        try {
+          return await live.client.callTool(args, manager.getRequestOptions(serverName, signal));
+        } finally {
+          releaseInitial();
+        }
+      }
+      releaseInitial();
+      return manager.withInFlight(serverName, live, () =>
+        live.client.callTool(args, manager.getRequestOptions(serverName, signal)),
       );
+    };
     const result = config
       ? await withSessionRecovery(
-          { manager, config, state: this.options.state, ...(onNeedsAuth ? { onNeedsAuth } : {}) },
+          {
+            manager,
+            config,
+            state: this.options.state,
+            signal,
+            ...(onNeedsAuth ? { onNeedsAuth } : {}),
+          },
           serverName,
           dispatch,
         )

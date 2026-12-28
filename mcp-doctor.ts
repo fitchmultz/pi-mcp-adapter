@@ -15,8 +15,16 @@ import {
   serverStage,
 } from "./server-status.ts";
 import { isServerDisabled, type McpConfigValidationError, type ServerEntry } from "./types.ts";
-import { resolveServerUrl, sanitizeTerminalText } from "./utils.ts";
+import {
+  getMissingEnvVars,
+  isCommandSecret,
+  resolveBearerToken,
+  resolveServerUrl,
+  sanitizeTerminalText,
+} from "./utils.ts";
 import { resolveConfiguredCallbackPort } from "./connection-stdio.ts";
+import { hasExplicitAuthorizationHeader } from "./connection-http.ts";
+import { findUnavailableServerTarget } from "./mcp-inspection-commands.ts";
 
 export interface DoctorOptions {
   readonly configOverridePath?: string | undefined;
@@ -70,20 +78,51 @@ async function formatStoredCredentialStatus(name: string, url: string): Promise<
 }
 
 async function formatCredentialHealthLine(name: string, entry: ServerEntry): Promise<string> {
+  const displayName = sanitizeTerminalText(name);
+  if (entry.auth === "bearer") {
+    return formatBearerCredentialStatus(displayName, entry);
+  }
   if (authEligibility(entry) !== "eligible") {
-    return `  • ${name}: ${entry.auth === "bearer" ? "bearer token auth" : "non-OAuth"}`;
+    if (hasExplicitAuthorizationHeader(entry.headers)) {
+      return `  • ${displayName}: explicit Authorization header configured`;
+    }
+    return `  • ${displayName}: non-OAuth`;
   }
   let url: string | undefined;
   try {
     url = resolveServerUrl(entry);
   } catch (error) {
     const reason = sanitizeTerminalText(error instanceof Error ? error.message : String(error));
-    return `  • ${name}: invalid URL (${reason})`;
+    return `  • ${displayName}: invalid URL (${reason})`;
   }
   if (url === undefined || url.length === 0) {
-    return `  • ${name}: OAuth URL unavailable`;
+    return `  • ${displayName}: OAuth URL unavailable`;
   }
   return formatStoredCredentialStatus(name, url);
+}
+
+function formatBearerCredentialStatus(displayName: string, entry: ServerEntry): string {
+  if (entry.bearerToken !== undefined && isCommandSecret(entry.bearerToken)) {
+    return `  • ${displayName}: bearer token auth (command secret configured)`;
+  }
+  const token = resolveBearerToken(entry);
+  if (token !== undefined && token.trim() !== "") {
+    return `  • ${displayName}: bearer token auth (configured)`;
+  }
+  if (hasExplicitAuthorizationHeader(entry.headers)) {
+    return `  • ${displayName}: bearer token auth (explicit Authorization header)`;
+  }
+  if (entry.bearerToken !== undefined) {
+    const missing = getMissingEnvVars(entry.bearerToken);
+    if (missing.length > 0) {
+      return `  • ${displayName}: bearer credentials missing (unset environment variables: ${missing.join(", ")})`;
+    }
+    return `  • ${displayName}: bearer credentials missing (bearerToken resolved empty)`;
+  }
+  if (entry.bearerTokenEnv !== undefined && entry.bearerTokenEnv !== "") {
+    return `  • ${displayName}: bearer credentials missing (environment variable ${sanitizeTerminalText(entry.bearerTokenEnv)} is not set)`;
+  }
+  return `  • ${displayName}: bearer credentials missing (set bearerToken or bearerTokenEnv)`;
 }
 
 function appendValidationErrorsSection(
@@ -96,7 +135,9 @@ function appendValidationErrorsSection(
   for (const err of errors) {
     const scope = [err.serverName, err.field].filter(Boolean).join(".");
     const loc = scope.length > 0 ? `${err.filePath} (${scope})` : err.filePath;
-    lines.push(`  • [${err.severity}] ${loc}: ${err.message}`);
+    lines.push(
+      `  • [${err.severity}] ${sanitizeTerminalText(loc)}: ${sanitizeTerminalText(err.message)}`,
+    );
   }
 }
 
@@ -133,17 +174,41 @@ function appendProvenanceSection(
     targetServer !== undefined && targetServer.length > 0
       ? [targetServer]
       : Object.keys(state.config.mcpServers);
-  if (serverNames.length === 0 || snapshot.provenance.size === 0) {
+  if (serverNames.length === 0) {
     return;
   }
   lines.push("Server Provenance:");
   for (const name of serverNames) {
     const prov = snapshot.provenance.get(name);
     if (!prov) {
+      const source = snapshot.config.mcpServers[name]
+        ? "in-memory config (no file source)"
+        : "unavailable (not in file snapshot)";
+      lines.push(`  • ${sanitizeTerminalText(name)}: ${source}`);
       continue;
     }
     const via = prov.importKind !== undefined ? `${prov.kind}/${prov.importKind}` : prov.kind;
-    lines.push(`  • ${name}: ${prov.path} (${via})`);
+    lines.push(
+      `  • ${sanitizeTerminalText(name)}: ${sanitizeTerminalText(prov.path)} (${sanitizeTerminalText(via)})`,
+    );
+  }
+}
+
+function appendProgrammaticProvenanceSection(
+  lines: string[],
+  state: McpExtensionState,
+  targetServer: string | undefined,
+): void {
+  const serverNames = Object.keys(state.config.mcpServers).filter((name) =>
+    matchesTargetServer(name, targetServer),
+  );
+  if (serverNames.length === 0) {
+    lines.push("Server Provenance: unavailable (in-memory programmatic config)");
+    return;
+  }
+  lines.push("Server Provenance:");
+  for (const name of serverNames) {
+    lines.push(`  • ${sanitizeTerminalText(name)}: in-memory programmatic config`);
   }
 }
 
@@ -151,24 +216,29 @@ function appendConfigSections(
   lines: string[],
   state: McpExtensionState,
   ctx: ExtensionContext,
-  input: { options: DoctorOptions; targetServer: string | undefined },
-): ReturnType<typeof inspectMcpConfigSnapshot> | undefined {
-  const { options, targetServer } = input;
+  input: {
+    options: DoctorOptions;
+    targetServer: string | undefined;
+    snapshot: ReturnType<typeof inspectMcpConfigSnapshot> | undefined;
+  },
+): void {
+  const { targetServer, snapshot } = input;
   if (state.programmaticConfig === true) {
     lines.push("Config Sources: in-memory programmatic config (file discovery disabled)");
+    appendProgrammaticProvenanceSection(lines, state, targetServer);
     appendValidationErrorsSection(lines, state.configErrors ?? []);
-    return undefined;
+    return;
   }
 
-  const snapshot = inspectMcpConfigSnapshot(
-    options.configOverridePath ?? state.configPath,
-    ctx.cwd,
-    { ...options.discoveryOptions, includeProject: ctx.isProjectTrusted() },
-  );
-  appendConfigSourcesSection(lines, snapshot.sources);
-  appendProvenanceSection(lines, snapshot, state, targetServer);
-  appendValidationErrorsSection(lines, mergeValidationErrors(state.configErrors, snapshot.errors));
-  return snapshot;
+  const resolved =
+    snapshot ??
+    inspectMcpConfigSnapshot(input.options.configOverridePath ?? state.configPath, ctx.cwd, {
+      ...input.options.discoveryOptions,
+      includeProject: ctx.isProjectTrusted(),
+    });
+  appendConfigSourcesSection(lines, resolved.sources);
+  appendProvenanceSection(lines, resolved, state, targetServer);
+  appendValidationErrorsSection(lines, mergeValidationErrors(state.configErrors, resolved.errors));
 }
 
 function readServerStderrTail(state: McpExtensionState, name: string): string {
@@ -196,9 +266,13 @@ function formatDoctorServerLine(
     catalogKnown: state.toolMetadata.has(name),
   });
   const info = inspectionStatus(stage, failedAgo, getFailureMessage(state, name));
-  const tools =
-    state.toolMetadata.get(name)?.filter((tool) => tool.resourceUri === undefined).length ?? 0;
-  const suffix = info.failed || stage === "disabled" ? "" : ` (${tools} tools)`;
+  const metadata = state.toolMetadata.get(name);
+  const tools = metadata?.filter((tool) => tool.resourceUri === undefined).length ?? 0;
+  let suffix = "";
+  if (!info.failed && stage !== "disabled") {
+    suffix =
+      metadata === undefined ? " (undiscovered)" : ` (${tools} tool${tools === 1 ? "" : "s"})`;
+  }
   const transport = sanitizeTerminalText(formatTransportSummary(entry));
   return `  ${info.statusIcon} ${name}: ${info.status}${suffix} [${transport}]`;
 }
@@ -214,11 +288,22 @@ function appendRecentStderrSection(
 ): void {
   const stderrEntries = configuredNames
     .map((name) => ({ name, tail: readServerStderrTail(state, name) }))
-    .filter((entry) => entry.tail.length > 0);
+    .filter((entry) => entry.tail.trim().length > 0);
   lines.push(stderrEntries.length === 0 ? "Recent Stderr: none" : "Recent Stderr:");
   for (const { name, tail } of stderrEntries) {
-    const indented = sanitizeTerminalText(tail).replace(/\n/g, "\n    ");
-    lines.push(`  • ${name}:\n    ${indented}`);
+    const rawLines = tail.replace(/\r\n?/g, "\n").split("\n");
+    if (rawLines.length > 1 && rawLines[rawLines.length - 1] === "") {
+      rawLines.pop();
+    }
+    while (rawLines.length > 0 && (rawLines[0] ?? "").trim() === "") {
+      rawLines.shift();
+    }
+    const sanitizedLines = rawLines.map((line) => sanitizeTerminalText(line));
+    while (sanitizedLines.length > 0 && (sanitizedLines[sanitizedLines.length - 1] ?? "") === "") {
+      sanitizedLines.pop();
+    }
+    const indented = sanitizedLines.map((line) => `    ${line}`).join("\n");
+    lines.push(`  • ${sanitizeTerminalText(name)}:\n${indented}`);
   }
 }
 
@@ -309,20 +394,23 @@ async function appendCredentialHealthSection(
 function hasDoctorFailures(
   state: McpExtensionState,
   snapshot: ReturnType<typeof inspectMcpConfigSnapshot> | undefined,
+  targetServer: string | undefined,
 ): boolean {
   const hasStateErrors = state.configErrors?.some((err) => err.severity === "error") ?? false;
   const hasSnapshotErrors = snapshot?.errors.some((err) => err.severity === "error") ?? false;
   if (hasStateErrors || hasSnapshotErrors) {
     return true;
   }
-  return Object.keys(state.config.mcpServers).some(
-    (name) =>
-      failureAgeSeconds(
-        state.failureTracker.get(name),
-        Date.now(),
-        serverFailureBackoffMs(state, name),
-      ) !== null,
-  );
+  return Object.keys(state.config.mcpServers)
+    .filter((name) => matchesTargetServer(name, targetServer))
+    .some(
+      (name) =>
+        failureAgeSeconds(
+          state.failureTracker.get(name),
+          Date.now(),
+          serverFailureBackoffMs(state, name),
+        ) !== null,
+    );
 }
 
 export async function showDoctor(
@@ -334,20 +422,35 @@ export async function showDoctor(
   if (!ctx.hasUI) {
     return;
   }
+  const snapshot =
+    state.programmaticConfig === true
+      ? undefined
+      : inspectMcpConfigSnapshot(options.configOverridePath ?? state.configPath, ctx.cwd, {
+          ...options.discoveryOptions,
+          includeProject: ctx.isProjectTrusted(),
+        });
   if (
     targetServer !== undefined &&
     targetServer.length > 0 &&
     !state.config.mcpServers[targetServer]
   ) {
+    const unavailable = findUnavailableServerTarget({ state, ctx, targetServer, snapshot });
+    if (unavailable !== undefined) {
+      ctx.ui.notify(unavailable.message, unavailable.level);
+      return;
+    }
     ctx.ui.notify(`Server "${targetServer}" not found in config`, "error");
     return;
   }
 
   const lines: string[] = ["MCP Doctor:", ""];
-  const snapshot = appendConfigSections(lines, state, ctx, { options, targetServer });
+  appendConfigSections(lines, state, ctx, { options, targetServer, snapshot });
   lines.push("");
   await appendCredentialHealthSection(lines, state, targetServer);
   lines.push("");
   appendServerAndStderrSections(lines, state, snapshot, targetServer);
-  ctx.ui.notify(lines.join("\n"), hasDoctorFailures(state, snapshot) ? "warning" : "info");
+  ctx.ui.notify(
+    lines.join("\n"),
+    hasDoctorFailures(state, snapshot, targetServer) ? "warning" : "info",
+  );
 }

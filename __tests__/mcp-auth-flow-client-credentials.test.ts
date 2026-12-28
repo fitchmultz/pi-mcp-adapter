@@ -769,7 +769,7 @@ describe("mcp-auth-flow explicit auth", () => {
     });
     const callbackCall = mocks.waitForCallback.mock.calls[0];
     assert(callbackCall !== undefined);
-    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(callbackCall[0]);
+    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(callbackCall[0], undefined);
     expect(
       await getOAuthState({ serverName: "browser-fail", serverUrl: "https://api.example.com/mcp" }),
     ).toBeUndefined();
@@ -809,7 +809,7 @@ describe("mcp-auth-flow explicit auth", () => {
     ).rejects.toBe(reason);
 
     expect(mocks.waitForCallback).toHaveBeenCalledTimes(1);
-    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(expect.any(String));
+    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(expect.any(String), undefined);
     expect(hasPendingAuth("cancel-manual", runtime)).toBe(false);
     expect(
       await getOAuthState({
@@ -1020,14 +1020,16 @@ describe("mcp-auth-flow explicit auth", () => {
     // The older pending flow is untouched...
     expect(hasPendingAuth("leaky", runtime)).toBe(true);
     expect(pendingAuthState(runtime, "leaky")).toBe(firstState);
-    expect(mocks.cancelPendingCallback).not.toHaveBeenCalledWith(firstState);
+    expect(mocks.cancelPendingCallback.mock.calls.map(([state]) => state)).not.toContain(
+      firstState,
+    );
     // ...and the failed start released the callback state it reserved.
     const reservedStates = mocks.ensureCallbackServer.mock.calls
       .map((call) => call[0]?.oauthState)
       .filter((state) => typeof state === "string");
     const failedState = reservedStates.find((state) => state !== firstState);
     assert(failedState !== undefined);
-    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(failedState);
+    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(failedState, undefined);
   });
 
   it("isolates concurrent OAuth runtimes with the same server name and auth directory", async () => {
@@ -1202,7 +1204,7 @@ describe("mcp-auth-flow explicit auth", () => {
       resourceMetadataUrl: new URL(resourceMetadataUrl),
       scope: "mcp:read",
     });
-    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(oauthState);
+    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(oauthState, undefined);
     expect(
       await getOAuthState({
         serverName: "direct-complete",

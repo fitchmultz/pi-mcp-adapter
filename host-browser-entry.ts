@@ -1,5 +1,5 @@
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
-import { UI_STREAM_HOST_CONTEXT_KEY } from "./ui-stream-types.ts";
+import { getUiStreamHostContext } from "./ui-stream-types.ts";
 import { readHostConfiguration, readHostContext } from "./host-browser-contracts.ts";
 import { HostBrowserView } from "./host-browser-view.ts";
 import { HostBrowserProxy } from "./host-browser-proxy.ts";
@@ -8,15 +8,14 @@ import { HostBrowserSession } from "./host-browser-session.ts";
 
 const config = readHostConfiguration();
 const view = new HostBrowserView(config);
-const hostContext = readHostContext(config.hostContext);
-const initialStreamContext = hostContext[UI_STREAM_HOST_CONTEXT_KEY];
-const streamMode =
-  typeof initialStreamContext === "object" &&
-  initialStreamContext !== null &&
-  "mode" in initialStreamContext &&
-  initialStreamContext.mode === "stream-first"
-    ? "stream-first"
-    : "eager";
+const configuredHostContext = readHostContext(config.hostContext);
+const browserPlatform = (): "mobile" | "desktop" =>
+  /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ? "mobile" : "desktop";
+const hostContext =
+  configuredHostContext.platform === undefined
+    ? { ...configuredHostContext, platform: browserPlatform() }
+    : configuredHostContext;
+const streamMode = getUiStreamHostContext(hostContext)?.mode ?? "eager";
 const bridge = new AppBridge(
   null,
   { name: "pi", version: "1.0.0" },

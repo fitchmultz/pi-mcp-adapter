@@ -1,7 +1,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initTheme } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { reconnectServer, showStatus, showTools } from "../../commands.ts";
-import { clearFailure } from "../../init.ts";
+import { clearFailure } from "../../init-status.ts";
+import { showDoctor } from "../../mcp-doctor.ts";
 import { createPanelHost } from "../fixtures/panel-host.ts";
 import { requireValue } from "../fixtures/extension-lifecycle.ts";
 import { createTestState } from "../test-state.ts";
@@ -109,7 +113,7 @@ describe("MCP status failure reasons", () => {
     state.toolMetadata.clear();
     await showTools(state, host.context);
     expect(requireValue(vi.mocked(ui.notify).mock.calls[2])[0]).toBe(
-      'No MCP tools discovered. Connect a server with mcp({ action: "connect" }).',
+      "No MCP tools discovered yet. Run /mcp reconnect to connect enabled servers and discover tools.",
     );
   });
 
@@ -130,5 +134,108 @@ describe("MCP status failure reasons", () => {
     expect(requireValue(vi.mocked(host.context.ui.notify).mock.calls[0])[0]).not.toContain(
       "clipboard-secret",
     );
+  });
+
+  it("reports targeted doctor validation rejections directly", async () => {
+    const state = createTestState({
+      programmaticConfig: true,
+      config: { mcpServers: {} },
+      configErrors: [
+        {
+          severity: "error",
+          kind: "invalid_server",
+          filePath: "/tmp/mcp.json",
+          serverName: "broken",
+          field: "command",
+          message: "command must be a string",
+        },
+      ],
+    });
+    states.push(state);
+
+    await showDoctor(state, host.context, {}, "broken");
+
+    expect(host.context.ui.notify).toHaveBeenCalledWith(
+      'Server "broken" was rejected by config validation: command must be a string',
+      "error",
+    );
+  });
+
+  it("reports a targeted blocked project server with its reason", async () => {
+    const project = mkdtempSync(join(tmpdir(), "pi-mcp-ws2-doctor-blocked-"));
+    try {
+      writeFileSync(
+        join(project, ".mcp.json"),
+        JSON.stringify({ mcpServers: { blockedSrv: { command: "node" } } }),
+        "utf-8",
+      );
+      const state = createTestState({
+        config: { mcpServers: {} },
+        programmaticConfig: false,
+        configPath: join(project, ".mcp.json"),
+      });
+      states.push(state);
+      const ctx = { ...host.context, cwd: project, isProjectTrusted: () => false };
+
+      await showDoctor(state, ctx, {}, "blockedSrv");
+
+      const call = host.context.ui.notify.mock.calls.at(-1);
+      expect(call?.[0]).toContain('Server "blockedSrv" is blocked in');
+      expect(call?.[0]).toContain("Project is not trusted");
+      expect(call?.[1]).toBe("warning");
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  it("checks only the credentials used by each HTTP auth mode", async () => {
+    const previous = process.env.PI_MCP_DOCTOR_MISSING_TOKEN;
+    delete process.env.PI_MCP_DOCTOR_MISSING_TOKEN;
+    try {
+      const state = createTestState({
+        programmaticConfig: true,
+        config: {
+          mcpServers: {
+            implicit: {
+              url: "https://implicit.example.test/mcp",
+              bearerTokenEnv: "PI_MCP_DOCTOR_MISSING_TOKEN",
+            },
+            oauth: {
+              url: "https://oauth.example.test/mcp",
+              auth: "oauth",
+              bearerTokenEnv: "PI_MCP_DOCTOR_MISSING_TOKEN",
+            },
+            bearer: {
+              url: "https://bearer.example.test/mcp",
+              auth: "bearer",
+              bearerTokenEnv: "PI_MCP_DOCTOR_MISSING_TOKEN",
+            },
+            interpolated: {
+              url: "https://interpolated.example.test/mcp",
+              auth: "bearer",
+              bearerToken: "secret-${PI_MCP_DOCTOR_MISSING_TOKEN}",
+            },
+          },
+        },
+      });
+      states.push(state);
+
+      await showDoctor(state, host.context);
+
+      const output = host.context.ui.notify.mock.calls.at(-1)?.[0] ?? "";
+      expect(output).toContain("implicit: unauthenticated (run /mcp-auth implicit)");
+      expect(output).toContain("oauth: unauthenticated (run /mcp-auth oauth)");
+      expect(output).toContain(
+        "bearer: bearer credentials missing (environment variable PI_MCP_DOCTOR_MISSING_TOKEN is not set)",
+      );
+      expect(output).toContain(
+        "interpolated: bearer credentials missing (unset environment variables: PI_MCP_DOCTOR_MISSING_TOKEN)",
+      );
+      expect(output).not.toContain("secret-");
+    } finally {
+      if (previous !== undefined) {
+        process.env.PI_MCP_DOCTOR_MISSING_TOKEN = previous;
+      }
+    }
   });
 });

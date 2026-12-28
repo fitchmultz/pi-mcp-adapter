@@ -6,13 +6,14 @@ import { homedir, platform } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { Stream } from "node:stream";
 import type { Transport } from "@modelcontextprotocol/client";
-import type { McpTransportFactoryHooks } from "./connection-factory.ts";
+import type { McpTransportFactoryHooks } from "./connection-contracts.ts";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ConnectionSecrets } from "./connection-secrets.ts";
 import type { ServerConnection } from "./server-connection.ts";
 import type { ServerDefinition } from "./types.ts";
 import { classifyNpxCommand, parseInvocation } from "./npx-invocation.ts";
 import {
+  assertNoMissingEnvVars,
   interpolateEnvVars,
   interpolateSecretExpression,
   isCommandSecret,
@@ -104,7 +105,11 @@ export function withStdioProcessGroup<T>(transport: object, start: () => T): T {
     const message = asObjectRecord(event);
     const options = asObjectRecord(message?.options);
     const child = message?.process;
-    if (options && options.file === command && child instanceof ChildProcess) {
+    if (
+      options &&
+      child instanceof ChildProcess &&
+      (options.file === command || platform() === "win32")
+    ) {
       options.detached = process.platform !== "win32";
       child.once("spawn", () => trackStdioChild(child));
     }
@@ -246,15 +251,20 @@ function mcpRemoteArgsStart(command: string, args: readonly string[]): number | 
   return launcher === -1 ? undefined : launcher + 1;
 }
 
-function isMcpRemoteHeaderFlag(arg: string): boolean {
-  return arg === "--header" || arg === "--header-file";
+function isMcpRemoteValueFlag(arg: string): boolean {
+  return (
+    arg === "--header" ||
+    arg === "--header-file" ||
+    arg === "--header-command" ||
+    arg === "--instructions-file"
+  );
 }
 
-function withoutMcpRemoteHeaderArgs(args: readonly string[], start: number): string[] {
+function withoutMcpRemoteValueArgs(args: readonly string[], start: number): string[] {
   const remaining: string[] = [];
   for (let index = start; index < args.length; index++) {
     const arg = args[index] ?? "";
-    if (isMcpRemoteHeaderFlag(arg) && index + 1 < args.length) {
+    if (isMcpRemoteValueFlag(arg) && index + 1 < args.length) {
       index += 1;
     } else {
       remaining.push(arg);
@@ -277,8 +287,8 @@ export function parseStdioMcpRemote(
   if (start === undefined) {
     return undefined;
   }
-  // mcp-remote removes header options before reading the URL, port and other flags.
-  const remoteArgs = withoutMcpRemoteHeaderArgs(args, start);
+  // mcp-remote removes header and instruction options before reading the URL, port and other flags.
+  const remoteArgs = withoutMcpRemoteValueArgs(args, start);
   const [url, port] = remoteArgs;
   if (url === undefined || !HTTP_URL_PREFIX.test(url) || !URL.canParse(url)) {
     return undefined;
@@ -304,7 +314,7 @@ export function enableMcpRemoteAuthPrompt(command: string, args: string[]): stri
     const arg = args[index] ?? "";
     if (arg !== "--silent") {
       result.push(arg);
-      if (isMcpRemoteHeaderFlag(arg) && index + 1 < args.length) {
+      if (isMcpRemoteValueFlag(arg) && index + 1 < args.length) {
         index += 1;
         result.push(args[index] ?? "");
       }
@@ -335,6 +345,9 @@ export function stdioWorkingDirectory(
   definition: ServerDefinition,
   defaultCwd: string | undefined,
 ): string | undefined {
+  if (definition.cwd !== undefined) {
+    assertNoMissingEnvVars(definition.cwd, "cwd");
+  }
   const cwd = resolveConfigPath(definition.cwd);
   if (cwd === undefined || cwd === "") {
     return defaultCwd;
@@ -549,10 +562,9 @@ export class StdioDiagnostics {
     }
     const lines = this.tail
       .toString("utf8")
-      .trim()
       .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
+      .map((line) => sanitizeTerminalText(line))
+      .filter((line) => line.length > 0);
     if (lines.length === 0) {
       return error;
     }
@@ -649,6 +661,7 @@ async function prepareStdioLaunch(definition: ServerDefinition, options: StdioCo
   if (!options.createStdioTransport) {
     cwd = stdioWorkingDirectory(definition, options.defaultCwd);
   } else if (definition.cwd !== undefined) {
+    assertNoMissingEnvVars(definition.cwd, "cwd");
     const configured = interpolateEnvVars(definition.cwd);
     cwd = configured === "" ? options.defaultCwd : configured;
   }

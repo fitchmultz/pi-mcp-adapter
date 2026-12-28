@@ -437,7 +437,7 @@ export class McpLifecycleManager {
 
   private async closeIdleServer(name: string, signal?: AbortSignal): Promise<void> {
     try {
-      await this.manager.close(name);
+      await this.manager.close(name, "idle");
       if (this.isStopped(signal)) {
         return;
       }

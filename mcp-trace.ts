@@ -1,10 +1,13 @@
 import { statSync } from "node:fs";
-import { appendFile, mkdir, rename, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, open, rename, writeFile } from "node:fs/promises";
 import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { expandHomePath } from "./agent-dir.ts";
 import type { Transport, JSONRPCMessage, MessageExtraInfo } from "@modelcontextprotocol/client";
 import type { McpTraceSettings } from "./config-types.ts";
+import { writeTerminalWarn } from "./logger.ts";
+import { sanitizeTerminalText } from "./utils.ts";
 import {
   MCP_TRACE_SCHEMA_VERSION,
   createMcpTraceEvent,
@@ -41,13 +44,36 @@ export interface McpTraceWriterOptions {
   maxBytes?: number;
   maxEvents?: number;
   truncateOnInit?: boolean;
-  appendFile?: (path: string, data: string, options: { encoding: "utf8" }) => Promise<void>;
+  appendFile?: (
+    path: string,
+    data: string,
+    options: { encoding: "utf8"; mode?: number },
+  ) => Promise<void>;
   writeFile?: (
     path: string,
     data: string,
-    options: { encoding: "utf8"; flag?: string },
+    options: { encoding: "utf8"; flag?: string; mode?: number },
   ) => Promise<void>;
-  mkdir?: (path: string, options: { recursive: true }) => Promise<string | undefined>;
+  mkdir?: (
+    path: string,
+    options: { recursive: true; mode?: number },
+  ) => Promise<string | undefined>;
+}
+
+function errorCode(error: unknown): unknown {
+  return typeof error === "object" && error !== null
+    ? Object.getOwnPropertyDescriptor(error, "code")?.value
+    : undefined;
+}
+
+async function setPrivateMode(path: string, mode: number): Promise<void> {
+  try {
+    await chmod(path, mode);
+  } catch (error: unknown) {
+    if (errorCode(error) !== "ENOENT") {
+      throw error;
+    }
+  }
 }
 
 function boundedPositiveInteger(value: number | undefined, fallback: number): number {
@@ -75,6 +101,7 @@ export class McpTraceWriter {
   /** Why tracing stopped, or undefined while it still records. */
   private stopReason: "initialization" | "serialization" | "budget" | "append" | undefined;
   private persistenceError: unknown;
+  private persistenceReported = false;
   private readonly fileReady: Promise<void>;
 
   private readonly options: McpTraceWriterOptions;
@@ -107,6 +134,7 @@ export class McpTraceWriter {
     try {
       if (statSync(this.options.filePath).size >= threshold) {
         await rename(this.options.filePath, `${this.options.filePath}.1`);
+        await setPrivateMode(`${this.options.filePath}.1`, 0o600);
       }
     } catch (error: unknown) {
       if (
@@ -119,29 +147,61 @@ export class McpTraceWriter {
     }
   }
 
+  private async appendLine(line: string): Promise<void> {
+    if (this.options.appendFile !== undefined) {
+      await this.append(this.options.filePath, line, { encoding: "utf8", mode: 0o600 });
+      await setPrivateMode(this.options.filePath, 0o600);
+      return;
+    }
+    const handle = await open(this.options.filePath, "a", 0o600);
+    try {
+      await handle.chmod(0o600);
+      await handle.appendFile(line);
+    } finally {
+      await handle.close();
+    }
+  }
+
   private async ensureFileReady(): Promise<void> {
     try {
-      await this.makeDirectory(dirname(this.options.filePath), { recursive: true });
+      const directory = dirname(this.options.filePath);
+      await this.makeDirectory(directory, { recursive: true, mode: 0o700 });
       if (this.options.truncateOnInit === true) {
-        await this.resetFile(this.options.filePath, "", { encoding: "utf8" });
-        return;
+        await this.resetFile(this.options.filePath, "", { encoding: "utf8", mode: 0o600 });
+      } else {
+        if (this.rotateOnInit) {
+          await this.rotateIfOverSize(this.maxBytes);
+        }
+        try {
+          await this.resetFile(this.options.filePath, "", {
+            encoding: "utf8",
+            flag: "wx",
+            mode: 0o600,
+          });
+        } catch (error: unknown) {
+          if (errorCode(error) !== "EEXIST") {
+            throw error;
+          }
+        }
       }
-      if (this.rotateOnInit) {
-        await this.rotateIfOverSize(this.maxBytes);
-      }
-      await this.resetFile(this.options.filePath, "", { encoding: "utf8", flag: "wx" });
+      await setPrivateMode(this.options.filePath, 0o600);
     } catch (error: unknown) {
-      if (
-        typeof error === "object" &&
-        error !== null &&
-        Object.getOwnPropertyDescriptor(error, "code")?.value === "EEXIST"
-      ) {
-        return;
-      }
       // Tracing must never change MCP request/response behavior.
       this.persistenceError = error;
       this.stopReason = "initialization";
+      this.reportPersistenceFailure(error);
     }
+  }
+
+  private reportPersistenceFailure(error: unknown): void {
+    if (this.persistenceReported) {
+      return;
+    }
+    this.persistenceReported = true;
+    const message = error instanceof Error ? error.message : String(error);
+    writeTerminalWarn(
+      `MCP trace persistence failed for ${sanitizeTerminalText(this.options.filePath)}: ${sanitizeTerminalText(message)}`,
+    );
   }
 
   get filePath(): string {
@@ -192,13 +252,14 @@ export class McpTraceWriter {
         if (rotateBeforeAppend) {
           await this.rotateIfOverSize(Math.max(1, this.maxBytes - bytes + 1));
         }
-        await this.append(this.options.filePath, line, { encoding: "utf8" });
+        await this.appendLine(line);
         return;
       })
       .catch((error: unknown) => {
         // Tracing must never change MCP request/response behavior.
         this.persistenceError ??= error;
         this.stopReason = "append";
+        this.reportPersistenceFailure(error);
       });
   }
 
@@ -221,9 +282,7 @@ export function createMcpTraceWriter(
   const configuredPath = settings.file;
   let filePath: string;
   if (typeof configuredPath === "string" && configuredPath !== "") {
-    filePath = isAbsolute(configuredPath)
-      ? configuredPath
-      : resolve(sessionCwd ?? process.cwd(), configuredPath);
+    filePath = resolve(sessionCwd ?? process.cwd(), expandHomePath(configuredPath));
   } else {
     filePath = resolve(
       sessionCwd ?? process.cwd(),
@@ -260,6 +319,11 @@ function rawRequestId(message: JSONRPCMessage): string | number | undefined {
   return undefined;
 }
 
+interface PendingOutboundRequest {
+  startedAt: number;
+  flushSent?: () => void;
+}
+
 function trackPendingRequest(
   pending: Map<string | number, number>,
   message: JSONRPCMessage,
@@ -279,6 +343,29 @@ function trackPendingRequest(
     }
   }
   pending.set(id, startedAt);
+  return id;
+}
+
+function trackPendingOutboundRequest(
+  pending: Map<string | number, PendingOutboundRequest>,
+  message: JSONRPCMessage,
+  startedAt: number,
+  flushSent: () => void,
+): string | number | undefined {
+  if (messageKind(message) !== "request") {
+    return undefined;
+  }
+  const id = rawRequestId(message);
+  if (id === undefined) {
+    return undefined;
+  }
+  if (!pending.has(id) && pending.size >= MAX_PENDING_TRACE_REQUESTS) {
+    const oldest = pending.keys().next().value;
+    if (oldest !== undefined) {
+      pending.delete(oldest);
+    }
+  }
+  pending.set(id, { startedAt, flushSent });
   return id;
 }
 
@@ -302,11 +389,31 @@ function consumePendingDuration(
   return now - startedAt;
 }
 
+function consumePendingOutboundDuration(
+  pending: Map<string | number, PendingOutboundRequest>,
+  message: JSONRPCMessage,
+  now: number,
+): number | undefined {
+  if (messageKind(message) !== "response") {
+    return undefined;
+  }
+  const id = rawRequestId(message);
+  if (id === undefined) {
+    return undefined;
+  }
+  const entry = pending.get(id);
+  if (entry === undefined) {
+    return undefined;
+  }
+  pending.delete(id);
+  return now - entry.startedAt;
+}
+
 function wrapTransportSend(input: {
   send: Transport["send"];
   server: string;
   transportKind: McpTraceTransport;
-  outboundPending: Map<string | number, number>;
+  outboundPending: Map<string | number, PendingOutboundRequest>;
   inboundPending: Map<string | number, number>;
   record: (event: McpTraceEvent) => void;
 }): Transport["send"] {
@@ -314,25 +421,45 @@ function wrapTransportSend(input: {
   return async (message, options) => {
     const started = performance.now();
     const messages: JSONRPCMessage[] = Array.isArray(message) ? message : [message];
-    const trackedIds = messages.map((item) => trackPendingRequest(outboundPending, item, started));
     const related =
       options?.relatedRequestId !== undefined ? { relatedRequestId: options.relatedRequestId } : {};
+    const recorded = new Set<JSONRPCMessage>();
+    const flushOutboundSent = (item: JSONRPCMessage, now: number): void => {
+      if (recorded.has(item)) {
+        return;
+      }
+      recorded.add(item);
+      const durationMs = consumePendingDuration(inboundPending, item, now);
+      record(
+        createMcpTraceEvent({
+          direction: "outbound",
+          server,
+          transport: transportKind,
+          message: item,
+          status: "sent",
+          ...related,
+          ...(durationMs !== undefined ? { durationMs } : {}),
+        }),
+      );
+    };
+    const trackedIds = messages.map((item) =>
+      trackPendingOutboundRequest(outboundPending, item, started, () => {
+        flushOutboundSent(item, performance.now());
+      }),
+    );
     try {
       await send(message, options);
       const sentAt = performance.now();
       for (const item of messages) {
-        const durationMs = consumePendingDuration(inboundPending, item, sentAt);
-        record(
-          createMcpTraceEvent({
-            direction: "outbound",
-            server,
-            transport: transportKind,
-            message: item,
-            status: "sent",
-            ...related,
-            ...(durationMs !== undefined ? { durationMs } : {}),
-          }),
-        );
+        flushOutboundSent(item, sentAt);
+      }
+      for (const id of trackedIds) {
+        if (id !== undefined) {
+          const entry = outboundPending.get(id);
+          if (entry !== undefined) {
+            delete entry.flushSent;
+          }
+        }
       }
     } catch (error) {
       for (const id of trackedIds) {
@@ -342,6 +469,9 @@ function wrapTransportSend(input: {
       }
       const failedDuration = performance.now() - started;
       for (const item of messages) {
+        if (recorded.has(item)) {
+          continue;
+        }
         record(
           createMcpTraceEvent({
             direction: "outbound",
@@ -366,20 +496,34 @@ function extractExtraRelatedRequestId(extra: MessageExtraInfo | undefined): unkn
   return Object.getOwnPropertyDescriptor(extra, "relatedRequestId")?.value;
 }
 
-function wrapTransportMessageHandler(input: {
-  handler: NonNullable<Transport["onmessage"]>;
+interface TransportTraceContext {
   server: string;
   transportKind: McpTraceTransport;
-  outboundPending: Map<string | number, number>;
+  outboundPending: Map<string | number, PendingOutboundRequest>;
   inboundPending: Map<string | number, number>;
   record: (event: McpTraceEvent) => void;
+}
+
+function wrapTransportMessageHandler(input: {
+  handler: NonNullable<Transport["onmessage"]>;
+  context: TransportTraceContext;
 }): NonNullable<Transport["onmessage"]> {
-  const { handler, server, transportKind, outboundPending, inboundPending, record } = input;
+  const { handler, context } = input;
+  const { server, transportKind, outboundPending, inboundPending, record } = context;
   return (message: JSONRPCMessage, extra?: MessageExtraInfo) => {
     const receivedAt = performance.now();
-    trackPendingRequest(inboundPending, message, receivedAt);
-    const durationMs = consumePendingDuration(outboundPending, message, receivedAt);
     const relatedRequestId = extractExtraRelatedRequestId(extra);
+    if (typeof relatedRequestId === "string" || typeof relatedRequestId === "number") {
+      outboundPending.get(relatedRequestId)?.flushSent?.();
+    }
+    if (messageKind(message) === "response") {
+      const responseId = rawRequestId(message);
+      if (responseId !== undefined) {
+        outboundPending.get(responseId)?.flushSent?.();
+      }
+    }
+    trackPendingRequest(inboundPending, message, receivedAt);
+    const durationMs = consumePendingOutboundDuration(outboundPending, message, receivedAt);
     const status = messageKind(message) === "response" && "error" in message ? "error" : "received";
     record(
       createMcpTraceEvent({
@@ -400,17 +544,11 @@ function createTransportTraceContext(
   observer: McpTraceObserver,
   server: string,
   transportKind: McpTraceTransport,
-): {
-  server: string;
-  transportKind: McpTraceTransport;
-  outboundPending: Map<string | number, number>;
-  inboundPending: Map<string | number, number>;
-  record: (event: McpTraceEvent) => void;
-} {
+): TransportTraceContext {
   return {
     server,
     transportKind,
-    outboundPending: new Map<string | number, number>(),
+    outboundPending: new Map<string | number, PendingOutboundRequest>(),
     inboundPending: new Map<string | number, number>(),
     record: (event: McpTraceEvent): void => {
       try {
@@ -451,7 +589,7 @@ export function wrapTransportWithMcpTrace(
       messageHandler = handler
         ? wrapTransportMessageHandler({
             handler,
-            ...traceContext,
+            context: traceContext,
           })
         : undefined;
     },

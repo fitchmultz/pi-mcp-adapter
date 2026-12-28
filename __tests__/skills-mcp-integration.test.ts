@@ -27,6 +27,7 @@ import { computeServerHash, getMetadataCachePath, loadMetadataCache } from "../m
 import { MCP_STATUS_EVENT, type McpConfig } from "../types.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import { requireValue } from "./fixtures/extension-lifecycle.ts";
+import { createActivationFixture } from "./fixtures/strict-activation-boundaries.ts";
 
 const skillsFixture = fileURLToPath(new URL("./fixtures/skills-stdio-server.ts", import.meta.url));
 
@@ -625,7 +626,9 @@ describe("MCP Skills (SEP-2640) integration", () => {
     const host = await mountAdapter({ cwd: ws.project, trusted: true });
     await host.start();
     await host.discover();
-    expect(listSkillDirNames(ws.agentDir)).toEqual(["alpha-skill", "beta-skill", "gamma-skill"]);
+    await expect
+      .poll(() => listSkillDirNames(ws.agentDir))
+      .toEqual(["alpha-skill", "beta-skill", "gamma-skill"]);
 
     host.setCwd(projectB);
     await host.fixture.runner.emitBeforeAgentStart(
@@ -887,6 +890,44 @@ describe("MCP Skills (SEP-2640) integration", () => {
     }
   });
 
+  it("preserves verified skill files across an idle close and removes them on explicit disconnect", async () => {
+    const host = await createActivationFixture();
+    try {
+      const state = await host.initialize({
+        config: {
+          settings: {},
+          mcpServers: {
+            ctrl: skillsServer("valid", { lifecycle: "eager", exposeSkills: true }),
+          },
+        },
+      });
+      await state.manager.waitForSkills(["ctrl"]);
+      const { getActiveSkillPaths, syncAllStateSkills } = await import("../mcp-skills-store.ts");
+      syncAllStateSkills(state);
+      const paths = getActiveSkillPaths(state);
+      expect(paths).toHaveLength(2);
+      const files = paths.map((dirPath) => join(dirPath, "SKILL.md"));
+      const contents = files.map((filePath) => readFileSync(filePath, "utf8"));
+
+      await state.manager.close("ctrl", "idle");
+      expect(getActiveSkillPaths(state)).toEqual(paths);
+      expect(state.skillMetadata?.get("ctrl")).toHaveLength(2);
+      for (const [index, filePath] of files.entries()) {
+        expect(existsSync(filePath)).toBe(true);
+        expect(readFileSync(filePath, "utf8")).toBe(contents[index]);
+      }
+
+      await state.manager.close("ctrl", "disconnect");
+      expect(getActiveSkillPaths(state)).toEqual([]);
+      expect(state.skillMetadata?.has("ctrl")).toBe(false);
+      for (const filePath of files) {
+        expect(existsSync(filePath)).toBe(false);
+      }
+    } finally {
+      await host.dispose();
+    }
+  }, 20_000);
+
   it("sets pendingReload and notifies once late state arrives after startup grace timeout", async () => {
     const ws = createWorkspace();
     const { HostSkillsTracker, getActiveSkillPaths } = await import("../mcp-skills-store.ts");
@@ -927,6 +968,16 @@ describe("MCP Skills (SEP-2640) integration", () => {
           .map((dirPath) => dirPath.split("/").at(-1) ?? "")
           .sort((a, b) => a.localeCompare(b)),
       ).toEqual(["alpha-skill", "beta-skill"]);
+      const reads = vi.spyOn(fs, "readFileSync");
+      syncBuiltinESMExports();
+      try {
+        tracker.handleStateUpdate(lateState);
+        expect(reads.mock.calls.filter(([path]) => String(path).endsWith("SKILL.md"))).toEqual([]);
+        expect(notify).toHaveBeenCalledTimes(1);
+      } finally {
+        reads.mockRestore();
+        syncBuiltinESMExports();
+      }
     } finally {
       await lateState.manager.closeAll();
       await hostCtx.dispose();

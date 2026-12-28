@@ -788,13 +788,17 @@ describe("config discovery", () => {
     );
 
     const { writeProjectServerDisabledOverride } = await import("../config.ts");
+    const { parseJsonConfig } = await import("../config-imports.ts");
     expect(writeProjectServerDisabledOverride(undefined, project, "server", true)).toEqual({
       path: join(project, ".pi", "fitch-mcp-adapter", "mcp.json"),
       changed: true,
     });
-    expect(
-      JSON.parse(readFileSync(join(project, ".pi", "fitch-mcp-adapter", "mcp.json"), "utf-8")),
-    ).toEqual({
+    const updatedText = readFileSync(
+      join(project, ".pi", "fitch-mcp-adapter", "mcp.json"),
+      "utf-8",
+    );
+    expect(updatedText).toContain("// Keep this file easy to hand edit.");
+    expect(parseJsonConfig(updatedText)).toEqual({
       mcpServers: {
         server: {
           command: "original",
@@ -1805,6 +1809,7 @@ describe("config discovery", () => {
         auth: "oauth",
         oauth: {
           clientId: "global-client",
+          redirectUri: "http://127.0.0.1:19876/mcp/oauth/callback",
           scope: "project-scope",
           clientSecret: "project-secret",
         },

@@ -44,6 +44,30 @@ afterEach(() => {
 });
 
 describe("glimpse-ui async availability detection", () => {
+  it("opens with the document and can close even when the WebView never announces readiness", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mcp-glimpse-open-"));
+    try {
+      const binary = join(dir, "glimpse");
+      await writeFile(binary, "");
+      await writeFile(
+        join(dir, "glimpse.mjs"),
+        `import { EventEmitter } from "node:events";
+         export function open(html) {
+           if (html !== "<main>App</main>") throw new Error("Missing initial HTML");
+           return Object.assign(new EventEmitter(), { close() { this.emit("closed"); } });
+         }`,
+      );
+      vi.stubEnv("GLIMPSE_BINARY", binary);
+      const { openGlimpseWindow } = await loadFreshGlimpseUi();
+      const onClosed = vi.fn<() => void>();
+      const window = await openGlimpseWindow("<main>App</main>", { title: "App", onClosed });
+      window.close();
+      expect(onClosed).not.toHaveBeenCalled();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("short-circuits to false on non-darwin platforms without probing npm", async () => {
     mocks.platform.mockReturnValue("linux");
     const { isGlimpseAvailable } = await loadFreshGlimpseUi();
@@ -57,6 +81,7 @@ describe("glimpse-ui async availability detection", () => {
     try {
       const globalRoot = join(dir, "global-node-modules");
       await mkdir(globalRoot, { recursive: true });
+      vi.stubEnv("PI_CODING_AGENT_DIR", dir);
       vi.stubEnv("GLIMPSE_BINARY", "");
       mocks.execFileAsync.mockResolvedValue({ stdout: `${globalRoot}\n`, stderr: "" });
       const { isGlimpseAvailable } = await loadFreshGlimpseUi();
@@ -77,30 +102,30 @@ describe("glimpse-ui async availability detection", () => {
       await expect(inflight).resolves.toEqual([false, false]);
       expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
 
-      // A subsequent check must re-probe rather than returning a permanently cached miss.
+      // The cached npm root is still checked for the binary on every probe.
       await expect(isGlimpseAvailable()).resolves.toBe(false);
-      expect(mocks.execFileAsync).toHaveBeenCalledTimes(2);
+      expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
 
       // Installing glimpseui under the global root is picked up and then positively cached.
       const globalBinary = join(globalRoot, "glimpseui", "src", "glimpse");
       await mkdir(join(globalRoot, "glimpseui", "src"), { recursive: true });
       await writeFile(globalBinary, "#!/bin/sh\nexit 0\n");
       await expect(isGlimpseAvailable()).resolves.toBe(true);
-      expect(mocks.execFileAsync).toHaveBeenCalledTimes(3);
+      expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
 
       await expect(isGlimpseAvailable()).resolves.toBe(true);
-      expect(mocks.execFileAsync).toHaveBeenCalledTimes(3);
+      expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
 
       // Removing the cached binary invalidates the positive cache; GLIMPSE_BINARY override is then picked up.
       await rm(globalBinary);
       await expect(isGlimpseAvailable()).resolves.toBe(false);
-      expect(mocks.execFileAsync).toHaveBeenCalledTimes(4);
+      expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
 
       const overrideBinary = join(dir, "glimpse-override");
       await writeFile(overrideBinary, "#!/bin/sh\nexit 0\n");
       vi.stubEnv("GLIMPSE_BINARY", overrideBinary);
       await expect(isGlimpseAvailable()).resolves.toBe(true);
-      expect(mocks.execFileAsync).toHaveBeenCalledTimes(4);
+      expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

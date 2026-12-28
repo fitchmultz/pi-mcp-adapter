@@ -70,12 +70,20 @@ const HOST_STYLE = `
     button.danger { border-color: color-mix(in srgb, var(--bad) 40%, var(--border) 60%); color: var(--bad); }
     button:hover { background: color-mix(in srgb, var(--surface) 75%, var(--accent) 25%); }
     main { flex: 1; min-height: 0; padding: 10px; padding-inline: calc(10px + env(safe-area-inset-left, 0px)) calc(10px + env(safe-area-inset-right, 0px)); padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px)); display: flex; }
-    iframe { width: 100%; height: 100%; border: 1px solid var(--border); border-radius: 10px; background: white; }
-    .overlay { position: fixed; inset: 0; background: color-mix(in srgb, var(--bg) 90%, black 10%); display: none; align-items: center; justify-content: center; z-index: 2; padding: 16px; }
+    main { overflow: hidden; }
+    iframe { width: 100%; height: 100%; min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; border: 1px solid var(--border); border-radius: 10px; background: white; }
+    .overlay { position: fixed; inset: 0; background: color-mix(in srgb, var(--bg) 90%, black 10%); display: none; align-items: center; justify-content: center; z-index: 2; padding: 16px; overflow-y: auto; }
     .overlay.visible { display: flex; }
-    .panel { width: min(680px, calc(100vw - 40px)); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+    .panel { width: min(680px, calc(100vw - 40px)); max-width: calc(100vw - 40px); max-height: calc(100dvh - 32px); overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
     .panel h2 { margin: 0 0 8px; font-size: 16px; }
     .panel p { margin: 0; color: var(--muted); line-height: 1.4; font-size: 14px; white-space: pre-wrap; }
+    .panel button { margin-top: 12px; }
+    .panel strong { color: var(--text); }
+    .panel .consent-arguments-label { margin-top: 12px; }
+    .panel .consent-arguments { margin: 6px 0 0; padding: 10px; max-height: 220px; overflow: auto; background: color-mix(in srgb, var(--bg) 65%, var(--surface) 35%); border: 1px solid var(--border); border-radius: 8px; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+    .panel .consent-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+    .panel .consent-actions button { margin-top: 0; }
+    dialog.panel::backdrop { background: color-mix(in srgb, var(--bg) 90%, black 10%); }
     @media (max-width: 640px) {
       header { align-items: stretch; flex-direction: column; gap: 8px; }
       .title { flex-wrap: wrap; row-gap: 4px; }
@@ -99,6 +107,7 @@ export interface HostHtmlTemplateInput {
   resource: UiResourceContent;
   allowAttribute: string;
   requireToolConsent: boolean;
+  viewer?: "browser" | "glimpse";
   hostContext?: UiHostContext;
   appBridgeModuleUrl?: string;
 }
@@ -114,6 +123,7 @@ export function buildHostHtmlTemplate(input: HostHtmlTemplateInput): string {
     hostContext: input.hostContext ?? {},
     allowAttribute: input.allowAttribute,
     requireToolConsent: input.requireToolConsent,
+    viewer: input.viewer,
   });
   // Use the locally bundled native SDK to avoid CDN Zod bundling issues. The
   // server caches it for a year, so its content digest versions the URL: a browser
@@ -149,31 +159,42 @@ export function buildHostHtmlTemplate(input: HostHtmlTemplateInput): string {
   <style>${HOST_STYLE}</style>
 </head>
 <body>
-  <header>
+  <header aria-label="MCP UI controls">
     <div class="title">
       <span class="server">MCP · <span id="server-name"></span></span>
       <span class="tool" id="tool-name"></span>
       <span class="badge">Sandboxed</span>
     </div>
     <div class="controls">
-      <span class="status" id="status">Loading UI...</span>
-      <button class="primary" id="done-btn" title="Cmd/Ctrl+Enter">Done</button>
-      <button class="danger" id="cancel-btn" title="Escape">Cancel</button>
+      <span class="status" id="status" role="status" aria-live="polite">Loading UI...</span>
+      <button type="button" class="primary" id="done-btn" title="Done (host-focused shortcut: Cmd/Ctrl+Enter)">Done</button>
+      <button type="button" class="danger" id="cancel-btn" title="Close UI (host-focused shortcut: Escape)">Close UI</button>
     </div>
   </header>
   <main>
-    <iframe id="mcp-app" sandbox="${APP_SANDBOX}" referrerpolicy="no-referrer"></iframe>
+    <iframe id="mcp-app" title="MCP app content" sandbox="${APP_SANDBOX}" referrerpolicy="no-referrer"></iframe>
   </main>
-  <div class="overlay" id="error-overlay">
+  <dialog class="panel" id="consent-dialog" aria-labelledby="consent-title" aria-describedby="consent-description">
+    <h2 id="consent-title">Allow server tools?</h2>
+    <p id="consent-description">MCP server <strong id="consent-server"></strong> requested tool <strong id="consent-tool"></strong> from this UI. Allow this UI to call server tools on this server for this session?</p>
+    <p class="consent-arguments-label" id="consent-arguments-label">Arguments</p>
+    <pre class="consent-arguments" id="consent-arguments" tabindex="0" aria-labelledby="consent-arguments-label"></pre>
+    <div class="consent-actions">
+      <button type="button" class="danger" id="consent-deny-btn">Deny</button>
+      <button type="button" class="primary" id="consent-allow-btn">Allow</button>
+    </div>
+  </dialog>
+  <div class="overlay" id="error-overlay" role="alertdialog" aria-modal="true" aria-labelledby="error-title" aria-describedby="error-message">
     <div class="panel">
-      <h2>UI Error</h2>
+      <h2 id="error-title">UI Error</h2>
       <p id="error-message"></p>
+      <button type="button" class="primary" id="error-close-btn">Close UI</button>
     </div>
   </div>
-  <div class="overlay" id="completion-overlay">
+  <div class="overlay" id="completion-overlay" role="dialog" aria-modal="true" aria-labelledby="completion-title">
     <div class="panel">
-      <h2>Done</h2>
-      <p>MCP UI session finished. You can close this page and return to Pi.</p>
+      <h2 id="completion-title">UI Closed</h2>
+      <p>MCP UI session closed. You can close this page and return to Pi.</p>
     </div>
   </div>
   <script type="importmap">${importMap}</script>

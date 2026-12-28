@@ -1,27 +1,25 @@
-import { existsSync, readFileSync } from "node:fs";
 import type { McpConfig } from "./config-types.ts";
 import type { ServerDisabledOverrideResult } from "./config-contracts.ts";
 import { isServerDisabled } from "./config-protocol.ts";
-import { isConfigObject, isUnknownArray, isImportKind } from "./config-validation.ts";
+import { isConfigObject, recognizedImportKinds } from "./config-validation.ts";
 import { getProjectPiConfigPath, type getConfigSources } from "./config-paths.ts";
-import { parseJsonConfig } from "./config-imports.ts";
 import { mergeConfigs, expandImports } from "./config-merge.ts";
 import { mergeConfigLayers } from "./config-snapshot.ts";
-import { withConfigWrite, writeRawConfigObject, getServersKey } from "./config-file.ts";
+import {
+  readRawConfigSource,
+  withConfigWrite,
+  writeRawConfigUpdate,
+  getServersObject,
+  type RawConfigEdit,
+  type RawConfigSource,
+} from "./config-file.ts";
 
-function readProjectOverride(filePath: string): Record<string, unknown> {
-  if (!existsSync(filePath)) {
-    return {};
-  }
+function readProjectOverrideSource(filePath: string): RawConfigSource {
   try {
-    const parsed = parseJsonConfig(readFileSync(filePath, "utf-8"));
-    if (!isConfigObject(parsed)) {
-      throw new Error("root value must be an object");
-    }
-    return parsed;
+    return readRawConfigSource(filePath);
   } catch (error) {
     throw new Error(
-      `Failed to read project MCP override at ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+      `Failed to read project MCP override: ${error instanceof Error ? error.message : String(error)}`,
       { cause: error },
     );
   }
@@ -83,12 +81,11 @@ function lowerPrecedenceConfig(
   if (raw.imports === undefined) {
     return lower;
   }
-  if (!isUnknownArray(raw.imports) || !raw.imports.every(isImportKind)) {
-    throw new Error(
-      `Failed to update project MCP override at ${filePath}: imports contains an unsupported config kind`,
-    );
+  const imports = recognizedImportKinds(raw.imports);
+  if (imports.length === 0) {
+    return lower;
   }
-  return mergeConfigs(lower, expandImports({ mcpServers: {}, imports: raw.imports }, cwd, true));
+  return mergeConfigs(lower, expandImports({ mcpServers: {}, imports }, cwd, true));
 }
 
 function nextEnabledOverride(
@@ -102,23 +99,6 @@ function nextEnabledOverride(
     next.disabled = false;
   }
   return next;
-}
-
-function projectServerOverrides(
-  raw: Record<string, unknown>,
-  filePath: string,
-): Record<string, unknown> {
-  const serverKey = getServersKey(raw);
-  const rawServers = raw[serverKey];
-  if (rawServers === undefined) {
-    return {};
-  }
-  if (!isConfigObject(rawServers)) {
-    throw new Error(
-      `Failed to update project MCP override at ${filePath}: ${serverKey} must be an object`,
-    );
-  }
-  return rawServers;
 }
 
 /** Persist only the local disabled field; inherited definitions and credentials remain in their source. */
@@ -141,9 +121,9 @@ function updateProjectServerDisabledOverride(
   disabled: boolean,
 ): ServerDisabledOverrideResult {
   const filePath = getProjectPiConfigPath(cwd);
-  const raw = readProjectOverride(filePath);
-  const serverKey = getServersKey(raw);
-  const servers = projectServerOverrides(raw, filePath);
+  const source = readProjectOverrideSource(filePath);
+  const raw = source.raw;
+  const servers = getServersObject(raw, filePath);
   const existing = servers[serverName];
   if (existing !== undefined && !isConfigObject(existing)) {
     throw new Error(
@@ -162,12 +142,24 @@ function updateProjectServerDisabledOverride(
   ) {
     return { path: filePath, changed: false };
   }
+  const nextServers: Record<string, unknown> = { ...servers };
   if (Object.keys(next).length === 0) {
-    delete servers[serverName];
+    delete nextServers[serverName];
   } else {
-    servers[serverName] = next;
+    nextServers[serverName] = next;
   }
-  raw[serverKey] = servers;
-  writeRawConfigObject(filePath, raw);
+  const nextRaw = { ...raw, mcpServers: nextServers };
+  if (JSON.stringify(raw) === JSON.stringify(nextRaw)) {
+    return { path: filePath, changed: false };
+  }
+  let edit: RawConfigEdit;
+  if (Object.keys(next).length === 0) {
+    edit = { path: ["mcpServers", serverName], value: undefined };
+  } else if (existing === undefined) {
+    edit = { path: ["mcpServers", serverName], value: next };
+  } else {
+    edit = { path: ["mcpServers", serverName, "disabled"], value: next.disabled };
+  }
+  writeRawConfigUpdate(filePath, source, nextRaw, [edit]);
   return { path: filePath, changed: true };
 }

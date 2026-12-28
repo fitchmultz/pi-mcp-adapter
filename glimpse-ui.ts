@@ -6,12 +6,14 @@ import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { getAgentPath } from "./agent-dir.ts";
 
 const execFileAsync = promisify(execFile);
 const NPM_ROOT_TIMEOUT_MS = 5_000;
 
 let resolvedBinaryPath: string | null = null;
 let pendingLookup: Promise<string | null> | null = null;
+let cachedGlobalRoot: string | null = null;
 
 async function fileExists(filePath: string): Promise<boolean> {
   try {
@@ -62,24 +64,30 @@ async function probeGlimpseBinaryPath(): Promise<string | null> {
       return binaryPath;
     }
   } catch {
-    // The optional local installation is absent; try the global installation.
+    // The optional local installation is absent; try the Pi-installed copy.
   }
-  try {
-    const { stdout } = await execFileAsync("npm", ["root", "-g"], {
-      encoding: "utf8",
-      timeout: NPM_ROOT_TIMEOUT_MS,
-    });
-    const globalRoot = stdout.trim();
-    if (globalRoot !== "") {
-      const binaryPath = join(globalRoot, "glimpseui", "src", "glimpse");
-      if (await fileExists(binaryPath)) {
-        return binaryPath;
+  const agentBinary = getAgentPath("npm", "node_modules", "glimpseui", "src", "glimpse");
+  if (await fileExists(agentBinary)) {
+    return agentBinary;
+  }
+  if (cachedGlobalRoot === null) {
+    try {
+      const { stdout } = await execFileAsync("npm", ["root", "-g"], {
+        encoding: "utf8",
+        timeout: NPM_ROOT_TIMEOUT_MS,
+      });
+      const globalRoot = stdout.trim();
+      if (globalRoot === "") {
+        return null;
       }
+      cachedGlobalRoot = globalRoot;
+    } catch {
+      // Do not cache transient lookup failures; retry on a later session.
+      return null;
     }
-  } catch {
-    // Do not permanently cache transient lookup failures; retry on a later session.
   }
-  return null;
+  const binaryPath = join(cachedGlobalRoot, "glimpseui", "src", "glimpse");
+  return (await fileExists(binaryPath)) ? binaryPath : null;
 }
 
 export async function openGlimpseWindow(
@@ -89,6 +97,7 @@ export async function openGlimpseWindow(
     width?: number;
     height?: number;
     onClosed: () => void;
+    onError?: (error: unknown) => void;
   },
 ): Promise<{ close: () => void }> {
   const binaryPath = await resolveGlimpseBinaryPath();
@@ -108,6 +117,7 @@ export async function openGlimpseWindow(
       output: z.instanceof(EventEmitter),
     })
     .parse(glimpse.open);
+  // Glimpse queues the initial HTML itself. Its ready event is not guaranteed.
   const win = open(html, {
     width: options.width ?? 900,
     height: options.height ?? 700,
@@ -116,22 +126,31 @@ export async function openGlimpseWindow(
   if (!("close" in win)) {
     throw new Error("Glimpse window does not expose close");
   }
-  const close = z.function({ input: [], output: z.void() }).parse(win.close);
+  const closeWindow = z.function({ input: [], output: z.void() }).parse(win.close);
   let active = true;
-  win.on("closed", () => {
+  const close = (): void => {
     if (!active) {
       return;
     }
     active = false;
-    options.onClosed();
-  });
-  return {
-    close: (): void => {
-      if (!active) {
-        return;
-      }
-      active = false;
-      close.call(win);
-    },
+    try {
+      closeWindow.call(win);
+    } catch {
+      // A failed window cannot always accept a native close message.
+    }
   };
+  win.on("error", (error: unknown) => {
+    if (active) {
+      close();
+      options.onError?.(error);
+      options.onClosed();
+    }
+  });
+  win.once("closed", () => {
+    if (active) {
+      active = false;
+      options.onClosed();
+    }
+  });
+  return { close };
 }

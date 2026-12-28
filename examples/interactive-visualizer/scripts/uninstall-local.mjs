@@ -1,41 +1,46 @@
-import { writeFile } from "node:fs/promises";
 import {
-  configPath,
+  configFileExists,
+  getConfigPath,
   isInstalledExample,
+  isMissingFileError,
   loadConfig,
   mutateConfig,
+  runCli,
   serverName,
+  writeConfig,
 } from "./local-config.mjs";
 
 async function uninstall() {
-  const config = await loadConfig();
-  if (config === undefined) {
-    console.log(`No MCP config found at ${configPath}`);
-  } else {
-    const servers = config.mcpServers;
-    const entry = servers?.[serverName];
+  const targetPath = getConfigPath();
+  if (!configFileExists(targetPath)) {
+    console.log(`No MCP config found at ${targetPath}`);
+    return;
+  }
+  await mutateConfig(async (lockedPath) => {
+    const config = await loadConfig(lockedPath);
+    if (config === undefined) {
+      console.log(`No MCP config found at ${lockedPath}`);
+      return;
+    }
+    const entry = config.servers?.[serverName];
     const hasEntry = Boolean(entry);
-    if (!hasEntry || servers === null || servers === undefined) {
-      console.log(`${serverName} is not installed in ${configPath}`);
+    if (!hasEntry) {
+      console.log(`${serverName} is not installed in ${lockedPath}`);
     } else if (!isInstalledExample(entry)) {
       console.log(
         `Left ${serverName} unchanged because the existing entry does not match this local example install.`,
       );
     } else {
-      delete servers[serverName];
-      await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf-8");
-      console.log(`Removed ${serverName} from ${configPath}`);
+      await writeConfig(lockedPath, config);
+      console.log(`Removed ${serverName} from ${lockedPath}`);
     }
-  }
+  });
 }
 
-/** @param {unknown} error */
-function reportUninstallError(error) {
-  if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-    console.log(`No MCP config found at ${configPath}`);
-    return;
+await runCli(uninstall, (error) => {
+  if (!isMissingFileError(error)) {
+    return false;
   }
-  return Promise.reject(error);
-}
-
-await mutateConfig(uninstall).catch(reportUninstallError);
+  console.log(`No MCP config found at ${getConfigPath()}`);
+  return true;
+});

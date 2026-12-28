@@ -7,15 +7,17 @@ import {
 } from "@modelcontextprotocol/client";
 import { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 import type { McpOAuthConfig } from "./mcp-oauth-config.ts";
-import { ensureCallbackServer, releaseCallbackServer } from "./mcp-callback-server.ts";
+import {
+  ensureCallbackServer,
+  OAUTH_CALLBACK_TIMEOUT_MESSAGE,
+  releaseCallbackServer,
+} from "./mcp-callback-server.ts";
 import {
   getAuthForUrl,
   clearClientInfo,
   clearTokens,
   clearCodeVerifier,
   clearOAuthState,
-  formatOAuthCredentialStoreUnavailable,
-  OAuthCredentialStoreError,
   type AuthEntry,
 } from "./mcp-auth.ts";
 import { isServerDisabled, isNonInteractiveOAuth, type ServerEntry } from "./types.ts";
@@ -27,6 +29,7 @@ import {
   clearPendingAuth,
   getPendingAuthKey,
   getRuntimeState,
+  oauthCleanupFailure,
   useRuntime,
   type AuthDiscovery,
   type AuthenticateOptions,
@@ -46,6 +49,7 @@ import {
 } from "./mcp-oauth-discovery.ts";
 import { matchesStoredRedirect } from "./mcp-oauth-registration.ts";
 import { validateCallbackIssuer } from "./mcp-oauth-response.ts";
+import { isDeepStrictEqual } from "node:util";
 
 const MANUAL_AUTH_TIMEOUT_MS = 5 * 60 * 1000;
 type StartContext = {
@@ -107,7 +111,9 @@ async function startNonInteractive(context: StartContext): Promise<{ authorizati
     );
     throwIfAborted(signal);
     const result = await abortable(
-      runSdkAuth(authProvider, { serverUrl, ...discovery, fetchFn: authProvider.fetch }),
+      authProvider.runWithSignal(signal, () =>
+        runSdkAuth(authProvider, { serverUrl, ...discovery, fetchFn: authProvider.fetch }),
+      ),
       signal,
     );
     throwIfAborted(signal);
@@ -144,17 +150,6 @@ function issuerBinding(context: StartContext) {
 }
 type IssuerBinding = ReturnType<typeof issuerBinding>;
 
-function startupCleanupFailure(error: unknown, cleanupError: unknown): AggregateError {
-  const errors = [error, cleanupError];
-  const storeError = errors.find((failure) => failure instanceof OAuthCredentialStoreError);
-  const message = "OAuth startup cleanup failed";
-  return new AggregateError(
-    errors,
-    storeError ? `${formatOAuthCredentialStoreUnavailable(storeError)} ${message}` : message,
-    { cause: cleanupError },
-  );
-}
-
 async function reserveCallback(
   context: StartContext,
   oauthState: string,
@@ -182,7 +177,7 @@ async function reserveCallback(
     try {
       await clearOAuthState({ serverName, serverUrl });
     } catch (cleanupError) {
-      throw startupCleanupFailure(error, cleanupError);
+      throw oauthCleanupFailure(error, cleanupError, "startup");
     }
     throw error;
   }
@@ -266,19 +261,21 @@ async function authorizeInteractive(
   storedAuth: AuthEntry | undefined,
 ): Promise<boolean> {
   const result = await abortable(
-    runSdkAuth(flow.authProvider, {
-      serverUrl: context.serverUrl,
-      fetchFn: flow.authProvider.fetch,
-      ...flow.discovery,
-      ...(request?.challenge
-        ? {
-            forceReauthorization: isStrictScopeSuperset(
-              flow.discovery.scope,
-              storedAuth?.tokens?.scope,
-            ),
-          }
-        : {}),
-    }),
+    flow.authProvider.runWithSignal(context.signal, () =>
+      runSdkAuth(flow.authProvider, {
+        serverUrl: context.serverUrl,
+        fetchFn: flow.authProvider.fetch,
+        ...flow.discovery,
+        ...(request?.challenge
+          ? {
+              forceReauthorization: isStrictScopeSuperset(
+                flow.discovery.scope,
+                storedAuth?.tokens?.scope,
+              ),
+            }
+          : {}),
+      }),
+    ),
     context.signal,
   );
   throwIfAborted(context.signal);
@@ -289,6 +286,7 @@ async function startInteractive(
   context: StartContext,
   request: OAuthRequest | undefined,
 ): Promise<{ authorizationUrl: string }> {
+  const requestedConfig = context.config;
   const oauthState = generateState();
   const binding = issuerBinding(context);
   // The provider snapshots its redirect URI, so reserve the receiver first.
@@ -370,6 +368,7 @@ async function startInteractive(
         serverName: context.serverName,
         authProvider,
         serverUrl: context.serverUrl,
+        oauthConfig: requestedConfig,
         authorizationUrl,
         discovery: flow.discovery,
         callbackIssuer: { ...binding.callbackIssuer },
@@ -385,7 +384,7 @@ async function startInteractive(
     try {
       await clearPendingAuth(context.runtime, context, oauthState);
     } catch (cleanupError) {
-      throw startupCleanupFailure(error, cleanupError);
+      throw oauthCleanupFailure(error, cleanupError, "startup");
     }
     throw error;
   } finally {
@@ -469,6 +468,8 @@ async function startAuthOnce(
   );
   if (
     existing?.serverUrl === context.serverUrl &&
+    existing.oauthConfig !== undefined &&
+    isDeepStrictEqual(existing.oauthConfig, context.config) &&
     pendingAuthSatisfiesChallenge(existing, request)
   ) {
     return { authorizationUrl: existing.authorizationUrl };
@@ -490,9 +491,13 @@ async function setPendingAuth(
     throw new Error("OAuth runtime stopped");
   }
   const cleanupTimer = setTimeout(() => {
-    clearPendingAuth(runtime, pendingAuth, oauthState).catch((error: unknown) => {
-      writeTerminalError(`MCP Auth: Timed-out flow cleanup failed: ${formatTerminalError(error)}`);
-    });
+    clearPendingAuth(runtime, pendingAuth, oauthState, OAUTH_CALLBACK_TIMEOUT_MESSAGE).catch(
+      (error: unknown) => {
+        writeTerminalError(
+          `MCP Auth: Timed-out flow cleanup failed: ${formatTerminalError(error)}`,
+        );
+      },
+    );
   }, MANUAL_AUTH_TIMEOUT_MS);
   cleanupTimer.unref();
   state.pendingAuths.set(key, { ...pendingAuth, callbackState: oauthState, cleanupTimer });

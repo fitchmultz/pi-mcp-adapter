@@ -16,18 +16,22 @@ import {
   addSourceServerProvenance,
   applySourceConfigTransforms,
   extractImportedServers,
+  isProjectImportedServer,
   loadImportedConfig,
   readConfigSourceWithDiagnostics,
   readValidatedConfigWithDiagnostics,
   type ImportedConfig,
   type LoadedSourceConfig,
+  type NativePiConfigSource,
 } from "./config-imports.ts";
 import {
   expandImports,
   hasConfiguredTransport,
+  deduplicateConfigErrors,
   mergeConfigs,
   pruneOrphanOverrideEntries,
 } from "./config-merge.ts";
+import { diagnoseEffectiveTransportConflicts } from "./config-diagnostics.ts";
 import {
   updateNativePolicyTracking,
   type NativeServerPolicy,
@@ -35,11 +39,12 @@ import {
 import {
   importPaths,
   getConfigSources,
+  getProjectPiConfigPath,
   withConfigPaths,
   getPiGlobalWriteTarget,
   isProjectConfigSource,
 } from "./config-paths.ts";
-import { setGlobalServerDefinition } from "./config-server-scope.ts";
+import { copyServerDefinitionScope, setGlobalServerDefinition } from "./config-server-scope.ts";
 import type {
   HostConfigDiscovery,
   ImportKind,
@@ -150,19 +155,15 @@ function partitionConfigSources(input: {
   return { allSources, filteredSources, excludedReasons };
 }
 
-function deduplicateConfigErrors(
-  errors: readonly McpConfigValidationError[],
-): McpConfigValidationError[] {
-  const seen = new Set<string>();
-  const result: McpConfigValidationError[] = [];
-  for (const error of errors) {
-    const key = `${error.severity}\0${error.kind}\0${error.filePath}\0${error.serverName ?? ""}\0${error.field ?? ""}\0${error.message}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      result.push(error);
+export function cloneMcpConfig(config: McpConfig): McpConfig {
+  const clone = structuredClone(config);
+  for (const [name, definition] of Object.entries(clone.mcpServers)) {
+    const source = config.mcpServers[name];
+    if (source !== undefined) {
+      copyServerDefinitionScope(definition, source);
     }
   }
-  return result;
+  return clone;
 }
 
 function supportsHostDiscoverySetting(
@@ -199,8 +200,10 @@ function resolveHostConfigDiscovery(
 
 function loadDiscoveredHostLayer(
   cache: ConfigReadCache,
+  serverPaths: Map<string, string>,
   provenance: Map<string, ServerProvenance> | undefined,
   writePath: string,
+  projectWritePath: string,
 ): McpConfig {
   let config: McpConfig = { mcpServers: {} };
   for (const importKind of Object.keys(importPaths()).filter(isImportKind)) {
@@ -213,10 +216,16 @@ function loadDiscoveredHostLayer(
     }
     const importErrors: McpConfigValidationError[] = [];
     const servers = extractImportedServers(imported, importKind, importErrors);
-    if (provenance !== undefined) {
-      for (const name of Object.keys(servers)) {
-        provenance.set(name, { path: writePath, kind: "import", importKind });
+    for (const [name, definition] of Object.entries(servers)) {
+      if (hasConfiguredTransport(definition)) {
+        serverPaths.set(name, imported.path);
       }
+      provenance?.set(
+        name,
+        isProjectImportedServer(imported, name)
+          ? { path: projectWritePath, kind: "project", importKind }
+          : { path: writePath, kind: "import", importKind },
+      );
     }
     config = mergeConfigs(config, {
       mcpServers: servers,
@@ -263,7 +272,7 @@ function readCachedSource(
     nativePolicies: ReadonlyMap<string, NativeServerPolicy>;
   },
 ): { loaded: LoadedSourceConfig | null; errors: readonly McpConfigValidationError[] } {
-  if (source.id === "native-pi-global" || source.id === "native-pi-project") {
+  if (isNativePiConfigSource(source)) {
     return readConfigSourceWithDiagnostics(
       source,
       context.cwd,
@@ -278,7 +287,11 @@ function readCachedSource(
   if (!config) {
     return { loaded: null, errors };
   }
-  return { loaded: applySourceConfigTransforms(source, config, errors), errors };
+  return { loaded: applySourceConfigTransforms(source, config), errors };
+}
+
+function isNativePiConfigSource(source: ConfigSourceSpec): source is NativePiConfigSource {
+  return source.id === "native-pi-global" || source.id === "native-pi-project";
 }
 
 interface LayerAccumulationState {
@@ -291,9 +304,11 @@ interface LayerAccumulationState {
   readonly cwd: string;
   readonly includeProject: boolean;
   readonly writePath: string;
+  readonly projectWritePath: string;
   readonly pruneOrphans: boolean;
   readonly collectProvenance: boolean;
   readonly cache: ConfigReadCache;
+  readonly serverPaths: Map<string, string>;
   readonly readImport: (kind: ImportKind) => ImportedConfig | null;
 }
 
@@ -304,13 +319,19 @@ function expandSourceImports(
     cwd,
     includeProject,
     readImport,
-  }: Pick<LayerAccumulationState, "cwd" | "includeProject" | "readImport">,
+    serverPaths,
+  }: Pick<LayerAccumulationState, "cwd" | "includeProject" | "readImport" | "serverPaths">,
 ): McpConfig {
   const global = !isProjectConfigSource(source, cwd);
   for (const definition of Object.values(config.mcpServers)) {
     setGlobalServerDefinition(definition, global);
   }
-  const expanded = expandImports(config, cwd, includeProject, readImport);
+  const expanded = expandImports(config, cwd, includeProject, readImport, serverPaths);
+  for (const [name, entry] of Object.entries(config.mcpServers)) {
+    if (hasConfiguredTransport(entry)) {
+      serverPaths.set(name, source.readPath);
+    }
+  }
   if (!global) {
     for (const definition of Object.values(expanded.mcpServers)) {
       setGlobalServerDefinition(definition, false);
@@ -352,6 +373,7 @@ function applySingleSourceLayer(source: ConfigSourceSpec, acc: LayerAccumulation
       userPath: acc.writePath,
       cwd: acc.cwd,
       readImport: acc.readImport,
+      source,
     });
     addSourceServerProvenance(acc.provenance, source, Object.keys(loaded.config.mcpServers));
   }
@@ -388,7 +410,7 @@ function createLayerAccumulation(input: {
 }): LayerAccumulationState {
   const { options, cwd, includeProject, cache } = input;
   const initialConfig: McpConfig = options.baseConfig
-    ? structuredClone(options.baseConfig)
+    ? cloneMcpConfig(options.baseConfig)
     : { mcpServers: {} };
   const collectProvenance = options.collectProvenance === true;
   const pruneOrphans = options.pruneOrphans !== false;
@@ -404,9 +426,11 @@ function createLayerAccumulation(input: {
     cwd,
     includeProject,
     writePath,
+    projectWritePath: getProjectPiConfigPath(cwd),
     pruneOrphans,
     collectProvenance,
     cache,
+    serverPaths: new Map(),
     readImport: (kind) =>
       cache.readImport(kind, `Failed to ${importVerb} MCP config from ${kind}:`),
   };
@@ -421,8 +445,10 @@ function applyDiscoveredHostLayerIfEnabled(
   }
   const discovered = loadDiscoveredHostLayer(
     acc.cache,
+    acc.serverPaths,
     acc.collectProvenance ? acc.provenance : undefined,
     acc.writePath,
+    acc.projectWritePath,
   );
   acc.allErrors.push(...(discovered.configErrors ?? []));
   return mergeLayerWithBase(acc.config, discovered, undefined, acc.remainingBaseServers);
@@ -455,6 +481,12 @@ function readConfigLayers(options: MergeConfigLayersOptions): MergeConfigLayersR
   if (acc.pruneOrphans) {
     acc.config = pruneOrphanOverrideEntries(acc.config);
   }
+  acc.allErrors.push(
+    ...diagnoseEffectiveTransportConflicts(
+      acc.config,
+      (name) => acc.serverPaths.get(name) ?? "baseConfig",
+    ),
+  );
   const errors = deduplicateConfigErrors(acc.allErrors);
   if (errors.length > 0) {
     acc.config = { ...acc.config, configErrors: errors };
@@ -495,10 +527,13 @@ function inspectSnapshot(
   });
   const includeProject = options.includeProject !== false;
   const imports = buildImportsSummary(merged.cache);
+  const activeImportKinds = new Set<ImportKind>(merged.config.imports ?? []);
   const discoverySummary = buildDiscoverySummary({
     loadedSources: merged.loadedSources,
     imports,
     hostConfigDiscovery: merged.hostConfigDiscovery,
+    activeImportKinds,
+    effectiveServerNames: new Set(Object.keys(merged.config.mcpServers)),
     cache: merged.cache,
     cwd,
   });
@@ -507,9 +542,6 @@ function inspectSnapshot(
     cwd,
     includeProject,
     new Set(Object.keys(merged.config.mcpServers)),
-  );
-  const activeImportKinds = new Set<ImportKind>(
-    merged.loadedSources.flatMap((entry) => entry.loaded?.config.imports ?? []),
   );
   return {
     config: merged.config,

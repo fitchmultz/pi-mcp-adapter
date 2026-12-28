@@ -9,12 +9,13 @@ import { isServerDisabled, type PromptMetadata } from "./types.ts";
 import { buildCommandDescription } from "./prompt-catalog.ts";
 export { resolveCachedPrompts } from "./prompt-catalog.ts";
 import { logger } from "./logger.ts";
+import { sanitizeTerminalText } from "./utils.ts";
 import type { PreparedMcpConnection } from "./proxy-connection.ts";
 import { parsePromptArgs, resolvePromptArgs } from "./prompt-args.ts";
 import { formatPromptContent } from "./prompt-content.ts";
 import { createPromptArgumentCompleter } from "./prompt-completions.ts";
 
-export { parsePromptArgs, resolvePromptArgs, type ResolvedPromptArgs } from "./prompt-args.ts";
+export { parsePromptArgs, resolvePromptArgs } from "./prompt-args.ts";
 export { formatPromptContent, formatPromptResult } from "./prompt-content.ts";
 
 function resolveActivePromptTarget(
@@ -104,7 +105,7 @@ function deliverPromptResult(
 }
 function notifyPromptError(ctx: ExtensionCommandContext, message: string): void {
   if (ctx.hasUI) {
-    ctx.ui.notify(message, "error");
+    ctx.ui.notify(sanitizeTerminalText(message), "error");
   }
 }
 
@@ -191,7 +192,7 @@ async function fetchPrompt(
       recoverAuthConnection,
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = sanitizeTerminalText(error instanceof Error ? error.message : String(error));
     logger.debug(
       `MCP prompt "${metadata.originalName}" on ${metadata.serverName} failed: ${message}`,
     );

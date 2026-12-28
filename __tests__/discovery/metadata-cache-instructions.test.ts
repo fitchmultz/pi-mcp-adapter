@@ -12,7 +12,7 @@ import {
   saveMetadataCache,
   type ServerCacheEntry,
 } from "../../metadata-cache.ts";
-import { updateMetadataCache } from "../../init.ts";
+import { updateMetadataCache } from "../../init-metadata.ts";
 import { McpServerManager } from "../../server-manager.ts";
 import { createTestState } from "../test-state.ts";
 

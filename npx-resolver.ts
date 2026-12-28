@@ -25,7 +25,7 @@ import {
   type ParsedPackageSpec,
 } from "./npx-invocation.ts";
 import { loadCacheEntry, saveCacheEntry } from "./npx-resolution-cache.ts";
-import { throwIfAborted } from "./abort.ts";
+import { abortable, throwIfAborted } from "./abort.ts";
 import { logger } from "./logger.ts";
 import { terminateChildProcess } from "./utils.ts";
 
@@ -103,7 +103,10 @@ export async function resolveNpxBinary(
   }
   return binary === null || projectBins.some((dir) => hasBinShim(dir, binary.binName))
     ? null
-    : resolution(binary, request, [...ancestorBinDirectories(binary.packageDir), ...projectBins]);
+    : resolution(binary, request, [
+        join(packageModulesDirectory(binary.packageDir), ".bin"),
+        ...projectBins,
+      ]);
 }
 
 function localResolution(
@@ -427,8 +430,7 @@ function matchesBinShims(
   target: string,
   localBinDir: string | undefined,
 ): boolean {
-  const parent = dirname(packageDir);
-  const modules = (parent.split(sep).at(-1) ?? "").startsWith("@") ? dirname(parent) : parent;
+  const modules = packageModulesDirectory(packageDir);
   const shims = shimPaths(localBinDir ?? join(modules, ".bin"), name).filter(entryExists);
   // A local manifest alone does not put its command on npm's PATH.
   // Follow symlinks, but never guess what a standalone shell/cmd wrapper executes.
@@ -436,6 +438,11 @@ function matchesBinShims(
     (localBinDir === undefined || shims.length > 0) &&
     shims.every((shim) => safeRealpath(shim) === target)
   );
+}
+
+function packageModulesDirectory(packageDir: string): string {
+  const parent = dirname(packageDir);
+  return (parent.split(sep).at(-1) ?? "").startsWith("@") ? dirname(parent) : parent;
 }
 
 function validateLaunch(
@@ -526,12 +533,14 @@ function runNpm(
     timeout,
     capture,
     signal,
+    awaitCloseOnStop = false,
   }: {
     cwd: string;
     env: NodeJS.ProcessEnv;
     timeout: number;
     capture: boolean;
     signal: AbortSignal | undefined;
+    awaitCloseOnStop?: boolean;
   },
 ): Promise<string | null> {
   throwIfAborted(signal);
@@ -544,15 +553,22 @@ function runNpm(
       windowsHide: true,
     });
     let stdout = "";
+    let stopped = false;
     const finish = (value: string | null) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", stop);
       complete(value);
     };
     const stop = () => {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
       terminateChildProcess(proc, true);
       proc.stdout?.destroy();
-      finish(null);
+      if (!awaitCloseOnStop) {
+        finish(null);
+      }
     };
     const timer = setTimeout(stop, timeout);
     timer.unref();
@@ -564,12 +580,41 @@ function runNpm(
         stop();
       }
     });
-    proc.once("close", (code) => finish(code === 0 ? stdout.trim() : null));
+    proc.once("close", (code) => {
+      finish(!stopped && code === 0 ? stdout.trim() : null);
+    });
     proc.once("error", () => finish(null));
   }).catch(() => null);
 }
 
-const npmCacheDirInFlight = new Map<string, Promise<string | null>>();
+interface NpmCacheDirLookup {
+  readonly controller: AbortController;
+  waiters: number;
+  promise: Promise<string | null>;
+}
+
+const npmCacheDirInFlight = new Map<string, NpmCacheDirLookup>();
+
+async function waitForNpmCacheDirLookup(
+  lookup: NpmCacheDirLookup,
+  signal: AbortSignal | undefined,
+): Promise<string | null> {
+  lookup.waiters++;
+  try {
+    return await abortable(lookup.promise, signal);
+  } catch (error) {
+    if (lookup.waiters === 1 && signal?.aborted === true) {
+      lookup.controller.abort(signal.reason);
+      await lookup.promise.catch(() => undefined);
+    }
+    throw error;
+  } finally {
+    lookup.waiters--;
+    if (lookup.waiters === 0 && signal?.aborted === true) {
+      lookup.controller.abort(signal.reason);
+    }
+  }
+}
 
 async function getNpmCacheDir(
   npmCommand: string,
@@ -583,32 +628,47 @@ async function getNpmCacheDir(
   if (cache !== undefined && isAbsolute(cache) && !cache.includes("${")) {
     return normalizeCachePath(cwd, cache);
   }
-  const read = async () => {
-    const value = await runNpm(npmCommand, ["config", "get", "cache"], {
+  const key = createHash("sha256")
+    .update(JSON.stringify([npmCommand, cwd, env]))
+    .digest("hex");
+  for (;;) {
+    const pending = npmCacheDirInFlight.get(key);
+    if (pending !== undefined) {
+      if (pending.controller.signal.aborted) {
+        // Finish the canceled lookup's cleanup before starting a fresh one.
+        await abortable(pending.promise, signal);
+        throwIfAborted(signal);
+        continue;
+      }
+      return waitForNpmCacheDirLookup(pending, signal);
+    }
+    const controller = new AbortController();
+    const lookup: NpmCacheDirLookup = {
+      controller,
+      waiters: 0,
+      promise: Promise.resolve(null),
+    };
+    lookup.promise = runNpm(npmCommand, ["config", "get", "cache"], {
       cwd,
       env,
       timeout: NPM_CONFIG_TIMEOUT_MS,
       capture: true,
-      signal,
-    });
-    return value !== null && value !== "" && !/[\r\n\0]/.test(value)
-      ? normalizeCachePath(cwd, value)
-      : null;
-  };
-  // A cancellable request owns its process; another caller must not keep its
-  // wrapper or pipe alive. Uncancellable lookups can share the same invocation.
-  if (signal !== undefined) {
-    return read();
+      signal: controller.signal,
+      awaitCloseOnStop: true,
+    })
+      .then((value) =>
+        value !== null && value !== "" && !/[\r\n\0]/.test(value)
+          ? normalizeCachePath(cwd, value)
+          : null,
+      )
+      .finally(() => {
+        if (npmCacheDirInFlight.get(key) === lookup) {
+          npmCacheDirInFlight.delete(key);
+        }
+      });
+    npmCacheDirInFlight.set(key, lookup);
+    return waitForNpmCacheDirLookup(lookup, signal);
   }
-  const key = createHash("sha256")
-    .update(JSON.stringify([npmCommand, cwd, env]))
-    .digest("hex");
-  let pending = npmCacheDirInFlight.get(key);
-  if (pending === undefined) {
-    pending = read().finally(() => npmCacheDirInFlight.delete(key));
-    npmCacheDirInFlight.set(key, pending);
-  }
-  return pending;
 }
 
 function normalizeCachePath(cwd: string, value: string): string {

@@ -2,6 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { buildAllowAttribute } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { buildHostHtmlTemplate, buildCspMetaContent } from "./host-html-template.ts";
 import { resolveUiToolConsent } from "./consent-manager.ts";
@@ -9,7 +10,7 @@ import { logger } from "./logger.ts";
 import { formatAuthRequiredMessage } from "./utils.ts";
 import { SessionRecoveryAuthRequiredError } from "./session-recovery.ts";
 import type { UiHostContext } from "./types.ts";
-import type { UiServerHandle } from "./ui-server-contracts.ts";
+import type { UiServerHandle, UiViewerConnectionState } from "./ui-server-contracts.ts";
 import type { UiServerOptions } from "./ui-server-options.ts";
 import { UiEventStream } from "./ui-event-stream.ts";
 import { UiServerSessionHandle } from "./ui-server-handle.ts";
@@ -18,6 +19,7 @@ import { UiToolProxy } from "./ui-tool-proxy.ts";
 import { parseBody, requestUrl, sendJson, sendText, validateTokenQuery } from "./ui-http.ts";
 import { isUiJsonObject } from "./ui-json.ts";
 import { UI_ABANDONED_GRACE_MS, UI_WATCHDOG_INTERVAL_MS } from "./ui-session-timing.ts";
+import { isAbortError } from "./runtime-owner.ts";
 
 export type { UiServerHandle } from "./ui-server-contracts.ts";
 export type { UiServerOptions } from "./ui-server-options.ts";
@@ -41,10 +43,14 @@ class UiHttpServer {
   private readonly proxy: UiProxyRoutes;
   private readonly tools: UiToolProxy;
   private readonly server: http.Server;
+  private readonly sessionAbort = new AbortController();
   private readonly log: ReturnType<typeof logger.child>;
   /** The listener is open until its first completion, whenever that arrives. */
   private phase: "open" | "closed" = "open";
   private lastHeartbeatAt = Date.now();
+  private hasViewerActivity = false;
+  private hasConnectedViewer = false;
+  private viewerAttachmentCount = 0;
   private watchdog: NodeJS.Timeout | null = null;
 
   constructor(options: UiServerOptions) {
@@ -58,8 +64,7 @@ class UiHttpServer {
     });
     this.hostContext = {
       displayMode: "inline",
-      availableDisplayModes: ["inline", "fullscreen", "pip"],
-      platform: "desktop",
+      availableDisplayModes: ["inline"],
       ...options.hostContext,
     };
     this.events = new UiEventStream(this.hostContext);
@@ -69,7 +74,7 @@ class UiHttpServer {
       (name, payload) => this.pushEvent(name, payload),
       this.log,
     );
-    this.tools = new UiToolProxy(options);
+    this.tools = new UiToolProxy(options, this.sessionAbort.signal);
     this.server = http.createServer((req, res) => {
       this.handleRequest(req, res).catch((error: unknown) => this.handleError(error, res));
     });
@@ -97,7 +102,7 @@ class UiHttpServer {
         return;
       }
       if (Date.now() - this.lastHeartbeatAt >= UI_ABANDONED_GRACE_MS) {
-        this.close("stale");
+        this.close(this.hasViewerActivity ? "stale" : "unopened");
       }
     }, UI_WATCHDOG_INTERVAL_MS);
     this.watchdog.unref();
@@ -162,9 +167,23 @@ class UiHttpServer {
         getMessages: () => this.proxy.getMessages(),
         takeModelContext: () => this.proxy.takeModelContext(),
         getHostError: () => this.proxy.getHostError(),
+        getViewerConnectionState: () => this.viewerConnectionState(),
+        getViewerAttachmentCount: () => this.viewerAttachmentCount,
+        resetViewerConnectionState: (attachmentCount) => {
+          if (attachmentCount === this.viewerAttachmentCount) {
+            this.hasConnectedViewer = false;
+          }
+        },
         getSummary: () => this.events.getSummary(),
       },
     );
+  }
+
+  private viewerConnectionState(): UiViewerConnectionState {
+    if (this.events.hasClients()) {
+      return "connected";
+    }
+    return this.hasConnectedViewer ? "disconnected" : "waiting";
   }
 
   private pushEvent(name: string, payload: unknown): void {
@@ -181,6 +200,7 @@ class UiHttpServer {
     this.log.debug("Session completed", { reason });
     this.pushEvent("session-complete", { reason });
     this.phase = "closed";
+    this.sessionAbort.abort(new Error("UI session is closed"));
     this.stopWatchdog();
     this.options.onComplete?.(reason);
   }
@@ -196,6 +216,7 @@ class UiHttpServer {
     try {
       this.markCompleted(reason);
     } finally {
+      this.sessionAbort.abort(new Error("UI session is closed"));
       this.closeTransport();
     }
   }
@@ -275,7 +296,10 @@ class UiHttpServer {
     this.touchHeartbeat();
     const options = this.options;
     const currentInput = this.events.getToolInput();
-    const consentPolicy = resolveUiToolConsent(options.config, options.serverName);
+    const consentPolicy = resolveUiToolConsent(
+      options.state?.config ?? options.config,
+      options.serverName,
+    );
     const html = buildHostHtmlTemplate({
       sessionToken: this.sessionToken,
       uiResourceToken: this.resourceToken,
@@ -286,6 +310,7 @@ class UiHttpServer {
       resource: options.resource,
       allowAttribute: buildAllowAttribute(options.resource.meta.permissions),
       requireToolConsent: options.consentManager.requiresPrompt(options.serverName, consentPolicy),
+      ...(url.searchParams.get("viewer") === "glimpse" ? { viewer: "glimpse" as const } : {}),
       hostContext: this.hostContext,
     });
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
@@ -310,6 +335,8 @@ class UiHttpServer {
       return;
     }
     this.touchHeartbeat();
+    this.viewerAttachmentCount += 1;
+    this.hasConnectedViewer = true;
     const lastId = req.headers["last-event-id"];
     this.events.connect(res, lastId === undefined ? undefined : String(lastId));
     const disconnect = (): void => this.events.disconnect(res);
@@ -370,17 +397,35 @@ class UiHttpServer {
 
   private touchHeartbeat(): void {
     this.lastHeartbeatAt = Date.now();
+    this.hasViewerActivity = true;
+  }
+
+  private isCancelledRequest(error: unknown): boolean {
+    // The SDK wraps a cancelled in-flight request as RequestTimeout. Completion
+    // callbacks can still fail independently after the session closes.
+    return (
+      isAbortError(error) ||
+      [this.sessionAbort.signal, this.options.state?.owner.signal].some(
+        (signal) =>
+          signal?.aborted === true &&
+          (error === signal.reason ||
+            (error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout)),
+      )
+    );
   }
 
   private handleError(error: unknown, res: ServerResponse): void {
     const options = this.options;
+    if (this.isCancelledRequest(error)) {
+      sendJson(res, 410, { ok: false, error: "UI session is closed" });
+      return;
+    }
     if (error instanceof SessionRecoveryAuthRequiredError) {
       const fallback = `Server "${options.serverName}" requires OAuth authentication. Run mcp({ action: "auth-start", server: "${options.serverName}" }) to get a browser URL, or /mcp-auth ${options.serverName} in an interactive local session.`;
+      const config = options.state?.config ?? options.config;
       const message =
         error.authMessage ??
-        (options.config
-          ? formatAuthRequiredMessage(options.config, options.serverName, fallback)
-          : fallback);
+        (config ? formatAuthRequiredMessage(config, options.serverName, fallback) : fallback);
       sendJson(res, 401, { ok: false, error: message });
       return;
     }

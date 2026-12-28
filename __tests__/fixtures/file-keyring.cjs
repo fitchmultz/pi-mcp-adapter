@@ -33,6 +33,9 @@ if (request.operation === "read") {
   const value = entries[key];
   respond(value === undefined ? { ok: true, found: false } : { ok: true, found: true, value });
 } else if (request.operation === "write" || request.operation === "remove") {
+  if (process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL === `${request.operation}:${key}`) {
+    throw new Error("Fixture keyring operation failed");
+  }
   if (request.operation === "write") {
     if (isolation && process.env.FITCH_TEST_FAIL_WRITE === "1") {
       throw new Error("Fixture write failure");

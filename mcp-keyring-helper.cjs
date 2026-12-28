@@ -118,7 +118,11 @@ function parseRequest(request) {
 async function main() {
   const request = parseRequest(JSON.parse(await readStdin()));
   const Entry = loadKeyringEntryClass();
-  const entry = new Entry(request.service, request.account);
+  const entry = new Entry(
+    request.service,
+    request.account,
+    process.platform === "linux" ? { linux: { store: "secret-service" } } : undefined,
+  );
 
   if (request.operation === "read") {
     const value = entry.getPassword();
@@ -141,6 +145,5 @@ async function main() {
 main().catch(
   /** @param {unknown} error */ (error) => {
     writeResponse({ ok: false, error: error instanceof Error ? error.message : String(error) });
-    process.exitCode = 1;
   },
 );

@@ -111,6 +111,10 @@ export class McpOAuthProvider implements OAuthClientProvider {
   private flowIssuerMismatch = false;
   private flowState: string | undefined;
   private lastTokenGrantType: string | undefined;
+  private readonly clientSecretByOperation = new WeakMap<
+    AbortSignal,
+    Promise<string | undefined>
+  >();
   private readonly tokenCache = new ProviderTokenCache();
 
   private readonly fetchFn: typeof globalThis.fetch | undefined;
@@ -119,7 +123,14 @@ export class McpOAuthProvider implements OAuthClientProvider {
   private readonly callbacks: McpOAuthCallbacks;
 
   constructor(options: McpOAuthProviderOptions) {
-    const { serverName, serverUrl, config, callbacks, runtimeSignal, initialState } = options;
+    const { serverName, serverUrl, callbacks, runtimeSignal, initialState } = options;
+    const config =
+      typeof options.config.clientMetadataUrl === "string"
+        ? {
+            ...options.config,
+            clientMetadataUrl: options.config.clientMetadataUrl.trim(),
+          }
+        : options.config;
     this.identity = { serverName, serverUrl };
     this.fetchFn = options.fetch;
     this.config = config;
@@ -158,6 +169,13 @@ export class McpOAuthProvider implements OAuthClientProvider {
     );
   }
 
+  get skipOfflineAccessConsentPrompt(): boolean {
+    return (
+      this.config.authorizationParams !== undefined &&
+      Object.hasOwn(this.config.authorizationParams, "prompt")
+    );
+  }
+
   runWithSignal<T>(signal: AbortSignal | undefined, operation: () => T): T {
     this.lifetimeSignal.throwIfAborted();
     return this.requestSignals.run(
@@ -187,8 +205,8 @@ export class McpOAuthProvider implements OAuthClientProvider {
     return await this.tokenCache.reload(this.identity);
   }
 
-  deactivate(): void {
-    this.controller.abort(new Error("OAuth flow is no longer active"));
+  deactivate(reason?: string): void {
+    this.controller.abort(new Error(reason ?? "OAuth flow is no longer active"));
     this.requestSignals.disable();
   }
 
@@ -243,7 +261,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
 
     // Check config first (pre-registered client). Store only its issuer binding.
     // The configured secret stays in config and never enters the credential store.
-    if (this.config.clientId !== undefined && this.config.clientId !== "") {
+    if (this.config.clientId !== undefined) {
       return await this.configuredClientInformation(this.config.clientId, issuer, stored);
     }
 
@@ -280,20 +298,38 @@ export class McpOAuthProvider implements OAuthClientProvider {
     stored: AuthEntry | undefined,
   ): Promise<StoredOAuthClientInformation> {
     await this.bindConfiguredClient(clientId, issuer, stored);
-    const clientSecret =
-      this.config.clientSecret?.startsWith("!") === true
-        ? await resolveCommandSecret(
-            this.config.clientSecret,
-            `MCP server "${this.identity.serverName}" OAuth clientSecret`,
-            this.signal,
-          )
-        : this.config.clientSecret;
+    const clientSecret = await this.resolveConfiguredClientSecret();
     this.throwIfInactive();
     return {
       client_id: clientId,
       client_secret: clientSecret,
       ...(issuer !== undefined ? { issuer } : {}),
     };
+  }
+
+  private resolveConfiguredClientSecret(): Promise<string | undefined> {
+    const configured = this.config.clientSecret;
+    if (configured?.startsWith("!") !== true) {
+      return Promise.resolve(configured);
+    }
+    const operation = this.requestSignals.getStore();
+    if (operation === undefined) {
+      return resolveCommandSecret(
+        configured,
+        `MCP server "${this.identity.serverName}" OAuth clientSecret`,
+        this.signal,
+      );
+    }
+    let resolution = this.clientSecretByOperation.get(operation);
+    if (resolution === undefined) {
+      resolution = resolveCommandSecret(
+        configured,
+        `MCP server "${this.identity.serverName}" OAuth clientSecret`,
+        this.signal,
+      );
+      this.clientSecretByOperation.set(operation, resolution);
+    }
+    return resolution;
   }
 
   private async bindConfiguredClient(
@@ -442,9 +478,8 @@ export class McpOAuthProvider implements OAuthClientProvider {
       );
     }
     // URL is passed to callback, not logged (may contain sensitive params)
-    await this.callbacks.onRedirect(
-      addAuthorizationParams(authorizationUrl, this.config.authorizationParams),
-    );
+    const redirectUrl = addAuthorizationParams(authorizationUrl, this.config.authorizationParams);
+    await this.callbacks.onRedirect(redirectUrl);
   }
 
   /**

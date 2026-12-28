@@ -319,7 +319,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
     assert.ok(definition);
     definition.lifecycle = "eager";
     const state = await initialize();
-    const { updateMetadataCache } = await import("../../init.ts");
+    const { updateMetadataCache } = await import("../../init-metadata.ts");
     mocks.state.cache = {
       version: 1,
       servers: {

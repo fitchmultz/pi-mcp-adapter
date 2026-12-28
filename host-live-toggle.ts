@@ -26,7 +26,8 @@ import {
   type McpAdapterHost,
 } from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
-import { isServerDisabled, type McpAdapterOptions, type McpConfig } from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
+import { isServerDisabled, type McpConfig } from "./types.ts";
 import type { ServerEntry } from "./config-types.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import type { HostReconcileCoordinator, HostSession } from "./host-session.ts";
@@ -145,19 +146,20 @@ async function applyDisabledReconcile(
   input: LiveDisableToggleContext,
   ready: { state: McpExtensionState; owner: McpRuntimeOwner },
   nextConfig: McpConfig,
-): Promise<boolean> {
+): Promise<{ applied: boolean; result: ReconcileSessionResult | undefined }> {
   const { state, owner } = ready;
   const previousConfig = input.getConfig();
   const cwd = state.cwd ?? input.ctx.cwd;
   MetadataCacheMod.bindServerWorkingDirectories(nextConfig, cwd);
   let applied = false;
+  let result: ReconcileSessionResult | undefined;
   await input.reconcile.execute(
     async (hooks) => {
       const { reconcileSessionState } = await import("./host-reconcile.ts");
       if (!input.session.isLiveOwner(owner) || input.session.currentState !== state) {
         return;
       }
-      await reconcileSessionState({
+      result = await reconcileSessionState({
         state,
         ctx: input.ctx,
         previousConfig,
@@ -165,6 +167,7 @@ async function applyDisabledReconcile(
         cwd,
         cacheEnabled: state.metadataCacheEnabled,
         cwdChanged: false,
+        toggledServer: input.serverName,
         envRaw: input.envRaw,
         envDirectToolOverride: input.envDirectToolOverride,
         owner,
@@ -178,7 +181,7 @@ async function applyDisabledReconcile(
     },
     () => input.session.isLiveOwner(owner) && input.session.currentState === state,
   );
-  return applied;
+  return { applied, result };
 }
 
 export async function applyLiveServerDisabledToggle(
@@ -198,13 +201,23 @@ export async function applyLiveServerDisabledToggle(
     ...baseConfig,
     mcpServers: { ...baseConfig.mcpServers, [input.serverName]: nextEntry },
   };
-  const applied = await applyDisabledReconcile(input, ready, nextConfig);
+  const { applied, result: reconcileResult } = await applyDisabledReconcile(
+    input,
+    ready,
+    nextConfig,
+  );
   if (!applied) {
     return { applied: false };
   }
   if (isServerDisabled(nextEntry)) {
     input.initModule?.updateStatusBar(state);
     return { applied: true, outcome: "disabled" };
+  }
+  const outcome = reconcileResult?.connectOutcomes.get(input.serverName);
+  if (outcome) {
+    input.refreshSurface();
+    input.initModule?.updateStatusBar(state);
+    return { applied: true, ...outcome };
   }
   const { connectEnabledServerLive } = await import("./mcp-connection-commands.ts");
   const result = await connectEnabledServerLive(state, input.serverName, nextEntry, owner.signal);
@@ -489,6 +502,7 @@ export function createHostServices(input: {
   const toolLoader = modules.toolLoader.createToolLoader(pi, {
     getState: () => session.currentState,
     getInitPromise: () => session.startLive(),
+    getFailureMessage: () => session.failureMessage,
     beforeExecute: options.beforeExecute,
     syncWorkingDirectory: (ctx) => host.syncWorkingDirectory(ctx),
     prepareSavedToolNames: (config) => workingSession.reserveForConfig(config),
@@ -533,8 +547,12 @@ export function createHostServices(input: {
     syncToolsSurface,
     syncToolsForState: (config, cacheEnabled) =>
       syncToolsSurface(config, session.surfaceCache(config, cacheEnabled)),
-    syncDeferredCatalog: (config, cacheEnabled) =>
-      toolLoader.syncDeferred(config, session.surfaceCache(config, cacheEnabled), directOverride),
+    syncDeferredCatalog: (config, cacheEnabled) => {
+      const cache = session.surfaceCache(config, cacheEnabled);
+      toolLoader.syncDeferred(config, cache, directOverride, (specs) =>
+        tools.syncGateways(config, cache, specs),
+      );
+    },
     reset: () => {
       session.end();
       reconcile.reset();

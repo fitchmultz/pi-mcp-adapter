@@ -2,6 +2,7 @@ import {
   InsufficientScopeError,
   UnauthorizedError,
   SdkHttpError,
+  SseError,
   computeScopeUnion,
 } from "@modelcontextprotocol/client";
 import { issuersMatch } from "./mcp-oauth-config.ts";
@@ -15,11 +16,12 @@ export { getOAuthRequest } from "./mcp-oauth-runtime.ts";
 
 export function isOAuthChallenge(
   error: unknown,
-): error is InsufficientScopeError | UnauthorizedError | SdkHttpError {
+): error is InsufficientScopeError | UnauthorizedError | SdkHttpError | SseError {
   return (
     error instanceof InsufficientScopeError ||
     error instanceof UnauthorizedError ||
-    (error instanceof SdkHttpError && error.status === 401)
+    (error instanceof SdkHttpError && error.status === 401) ||
+    (error instanceof SseError && error.code === 401)
   );
 }
 

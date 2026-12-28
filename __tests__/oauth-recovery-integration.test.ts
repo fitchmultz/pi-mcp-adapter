@@ -100,7 +100,8 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     const recorded = binding.mock.settledResults[0];
     assert(recorded?.type === "rejected" && recorded.value instanceof Error);
     expect(recorded.value).toHaveProperty("cause.code", "EADDRINUSE");
-    expect(outcome.reason.message).toBe("OAuth startup cleanup failed");
+    expect(outcome.reason.message).toContain("already in use");
+    expect(outcome.reason.message).toContain("state cleanup unavailable");
     expect(outcome.reason.errors).toEqual([recorded.value, cleanup]);
     expect(outcome.reason.errors[0]).toBe(recorded.value);
     expect(outcome.reason.errors[1]).toBe(cleanup);
@@ -118,7 +119,8 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
 
     const outcome = await settled(f.start());
     assert(outcome.status === "rejected" && outcome.reason instanceof AggregateError);
-    expect(outcome.reason.message).toBe("OAuth startup cleanup failed");
+    expect(outcome.reason.message).toContain("client credentials unavailable");
+    expect(outcome.reason.message).toContain("state cleanup unavailable");
     expect(outcome.reason.errors).toEqual([primary, cleanup]);
     expect(outcome.reason.errors[0]).toBe(primary);
     expect(outcome.reason.errors[1]).toBe(cleanup);
@@ -139,7 +141,8 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
 
     const outcome = await settled(completeAuthFromInput(f.name, callback, { runtime: f.runtime }));
     assert(outcome.status === "rejected" && outcome.reason instanceof AggregateError);
-    expect(outcome.reason.message).toBe("OAuth completion cleanup failed");
+    expect(outcome.reason.message).toContain("token persistence unavailable");
+    expect(outcome.reason.message).toContain("state cleanup unavailable");
     expect(outcome.reason.errors).toEqual([primary, cleanup]);
     expect(outcome.reason.errors[0]).toBe(primary);
     expect(outcome.reason.errors[1]).toBe(cleanup);
@@ -167,7 +170,8 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     );
 
     assert(outcome.status === "rejected" && outcome.reason instanceof AggregateError);
-    expect(outcome.reason.message).toBe("OAuth cancellation cleanup failed");
+    expect(outcome.reason.message).toContain("consent cancelled");
+    expect(outcome.reason.message).toContain("state cleanup unavailable");
     expect(outcome.reason.errors).toEqual([primary, cleanup]);
     expect(outcome.reason.errors[0]).toBe(primary);
     expect(outcome.reason.errors[1]).toBe(cleanup);

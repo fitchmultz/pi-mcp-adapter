@@ -11,6 +11,7 @@ import {
 import { parallelLimit, sanitizeTerminalText } from "./utils.ts";
 import { isAbortError } from "./runtime-owner.ts";
 import type { ServerConnection } from "./server-manager.ts";
+import { findUnavailableServerTarget } from "./mcp-inspection-commands.ts";
 async function connectServer(
   state: McpExtensionState,
   name: string,
@@ -67,27 +68,43 @@ function notifyAuthenticationRequired(
   state: McpExtensionState,
   ui: ExtensionContext["ui"] | undefined,
   name: string,
+  afterAuth: boolean,
 ): false {
   if (ui) {
-    ui.notify(`MCP: ${name} requires OAuth. Run /mcp-auth ${name} first.`, "warning");
+    ui.notify(
+      afterAuth
+        ? `MCP: ${name} still requires OAuth after authentication. The server rejected the newly exchanged credentials; check the server's OAuth or account access.`
+        : `MCP: ${name} requires OAuth. Run /mcp-auth ${name} first.`,
+      "warning",
+    );
   }
   updateStatusBar(state);
   return false;
 }
 
-export async function reconnectServer(
+interface ReconnectSuccess {
+  readonly connection: ServerConnection;
+  readonly skippedCount: number;
+}
+
+async function reconnectServerCore(
   state: McpExtensionState,
   ctx: ExtensionContext,
   name: string,
-  afterAuth = false,
-): Promise<boolean> {
+  afterAuth: boolean,
+): Promise<ReconnectSuccess | false> {
   state.owner.throwIfInactive();
   const definition = state.config.mcpServers[name];
   const ui = ctx.hasUI ? ctx.ui : undefined;
   const signal = state.owner.signal;
   if (!definition) {
     if (ui) {
-      ui.notify(`Server "${name}" not found in config`, "error");
+      const unavailable = findUnavailableServerTarget({ state, ctx, targetServer: name });
+      if (unavailable !== undefined) {
+        ui.notify(unavailable.message, unavailable.level);
+      } else {
+        ui.notify(`Server "${name}" not found in config`, "error");
+      }
     }
     return false;
   }
@@ -102,7 +119,7 @@ export async function reconnectServer(
     const connection = await connectServer(state, name, definition, afterAuth);
     state.owner.throwIfInactive();
     if (connection.status === "needs-auth") {
-      return notifyAuthenticationRequired(state, ui, name);
+      return notifyAuthenticationRequired(state, ui, name, afterAuth);
     }
 
     const skippedCount = applyConnectionMetadata(state, {
@@ -111,15 +128,29 @@ export async function reconnectServer(
       definition,
       reason: "command-reconnect",
     });
-    notifyReconnected(ui, name, connection, skippedCount);
     updateStatusBar(state);
-    return true;
+    return { connection, skippedCount };
   } catch (error) {
     if (!state.owner.isActive() || isAbortError(error, signal)) {
       throw error;
     }
     return handleReconnectFailure(state, ctx, name, error);
   }
+}
+
+export async function reconnectServer(
+  state: McpExtensionState,
+  ctx: ExtensionContext,
+  name: string,
+  afterAuth = false,
+): Promise<boolean> {
+  const success = await reconnectServerCore(state, ctx, name, afterAuth);
+  if (success === false) {
+    return false;
+  }
+  state.owner.throwIfInactive();
+  notifyReconnected(ctx.hasUI ? ctx.ui : undefined, name, success.connection, success.skippedCount);
+  return true;
 }
 
 export async function reconnectServers(
@@ -133,23 +164,61 @@ export async function reconnectServers(
     !state.config.mcpServers[targetServer]
   ) {
     if (ctx.hasUI) {
-      ctx.ui.notify(`Server "${targetServer}" not found in config`, "error");
+      const unavailable = findUnavailableServerTarget({ state, ctx, targetServer });
+      if (unavailable !== undefined) {
+        ctx.ui.notify(unavailable.message, unavailable.level);
+      } else {
+        ctx.ui.notify(`Server "${targetServer}" not found in config`, "error");
+      }
     }
     return;
   }
 
-  const names =
-    targetServer !== undefined && targetServer.length > 0
-      ? [targetServer]
-      : Object.entries(state.config.mcpServers)
-          .filter(([, entry]) => !isServerDisabled(entry))
-          .map(([name]) => name);
-  await parallelLimit(names, MAX_CONCURRENT_SERVER_CONNECTS, (name) =>
-    reconnectServer(state, ctx, name),
+  if (targetServer !== undefined && targetServer.length > 0) {
+    await reconnectServer(state, ctx, targetServer);
+    state.owner.throwIfInactive();
+    await state.manager.waitForSkills([targetServer]);
+    state.owner.throwIfInactive();
+    updateStatusBar(state);
+    return;
+  }
+
+  const names = Object.entries(state.config.mcpServers)
+    .filter(([, entry]) => !isServerDisabled(entry))
+    .map(([name]) => name);
+  if (names.length === 0) {
+    if (ctx.hasUI) {
+      ctx.ui.notify("MCP: No enabled servers to reconnect.", "info");
+    }
+    updateStatusBar(state);
+    return;
+  }
+  const outcomes = await parallelLimit(names, MAX_CONCURRENT_SERVER_CONNECTS, (name) =>
+    reconnectServerCore(state, ctx, name, false),
   );
   state.owner.throwIfInactive();
   // The explicit reconnect command may reload Pi to show the newly verified skills.
   await state.manager.waitForSkills(names);
+  state.owner.throwIfInactive();
+
+  if (ctx.hasUI) {
+    const summary = outcomes.flatMap((outcome, index) => {
+      if (outcome === false) {
+        return [];
+      }
+      const name = names[index] ?? "";
+      const skipped = outcome.skippedCount > 0 ? `, ${outcome.skippedCount} tools skipped` : "";
+      return [
+        `${name} (${outcome.connection.tools.length} tools, ${outcome.connection.resources.length} resources${skipped})`,
+      ];
+    });
+    if (summary.length > 0) {
+      ctx.ui.notify(
+        `MCP: Reconnected ${summary.length} server${summary.length === 1 ? "" : "s"}: ${summary.join("; ")}`,
+        "info",
+      );
+    }
+  }
 
   updateStatusBar(state);
 }

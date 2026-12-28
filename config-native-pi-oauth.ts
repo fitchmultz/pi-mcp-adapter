@@ -1,7 +1,8 @@
-import type { McpExposure, McpServerConfig } from "@earendil-works/pi-coding-agent";
+import type { McpServerConfig } from "@earendil-works/pi-coding-agent";
 import type { McpConfig, OAuthConfig, ServerEntry } from "./config-types.ts";
 import { isConfigObject } from "./config-validation.ts";
 import { writeTerminalWarn } from "./logger.ts";
+import { getConfiguredOAuthCallbackPort } from "./mcp-oauth-callback-config.ts";
 
 export interface NativeEntryContext {
   readonly filePath: string;
@@ -64,7 +65,7 @@ function combineCallbackUrlAndPort(
   callbackUrl: string,
   callbackPort: number | undefined,
   ctx: NativeEntryContext,
-): string | null | undefined {
+): string | null {
   const parsed = parseLoopbackUrl(callbackUrl);
   if (!parsed) {
     return warnNativeEntry(
@@ -75,18 +76,11 @@ function combineCallbackUrlAndPort(
   if (parsed.port !== "" && callbackPort !== undefined && Number(parsed.port) !== callbackPort) {
     return warnNativeEntry(ctx, "oauth.callbackUrl and oauth.callbackPort name different ports");
   }
-  if (parsed.port === "" && callbackPort !== undefined) {
-    parsed.port = String(callbackPort);
+  if (parsed.port === "") {
+    parsed.port = String(callbackPort ?? getConfiguredOAuthCallbackPort());
     return parsed.toString();
   }
-  if (parsed.port !== "") {
-    return callbackUrl;
-  }
-  warnNativeField(
-    ctx,
-    "oauth.callbackUrl without a port is not supported by Fitch MCP Adapter and was ignored",
-  );
-  return undefined;
+  return callbackUrl;
 }
 
 function resolveNativeRedirectUri(
@@ -288,75 +282,6 @@ export function findAdapterOnlyServerKeys(raw: Record<string, unknown>): string[
     }
   }
   return found;
-}
-
-function matchesNativeToolPattern(pattern: string, toolName: string): boolean {
-  const source = pattern
-    .split("*")
-    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-    .join(".*");
-  return new RegExp(`^${source}$`).test(toolName);
-}
-
-export function hasUnrepresentableToolExposure(
-  entries: ReadonlyArray<[string, McpExposure]>,
-): boolean {
-  const hiddenPatterns = entries
-    .filter(([key, exp]) => exp === "hidden" && key.includes("*"))
-    .map(([key]) => key);
-  const exactVisible = entries
-    .filter(([key, exp]) => exp !== "hidden" && !key.includes("*"))
-    .map(([key]) => key);
-  if (
-    hiddenPatterns.some((pattern) =>
-      exactVisible.some((name) => matchesNativeToolPattern(pattern, name)),
-    )
-  ) {
-    return true;
-  }
-  let seenVisiblePattern = false;
-  for (const [key, exp] of entries) {
-    if (!key.includes("*")) {
-      continue;
-    }
-    if (exp !== "hidden") {
-      seenVisiblePattern = true;
-    } else if (seenVisiblePattern) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export interface NormalizedNativeToolExposure {
-  readonly exposure: McpExposure | undefined;
-  readonly entries: ReadonlyArray<[string, McpExposure]>;
-  readonly requiresOrderedExposure: boolean;
-}
-
-export function normalizeNativeToolExposure(
-  exposure: McpExposure | undefined,
-  toolExposure: Readonly<Record<string, McpExposure>> | undefined,
-): NormalizedNativeToolExposure {
-  const rawEntries = toolExposure ? Object.entries(toolExposure) : [];
-  const wildcardHideIndex = rawEntries.findIndex(([key, exp]) => key === "*" && exp === "hidden");
-  if (wildcardHideIndex === -1) {
-    return {
-      exposure,
-      entries: rawEntries,
-      requiresOrderedExposure: hasUnrepresentableToolExposure(rawEntries),
-    };
-  }
-  // A catch-all `"*": "hidden"` makes hidden the fallback default; exact entries always win in Pi,
-  // and wildcard entries after `"*"` are unreachable.
-  const entries = rawEntries.filter(
-    ([key], index) => key !== "*" && (!key.includes("*") || index < wildcardHideIndex),
-  );
-  return {
-    exposure: "hidden",
-    entries,
-    requiresOrderedExposure: hasUnrepresentableToolExposure(entries),
-  };
 }
 
 export function mapNativeOAuth(

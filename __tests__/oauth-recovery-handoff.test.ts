@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import {
   InsufficientScopeError,
@@ -13,6 +14,7 @@ import { createMcpAdapter } from "../index.ts";
 import { getAuthSecretStore } from "../keyring-store.ts";
 import {
   startAuth,
+  createOAuthRuntime,
   completeAuthFromInput,
   authenticate,
   hasPendingAuth,
@@ -421,6 +423,40 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       "authenticated",
     );
     expect(b.exchanges).toHaveLength(1);
+  });
+
+  it("reports the authorization deadline to an external callback waiter", async () => {
+    const f = await fixture();
+    const waiting = Promise.withResolvers<AbortSignal>();
+    const runtime = createOAuthRuntime({
+      externalCallback: {
+        register: async () => ({
+          redirectUrl: `${f.origin}/callback`,
+          waitForCallback: async (signal) => {
+            assert.ok(signal);
+            waiting.resolve(signal);
+            await once(signal, "abort");
+            signal.throwIfAborted();
+            return {};
+          },
+          dispose: vi.fn<() => void>(),
+        }),
+      },
+    });
+    cleanups.push(() => shutdownOAuth(runtime));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      await startAuth(f.name, f.definition.url, f.definition, { runtime });
+      const completion = settled(completeAuthFromInput(f.name, undefined, { runtime }));
+      const signal = await waiting.promise;
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      expect(() => signal.throwIfAborted()).toThrow("OAuth authorization expired");
+      const outcome = await completion;
+      assert.equal(outcome.status, "rejected");
+      expect(outcome.reason).toBe(signal.reason);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["logout", "shutdown", "timeout"])(
@@ -1018,7 +1054,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
       const result = await outcome;
       expect(result).toHaveProperty("status", "rejected");
-      expect(result).toHaveProperty("reason.message", expect.stringContaining("callback timeout"));
+      expect(result).toHaveProperty("reason.message", expect.stringContaining("expired"));
     } finally {
       vi.useRealTimers();
     }

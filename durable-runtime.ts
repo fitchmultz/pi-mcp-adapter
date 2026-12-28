@@ -3,19 +3,15 @@ import { isDeepStrictEqual } from "node:util";
 import { getAgentDir } from "./agent-dir.ts";
 import { throwIfAborted } from "./abort.ts";
 import { isServerDisabled, startsAtBoot } from "./config-protocol.ts";
-import type { McpConfig, ServerEntry, ToolPrefix } from "./config-types.ts";
+import type { McpConfig, ToolPrefix } from "./config-types.ts";
 import type { DurableConfigDiscovery, DurableLoadedConfigBundle } from "./durable.ts";
 import {
-  connectDurablePool,
-  resolveExecutionPool,
+  connectRuntimePoolServer,
+  DurableConnectionObserver,
   DurableScopedPoolStore,
-  ensureDurablePoolConnection,
-  findBaseLiveConnection,
-  isReusableBaseLocalServer,
   reconcileBaseAndScopedPools,
-  resolveScopeLiveConnection,
+  settleCleanup,
   type ListingScope,
-  type ResolvedPool,
 } from "./durable-pools.ts";
 import {
   buildDurableServerInfo,
@@ -24,6 +20,7 @@ import {
   DurableCatalogState,
   DurablePublicationHub,
   formatDurableConnectOutcome,
+  formatDurableFailureReason,
   formatDurablePoolError,
   formatDurablePromptsPayload,
   formatDurableResourcesPayload,
@@ -38,13 +35,17 @@ import {
   buildDurableNamespaceName,
   dispatchDurableGatewayAction,
   durableTextResult,
+  guardDurableListingResult,
   isDurableToolSchemaDeclarable,
   normalizeDurableInputSchema,
   readDurableSavedResult,
+  unavailableDurableListingServer,
+  withResolvedOutputSchema,
   type DurableGatewayHost,
   type DurableGatewayTarget,
   type DurableResourceListTarget,
   type DurableResourceReadTarget,
+  type DurableScopedStatus,
   type DurableServerCatalogView,
   type DurableToolCallTarget,
   type DurableToolRuntimeHost,
@@ -60,18 +61,20 @@ import type {
   DurableServerInfo,
   DurableToolExecutionResult,
 } from "./durable-types.ts";
+import * as Scopes from "./durable-runtime-scopes.ts";
 import type { McpLifecycleManager } from "./lifecycle.ts";
 import { shutdownOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import {
   combineAbortSignals,
   createMcpRuntimeOwner,
-  isAbortError,
   type McpRuntimeOwner,
 } from "./runtime-owner.ts";
 import type { McpServerManager, ServerConnection } from "./server-manager.ts";
 import type { McpStatusSnapshot } from "./types.ts";
 
 const DEFAULT_EXTENSION_NAME = "fitch-mcp-adapter";
+
+const REJECTED_CONFIG_ERROR_KINDS = new Set(["parse_error", "invalid_config_shape"]);
 
 export class DurableMcpRuntime
   implements DurableMcpAdapter, DurableToolRuntimeHost, DurableGatewayHost
@@ -86,9 +89,10 @@ export class DurableMcpRuntime
   private readonly baseLifecycle: McpLifecycleManager;
   private readonly scopedPools = new DurableScopedPoolStore();
   private readonly connectionGenerations = new WeakMap<ServerConnection, number>();
+  private readonly connectionObserver: DurableConnectionObserver;
+  private readonly scopes: Scopes.DurableScopeCoordinator;
   private readonly catalog = new DurableCatalogState();
   private readonly hub: DurablePublicationHub;
-  private readonly metadataCacheEnabled: boolean;
   private readonly outputDirectory: string;
   private baseCwd: string;
   private activeEnv: DurableExecutionEnv | undefined;
@@ -109,7 +113,6 @@ export class DurableMcpRuntime
     this.extensionName = options.extensionName ?? DEFAULT_EXTENSION_NAME;
     this.baseCwd = options.cwd ?? options.env?.cwd ?? process.cwd();
     this.activeEnv = options.env;
-    this.metadataCacheEnabled = options.metadataCache !== false;
     this.outputDirectory =
       options.outputDirectory ?? join(getAgentDir(), "fitch-mcp-adapter", "outputs");
     this.owner = createMcpRuntimeOwner();
@@ -132,15 +135,54 @@ export class DurableMcpRuntime
         : false;
       this.config = discovery.loadLocal(options, this.baseCwd, trustLocal).config;
     }
+    this.connectionObserver = new DurableConnectionObserver({
+      getConfig: () => this.config,
+      isMetadataCacheEnabled: () => this.canUseLocalCache(this.activeEnv),
+      discovery: this.discovery,
+      catalog: this.catalog,
+      connectionGenerations: this.connectionGenerations,
+      currentGeneration: () => this.currentGeneration,
+      isGenerationCurrent: (gen) => this.isGenerationCurrent(gen),
+      publishStatus: () => this.hub.publish(this.currentExtension),
+      publishExtension: (gen) => this.publishExtension(gen),
+      findLiveConnection: (name) => this.scopes.findLiveConnection(name),
+    });
     const basePool = discovery.createPool({
       cwd: this.baseCwd,
       config: this.basePoolConfig(),
       oauthRuntime: this.oauthRuntime,
       runtimeSignal: this.owner.signal,
-      onMetadataChanged: (mgr, name) => this.handleMetadataChanged(mgr, name),
+      onMetadataChanged: (mgr, name) => {
+        this.connectionObserver.handleMetadataChanged(mgr, name);
+      },
     });
     this.manager = basePool.manager;
     this.baseLifecycle = basePool.lifecycle;
+    this.scopes = new Scopes.DurableScopeCoordinator({
+      scopedPools: this.scopedPools,
+      options: this.options,
+      discovery: this.discovery,
+      connectionObserver: this.connectionObserver,
+      getBaseCwd: () => this.baseCwd,
+      getActiveEnv: () => this.activeEnv,
+      getConfig: () => this.config,
+      getBaseManager: () => this.manager,
+      getBaseLifecycle: () => this.baseLifecycle,
+      getOAuthRuntime: () => this.oauthRuntime,
+      getCurrentGeneration: () => this.currentGeneration,
+      getGenerationSignal: () => this.generationAbort.signal,
+      isMetadataCacheEnabled: (env) => this.canUseLocalCache(env),
+      isGenerationCurrent: (gen) => this.isGenerationCurrent(gen),
+      loadConfigFor: (cwd, env, context, signal) => this.loadConfigFor(cwd, env, context, signal),
+      catalog: this.catalog,
+    });
+    this.manager.setConnectionStateListener((serverName) => {
+      this.connectionObserver.handlePoolConnectionChanged({
+        manager: this.manager,
+        serverName,
+        isBaseWorkspace: true,
+      });
+    });
     this.hydrateAndSeed();
     this.currentExtension = buildDurableExtension(this);
     if (options.registry !== undefined) {
@@ -191,7 +233,15 @@ export class DurableMcpRuntime
     }
     const gen = this.currentGeneration;
     this.currentPhase = "starting";
-    const operation = this.runStartup(gen, context);
+    const operation = this.runStartup(gen, context).catch(async (error: unknown) => {
+      if (!this.isClosed() && gen === this.currentGeneration) {
+        this.currentPhase = "idle";
+        this.generationAbort.abort(createStaleGenerationError());
+        this.generationAbort = new AbortController();
+        await Promise.allSettled(this.scopedPools.drain());
+      }
+      throw error;
+    });
     this.startPromise = operation;
     try {
       await operation;
@@ -206,20 +256,54 @@ export class DurableMcpRuntime
     if (this.isClosed()) {
       return;
     }
-    const { context, cwd, env, projectTrusted, signal: requested } = options ?? {};
-    const signal = combineAbortSignals(this.owner.signal, context?.abortSignal, requested);
+    const { context, signal: requested } = options ?? {};
+    const signal =
+      combineAbortSignals(this.owner.signal, context?.abortSignal, requested) ?? this.owner.signal;
     throwIfAborted(signal);
+    const loaded = await this.loadReconcileTarget(options ?? {}, signal);
+    if (loaded === undefined) {
+      return;
+    }
+    const { baseGen, target, config } = loaded;
+    const invalid = config.configErrors?.find(
+      (entry) => entry.severity === "error" && REJECTED_CONFIG_ERROR_KINDS.has(entry.kind),
+    );
+    if (invalid !== undefined) {
+      throw new Error(`${invalid.filePath}: ${invalid.message}`);
+    }
+    if (await this.reconcileUnchangedTarget(config, target, baseGen)) {
+      return;
+    }
+    const gen = await this.applyReconcileTarget(config, target);
+    if (gen === undefined) {
+      return;
+    }
+    if (this.isStarted()) {
+      await this.connectBootServers(gen, undefined, context);
+      this.markReadyIfStarting(gen);
+    }
+  }
+
+  private async loadReconcileTarget(
+    options: NonNullable<Parameters<DurableMcpAdapter["reconcile"]>[0]>,
+    signal: AbortSignal,
+  ): Promise<
+    | {
+        readonly baseGen: number;
+        readonly target: ReturnType<typeof computeReconcileTarget>;
+        readonly config: McpConfig;
+      }
+    | undefined
+  > {
+    const { context, cwd, env, projectTrusted } = options;
     const request = ++this.reconcileRequest;
-    let baseGen;
-    let target;
-    let config;
-    do {
+    while (true) {
       while (this.commitDrainPromise) {
         await this.commitDrainPromise;
         throwIfAborted(signal);
       }
-      baseGen = this.currentGeneration;
-      target = computeReconcileTarget({
+      const baseGen = this.currentGeneration;
+      const target = computeReconcileTarget({
         currentCwd: this.baseCwd,
         currentEnv: this.activeEnv,
         currentTrusted: this.projectTrustedOverride,
@@ -227,23 +311,89 @@ export class DurableMcpRuntime
         nextEnv: env,
         nextTrusted: projectTrusted,
       });
-      ({ config } = await this.loadConfigFor(
+      const { config } = await this.loadConfigFor(
         target.cwd,
         target.env,
         context,
         signal,
         target.projectTrusted,
-      ));
+      );
       throwIfAborted(signal);
       if (request !== this.reconcileRequest || this.isClosed()) {
-        return;
+        return undefined;
       }
-    } while (this.reconcileBaseChanged(baseGen));
+      if (
+        Scopes.isReconcileTargetCurrent(this.commitDrainPromise, baseGen, this.currentGeneration)
+      ) {
+        return { baseGen, target, config };
+      }
+    }
+  }
+
+  private async reconcileUnchangedTarget(
+    config: McpConfig,
+    target: ReturnType<typeof computeReconcileTarget>,
+    baseGen: number,
+  ): Promise<boolean> {
+    if (
+      target.scopeChanged ||
+      this.projectTrustedOverride !== target.projectTrusted ||
+      !isDeepStrictEqual(config, this.config) ||
+      Object.entries(config.mcpServers).some(
+        ([name, definition]) =>
+          definition.toolExposure !== undefined &&
+          !isDeepStrictEqual(
+            Object.entries(definition.toolExposure),
+            Object.entries(this.config.mcpServers[name]?.toolExposure ?? {}),
+          ),
+      )
+    ) {
+      return false;
+    }
+    if (!this.isGenerationCurrent(baseGen)) {
+      return true;
+    }
+    this.activeEnv = target.env;
+    this.baseCwd = target.cwd;
+    this.projectTrustedOverride = target.projectTrusted;
+    const baseSignal = this.generationAbort.signal;
+    const disposed = this.scopedPools.drain({
+      cwd: this.baseCwd,
+      envId: this.activeEnv?.id ?? "local",
+      servers: this.config.mcpServers,
+    });
+    await Promise.allSettled(disposed);
+    if (this.generation !== baseGen || baseSignal.aborted) {
+      return true;
+    }
+    await this.resumeScopedPools(baseSignal, baseGen);
+    this.publishExtension(baseGen);
+    return true;
+  }
+
+  private async resumeScopedPools(signal: AbortSignal, gen: number): Promise<void> {
+    await this.scopedPools.resume(
+      signal,
+      this.discovery,
+      (conn) => this.connectionGenerations.set(conn, gen),
+      this.options,
+      { env: this.activeEnv, cwd: this.baseCwd, config: this.config },
+    );
+    if (this.isStarted()) {
+      this.baseLifecycle.startHealthChecks(signal);
+    }
+  }
+
+  private async applyReconcileTarget(
+    config: McpConfig,
+    target: ReturnType<typeof computeReconcileTarget>,
+  ): Promise<number | undefined> {
     const drain = Promise.withResolvers<undefined>();
     this.commitDrainPromise = drain.promise;
     const gen = ++this.currentGeneration;
     this.generationAbort.abort(createStaleGenerationError());
     this.generationAbort = new AbortController();
+    let commitError: unknown;
     try {
       const removed = await reconcileBaseAndScopedPools({
         previous: this.config.mcpServers,
@@ -258,30 +408,30 @@ export class DurableMcpRuntime
           (target.env?.id ?? "local") !== (this.activeEnv?.id ?? "local") ||
           this.discovery.isServerCwdSensitive(definition),
       });
-      if (!this.isGenerationCurrent(gen)) {
-        return;
+      if (this.isGenerationCurrent(gen)) {
+        this.commitConfig(config, target, removed, gen);
       }
-      this.commitConfig(config, target, removed, gen);
+    } catch (error) {
+      commitError = error;
+    }
+    let resumeError: unknown;
+    try {
+      await this.resumeScopedPools(this.generationAbort.signal, gen);
+    } catch (error) {
+      resumeError = error;
     } finally {
-      this.scopedPools.resume(this.config, this.generationAbort.signal, this.discovery, (conn) =>
-        this.connectionGenerations.set(conn, gen),
-      );
-      if (this.isStarted()) {
-        this.baseLifecycle.startHealthChecks(this.generationAbort.signal);
-      }
       if (this.commitDrainPromise === drain.promise) {
         this.commitDrainPromise = undefined;
       }
       drain.resolve(undefined);
     }
-    if (this.isStarted()) {
-      await this.connectBootServers(gen, undefined, context);
-      this.markReadyIfStarting(gen);
+    if (commitError !== undefined) {
+      throw Scopes.asError(commitError);
     }
-  }
-
-  private reconcileBaseChanged(gen: number): boolean {
-    return this.commitDrainPromise !== undefined || gen !== this.currentGeneration;
+    if (resumeError !== undefined) {
+      throw Scopes.asError(resumeError);
+    }
+    return this.isGenerationCurrent(gen) ? gen : undefined;
   }
 
   private commitConfig(
@@ -322,7 +472,7 @@ export class DurableMcpRuntime
     const targets = selectDurableRefreshTargets(
       this.config,
       serverName,
-      (name) => this.findLiveConnection(name)?.status === "connected",
+      (name) => this.scopes.findLiveConnection(name)?.status === "connected",
     );
     await Promise.allSettled(
       targets.map((name) => {
@@ -338,7 +488,15 @@ export class DurableMcpRuntime
 
   status(): McpStatusSnapshot {
     return this.catalog.buildStatusSnapshot(this.config, (name) =>
-      toDurableConnectionSummary(this.findLiveConnection(name)),
+      toDurableConnectionSummary(this.scopes.findLiveConnection(name)),
+    );
+  }
+
+  configDiagnostics(): readonly string[] {
+    return (this.config.configErrors ?? []).map((entry) =>
+      entry.message.includes(entry.filePath)
+        ? entry.message
+        : `${entry.filePath}: ${entry.message}`,
     );
   }
 
@@ -346,13 +504,23 @@ export class DurableMcpRuntime
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
-  ): Promise<McpStatusSnapshot> {
-    const scope = await this.resolveListingScope(undefined, env, context, signal);
-    return this.catalog.buildStatusSnapshot(
+  ): Promise<DurableScopedStatus> {
+    const scope = await this.scopes.resolveListingScope(undefined, env, context, signal);
+    const snapshot = this.catalog.buildStatusSnapshot(
       scope.config,
-      (name) => toDurableConnectionSummary(this.getScopeConnection(scope, name)),
-      scope.isBaseWorkspace,
+      (name) => toDurableConnectionSummary(this.scopes.getScopeConnection(scope, name)),
+      scope.isBaseWorkspace ? undefined : (name) => this.scopes.getFailure(scope, name),
     );
+    const errors = new Map<string, string>();
+    for (const { name, status } of snapshot.servers) {
+      if (status === "failed" || status === "needs-auth") {
+        const message = formatDurableFailureReason(this.scopes.getFailure(scope, name)?.message);
+        if (message !== undefined) {
+          errors.set(name, message);
+        }
+      }
+    }
+    return { snapshot, errors };
   }
 
   serverInfo(name: string): DurableServerInfo | undefined {
@@ -392,7 +560,7 @@ export class DurableMcpRuntime
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<readonly DurableServerCatalogView[]> {
-    const scope = await this.resolveListingScope(undefined, env, context, signal);
+    const scope = await this.scopes.resolveListingScope(undefined, env, context, signal);
     return this.buildViewsForScope(scope.config, scope);
   }
 
@@ -402,23 +570,33 @@ export class DurableMcpRuntime
       globalToolPrefix: this.globalToolPrefix,
       views: this.getServerCatalogViews(),
       isSchemaDeclarable: (s) => isDurableToolSchemaDeclarable(normalizeDurableInputSchema(s)),
-      getStatus: (name) => this.findLiveConnection(name)?.status,
+      getStatus: (name) => this.scopes.findLiveConnection(name)?.status,
     });
   }
 
   executeServerTool(target: DurableToolCallTarget): Promise<DurableToolExecutionResult> {
     return this.runToolOp(target.context, (signal) =>
-      this.withConnectedPool(target.serverName, target.api.env, target.context, signal, (pool) =>
-        this.discovery.invokeToolCall({
-          manager: pool.manager,
-          config: pool.config,
-          definition: pool.definition,
-          globalToolPrefix: this.globalToolPrefix,
-          target,
-          signal,
-          settings: pool.config.settings ?? this.config.settings,
-          outputDirectory: this.outputDirectory,
-        }),
+      this.scopes.withConnectedPool(
+        target.serverName,
+        target.api.env,
+        target.context,
+        signal,
+        (pool) => {
+          const effectiveTarget = withResolvedOutputSchema(
+            target,
+            pool.manager.getConnection(target.serverName)?.tools,
+          );
+          return this.discovery.invokeToolCall({
+            manager: pool.manager,
+            config: pool.config,
+            definition: pool.definition,
+            globalToolPrefix: this.globalToolPrefix,
+            target: effectiveTarget,
+            signal,
+            settings: pool.config.settings ?? this.config.settings,
+            outputDirectory: this.outputDirectory,
+          });
+        },
       ),
     );
   }
@@ -428,14 +606,30 @@ export class DurableMcpRuntime
   }
   executeListResources(target: DurableResourceListTarget): Promise<DurableToolExecutionResult> {
     return this.runToolOp(target.context, (s) =>
-      this.listResources(target.server, target.api.env, target.context, s, false),
+      this.listResources(
+        target.server,
+        target.api.env,
+        target.context,
+        s,
+        false,
+        target.limit,
+        target.offset,
+      ),
     );
   }
   executeListResourceTemplates(
     target: DurableResourceListTarget,
   ): Promise<DurableToolExecutionResult> {
     return this.runToolOp(target.context, (s) =>
-      this.listResources(target.server, target.api.env, target.context, s, true),
+      this.listResources(
+        target.server,
+        target.api.env,
+        target.context,
+        s,
+        true,
+        target.limit,
+        target.offset,
+      ),
     );
   }
   executeReadResource(target: DurableResourceReadTarget): Promise<DurableToolExecutionResult> {
@@ -450,7 +644,7 @@ export class DurableMcpRuntime
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<void> {
-    const scope = await this.resolveListingScope(server, env, context, signal);
+    const scope = await this.scopes.resolveListingScope(server, env, context, signal);
     const targets =
       server !== undefined && server !== "" ? [server] : Object.keys(scope.config.mcpServers);
     await Promise.allSettled(
@@ -477,23 +671,28 @@ export class DurableMcpRuntime
     context: DurableContext,
     signal: AbortSignal | undefined,
     templatesOnly: boolean,
+    limit: number,
+    offset: number,
   ): Promise<DurableToolExecutionResult> {
-    const scope = await this.resolveListingScope(server, env, context, signal);
+    const scope = await this.scopes.resolveListingScope(server, env, context, signal);
     if (server !== undefined) {
       const def = scope.config.mcpServers[server];
       if (!def || isServerDisabled(def)) {
-        return durableTextResult(
-          `Server "${server}" is not available.`,
-          { error: "server_unavailable", server },
-          true,
-        );
+        return unavailableDurableListingServer(server);
       }
       await this.connectAndSyncServer(server, env, context, signal, this.currentGeneration, false);
     }
-    return formatDurableResourcesPayload(
-      this.buildViewsForScope(scope.config, scope),
-      server,
-      templatesOnly,
+    await this.scopes.refreshListingCatalogs(scope, server, signal, "resources");
+    return guardDurableListingResult(
+      formatDurableResourcesPayload(
+        this.buildViewsForScope(scope.config, scope),
+        server,
+        templatesOnly,
+        limit,
+        offset,
+      ),
+      scope.config.settings ?? this.config.settings,
+      this.outputDirectory,
     );
   }
 
@@ -504,7 +703,7 @@ export class DurableMcpRuntime
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<DurableToolExecutionResult> {
-    return this.withConnectedPool(server, env, context, signal, (pool) =>
+    return this.scopes.withConnectedPool(server, env, context, signal, (pool) =>
       this.discovery.invokeResourceRead({
         manager: pool.manager,
         server,
@@ -521,22 +720,36 @@ export class DurableMcpRuntime
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
+    limit: number,
+    offset: number,
   ): Promise<DurableToolExecutionResult> {
-    const scope = await this.resolveListingScope(server, env, context, signal);
+    const scope = await this.scopes.resolveListingScope(server, env, context, signal);
     if (server !== undefined) {
       const def = scope.config.mcpServers[server];
-      if (def && !isServerDisabled(def)) {
-        const gen = this.currentGeneration;
-        await this.connectAndSyncServer(server, env, context, signal, gen, false);
+      if (!def || isServerDisabled(def)) {
+        return unavailableDurableListingServer(server);
       }
+      const gen = this.currentGeneration;
+      await this.connectAndSyncServer(server, env, context, signal, gen, false);
     }
-    return formatDurablePromptsPayload(scope.config, server, (name) => {
-      const conn = this.getScopeConnection(scope, name);
-      if (conn?.status === "connected") {
-        return conn.prompts;
-      }
-      return scope.pool ? [] : (this.catalog.promptMetadata.get(name) ?? []);
-    });
+    await this.scopes.refreshListingCatalogs(scope, server, signal, "prompts");
+    return guardDurableListingResult(
+      formatDurablePromptsPayload(
+        scope.config,
+        server,
+        (name) => {
+          const conn = this.scopes.getScopeConnection(scope, name);
+          if (conn?.status === "connected") {
+            return conn.prompts;
+          }
+          return scope.pool ? [] : (this.catalog.promptMetadata.get(name) ?? []);
+        },
+        limit,
+        offset,
+      ),
+      scope.config.settings ?? this.config.settings,
+      this.outputDirectory,
+    );
   }
 
   getPrompt(
@@ -547,7 +760,7 @@ export class DurableMcpRuntime
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<DurableToolExecutionResult> {
-    return this.withConnectedPool(server, env, context, signal, (pool) =>
+    return this.scopes.withConnectedPool(server, env, context, signal, (pool) =>
       this.discovery.invokeGetPrompt({
         manager: pool.manager,
         server,
@@ -572,11 +785,12 @@ export class DurableMcpRuntime
         true,
       );
     }
-    const scope = await this.resolveListingScope(server, env, context, signal);
+    const scope = await this.scopes.resolveListingScope(server, env, context, signal);
     const def = scope.config.mcpServers[server];
     if (!def || isServerDisabled(def)) {
       return formatDurablePoolError(server, def, scope.pool !== undefined);
     }
+    let attemptFailure: string | undefined;
     const conn = await this.connectAndSyncServer(
       server,
       env,
@@ -584,6 +798,9 @@ export class DurableMcpRuntime
       signal,
       this.currentGeneration,
       forceReconnect,
+      (message) => {
+        attemptFailure = message;
+      },
     );
     const live = conn?.status === "connected";
     return formatDurableConnectOutcome({
@@ -592,7 +809,7 @@ export class DurableMcpRuntime
       status: normalizeDurableTransportStatus(conn?.status),
       toolCount: live ? conn.tools.length : 0,
       resourceCount: live ? conn.resources.length : 0,
-      failureMessage: this.catalog.failureTracker.get(server)?.message,
+      failureMessage: attemptFailure,
     });
   }
 
@@ -602,7 +819,7 @@ export class DurableMcpRuntime
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<DurableToolExecutionResult> {
-    const pool = await this.resolvePoolFor(server, env, context, signal);
+    const pool = await this.scopes.resolvePoolFor(server, env, context, signal);
     if (pool.error) {
       return pool.error;
     }
@@ -615,55 +832,23 @@ export class DurableMcpRuntime
     });
   }
 
-  async authComplete(
+  authComplete(
     server: string,
     input: string | undefined,
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
+    waitForCallback = false,
   ): Promise<DurableToolExecutionResult> {
-    const pool = await this.resolvePoolFor(server, env, context, signal);
-    if (pool.error) {
-      return pool.error;
-    }
-    throwIfAborted(signal);
-    return this.discovery.runAuthComplete({
+    return this.scopes.authComplete(
       server,
       input,
-      oauthRuntime: pool.oauthRuntime,
-      signal: combineAbortSignals(this.owner.signal, context.abortSignal),
-      onAuthenticated: () => {
-        this.catalog.failureTracker.delete(server);
-      },
-    });
-  }
-
-  private canReuseBaseLocal(
-    serverName: string,
-    definition: ServerEntry | undefined,
-    env: DurableExecutionEnv | undefined,
-  ): boolean {
-    return isReusableBaseLocalServer({
-      serverName,
-      baseServers: this.config.mcpServers,
-      definition,
-      hasTransportHooks: this.options.resolveTransportHooks !== undefined,
-      isRemote: this.discovery.isRemoteEnv(env, this.options),
-      isCwdSensitive: this.discovery.isServerCwdSensitive,
-    });
-  }
-
-  private getScopeConnection(
-    scope: ListingScope | undefined,
-    serverName: string,
-  ): ServerConnection | undefined {
-    return resolveScopeLiveConnection({
-      scope,
-      serverName,
-      scopedPools: this.scopedPools,
-      findBase: (name) => this.findLiveConnection(name),
-      canReuseBaseLocal: (name, def) => this.canReuseBaseLocal(name, def, undefined),
-    });
+      env,
+      context,
+      signal,
+      this.owner.signal,
+      waitForCallback,
+    );
   }
 
   private buildViewsForScope(
@@ -676,30 +861,9 @@ export class DurableMcpRuntime
       fallbackToolPrefix: this.globalToolPrefix,
       resolveAlias: resolveDurableAliases(config.mcpServers, this.options.resolveServerNamespace),
       buildNamespaceName: buildDurableNamespaceName,
-      getConnection: (name) => toDurableConnectionSummary(this.getScopeConnection(scope, name)),
+      getConnection: (name) =>
+        toDurableConnectionSummary(this.scopes.getScopeConnection(scope, name)),
       wrap: (entry) => entry,
-    });
-  }
-
-  private resolveListingScope(
-    serverName: string | undefined,
-    env: DurableExecutionEnv | undefined,
-    context: DurableContext | undefined,
-    signal: AbortSignal | undefined,
-  ): Promise<ListingScope> {
-    throwIfAborted(signal);
-    return this.scopedPools.resolveScope({
-      baseCwd: this.baseCwd,
-      activeEnv: this.activeEnv,
-      env,
-      serverName,
-      discovery: this.discovery,
-      options: this.options,
-      config: this.config,
-      generation: this.generationAbort.signal,
-      canReuseBase: (name, def) => this.canReuseBaseLocal(name, def, env ?? this.activeEnv),
-      loadConfig: (cwd, target) => this.loadConfigFor(cwd, target, context, signal),
-      onMetadataChanged: (manager, name) => this.handleMetadataChanged(manager, name),
     });
   }
 
@@ -725,43 +889,20 @@ export class DurableMcpRuntime
   }
 
   private basePoolConfig(): McpConfig {
-    return this.options.resolveTransportHooks ||
-      this.discovery.isRemoteEnv(this.activeEnv, this.options)
-      ? { ...this.config, mcpServers: {} }
-      : this.config;
+    return this.usesLocalTransport(this.activeEnv)
+      ? this.config
+      : { ...this.config, mcpServers: {} };
   }
 
-  private async withConnectedPool(
-    serverName: string,
-    env: DurableExecutionEnv | undefined,
-    context: DurableContext,
-    signal: AbortSignal | undefined,
-    fn: (pool: ResolvedPool) => Promise<DurableToolExecutionResult>,
-  ): Promise<DurableToolExecutionResult> {
-    const gen = this.currentGeneration;
-    const pool = await this.resolvePoolFor(serverName, env, context, signal);
-    if (pool.error !== undefined) {
-      return pool.error;
-    }
-    if (!this.isGenerationCurrent(gen)) {
-      throw createStaleGenerationError();
-    }
-    const connectError = await ensureDurablePoolConnection({
-      pool,
-      serverName,
-      signal,
-      gen,
-      isGenerationCurrent: (g) => this.isGenerationCurrent(g),
-      onConnected: (conn, g) => this.syncConnectionOutcome(serverName, pool, conn, g),
-      onFailure: (message) => this.catalog.recordFailure(serverName, message),
-    });
-    if (connectError !== undefined) {
-      return connectError;
-    }
-    if (!this.isGenerationCurrent(gen)) {
-      throw createStaleGenerationError();
-    }
-    return fn(pool);
+  private usesLocalTransport(env: DurableExecutionEnv | undefined): boolean {
+    return (
+      this.options.resolveTransportHooks === undefined &&
+      !this.discovery.isRemoteEnv(env, this.options)
+    );
+  }
+
+  private canUseLocalCache(env: DurableExecutionEnv | undefined): boolean {
+    return this.options.metadataCache !== false && this.usesLocalTransport(env);
   }
 
   private isStarted(): boolean {
@@ -846,29 +987,6 @@ export class DurableMcpRuntime
     }
   }
 
-  private syncConnectionOutcome(
-    serverName: string,
-    pool: ResolvedPool,
-    connection: ServerConnection,
-    gen: number,
-  ): void {
-    this.connectionGenerations.set(connection, gen);
-    if (!pool.isBaseWorkspace) {
-      return;
-    }
-    this.catalog.pendingServers.delete(serverName);
-    if (
-      connection.status === "connected" &&
-      isDeepStrictEqual(this.config.mcpServers[serverName], pool.definition)
-    ) {
-      this.catalog.recordConnected(serverName, connection);
-      if (this.metadataCacheEnabled && pool.manager === this.manager) {
-        this.discovery.persistServerCache(serverName, connection, pool.definition);
-      }
-    }
-    this.publishExtension(gen);
-  }
-
   private async connectAndSyncServer(
     serverName: string,
     env: DurableExecutionEnv | undefined,
@@ -876,111 +994,43 @@ export class DurableMcpRuntime
     signal: AbortSignal | undefined,
     gen: number,
     forceReconnect: boolean,
+    onFailure?: (message: string) => void,
   ): Promise<ServerConnection | undefined> {
-    const pool = await this.resolvePoolFor(serverName, env, context, signal);
-    if (pool.error !== undefined || !this.isGenerationCurrent(gen)) {
-      return undefined;
-    }
-    try {
-      const existing = pool.manager.getConnection(serverName);
-      if (forceReconnect && existing !== undefined) {
-        await pool.manager.close(serverName, "reconnect");
-        if (!this.isGenerationCurrent(gen)) {
-          return undefined;
-        }
-      }
-      const connection =
-        !forceReconnect && existing?.status === "connected"
-          ? existing
-          : await connectDurablePool(
-              pool,
-              serverName,
-              combineAbortSignals(signal, this.generationAbort.signal),
-              () => this.isGenerationCurrent(gen),
-            );
-      if (!this.isGenerationCurrent(gen)) {
-        return undefined;
-      }
-      this.syncConnectionOutcome(serverName, pool, connection, gen);
-      return connection;
-    } catch (error) {
-      if (this.isGenerationCurrent(gen) && pool.isBaseWorkspace) {
+    return connectRuntimePoolServer({
+      serverName,
+      signal,
+      gen,
+      forceReconnect,
+      runtimeSignal: this.generationAbort.signal,
+      resolvePool: () => this.scopes.resolvePoolFor(serverName, env, context, signal),
+      isGenerationCurrent: (g) => this.isGenerationCurrent(g),
+      onBasePendingCleared: () => {
         this.catalog.pendingServers.delete(serverName);
-        if (!isAbortError(error, signal)) {
-          this.catalog.recordFailure(
-            serverName,
-            error instanceof Error ? error.message : String(error),
-          );
-        }
         this.publishExtension(gen);
-      }
-      return undefined;
-    }
+      },
+      onFailure: (pool, message) => {
+        this.scopes.recordFailure(pool, serverName, message);
+        onFailure?.(message);
+      },
+    });
   }
 
   private async runClose(): Promise<void> {
-    await Promise.allSettled([
-      this.owner.stop("close"),
-      this.commitDrainPromise,
-      this.baseLifecycle.gracefulShutdown(),
-      ...this.scopedPools.drain(),
-      ...(this.ownsOAuthRuntime ? [shutdownOAuth(this.oauthRuntime)] : []),
-    ]);
-  }
-
-  private handleMetadataChanged(manager: McpServerManager, serverName: string): void {
-    const conn = manager.getConnection(serverName);
-    const connGen = conn ? this.connectionGenerations.get(conn) : undefined;
-    const def = this.config.mcpServers[serverName];
-    if (
-      conn?.status === "connected" &&
-      connGen !== undefined &&
-      this.isGenerationCurrent(connGen) &&
-      def !== undefined &&
-      !isServerDisabled(def) &&
-      this.findLiveConnection(serverName) === conn
-    ) {
-      this.catalog.recordConnected(serverName, conn);
-      if (this.metadataCacheEnabled && manager === this.manager) {
-        this.discovery.persistServerCache(serverName, conn, def);
-      }
-      this.publishExtension(connGen);
+    const cleanups: Promise<unknown>[] = [Promise.resolve().then(() => this.owner.stop("close"))];
+    if (this.commitDrainPromise !== undefined) {
+      cleanups.push(this.commitDrainPromise);
     }
+    cleanups.push(Promise.resolve().then(() => this.baseLifecycle.gracefulShutdown()));
+    cleanups.push(...this.scopedPools.drain());
+    if (this.ownsOAuthRuntime) {
+      cleanups.push(Promise.resolve().then(() => shutdownOAuth(this.oauthRuntime)));
+    }
+    await settleCleanup(cleanups, "MCP adapter cleanup failed");
   }
 
   private hydrateAndSeed(): void {
-    this.catalog.hydrateWith(this.config, this.metadataCacheEnabled, (maps) => {
+    this.catalog.hydrateWith(this.config, this.canUseLocalCache(this.activeEnv), (maps) => {
       this.discovery.hydrateCache({ config: this.config, manager: this.manager, ...maps });
-    });
-  }
-
-  private findLiveConnection(serverName: string): ServerConnection | undefined {
-    return findBaseLiveConnection({
-      serverName,
-      baseManager: this.manager,
-      baseDef: this.config.mcpServers[serverName],
-      baseCwd: this.baseCwd,
-      baseEnvId: this.activeEnv?.id ?? "local",
-      scopedPools: this.scopedPools,
-    });
-  }
-
-  private async resolvePoolFor(
-    serverName: string,
-    env: DurableExecutionEnv | undefined,
-    context: DurableContext | undefined,
-    signal: AbortSignal | undefined,
-  ): Promise<ResolvedPool | { readonly error: DurableToolExecutionResult }> {
-    throwIfAborted(signal);
-    const gen = this.currentGeneration;
-    const scope = await this.resolveListingScope(serverName, env, context, signal);
-    if (!this.isGenerationCurrent(gen)) {
-      throw createStaleGenerationError();
-    }
-    return resolveExecutionPool(scope, serverName, {
-      manager: this.manager,
-      lifecycle: this.baseLifecycle,
-      oauthRuntime: this.oauthRuntime,
     });
   }
 

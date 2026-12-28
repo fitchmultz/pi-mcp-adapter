@@ -1,15 +1,22 @@
 import { hash } from "node:crypto";
 import type { AuthEntry, AuthIdentity } from "./auth-record-types.ts";
-import { OAuthCredentialStoreError } from "./credential-store-errors.ts";
+import {
+  InvalidOAuthCredentialRecordError,
+  OAuthCredentialStoreError,
+} from "./credential-store-errors.ts";
 import type { AuthSecretStore } from "./keyring-store.ts";
 
 const AUTH_SECRET_CHUNK_SIZE = 1800;
 const AUTH_CHUNK_MANIFEST_KEY = "__piMcpAdapterOAuthChunked";
+const AUTH_STALE_CHUNKS_KEY = "__piMcpAdapterOAuthStaleChunks";
 
-interface AuthEntryChunkManifest {
-  [AUTH_CHUNK_MANIFEST_KEY]: 1;
+interface AuthEntryChunkRef {
   chunkCount: number;
   chunkDigest: string;
+}
+
+interface AuthEntryChunkManifest extends AuthEntryChunkRef {
+  [AUTH_CHUNK_MANIFEST_KEY]: 1;
 }
 
 interface CredentialPayload {
@@ -26,102 +33,139 @@ export function getAuthEntryAccount(identity: AuthIdentity): string {
 
 export function parseJsonPayload(serverName: string, payload: string, source: string): unknown {
   try {
-    const value: unknown = JSON.parse(payload);
-    return value;
-  } catch (error) {
-    throw new Error(`Failed to parse OAuth credentials for ${serverName} from ${source}`, {
-      cause: error,
-    });
-  }
-}
-
-function isChunkCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value > 0;
-}
-
-function isChunkDigest(value: unknown): value is string {
-  return typeof value === "string" && /^[a-f0-9]{16}$/.test(value);
-}
-
-function isAuthEntryChunkManifest(value: unknown): value is AuthEntryChunkManifest {
-  if (typeof value !== "object" || value === null || !(AUTH_CHUNK_MANIFEST_KEY in value)) {
-    return false;
-  }
-  return (
-    value[AUTH_CHUNK_MANIFEST_KEY] === 1 &&
-    "chunkCount" in value &&
-    isChunkCount(value.chunkCount) &&
-    "chunkDigest" in value &&
-    isChunkDigest(value.chunkDigest)
-  );
-}
-
-function getAuthEntryChunkAccount(
-  account: string,
-  manifest: AuthEntryChunkManifest,
-  index: number,
-): string {
-  return `${account}.chunk.${manifest.chunkDigest}.${index}`;
-}
-
-function getAuthEntryChunkAccounts(account: string, manifest: AuthEntryChunkManifest): string[] {
-  return Array.from({ length: manifest.chunkCount }, (_, index) =>
-    getAuthEntryChunkAccount(account, manifest, index),
-  );
-}
-
-function readChunkManifestFromPayload(
-  serverName: string,
-  payload: string,
-  source: string,
-): AuthEntryChunkManifest | undefined {
-  const parsed = parseJsonPayload(serverName, payload, source);
-  return isAuthEntryChunkManifest(parsed) ? parsed : undefined;
-}
-
-async function readExistingChunkManifest(
-  store: AuthSecretStore,
-  serverName: string,
-  account: string,
-): Promise<AuthEntryChunkManifest | undefined> {
-  try {
-    const payload = await store.read(account);
-    return payload === undefined
-      ? undefined
-      : readChunkManifestFromPayload(serverName, payload, "OS secure credential store");
+    return JSON.parse(payload) as unknown;
   } catch {
-    return undefined;
+    throw new InvalidOAuthCredentialRecordError(
+      `Invalid OAuth credential record for ${serverName} at ${source}: malformed JSON`,
+    );
   }
+}
+
+function isChunkRef(value: unknown): value is AuthEntryChunkRef {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "chunkCount" in value &&
+    typeof value.chunkCount === "number" &&
+    Number.isInteger(value.chunkCount) &&
+    value.chunkCount > 0 &&
+    "chunkDigest" in value &&
+    typeof value.chunkDigest === "string" &&
+    /^[a-f0-9]{16}$/.test(value.chunkDigest)
+  );
+}
+
+function isChunkManifest(value: unknown): value is AuthEntryChunkManifest {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    AUTH_CHUNK_MANIFEST_KEY in value &&
+    value[AUTH_CHUNK_MANIFEST_KEY] === 1 &&
+    isChunkRef(value)
+  );
+}
+
+function getChunkAccount(account: string, ref: AuthEntryChunkRef, index: number): string {
+  return `${account}.chunk.${ref.chunkDigest}.${index}`;
+}
+
+function parseManifest(serverName: string, payload: string, source: string) {
+  const parsed = parseJsonPayload(serverName, payload, source);
+  return isChunkManifest(parsed) ? parsed : undefined;
+}
+
+function sameChunkRef(
+  left: AuthEntryChunkRef | undefined,
+  right: AuthEntryChunkRef | undefined,
+): boolean {
+  return (
+    left !== undefined &&
+    right !== undefined &&
+    left.chunkDigest === right.chunkDigest &&
+    left.chunkCount === right.chunkCount
+  );
+}
+
+function collectStaleChunkRefs(
+  previousManifest: AuthEntryChunkManifest | undefined,
+  previousStale: readonly AuthEntryChunkRef[],
+  currentRef: AuthEntryChunkRef | undefined,
+): AuthEntryChunkRef[] {
+  const stale: AuthEntryChunkRef[] = [];
+  const add = (ref: AuthEntryChunkRef | undefined): void => {
+    if (
+      !ref ||
+      sameChunkRef(ref, currentRef) ||
+      stale.some((existing) => sameChunkRef(existing, ref))
+    ) {
+      return;
+    }
+    stale.push({ chunkCount: ref.chunkCount, chunkDigest: ref.chunkDigest });
+  };
+  for (const ref of previousStale) {
+    add(ref);
+  }
+  add(previousManifest);
+  return stale;
+}
+
+function parseStaleChunkRefs(serverName: string, payload: string): AuthEntryChunkRef[] {
+  const parsed = parseJsonPayload(serverName, payload, "OS secure credential store stale chunks");
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !(AUTH_STALE_CHUNKS_KEY in parsed) ||
+    parsed[AUTH_STALE_CHUNKS_KEY] !== 1 ||
+    !("staleChunks" in parsed) ||
+    !Array.isArray(parsed.staleChunks) ||
+    !parsed.staleChunks.every(isChunkRef)
+  ) {
+    throw new InvalidOAuthCredentialRecordError(
+      `Invalid OAuth credential record for ${serverName} at OS secure credential store stale chunks`,
+    );
+  }
+  return parsed.staleChunks;
+}
+
+function serializeManifest(ref: AuthEntryChunkRef): string {
+  return JSON.stringify({
+    [AUTH_CHUNK_MANIFEST_KEY]: 1,
+    chunkCount: ref.chunkCount,
+    chunkDigest: ref.chunkDigest,
+  });
+}
+
+function serializeStaleChunkRefs(refs: readonly AuthEntryChunkRef[]): string {
+  return JSON.stringify({ [AUTH_STALE_CHUNKS_KEY]: 1, staleChunks: refs });
 }
 
 async function removeChunkPayloads(
   store: AuthSecretStore,
   account: string,
-  manifest: AuthEntryChunkManifest,
+  ref: AuthEntryChunkRef,
 ): Promise<void> {
-  for (const chunkAccount of getAuthEntryChunkAccounts(account, manifest)) {
-    await store.remove(chunkAccount);
+  for (let index = 0; index < ref.chunkCount; index++) {
+    await store.remove(getChunkAccount(account, ref, index));
   }
 }
 
 async function tryRemoveChunkPayloads(
   store: AuthSecretStore,
   account: string,
-  manifest: AuthEntryChunkManifest | undefined,
+  ref: AuthEntryChunkRef | undefined,
 ): Promise<void> {
-  if (!manifest) {
+  if (!ref) {
     return;
   }
   try {
-    await removeChunkPayloads(store, account, manifest);
+    await removeChunkPayloads(store, account, ref);
   } catch {
-    // Stale chunk cleanup must not hide a successful credential write.
+    // Preserve the primary credential-write failure during rollback.
   }
 }
 
-function createChunkManifest(payload: string): AuthEntryChunkManifest {
+function createChunkRef(payload: string): AuthEntryChunkRef {
   return {
-    [AUTH_CHUNK_MANIFEST_KEY]: 1,
     chunkCount: Math.ceil(payload.length / AUTH_SECRET_CHUNK_SIZE),
     chunkDigest: hash("sha256", payload, "hex").slice(0, 16),
   };
@@ -131,10 +175,11 @@ async function readChunkedAuthPayload(
   store: AuthSecretStore,
   serverName: string,
   account: string,
-  manifest: AuthEntryChunkManifest,
+  manifest: AuthEntryChunkRef,
 ): Promise<string> {
   const chunks: string[] = [];
-  for (const chunkAccount of getAuthEntryChunkAccounts(account, manifest)) {
+  for (let index = 0; index < manifest.chunkCount; index++) {
+    const chunkAccount = getChunkAccount(account, manifest, index);
     try {
       const chunk = await store.read(chunkAccount);
       if (chunk === undefined) {
@@ -152,6 +197,137 @@ async function readChunkedAuthPayload(
   return chunks.join("");
 }
 
+interface PreviousAuthState {
+  readonly manifest: AuthEntryChunkManifest | undefined;
+  readonly staleRaw: string | undefined;
+  readonly stale: AuthEntryChunkRef[];
+}
+
+function parseStoredManifest(
+  serverName: string,
+  payload: string,
+): AuthEntryChunkManifest | undefined {
+  try {
+    return parseManifest(serverName, payload, "OS secure credential store");
+  } catch (error) {
+    if (error instanceof InvalidOAuthCredentialRecordError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+function parseStoredStaleChunks(serverName: string, payload: string): AuthEntryChunkRef[] {
+  try {
+    return parseStaleChunkRefs(serverName, payload);
+  } catch (error) {
+    if (error instanceof InvalidOAuthCredentialRecordError) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+async function readPreviousAuthState(
+  store: AuthSecretStore,
+  serverName: string,
+  account: string,
+  staleAccount: string,
+): Promise<PreviousAuthState> {
+  const previousPayload = await store.read(account);
+  const staleRaw = await store.read(staleAccount);
+  return {
+    manifest:
+      previousPayload === undefined ? undefined : parseStoredManifest(serverName, previousPayload),
+    staleRaw,
+    stale: staleRaw === undefined ? [] : parseStoredStaleChunks(serverName, staleRaw),
+  };
+}
+
+async function writeChunkedPayload(
+  store: AuthSecretStore,
+  account: string,
+  payload: string,
+  ref: AuthEntryChunkRef,
+): Promise<void> {
+  for (let index = 0; index < ref.chunkCount; index++) {
+    const chunk = payload.slice(
+      index * AUTH_SECRET_CHUNK_SIZE,
+      (index + 1) * AUTH_SECRET_CHUNK_SIZE,
+    );
+    await store.write(getChunkAccount(account, ref, index), chunk);
+  }
+}
+
+async function writeStaleBookkeeping(
+  store: AuthSecretStore,
+  staleAccount: string,
+  pendingStale: readonly AuthEntryChunkRef[],
+  previousStaleRaw: string | undefined,
+): Promise<boolean> {
+  if (pendingStale.length === 0) {
+    return false;
+  }
+  const stalePayload = serializeStaleChunkRefs(pendingStale);
+  if (stalePayload === previousStaleRaw) {
+    return false;
+  }
+  await store.write(staleAccount, stalePayload);
+  return true;
+}
+
+async function restoreStaleBookkeeping(
+  store: AuthSecretStore,
+  staleAccount: string,
+  previousStaleRaw: string | undefined,
+): Promise<void> {
+  try {
+    if (previousStaleRaw === undefined) {
+      if ((await store.read(staleAccount)) !== undefined) {
+        await store.remove(staleAccount);
+      }
+    } else {
+      await store.write(staleAccount, previousStaleRaw);
+    }
+  } catch {
+    // Preserve the primary credential-write failure.
+  }
+}
+
+async function commitAuthPayload(
+  store: AuthSecretStore,
+  account: string,
+  payload: string,
+  chunked: boolean,
+  currentRef: AuthEntryChunkRef | undefined,
+  previousManifest: AuthEntryChunkManifest | undefined,
+): Promise<void> {
+  if (!chunked || currentRef === undefined) {
+    // Compact: multiline secrets corrupt gnome-keyring plaintext (GKeyFile) collections.
+    await store.write(account, payload);
+    return;
+  }
+  if (!sameChunkRef(previousManifest, currentRef)) {
+    await store.write(account, serializeManifest(currentRef));
+  }
+}
+
+async function cleanupStaleAfterCommit(
+  store: AuthSecretStore,
+  account: string,
+  staleAccount: string,
+  refs: readonly AuthEntryChunkRef[],
+): Promise<void> {
+  if (refs.length === 0 || !(await cleanupChunkRefs(store, account, refs))) {
+    return;
+  }
+  try {
+    await store.remove(staleAccount);
+  } catch {
+    // Cleanup refs stay retryable; the committed credential is already readable.
+  }
+}
+
 export async function writeSecureAuthEntryToStore(
   store: AuthSecretStore,
   serverName: string,
@@ -159,40 +335,77 @@ export async function writeSecureAuthEntryToStore(
   entry: AuthEntry,
 ): Promise<void> {
   const payload = JSON.stringify(entry);
-  const previousManifest =
-    store.singleRecord === true
-      ? undefined
-      : await readExistingChunkManifest(store, serverName, account);
-  const manifest =
-    store.singleRecord !== true && payload.length > AUTH_SECRET_CHUNK_SIZE
-      ? createChunkManifest(payload)
-      : undefined;
-
-  try {
-    if (manifest) {
-      for (let index = 0; index < manifest.chunkCount; index++) {
-        const chunk = payload.slice(
-          index * AUTH_SECRET_CHUNK_SIZE,
-          (index + 1) * AUTH_SECRET_CHUNK_SIZE,
-        );
-        await store.write(getAuthEntryChunkAccount(account, manifest, index), chunk);
-      }
-      await store.write(account, JSON.stringify(manifest));
-    } else {
-      // Compact: multiline secrets corrupt gnome-keyring plaintext (GKeyFile) collections.
+  if (store.singleRecord === true) {
+    try {
       await store.write(account, payload);
+      return;
+    } catch (error) {
+      throw new OAuthCredentialStoreError(
+        `Failed to write OAuth credentials for ${serverName} to the OS secure credential store`,
+        "write",
+        error,
+      );
     }
-    if (previousManifest?.chunkDigest !== manifest?.chunkDigest) {
-      await tryRemoveChunkPayloads(store, account, previousManifest);
+  }
+
+  const staleAccount = `${account}.stale`;
+  let previousStaleRaw: string | undefined;
+  let currentChunkRef: AuthEntryChunkRef | undefined;
+  let wroteChunks = false;
+  let committed = false;
+  let staleRecordChanged = false;
+  try {
+    const previous = await readPreviousAuthState(store, serverName, account, staleAccount);
+    previousStaleRaw = previous.staleRaw;
+    const payloadRef = createChunkRef(payload);
+    const chunked = payload.length > AUTH_SECRET_CHUNK_SIZE;
+    const currentRef = chunked ? payloadRef : undefined;
+    currentChunkRef = currentRef;
+    const pendingStale = collectStaleChunkRefs(previous.manifest, previous.stale, currentRef);
+
+    if (chunked && currentRef !== undefined) {
+      // A matching manifest may still have missing chunks after interrupted cleanup/removal.
+      // Rewrite them, but only roll back chunks that did not already belong to the committed set.
+      wroteChunks = !sameChunkRef(previous.manifest, currentRef);
+      await writeChunkedPayload(store, account, payload, currentRef);
     }
+    staleRecordChanged = await writeStaleBookkeeping(
+      store,
+      staleAccount,
+      pendingStale,
+      previousStaleRaw,
+    );
+    await commitAuthPayload(store, account, payload, chunked, currentRef, previous.manifest);
+    committed = true;
+    await cleanupStaleAfterCommit(store, account, staleAccount, pendingStale);
   } catch (error) {
-    await tryRemoveChunkPayloads(store, account, manifest);
+    if (!committed && wroteChunks) {
+      await tryRemoveChunkPayloads(store, account, currentChunkRef);
+    }
+    if (!committed && staleRecordChanged) {
+      await restoreStaleBookkeeping(store, staleAccount, previousStaleRaw);
+    }
     throw new OAuthCredentialStoreError(
       `Failed to write OAuth credentials for ${serverName} to the OS secure credential store`,
       "write",
       error,
     );
   }
+}
+
+async function cleanupChunkRefs(
+  store: AuthSecretStore,
+  account: string,
+  refs: readonly AuthEntryChunkRef[],
+): Promise<boolean> {
+  for (const ref of refs) {
+    try {
+      await removeChunkPayloads(store, account, ref);
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 export async function readSecureAuthPayloadFromStore(
@@ -210,14 +423,13 @@ export async function readSecureAuthPayloadFromStore(
       error,
     );
   }
-
   if (payload === undefined) {
     return undefined;
   }
   const manifest =
     store.singleRecord === true
       ? undefined
-      : readChunkManifestFromPayload(serverName, payload, "OS secure credential store");
+      : parseManifest(serverName, payload, "OS secure credential store");
   return manifest
     ? {
         payload: await readChunkedAuthPayload(store, serverName, account, manifest),
@@ -233,10 +445,37 @@ export async function removeAuthEntryFromStore(
 ): Promise<void> {
   try {
     const payload = store.singleRecord === true ? undefined : await store.read(account);
-    const manifest =
-      payload === undefined
-        ? undefined
-        : readChunkManifestFromPayload(serverName, payload, "OS secure credential store");
+    let manifest: AuthEntryChunkRef | undefined;
+    if (payload !== undefined) {
+      try {
+        manifest = parseManifest(serverName, payload, "OS secure credential store");
+      } catch (error) {
+        if (!(error instanceof InvalidOAuthCredentialRecordError)) {
+          throw error;
+        }
+      }
+    }
+    const staleAccount = `${account}.stale`;
+    const stalePayload = store.singleRecord === true ? undefined : await store.read(staleAccount);
+    let staleChunks: AuthEntryChunkRef[] = [];
+    if (stalePayload !== undefined) {
+      try {
+        staleChunks = parseStaleChunkRefs(serverName, stalePayload);
+      } catch (error) {
+        if (!(error instanceof InvalidOAuthCredentialRecordError)) {
+          throw error;
+        }
+      }
+    }
+    for (const staleChunk of staleChunks) {
+      if (manifest && sameChunkRef(staleChunk, manifest)) {
+        continue;
+      }
+      await removeChunkPayloads(store, account, staleChunk);
+    }
+    if (stalePayload !== undefined) {
+      await store.remove(staleAccount);
+    }
     if (manifest) {
       await removeChunkPayloads(store, account, manifest);
     }
