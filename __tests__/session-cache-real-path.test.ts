@@ -43,18 +43,11 @@ afterEach(async () => {
     const entries = await readdir(root);
     const evidenceDir = process.env.PI_COMPAT_EVIDENCE_DIR;
     if (evidenceDir !== undefined && evidenceDir.length > 0 && entries.includes("sessions")) {
-      await cp(
-        join(root, "sessions"),
-        join(evidenceDir, "session-cache-journals", basename(root)),
-        { recursive: true },
-      );
+      const destination = join(evidenceDir, "session-cache-journals", basename(root));
+      await cp(join(root, "sessions"), destination, { recursive: true });
+      console.info(`Copied synthetic Pi journals to ${destination}`);
     }
-    await Promise.all(
-      entries
-        .filter((name) => name !== "sessions" && !name.endsWith(".jsonl"))
-        .map((name) => rm(join(root, name), { recursive: true, force: true })),
-    );
-    console.info(`Retained synthetic Pi journals under ${root}`);
+    await rm(root, { recursive: true, force: true });
   }
 });
 
