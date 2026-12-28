@@ -533,7 +533,7 @@ describe("live status pane", () => {
     );
   });
 
-  it("rejects malformed Refresh, reports startup failure, then recovers", async () => {
+  it("keeps ready servers visible on malformed Refresh, reports refresh failure, then recovers", async () => {
     await withStatus(
       (wire) => ({ work: work(wire) }),
       async (board, _receiver, _wire, configFile) => {
@@ -542,8 +542,10 @@ describe("live status pane", () => {
         const working = readyStatus(board.status.value).servers[0];
         assert(working);
         await writeFile(configFile, "{");
-        await expect(board.refresh({}, context)).rejects.toThrow(messages("startupFailed"));
-        await vi.waitFor(() => expect(board.status.value).toEqual({ kind: "failed" }));
+        await expect(board.refresh({}, context)).rejects.toThrow(configFile);
+        await vi.waitFor(() => {
+          expect(readyStatus(board.status.value).servers).toEqual([working]);
+        });
         await writeFile(configFile, original);
         await expect(board.refresh({}, context)).resolves.toBeNull();
         await vi.waitFor(() => {

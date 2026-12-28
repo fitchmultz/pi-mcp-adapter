@@ -4,6 +4,7 @@ import {
   createDirectToolExecutor,
   directToolSelection,
   resolveDirectToolExposure,
+  type DirectToolExposure,
 } from "./direct-tools.ts";
 import {
   isServerCacheUsable,
@@ -105,12 +106,15 @@ function collectServerCatalog(input: {
     if (tool.resourceUri !== undefined && tool.resourceUri !== "") {
       continue;
     }
-    let exposure: CatalogTool["exposure"] = resolveDirectToolExposure(
+    let exposure: DirectToolExposure | "pending" = resolveDirectToolExposure(
       tool.originalName,
       selection,
       definition,
       envActive,
     );
+    if (exposure === "hidden") {
+      continue;
+    }
     const demoted = isMcpToolDemoted(tool, envActive ? undefined : definition);
     if (demoted) {
       exposure = "codemode";

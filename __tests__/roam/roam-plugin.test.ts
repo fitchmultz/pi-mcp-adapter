@@ -281,6 +281,46 @@ describe("per-server ownership", () => {
     }
   });
 
+  it("drops a machine-file alias when native machine ownership turns off on reconcile", async () => {
+    const home = await mkdtemp(join(directory, "machine-alias-"));
+    vi.stubEnv("HOME", home);
+    await mkdir(join(home, ".config", "pi"), { recursive: true });
+    await writeFile(
+      join(home, ".config", "pi", "mcp.json"),
+      JSON.stringify({ mcpServers: { shared: one } }),
+    );
+    const ownership = new Coexistence(hasAdapterSpecificServerConfig);
+    ownership.ownership = { ...active, servers: [], projectFile: false };
+    ownership.isLocalMachine = true;
+    ownership.cwd = home;
+    const definition = {
+      url: "https://adapter.example",
+      headers: { "X-Test": "1" },
+    } satisfies ServerEntry;
+    const adapter = createDurableMcpAdapter({
+      cwd: home,
+      metadataCache: false,
+      config: { mcpServers: { shared: definition } },
+      shouldManageServer: ownership.shouldManageServer,
+      resolveServerNamespace: ownership.resolveServerNamespace,
+    });
+    try {
+      await adapter.start();
+      expect(ownership.resolveServerNamespace("shared")).toBe("shared_adapter");
+      expect(adapter.extension.namespaces?.map(({ name }) => name)).toContain(
+        "mcp__shared_adapter",
+      );
+      ownership.ownership = { ...active, servers: [], machineFile: false, projectFile: false };
+      await adapter.reconcile();
+      expect(ownership.resolveServerNamespace("shared")).toBeUndefined();
+      const namespaces = adapter.extension.namespaces?.map(({ name }) => name) ?? [];
+      expect(namespaces).toContain("mcp__shared");
+      expect(namespaces).not.toContain("mcp__shared_adapter");
+    } finally {
+      await adapter.close();
+    }
+  });
+
   it("disambiguates retained tools even when .mcp.json overrides the exact machine key", async () => {
     const home = await mkdtemp(join(directory, "machine-"));
     vi.stubEnv("HOME", home);

@@ -1404,6 +1404,18 @@ describe("Pi host parity (MCP-212)", () => {
       activePin: disambiguateToolName("read", "docs\0read"),
     },
     {
+      scenario: "directTools array with a hidden override and all effective pins registered",
+      definition: {
+        url: "https://example.invalid/mcp",
+        directTools: ["pin", "read"],
+        toolExposure: { pin: "hidden" },
+      },
+      toolsByServer: { docs: ["read"] },
+      omitted: "docs",
+      exposesGateway: false,
+      activePin: disambiguateToolName("read", "docs\0read"),
+    },
+    {
       scenario: "directTools array with a missing explicit direct override",
       definition: {
         url: "https://example.invalid/mcp",

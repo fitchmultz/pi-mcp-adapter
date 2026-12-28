@@ -52,9 +52,11 @@ import {
   type NativeFileText,
   type Ownership,
 } from "./coexistence.ts";
+import { messages } from "./messages.ts";
 import { McpAdapterOAuthService } from "./oauth-contract.ts";
 import { mcpAdapterPlugin } from "./plugin.ts";
 import { StatusWorker } from "./status-worker.ts";
+import { sanitizeTerminalText } from "./terminal-text.ts";
 import {
   createMachineFetch,
   createMachineStdioTransport,
@@ -88,6 +90,11 @@ function isFraming(value: unknown): value is Framing {
     "serializeMessage" in value &&
     typeof value.serializeMessage === "function"
   );
+}
+
+function reconcileFailureMessage(error: unknown): string {
+  const message = sanitizeTerminalText(error instanceof Error ? error.message : String(error));
+  return message === "" ? messages("refreshFailed") : message;
 }
 
 // Node cannot strip TypeScript under node_modules. Chord's Git checkouts live
@@ -451,6 +458,9 @@ export default defineFacet((host) => {
         ownership.cwd = target.cwd;
         ownership.isLocalMachine = target.env === undefined || target.env.id === localEnvId;
       }
+      function liveController(): boolean {
+        return controller !== undefined && controller.phase !== "idle";
+      }
       async function createController(
         target: { cwd: string; env?: ExecutionEnv },
         pass: Context,
@@ -530,7 +540,7 @@ export default defineFacet((host) => {
         const pass = withAbortSignal(passAbort.signal, context);
         try {
           pass.abortSignal?.throwIfAborted();
-          if (current(myRevision)) {
+          if (current(myRevision) && !liveController()) {
             status.setStarting();
           }
           const target = await currentTarget(runtime, bridges, pass);
@@ -565,7 +575,12 @@ export default defineFacet((host) => {
           }
         } catch (error) {
           if (current(myRevision)) {
-            reconcileError = new Error(status.setFailed());
+            if (liveController()) {
+              status.setReady();
+              reconcileError = new Error(reconcileFailureMessage(error));
+            } else {
+              reconcileError = new Error(status.setFailed());
+            }
             reportError("MCP adapter reconciliation", error);
           }
         } finally {

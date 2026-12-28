@@ -49,7 +49,7 @@ export function directToolSelection(
   return config.mcpServers[serverName]?.directTools ?? config.settings?.directTools ?? false;
 }
 
-export type DirectToolExposure = "pinned" | "deferred" | "codemode";
+export type DirectToolExposure = "pinned" | "deferred" | "codemode" | "hidden";
 
 /** Resolve a tool's effective exposure from explicit overrides and the server/global selection. */
 export function resolveDirectToolExposure(
@@ -61,6 +61,9 @@ export function resolveDirectToolExposure(
   const configured = envActive ? undefined : resolveToolExposure(toolName, definition.toolExposure);
   if (configured === "direct") {
     return "pinned";
+  }
+  if (configured === "hidden") {
+    return "hidden";
   }
   if (configured === "codemode" || configured === "deferred") {
     return configured;

@@ -449,6 +449,7 @@ interface NativeKeyServer {
   readonly name: string;
   readonly entry: NativeFileEntry;
   readonly runs: boolean;
+  readonly source: "machine" | "project";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -603,13 +604,16 @@ interface LoadScope {
 interface DefinitionsSnapshot {
   readonly scope: LoadScope;
   readonly managed: Set<string>;
-  readonly fileNames: Map<string, string>;
+  readonly fileNames: Map<
+    string,
+    { readonly name: string; readonly source: "machine" | "project" }
+  >;
   aliases: Map<string, string> | undefined;
   aliasesVersion: number;
 }
 
 export class Coexistence {
-  ownership: Ownership = inactive;
+  #ownership: Ownership = inactive;
   cwd: string | undefined;
   isLocalMachine = false;
   readonly #specific: (entry: ServerEntry) => boolean;
@@ -629,6 +633,15 @@ export class Coexistence {
 
   constructor(specific: (entry: ServerEntry) => boolean) {
     this.#specific = specific;
+  }
+
+  get ownership(): Ownership {
+    return this.#ownership;
+  }
+
+  set ownership(value: Ownership) {
+    this.#ownership = value;
+    this.#aliasesVersion += 1;
   }
 
   setMachineId(machineId: string | undefined): void {
@@ -686,22 +699,12 @@ export class Coexistence {
 
   #createDefinitionsSnapshot(scope?: DurableConfigScope): DefinitionsSnapshot {
     const loadScope = this.#loadScope(scope);
-    const fileNames = new Map<string, string>();
-    const { active, machineFile } = this.ownership;
     this.#localMachine = undefined;
     this.#localProjectFiles.clear();
-    if (active && machineFile) {
-      const file = this.#machineNativeFile(loadScope.machineId);
-      if (file !== undefined) {
-        for (const [key, name] of file.names) {
-          fileNames.set(key, name);
-        }
-      }
-    }
     return {
       scope: loadScope,
       managed: new Set(),
-      fileNames,
+      fileNames: new Map(),
       aliases: undefined,
       aliasesVersion: this.#aliasesVersion,
     };
@@ -808,12 +811,15 @@ export class Coexistence {
     const key = fileKey(name);
     const server = this.#nativeKeyServer(key, project, snapshotState.scope);
     if (this.#nativeSupplies(name, definition, server, folder)) {
-      const first = snapshotState.fileNames.get(key);
+      const first = snapshotState.fileNames.get(key)?.name;
       if ((first !== undefined && first !== name) || !acceptsFileEntry(name, definition)) {
         return true;
       }
       // pi.mcp ignores unknown adapter options, so reserve its name even if we also run it.
-      snapshotState.fileNames.set(key, name);
+      snapshotState.fileNames.set(key, {
+        name,
+        source: isProject ? "project" : "machine",
+      });
       if (typeof definition.command === "string") {
         delete config.env;
       }
@@ -824,7 +830,7 @@ export class Coexistence {
     // A project transport is refused when the machine file defines the same name, and policy
     // fields are ignored by file-config. Reserve any native server's namespace before retaining.
     if (server !== undefined && !snapshotState.fileNames.has(key)) {
-      snapshotState.fileNames.set(key, server.name);
+      snapshotState.fileNames.set(key, { name: server.name, source: server.source });
     }
     return true;
   }
@@ -871,7 +877,12 @@ export class Coexistence {
         project?.accepted === true
           ? nativeOverrideEnabled(project.entries.get(machineName))
           : undefined;
-      return { name: machineName, entry, runs: toggle ?? entry.raw.enabled !== false };
+      return {
+        name: machineName,
+        entry,
+        runs: toggle ?? entry.raw.enabled !== false,
+        source: "machine",
+      };
     }
     if (project === undefined || !project.accepted) {
       return undefined;
@@ -883,7 +894,7 @@ export class Coexistence {
     const entry = project.entries.get(projectName);
     return entry === undefined
       ? undefined
-      : { name: projectName, entry, runs: entry.raw.enabled !== false };
+      : { name: projectName, entry, runs: entry.raw.enabled !== false, source: "project" };
   }
 
   #currentProjectFile(loadScope: LoadScope): NativeFile | undefined {
@@ -968,10 +979,22 @@ export class Coexistence {
 
   #computeAliases(snapshotState: DefinitionsSnapshot): Map<string, string> {
     const aliases = new Map<string, string>();
-    const reserved = nativeNames(this.ownership.servers, [
-      ...snapshotState.fileNames.values(),
-      ...this.#locationFileNames(),
-    ]);
+    const fileNames: string[] = [];
+    if (this.ownership.active && this.ownership.machineFile) {
+      const machine = this.#machineNativeFile(snapshotState.scope.machineId);
+      if (machine !== undefined) {
+        fileNames.push(...machine.names.values());
+      }
+    }
+    if (this.ownership.active && this.ownership.projectFile) {
+      for (const { name, source } of snapshotState.fileNames.values()) {
+        if (source === "project") {
+          fileNames.push(name);
+        }
+      }
+    }
+    fileNames.push(...this.#locationFileNames());
+    const reserved = nativeNames(this.ownership.servers, fileNames);
     const segment = (key: string): string => key.replace(/[^A-Za-z0-9_]/g, "_");
     const names = [...snapshotState.managed].sort();
     const taken = new Set([...reserved, ...names.map(segment)]);

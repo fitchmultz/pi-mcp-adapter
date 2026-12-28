@@ -16,7 +16,12 @@ import { ids, testPlugin } from "@earendil-works/pi-roam/v1/testing";
 import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { McpAdapterActions, McpAdapterStatus } from "../../roam/status-contract.ts";
+import { messages } from "../../roam/messages.ts";
+import {
+  type AdapterStatus,
+  McpAdapterActions,
+  McpAdapterStatus,
+} from "../../roam/status-contract.ts";
 
 const session = ids.session("session");
 const directory = await mkdtemp(join(tmpdir(), "mcp-roam-status-"));
@@ -73,7 +78,7 @@ const validConfig = JSON.stringify({
 async function withActiveSession(
   initial: FixtureEnv | undefined,
   exercise: (subject: {
-    status: () => unknown;
+    status: () => AdapterStatus | null;
     refresh: () => Promise<unknown>;
     setEnv: (env: FixtureEnv | undefined) => void;
     setFolder: (folder: string) => void;
@@ -259,5 +264,37 @@ describe("active Roam session status after startup failure", () => {
         expect(status()).toMatchObject({ kind: "ready" });
       },
     );
+  });
+
+  it("keeps ready servers visible and reports a refresh error after a malformed edit", async () => {
+    const files = new Map([[adapterConfig, validConfig]]);
+    const env = remoteEnv(files);
+    await withActiveSession(env, async ({ status, refresh, errors }) => {
+      await vi.waitFor(() => {
+        expect(status()).toMatchObject({
+          kind: "ready",
+          servers: [expect.objectContaining({ name: "remote" })],
+        });
+      });
+      const ready = status();
+      assert(ready !== null && ready.kind === "ready");
+      files.set(adapterConfig, "{");
+      const failure = await refresh().then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      assert(failure instanceof Error);
+      expect(failure.message).toContain(adapterConfig);
+      expect(failure.message).toContain("JSON");
+      expect(failure.message).not.toBe(messages("refreshFailed"));
+      expect(failure.message).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/u);
+      expect(status()).toMatchObject({ kind: "ready", servers: ready.servers });
+      files.set(adapterConfig, validConfig);
+      await expect(refresh()).resolves.toBeNull();
+      await vi.waitFor(() => {
+        expect(status()).toMatchObject({ kind: "ready", servers: ready.servers });
+      });
+      expect(unexpectedErrors(errors())).toEqual([]);
+    });
   });
 });
