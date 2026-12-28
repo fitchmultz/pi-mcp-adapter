@@ -169,7 +169,7 @@ async function harness(
   });
   session.extensionRunner.setFlagValue("mcp-config", configPath);
   const errors: string[] = [];
-  await session.bindExtensions({ mode: "print", onError: (error) => errors.push(error.error) });
+  await session.bindExtensions({ mode: "tui", onError: (error) => errors.push(error.error) });
   await setImmediate();
   return { root, session, errors, cachePath, cache, configPath, definition };
 }

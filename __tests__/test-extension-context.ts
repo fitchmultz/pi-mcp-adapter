@@ -69,7 +69,7 @@ export async function createTestExtensionContext(
       noTools,
     });
     try {
-      await session.bindExtensions({});
+      await session.bindExtensions({ mode: "tui" });
       return {
         api,
         commandContext: session.extensionRunner.createCommandContext(),

@@ -10,6 +10,7 @@ import type { TUnsafe } from "typebox";
 import type { McpExtensionState } from "./state.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpConfig } from "./types.ts";
+import type { WorkingSessionReadiness, WorkingSessionSaveEvent } from "./host-working-session.ts";
 import { samePath } from "./config-paths.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 
@@ -59,6 +60,21 @@ export type HostToolExecute<Params> = ToolDefinition<
 >["execute"];
 
 export type HostToolArguments<Params> = Parameters<HostToolExecute<Params>>;
+export interface WorkingSessionEventHost {
+  readonly on: (
+    event: "working_session_save",
+    handler: (
+      event: WorkingSessionSaveEvent,
+      ctx: ExtensionContext,
+    ) => Promise<WorkingSessionReadiness | undefined> | WorkingSessionReadiness | undefined,
+  ) => () => void;
+}
+
+export function supportsWorkingSessionSave(
+  pi: Partial<Pick<ExtensionAPI, "on">>,
+): pi is Partial<Pick<ExtensionAPI, "on">> & WorkingSessionEventHost {
+  return typeof pi.on === "function";
+}
 
 export const CLAIM_HOST_EVENT = "fitch-mcp-adapter/claim-host/v1";
 const BUILTIN_MCP_EXTENSION_PATH = "builtin:mcp";

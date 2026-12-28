@@ -3,10 +3,10 @@ import { isDeepStrictEqual } from "node:util";
 import type {
   ExtensionAPI,
   ExtensionContext,
-  SessionEntry,
   ToolDefinition,
   ToolInfo,
 } from "@earendil-works/pi-coding-agent";
+import { activateDiscoveryTool, isDeactivated } from "./tool-branch.ts";
 import { isFrozenMetadata } from "./metadata-freeze.ts";
 import type { MetadataCache } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
@@ -48,23 +48,31 @@ type Exposure =
 
 type FrozenFingerprint = {
   readonly source: ToolMetadata;
-  readonly spec: DirectToolSpec;
+  readonly server: string;
   readonly name: string;
-  readonly description?: string | undefined;
+  readonly description: string | undefined;
   readonly instructionsHash: string;
   readonly exposure: CatalogTool["exposure"];
 };
 
 function digest({
-  spec,
+  source,
+  server,
   name,
   description,
   instructionsHash,
   exposure,
 }: FrozenFingerprint): string {
+  const { name: _sourceName, ...tool } = source;
   return hash(
     "sha256",
-    JSON.stringify({ spec, name, description, instructionsHash, exposure }),
+    JSON.stringify({
+      spec: { ...tool, prefixedName: name, serverName: server },
+      name,
+      description,
+      instructionsHash,
+      exposure,
+    }),
     "hex",
   );
 }
@@ -138,45 +146,6 @@ interface ToolLoader {
   isSyncedWithState: (state: McpExtensionState) => boolean;
 }
 
-type DeferredBranchManager = {
-  getBranch: (fromId?: string, options?: { images: "defer" }) => SessionEntry[];
-};
-
-type DeferredEntryManager = {
-  getEntry: (id: string, options?: { images: "defer" }) => SessionEntry | undefined;
-};
-
-export function getDeferredBranch(manager: DeferredBranchManager): SessionEntry[] {
-  return manager.getBranch(undefined, { images: "defer" });
-}
-
-export function getDeferredEntry(
-  manager: DeferredEntryManager,
-  id: string,
-): SessionEntry | undefined {
-  return manager.getEntry(id, { images: "defer" });
-}
-
-/** Replays the branch's recorded tool loadout (Pi docs/session-format.md) for one tool. */
-export function removedOnBranch(
-  manager: ExtensionContext["sessionManager"],
-  name: string,
-): boolean {
-  let removed = false;
-  for (const entry of getDeferredBranch(manager)) {
-    if (entry.type !== "message" || entry.message.role !== "system") {
-      continue;
-    }
-    if (entry.message.toolsRemoved?.some((tool) => tool.name === name) === true) {
-      removed = true;
-    }
-    if (entry.message.toolsAdded?.some((tool) => tool.name === name) === true) {
-      removed = false;
-    }
-  }
-  return removed;
-}
-
 /** A newly selected pin overrides a recorded removal. First registration and verification don't. */
 function gainsPin(existing: Registration | undefined): boolean {
   const exposure = existing?.exposure;
@@ -208,32 +177,6 @@ function withdrawnExposure(
     pinned: exposure.kind === "pinned" || exposure.kind === "pending",
     resumes: active || (exposure.kind === "pending" && exposure.gained),
   };
-}
-
-/** Fitch Pi also reports deselections that haven't reached the branch history yet. */
-function isDeactivated(tool: ToolInfo): boolean {
-  return Reflect.get(tool, "deactivated") === true;
-}
-
-/** A deliberate deselection settles the decision; a missing discovery tool can register later. */
-function activateDiscoveryTool(
-  pi: ExtensionAPI,
-  manager: ExtensionContext["sessionManager"] | undefined,
-  name: "tool_search" | "codemode",
-): boolean {
-  const tool = pi.getAllTools().find((candidate) => candidate.name === name);
-  if (tool?.reachesTools === undefined) {
-    return false;
-  }
-  const active = pi.getActiveTools();
-  if (
-    !active.includes(name) &&
-    !isDeactivated(tool) &&
-    (manager === undefined || !removedOnBranch(manager, name))
-  ) {
-    pi.setActiveTools([...active, name]);
-  }
-  return true;
 }
 
 /**
@@ -342,7 +285,14 @@ class Loader implements ToolLoader {
   ): { lost?: string; gained?: string; deactivated?: string } {
     const { selection, name, exposure } = item;
     const serverCtx = this.serverRegistrationContext(item, pass);
-    const fingerprint = { ...item, instructionsHash: serverCtx.instructionsHash };
+    const fingerprint: FrozenFingerprint = {
+      source: item.source,
+      server: selection.server,
+      name,
+      description: item.description,
+      instructionsHash: serverCtx.instructionsHash,
+      exposure,
+    };
     const id = key(selection);
     const existing = this.registered.get(id);
     if (

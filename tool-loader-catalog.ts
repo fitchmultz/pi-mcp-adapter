@@ -10,7 +10,7 @@ import {
 import type { McpExtensionState } from "./state.ts";
 import type { McpAdapterHost } from "./host-contract.ts";
 import { createMcpDirectToolCallRenderer, renderMcpToolResult } from "./tool-result-renderer.ts";
-import { nativeMcpOutputSchema } from "./mcp-script-output.ts";
+import { asUnsafeSchema, nativeMcpOutputSchema } from "./mcp-script-output.ts";
 import { logger } from "./logger.ts";
 import {
   disambiguateToolName,
@@ -290,9 +290,7 @@ export function catalogDefinition(
     ...(dependencies.beforeExecute ? { executionMode: "sequential" } : {}),
     label: spec.title ?? `MCP: ${spec.originalName}`,
     description: catalogDescription(spec),
-    parameters: Type.Unsafe<Record<string, unknown>>(
-      normalizeDirectToolInputSchema(spec.inputSchema),
-    ),
+    parameters: asUnsafeSchema(normalizeDirectToolInputSchema(spec.inputSchema)),
     execute: createDirectToolExecutor(dependencies.getState, dependencies.getInitPromise, spec, {
       beforeExecute: dependencies.beforeExecute,
       syncWorkingDirectory: dependencies.syncWorkingDirectory,

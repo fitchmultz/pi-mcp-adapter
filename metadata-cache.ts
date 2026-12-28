@@ -38,7 +38,7 @@ import {
   type ToolPrefix,
 } from "./types.ts";
 import { buildToolMetadata } from "./tool-metadata.ts";
-import { hasDirectToolExposure } from "./tool-names.ts";
+import { hasDirectToolExposure, parseDirectToolSelectors } from "./tool-names.ts";
 import {
   CACHE_MAX_AGE_MS,
   isCacheEntry,
@@ -65,19 +65,22 @@ import {
 // Version 2 stores raw descriptors; version 1 readers cannot enforce raw UI visibility.
 const CACHE_VERSION = 2;
 type RawCacheEnvelope = { version: number; servers: Record<string, unknown> };
-interface CacheSnapshot {
-  path: string;
-  revision: string;
-  rawEnvelope: RawCacheEnvelope | null;
-}
+type CacheSnapshot = { path: string; revision: string } & (
+  | { complete: true; rawEnvelope: RawCacheEnvelope | null }
+  | { complete: false; configKey: string; projectedCache: MetadataCache }
+);
 let snapshot: CacheSnapshot | undefined;
 // Only private JSON.parse results enter this map. Caller-owned descriptors can mutate.
 const serializedEntries = new WeakMap<object, string>();
 const validatedFrozenEntries = new WeakSet<object>();
 const toolProjections = new WeakMap<ServerCacheEntry, { key: string; metadata: ToolMetadata[] }>();
 
+function cacheFileIdentity(statInfo: BigIntStats): string {
+  return `${statInfo.dev}:${statInfo.ino}:${statInfo.size}:${statInfo.mtimeNs}`;
+}
+
 function cacheRevision(statInfo: BigIntStats): string {
-  return `${statInfo.dev}:${statInfo.ino}:${statInfo.size}:${statInfo.mtimeNs}:${statInfo.ctimeNs}`;
+  return `${cacheFileIdentity(statInfo)}:${statInfo.ctimeNs}`;
 }
 
 function isFrozenCacheEntry(entry: unknown): entry is ServerCacheEntry {
@@ -88,32 +91,106 @@ function isValidatedCacheEntry(entry: unknown): entry is ServerCacheEntry {
   return isFrozenCacheEntry(entry) || isCacheEntry(entry);
 }
 
-function matchesConfiguredServer(config: McpConfig, name: string, entry: unknown): boolean {
-  const definition = config.mcpServers[name];
+function serverHashCandidates(definition: ServerEntry): readonly string[] | undefined {
+  try {
+    const identity = serverHashIdentity(definition);
+    const defaultCwd = getServerDefaultCwd(definition);
+    const portable = usesPortableStdioCache(definition);
+    const primary = currentServerHash(identity, definition, portable ? undefined : defaultCwd);
+    if (!portable) {
+      return [primary];
+    }
+    const legacy = currentServerHash(identity, definition, defaultCwd);
+    return legacy === primary ? [primary] : [primary, legacy];
+  } catch {
+    return undefined;
+  }
+}
+
+interface ConfigProjection {
+  readonly key: string;
+  readonly hashes: ReadonlyMap<string, readonly string[]>;
+}
+
+function buildConfigProjection(config: McpConfig): ConfigProjection {
+  const entries: Array<readonly [string, readonly string[] | null]> = [];
+  const hashes = new Map<string, readonly string[]>();
+  const sorted = Object.entries(config.mcpServers).sort(([left], [right]) =>
+    left < right ? -1 : Number(left > right),
+  );
+  for (const [name, definition] of sorted) {
+    if (isServerDisabled(definition)) {
+      continue;
+    }
+    const candidates = serverHashCandidates(definition);
+    entries.push([name, candidates ?? null]);
+    if (candidates !== undefined) {
+      hashes.set(name, candidates);
+    }
+  }
+  return {
+    key: hash("sha256", JSON.stringify(entries), "hex"),
+    hashes,
+  };
+}
+
+function matchesProjection(
+  hashes: ReadonlyMap<string, readonly string[]>,
+  name: string,
+  entry: unknown,
+): boolean {
+  const candidates = hashes.get(name);
   const hashValue = asObjectRecord(entry)?.configHash;
   return (
-    definition !== undefined &&
-    !isServerDisabled(definition) &&
-    typeof hashValue === "string" &&
-    matchesServerHash(hashValue, definition)
+    candidates !== undefined && typeof hashValue === "string" && candidates.includes(hashValue)
   );
 }
 
-function projectFrozenEnvelope(envelope: RawCacheEnvelope, config?: McpConfig): MetadataCache {
+function projectFrozenEnvelope(
+  envelope: RawCacheEnvelope,
+  configHashes?: ReadonlyMap<string, readonly string[]>,
+): { readonly cache: MetadataCache; readonly omitted: boolean } {
   const servers: Array<[string, ServerCacheEntry]> = [];
+  let omitted = false;
   for (const [name, entry] of Object.entries(envelope.servers)) {
-    if (config && !matchesConfiguredServer(config, name, entry)) {
+    if (configHashes !== undefined && !matchesProjection(configHashes, name, entry)) {
+      omitted = true;
       continue;
     }
     if (isFrozenCacheEntry(entry) || (isParsedCacheEntry(entry) && freezeMetadata(entry))) {
       validatedFrozenEntries.add(entry);
       servers.push([name, entry]);
+    } else {
+      omitted = true;
     }
   }
-  return Object.freeze({
-    version: envelope.version,
-    servers: Object.freeze(Object.fromEntries(servers)),
-  });
+  return {
+    cache: Object.freeze({
+      version: envelope.version,
+      servers: Object.freeze(Object.fromEntries(servers)),
+    }),
+    omitted,
+  };
+}
+
+function tryLoadFromSnapshot(
+  cachePath: string,
+  revision: string,
+  projection: ConfigProjection | undefined,
+): { readonly hit: true; readonly cache: MetadataCache | null } | { readonly hit: false } {
+  if (snapshot?.path !== cachePath || snapshot.revision !== revision) {
+    return { hit: false };
+  }
+  if (!snapshot.complete) {
+    return snapshot.configKey === projection?.key
+      ? { hit: true, cache: snapshot.projectedCache }
+      : { hit: false };
+  }
+  return {
+    hit: true,
+    cache:
+      snapshot.rawEnvelope && projectFrozenEnvelope(snapshot.rawEnvelope, projection?.hashes).cache,
+  };
 }
 
 export type {
@@ -148,18 +225,29 @@ export function loadMetadataCache(
   const cachePath = getMetadataCachePath(agentDir);
   try {
     const revision = cacheRevision(statSync(cachePath, { bigint: true }));
-    if (snapshot?.path === cachePath && snapshot.revision === revision) {
-      return snapshot.rawEnvelope ? projectFrozenEnvelope(snapshot.rawEnvelope, config) : null;
+    const projection = config ? buildConfigProjection(config) : undefined;
+    const cached = tryLoadFromSnapshot(cachePath, revision, projection);
+    if (cached.hit) {
+      return cached.cache;
     }
     const raw: unknown = JSON.parse(readFileSync(cachePath, "utf-8"));
     const rawEnvelope = readCacheEnvelope(raw);
-    const cache = rawEnvelope ? projectFrozenEnvelope(rawEnvelope, config) : null;
+    const projected = rawEnvelope && projectFrozenEnvelope(rawEnvelope, projection?.hashes);
     // A concurrent rename must not associate the old bytes with the new file's revision.
-    snapshot =
-      cacheRevision(statSync(cachePath, { bigint: true })) === revision
-        ? { path: cachePath, revision, rawEnvelope }
-        : undefined;
-    return cache;
+    if (cacheRevision(statSync(cachePath, { bigint: true })) !== revision) {
+      snapshot = undefined;
+    } else if (projection && projected?.omitted === true) {
+      snapshot = {
+        path: cachePath,
+        revision,
+        complete: false,
+        configKey: projection.key,
+        projectedCache: projected.cache,
+      };
+    } else {
+      snapshot = { path: cachePath, revision, complete: true, rawEnvelope };
+    }
+    return projected?.cache ?? null;
   } catch {
     snapshot = undefined;
     return null;
@@ -231,7 +319,14 @@ function prepareCacheWritePlan(options: {
       matchesFreshEntry(existingServers[name], entry, now),
     )
   ) {
-    snapshot = { path: cachePath, revision: existing.revision, rawEnvelope: existing.envelope };
+    if (snapshot?.path !== cachePath || snapshot.revision !== existing.revision) {
+      snapshot = {
+        path: cachePath,
+        revision: existing.revision,
+        complete: true,
+        rawEnvelope: existing.envelope,
+      };
+    }
     return undefined;
   }
   for (const [name, entry] of Object.entries(incoming)) {
@@ -259,26 +354,46 @@ export interface SaveMetadataCacheAsyncOptions extends Partial<AsyncStorageLockO
   readonly onSave?: (revisions: MetadataCacheSaveRevisions) => void;
 }
 
-function enforcePrivateCacheFileSync(cachePath: string): void {
-  try {
-    const stats = statSync(cachePath);
-    if (stats.isFile() && (stats.mode & 0o777) !== 0o600) {
-      chmodSync(cachePath, 0o600);
-    }
-  } catch {
-    // Missing cache files are created privately by the atomic write path.
+function revisionAfterChmod(path: string, before: BigIntStats, after: BigIntStats): string {
+  const revision = cacheRevision(after);
+  // chmod advances ctime. Carry a matching snapshot across our own permission
+  // repair under the writer lock, never across a replacement or content change.
+  if (
+    snapshot?.path === path &&
+    snapshot.revision === cacheRevision(before) &&
+    cacheFileIdentity(before) === cacheFileIdentity(after)
+  ) {
+    snapshot.revision = revision;
   }
+  return revision;
 }
 
-async function enforcePrivateCacheFileAsync(cachePath: string): Promise<void> {
-  try {
-    const stats = await stat(cachePath);
-    if (stats.isFile() && (stats.mode & 0o777) !== 0o600) {
-      await chmod(cachePath, 0o600);
-    }
-  } catch {
-    // Missing cache files are created privately by the atomic write path.
+function privateCacheRevisionSync(cachePath: string): string {
+  const stats = statSync(cachePath, { bigint: true });
+  if (!stats.isFile() || (stats.mode & 0o777n) === 0o600n) {
+    return cacheRevision(stats);
   }
+  try {
+    chmodSync(cachePath, 0o600);
+  } catch {
+    // Still merge existing entries when only an atomic replacement can set the mode.
+    return cacheRevision(statSync(cachePath, { bigint: true }));
+  }
+  return revisionAfterChmod(cachePath, stats, statSync(cachePath, { bigint: true }));
+}
+
+async function privateCacheRevisionAsync(cachePath: string): Promise<string> {
+  const stats = await stat(cachePath, { bigint: true });
+  if (!stats.isFile() || (stats.mode & 0o777n) === 0o600n) {
+    return cacheRevision(stats);
+  }
+  try {
+    await chmod(cachePath, 0o600);
+  } catch {
+    // Still merge existing entries when only an atomic replacement can set the mode.
+    return cacheRevision(await stat(cachePath, { bigint: true }));
+  }
+  return revisionAfterChmod(cachePath, stats, await stat(cachePath, { bigint: true }));
 }
 
 function enforcePrivateDirectorySync(cacheDir: string): void {
@@ -321,7 +436,6 @@ export function saveMetadataCache(
   try {
     let revisions: MetadataCacheSaveRevisions | undefined;
     withStorageLock(`${cachePath}.lock.sqlite`, () => {
-      enforcePrivateCacheFileSync(cachePath);
       const existing = readCacheForSave(cachePath);
       const plan = prepareCacheWritePlan({
         cachePath,
@@ -368,7 +482,6 @@ export async function saveMetadataCacheAsync(
     await withAsyncStorageLock(
       `${cachePath}.lock.sqlite`,
       async () => {
-        await enforcePrivateCacheFileAsync(cachePath);
         const existing = await readCacheForSaveAsync(cachePath);
         const plan = prepareCacheWritePlan({
           cachePath,
@@ -454,7 +567,12 @@ function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
     }
     // Read the renamed file's own revision even if another writer replaces the path.
     const revision = cacheRevision(fstatSync(fd, { bigint: true }));
-    snapshot = { path: cachePath, revision, rawEnvelope: plan.rawEnvelope };
+    snapshot = {
+      path: cachePath,
+      revision,
+      rawEnvelope: plan.rawEnvelope,
+      complete: true,
+    };
     return revision;
   } finally {
     closeSync(fd);
@@ -478,7 +596,12 @@ async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan):
       throw error;
     }
     const revision = cacheRevision(await handle.stat({ bigint: true }));
-    snapshot = { path: cachePath, revision, rawEnvelope: plan.rawEnvelope };
+    snapshot = {
+      path: cachePath,
+      revision,
+      rawEnvelope: plan.rawEnvelope,
+      complete: true,
+    };
     return revision;
   } finally {
     await handle.close();
@@ -758,14 +881,17 @@ export function isServerCacheUsable(entry: unknown, definition: ServerEntry): bo
 }
 
 function existingFromSnapshot(path: string, revision: string): ExistingCacheForSave | undefined {
-  return snapshot?.path === path && snapshot.revision === revision && snapshot.rawEnvelope
+  return snapshot?.path === path &&
+    snapshot.revision === revision &&
+    snapshot.complete &&
+    snapshot.rawEnvelope
     ? { revision, envelope: snapshot.rawEnvelope }
     : undefined;
 }
 
 function readCacheForSave(path: string): ExistingCacheForSave | undefined {
   try {
-    const revision = cacheRevision(statSync(path, { bigint: true }));
+    const revision = privateCacheRevisionSync(path);
     const cached = existingFromSnapshot(path, revision);
     if (cached) {
       return cached;
@@ -779,7 +905,7 @@ function readCacheForSave(path: string): ExistingCacheForSave | undefined {
 
 async function readCacheForSaveAsync(path: string): Promise<ExistingCacheForSave | undefined> {
   try {
-    const revision = cacheRevision(await stat(path, { bigint: true }));
+    const revision = await privateCacheRevisionAsync(path);
     const cached = existingFromSnapshot(path, revision);
     if (cached) {
       return cached;
@@ -791,31 +917,7 @@ async function readCacheForSaveAsync(path: string): Promise<ExistingCacheForSave
   }
 }
 
-export function parseDirectToolSelectors(selectors: string[]): {
-  servers: Set<string>;
-  tools: Map<string, Set<string>>;
-} {
-  const servers = new Set<string>();
-  const tools = new Map<string, Set<string>>();
-
-  for (let selector of selectors) {
-    selector = selector.replace(/\/+$/, "");
-    if (selector.includes("/")) {
-      const [server = "", tool = ""] = selector.split("/", 2);
-      if (server !== "" && tool !== "") {
-        const serverTools = tools.get(server) ?? new Set<string>();
-        serverTools.add(tool);
-        tools.set(server, serverTools);
-      } else if (server !== "") {
-        servers.add(server);
-      }
-    } else if (selector !== "") {
-      servers.add(selector);
-    }
-  }
-
-  return { servers, tools };
-}
+export { parseDirectToolSelectors };
 
 export function getMissingConfiguredDirectToolServers(
   config: McpConfig,

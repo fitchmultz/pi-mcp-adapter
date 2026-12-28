@@ -6,6 +6,8 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { TUnsafe } from "typebox";
+import type { ResolvedHostConfig } from "./host-config-resolve.ts";
+import { removedOnBranch } from "./tool-branch.ts";
 import * as ConfigMod from "./config.ts";
 import * as HostRegisteredServersMod from "./host-registered-servers.ts";
 import * as HostSessionMod from "./host-session.ts";
@@ -28,6 +30,7 @@ import {
 import type { McpExtensionState } from "./state.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
 import { isServerDisabled, type McpConfig } from "./types.ts";
+import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import type { ServerEntry } from "./config-types.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import type { HostReconcileCoordinator, HostSession } from "./host-session.ts";
@@ -130,16 +133,40 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
 
 export interface LiveDisableToggleContext {
   readonly serverName: string;
+  readonly disabled: boolean;
+  readonly pi: ExtensionAPI;
+  readonly options: McpAdapterOptions;
   readonly ctx: ExtensionContext;
   readonly session: HostSession;
   readonly reconcile: HostReconcileCoordinator;
   readonly getConfig: () => McpConfig;
-  readonly resolveDefinition: () => ServerEntry | undefined;
   readonly envRaw: string | undefined;
   readonly envDirectToolOverride: string[] | undefined;
   readonly initModule: typeof Init | undefined;
   readonly applySurface: (nextConfig: McpConfig, state: McpExtensionState) => void;
   readonly refreshSurface: () => void;
+}
+
+function resolveToggledDefinition(
+  input: LiveDisableToggleContext,
+  state: McpExtensionState,
+): ServerEntry | undefined {
+  const { config } = HostRegisteredServersMod.resolveHostConfig({
+    pi: input.pi,
+    ctx: input.ctx,
+    options: input.options,
+    sessionConfig: undefined,
+  });
+  const definition = config.mcpServers[input.serverName];
+  if (!definition || isServerDisabled(definition) !== input.disabled) {
+    return undefined;
+  }
+  const current = state.config.mcpServers[input.serverName];
+  return current &&
+    isServerDisabled(current) === input.disabled &&
+    isGlobalServerDefinition(current) === isGlobalServerDefinition(definition)
+    ? undefined
+    : definition;
 }
 
 async function applyDisabledReconcile(
@@ -193,7 +220,7 @@ export async function applyLiveServerDisabledToggle(
   }
   const { state, owner } = ready;
   const baseConfig = input.getConfig();
-  const nextEntry = input.resolveDefinition();
+  const nextEntry = resolveToggledDefinition(input, state);
   if (!nextEntry) {
     return { applied: false };
   }
@@ -389,6 +416,7 @@ export interface LoadedHostModules {
     readonly createHostServices: typeof createHostServices;
     readonly runLiveSessionReconcile: typeof runLiveSessionReconcile;
     readonly applyLiveServerDisabledToggle: typeof applyLiveServerDisabledToggle;
+    readonly scheduleDeferredModuleWarmup: typeof scheduleDeferredModuleWarmup;
   };
   readonly hostSession: typeof HostSessionMod;
   readonly toolLoader: typeof ToolLoaderMod;
@@ -411,6 +439,7 @@ export function loadHostModules(): Promise<LoadedHostModules> {
       createHostServices,
       runLiveSessionReconcile,
       applyLiveServerDisabledToggle,
+      scheduleDeferredModuleWarmup,
     },
     hostSession: HostSessionMod,
     toolLoader: ToolLoaderMod,
@@ -449,7 +478,7 @@ export interface HostRuntimeServices {
   readonly toggleServer: (
     input: Omit<
       Parameters<typeof applyLiveServerDisabledToggle>[0],
-      "session" | "reconcile" | "envRaw" | "envDirectToolOverride" | "initModule"
+      "pi" | "options" | "session" | "reconcile" | "envRaw" | "envDirectToolOverride" | "initModule"
     >,
   ) => Promise<LiveServerToggleResult>;
   readonly bootstrap: (
@@ -509,7 +538,7 @@ export function createHostServices(input: {
     savedToolNames: workingSession.savedToolNames,
     removedOnBranch: (name) => {
       const manager = getSessionManager();
-      return manager !== undefined && modules.toolLoader.removedOnBranch(manager, name);
+      return manager !== undefined && removedOnBranch(manager, name);
     },
   });
   const prompts = new modules.registeredServers.HostPromptRegistry(
@@ -575,6 +604,8 @@ export function createHostServices(input: {
     toggleServer: (args) =>
       applyLiveServerDisabledToggle({
         ...args,
+        pi,
+        options,
         session,
         reconcile,
         envRaw,
@@ -611,6 +642,7 @@ export interface HostBootstrapContext {
   readonly ctx: ExtensionContext;
   readonly wasFrozen: boolean;
   readonly sessionStartEvent?: SessionStartEvent | undefined;
+  readonly preResolved?: ResolvedHostConfig | undefined;
   readonly previousState: McpExtensionState | null;
   readonly options: McpAdapterOptions;
   readonly sessionConfig: McpConfig | undefined;
@@ -652,9 +684,15 @@ async function resolveBootstrapConfig(input: {
     readonly configPath: string | undefined;
     readonly cacheEnabled: boolean | undefined;
   };
+  readonly preResolved?: HostBootstrapContext["preResolved"];
 }) {
-  const { modules, ctx, wasFrozen, previous } = input;
-  const resolved = modules.registeredServers.resolveHostConfig(input);
+  const { modules, ctx, wasFrozen, previous, preResolved } = input;
+  const resolved = preResolved
+    ? {
+        config: modules.metadataCache.bindServerWorkingDirectories(preResolved.config, ctx.cwd),
+        configPath: preResolved.configPath,
+      }
+    : modules.registeredServers.resolveHostConfig(input);
   const cacheEnabled =
     ctx.isProjectTrusted() ||
     !modules.config.isPathInsideProject(modules.metadataCache.getMetadataCachePath(), ctx.cwd);
@@ -742,6 +780,7 @@ async function runOwnedBootstrap(
     sessionConfig: host.sessionConfig,
     wasFrozen,
     previous: snap,
+    preResolved: host.preResolved,
   });
   if (!(await resume(false))) {
     return { initialization: undefined };
@@ -838,4 +877,31 @@ export async function bootstrapHostSession(
     recordBootstrapFailure(session, owner, generation, error);
     throw error;
   }
+}
+
+export function scheduleDeferredModuleWarmup(
+  isStillCurrent: () => boolean,
+  markWarmed: () => void,
+): void {
+  // Pin command entry points for in-place upgrades. Native ESM linking can run
+  // synchronously, so give Pi the cached catalog before starting these imports.
+  setImmediate(() => {
+    if (!isStillCurrent()) {
+      return;
+    }
+    markWarmed();
+    void Promise.all([
+      import("./host-reconcile.ts"),
+      import("./commands.ts"),
+      import("./host-gateway.ts"),
+      import("./prompt-tools.ts"),
+      import("./prompts.ts"),
+      import("./init-catalog.ts"),
+      import("./mcp-skills-store.ts"),
+      import("./mcp-skills-reload.ts"),
+      import("./host-state-cleanup.ts"),
+    ]).catch((error: unknown) => {
+      logger.debug(`MCP: Deferred module warmup failed: ${String(error)}`);
+    });
+  });
 }
