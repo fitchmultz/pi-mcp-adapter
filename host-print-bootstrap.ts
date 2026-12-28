@@ -200,12 +200,17 @@ function printDiscovererNeeds(config: McpConfig): {
       continue;
     }
     const exposure = definition.toolExposure;
-    if (exposure && Object.values(exposure).includes("codemode")) {
+    if (!exposure) {
+      toolSearch = true;
+      continue;
+    }
+    const values = Object.values(exposure);
+    if (values.includes("codemode")) {
       codemode = true;
     }
     if (
-      (exposure?.["*"] !== "codemode" && exposure?.["*"] !== "hidden") ||
-      Object.values(exposure).includes("deferred")
+      (exposure["*"] !== "codemode" && exposure["*"] !== "hidden") ||
+      values.includes("deferred")
     ) {
       toolSearch = true;
     }
@@ -277,7 +282,8 @@ export type PrintStartOutcome =
 
 export interface PrintDeferredState {
   ctx: ExtensionContext;
-  trusted: boolean;
+  resolvedCwd: string;
+  resolvedTrusted: boolean;
   resolved: PreResolvedBootstrapConfig;
   readonly generation: number;
 }
@@ -330,7 +336,9 @@ export class PrintDeferredController {
   needsRefresh(ctx: ExtensionContext, runtimeCwd: string | undefined): boolean {
     return (
       this.state !== null &&
-      (ctx.cwd !== runtimeCwd || ctx.isProjectTrusted() !== this.state.trusted)
+      (ctx.cwd !== runtimeCwd ||
+        ctx.cwd !== this.state.resolvedCwd ||
+        ctx.isProjectTrusted() !== this.state.resolvedTrusted)
     );
   }
 
@@ -364,7 +372,13 @@ export class PrintDeferredController {
     if (!resolved.canDefer) {
       return { deferred: false, preResolved };
     }
-    this.state = { ctx, trusted: ctx.isProjectTrusted(), resolved: preResolved, generation };
+    this.state = {
+      ctx,
+      resolvedCwd: ctx.cwd,
+      resolvedTrusted: ctx.isProjectTrusted(),
+      resolved: preResolved,
+      generation,
+    };
     this.host.applyDeferred(ctx, resolved, generation);
     activatePrintDiscoveryTools(
       this.host.pi,
@@ -392,7 +406,8 @@ export class PrintDeferredController {
       return;
     }
     current.ctx = ctx;
-    current.trusted = ctx.isProjectTrusted();
+    current.resolvedCwd = ctx.cwd;
+    current.resolvedTrusted = ctx.isProjectTrusted();
     current.resolved = {
       config: resolved.config,
       configPath: resolved.configPath,
@@ -434,7 +449,8 @@ export class PrintDeferredController {
     clearPending: () => void,
   ): Promise<void> {
     try {
-      const sameContext = ctx.cwd === current.ctx.cwd && ctx.isProjectTrusted() === current.trusted;
+      const sameContext =
+        ctx.cwd === current.resolvedCwd && ctx.isProjectTrusted() === current.resolvedTrusted;
       await this.host.hydrate(ctx, current.generation, sameContext ? current.resolved : undefined);
       if (this.state === current && this.host.isCurrentStart(current.generation)) {
         this.state = null;
