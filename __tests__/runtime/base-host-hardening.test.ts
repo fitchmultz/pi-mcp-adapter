@@ -424,47 +424,60 @@ describe("external OAuth callbacks", () => {
     },
   );
 
-  it.each(["receiver disconnected", "receiver cancelled", "RFC 9207"])(
-    "releases a failed receiver before a fresh sign-in: %s",
-    async (failure) => {
-      const fixture = await createOAuthRecoveryFixture("legacy", `receiver-${crypto.randomUUID()}`);
-      onTestFinished(fixture.dispose);
-      const dispose = vi.fn<() => void>();
-      const controller = new AbortController();
-      const runtime = createOAuthRuntime({
-        externalCallback: {
-          register: async ({ expectedState }) => ({
-            redirectUrl: "https://receiver.example/x/pi.auth/callback",
-            waitForCallback: async () => {
-              if (failure === "RFC 9207") {
-                return { state: expectedState, code: "missing-issuer" };
-              }
-              if (failure === "receiver cancelled") {
-                controller.abort(new Error(failure));
-              }
-              throw new Error("receiver disconnected");
-            },
-            dispose,
-          }),
-        },
-      });
-      onTestFinished(() => shutdownOAuth(runtime));
-      const start = () =>
-        startAuth(fixture.name, fixture.definition.url, fixture.definition, { runtime });
-      const first = await start();
-      await expect(
-        completeAuthFromInput(fixture.name, undefined, { runtime, signal: controller.signal }),
-      ).rejects.toThrow(failure);
-      expect(dispose).toHaveBeenCalledTimes(1);
-      const second = await start();
-      expect(second.authorizationUrl).not.toBe(first.authorizationUrl);
-      await completeAuthFromInput(fixture.name, await fixture.authorize(second.authorizationUrl), {
-        runtime,
-      });
-      expect(dispose).toHaveBeenCalledTimes(2);
-      expect(fixture.exchanges).toHaveLength(1);
-    },
-  );
+  it.each([
+    { failure: "receiver disconnected", error: "receiver disconnected" },
+    { failure: "receiver cancelled", error: "receiver cancelled" },
+    { failure: "state mismatch", error: "OAuth state mismatch" },
+    { failure: "missing code", error: "OAuth callback missing authorization code" },
+    { failure: "missing issuer", error: 'requires the RFC 9207 "iss" parameter' },
+    { failure: "issuer mismatch", error: "does not match the discovered issuer" },
+  ])("releases a failed receiver before a fresh sign-in: $failure", async ({ failure, error }) => {
+    const fixture = await createOAuthRecoveryFixture("legacy", `receiver-${crypto.randomUUID()}`);
+    onTestFinished(fixture.dispose);
+    const dispose = vi.fn<() => void>();
+    const controller = new AbortController();
+    const runtime = createOAuthRuntime({
+      externalCallback: {
+        register: async ({ expectedState }) => ({
+          redirectUrl: "https://receiver.example/x/pi.auth/callback",
+          waitForCallback: async () => {
+            if (failure === "missing issuer") {
+              return { state: expectedState, code: "missing-issuer" };
+            }
+            if (failure === "issuer mismatch") {
+              return { state: expectedState, code: "code", iss: "https://wrong.invalid" };
+            }
+            if (failure === "state mismatch") {
+              return { state: "wrong-state", code: "code" };
+            }
+            if (failure === "missing code") {
+              return { state: expectedState };
+            }
+            if (failure === "receiver cancelled") {
+              controller.abort(new Error(failure));
+            }
+            throw new Error("receiver disconnected");
+          },
+          dispose,
+        }),
+      },
+    });
+    onTestFinished(() => shutdownOAuth(runtime));
+    const start = () =>
+      startAuth(fixture.name, fixture.definition.url, fixture.definition, { runtime });
+    const first = await start();
+    await expect(
+      completeAuthFromInput(fixture.name, undefined, { runtime, signal: controller.signal }),
+    ).rejects.toThrow(error);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    const second = await start();
+    expect(second.authorizationUrl).not.toBe(first.authorizationUrl);
+    await completeAuthFromInput(fixture.name, await fixture.authorize(second.authorizationUrl), {
+      runtime,
+    });
+    expect(dispose).toHaveBeenCalledTimes(2);
+    expect(fixture.exchanges).toHaveLength(1);
+  });
 
   it("shuts down without waiting for a receiver and disposes its late registration once", async () => {
     const registering = Promise.withResolvers<OAuthExternalCallbackRegistration>();
@@ -558,6 +571,49 @@ describe("external OAuth callbacks", () => {
     fixture.controls.releaseToken();
     expect(await pasted).toBe("authenticated");
     expect(await waiter).toEqual({ status: "fulfilled", value: "authenticated" });
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(fixture.exchanges).toHaveLength(1);
+  });
+
+  it("rejects a different external callback while a pasted exchange is in flight", async () => {
+    const fixture = await createOAuthRecoveryFixture("legacy", `mismatch-${crypto.randomUUID()}`);
+    onTestFinished(fixture.dispose);
+    const dispose = vi.fn<() => void>();
+    const callback = Promise.withResolvers<OAuthExternalCallbackResult>();
+    let expectedState = "";
+    const runtime = createOAuthRuntime({
+      externalCallback: {
+        register: async ({ expectedState: state }) => {
+          expectedState = state;
+          return {
+            redirectUrl: "https://receiver.example/x/pi.auth/callback",
+            waitForCallback: () => callback.promise,
+            dispose,
+          };
+        },
+      },
+    });
+    onTestFinished(() => shutdownOAuth(runtime));
+    const { authorizationUrl } = await startAuth(
+      fixture.name,
+      fixture.definition.url,
+      fixture.definition,
+      { runtime },
+    );
+    const waiter = settled(
+      completeAuthFromInput(fixture.name, undefined, { runtime, waitForCallback: true }),
+    );
+    const callbackUrl = await fixture.authorize(authorizationUrl);
+    fixture.controls.holdToken = true;
+    const pasted = completeAuthFromInput(fixture.name, callbackUrl, { runtime });
+    await expect.poll(() => fixture.exchanges.length).toBe(1);
+    callback.resolve({ state: expectedState, iss: fixture.origin, code: "different-code" });
+    expect(await waiter).toHaveProperty(
+      "reason.message",
+      `A different OAuth callback is already completing for ${fixture.name}`,
+    );
+    fixture.controls.releaseToken();
+    expect(await pasted).toBe("authenticated");
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(fixture.exchanges).toHaveLength(1);
   });

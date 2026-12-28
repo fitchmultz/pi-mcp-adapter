@@ -205,6 +205,17 @@ async function cleanupFailedCompletion(
   }
 }
 
+async function cleanupConsumedReceiver(context: CompletionContext, error: unknown): Promise<void> {
+  // An external wait consumes the receiver even on cancellation or an invalid response.
+  if (
+    !completions.has(context.pendingAuth) &&
+    getRuntimeState(context.runtime).pendingAuths.get(getPendingAuthKey(context.serverName)) ===
+      context.pendingAuth
+  ) {
+    await cleanupFailedCompletion(context, error);
+  }
+}
+
 async function waitForBrowserCallback(
   pending: PendingAuth,
   signal: AbortSignal,
@@ -246,10 +257,10 @@ export async function completeAuth(
     (context.pendingAuth.registration !== undefined || options.waitForCallback === true) &&
     !completions.has(context.pendingAuth)
   ) {
+    let callback: AuthorizationResponseInput;
     try {
       throwIfAborted(context.signal);
-      const callback = await waitForBrowserCallback(context.pendingAuth, context.signal);
-      return await completePendingAuth(context, callback);
+      callback = await waitForBrowserCallback(context.pendingAuth, context.signal);
     } catch (error) {
       const completion = completions.get(context.pendingAuth);
       if (completion && !context.signal.aborted) {
@@ -257,14 +268,13 @@ export async function completeAuth(
         // Its retained outcome does not depend on when the waiter itself settles.
         return abortable(completion.operation, context.signal);
       }
-      // An external wait consumes the receiver even on cancellation or an invalid response.
-      if (
-        !completion &&
-        getRuntimeState(context.runtime).pendingAuths.get(getPendingAuthKey(serverName)) ===
-          context.pendingAuth
-      ) {
-        await cleanupFailedCompletion(context, error);
-      }
+      await cleanupConsumedReceiver(context, error);
+      throw error;
+    }
+    try {
+      return await completePendingAuth(context, callback);
+    } catch (error) {
+      await cleanupConsumedReceiver(context, error);
       throw error;
     }
   }
