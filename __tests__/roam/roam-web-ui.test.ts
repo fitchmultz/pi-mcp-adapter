@@ -681,6 +681,47 @@ describe("status states", () => {
     );
   });
 
+  it("keeps a refresh failure after a ready status update", async () => {
+    let rejectRefresh: ((reason: unknown) => void) | undefined;
+    const rejected = new Promise<null>((_, reject) => {
+      rejectRefresh = reject;
+    });
+    const ready = (updatedAt: number, totalTools: number): AdapterStatus => ({
+      kind: "ready",
+      servers: [
+        {
+          name: "remote",
+          status: "connected",
+          toolCount: totalTools,
+          resourceCount: 0,
+          supportsAuth: false,
+          managedBy: "adapter",
+        },
+      ],
+      totalTools,
+      connectedCount: 1,
+      updatedAt,
+    });
+    await withPane(
+      ready(1, 1),
+      async ({ calls, setStatus, errors }) => {
+        await vi.waitFor(() => expect(document.body.textContent).toContain("1 tool"));
+        const button = document.querySelector("button");
+        assert(button);
+        button.click();
+        await vi.waitFor(() => expect(calls.refresh).toBe(1));
+        setStatus(ready(2, 2));
+        await vi.waitFor(() => expect(document.body.textContent).toContain("2 tools"));
+        assert(rejectRefresh);
+        rejectRefresh(new Error("refresh failed"));
+        await vi.waitFor(() => expect(document.body.textContent).toContain("refresh failed"));
+        expect(document.querySelector('[role="alert"]')?.textContent).toBe("refresh failed");
+        expect(errors).toEqual([]);
+      },
+      { refresh: () => rejected },
+    );
+  });
+
   it("shows empty separately from loading and failure with a refresh action", async () => {
     await withPane(
       { kind: "ready", servers: [], totalTools: 0, connectedCount: 0, updatedAt: 1 },
