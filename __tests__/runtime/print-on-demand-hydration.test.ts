@@ -690,20 +690,18 @@ describe("print-mode on-demand catalog hydration", () => {
           content: [{ type: "text", text: "Give me the brief on second for today." }],
         }),
       );
-      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(
-        false,
-      );
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(true);
       expect(h.errors).toEqual([]);
     } finally {
       await h.dispose();
     }
   }, 20_000);
 
-  it("transforms MCP prompts in an eager print session without registering commands", async () => {
+  it("registers MCP prompts in an eager print session and awaits the triggered turn", async () => {
     const workspace = await createPrintWorkspace({ prompts: true, lifecycle: "eager" });
     const h = await openPrintSession(workspace, { fixtureModel: true });
     try {
-      expect(h.api.getCommands().some((command) => command.name.startsWith("mcp__"))).toBe(false);
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(true);
       await h.session.prompt("/mcp__demo__brief mcp");
       expect(h.session.messages.at(-1)).toMatchObject({
         role: "assistant",
@@ -715,7 +713,7 @@ describe("print-mode on-demand catalog hydration", () => {
           content: [{ type: "text", text: "Give me the brief on mcp for today." }],
         }),
       );
-      expect(h.api.getCommands().some((command) => command.name.startsWith("mcp__"))).toBe(false);
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(true);
       expect(h.errors).toEqual([]);
     } finally {
       await h.dispose();

@@ -92,7 +92,6 @@ export class McpHostRuntime implements McpAdapterHost {
     TUnsafe<Record<string, unknown>>,
     Record<string, unknown>
   > | null = null;
-  private sessionMode: ExtensionContext["mode"] | undefined;
   private sessionManager: ExtensionContext["sessionManager"] | undefined;
   private hasReloadSkills = false;
 
@@ -646,13 +645,11 @@ export class McpHostRuntime implements McpAdapterHost {
     this.services?.prompts.syncFromState(
       config,
       this.services.session.surfaceCache(config, this.cacheEnabled),
-      this.sessionMode === "print",
     );
   }
 
   private resetShutdownFields(): void {
     this.hasReloadSkills = false;
-    this.sessionMode = undefined;
     this.sessionManager = undefined;
     this.oauthRuntime = null;
     this.runtimeCwd = undefined;
@@ -891,8 +888,7 @@ export class McpHostRuntime implements McpAdapterHost {
       getSnapshot: () => this.snapshotRuntime(),
       applyPatch: (patch) => this.applyBootstrapPatch(patch),
       syncCachedPrompts: (config, cache) =>
-        !this.deferIfSaving("promptSync") &&
-        services.prompts.syncCached(config, cache, ctx.mode === "print"),
+        !this.deferIfSaving("promptSync") && services.prompts.syncCached(config, cache),
       syncCatalog: (config, cache) => this.syncCatalog(config, cache),
       isFrozen: () => this.directToolsFrozen,
       syncPrompts: () => this.syncPromptCommands(),
@@ -988,7 +984,6 @@ export class McpHostRuntime implements McpAdapterHost {
     sessionStartEvent?: SessionStartEvent,
   ): Promise<void> {
     const startGeneration = ++this.startGeneration;
-    this.sessionMode = ctx.mode;
     this.printController?.reset();
     const previousState = this.state;
     const canDeferPrint =

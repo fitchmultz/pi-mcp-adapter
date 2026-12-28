@@ -1,5 +1,6 @@
 import type {
   ExtensionAPI,
+  ExtensionCommandContext,
   ExtensionContext,
   RegisteredCommand,
 } from "@earendil-works/pi-coding-agent";
@@ -23,6 +24,131 @@ export { formatPromptContent, formatPromptResult } from "./prompt-content.ts";
 export interface PromptInputContent {
   readonly text: string;
   readonly images?: ImageContent[];
+}
+
+function contextHasModel(ctx: ExtensionCommandContext): boolean {
+  try {
+    return ctx.model !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+function waitForPrintPromptTurn(
+  pi: ExtensionAPI,
+  ctx: ExtensionCommandContext,
+  ownerSignal: AbortSignal | undefined,
+  deliver: () => void,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let stage: "input" | "turn" | "settle" | "done" = "input";
+    let turnStarted = false;
+    let inputCheck: ReturnType<typeof setImmediate> | undefined;
+    let startCheck: ReturnType<typeof setImmediate> | undefined;
+    const unsubscribers: Array<() => void> = [];
+
+    function cleanup(): void {
+      if (inputCheck !== undefined) {
+        clearImmediate(inputCheck);
+        inputCheck = undefined;
+      }
+      if (startCheck !== undefined) {
+        clearImmediate(startCheck);
+        startCheck = undefined;
+      }
+      for (const unsubscribe of unsubscribers.splice(0)) {
+        unsubscribe();
+      }
+      ownerSignal?.removeEventListener("abort", onAbort);
+    }
+    function finish(): void {
+      if (stage === "done") {
+        return;
+      }
+      stage = "done";
+      cleanup();
+      resolve();
+    }
+    function onAbort(): void {
+      finish();
+    }
+
+    unsubscribers.push(
+      pi.on("input", (event) => {
+        if (stage !== "input" || event.source !== "extension") {
+          return;
+        }
+        if (!contextHasModel(ctx)) {
+          finish();
+          return;
+        }
+        stage = "turn";
+        // A real Pi run starts after the async prompt preflight. If it never starts
+        // (preflight failed or another input handler handled it), do not wait forever.
+        startCheck = setImmediate(() => {
+          startCheck = undefined;
+          if (stage !== "turn" || turnStarted) {
+            return;
+          }
+          try {
+            if (ctx.isIdle()) {
+              finish();
+            }
+          } catch {
+            finish();
+          }
+        });
+      }),
+      pi.on("before_agent_start", () => {
+        if (stage === "turn") {
+          turnStarted = true;
+        }
+      }),
+      pi.on("agent_start", () => {
+        if (stage === "turn") {
+          turnStarted = true;
+        }
+      }),
+      pi.on("agent_end", () => {
+        if (stage !== "turn") {
+          return;
+        }
+        stage = "settle";
+        let idle: Promise<void>;
+        try {
+          idle = ctx.waitForIdle();
+        } catch {
+          finish();
+          return;
+        }
+        void Promise.resolve(idle).then(finish, finish);
+      }),
+      pi.on("session_start", finish),
+      pi.on("session_shutdown", finish),
+    );
+    if (ownerSignal !== undefined) {
+      ownerSignal.addEventListener("abort", onAbort, { once: true });
+    }
+    try {
+      deliver();
+    } catch (error) {
+      cleanup();
+      stage = "done";
+      reject(error);
+      return;
+    }
+    if (ownerSignal?.aborted === true) {
+      finish();
+      return;
+    }
+    // Mocked sendUserMessage callers never emit `input`; resolve without a timeout.
+    inputCheck = setImmediate(() => {
+      inputCheck = undefined;
+      if (stage === "input") {
+        finish();
+      }
+    });
+  });
 }
 
 function resolveActivePromptTarget(
@@ -57,7 +183,7 @@ export function createPromptCommand(
   resolveActive?: () => PromptMetadata | undefined,
 ): Pick<RegisteredCommand, "getArgumentCompletions"> & {
   description: string;
-  handler: (args: string, ctx: ExtensionContext) => Promise<void>;
+  handler: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
   buildInput: (
     args: string,
     ctx: ExtensionContext,
@@ -104,9 +230,16 @@ export function createPromptCommand(
   return {
     description: buildCommandDescription(metadata),
     getArgumentCompletions: createPromptArgumentCompleter(getState, metadata),
-    handler: async (args: string, ctx: ExtensionContext): Promise<void> => {
+    handler: async (args: string, ctx: ExtensionCommandContext): Promise<void> => {
       const content = await fetchContent(args, ctx);
       if (!content) {
+        return;
+      }
+      if (ctx.mode === "print") {
+        const ownerSignal = getState()?.owner.signal;
+        await waitForPrintPromptTurn(pi, ctx, ownerSignal, () => {
+          deliverPromptContent(pi, content);
+        });
         return;
       }
       deliverPromptContent(pi, content);

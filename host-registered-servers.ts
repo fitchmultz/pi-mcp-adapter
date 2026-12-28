@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type {
   ExtensionAPI,
+  ExtensionCommandContext,
   ExtensionContext,
   InputEvent,
   InputEventResult,
@@ -223,15 +224,15 @@ export class HostPromptRegistry {
     this.active.clear();
   }
 
-  syncCached(config: McpConfig, cache: MetadataCache | null, printMode = false): void {
-    this.syncSpecs(resolveCachedPrompts(config, cache), printMode);
+  syncCached(config: McpConfig, cache: MetadataCache | null): void {
+    this.syncSpecs(resolveCachedPrompts(config, cache));
   }
 
-  syncFromState(config: McpConfig, cache: MetadataCache | null, printMode = false): void {
+  syncFromState(config: McpConfig, cache: MetadataCache | null): void {
     const state = this.getState();
     const cached = resolveCachedPrompts(config, cache);
     if (!state) {
-      this.syncSpecs(cached, printMode);
+      this.syncSpecs(cached);
       return;
     }
     const { prompts, seenServers } = collectLiveServerPrompts(state, config);
@@ -240,7 +241,7 @@ export class HostPromptRegistry {
         prompts.push(entry);
       }
     }
-    this.syncSpecs(prompts, printMode);
+    this.syncSpecs(prompts);
   }
 
   async transformPromptCommand(
@@ -313,7 +314,7 @@ export class HostPromptRegistry {
     commandName: string,
     spec: PromptMetadata,
     args: string,
-    ctx: ExtensionContext,
+    ctx: ExtensionCommandContext,
   ): Promise<void> {
     const owner = this.getState()?.owner;
     await this.syncWorkingDirectory(ctx);
@@ -323,7 +324,7 @@ export class HostPromptRegistry {
     await current.handler(args, ctx);
   }
 
-  private syncSpecs(specs: Iterable<PromptMetadata>, printMode: boolean): void {
+  private syncSpecs(specs: Iterable<PromptMetadata>): void {
     const nextActive = new Map<string, PromptMetadata>();
     for (const spec of specs) {
       if (nextActive.has(spec.commandName)) {
@@ -341,9 +342,6 @@ export class HostPromptRegistry {
     }
     for (const [commandName, spec] of nextActive) {
       this.active.set(commandName, spec);
-      if (printMode) {
-        continue;
-      }
       const description = buildCommandDescription(spec);
       if (!isDeepStrictEqual(this.registeredSpecs.get(commandName), spec)) {
         this.commands.delete(commandName);
