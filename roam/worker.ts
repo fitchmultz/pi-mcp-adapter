@@ -89,7 +89,7 @@ function loadAdapter(): { adapter: AdapterModule; framing: Framing } {
   const manifest = pluginFile("plugin.json");
   const load = createRequire(manifest);
   const compiled = join(dirname(manifest), "..", "dist", "durable.js");
-  const entry = existsSync(compiled) ? compiled : load.resolve("../durable.ts");
+  const entry = load.resolve(existsSync(compiled) ? compiled : "../durable.ts");
   const adapter: unknown = load(entry);
   const framing: unknown = createRequire(entry)("@modelcontextprotocol/client");
   if (!isAdapter(adapter) || !isFraming(framing)) {

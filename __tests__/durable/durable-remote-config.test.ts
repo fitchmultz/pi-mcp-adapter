@@ -96,16 +96,20 @@ describe("remote durable configuration isolation and diagnostics", () => {
     ]);
     const env = makeRemoteEnv(files, observe);
     const sources = new Map<string, string | undefined>();
+    const direct = new Set<string>();
     const adapter = createDurableMcpAdapter({
       env,
       metadataCache: false,
-      shouldManageServer: (name, _definition, source) => {
+      shouldManageServer: (name, definition, source) => {
         sources.set(name, source);
+        if (definition.directTools === true) {
+          direct.add(name);
+        }
         return true;
       },
     });
     activeAdapters.push(adapter);
-    return { adapter, env, files, home, agentDir, sources };
+    return { adapter, env, files, home, agentDir, sources, direct };
   }
 
   async function writeWorkerConfig(agentDir: string, mcpServers: object, imports?: string[]) {
@@ -149,13 +153,18 @@ describe("remote durable configuration isolation and diagnostics", () => {
     expect(adapter.serverInfo("worker")).toBeDefined();
   });
 
-  it("prunes target adapter overrides without a backing transport", async () => {
-    const { adapter, files } = await remoteAdapter();
+  it("keeps global pins on machine transports without applying stale pins to project servers", async () => {
+    const { adapter, files, direct } = await remoteAdapter();
     const override = { directTools: true };
-    files.set(adapterPath, JSON.stringify({ mcpServers: { machine: override, orphan: override } }));
+    files.set(
+      adapterPath,
+      JSON.stringify({ mcpServers: { machine: override, project: override, orphan: override } }),
+    );
     await adapter.start();
     expect(adapter.serverInfo("machine")).toBeDefined();
+    expect(adapter.serverInfo("project")).toBeDefined();
     expect(adapter.serverInfo("orphan")).toBeUndefined();
+    expect([...direct]).toEqual(["machine"]);
   });
 
   it("replaces only the worker adapter layer, below projects, and falls back when removed", async () => {

@@ -104,14 +104,13 @@ async function bundleRuntime(stagingDir) {
     outdir: stagingDir,
     plugins: [
       {
-        name: "bundle-typebox-compile",
+        name: "bundle-validators",
         setup(builder) {
-          // Inline the compiler used by host-working-session.ts.
-          const compileEntry = fileURLToPath(import.meta.resolve("typebox/compile"));
-          builder.onResolve({ filter: /^typebox\/compile$/ }, () => ({
-            path: compileEntry,
-            external: false,
-          }));
+          // Keep standalone runtime entries independent of the host's module graph.
+          builder.onResolve(
+            { filter: /^(?:typebox\/compile|@earendil-works\/pi-schema)$/ },
+            ({ path }) => ({ path: fileURLToPath(import.meta.resolve(path)), external: false }),
+          );
         },
       },
       {

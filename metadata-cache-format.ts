@@ -1,4 +1,4 @@
-import { Ajv, AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
+import { compile } from "@earendil-works/pi-schema";
 import {
   formatPromptCommandName,
   resolveToolPrefix,
@@ -28,27 +28,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return asObjectRecord(value) !== undefined && !Array.isArray(value);
 }
 
-// The generated schema enforces date-time via its exact pattern. Require finite
-// JSON numbers too, which the SDK's default non-strict engine does not.
-const validator = new AjvJsonSchemaValidator(
-  new Ajv({ strict: false, strictNumbers: true, validateSchema: false, validateFormats: false }),
-);
 // JSON.parse already guarantees recursive JSON values except numeric overflow,
 // checked while freezing. Keep every typed descriptor constraint in both paths.
-const parsedSchema = {
-  ...cacheEntrySchema,
-  $defs: { ...cacheEntrySchema.$defs, JSONValue: {} },
-};
-let parsedValidator: ReturnType<typeof validator.getValidator> | undefined;
+let checkParsed: ((entry: unknown) => boolean) | undefined;
 export function isParsedCacheEntry(entry: unknown): entry is ServerCacheEntry {
-  parsedValidator ??= validator.getValidator(parsedSchema);
-  return parsedValidator(entry).valid;
+  checkParsed ??= compile({
+    ...cacheEntrySchema,
+    $defs: { ...cacheEntrySchema.$defs, JSONValue: {} },
+  }).check;
+  return checkParsed(entry);
 }
 
-let strictValidator: ReturnType<typeof validator.getValidator> | undefined;
+let checkStrict: ((entry: unknown) => boolean) | undefined;
 export function isCacheEntry(entry: unknown): entry is ServerCacheEntry {
-  strictValidator ??= validator.getValidator(cacheEntrySchema);
-  return strictValidator(entry).valid;
+  checkStrict ??= compile(cacheEntrySchema).check;
+  return checkStrict(entry);
 }
 
 export function readCacheEnvelope(
