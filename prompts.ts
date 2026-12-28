@@ -26,78 +26,6 @@ export interface PromptInputContent {
   readonly images?: ImageContent[];
 }
 
-function contextHasModel(ctx: ExtensionCommandContext): boolean {
-  try {
-    return ctx.model !== undefined;
-  } catch {
-    return false;
-  }
-}
-
-function waitForPrintPromptTurn(
-  pi: ExtensionAPI,
-  ctx: ExtensionCommandContext,
-  ownerSignal: AbortSignal | undefined,
-  deliver: () => void,
-): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let idleWaitStarted = false;
-    const unsubscribers: Array<() => void> = [];
-
-    function cleanup(): void {
-      for (const unsubscribe of unsubscribers.splice(0)) {
-        unsubscribe();
-      }
-      ownerSignal?.removeEventListener("abort", onAbort);
-    }
-    function finish(): void {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanup();
-      resolve();
-    }
-    function onAbort(): void {
-      finish();
-    }
-
-    unsubscribers.push(
-      pi.on("agent_end", () => {
-        if (settled || idleWaitStarted) {
-          return;
-        }
-        idleWaitStarted = true;
-        let idle: Promise<void>;
-        try {
-          idle = ctx.waitForIdle();
-        } catch {
-          finish();
-          return;
-        }
-        void Promise.resolve(idle).then(finish, finish);
-      }),
-      pi.on("session_start", finish),
-      pi.on("session_shutdown", finish),
-    );
-    if (ownerSignal !== undefined) {
-      ownerSignal.addEventListener("abort", onAbort, { once: true });
-    }
-    try {
-      deliver();
-    } catch (error) {
-      settled = true;
-      cleanup();
-      reject(error);
-      return;
-    }
-    if (ownerSignal?.aborted === true) {
-      finish();
-    }
-  });
-}
-
 function resolveActivePromptTarget(
   state: McpExtensionState,
   metadata: PromptMetadata,
@@ -180,13 +108,6 @@ export function createPromptCommand(
     handler: async (args: string, ctx: ExtensionCommandContext): Promise<void> => {
       const content = await fetchContent(args, ctx);
       if (!content) {
-        return;
-      }
-      if (ctx.mode === "print" && !ctx.hasUI && contextHasModel(ctx)) {
-        const ownerSignal = getState()?.owner.signal;
-        await waitForPrintPromptTurn(pi, ctx, ownerSignal, () => {
-          deliverPromptContent(pi, content);
-        });
         return;
       }
       deliverPromptContent(pi, content);

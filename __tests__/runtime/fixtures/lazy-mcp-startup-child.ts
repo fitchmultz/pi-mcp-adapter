@@ -121,7 +121,7 @@ try {
   removals.length = 0;
   await Promise.all([
     session.bindExtensions({
-      mode: "print",
+      mode: "rpc",
       onError: (error) => errors.push(error),
     }),
     observeStartup(),

@@ -153,7 +153,11 @@ async function createPrintWorkspace(options?: {
 
 async function openPrintSession(
   workspace: Awaited<ReturnType<typeof createPrintWorkspace>>,
-  options?: { readonly fixtureModel?: boolean; readonly slowInputMs?: number },
+  options?: {
+    readonly fixtureModel?: boolean;
+    readonly slowInputMs?: number;
+    readonly handledInputLog?: string[];
+  },
 ) {
   vi.stubEnv("PI_CODING_AGENT_DIR", workspace.agentDir);
   vi.stubEnv("HOME", workspace.root);
@@ -182,6 +186,16 @@ async function openPrintSession(
             (pi: ExtensionAPI) => {
               pi.on("input", async () => {
                 await delay(slowInputMs);
+              });
+            },
+          ]),
+      ...(options?.handledInputLog === undefined
+        ? []
+        : [
+            (pi: ExtensionAPI) => {
+              pi.on("input", (event) => {
+                options.handledInputLog?.push(event.text);
+                return { action: "handled" as const };
               });
             },
           ]),
@@ -700,30 +714,42 @@ describe("print-mode on-demand catalog hydration", () => {
           content: [{ type: "text", text: "Give me the brief on second for today." }],
         }),
       );
-      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(true);
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(
+        false,
+      );
       expect(h.errors).toEqual([]);
     } finally {
       await h.dispose();
     }
   }, 20_000);
 
-  it("registers MCP prompts in an eager print session and awaits the triggered turn", async () => {
+  it("transforms MCP prompts in an eager print session without registering slash commands", async () => {
     const workspace = await createPrintWorkspace({ prompts: true, lifecycle: "eager" });
     const h = await openPrintSession(workspace, { fixtureModel: true });
     try {
-      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(true);
-      await h.session.prompt("/mcp__demo__brief mcp");
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(
+        false,
+      );
+      await h.session.prompt("/mcp__demo__brief mcp", {
+        images: [{ type: "image", data: ONE_PIXEL_PNG, mimeType: "image/png" }],
+      });
+      const user = h.session.messages.at(-2);
+      assert.ok(user !== undefined && user.role === "user" && Array.isArray(user.content));
+      expect(
+        user.content.some(
+          (block) => block.type === "text" && block.text === "Give me the brief on mcp for today.",
+        ),
+      ).toBe(true);
+      expect(
+        user.content.some((block) => block.type === "image" && block.mimeType === "image/png"),
+      ).toBe(true);
       expect(h.session.messages.at(-1)).toMatchObject({
         role: "assistant",
         content: [{ type: "text", text: "fixture response" }],
       });
-      expect(h.session.messages).toContainEqual(
-        expect.objectContaining({
-          role: "user",
-          content: [{ type: "text", text: "Give me the brief on mcp for today." }],
-        }),
+      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(
+        false,
       );
-      expect(h.api.getCommands().some((command) => command.name === "mcp__demo__brief")).toBe(true);
       expect(h.errors).toEqual([]);
     } finally {
       await h.dispose();
@@ -745,6 +771,23 @@ describe("print-mode on-demand catalog hydration", () => {
           content: [{ type: "text", text: "Give me the brief on mcp for today." }],
         }),
       );
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("completes cleanly when another input handler handles an eager print prompt", async () => {
+    const handledInputs: string[] = [];
+    const workspace = await createPrintWorkspace({ prompts: true, lifecycle: "eager" });
+    const h = await openPrintSession(workspace, {
+      fixtureModel: true,
+      handledInputLog: handledInputs,
+    });
+    try {
+      await h.session.prompt("/mcp__demo__brief mcp");
+      expect(handledInputs).toEqual(["Give me the brief on mcp for today."]);
+      expect(h.session.messages).toEqual([]);
       expect(h.errors).toEqual([]);
     } finally {
       await h.dispose();
