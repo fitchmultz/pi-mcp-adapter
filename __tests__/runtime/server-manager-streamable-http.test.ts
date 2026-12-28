@@ -363,7 +363,9 @@ describe("McpServerManager StreamableHTTP transport", () => {
     },
   );
 
-  it("observes live trace disable and redirection for an existing transport", async () => {
+  it("observes live trace enable, disable, and redirection for an existing transport", async () => {
+    let holdNextToolCall = false;
+    let releaseHeldToolCall: (() => void) | undefined;
     const server = http.createServer(
       handler(async (req, res) => {
         if (req.method !== "POST") {
@@ -384,6 +386,12 @@ describe("McpServerManager StreamableHTTP transport", () => {
             }),
           );
           return;
+        }
+        if (message.method === "tools/call" && holdNextToolCall) {
+          holdNextToolCall = false;
+          await new Promise<void>((resolve) => {
+            releaseHeldToolCall = resolve;
+          });
         }
         let result: unknown = { content: [{ type: "text", text: "ok" }] };
         if (message.method === "initialize") {
@@ -411,24 +419,45 @@ describe("McpServerManager StreamableHTTP transport", () => {
     const firstTrace = join(directory, "first.jsonl");
     const secondTrace = join(directory, "second.jsonl");
     const manager = new McpServerManager(directory);
-    manager.setTraceConfig({ enabled: true, file: firstTrace });
     try {
       const connection = await manager.connect("traced", {
         url: `http://127.0.0.1:${address.port}/mcp`,
         auth: false,
       });
+      const transport = connection.transport;
+      holdNextToolCall = true;
+      const inFlight = connection.client.callTool({ name: "echo", arguments: {} });
+      await vi.waitFor(() => {
+        expect(releaseHeldToolCall).toBeDefined();
+      });
+      expect(await readdir(directory)).toEqual([]);
+      await expect(readFile(firstTrace, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+      manager.setTraceConfig({ enabled: true, file: firstTrace });
+      releaseHeldToolCall?.();
+      await expect(inFlight).resolves.toMatchObject({ content: [{ type: "text", text: "ok" }] });
+      expect(manager.getConnection("traced")).toBe(connection);
+      expect(connection.transport).toBe(transport);
+
       await connection.client.callTool({ name: "echo", arguments: {} });
       await vi.waitFor(async () => {
         const events = (await readFile(firstTrace, "utf8"))
           .trim()
           .split("\n")
           .map((line) => traceSchema.parse(JSON.parse(line)));
+        const callEvents = events.filter(
+          (event) => event.direction === "outbound" && event.method === "tools/call",
+        );
+        expect(callEvents).toHaveLength(1);
         const callIndex = events.findIndex(
           (event) => event.direction === "outbound" && event.method === "tools/call",
         );
         expect(callIndex).toBeGreaterThanOrEqual(0);
         expect(events.slice(callIndex + 1).some((event) => event.direction === "inbound")).toBe(
           true,
+        );
+        expect(new Set(events.map((event) => event.transport))).toEqual(
+          new Set(["streamable-http"]),
         );
       });
       const initial = await readFile(firstTrace, "utf8");
@@ -443,7 +472,14 @@ describe("McpServerManager StreamableHTTP transport", () => {
       manager.setTraceConfig({ enabled: true, file: secondTrace });
       await connection.client.callTool({ name: "echo", arguments: {} });
       await vi.waitFor(async () => {
-        expect(await readFile(secondTrace, "utf8")).toContain('"method":"tools/call"');
+        const events = (await readFile(secondTrace, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => traceSchema.parse(JSON.parse(line)));
+        expect(
+          events.filter((event) => event.direction === "outbound" && event.method === "tools/call"),
+        ).toHaveLength(1);
+        expect(events.filter((event) => event.direction === "inbound")).toHaveLength(1);
       });
       expect(await readFile(firstTrace, "utf8")).toBe(initial);
     } finally {

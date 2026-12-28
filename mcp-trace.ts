@@ -300,6 +300,8 @@ export function createMcpTraceWriter(
 }
 
 export interface McpTraceObserver {
+  /** Optional gate; when false, wrappers clear correlation state and pass traffic through untraced. */
+  isEnabled?: () => boolean;
   record: (event: McpTraceEvent) => void;
 }
 
@@ -415,10 +417,16 @@ function wrapTransportSend(input: {
   transportKind: McpTraceTransport;
   outboundPending: Map<string | number, PendingOutboundRequest>;
   inboundPending: Map<string | number, number>;
+  isEnabled: () => boolean;
   record: (event: McpTraceEvent) => void;
 }): Transport["send"] {
-  const { send, server, transportKind, outboundPending, inboundPending, record } = input;
+  const { send, server, transportKind, outboundPending, inboundPending, isEnabled, record } = input;
   return async (message, options) => {
+    if (!isEnabled()) {
+      outboundPending.clear();
+      inboundPending.clear();
+      return send(message, options);
+    }
     const started = performance.now();
     const messages: JSONRPCMessage[] = Array.isArray(message) ? message : [message];
     const related =
@@ -429,6 +437,11 @@ function wrapTransportSend(input: {
         return;
       }
       recorded.add(item);
+      if (!isEnabled()) {
+        outboundPending.clear();
+        inboundPending.clear();
+        return;
+      }
       const durationMs = consumePendingDuration(inboundPending, item, now);
       record(
         createMcpTraceEvent({
@@ -472,6 +485,11 @@ function wrapTransportSend(input: {
         if (recorded.has(item)) {
           continue;
         }
+        if (!isEnabled()) {
+          outboundPending.clear();
+          inboundPending.clear();
+          continue;
+        }
         record(
           createMcpTraceEvent({
             direction: "outbound",
@@ -501,6 +519,7 @@ interface TransportTraceContext {
   transportKind: McpTraceTransport;
   outboundPending: Map<string | number, PendingOutboundRequest>;
   inboundPending: Map<string | number, number>;
+  isEnabled: () => boolean;
   record: (event: McpTraceEvent) => void;
 }
 
@@ -509,8 +528,14 @@ function wrapTransportMessageHandler(input: {
   context: TransportTraceContext;
 }): NonNullable<Transport["onmessage"]> {
   const { handler, context } = input;
-  const { server, transportKind, outboundPending, inboundPending, record } = context;
+  const { server, transportKind, outboundPending, inboundPending, isEnabled, record } = context;
   return (message: JSONRPCMessage, extra?: MessageExtraInfo) => {
+    if (!isEnabled()) {
+      outboundPending.clear();
+      inboundPending.clear();
+      handler(message, extra);
+      return;
+    }
     const receivedAt = performance.now();
     const relatedRequestId = extractExtraRelatedRequestId(extra);
     if (typeof relatedRequestId === "string" || typeof relatedRequestId === "number") {
@@ -550,6 +575,7 @@ function createTransportTraceContext(
     transportKind,
     outboundPending: new Map<string | number, PendingOutboundRequest>(),
     inboundPending: new Map<string | number, number>(),
+    isEnabled: observer.isEnabled ?? (() => true),
     record: (event: McpTraceEvent): void => {
       try {
         observer.record(event);
@@ -573,7 +599,10 @@ export function wrapTransportWithMcpTrace(
   transportKind: McpTraceTransport,
   observer: McpTraceObserver,
 ): Transport {
-  let messageHandler = transport.onmessage;
+  // Protocol negotiation saves and restores the pre-connect handler; keep it
+  // raw so Protocol's own handler is observed exactly once.
+  const initialHandler = transport.onmessage;
+  let messageHandler = initialHandler;
   const traceContext = createTransportTraceContext(observer, server, transportKind);
   // The SDK requires the native stdio prototype for sibling probing and reads
   // HTTP hasPerRequestStream for cancellation. Compose callbacks in place.
@@ -586,12 +615,13 @@ export function wrapTransportWithMcpTrace(
     configurable: true,
     get: () => messageHandler,
     set: (handler: Transport["onmessage"]) => {
-      messageHandler = handler
-        ? wrapTransportMessageHandler({
-            handler,
-            context: traceContext,
-          })
-        : undefined;
+      messageHandler =
+        handler && handler !== initialHandler
+          ? wrapTransportMessageHandler({
+              handler,
+              context: traceContext,
+            })
+          : handler;
     },
   });
   return transport;

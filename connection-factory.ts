@@ -176,16 +176,10 @@ export class ConnectionFactory {
     };
   }
 
-  private trace(definition: ServerDefinition): McpTraceObserver | undefined {
-    if (!isMcpTraceEnabled(definition, this.traceSettings)) {
-      return undefined;
-    }
-    this.traceWriter ??= createMcpTraceWriter(this.defaultCwd, this.traceSettings ?? {});
+  private trace(definition: ServerDefinition): McpTraceObserver {
     return {
+      isEnabled: () => isMcpTraceEnabled(definition, this.traceSettings),
       record: (event) => {
-        if (!isMcpTraceEnabled(definition, this.traceSettings)) {
-          return;
-        }
         this.traceWriter ??= createMcpTraceWriter(this.defaultCwd, this.traceSettings ?? {});
         this.traceWriter.write(event);
       },
@@ -311,7 +305,7 @@ type ConnectionOptions = {
 type SetupOptions = ConnectionOptions & {
   factory: ConnectionFactory;
   runtime: typeof ConnectionRuntime;
-  trace: McpTraceObserver | undefined;
+  trace: McpTraceObserver;
   stdioSecrets: ConnectionSecrets | undefined;
 };
 
@@ -408,9 +402,12 @@ class ConnectionSetup {
 
   private traceTransport(transport: Transport): Transport {
     const { trace, definition, name } = this.options;
-    return trace
-      ? wrapTransportWithMcpTrace(transport, name, traceTransportKind(definition, transport), trace)
-      : transport;
+    return wrapTransportWithMcpTrace(
+      transport,
+      name,
+      traceTransportKind(definition, transport),
+      trace,
+    );
   }
 
   private async replaceClient(): Promise<Transport> {
