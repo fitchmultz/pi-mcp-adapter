@@ -63,6 +63,19 @@ export function mergeOpenCodeConfigs(
   return { ...base, ...next, mcp: mergedMcp };
 }
 
+function openCodeRedirectUri(oauth: Record<string, unknown>): string | undefined {
+  if (typeof oauth.redirectUri === "string" && oauth.redirectUri !== "") {
+    return oauth.redirectUri;
+  }
+  // Pre-registered clients use OpenCode v1's registered loopback URI.
+  const port =
+    oauth.callbackPort ??
+    (typeof oauth.clientId === "string" && oauth.clientId !== "" ? 19876 : undefined);
+  return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535
+    ? `http://127.0.0.1:${port}/mcp/oauth/callback`
+    : undefined;
+}
+
 function mapRemoteEntry(raw: Record<string, unknown>, url: string): ServerEntry {
   const headers = toStringRecord(raw.headers);
   const mapped: ServerEntry = { url, ...(headers ? { headers } : {}) };
@@ -70,18 +83,20 @@ function mapRemoteEntry(raw: Record<string, unknown>, url: string): ServerEntry 
     mapped.oauth = false;
   } else if (isConfigObject(raw.oauth)) {
     const oauth = raw.oauth;
+    const redirectUri = openCodeRedirectUri(oauth);
     mapped.auth = "oauth";
     mapped.oauth = {
       ...(typeof oauth.clientId === "string" ? { clientId: oauth.clientId } : {}),
       ...(typeof oauth.clientSecret === "string" ? { clientSecret: oauth.clientSecret } : {}),
       ...(typeof oauth.scope === "string" ? { scope: oauth.scope } : {}),
+      ...(redirectUri !== undefined ? { redirectUri } : {}),
     };
   }
   return mapped;
 }
 
 export function mapOpenCodeEntry(raw: unknown): ServerEntry | undefined {
-  if (!isConfigObject(raw) || raw.enabled === false) {
+  if (!isConfigObject(raw)) {
     return undefined;
   }
   if (raw.type === "remote" && typeof raw.url === "string") {

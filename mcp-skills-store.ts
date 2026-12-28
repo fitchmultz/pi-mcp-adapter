@@ -24,7 +24,7 @@ import {
   type SkillMetadata,
 } from "./types.ts";
 
-export { createSkillsRuntimeId, canExposeServerSkills, type SkillTrustContext };
+export { createSkillsRuntimeId };
 
 const STARTUP_SKILLS_DISCOVERY_WAIT_MS = 2_500;
 
@@ -280,21 +280,41 @@ export function syncAllStateSkills(state: McpExtensionState, context?: SkillTrus
   }
 }
 
-export function getActiveSkillPaths(
+function activeSkills(
   state: McpExtensionState,
   context?: SkillTrustContext,
-): string[] {
+): Map<string, SkillMetadata> {
   const maps = getSkillMaps(state);
-  const paths = new Set<string>();
+  const skills = new Map<string, SkillMetadata>();
   for (const [name, serverPaths] of maps.paths.entries()) {
     if (!canExposeServerSkills(state, name, context)) {
       continue;
     }
-    for (const dirPath of serverPaths) {
-      paths.add(dirPath);
+    const metadata = maps.metadata.get(name);
+    for (const [index, dir] of serverPaths.entries()) {
+      const skill = metadata?.[index];
+      if (skill) {
+        skills.set(dir, skill);
+      }
     }
   }
-  return [...paths].sort();
+  return skills;
+}
+
+export function getActiveSkillPaths(
+  state: McpExtensionState,
+  context?: SkillTrustContext,
+): string[] {
+  return [...activeSkills(state, context).keys()].sort();
+}
+
+function fingerprintSkills(skills: Map<string, SkillMetadata>): string {
+  return [...skills]
+    .map(([dir, { name, description, disableModelInvocation }]) =>
+      JSON.stringify([dir, name, description, disableModelInvocation]),
+    )
+    .sort()
+    .join("\n");
 }
 
 export function reconcileLiveSkillDiscovery(state: McpExtensionState): void {
@@ -378,7 +398,7 @@ function syncTrustContextFromState(
 
 export class HostSkillsTracker {
   private discovered = false;
-  private delivered = new Set<string>();
+  private deliveredFingerprint = "";
   private pendingReload = false;
   private lastNotifiedKey = "";
   private activeContext: SkillTrustContext | undefined;
@@ -391,7 +411,7 @@ export class HostSkillsTracker {
 
   reset(): void {
     this.discovered = false;
-    this.delivered.clear();
+    this.deliveredFingerprint = "";
     this.pendingReload = false;
     this.lastNotifiedKey = "";
     this.activeContext = undefined;
@@ -413,17 +433,19 @@ export class HostSkillsTracker {
     const state = input.readHostState().state;
     if (!state) {
       this.discovered = true;
-      this.delivered.clear();
+      this.deliveredFingerprint = "";
       this.pendingReload = false;
       this.lastNotifiedKey = "";
       return undefined;
     }
     syncAllStateSkills(state, this.activeContext);
-    const skillPaths = getActiveSkillPaths(state, this.activeContext);
+    const skills = activeSkills(state, this.activeContext);
+    const skillPaths = [...skills.keys()].sort();
+    const fingerprint = fingerprintSkills(skills);
     this.discovered = true;
-    this.delivered = new Set(skillPaths);
+    this.deliveredFingerprint = fingerprint;
     this.pendingReload = false;
-    this.lastNotifiedKey = skillPaths.join("\n");
+    this.lastNotifiedKey = fingerprint;
     return skillPaths.length > 0 ? { skillPaths } : undefined;
   }
 
@@ -437,18 +459,15 @@ export class HostSkillsTracker {
     if (!this.discovered) {
       return;
     }
-    const nextPaths = getActiveSkillPaths(state, this.activeContext);
-    const unchanged =
-      nextPaths.length === this.delivered.size &&
-      nextPaths.every((dirPath) => this.delivered.has(dirPath));
-    if (unchanged) {
+    const nextFingerprint = fingerprintSkills(activeSkills(state, this.activeContext));
+    if (nextFingerprint === this.deliveredFingerprint) {
       this.pendingReload = false;
+      this.lastNotifiedKey = nextFingerprint;
       return;
     }
     this.pendingReload = true;
-    const key = nextPaths.join("\n");
-    if (key !== this.lastNotifiedKey) {
-      this.lastNotifiedKey = key;
+    if (nextFingerprint !== this.lastNotifiedKey) {
+      this.lastNotifiedKey = nextFingerprint;
       state.ui?.notify("MCP verified skills updated — run /reload to refresh Pi skills.", "info");
     }
   }

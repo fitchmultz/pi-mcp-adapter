@@ -15,9 +15,25 @@ import {
 
 const envelopeSchema = z.looseObject({
   ok: z.boolean(),
+  code: z.string().optional(),
   error: z.string().optional(),
   result: z.unknown().optional(),
+  warning: z.string().optional(),
 });
+
+export class HostBrowserConsentRequiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "HostBrowserConsentRequiredError";
+  }
+}
+
+export class HostBrowserConsentDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "HostBrowserConsentDeniedError";
+  }
+}
 
 function isEmptyResult(value: unknown): value is EmptyResult {
   return EmptyResultSchema.safeParse(value).success;
@@ -53,9 +69,18 @@ export class HostBrowserProxy {
       .catch(() => ({ ok: false, error: "Invalid JSON response" }));
     const body = envelopeSchema.parse(value);
     if (!response.ok || !body.ok) {
-      throw new Error(
-        body.error !== undefined && body.error.length > 0 ? body.error : `HTTP ${response.status}`,
-      );
+      const message =
+        body.error !== undefined && body.error.length > 0 ? body.error : `HTTP ${response.status}`;
+      if (body.code === "consent_required") {
+        throw new HostBrowserConsentRequiredError(message);
+      }
+      if (body.code === "consent_denied") {
+        throw new HostBrowserConsentDeniedError(message);
+      }
+      throw new Error(message);
+    }
+    if (body.warning !== undefined && body.warning !== "") {
+      console.warn(`[host] ${body.warning}`);
     }
     return body.result ?? {};
   }

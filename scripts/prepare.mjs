@@ -23,6 +23,8 @@ const REQUIRED_SOURCE_BUILD_MODULES = [
   "esbuild",
   "typescript",
   "typebox",
+  "@types/node",
+  "@earendil-works/chord",
   "@earendil-works/pi-ai",
   "@earendil-works/pi-coding-agent",
   "@earendil-works/pi-tui",

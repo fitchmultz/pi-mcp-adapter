@@ -12,6 +12,7 @@ import {
   shouldAttemptLinuxKeyringRecovery,
 } from "./keyring-recovery.ts";
 import {
+  InvalidOAuthCredentialRecordError,
   OAuthCredentialStoreError,
   formatOAuthCredentialStoreUnavailable,
 } from "./credential-store-errors.ts";
@@ -109,10 +110,6 @@ function withCredentialLock<T>(
   operation: () => Promise<T>,
 ): Promise<T> {
   return withAuthSecretLock(AUTH_SECRET_SERVICE, getAuthEntryAccount(identity), action, operation);
-}
-
-class InvalidOAuthCredentialRecordError extends Error {
-  override readonly name = "InvalidOAuthCredentialRecordError";
 }
 
 async function parseAuthEntryPayload(
@@ -264,7 +261,17 @@ async function clearField(
   field: "codeVerifier" | "oauthState" | "clientInfo" | "tokens",
 ): Promise<void> {
   await withCredentialLock(identity, "write", async () => {
-    const entry = await readAuthEntry(identity);
+    let entry: AuthEntry | undefined;
+    try {
+      entry = await readAuthEntry(identity);
+    } catch (error) {
+      if (!(error instanceof InvalidOAuthCredentialRecordError)) {
+        throw error;
+      }
+      await removeSecureAuthEntry(identity);
+      bumpAuthStorageRevision(identity);
+      return;
+    }
     if (entry) {
       delete entry[field];
       await writeAuthEntry(identity, entry);

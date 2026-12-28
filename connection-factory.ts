@@ -13,11 +13,16 @@ import type { TokenSnapshot } from "./mcp-auth.ts";
 import {
   type CachedPriorDiscovery,
   type ServerDefinition,
-  type ServerEntry,
   type McpTraceSettings,
   validateServerProtocolConfig,
 } from "./types.ts";
+import type { McpTransportFactoryHooks } from "./connection-contracts.ts";
+export type {
+  McpStdioTransportFactoryInput,
+  McpTransportFactoryHooks,
+} from "./connection-contracts.ts";
 import {
+  assertNoMissingEnvVars,
   hasServerUrl,
   normalizeRequestTimeoutMs,
   resolveConfigPath,
@@ -80,25 +85,6 @@ async function waitForStdioCallbackPort(waiters: Set<() => void>, signal?: Abort
   } finally {
     listener?.[Symbol.dispose]();
   }
-}
-
-export interface McpStdioTransportFactoryInput {
-  readonly serverName: string;
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly cwd: string;
-  readonly env: Record<string, string>;
-  readonly envOverrides?: Record<string, string>;
-  readonly definition: ServerEntry;
-  readonly signal?: AbortSignal;
-  readonly onStderr?: (chunk: string) => void;
-}
-
-export interface McpTransportFactoryHooks {
-  readonly fetch?: typeof globalThis.fetch;
-  readonly createStdioTransport?: (
-    input: McpStdioTransportFactoryInput,
-  ) => Promise<Transport> | Transport;
 }
 
 export class ConnectionFactory {
@@ -190,13 +176,14 @@ export class ConnectionFactory {
     };
   }
 
-  private trace(definition: ServerDefinition): McpTraceObserver | undefined {
-    if (!isMcpTraceEnabled(definition, this.traceSettings)) {
-      return undefined;
-    }
-    this.traceWriter ??= createMcpTraceWriter(this.defaultCwd, this.traceSettings ?? {});
-    const writer = this.traceWriter;
-    return { record: (event) => writer.write(event) };
+  private trace(definition: ServerDefinition): McpTraceObserver {
+    return {
+      isEnabled: () => isMcpTraceEnabled(definition, this.traceSettings),
+      record: (event) => {
+        this.traceWriter ??= createMcpTraceWriter(this.defaultCwd, this.traceSettings ?? {});
+        this.traceWriter.write(event);
+      },
+    };
   }
 
   private async withStdioCallbackPortGate<T>(
@@ -318,7 +305,7 @@ type ConnectionOptions = {
 type SetupOptions = ConnectionOptions & {
   factory: ConnectionFactory;
   runtime: typeof ConnectionRuntime;
-  trace: McpTraceObserver | undefined;
+  trace: McpTraceObserver;
   stdioSecrets: ConnectionSecrets | undefined;
 };
 
@@ -375,6 +362,7 @@ class ConnectionSetup {
     } else if (hasServerUrl(definition)) {
       transport = await this.createHttp();
     } else {
+      assertNoMissingEnvVars(definition.socket ?? "", "socket");
       transport = new runtime.UnixSocketClientTransport(resolveConfigPath(definition.socket) ?? "");
     }
     if (!hasServerUrl(definition)) {
@@ -414,9 +402,12 @@ class ConnectionSetup {
 
   private traceTransport(transport: Transport): Transport {
     const { trace, definition, name } = this.options;
-    return trace
-      ? wrapTransportWithMcpTrace(transport, name, traceTransportKind(definition, transport), trace)
-      : transport;
+    return wrapTransportWithMcpTrace(
+      transport,
+      name,
+      traceTransportKind(definition, transport),
+      trace,
+    );
   }
 
   private async replaceClient(): Promise<Transport> {
@@ -477,6 +468,9 @@ class ConnectionSetup {
       for (;;) {
         const result = await this.tryConnect(transport);
         if (result.kind === "connected") {
+          if (result.connection.status === "closed") {
+            throw new Error(`MCP connection for ${this.options.name} was closed while connecting`);
+          }
           return result.connection;
         }
         transport = result.transport;
@@ -546,6 +540,8 @@ class ConnectionSetup {
       lastUsedAt: Date.now(),
       status,
       oauthProvider: this.oauthProvider,
+      cancelBackgroundOperations: () => this.client.abortBackground(),
+      backgroundSignal: this.client.backgroundSignal,
       ...(isStdio ? { getStderrTail: () => this.stderr.getTail() } : {}),
     };
     if (isStdio) {
@@ -569,7 +565,9 @@ class ConnectionSetup {
     // Track closure during discovery, for this client's connection only.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: native Client exposes a callback, not EventTarget.
     this.client.onclose = () => {
-      factory.callbacks.recordStderrTail(name, this.stderr.getTail());
+      if (connection.status !== "closed" && factory.lifecycle.getConnection(name) === connection) {
+        factory.callbacks.recordStderrTail(name, this.stderr.getTail());
+      }
       connection.status = "closed";
       factory.lifecycle.notifyTransportClosed(name, connection);
     };

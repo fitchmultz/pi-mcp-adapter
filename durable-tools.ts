@@ -1,9 +1,15 @@
 import { hash } from "node:crypto";
 import { isServerDisabled } from "./config-protocol.ts";
-import type { ServerEntry, ToolPrefix } from "./config-types.ts";
-import { durableTextResult } from "./durable-pools.ts";
+import type { McpConfig, ServerEntry, ToolPrefix } from "./config-types.ts";
+import {
+  durableTextResult,
+  ensurePrivateOutputDirectory,
+  toDurableContentBlocks,
+  toStrictJsonValue,
+} from "./durable-pools.ts";
 import {
   buildDurableMcpPromptSection,
+  formatDurableAuthRequiredMessage,
   formatDurableNamespaceDescription,
   type DurablePromptSnapshot,
 } from "./durable-prompt.ts";
@@ -11,6 +17,7 @@ import type {
   DurableContext,
   DurableExecutionEnv,
   DurableExtension,
+  DurableJsonValue,
   DurableMcpAdapterOptions,
   DurableToolExecutionApi,
   DurableToolExecutionResult,
@@ -18,16 +25,29 @@ import type {
   DurableToolRegistration,
 } from "./durable-types.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
+import {
+  guardMcpOutput,
+  guardedMcpDetails,
+  resolveMcpOutputGuardOptions,
+} from "./mcp-output-guard.ts";
+import { isDurableToolSchemaDeclarable, normalizeDurableInputSchema } from "./durable-schema.ts";
+export { isDurableToolSchemaDeclarable, normalizeDurableInputSchema } from "./durable-schema.ts";
 import { normalizeSearchText, paginate } from "./search-ranking.ts";
 import {
-  disambiguateToolName,
   getToolNameCandidates,
   isServerToolAllowed,
-  MAX_PROVIDER_TOOL_NAME_LENGTH,
   matchesToolPattern,
   resolveToolExposure,
   resolveToolPrefix,
 } from "./tool-names.ts";
+import {
+  ambiguousToolResult,
+  collectGatewayToolMatches,
+  namedServerTools,
+  resolveGatewayToolMatches,
+  type DurableGatewayToolMatch,
+  type DurableNamedServerTools,
+} from "./durable-tool-matching.ts";
 import type { McpResource, McpResourceTemplate, McpStatusSnapshot, McpTool } from "./types.ts";
 
 export {
@@ -47,6 +67,8 @@ export interface DurableToolCallTarget {
   readonly api: DurableToolExecutionApi;
   readonly context: DurableContext;
   readonly hasOutputSchema: boolean;
+  readonly resolveOutputSchema?: true;
+  readonly preserveStructuredContent?: true;
 }
 
 export interface DurableGatewayTarget {
@@ -57,6 +79,8 @@ export interface DurableGatewayTarget {
 
 export interface DurableResourceListTarget {
   readonly server?: string;
+  readonly limit: number;
+  readonly offset: number;
   readonly api: DurableToolExecutionApi;
   readonly context: DurableContext;
 }
@@ -107,13 +131,18 @@ export interface DurableToolRuntimeHost {
   ) => Promise<DurableToolExecutionResult>;
 }
 
+export interface DurableScopedStatus {
+  readonly snapshot: McpStatusSnapshot;
+  readonly errors: ReadonlyMap<string, string>;
+}
+
 export interface DurableGatewayHost {
   readonly globalToolPrefix: ToolPrefix | undefined;
   readonly getScopedStatus: (
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
-  ) => Promise<McpStatusSnapshot>;
+  ) => Promise<DurableScopedStatus>;
   readonly getScopedCatalogViews: (
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
@@ -135,6 +164,8 @@ export interface DurableGatewayHost {
     context: DurableContext,
     signal: AbortSignal | undefined,
     templatesOnly: boolean,
+    limit: number,
+    offset: number,
   ) => Promise<DurableToolExecutionResult>;
   readonly readResource: (
     server: string,
@@ -148,6 +179,8 @@ export interface DurableGatewayHost {
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
+    limit: number,
+    offset: number,
   ) => Promise<DurableToolExecutionResult>;
   readonly getPrompt: (
     server: string,
@@ -176,6 +209,7 @@ export interface DurableGatewayHost {
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
+    waitForCallback?: boolean,
   ) => Promise<DurableToolExecutionResult>;
 }
 
@@ -237,10 +271,19 @@ const GATEWAY_PARAMETERS: Record<string, unknown> = {
   additionalProperties: false,
 };
 
+const GATEWAY_STRUCTURED_OUTPUT_SCHEMA: Record<string, unknown> = {};
+const GATEWAY_STRUCTURED_DETAIL_KEYS = new Set(
+  "offset limit total count hasMore nextOffset outputGuard savedResult resultRef resultWriteError payloadFiles".split(
+    " ",
+  ),
+);
+
 const LIST_RESOURCES_PARAMETERS: Record<string, unknown> = {
   type: "object",
   properties: {
     server: { type: "string", description: "Optional MCP server name to filter resources." },
+    limit: { type: "number", description: "Maximum items per page." },
+    offset: { type: "number", description: "Zero-based pagination offset." },
   },
   additionalProperties: false,
 };
@@ -301,28 +344,65 @@ export function resolveDurableAliases(
   return (name) => aliases.get(name) ?? name;
 }
 
-export function normalizeDurableInputSchema(schema: unknown): Record<string, unknown> {
-  const record = Array.isArray(schema) ? {} : (asObjectRecord(schema) ?? {});
-  return { properties: {}, ...record, type: record.type ?? "object" };
+export function resolveDurableToolOutputSchema(
+  tool: Pick<McpTool, "outputSchema"> | undefined,
+): Record<string, unknown> | undefined {
+  const record = asObjectRecord(tool?.outputSchema);
+  return record !== undefined && !Array.isArray(record) ? { ...record } : undefined;
 }
 
-export function isDurableToolSchemaDeclarable(schema: unknown): boolean {
-  if (Array.isArray(schema)) {
-    return schema.every(isDurableToolSchemaDeclarable);
+export function withResolvedOutputSchema(
+  target: DurableToolCallTarget,
+  tools: readonly McpTool[] | undefined,
+): DurableToolCallTarget {
+  if (target.resolveOutputSchema !== true) {
+    return target;
   }
-  return Object.entries(asObjectRecord(schema) ?? {}).every(([key, value]) => {
-    if (["enum", "const", "examples", "default"].includes(key)) {
-      return true;
-    }
-    const properties =
-      key === "properties" && !Array.isArray(value) ? asObjectRecord(value) : undefined;
-    return properties
-      ? Object.entries(properties).every(
-          ([name, property]) =>
-            /^[a-zA-Z0-9_.-]{1,64}$/.test(name) && isDurableToolSchemaDeclarable(property),
-        )
-      : isDurableToolSchemaDeclarable(value);
-  });
+  const tool = tools?.find((candidate) => candidate.name === target.toolName);
+  return {
+    ...target,
+    hasOutputSchema: resolveDurableToolOutputSchema(tool) !== undefined,
+  };
+}
+
+export function unavailableDurableListingServer(server: string): DurableToolExecutionResult {
+  return durableTextResult(
+    `Server "${server}" is not available.`,
+    { error: "server_unavailable", server },
+    true,
+  );
+}
+
+export async function guardDurableListingResult(
+  result: DurableToolExecutionResult,
+  settings: McpConfig["settings"],
+  outputDirectory: string,
+): Promise<DurableToolExecutionResult> {
+  if (result.isError === true) {
+    return result;
+  }
+  const outputDir = ensurePrivateOutputDirectory(outputDirectory);
+  const guarded = await guardMcpOutput(
+    result.output ?? [],
+    resolveMcpOutputGuardOptions(settings, outputDir),
+  );
+  const details = asObjectRecord(result.details) ?? {};
+  return {
+    ...result,
+    output: toDurableContentBlocks(guarded.content),
+    details: toStrictJsonValue({
+      ...details,
+      ...guardedMcpDetails(guarded),
+    }),
+  };
+}
+
+function pageLimit(args: Record<string, unknown>): number {
+  return typeof args.limit === "number" ? args.limit : 12;
+}
+
+function pageOffset(args: Record<string, unknown>): number {
+  return typeof args.offset === "number" ? args.offset : 0;
 }
 
 function scoreToolMatch(
@@ -383,6 +463,7 @@ function searchCatalogViews(options: {
   ranked.sort((a, b) =>
     b.score !== a.score ? b.score - a.score : a.tool.name.localeCompare(b.tool.name),
   );
+  const safeOffset = Number.isFinite(offset) ? Math.max(0, Math.trunc(offset)) : 0;
   const page = paginate(ranked, offset, limit);
   const body = page.items
     .map(({ server, tool }) =>
@@ -400,58 +481,42 @@ function searchCatalogViews(options: {
         : `- ${server}/${tool.name}${tool.description !== undefined ? ` - ${tool.description}` : ""}`,
     )
     .join("\n");
-  return durableTextResult(
-    page.total === 0 ? `No tools matching "${query}".` : `Found ${page.total} tools:\n${body}`,
-    {
-      mode: "search",
-      query,
-      count: page.total,
-      hasMore: page.hasMore,
-      nextOffset: page.nextOffset,
-      matches: page.items.map((m) => ({ server: m.server, tool: m.tool.name, score: m.score })),
-    },
-  );
+  let text: string;
+  if (page.total === 0) {
+    text = `No tools matching "${query}".`;
+  } else if (page.items.length === 0) {
+    text = `Offset ${safeOffset} is past the end of ${page.total} matching tools. Restart with offset 0.`;
+  } else {
+    const start = safeOffset + 1;
+    const end = safeOffset + page.items.length;
+    const next = page.hasMore && page.nextOffset !== null ? `; next offset ${page.nextOffset}` : "";
+    text = `Found ${page.total} tools (showing ${start}-${end} of ${page.total}${next}):\n${body}`;
+  }
+  return durableTextResult(text, {
+    mode: "search",
+    query,
+    count: page.total,
+    hasMore: page.hasMore,
+    nextOffset: page.nextOffset,
+    matches: page.items.map((m) => ({ server: m.server, tool: m.tool.name, score: m.score })),
+  });
 }
 
-function describeCatalogTool(
-  views: readonly DurableServerCatalogView[],
-  globalToolPrefix: ToolPrefix | undefined,
-  toolName: string,
-  serverFilter: string | undefined,
-): DurableToolExecutionResult {
-  for (const view of views) {
-    if (serverFilter !== undefined && serverFilter !== "" && view.serverName !== serverFilter) {
-      continue;
-    }
-    const prefix = resolveToolPrefix(view.definition, view.globalToolPrefix ?? globalToolPrefix);
-    const match = view.tools.find(
-      (tool) =>
-        isServerToolAllowed(tool.name, view.serverName, prefix, view.definition) &&
-        (tool.name === toolName ||
-          `${view.namespaceName}__${tool.name}` === toolName ||
-          `mcp__${view.serverName}__${tool.name}` === toolName),
-    );
-    if (match) {
-      const descriptor = {
-        server: view.serverName,
-        namespace: view.namespaceName,
-        name: match.name,
-        description: match.description ?? "",
-        inputSchema: normalizeDurableInputSchema(match.inputSchema),
-        ...(match.outputSchema !== undefined ? { outputSchema: match.outputSchema } : {}),
-        ...(view.instructions !== undefined ? { serverInstructions: view.instructions } : {}),
-      };
-      return durableTextResult(JSON.stringify(descriptor, null, 2), {
-        mode: "describe",
-        ...descriptor,
-      });
-    }
-  }
-  return durableTextResult(
-    `Tool "${toolName}" not found.`,
-    { mode: "describe", error: "tool_not_found", tool: toolName },
-    true,
-  );
+function describeCatalogMatch(match: DurableGatewayToolMatch): DurableToolExecutionResult {
+  const { view, tool } = match;
+  const descriptor = {
+    server: view.serverName,
+    namespace: view.namespaceName,
+    name: tool.name,
+    description: tool.description ?? "",
+    inputSchema: normalizeDurableInputSchema(tool.inputSchema),
+    ...(tool.outputSchema !== undefined ? { outputSchema: tool.outputSchema } : {}),
+    ...(view.instructions !== undefined ? { serverInstructions: view.instructions } : {}),
+  };
+  return durableTextResult(JSON.stringify(descriptor, null, 2), {
+    mode: "describe",
+    ...descriptor,
+  });
 }
 
 function trimArg(args: Record<string, unknown>, key: string): string {
@@ -476,37 +541,39 @@ async function handleGatewayCall(
   let serverName = trimArg(target.args, "server");
   let resolvedToolName = toolName;
   if (serverName === "") {
-    let views = await host.getScopedCatalogViews(target.api.env, target.context, signal);
-    if (views.some((view) => view.connected !== true && view.tools.length === 0)) {
-      await host.ensureToolsDiscovered(undefined, target.api.env, target.context, signal);
-      views = await host.getScopedCatalogViews(target.api.env, target.context, signal);
-    }
-    const matches: Array<{ readonly serverName: string; readonly toolName: string }> = [];
-    for (const view of views) {
-      const prefix = resolveToolPrefix(
-        view.definition,
-        view.globalToolPrefix ?? host.globalToolPrefix,
-      );
-      const found = view.tools.find(
-        (t) =>
-          isServerToolAllowed(t.name, view.serverName, prefix, view.definition) &&
-          (t.name === toolName || `${view.namespaceName}__${t.name}` === toolName),
-      );
-      if (found) {
-        matches.push({ serverName: view.serverName, toolName: found.name });
-      }
-    }
+    const matches = await resolveGatewayToolMatches(host, target, signal, toolName);
     if (matches.length > 1) {
-      const servers = matches.map((m) => m.serverName);
-      return durableTextResult(
-        `Tool "${toolName}" matches multiple servers (${servers.join(", ")}). Pass "server" explicitly.`,
-        { error: "ambiguous_tool", tool: toolName, servers },
-        true,
-      );
+      return ambiguousToolResult(toolName, matches);
     }
-    if (matches[0] !== undefined) {
-      serverName = matches[0].serverName;
-      resolvedToolName = matches[0].toolName;
+    const match = matches[0];
+    if (match !== undefined) {
+      serverName = match.view.serverName;
+      resolvedToolName = match.tool.name;
+    }
+  } else {
+    const connected = await host.connectServer(
+      serverName,
+      target.api.env,
+      target.context,
+      signal,
+      false,
+    );
+    if (connected.isError === true) {
+      return connected;
+    }
+    const views = await host.getScopedCatalogViews(target.api.env, target.context, signal);
+    const { matches } = collectGatewayToolMatches(
+      views,
+      host.globalToolPrefix,
+      toolName,
+      serverName,
+    );
+    if (matches.length > 1) {
+      return ambiguousToolResult(toolName, matches);
+    }
+    const match = matches[0];
+    if (match !== undefined) {
+      resolvedToolName = match.tool.name;
     }
   }
   if (serverName === "") {
@@ -523,6 +590,8 @@ async function handleGatewayCall(
     api: target.api,
     context: target.context,
     hasOutputSchema: false,
+    resolveOutputSchema: true,
+    preserveStructuredContent: true,
   });
 }
 
@@ -538,6 +607,10 @@ function extractAuthCompleteInput(args: Record<string, unknown>): string | undef
   return typeof rawInput === "string" && rawInput.trim() !== "" ? rawInput.trim() : undefined;
 }
 
+function extractAuthCompleteWait(args: Record<string, unknown>): boolean {
+  return asObjectRecord(args.args)?.waitForCallback === true;
+}
+
 async function dispatchGatewayReadOrAuth(
   host: DurableGatewayHost,
   action: string,
@@ -550,7 +623,15 @@ async function dispatchGatewayReadOrAuth(
     case "read-result":
       return host.readSavedResult(target.args);
     case "list-resources":
-      return host.listResources(serverOpt, target.api.env, target.context, signal, false);
+      return host.listResources(
+        serverOpt,
+        target.api.env,
+        target.context,
+        signal,
+        false,
+        pageLimit(target.args),
+        pageOffset(target.args),
+      );
     case "read-resource": {
       const uri = trimArg(target.args, "uri");
       if (server === "" || uri === "") {
@@ -563,7 +644,14 @@ async function dispatchGatewayReadOrAuth(
       return host.readResource(server, uri, target.api.env, target.context, signal);
     }
     case "list-prompts":
-      return host.listPrompts(serverOpt, target.api.env, target.context, signal);
+      return host.listPrompts(
+        serverOpt,
+        target.api.env,
+        target.context,
+        signal,
+        pageLimit(target.args),
+        pageOffset(target.args),
+      );
     case "get-prompt": {
       const prompt = trimArg(target.args, "prompt");
       if (server === "" || prompt === "") {
@@ -595,6 +683,7 @@ async function dispatchGatewayReadOrAuth(
         target.api.env,
         target.context,
         signal,
+        extractAuthCompleteWait(target.args),
       );
     default:
       return durableTextResult(
@@ -613,11 +702,29 @@ export async function dispatchDurableGatewayAction(
   const action = trimArg(target.args, "action");
   const serverOpt = optionalTrimArg(target.args, "server");
   if (action === "status") {
-    const snap = await host.getScopedStatus(target.api.env, target.context, signal);
+    const { snapshot: snap, errors } = await host.getScopedStatus(
+      target.api.env,
+      target.context,
+      signal,
+    );
     const lines = [
       `MCP: ${snap.connectedCount}/${snap.servers.length - snap.disabledCount} connected, ${snap.totalTools} tools available`,
-      ...snap.servers.map((s) => `- ${s.name}: ${s.status} (${s.toolCount} tools)`),
     ];
+    for (const server of snap.servers) {
+      let line = `- ${server.name}: ${server.status} (${server.toolCount} tools)`;
+      if (server.status === "failed" || server.status === "needs-auth") {
+        const message = errors.get(server.name);
+        if (message !== undefined) {
+          line += ` — ${message}`;
+        }
+        if (server.status === "failed") {
+          line += `; run mcp({ action: "connect", server: ${JSON.stringify(server.name)} }) to retry.`;
+        } else {
+          line += `; ${formatDurableAuthRequiredMessage(server.name)}`;
+        }
+      }
+      lines.push(line);
+    }
     return durableTextResult(lines.join("\n"), { mode: "status", ...snap });
   }
   if (action === "search") {
@@ -628,8 +735,8 @@ export async function dispatchDurableGatewayAction(
       query: trimArg(target.args, "query"),
       serverFilter: serverOpt,
       includeSchemas: target.args.includeSchemas === true,
-      limit: typeof target.args.limit === "number" ? target.args.limit : 12,
-      offset: typeof target.args.offset === "number" ? target.args.offset : 0,
+      limit: pageLimit(target.args),
+      offset: pageOffset(target.args),
     });
   }
   if (action === "describe") {
@@ -637,17 +744,30 @@ export async function dispatchDurableGatewayAction(
     if (toolName === "") {
       return durableTextResult('describe requires "tool".', { error: "missing_tool" }, true);
     }
+    let matches: readonly DurableGatewayToolMatch[];
     if (serverOpt !== undefined) {
       await host.ensureToolsDiscovered(serverOpt, target.api.env, target.context, signal);
+      const views = await host.getScopedCatalogViews(target.api.env, target.context, signal);
+      matches = collectGatewayToolMatches(
+        views,
+        host.globalToolPrefix,
+        toolName,
+        serverOpt,
+      ).matches;
+    } else {
+      matches = await resolveGatewayToolMatches(host, target, signal, toolName);
     }
-    let views = await host.getScopedCatalogViews(target.api.env, target.context, signal);
-    let described = describeCatalogTool(views, host.globalToolPrefix, toolName, serverOpt);
-    if (described.isError === true && serverOpt === undefined) {
-      await host.ensureToolsDiscovered(undefined, target.api.env, target.context, signal);
-      views = await host.getScopedCatalogViews(target.api.env, target.context, signal);
-      described = describeCatalogTool(views, host.globalToolPrefix, toolName, undefined);
+    if (matches.length > 1) {
+      return ambiguousToolResult(toolName, matches);
     }
-    return described;
+    const match = matches[0];
+    return match === undefined
+      ? durableTextResult(
+          `Tool "${toolName}" not found.`,
+          { mode: "describe", error: "tool_not_found", tool: toolName },
+          true,
+        )
+      : describeCatalogMatch(match);
   }
   return action === "call"
     ? handleGatewayCall(host, target, signal)
@@ -725,42 +845,13 @@ function exposureFields(
   return markDirectForRoam ? { direct: true } : {};
 }
 
-function reserveToolName(view: DurableServerCatalogView, raw: string, used: Set<string>): string {
-  const candidate = `${view.namespaceName}__${raw.replace(/[^A-Za-z0-9_]/g, "_")}`;
-  let name = candidate;
-  if (candidate.length > MAX_PROVIDER_TOOL_NAME_LENGTH || used.has(candidate)) {
-    const identity = `${view.alias}\0${raw}`;
-    name = disambiguateToolName(candidate, identity);
-    let salt = 0;
-    while (used.has(name)) {
-      name = disambiguateToolName(candidate, `${identity}\0${salt}`);
-      salt += 1;
-    }
-  }
-  used.add(name);
-  return name;
-}
-
 function buildServerTools(
   host: DurableToolRuntimeHost,
-  view: DurableServerCatalogView,
+  { view, tools: namedTools }: DurableNamedServerTools,
   namespace: DurableToolNamespace,
-  takenNames: Set<string>,
 ): DurableToolRegistration[] {
-  const prefix = resolveToolPrefix(view.definition, view.globalToolPrefix ?? host.globalToolPrefix);
   const tools: DurableToolRegistration[] = [];
-  for (const tool of view.tools.toSorted((a, b) => {
-    if (a.name === b.name) {
-      return 0;
-    }
-    return a.name < b.name ? -1 : 1;
-  })) {
-    if (
-      tool.name === "" ||
-      !isServerToolAllowed(tool.name, view.serverName, prefix, view.definition)
-    ) {
-      continue;
-    }
+  for (const { tool, registeredName } of namedTools) {
     const parameters = normalizeDurableInputSchema(tool.inputSchema);
     const declarable = isDurableToolSchemaDeclarable(parameters);
     const exposure = resolveDurableExposure({
@@ -774,12 +865,7 @@ function buildServerTools(
     if (exposure === "hidden") {
       continue;
     }
-    const registeredName = reserveToolName(view, tool.name, takenNames);
-    const outputSchemaRecord = asObjectRecord(tool.outputSchema);
-    const structuredOutputSchema =
-      outputSchemaRecord && !Array.isArray(outputSchemaRecord)
-        ? { ...outputSchemaRecord }
-        : undefined;
+    const structuredOutputSchema = resolveDurableToolOutputSchema(tool);
     const description =
       typeof tool.description === "string" && tool.description.trim() !== ""
         ? tool.description.trim()
@@ -820,17 +906,50 @@ function prepareGatewayArgs(args: unknown): unknown {
   return record;
 }
 
+function gatewayStructuredFallback(result: DurableToolExecutionResult): DurableJsonValue {
+  const output = result.output ?? [];
+  let fallback: DurableJsonValue = "";
+  if (output.length > 1) {
+    fallback = toStrictJsonValue(output);
+  } else if (output[0] !== undefined) {
+    fallback = output[0].type === "text" ? output[0].text : toStrictJsonValue(output[0]);
+  }
+  const details = asObjectRecord(result.details);
+  const metadata: Record<string, DurableJsonValue> = {};
+  for (const key of GATEWAY_STRUCTURED_DETAIL_KEYS) {
+    const value = details?.[key];
+    if (value !== undefined) {
+      metadata[key] = toStrictJsonValue(value);
+    }
+  }
+  if (Object.keys(metadata).length === 0) {
+    return fallback;
+  }
+  return {
+    ...(typeof fallback === "string" ? { text: fallback } : { output: fallback }),
+    ...metadata,
+  };
+}
+
+function finalizeGatewayResult(result: DurableToolExecutionResult): DurableToolExecutionResult {
+  if (result.isError === true || result.structuredOutput !== undefined) {
+    return result;
+  }
+  return { ...result, structuredOutput: gatewayStructuredFallback(result) };
+}
+
 function buildGatewayTool(host: DurableToolRuntimeHost): DurableToolRegistration {
   return {
     name: "mcp",
     description:
       "Inspect, search, describe, connect, authenticate, and call configured MCP servers, resources, prompts, and saved results.",
     parameters: GATEWAY_PARAMETERS,
+    structuredOutputSchema: GATEWAY_STRUCTURED_OUTPUT_SCHEMA,
     replay: "unsafe",
     ...(host.markDirectForRoam ? { direct: true as const } : {}),
     prepareArguments: prepareGatewayArgs,
-    execute: (args, api, context) =>
-      host.executeGateway({ args: asArgsRecord(args), api, context }),
+    execute: async (args, api, context) =>
+      finalizeGatewayResult(await host.executeGateway({ args: asArgsRecord(args), api, context })),
   };
 }
 
@@ -843,9 +962,12 @@ function buildResourceTools(host: DurableToolRuntimeHost): DurableToolRegistrati
       replay: "safe",
       deferred: true,
       execute: (args, api, context) => {
-        const server = optionalTrimArg(asArgsRecord(args), "server");
+        const record = asArgsRecord(args);
+        const server = optionalTrimArg(record, "server");
         return host.executeListResources({
           ...(server !== undefined ? { server } : {}),
+          limit: pageLimit(record),
+          offset: pageOffset(record),
           api,
           context,
         });
@@ -858,9 +980,12 @@ function buildResourceTools(host: DurableToolRuntimeHost): DurableToolRegistrati
       replay: "safe",
       deferred: true,
       execute: (args, api, context) => {
-        const server = optionalTrimArg(asArgsRecord(args), "server");
+        const record = asArgsRecord(args);
+        const server = optionalTrimArg(record, "server");
         return host.executeListResourceTemplates({
           ...(server !== undefined ? { server } : {}),
+          limit: pageLimit(record),
+          offset: pageOffset(record),
           api,
           context,
         });
@@ -886,28 +1011,20 @@ function buildResourceTools(host: DurableToolRuntimeHost): DurableToolRegistrati
 }
 
 export function buildDurableExtension(host: DurableToolRuntimeHost): DurableExtension {
-  const views = [...host.getServerCatalogViews()].sort((left, right) =>
-    left.serverName.localeCompare(right.serverName),
-  );
+  const views = host.getServerCatalogViews();
   const namespaces: DurableToolNamespace[] = [];
   const tools: DurableToolRegistration[] = [];
-  const takenNames = new Set<string>();
 
   if (host.includeGatewayTool) {
-    const gateway = buildGatewayTool(host);
-    takenNames.add(gateway.name);
-    tools.push(gateway);
+    tools.push(buildGatewayTool(host));
   }
   if (host.includeResourceTools && views.some((view) => view.exposesResources)) {
-    for (const resourceTool of buildResourceTools(host)) {
-      takenNames.add(resourceTool.name);
-      tools.push(resourceTool);
-    }
+    tools.push(...buildResourceTools(host));
   }
-  for (const view of views) {
-    const namespace = buildNamespaceObject(view);
+  for (const server of namedServerTools(views, host.globalToolPrefix)) {
+    const namespace = buildNamespaceObject(server.view);
     namespaces.push(namespace);
-    tools.push(...buildServerTools(host, view, namespace, takenNames));
+    tools.push(...buildServerTools(host, server, namespace));
   }
   return {
     name: host.extensionName,

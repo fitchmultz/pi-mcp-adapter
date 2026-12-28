@@ -52,7 +52,7 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          files="$(git diff --name-only "$BASE_SHA" HEAD)"
+          files="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"
           if [[ -z "$files" ]]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0

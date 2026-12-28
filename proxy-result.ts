@@ -2,11 +2,11 @@ import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/p
 import {
   formatToolName,
   resolveToolPrefix,
-  type ContentBlock,
   type ServerEntry,
   type ToolMetadata,
   type ToolPrefix,
 } from "./types.ts";
+import type { ContentBlock } from "./host-types.ts";
 import { sanitizeTerminalText } from "./utils.ts";
 
 export interface ProxyToolResult extends AgentToolResult<Record<string, unknown>> {
@@ -31,7 +31,7 @@ export function emitProxyUpdate(
 }
 
 export function disabledResult(mode: string, serverName: string): ProxyToolResult {
-  const message = `Server "${serverName}" is disabled. Run /mcp enable ${serverName} and /reload to enable it.`;
+  const message = `Server "${serverName}" is disabled. Enable it in MCP configuration or run /mcp enable ${serverName} to enable it.`;
   return {
     content: [{ type: "text" as const, text: message }],
     details: { mode, error: "server_disabled", server: serverName, message },

@@ -1,6 +1,6 @@
 // MCP protocol content to model-visible content.
 import { isDeepStrictEqual } from "node:util";
-import type { ContentBlock } from "./types.ts";
+import type { ContentBlock } from "./host-types.ts";
 import { formatMcpPayloadFile, type McpPayloadFile } from "./mcp-output-guard.ts";
 import { classifyResourceBlob } from "./mcp-output-media.ts";
 import { asObjectRecord, isUnknownArray, roundTripsThroughJson } from "./mcp-output-values.ts";

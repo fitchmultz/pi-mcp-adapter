@@ -34,14 +34,9 @@ import {
   hasDirectToolExposure,
   parseDirectToolSelectors,
 } from "./tool-names.ts";
-import {
-  isServerDisabled,
-  startsAtBoot,
-  type McpAdapterOptions,
-  type McpConfig,
-  type ServerEntry,
-} from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
 import { isAbortError, isSessionCancellation } from "./runtime-owner.ts";
+import { isServerDisabled, startsAtBoot, type McpConfig, type ServerEntry } from "./types.ts";
 import { formatTerminalError } from "./utils.ts";
 
 const EMPTY_INSTRUCTIONS: ReadonlyMap<string, string> = new Map();

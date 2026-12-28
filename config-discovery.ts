@@ -303,46 +303,101 @@ function recordConflictSource(
   seen.set(name, entries);
 }
 
-function collectImportConflicts(
-  seen: Map<string, ConflictSource[]>,
-  importKinds: readonly ImportKind[],
+function readImportConflictLayer(
+  importKind: ImportKind,
   cache: ImportReader,
+): { source: ConflictSource; names: string[] } | undefined {
+  const imported = cache.readImport(importKind);
+  if (!imported) {
+    return undefined;
+  }
+  const names = Object.keys(extractServers(imported.value, importKind));
+  return names.length > 0 ? { source: { kind: "host", path: imported.path }, names } : undefined;
+}
+
+type ConflictRecorder = (
+  name: string,
+  source: ConflictSource,
+  winner: ConflictSource | null,
+) => void;
+
+function recordHostDiscoveryConflicts(
+  hostConfigDiscovery: HostConfigDiscovery,
+  cache: ImportReader,
+  record: ConflictRecorder,
 ): void {
-  for (const importKind of importKinds) {
-    const imported = cache.readImport(importKind);
-    if (!imported) {
+  if (hostConfigDiscovery !== "on") {
+    return;
+  }
+  for (const importKind of Object.keys(importPaths()).filter(isImportKind)) {
+    const layer = readImportConflictLayer(importKind, cache);
+    if (!layer) {
       continue;
     }
-    for (const name of Object.keys(extractServers(imported.value, importKind))) {
-      recordConflictSource(seen, name, { kind: "host", path: imported.path });
+    for (const name of layer.names) {
+      record(name, layer.source, layer.source);
     }
   }
 }
 
-function getConfigConflicts(
-  loadedSources: readonly LoadedConfigSource[],
-  imports: readonly ImportConfigSummary[],
+function recordSourceConflicts(
+  source: LoadedConfigSource["source"],
+  loaded: NonNullable<LoadedConfigSource["loaded"]>,
   cache: ImportReader,
-): McpConfigConflict[] {
+  record: ConflictRecorder,
+  winners: Map<string, ConflictSource>,
+): void {
+  const sourceConflict: ConflictSource = {
+    kind: source.shared ? "shared" : "pi",
+    path: source.readPath,
+  };
+  const seenImports = new Set<string>();
+  for (const importKind of loaded.config.imports ?? []) {
+    const layer = readImportConflictLayer(importKind, cache);
+    if (!layer) {
+      continue;
+    }
+    for (const name of layer.names) {
+      record(name, layer.source, null);
+      if (!seenImports.has(name)) {
+        seenImports.add(name);
+        winners.set(name, layer.source);
+      }
+    }
+  }
+  for (const name of Object.keys(loaded.config.mcpServers)) {
+    record(name, sourceConflict, sourceConflict);
+  }
+}
+
+function getConfigConflicts(input: {
+  loadedSources: readonly LoadedConfigSource[];
+  hostConfigDiscovery: HostConfigDiscovery;
+  effectiveServerNames: ReadonlySet<string>;
+  cache: ImportReader;
+}): McpConfigConflict[] {
+  const { loadedSources, hostConfigDiscovery, effectiveServerNames, cache } = input;
   const seen = new Map<string, ConflictSource[]>();
-  collectImportConflicts(
-    seen,
-    imports.map((entry) => entry.kind),
-    cache,
-  );
+  const winners = new Map<string, ConflictSource>();
+  const record: ConflictRecorder = (name, source, winner) => {
+    recordConflictSource(seen, name, source);
+    if (winner !== null) {
+      winners.set(name, winner);
+    }
+  };
+  recordHostDiscoveryConflicts(hostConfigDiscovery, cache, record);
   for (const { source, loaded } of loadedSources) {
     if (!loaded) {
       continue;
     }
-    collectImportConflicts(seen, loaded.config.imports ?? [], cache);
-    const kind = source.shared ? "shared" : "pi";
-    for (const name of Object.keys(loaded.config.mcpServers)) {
-      recordConflictSource(seen, name, { kind, path: source.readPath });
-    }
+    recordSourceConflicts(source, loaded, cache, record, winners);
   }
   const conflicts: McpConfigConflict[] = [];
   for (const [serverName, sources] of seen) {
-    const winner = sources.at(-1);
+    if (!effectiveServerNames.has(serverName)) {
+      continue;
+    }
+    const winner = winners.get(serverName);
     if (sources.length > 1 && winner !== undefined) {
       conflicts.push({ serverName, sources, winner });
     }
@@ -354,6 +409,8 @@ export function buildDiscoverySummary(input: {
   loadedSources: readonly LoadedConfigSource[];
   imports: readonly ImportConfigSummary[];
   hostConfigDiscovery: HostConfigDiscovery;
+  activeImportKinds: ReadonlySet<ImportKind>;
+  effectiveServerNames: ReadonlySet<string>;
   cache: ImportReader;
   cwd: string;
 }): McpDiscoverySummary {
@@ -368,7 +425,7 @@ export function buildDiscoverySummary(input: {
   })) satisfies ConfigDiscoverySource[];
   const hostConfigs = input.imports.map((entry) => ({
     ...entry,
-    active: input.hostConfigDiscovery === "on",
+    active: input.hostConfigDiscovery === "on" || input.activeImportKinds.has(entry.kind),
   }));
   const totalServerCount = sources.reduce((sum, source) => sum + source.serverCount, 0);
   const hasSharedServers = sources.some(
@@ -387,7 +444,12 @@ export function buildDiscoverySummary(input: {
     imports: [...input.imports],
     hostConfigs,
     hostConfigDiscovery: input.hostConfigDiscovery,
-    conflicts: getConfigConflicts(input.loadedSources, input.imports, input.cache),
+    conflicts: getConfigConflicts({
+      loadedSources: input.loadedSources,
+      hostConfigDiscovery: input.hostConfigDiscovery,
+      effectiveServerNames: input.effectiveServerNames,
+      cache: input.cache,
+    }),
     hasAnyConfig,
     hasAnyDetectedPaths,
     hasSharedServers,

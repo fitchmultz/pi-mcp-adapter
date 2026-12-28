@@ -1,8 +1,42 @@
 import assert from "node:assert/strict";
+import { z } from "zod";
+import {
+  LATEST_PROTOCOL_VERSION,
+  McpUiInitializeResultSchema,
+} from "@modelcontextprotocol/ext-apps";
 import { afterEach, expect, it, vi } from "vitest";
 import { closeHosts, openHost } from "./fixtures/host-runtime.ts";
 
 afterEach(closeHosts);
+
+async function openInitializedHost(options?: Parameters<typeof openHost>[0]) {
+  const host = await openHost(options);
+  host.dispatchWindow({
+    jsonrpc: "2.0",
+    id: "initialize",
+    method: "ui/initialize",
+    params: {
+      protocolVersion: LATEST_PROTOCOL_VERSION,
+      appInfo: { name: "lifecycle-test-peer", version: "1" },
+      appCapabilities: {},
+    },
+  });
+  await vi.waitFor(() =>
+    expect(
+      host.appMessages.some(
+        (message) =>
+          z
+            .object({
+              id: z.literal("initialize"),
+              result: McpUiInitializeResultSchema,
+            })
+            .safeParse(message).success,
+      ),
+    ).toBe(true),
+  );
+  host.dispatchWindow({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+  return host;
+}
 
 async function expectCompletionFallback(host: Awaited<ReturnType<typeof openHost>>) {
   await vi.waitFor(() => expect(host.closeAttempts()).toBe(1));
@@ -12,7 +46,7 @@ async function expectCompletionFallback(host: Awaited<ReturnType<typeof openHost
 }
 
 it("stops heartbeats immediately when the server replaces the session", async () => {
-  const host = await openHost();
+  const host = await openInitializedHost();
   host.clock.advance(10_000);
   await host.settleRequests();
   expect(host.requests("/proxy/ui/heartbeat").map((request) => request.status)).toEqual([200]);
@@ -42,7 +76,7 @@ it("stops heartbeats immediately when the server replaces the session", async ()
 it.each(["done", "cancel"] as const)(
   "finishes %s from the server event without waiting for the POST response",
   async (reason) => {
-    const host = await openHost({ holdCompletion: "response" });
+    const host = await openInitializedHost({ holdCompletion: "response" });
     host.clock.advance(10_000);
     await host.settleRequests();
     expect(host.requests("/proxy/ui/heartbeat").map((request) => request.status)).toEqual([200]);
@@ -71,7 +105,7 @@ it.each(["done", "cancel"] as const)(
 it.each(["done", "cancel"] as const)(
   "finishes %s through its POST after the SSE connection is interrupted",
   async (reason) => {
-    const host = await openHost();
+    const host = await openInitializedHost();
     await host.eventSource.disconnect();
     expect(host.eventSource.request.destroyed).toBe(true);
     expect(host.eventSource.closed).toBe(false);
@@ -102,7 +136,7 @@ it.each(["done", "cancel"] as const)(
 );
 
 it("keeps heartbeats while a local completion request is unconfirmed", async () => {
-  const host = await openHost({ holdCompletion: "request" });
+  const host = await openInitializedHost({ holdCompletion: "request" });
   host.element("done-btn").click();
   host.element("done-btn").click();
   host.element("cancel-btn").click();
@@ -128,7 +162,7 @@ it("keeps heartbeats while a local completion request is unconfirmed", async () 
 });
 
 it("reports a failed completion response without replaying an accepted operation", async () => {
-  const host = await openHost({ failCompletion: true, holdCompletion: "response" });
+  const host = await openInitializedHost({ failCompletion: true, holdCompletion: "response" });
   host.element("done-btn").click();
   expect(await host.eventSource.completed.promise).toEqual({ reason: "done" });
   await host.teardownStarted;
@@ -156,7 +190,7 @@ it("reports a failed completion response without replaying an accepted operation
 
 it("keeps active heartbeats and the watchdog after the SSE connection is interrupted", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-  const host = await openHost();
+  const host = await openInitializedHost();
   await host.eventSource.disconnect();
   expect(host.eventSource.request.destroyed).toBe(true);
   expect(host.element("status").textContent).toBe("Connection lost");
@@ -177,7 +211,7 @@ it("keeps active heartbeats and the watchdog after the SSE connection is interru
 
 it("renews the server watchdog while the app iframe is still loading", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-  const host = await openHost({
+  const host = await openInitializedHost({
     beforeAppLoad: async ({ clock, requests, settleRequests }) => {
       for (let index = 0; index < 7; index += 1) {
         clock.advance(10_000);
@@ -194,7 +228,7 @@ it("renews the server watchdog while the app iframe is still loading", async () 
 });
 
 it("finishes without logging when teardown is not implemented", async () => {
-  const host = await openHost();
+  const host = await openInitializedHost();
   host.handle.close("replaced");
   await host.eventSource.completed.promise;
   await host.teardownStarted;
@@ -207,7 +241,7 @@ it("finishes without logging when teardown is not implemented", async () => {
 });
 
 it("logs a rejected teardown and still finishes", async () => {
-  const host = await openHost();
+  const host = await openInitializedHost();
   host.handle.close("replaced");
   await host.eventSource.completed.promise;
   await host.teardownStarted;
@@ -222,4 +256,13 @@ it("logs a rejected teardown and still finishes", async () => {
   host.clock.advance(20_000);
   await host.settleRequests();
   expect(host.requests("/proxy/ui/heartbeat")).toHaveLength(0);
+});
+
+it("closes an app that never initialized without requesting teardown", async () => {
+  const host = await openHost();
+  host.handle.close("replaced");
+  await host.eventSource.completed.promise;
+  await expectCompletionFallback(host);
+  expect(host.teardowns).toHaveLength(0);
+  expect(host.consoleErrors).toEqual([]);
 });

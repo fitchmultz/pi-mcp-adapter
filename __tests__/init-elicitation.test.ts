@@ -184,7 +184,7 @@ describe("initializeMcp elicitation config", () => {
     }));
     vi.doMock("open", () => ({ default: open }));
     try {
-      const { openUrl } = await import("../utils.ts");
+      const { openUrl } = await import("../host-open.ts");
       const url = "https://example.com/oauth-browser";
       await openUrl(host.api, url);
       await openUrl(host.api, url, "custom-test-browser");

@@ -1,4 +1,3 @@
-import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/client";
 import type { McpExtensionState } from "./state.ts";
 import type { ProxyToolResult, ProxyToolUpdateCallback } from "./proxy-result.ts";
 import {
@@ -45,7 +44,10 @@ export async function executeResourceList(
   if (needsResourceDiscovery(state, server)) {
     const prepared = await prepareMcpConnection(state, server, signal, onUpdate);
     if (prepared.error) {
-      return prepared.error;
+      return {
+        ...prepared.error,
+        details: { ...prepared.error.details, mode: "resources" },
+      };
     }
     await refreshStaleResourceTemplates(state, server, signal);
   }
@@ -68,47 +70,14 @@ function needsResourceDiscovery(state: McpExtensionState, server: string): boole
   );
 }
 
-const METHOD_NOT_FOUND_CODE: number = ProtocolErrorCode.MethodNotFound;
-
-function isMethodNotFoundError(error: unknown): boolean {
-  return error instanceof ProtocolError && error.code === METHOD_NOT_FOUND_CODE;
-}
-
 async function refreshStaleResourceTemplates(
   state: McpExtensionState,
   server: string,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  const connection = state.manager.getConnection(server);
-  if (connection?.status !== "connected" || connection.resourceTemplatesStale !== true) {
-    return;
-  }
-  const refresh = {
-    serverName: server,
-    connection,
-    generation: connection.resourceTemplatesGeneration ?? 0,
-  };
   const ownedSignal = combineAbortSignals(state.owner.signal, signal);
-  const options = state.manager.getRequestOptions(server, ownedSignal);
-  try {
-    const result = await connection.client.listResourceTemplates(undefined, {
-      ...options,
-      cacheMode: "refresh",
-    });
-    state.manager.commitRefreshedResourceTemplates({
-      ...refresh,
-      templates: result.resourceTemplates,
-    });
-  } catch (error) {
-    if (ownedSignal?.aborted === true) {
-      throwIfAborted(ownedSignal);
-    }
-    // Keep resourceTemplatesStale=true on transient errors so the next list retries;
-    // on MethodNotFound clear any previously advertised templates and update the cache.
-    if (isMethodNotFoundError(error)) {
-      state.manager.commitRefreshedResourceTemplates({ ...refresh, templates: [] });
-    }
-  }
+  await state.manager.refreshStaleResourceCatalogs(server, ownedSignal);
+  throwIfAborted(ownedSignal);
 }
 
 function unavailableResourceList(server: string, configured: boolean): ProxyToolResult {

@@ -32,6 +32,52 @@ export interface PanelNoticesResult {
   readonly sharedConfigHintShown: boolean;
 }
 
+export interface UnavailableServerTarget {
+  readonly kind: "blocked" | "invalid";
+  readonly level: "warning" | "error";
+  readonly message: string;
+}
+
+/**
+ * Explain why a configured server name is absent from effective config: blocked project config
+ * or a rejected config entry should never be reported as a plain typo or unknown name.
+ */
+export function findUnavailableServerTarget(input: {
+  state: McpExtensionState;
+  ctx: ExtensionContext;
+  targetServer: string;
+  snapshot?: ReturnType<typeof inspectMcpConfigSnapshot> | undefined;
+}): UnavailableServerTarget | undefined {
+  const { state, ctx, targetServer } = input;
+  const snapshot =
+    input.snapshot ??
+    (state.programmaticConfig === true
+      ? undefined
+      : inspectMcpConfigSnapshot(state.configPath, ctx.cwd, {
+          includeProject: ctx.isProjectTrusted(),
+          ...(state.includeNativePi === false ? { includeNativePi: false } : {}),
+        }));
+  const blocked = snapshot?.blockedServers.find((entry) => entry.name === targetServer);
+  if (blocked !== undefined) {
+    return {
+      kind: "blocked",
+      level: "warning",
+      message: `Server "${targetServer}" is blocked in ${sanitizeTerminalText(blocked.sourcePath)}: ${sanitizeTerminalText(blocked.reason)}`,
+    };
+  }
+  const invalid = [...(snapshot?.errors ?? []), ...(state.configErrors ?? [])].find(
+    (error) => error.serverName === targetServer,
+  );
+  if (invalid !== undefined) {
+    return {
+      kind: "invalid",
+      level: "error",
+      message: `Server "${targetServer}" was rejected by config validation: ${sanitizeTerminalText(invalid.message)}`,
+    };
+  }
+  return undefined;
+}
+
 function formatSharedConfigNotice(
   discovery: McpDiscoverySummary | undefined,
   sharedConfigHintShownBefore: boolean,
@@ -53,7 +99,7 @@ function formatConfigErrorNotices(errors: readonly McpConfigValidationError[]): 
   const lines = errors.slice(0, 3).map((err) => {
     const scope = [err.serverName, err.field].filter(Boolean).join(".");
     const loc = scope.length > 0 ? `${err.filePath} (${scope})` : err.filePath;
-    return `Config ${err.severity}: ${sanitizeTerminalText(loc)} — ${sanitizeTerminalText(err.message)}`;
+    return `Config ${err.severity}: ${sanitizeTerminalText(err.message)} — ${sanitizeTerminalText(loc)}`;
   });
   if (errors.length > 3) {
     lines.push(`… +${errors.length - 3} more config issues (run /mcp doctor)`);
@@ -102,12 +148,13 @@ export function buildPanelNotices(
   );
   const onboardingState = loadOnboardingState();
   const sharedLines = formatSharedConfigNotice(discovery, onboardingState.sharedConfigHintShown);
-  const noticeLines = [...sharedLines, ...formatConfigErrorNotices(errors)];
+  const noticeLines = formatConfigErrorNotices(errors);
   if (blocked.length > 0) {
     noticeLines.push(
       `Blocked (untrusted project): ${blocked.map((entry) => sanitizeTerminalText(entry.name)).join(", ")}`,
     );
   }
+  noticeLines.push(...sharedLines);
   return { noticeLines, sharedConfigHintShown: sharedLines.length > 0 };
 }
 
@@ -179,16 +226,18 @@ function serverStatusLine(state: McpExtensionState, name: string): string {
   const resourceCount = metadata?.filter((tool) => tool.resourceUri !== undefined).length ?? 0;
   const skillCount = state.skillMetadata?.get(name)?.length ?? 0;
   const { status, statusIcon, failed } = statusLabel(state, name);
-  const toolSuffix = failed
-    ? ""
-    : formatStatusToolSuffix({
-        hasMetadata: metadata !== undefined,
-        toolCount,
-        resourceCount,
-        skillCount,
-        status,
-      });
-  return `${statusIcon} ${name}: ${status}${toolSuffix}${schemaDemotionSuffix(state, name)}`;
+  const authHint = status === "needs auth" ? ` (run /mcp-auth ${name})` : "";
+  const toolSuffix =
+    failed || status === "needs auth"
+      ? ""
+      : formatStatusToolSuffix({
+          hasMetadata: metadata !== undefined,
+          toolCount,
+          resourceCount,
+          skillCount,
+          status,
+        });
+  return `${statusIcon} ${name}: ${status}${authHint}${toolSuffix}${schemaDemotionSuffix(state, name)}`;
 }
 
 function blockedStatusEntries(state: McpExtensionState, ctx: ExtensionContext) {
@@ -224,7 +273,13 @@ export async function showStatus(state: McpExtensionState, ctx: ExtensionContext
 
   if (Object.keys(state.config.mcpServers).length === 0 && blocked.length === 0) {
     lines.push("No MCP servers configured");
-    lines.push("Run /mcp setup to adopt imports or scaffold a starter .mcp.json");
+    if (state.programmaticConfig === true) {
+      lines.push("MCP config is supplied in memory by createMcpAdapter().");
+    } else if (!ctx.isProjectTrusted()) {
+      lines.push("Trust this project to configure project MCP servers.");
+    } else {
+      lines.push("Run /mcp setup to adopt imports or scaffold a starter .mcp.json");
+    }
   }
 
   const configErrors = state.configErrors ?? [];
@@ -312,6 +367,11 @@ function validateToolsServerTarget(
   }
   const entry = state.config.mcpServers[targetServer];
   if (!entry) {
+    const unavailable = findUnavailableServerTarget({ state, ctx, targetServer });
+    if (unavailable !== undefined) {
+      ctx.ui.notify(unavailable.message, unavailable.level);
+      return false;
+    }
     ctx.ui.notify(`Server "${targetServer}" not found in config`, "error");
     return false;
   }
@@ -366,11 +426,7 @@ export async function showTools(
   const serverEntries = collectDiscoveredServerTools(state, targetServer);
   const totalTools = serverEntries.reduce((sum, entry) => sum + entry.tools.length, 0);
   if (totalTools === 0) {
-    const emptyMsg =
-      targetServer !== undefined && targetServer.length > 0
-        ? `No MCP tools discovered for "${targetServer}". Connect with mcp({ action: "connect", server: "${targetServer}" }).`
-        : 'No MCP tools discovered. Connect a server with mcp({ action: "connect" }).';
-    ctx.ui.notify(emptyMsg, "info");
+    notifyEmptyTools(state, ctx, targetServer);
     return;
   }
 
@@ -390,4 +446,49 @@ export async function showTools(
   );
 
   ctx.ui.notify(lines.join("\n"), "info");
+}
+
+function notifyEmptyTools(
+  state: McpExtensionState,
+  ctx: ExtensionContext,
+  targetServer: string | undefined,
+): void {
+  if (targetServer !== undefined && targetServer.length > 0) {
+    if (state.manager.getConnection(targetServer)?.status === "needs-auth") {
+      ctx.ui.notify(
+        `Server "${targetServer}" requires authentication. Run /mcp-auth ${targetServer}.`,
+        "warning",
+      );
+      return;
+    }
+    if (state.toolMetadata.has(targetServer)) {
+      ctx.ui.notify(`Server "${targetServer}" has a discovered catalog with 0 MCP tools.`, "info");
+      return;
+    }
+    ctx.ui.notify(
+      `No MCP tools discovered for "${targetServer}". Run /mcp reconnect ${targetServer} to connect and discover tools.`,
+      "info",
+    );
+    return;
+  }
+
+  const enabledServers = Object.entries(state.config.mcpServers).filter(
+    ([, definition]) => !isServerDisabled(definition),
+  );
+  if (enabledServers.length === 0) {
+    ctx.ui.notify("No enabled MCP servers configured.", "info");
+    return;
+  }
+  const knownCatalogs = enabledServers.filter(([name]) => state.toolMetadata.has(name)).length;
+  if (knownCatalogs < enabledServers.length) {
+    ctx.ui.notify(
+      "No MCP tools discovered yet. Run /mcp reconnect to connect enabled servers and discover tools.",
+      "info",
+    );
+    return;
+  }
+  ctx.ui.notify(
+    "No MCP tools available. Enabled servers have discovered catalogs with 0 MCP tools.",
+    "info",
+  );
 }

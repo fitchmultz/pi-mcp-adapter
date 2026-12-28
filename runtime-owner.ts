@@ -3,6 +3,8 @@ import { writeTerminalError } from "./logger.ts";
 import { formatTerminalError } from "./utils.ts";
 
 export const INIT_WAIT_TIMEOUT_MS = 30_000;
+/** Fast-return window for background eager discovery; slow work stays owned by the session. */
+export const STARTUP_FAST_RETURN_MS = 1000;
 export const INIT_WAIT_TIMED_OUT = Symbol("init-wait-timed-out");
 
 export async function waitForInitialization<T>(
@@ -27,6 +29,7 @@ export interface McpRuntimeOwner {
   readonly signal: AbortSignal;
   isActive: () => boolean;
   addCleanup: (cleanup: () => void | Promise<void>) => void;
+  track: (promise: Promise<unknown>) => void;
   stop: (reason?: string) => Promise<void>;
   throwIfInactive: () => void;
   runCallback: <T>(kind: "beforeExecute" | "onToolCall", run: () => Promise<T>) => Promise<T>;
@@ -35,6 +38,7 @@ export interface McpRuntimeOwner {
 export function createMcpRuntimeOwner(): McpRuntimeOwner {
   const controller = new AbortController();
   const cleanups: Array<() => void | Promise<void>> = [];
+  const tracked = new Set<Promise<unknown>>();
   let stopPromise: Promise<void> | undefined;
   // These two host hooks can outlive abortable() at their call sites. Count their underlying
   // promises through settlement, without cancelling, serializing, or replaying callback work.
@@ -77,6 +81,15 @@ export function createMcpRuntimeOwner(): McpRuntimeOwner {
       }
       cleanups.push(cleanup);
     },
+    track: (promise) => {
+      if (!controller.signal.aborted) {
+        tracked.add(promise);
+        const release = () => {
+          tracked.delete(promise);
+        };
+        promise.then(release, release).catch(() => undefined);
+      }
+    },
     stop: (reason = "MCP extension runtime stopped") => {
       if (stopPromise) {
         return stopPromise;
@@ -86,7 +99,14 @@ export function createMcpRuntimeOwner(): McpRuntimeOwner {
         .splice(0)
         .reverse()
         .map((cleanup) => Promise.resolve().then(cleanup));
-      stopPromise = Promise.allSettled(pendingCleanups).then((results) => {
+      const pendingTracked = [...tracked].map((promise) =>
+        promise.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+      tracked.clear();
+      stopPromise = Promise.allSettled([...pendingCleanups, ...pendingTracked]).then((results) => {
         const failures: unknown[] = results.flatMap((result): unknown[] =>
           result.status === "rejected" ? [result.reason] : [],
         );

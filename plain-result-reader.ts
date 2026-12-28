@@ -1,4 +1,13 @@
-import { appendFileSync, fstatSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  realpathSync,
+  statSync,
+  type BigIntStats,
+} from "node:fs";
 import { createHash, type Hash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { open, type FileHandle } from "node:fs/promises";
@@ -199,7 +208,13 @@ function certifyAppend(pending: PendingAppend, after: BigIntStats, text: string)
 /** Only the native, synchronous history writer can certify an append. External changes invalidate. */
 export function appendPlainOutput(ref: string, text: string): void {
   const pending = prepareAppend(ref);
-  appendFileSync(ref, text, { flush: true });
+  // A deleted history artifact must not be silently recreated with default permissions.
+  const fd = openSync(ref, constants.O_WRONLY | constants.O_APPEND);
+  try {
+    appendFileSync(fd, text, { encoding: "utf8", flush: true });
+  } finally {
+    closeSync(fd);
+  }
   if (pending === undefined) {
     return;
   }
@@ -440,14 +455,14 @@ class SnapshotRead {
 
   /** Publishes the read synchronously with its release; undefined means the snapshot changed. */
   complete(page: string): ReadPage | undefined {
-    // Only verified native appends may advance this snapshot. External edits still invalidate.
+    // Only native appends certified during this read may advance this snapshot. External edits still invalidate.
     if (!sameRevision(this.progress.revision, statSync(this.ref, { bigint: true }))) {
       return undefined;
     }
     if (!this.valid) {
       this.index.total = this.total;
     }
-    // Serve the opened prefix; retain verified append checkpoints for the next read.
+    // Serve the opened prefix; retain append checkpoints for the next read.
     if (this.cacheable && this.progress.cacheable) {
       remember(this.ref, this.index.withAppends(this.progress));
     }

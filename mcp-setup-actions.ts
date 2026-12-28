@@ -1,5 +1,7 @@
 import { KNOWN_SERVER_PRESETS, type McpDiscoverySummary } from "./config.ts";
-import type { Action, Screen } from "./mcp-setup-contract.ts";
+import { readRawConfigObject } from "./config-file.ts";
+import type { Action } from "./mcp-setup-contract.ts";
+
 function repoPromptActions(discovery: McpDiscoverySummary): Action[] {
   const actions: Action[] = [];
   if (
@@ -20,15 +22,25 @@ function repoPromptActions(discovery: McpDiscoverySummary): Action[] {
   return actions;
 }
 
-export function getSetupActions(discovery: McpDiscoverySummary, screen: Screen): Action[] {
-  const actions: Action[] = [];
-  if (screen === "empty") {
-    actions.push({
-      id: "run-setup",
-      label: "Run setup",
-      description: "Inspect detected configs, adopt imports, and scaffold a minimal `.mcp.json`.",
-    });
+function readConfiguredServerNames(filePath: string | undefined): ReadonlySet<string> {
+  if (filePath === undefined) {
+    return new Set();
   }
+  try {
+    const raw = readRawConfigObject(filePath);
+    const servers = raw.mcpServers;
+    if (servers === null || typeof servers !== "object" || Array.isArray(servers)) {
+      return new Set();
+    }
+    return new Set(Object.keys(servers));
+  } catch {
+    // Preview and write actions surface the config read error with full context.
+    return new Set();
+  }
+}
+
+export function getSetupActions(discovery: McpDiscoverySummary): Action[] {
+  const actions: Action[] = [];
   if (discovery.imports.length > 0) {
     actions.push({
       id: "adopt-imports",
@@ -41,7 +53,8 @@ export function getSetupActions(discovery: McpDiscoverySummary, screen: Screen):
     label: "View example `.mcp.json`",
     description: "Preview a working shared MCP config you can paste or adapt.",
   });
-  if (!discovery.sources.some((source) => source.id === "shared-project" && source.exists)) {
+  const project = discovery.sources.find((source) => source.id === "shared-project");
+  if (project?.exists !== true) {
     actions.push({
       id: "scaffold-project",
       label: "Scaffold project `.mcp.json`",
@@ -61,7 +74,13 @@ export function getSetupActions(discovery: McpDiscoverySummary, screen: Screen):
       description: "Browse the actual config files that Pi discovered on this machine.",
     });
   }
+  const configuredServers = readConfiguredServerNames(
+    project?.exists === true ? project.path : undefined,
+  );
   for (const preset of KNOWN_SERVER_PRESETS) {
+    if (configuredServers.has(preset.id)) {
+      continue;
+    }
     actions.push({
       id: "add-known-server",
       label: preset.name,

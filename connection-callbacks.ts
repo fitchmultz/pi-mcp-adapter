@@ -1,17 +1,20 @@
 import type {
   Client,
   RequestOptions,
+  SubscriptionFilter,
   UrlElicitationRequiredError,
 } from "@modelcontextprotocol/client";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ManagedClient } from "./connection-runtime.ts";
-import type { ServerSamplingConfig } from "./sampling-handler.ts";
+import type { SamplingModel, ServerSamplingConfig } from "./sampling-handler.ts";
 import type { ServerElicitationConfig } from "./elicitation-handler.ts";
 import type { ConnectionLifecycle } from "./connection-lifecycle.ts";
+import type { CommittedResourceTemplatesInput } from "./connection-contracts.ts";
 import type {
   MetadataListChangedListener,
   UiStreamListener,
   ServerConnection,
+  ServerCloseReason,
 } from "./server-connection.ts";
 import { type ServerDefinition, isNonInteractiveOAuth } from "./types.ts";
 import { protocolClientOptions } from "./config-protocol.ts";
@@ -68,15 +71,35 @@ function buildPublishedCatalogPatch(
 }
 
 export class ConnectionCallbacks {
-  samplingConfig: ServerSamplingConfig | undefined;
+  private samplingBinder:
+    | ((
+        register: (typeof ConnectionRuntime)["registerSamplingHandler"],
+        client: ManagedClient,
+        serverName: string,
+        own: Parameters<(typeof ConnectionRuntime)["registerSamplingHandler"]>[2],
+      ) => void)
+    | undefined;
   elicitationConfig: ServerElicitationConfig | undefined;
   metadataListChangedListener: MetadataListChangedListener | undefined;
+  requestOptionsProvider:
+    | ((definition: ServerDefinition) => RequestOptions | undefined)
+    | undefined;
   exposeSkills = true;
   private readonly acceptedUrlElicitations = new Map<string, Set<string>>();
   private readonly uiStreamListeners = new Map<string, UiStreamListener>();
   private readonly catalogs = new WeakMap<Client, ConnectionCatalogs>();
+  private readonly isMethodNotFoundByClient = new WeakMap<Client, (error: unknown) => boolean>();
   private readonly pendingNotifications = new WeakSet<ServerConnection>();
   private readonly refreshes = new WeakMap<ServerConnection, Promise<void>>();
+  private readonly resourceRefreshes = new WeakMap<
+    ServerConnection,
+    { generation: number; promise: Promise<void> }
+  >();
+  private readonly promptGenerations = new WeakMap<ServerConnection, number>();
+  private readonly promptRefreshes = new WeakMap<
+    ServerConnection,
+    { generation: number; promise: Promise<void> }
+  >();
   /** A version observed during a fetch, or null for an unconditional list_changed eviction. */
   private readonly invalidations = new WeakMap<ServerConnection, string | null>();
   private readonly lastVersions = new WeakMap<Client, string>();
@@ -94,8 +117,8 @@ export class ConnectionCallbacks {
     this.lifecycle = lifecycle;
     this.subscriptions = new ConnectionSubscriptions(
       lifecycle,
-      (connection) => this.invalidateTools(connection),
-      (name) => this.requestRefresh(name),
+      (connection, filter) => this.invalidateSubscriptionCatalogs(connection, filter),
+      (name, connection, filter) => this.catchUpSubscriptionCatalogs(name, connection, filter),
     );
   }
 
@@ -125,6 +148,12 @@ export class ConnectionCallbacks {
     if (!catalogs) {
       return;
     }
+    const startupResourcesInvalidated = catalogs.startupResourcesInvalidated;
+    const startupResourcesPending = catalogs.startupResourcesPending;
+    const startupPromptsInvalidated = catalogs.startupPromptsInvalidated;
+    catalogs.startupResourcesInvalidated = false;
+    catalogs.startupResourcesPending = undefined;
+    catalogs.startupPromptsInvalidated = false;
     const tools = catalogs.tools(catalogs.startupToolsInvalidated ? undefined : connection.tools);
     if (tools) {
       acceptTools(connection, tools);
@@ -137,22 +166,46 @@ export class ConnectionCallbacks {
     catalogs.invalidateTools = () => this.invalidateTools(connection);
     const patch = buildPublishedCatalogPatch(catalogs, connection);
     if (patch) {
+      if (startupResourcesInvalidated) {
+        delete patch.resources;
+        delete patch.resourceTemplates;
+      }
       Object.assign(connection, patch);
+    }
+    if (startupResourcesInvalidated) {
+      connection.pendingResources = startupResourcesPending;
+      connection.resourceTemplatesStale = true;
+      connection.resourceTemplatesGeneration = (connection.resourceTemplatesGeneration ?? 0) + 1;
+    }
+    if (startupPromptsInvalidated) {
+      connection.promptsInvalidated = true;
     }
   }
 
-  clearServer(name: string): void {
+  clearServer(name: string, reason?: ServerCloseReason): void {
     // close(name) forgets the server's pending browser prompts: a completion notification
     // arriving after close must not claim a live connection.
     this.acceptedUrlElicitations.delete(name);
+    if (reason !== "reconnect") {
+      this.lastStderrByServer.delete(name);
+    }
     this.subscriptions.stop(name);
+  }
+
+  setSamplingConfig<TModel extends SamplingModel = SamplingModel>(
+    config: ServerSamplingConfig<TModel> | undefined,
+  ): void {
+    this.samplingBinder =
+      config === undefined
+        ? undefined
+        : (register, client, serverName, own) => register(client, { ...config, serverName }, own);
   }
 
   clear(): void {
     this.subscriptions.clear();
     this.uiStreamListeners.clear();
     this.acceptedUrlElicitations.clear();
-    this.samplingConfig = undefined;
+    this.samplingBinder = undefined;
     this.elicitationConfig = undefined;
     this.closeServerLog();
   }
@@ -166,10 +219,25 @@ export class ConnectionCallbacks {
   }
 
   activate(serverName: string, connection: ServerConnection): void {
+    this.lastStderrByServer.delete(serverName);
     this.subscriptions.activate(serverName, connection);
     // Publication runs before the lifecycle installs this connection in its lookup map.
     if (connection.toolsInvalidated === true) {
       this.requestRefresh(serverName);
+    }
+    if (connection.resourceTemplatesStale === true) {
+      this.startResourceRefresh(
+        serverName,
+        connection,
+        connection.resourceTemplatesGeneration ?? 0,
+      ).catch(() => undefined);
+    }
+    if (connection.promptsInvalidated === true) {
+      this.startPromptRefresh(
+        serverName,
+        connection,
+        this.promptGenerations.get(connection) ?? 0,
+      ).catch(() => undefined);
     }
     this.refreshSkills(serverName, connection);
   }
@@ -264,7 +332,7 @@ export class ConnectionCallbacks {
             },
           }
         : {}),
-      ...(this.samplingConfig ? { sampling: {} } : {}),
+      ...(this.samplingBinder ? { sampling: {} } : {}),
       ...(this.elicitationConfig
         ? {
             elicitation: {
@@ -308,12 +376,7 @@ export class ConnectionCallbacks {
           resources: {
             debounceMs: LIST_CHANGED_DEBOUNCE_MS,
             onChanged: (error: Error | null) => {
-              this.handleResourcesListChanged(
-                serverName,
-                client,
-                error,
-                runtime.isMethodNotFoundError,
-              );
+              this.handleResourcesListChanged(serverName, client, error);
             },
           },
           prompts: {
@@ -326,6 +389,10 @@ export class ConnectionCallbacks {
       },
     );
     client.serverName = serverName;
+    // A new client attempt replaces the prior process; its stderr tail must not leak
+    // into a replacement or a silent failed retry.
+    this.lastStderrByServer.delete(serverName);
+    client.defaultRequestOptions = () => this.requestOptionsProvider?.(definition);
     client.currentToolsEpoch = () => this.lifecycle.getConnection(serverName)?.toolsEpoch ?? 0;
     catalogs.authContext = () =>
       catalogAuthHash(serverName, definition, client.oauthProvider?.currentCachedTokens);
@@ -333,14 +400,13 @@ export class ConnectionCallbacks {
     client.observeCatalogVersion = (meta, source) =>
       this.observeVersion(serverName, client, meta, source);
     this.catalogs.set(client, catalogs);
+    this.isMethodNotFoundByClient.set(client, runtime.isMethodNotFoundError);
     // The client is claimed into disposal here. ConnectionFactory releases the claim if the
     // attempt fails before connect; after that, ConnectionDisposal owns the release.
     this.lifecycle.disposal.own(client);
-    if (this.samplingConfig) {
-      registerSamplingHandler(client, { ...this.samplingConfig, serverName }, (run) =>
-        client.ownCallback("sampling callback", run),
-      );
-    }
+    this.samplingBinder?.(registerSamplingHandler, client, serverName, (run) =>
+      client.ownCallback("sampling callback", run),
+    );
     if (this.elicitationConfig) {
       this.attachElicitation(
         client,
@@ -453,6 +519,7 @@ export class ConnectionCallbacks {
     const signal = AbortSignal.any([
       AbortSignal.timeout(2_000),
       ...(this.lifecycle.runtimeSignal ? [this.lifecycle.runtimeSignal] : []),
+      ...(connection.backgroundSignal ? [connection.backgroundSignal] : []),
     ]);
     this.lifecycle.incrementInFlight(connection);
     try {
@@ -541,21 +608,89 @@ export class ConnectionCallbacks {
     }
   }
 
+  private invalidatePrompts(connection: ServerConnection): number {
+    connection.promptsInvalidated = true;
+    const generation = (this.promptGenerations.get(connection) ?? 0) + 1;
+    this.promptGenerations.set(connection, generation);
+    return generation;
+  }
+
+  private invalidateResourcesCatalog(
+    connection: ServerConnection,
+    pendingResources: ServerConnection["resources"] | undefined,
+  ): number {
+    connection.pendingResources = pendingResources;
+    connection.resourceTemplatesStale = true;
+    const generation = (connection.resourceTemplatesGeneration ?? 0) + 1;
+    connection.resourceTemplatesGeneration = generation;
+    delete connection.skillDiscoveryFailed;
+    this.cancelSkillDiscovery(connection);
+    return generation;
+  }
+
+  private invalidateSubscriptionCatalogs(
+    connection: ServerConnection,
+    filter: SubscriptionFilter,
+  ): void {
+    if (filter.toolsListChanged === true) {
+      this.invalidateTools(connection);
+    }
+    if (filter.resourcesListChanged === true) {
+      this.invalidateResourcesCatalog(connection, undefined);
+    }
+    if (filter.promptsListChanged === true) {
+      this.invalidatePrompts(connection);
+    }
+  }
+
+  private catchUpSubscriptionCatalogs(
+    serverName: string,
+    connection: ServerConnection,
+    filter: SubscriptionFilter,
+  ): void {
+    if (filter.toolsListChanged === true) {
+      this.invalidateTools(connection);
+      this.requestRefresh(serverName);
+    }
+    if (filter.resourcesListChanged === true) {
+      const generation = this.invalidateResourcesCatalog(connection, undefined);
+      if (this.isActiveConnection(serverName, connection.client, connection)) {
+        this.startResourceRefresh(serverName, connection, generation).catch(() => undefined);
+      }
+    }
+    if (filter.promptsListChanged === true) {
+      const generation = this.invalidatePrompts(connection);
+      if (this.isActiveConnection(serverName, connection.client, connection)) {
+        this.startPromptRefresh(serverName, connection, generation).catch(() => undefined);
+      }
+    }
+  }
+
   private handlePromptsListChanged(serverName: string, client: Client, error: Error | null): void {
     if (error) {
       logger.debug(`MCP: prompts/list_changed refresh failed for ${serverName}: ${error.message}`);
-      return;
     }
-    const prompts = this.catalogs.get(client)?.prompts();
-    if (!prompts) {
-      return;
-    }
+    const catalogs = this.catalogs.get(client);
     const connection = this.lifecycle.getConnection(serverName);
     if (!connection || connection.client !== client || connection.status !== "connected") {
+      if (catalogs) {
+        catalogs.startupPromptsInvalidated = error !== null || catalogs.prompts() === undefined;
+      }
       return;
     }
+    if (error) {
+      this.invalidatePrompts(connection);
+      return;
+    }
+    const prompts = catalogs?.prompts();
+    if (!prompts) {
+      this.invalidatePrompts(connection);
+      return;
+    }
+    this.promptGenerations.set(connection, (this.promptGenerations.get(connection) ?? 0) + 1);
     connection.prompts = prompts;
     connection.promptDiscoveryFailed = false;
+    connection.promptsInvalidated = false;
     this.metadataListChangedListener?.(serverName, "prompts-list-changed");
   }
 
@@ -563,38 +698,53 @@ export class ConnectionCallbacks {
     serverName: string,
     client: Client,
     error: Error | null,
-    isMethodNotFound: (error: unknown) => boolean,
   ): void {
     if (error) {
       logger.debug(
         `MCP: resources/list_changed refresh failed for ${serverName}: ${error.message}`,
       );
-      return;
     }
-    const resources = this.catalogs.get(client)?.resources();
-    if (!resources) {
-      return;
-    }
+    const catalogs = this.catalogs.get(client);
     const connection = this.lifecycle.getConnection(serverName);
     if (!connection || connection.client !== client || connection.status !== "connected") {
+      if (catalogs) {
+        catalogs.startupResourcesInvalidated = true;
+        catalogs.startupResourcesPending = error ? undefined : catalogs.resources();
+      }
       return;
     }
-    connection.pendingResources = resources;
-    connection.resourceTemplatesStale = true;
-    const generation = (connection.resourceTemplatesGeneration ?? 0) + 1;
-    connection.resourceTemplatesGeneration = generation;
-    delete connection.skillDiscoveryFailed;
-    this.cancelSkillDiscovery(connection);
-    this.refreshTemplatesOnResourcesChanged({
-      serverName,
-      client,
-      connection,
-      generation,
-      isMethodNotFound,
-    }).catch((refreshError: unknown) => {
-      const message = refreshError instanceof Error ? refreshError.message : String(refreshError);
-      logger.debug(`MCP: resources/templates/list refresh failed for ${serverName}: ${message}`);
-    });
+    if (error) {
+      this.invalidateResourcesCatalog(connection, undefined);
+      return;
+    }
+    const resources = catalogs?.resources();
+    if (!resources) {
+      this.invalidateResourcesCatalog(connection, undefined);
+      return;
+    }
+    const generation = this.invalidateResourcesCatalog(connection, resources);
+    this.startResourceRefresh(serverName, connection, generation).catch(() => undefined);
+  }
+
+  private async fetchResourcesForRefresh(
+    serverName: string,
+    client: Client,
+    signal: AbortSignal | undefined,
+  ): Promise<ServerConnection["resources"] | undefined> {
+    try {
+      const result = await client.listResources(undefined, {
+        ...(signal ? { signal } : {}),
+        cacheMode: "refresh",
+      });
+      return result.resources;
+    } catch (error) {
+      if (signal?.aborted === true) {
+        return undefined;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      logger.debug(`MCP: resources/list refresh failed for ${serverName}: ${message}`);
+      return undefined;
+    }
   }
 
   private async fetchTemplatesForListChanged(
@@ -622,12 +772,7 @@ export class ConnectionCallbacks {
     }
   }
 
-  commitRefreshedResourceTemplates(input: {
-    readonly serverName: string;
-    readonly connection: ServerConnection;
-    readonly generation: number;
-    readonly templates: NonNullable<ServerConnection["resourceTemplates"]>;
-  }): void {
+  commitRefreshedResourceTemplates(input: CommittedResourceTemplatesInput): void {
     const { serverName, connection, generation, templates } = input;
     if (
       !this.isActiveConnection(serverName, connection.client, connection) ||
@@ -645,7 +790,37 @@ export class ConnectionCallbacks {
     this.metadataListChangedListener?.(serverName, "resources-list-changed");
   }
 
-  private async refreshTemplatesOnResourcesChanged(input: {
+  private startResourceRefresh(
+    serverName: string,
+    connection: ServerConnection,
+    generation: number,
+  ): Promise<void> {
+    const existing = this.resourceRefreshes.get(connection);
+    if (existing?.generation === generation) {
+      return existing.promise;
+    }
+    const isMethodNotFound = this.isMethodNotFoundByClient.get(connection.client) ?? (() => false);
+    const promise = this.refreshStagedResources({
+      serverName,
+      client: connection.client,
+      connection,
+      generation,
+      isMethodNotFound,
+    })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.debug(`MCP: resources/templates/list refresh failed for ${serverName}: ${message}`);
+      })
+      .finally(() => {
+        if (this.resourceRefreshes.get(connection)?.promise === promise) {
+          this.resourceRefreshes.delete(connection);
+        }
+      });
+    this.resourceRefreshes.set(connection, { generation, promise });
+    return promise;
+  }
+
+  private async refreshStagedResources(input: {
     readonly serverName: string;
     readonly client: Client;
     readonly connection: ServerConnection;
@@ -653,27 +828,124 @@ export class ConnectionCallbacks {
     readonly isMethodNotFound: (error: unknown) => boolean;
   }): Promise<void> {
     const { serverName, client, connection, generation, isMethodNotFound } = input;
-    const refreshed = await this.fetchTemplatesForListChanged(
+    const signal = combineAbortSignals(this.lifecycle.runtimeSignal, connection.backgroundSignal);
+    if (connection.pendingResources === undefined) {
+      const resources = await this.fetchResourcesForRefresh(serverName, client, signal);
+      if (resources === undefined) {
+        return;
+      }
+      if (
+        !this.isActiveConnection(serverName, client, connection) ||
+        connection.resourceTemplatesStale !== true ||
+        (connection.resourceTemplatesGeneration ?? 0) !== generation
+      ) {
+        return;
+      }
+      connection.pendingResources = resources;
+    }
+    const templates = await this.fetchTemplatesForListChanged(
       serverName,
       client,
-      this.lifecycle.runtimeSignal,
+      signal,
       isMethodNotFound,
     );
-    if (refreshed !== undefined) {
-      this.commitRefreshedResourceTemplates({
-        serverName,
-        connection,
-        generation,
-        templates: refreshed,
-      });
+    if (templates !== undefined) {
+      this.commitRefreshedResourceTemplates({ serverName, connection, generation, templates });
     }
-    // A failed template request leaves the resource pair staged, but does not block skills.
     if (
       connection.resourceTemplatesGeneration === generation &&
       connection.skillDiscoveryFailed === undefined
     ) {
       this.refreshSkills(serverName, connection);
     }
+  }
+
+  async refreshStaleResourceCatalogs(name: string, signal?: AbortSignal): Promise<void> {
+    const connection = this.lifecycle.getConnection(name);
+    if (
+      connection?.status !== "connected" ||
+      connection.resourceTemplatesStale !== true ||
+      this.lifecycle.stopped ||
+      this.lifecycle.runtimeSignal?.aborted === true
+    ) {
+      return;
+    }
+    const generation = connection.resourceTemplatesGeneration ?? 0;
+    await abortable(this.startResourceRefresh(name, connection, generation), signal);
+  }
+
+  private startPromptRefresh(
+    serverName: string,
+    connection: ServerConnection,
+    generation: number,
+  ): Promise<void> {
+    const existing = this.promptRefreshes.get(connection);
+    if (existing?.generation === generation) {
+      return existing.promise;
+    }
+    const promise = this.refreshPrompts(serverName, connection, generation)
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.debug(`MCP: prompts/list refresh failed for ${serverName}: ${message}`);
+      })
+      .finally(() => {
+        if (this.promptRefreshes.get(connection)?.promise === promise) {
+          this.promptRefreshes.delete(connection);
+        }
+      });
+    this.promptRefreshes.set(connection, { generation, promise });
+    return promise;
+  }
+
+  private async refreshPrompts(
+    serverName: string,
+    connection: ServerConnection,
+    generation: number,
+  ): Promise<void> {
+    const { client, backgroundSignal } = connection;
+    const ownedSignal = combineAbortSignals(this.lifecycle.runtimeSignal, backgroundSignal);
+    if (!this.isActiveConnection(serverName, client, connection)) {
+      return;
+    }
+    try {
+      const result = await client.listPrompts(undefined, {
+        ...(ownedSignal ? { signal: ownedSignal } : {}),
+        cacheMode: "refresh",
+      });
+      if (
+        !this.isActiveConnection(serverName, client, connection) ||
+        (this.promptGenerations.get(connection) ?? 0) !== generation
+      ) {
+        return;
+      }
+      connection.prompts = result.prompts;
+      connection.promptDiscoveryFailed = false;
+      connection.promptsInvalidated = false;
+      this.metadataListChangedListener?.(serverName, "prompts-list-changed");
+    } catch (error) {
+      if (
+        ownedSignal?.aborted === true ||
+        !this.isActiveConnection(serverName, client, connection)
+      ) {
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      logger.debug(`MCP: prompts/list refresh failed for ${serverName}: ${message}`);
+    }
+  }
+
+  async refreshPromptCatalog(name: string, signal?: AbortSignal): Promise<void> {
+    const connection = this.lifecycle.getConnection(name);
+    if (
+      connection?.status !== "connected" ||
+      connection.promptsInvalidated !== true ||
+      this.lifecycle.stopped ||
+      this.lifecycle.runtimeSignal?.aborted === true
+    ) {
+      return;
+    }
+    const generation = this.promptGenerations.get(connection) ?? 0;
+    await abortable(this.startPromptRefresh(name, connection, generation), signal);
   }
 
   private isActiveConnection(

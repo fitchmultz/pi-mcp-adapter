@@ -27,6 +27,33 @@ import {
   type AdapterStatus,
   type ServerSnapshot,
 } from "./status-contract.ts";
+import { sanitizeTerminalText } from "./terminal-text.ts";
+
+function sanitizeDiagnostic(text: string): string | undefined {
+  const clean = sanitizeTerminalText(text);
+  return clean === "" ? undefined : clean;
+}
+
+function signInDiagnostic(result: DurableToolExecutionResult): string | undefined {
+  const details = result.details;
+  if (
+    typeof details === "object" &&
+    details !== null &&
+    !Array.isArray(details) &&
+    "message" in details &&
+    typeof details.message === "string"
+  ) {
+    return sanitizeDiagnostic(details.message);
+  }
+  return undefined;
+}
+
+function errorDiagnostic(error: unknown): string {
+  return (
+    sanitizeDiagnostic(error instanceof Error ? error.message : String(error)) ??
+    messages("signInFailed")
+  );
+}
 
 // Use the same OAuth runtime, callback, and busy accounting as sign-in through the gateway.
 async function auth(
@@ -41,12 +68,14 @@ async function auth(
     throw new Error(messages("signInFailed"));
   }
   const result = await gateway.execute(
-    { action, server },
+    action === "auth-complete"
+      ? { action, server, args: { waitForCallback: true } }
+      : { action, server },
     { callId: crypto.randomUUID(), caller: "tools", env },
     context,
   );
   if (result.isError === true) {
-    throw new Error(messages("signInFailed"));
+    throw new Error(signInDiagnostic(result) ?? messages("signInFailed"));
   }
   return result;
 }
@@ -81,6 +110,8 @@ function authorizationUrl(details: DurableToolExecutionResult["details"]): strin
 interface SignIn {
   readonly target: string | undefined;
   readonly abort: AbortController;
+  readonly released: Promise<undefined>;
+  readonly resolveReleased: () => void;
   authorizationUrl?: string;
 }
 
@@ -92,7 +123,7 @@ export class StatusWorker {
   private readonly connecting = new Map<string, Promise<void>>();
   private refreshing: Promise<void> | undefined;
   private readonly signingIn = new Map<string, SignIn>();
-  private readonly failed = new Set<string>();
+  private readonly failed = new Map<string, string>();
   private phase: "starting" | "unavailable" | "failed" | "ready" = "starting";
 
   constructor(host: Parameters<Parameters<typeof defineFacet>[0]>[0]) {
@@ -150,25 +181,26 @@ export class StatusWorker {
             throw new Error(messages("offline"));
           }
           await reload();
+          if (session !== runtime.value.session) {
+            throw new Error(messages("offline"));
+          }
           const active = this.adapter;
           if (active === undefined) {
             return;
           }
-          await active.refresh(undefined, BACKGROUND_CONTEXT);
+          const targets = active
+            .status()
+            .servers.filter(
+              ({ name, disabled, status }) =>
+                !disabled &&
+                (status === "failed" ||
+                  (previouslyConnected.has(name) &&
+                    (status === "not-connected" || status === "cached"))),
+            )
+            .map(({ name }) => active.refresh(name, BACKGROUND_CONTEXT));
+          await Promise.allSettled(targets);
           if (this.adapter !== active) {
             throw new Error(messages("offline"));
-          }
-          for (const { name, disabled, status } of active.status().servers) {
-            if (
-              previouslyConnected.has(name) &&
-              !disabled &&
-              (status === "not-connected" || status === "cached")
-            ) {
-              await active.refresh(name, BACKGROUND_CONTEXT);
-              if (this.adapter !== active) {
-                throw new Error(messages("offline"));
-              }
-            }
           }
           this.publish();
         };
@@ -192,9 +224,16 @@ export class StatusWorker {
               throw new Error(messages("signInFailed"));
             }
             this.failed.delete(serverName);
-            const attempt: SignIn = { target: info.authTarget, abort: new AbortController() };
+            const released = Promise.withResolvers<undefined>();
+            const attempt: SignIn = {
+              target: info.authTarget,
+              abort: new AbortController(),
+              released: released.promise,
+              resolveReleased: () => released.resolve(undefined),
+            };
             this.signingIn.set(serverName, attempt);
             this.publish();
+            let completionStarted = false;
             try {
               const signal = ctx.abortSignal
                 ? AbortSignal.any([ctx.abortSignal, attempt.abort.signal])
@@ -211,7 +250,9 @@ export class StatusWorker {
               }
               const url = authorizationUrl(details);
               if (url === "") {
-                await this.finishSignIn(adapter, serverName, attempt);
+                completionStarted = true;
+                const completion = this.finishSignIn(adapter, serverName, attempt);
+                await completion;
                 return { authorizationUrl: url };
               }
               const send = this.send;
@@ -219,23 +260,44 @@ export class StatusWorker {
                 throw new Error(messages("offline"));
               }
               attempt.authorizationUrl = url;
-              await send();
-              if (send !== this.send || !this.currentSignIn(adapter, serverName, attempt)) {
+              const sending = send();
+              // Start waiting for the callback before publishing can yield, so cancellation always reaches completion cleanup.
+              completionStarted = true;
+              const completion = this.finishSignIn(adapter, serverName, attempt);
+              completion.catch((error: unknown) => reportError("MCP sign-in", error));
+              await sending;
+              if (
+                attempt.abort.signal.aborted ||
+                send !== this.send ||
+                (this.signingIn.get(serverName) === attempt &&
+                  !this.currentSignIn(adapter, serverName, attempt))
+              ) {
                 throw new Error(messages("signInFailed"));
               }
               // The action returns immediately. Completion belongs to the adapter, not to the tab or the RPC.
-              this.finishSignIn(adapter, serverName, attempt).catch((error: unknown) =>
-                reportError("MCP sign-in", error),
-              );
-              return { authorizationUrl: attempt.authorizationUrl };
+              return { authorizationUrl: url };
             } catch (error) {
               if (this.signingIn.get(serverName) === attempt) {
-                this.signingIn.delete(serverName);
                 attempt.abort.abort();
-                this.publish();
+                if (!completionStarted) {
+                  this.releaseSignIn(serverName, attempt);
+                }
               }
               throw error;
             }
+          },
+          cancelSignIn: async ({ serverName }, ctx) => {
+            if (session !== runtime.value.session || this.adapter === undefined) {
+              throw new Error(messages("offline"));
+            }
+            const attempt = this.signingIn.get(serverName);
+            if (attempt) {
+              delete attempt.authorizationUrl;
+              attempt.abort.abort();
+              this.publish();
+              await awaitWithContext(attempt.released, ctx);
+            }
+            return null;
           },
         };
       },
@@ -259,6 +321,7 @@ export class StatusWorker {
     this.connecting.clear();
     for (const attempt of this.signingIn.values()) {
       attempt.abort.abort();
+      attempt.resolveReleased();
     }
     this.signingIn.clear();
     this.failed.clear();
@@ -317,6 +380,7 @@ export class StatusWorker {
       if (!this.adapter || !this.currentSignIn(this.adapter, name, attempt)) {
         this.signingIn.delete(name);
         attempt.abort.abort();
+        attempt.resolveReleased();
       }
     }
     this.send?.().catch((error: unknown) => reportError("MCP server status", error));
@@ -443,16 +507,21 @@ export class StatusWorker {
           ? adapter
           : undefined,
       );
-    } catch {
-      if (this.currentSignIn(adapter, name, attempt)) {
-        this.failed.add(name);
+    } catch (error) {
+      if (!attempt.abort.signal.aborted && this.currentSignIn(adapter, name, attempt)) {
+        this.failed.set(name, errorDiagnostic(error));
       }
     } finally {
-      if (this.signingIn.get(name) === attempt) {
-        this.signingIn.delete(name);
-        this.publish();
-      }
+      this.releaseSignIn(name, attempt);
     }
+  }
+
+  private releaseSignIn(name: string, attempt: SignIn): void {
+    if (this.signingIn.get(name) === attempt) {
+      this.signingIn.delete(name);
+      this.publish();
+    }
+    attempt.resolveReleased();
   }
 
   private snapshot(): AdapterStatus {
@@ -464,7 +533,7 @@ export class StatusWorker {
       return { kind: "starting" };
     }
     const { servers, totalTools, connectedCount } = adapter.status();
-    for (const name of this.failed) {
+    for (const name of this.failed.keys()) {
       if (!servers.some((server) => server.name === name && server.status === "needs-auth")) {
         this.failed.delete(name);
       }
@@ -490,10 +559,16 @@ export class StatusWorker {
         if (this.signingIn.has(name)) {
           entry.signingIn = true;
         }
-        if (status === "failed" && info?.error !== undefined) {
-          entry.error = info.error;
+        if (status === "failed") {
+          const error = info?.error === undefined ? undefined : sanitizeDiagnostic(info.error);
+          if (error !== undefined) {
+            entry.error = error;
+          }
         } else if (this.failed.has(name)) {
-          entry.error = messages("signInFailed");
+          const error = this.failed.get(name);
+          if (error !== undefined) {
+            entry.error = error;
+          }
         }
         return entry;
       }),

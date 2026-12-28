@@ -8,9 +8,6 @@ import type {
   McpOutputGuardSettings,
   ImportKind,
   NativeToolExposure,
-  ToolPrefix,
-  McpUiViewer,
-  McpUiToolConsent,
 } from "./config-types.ts";
 
 export function isConfigObject(value: unknown): value is Record<string, unknown> {
@@ -39,18 +36,30 @@ const isToolSelection = (value: unknown): value is boolean | string[] =>
   isBoolean(value) || isStringArray(value);
 const isFalseOrString = (value: unknown): value is false | string =>
   value === false || isString(value);
-const isToolPrefix = (value: unknown): value is ToolPrefix =>
-  value === "none" || value === "server" || value === "mcp" || value === "short";
-const isUiViewer = (value: unknown): value is McpUiViewer =>
-  value === "auto" || value === "browser" || value === "glimpse" || value === "none";
-const isUiToolConsent = (value: unknown): value is McpUiToolConsent =>
-  value === "once-per-server" || value === "always" || value === "never";
-const isClientRegistration = (
-  value: unknown,
-): value is Exclude<OAuthConfig["clientRegistration"], undefined> =>
-  value === "auto" || value === "dcr" || value === "cimd";
-const isNativeToolExposure = (value: unknown): value is NativeToolExposure =>
-  value === "codemode" || value === "deferred" || value === "direct" || value === "hidden";
+
+function isOneOf<const T extends readonly unknown[]>(
+  values: T,
+): (value: unknown) => value is T[number] {
+  return (value: unknown): value is T[number] => (values as readonly unknown[]).includes(value);
+}
+
+export const SERVER_PROTOCOL_VERSIONS = ["auto", "legacy", "2025-11-25", "2026-07-28"] as const;
+export const SERVER_AUTH_MODES = ["oauth", "bearer"] as const;
+export const SERVER_LIFECYCLES = ["keep-alive", "lazy", "lazy-keep-alive", "eager"] as const;
+export const TOOL_PREFIXES = ["none", "server", "mcp", "short"] as const;
+export const UI_VIEWERS = ["auto", "browser", "glimpse", "none"] as const;
+export const UI_TOOL_CONSENTS = ["once-per-server", "always", "never"] as const;
+export const FOOTER_STATUSES = ["full", "compact", "off"] as const;
+export const HOST_CONFIG_DISCOVERY_MODES = ["off", "on"] as const;
+export const OAUTH_GRANT_TYPES = ["authorization_code", "client_credentials"] as const;
+export const OAUTH_CLIENT_REGISTRATION_MODES = ["auto", "dcr", "cimd"] as const;
+export const NATIVE_TOOL_EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
+
+const isToolPrefix = isOneOf(TOOL_PREFIXES);
+const isUiViewer = isOneOf(UI_VIEWERS);
+const isUiToolConsent = isOneOf(UI_TOOL_CONSENTS);
+const isClientRegistration = isOneOf(OAUTH_CLIENT_REGISTRATION_MODES);
+const isNativeToolExposure = isOneOf(NATIVE_TOOL_EXPOSURES);
 const isToolExposureMap = (value: unknown): value is Record<string, NativeToolExposure> =>
   isConfigObject(value) && Object.values(value).every(isNativeToolExposure);
 
@@ -66,37 +75,54 @@ function matchesOptionalFields(
   return Object.entries(fields).every(([key, check]) => !(key in value) || check(value[key]));
 }
 
+export const privateKeyJwtFields = {
+  privateKey: (value: unknown): value is string | Record<string, unknown> =>
+    isString(value) || isConfigObject(value),
+  algorithm: isString,
+  audience: isString,
+  lifetimeSeconds: isPositiveNumber,
+  claims: isConfigObject,
+};
+export const privateKeyJwtRequiredFields = ["privateKey", "algorithm"] as const;
+
 function isPrivateKeyJwt(value: unknown): value is OAuthPrivateKeyJwtConfig {
   if (!isConfigObject(value)) {
     return false;
   }
   return (
-    (isString(value.privateKey) || isConfigObject(value.privateKey)) &&
-    isString(value.algorithm) &&
+    privateKeyJwtFields.privateKey(value.privateKey) &&
+    privateKeyJwtFields.algorithm(value.algorithm) &&
     matchesOptionalFields(value, {
-      audience: isString,
-      lifetimeSeconds: isPositiveNumber,
-      claims: isConfigObject,
+      audience: privateKeyJwtFields.audience,
+      lifetimeSeconds: privateKeyJwtFields.lifetimeSeconds,
+      claims: privateKeyJwtFields.claims,
     } satisfies OptionalFields<Omit<OAuthPrivateKeyJwtConfig, "privateKey" | "algorithm">>)
   );
 }
+export const crossAppAccessFields = {
+  idpUrl: isString,
+  clientId: isString,
+  idToken: isString,
+  clientSecret: isString,
+};
+export const crossAppAccessRequiredFields = ["idpUrl", "clientId", "idToken"] as const;
+
 function isCrossAppAccess(value: unknown): value is OAuthCrossAppAccessConfig {
   if (!isConfigObject(value)) {
     return false;
   }
   return (
-    isString(value.idpUrl) &&
-    isString(value.clientId) &&
-    isString(value.idToken) &&
-    matchesOptionalFields(value, { clientSecret: isString } satisfies OptionalFields<
-      Pick<OAuthCrossAppAccessConfig, "clientSecret">
-    >)
+    crossAppAccessFields.idpUrl(value.idpUrl) &&
+    crossAppAccessFields.clientId(value.clientId) &&
+    crossAppAccessFields.idToken(value.idToken) &&
+    matchesOptionalFields(value, {
+      clientSecret: crossAppAccessFields.clientSecret,
+    } satisfies OptionalFields<Pick<OAuthCrossAppAccessConfig, "clientSecret">>)
   );
 }
 export const oauthFields = {
   skipIssuerMetadataValidation: isBoolean,
-  grantType: (value: unknown): value is OAuthConfig["grantType"] & string =>
-    value === "authorization_code" || value === "client_credentials",
+  grantType: isOneOf(OAUTH_GRANT_TYPES),
   clientId: isString,
   clientSecret: isString,
   privateKeyJwt: isPrivateKeyJwt,
@@ -119,18 +145,16 @@ export const serverFields = {
   socket: isNullableString,
   env: isStringRecord,
   cwd: isString,
-  protocolVersion: (value: unknown): value is NonNullable<ServerEntry["protocolVersion"]> =>
-    value === "auto" || value === "legacy" || value === "2025-11-25" || value === "2026-07-28",
+  protocolVersion: isOneOf(SERVER_PROTOCOL_VERSIONS),
   retryOnTransportFailure: isBoolean,
   url: isNullableString,
   headers: isStringRecord,
   auth: (value: unknown): value is "oauth" | "bearer" | false =>
-    value === "oauth" || value === "bearer" || value === false,
+    value === false || isOneOf(SERVER_AUTH_MODES)(value),
   bearerToken: isString,
   bearerTokenEnv: isString,
   oauth: isOAuth,
-  lifecycle: (value: unknown): value is Exclude<ServerEntry["lifecycle"], undefined> =>
-    value === "keep-alive" || value === "lazy" || value === "lazy-keep-alive" || value === "eager",
+  lifecycle: isOneOf(SERVER_LIFECYCLES),
   idleTimeout: isNonNegativeNumber,
   requestTimeoutMs: isFiniteNumber,
   exposeResources: isBoolean,
@@ -174,9 +198,8 @@ function isTrace(value: unknown): value is McpTraceSettings {
 export const settingsFields = {
   toolPrefix: isToolPrefix,
   showStatusIcon: isBoolean,
-  mcpFooterStatus: (value: unknown): value is "full" | "compact" | "off" =>
-    value === "full" || value === "compact" || value === "off",
-  hostConfigDiscovery: (value: unknown): value is "off" | "on" => value === "off" || value === "on",
+  mcpFooterStatus: isOneOf(FOOTER_STATUSES),
+  hostConfigDiscovery: isOneOf(HOST_CONFIG_DISCOVERY_MODES),
   idleTimeout: isNonNegativeNumber,
   requestTimeoutMs: isFiniteNumber,
   directTools: isBoolean,
@@ -207,4 +230,24 @@ export function isImportKind(value: unknown): value is ImportKind {
     value === "windsurf" ||
     value === "vscode"
   );
+}
+
+export function recognizedImportKinds(value: unknown): ImportKind[] {
+  return isUnknownArray(value) ? value.filter(isImportKind) : [];
+}
+
+export function configuredTransportFields(
+  entry: Pick<ServerEntry, "command" | "url" | "socket">,
+): Array<"command" | "url" | "socket"> {
+  const fields: Array<"command" | "url" | "socket"> = [];
+  if (typeof entry.command === "string" && entry.command.trim() !== "") {
+    fields.push("command");
+  }
+  if (typeof entry.url === "string" && entry.url.trim() !== "") {
+    fields.push("url");
+  }
+  if (typeof entry.socket === "string" && entry.socket.trim() !== "") {
+    fields.push("socket");
+  }
+  return fields;
 }

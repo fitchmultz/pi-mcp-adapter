@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { join } from "node:path";
 import { McpServerManager } from "../server-manager.ts";
@@ -11,6 +13,7 @@ import { clientOperations } from "../client-operations.ts";
 import { requireValue } from "./fixtures/extension-lifecycle.ts";
 import type * as StdioModule from "@modelcontextprotocol/client/stdio";
 import { getDefaultHighWaterMark } from "node:stream";
+import { createCallbackHttpFixture } from "./runtime/fixtures/callback-http.ts";
 
 const exitWindow = vi.hoisted<{
   enabled: boolean;
@@ -122,6 +125,51 @@ describe("McpServerManager connection close ownership", () => {
       tail.resolve();
       await pending;
       await manager.closeAll();
+    }
+  });
+
+  it("cancels background catalog refresh before retirement drain while preserving accepted foreground calls", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "mcp-retire-refresh-"));
+    const httpFixture = await createCallbackHttpFixture(directory);
+    const manager = new McpServerManager();
+    let heldCatalog: ReturnType<typeof httpFixture.holdNextCatalog> | undefined;
+    try {
+      const connection = await manager.connect(httpFixture.name, httpFixture.definition);
+      heldCatalog = httpFixture.holdNextCatalog("tools");
+      const close = vi.spyOn(connection.client, "close");
+      const refresh = manager.refreshCatalogs(httpFixture.name, { force: true });
+      let refreshSettled = false;
+      let refreshError: unknown;
+      void refresh.then(
+        () => {
+          refreshSettled = true;
+        },
+        (error: unknown) => {
+          refreshSettled = true;
+          refreshError = error;
+        },
+      );
+      await heldCatalog.started;
+      httpFixture.delay("tools/call");
+      const call = connection.client.callTool({ name: "echo", arguments: {} });
+      await expect.poll(httpFixture.started).toBe(true);
+
+      manager.retire(httpFixture.name, connection);
+      await expect.poll(() => refreshSettled, { timeout: 1000 }).toBe(true);
+      expect(refreshError).toBeUndefined();
+      expect(close).not.toHaveBeenCalled();
+
+      httpFixture.release();
+      await expect(call).resolves.toMatchObject({
+        content: [{ type: "text", text: "SYNTHETIC-OK" }],
+      });
+      await expect.poll(() => close.mock.calls.length, { timeout: 1000 }).toBe(1);
+    } finally {
+      httpFixture.release();
+      heldCatalog?.release();
+      await httpFixture.close();
+      await manager.closeAll();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

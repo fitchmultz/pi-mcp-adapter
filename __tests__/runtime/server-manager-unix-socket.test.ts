@@ -95,6 +95,21 @@ describe("McpServerManager Unix socket transport", () => {
     );
   });
 
+  it("reports missing environment variables in socket paths before connecting", async () => {
+    delete process.env.MCP_TEST_SOCKET_DIR;
+    delete process.env.MCP_TEST_SOCKET_NAME;
+    const manager = new McpServerManager();
+    managers.push(manager);
+
+    await expect(
+      manager.connect("missing", {
+        socket: "/tmp/${MCP_TEST_SOCKET_DIR}/$env:MCP_TEST_SOCKET_NAME.sock",
+      }),
+    ).rejects.toThrow(
+      "Missing environment variables in MCP server socket: MCP_TEST_SOCKET_DIR, MCP_TEST_SOCKET_NAME",
+    );
+  });
+
   it("releases the claimed client when an attempt fails before connect", async () => {
     const own = vi.spyOn(ConnectionDisposal.prototype, "own");
     const release = vi.spyOn(ConnectionDisposal.prototype, "releaseWhenSettled");

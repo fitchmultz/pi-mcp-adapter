@@ -142,6 +142,11 @@ describe.runIf(process.platform !== "win32")("npm launch boundary", () => {
     mkdirSync(cwd, { recursive: true });
     writeBin(project, "audit-cwd-helper", process.execPath);
     writeBin(cachedPrefix, "audit-package-helper", process.execPath);
+    const decoy = join(root, "decoy-helper.sh");
+    writeFileSync(decoy, "#!/bin/sh\nprintf 99\n", { mode: 0o755 });
+    writeBin(join(cache, "_npx"), "audit-cwd-helper", decoy);
+    writeBin(project, "audit-install-helper", decoy);
+    writeBin(cachedPrefix, "audit-install-helper", process.execPath);
     const body = (source: string, helpers: string[]) => `
       import { execFileSync } from 'node:child_process';
       import { appendFileSync } from 'node:fs';
@@ -153,7 +158,11 @@ describe.runIf(process.platform !== "win32")("npm launch boundary", () => {
     packageEntry(
       cachedPrefix,
       "2.0.0",
-      body("configured cache", ["audit-cwd-helper", "audit-package-helper"]),
+      body("configured cache", [
+        "audit-cwd-helper",
+        "audit-package-helper",
+        "audit-install-helper",
+      ]),
     );
     packageEntry(
       join(conflictingCache, "_npx", "wrong"),
@@ -177,7 +186,7 @@ describe.runIf(process.platform !== "win32")("npm launch boundary", () => {
           .map((line): unknown => JSON.parse(line)),
       ).toEqual([
         ["local", cwd, ["42"]],
-        ["configured cache", cwd, ["42", "42"]],
+        ["configured cache", cwd, ["42", "42", "42"]],
       ]);
     } finally {
       await manager.closeAll();

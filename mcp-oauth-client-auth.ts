@@ -101,8 +101,17 @@ function secretAuthMethod(
   client: StoredOAuthClientInformation,
   metadata: TokenMetadata,
 ): "client_secret_basic" | "client_secret_post" | "none" {
-  if (client.client_secret === undefined) {
+  if (client.client_secret === undefined || client.client_secret === "") {
     return "none";
+  }
+  const registered =
+    "token_endpoint_auth_method" in client ? client.token_endpoint_auth_method : undefined;
+  if (
+    registered === "client_secret_basic" ||
+    registered === "client_secret_post" ||
+    registered === "none"
+  ) {
+    return registered;
   }
   const supported = metadata?.token_endpoint_auth_methods_supported ?? [];
   if (supported.includes("client_secret_basic")) {

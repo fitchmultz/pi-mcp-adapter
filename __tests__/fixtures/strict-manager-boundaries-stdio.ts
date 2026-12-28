@@ -6,7 +6,7 @@ if (mode === "docker" || mode === "tail") {
   const stderr =
     mode === "docker"
       ? "Cannot connect to the Docker daemon at unix:///var/run/docker.sock.\n"
-      : `${"x".repeat(8192)}\nline-1\nline-2\nline-3\nline-4\n`;
+      : `${"x".repeat(8192)}\nline-1\nline-2\nline-3\n\x1b[31mline-4\x1b[0m\n`;
   await new Promise<void>((resolve, reject) => {
     process.stderr.write(stderr, (error) => {
       if (error) {
@@ -24,8 +24,22 @@ if (mode === "docker" || mode === "tail") {
     });
     process.exit(1);
   };
-  server.registerTool("echo", {}, () => ({ content: [{ type: "text", text: "ok" }] }));
-  if (mode === "crash-mid-session") {
+  if (mode === "crash-during-discovery") {
+    const toolsListed = Promise.withResolvers<null>();
+    server.server.registerCapabilities({ tools: {}, resources: {} });
+    server.server.setRequestHandler("tools/list", () => {
+      toolsListed.resolve(null);
+      return { tools: [{ name: "echo", inputSchema: { type: "object" } }] };
+    });
+    server.server.setRequestHandler("resources/list", async () => {
+      await toolsListed.promise;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      return writeAndCrash("FATAL: discovery crash\nstack frame 2\n");
+    });
+  } else if (mode === "crash-mid-session") {
+    server.registerTool("echo", {}, () => ({ content: [{ type: "text", text: "ok" }] }));
     server.registerTool("crash", {}, async () =>
       writeAndCrash("FATAL: database handle\x1b]52;c;secret\x07 corrupted\nstack frame 2\n"),
     );
@@ -41,6 +55,8 @@ if (mode === "docker" || mode === "tail") {
     server.registerResource("crash-doc", "docs://crash", {}, async () =>
       writeAndCrash("FATAL: resource reader crashed\n"),
     );
+  } else {
+    server.registerTool("echo", {}, () => ({ content: [{ type: "text", text: "ok" }] }));
   }
   await server.connect(new StdioServerTransport());
 }

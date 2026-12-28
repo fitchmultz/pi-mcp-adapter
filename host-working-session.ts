@@ -58,7 +58,9 @@ async function recoverConnections(
     (server) => live.manager.getConnection(server)?.status === "connected",
   );
   const { lazyConnect } = await import("./init-catalog.ts");
-  await Promise.all(servers.map((server) => lazyConnect(live, server, signal)));
+  const attempts = Promise.all(servers.map((server) => lazyConnect(live, server, signal)));
+  live.owner.track(attempts);
+  await attempts;
   live.owner.throwIfInactive();
   return connected;
 }

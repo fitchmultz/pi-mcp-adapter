@@ -138,7 +138,7 @@ function materializeSingleSkill(
   serverStageDir: string,
   bundle: VerifiedSkillBundle,
   serverName: string,
-): { metadata: SkillMetadata; dir: string } | null {
+): SkillMetadata | null {
   const skillDir = assertWithinParent(serverStageDir, join(serverStageDir, bundle.dirName));
   ensurePrivateDir(skillDir);
   for (const file of bundle.files) {
@@ -154,7 +154,8 @@ function materializeSingleSkill(
     );
     return null;
   }
-  return { metadata: bundle.metadata, dir: skillDir };
+  const { description, disableModelInvocation } = loaded.skills[0];
+  return { ...bundle.metadata, description, disableModelInvocation };
 }
 
 export function materializeVerifiedSkills(input: {
@@ -183,7 +184,7 @@ export function materializeVerifiedSkills(input: {
     for (const bundle of bundles) {
       const result = materializeSingleSkill(stageDir, bundle, serverName);
       if (result) {
-        accepted.push(result.metadata);
+        accepted.push(result);
         relativeSkillDirs.push(bundle.dirName);
       }
     }

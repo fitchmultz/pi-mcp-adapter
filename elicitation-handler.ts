@@ -7,19 +7,22 @@ import {
   type ElicitRequestURLParams,
   type ElicitResult,
 } from "@modelcontextprotocol/client";
-
+import { sanitizeTerminalText, sanitizeTerminalDisplayText } from "./utils.ts";
 import { abortable } from "./abort.ts";
 import {
   coerceAndValidateFormValues,
-  humanizeName,
+  uniqueLabels,
   type ElicitationValue,
   type FormProperty,
 } from "./elicitation-form-values.ts";
 import {
   bindDialogSignal,
   collectValidField,
+  fieldDisplayName,
+  formatReviewValue,
   type ElicitationUIContext,
 } from "./elicitation-form-dialog.ts";
+import { promptDialogSelect } from "./dialog-prompt.ts";
 export { coerceAndValidateFormValues, type ElicitationValue } from "./elicitation-form-values.ts";
 export type { ElicitationUIContext } from "./elicitation-form-dialog.ts";
 
@@ -71,25 +74,43 @@ export async function handleElicitationRequest(
   return handleFormElicitation({ ...options, ui }, request.params);
 }
 
+type FormConsent = "continue" | "decline" | "cancel";
+
+async function selectFormConsent(
+  options: ElicitationHandlerOptions,
+  params: ElicitRequestFormParams,
+): Promise<FormConsent> {
+  const message = sanitizeTerminalDisplayText(params.message.replace(/\r\n?/g, "\n"));
+  const title = `MCP Input Request\nServer: ${sanitizeTerminalText(options.serverName)}`;
+  const decision = await promptDialogSelect(options.ui, {
+    title,
+    body: message,
+    actions: ["Continue", "Decline"],
+    signal: options.signal,
+    blocked: { kind: "question", message: title },
+  });
+  if (decision === undefined || options.signal?.aborted === true) {
+    return "cancel";
+  }
+  return decision === "Decline" ? "decline" : "continue";
+}
+
 export async function handleFormElicitation(
   options: ElicitationHandlerOptions,
   params: ElicitRequestFormParams,
 ): Promise<ElicitResult> {
-  const decision = await options.ui.select(
-    `MCP Input Request\nServer: ${options.serverName}\n\n${params.message}`,
-    ["Continue", "Decline"],
-  );
-  if (decision === undefined || options.signal?.aborted === true) {
+  const consent = await selectFormConsent(options, params);
+  if (consent === "cancel") {
     return { action: "cancel" };
   }
-  if (decision === "Decline") {
+  if (consent === "decline") {
     return { action: "decline" };
   }
 
   const values: Record<string, ElicitationValue> = {};
   const properties = Object.entries(params.requestedSchema.properties);
   for (const [name, schema] of properties) {
-    const value = await collectValidField(options.ui, params, { name, schema });
+    const value = await collectValidField(options.ui, params, { name, schema }, options.signal);
     if (!("value" in value)) {
       return { action: "cancel" };
     }
@@ -98,16 +119,12 @@ export async function handleFormElicitation(
 
   while (true) {
     const content = coerceAndValidateFormValues(params, values);
-    const action = await options.ui.select(
-      formatReview(options.serverName, properties, content),
-      properties.length > 0 ? ["Submit", "Edit", "Decline"] : ["Submit", "Decline"],
-    );
+    const action = await selectReviewAction(options, properties, content);
     const result = reviewResult(action, content);
     if (result) {
       return result;
     }
-
-    const edit = await editFormField(options.ui, params, { properties, values });
+    const edit = await editFormField(options.ui, params, { properties, values }, options.signal);
     if (edit.kind === "cancel") {
       return { action: "cancel" };
     }
@@ -115,6 +132,22 @@ export async function handleFormElicitation(
       values[edit.name] = edit.value;
     }
   }
+}
+
+async function selectReviewAction(
+  options: ElicitationHandlerOptions,
+  properties: Array<[string, FormProperty]>,
+  content: Record<string, string | number | boolean | string[]>,
+): Promise<string | undefined> {
+  const rows = reviewRows(properties, content);
+  const title = `Review input for ${sanitizeTerminalText(options.serverName)}`;
+  return await promptDialogSelect(options.ui, {
+    title,
+    body: rows.join("\n"),
+    actions: properties.length > 0 ? ["Submit", "Edit", "Decline"] : ["Submit", "Decline"],
+    signal: options.signal,
+    blocked: { kind: "question", message: title },
+  });
 }
 
 function reviewResult(
@@ -134,16 +167,25 @@ async function editFormField(
   ui: ElicitationUIContext,
   params: ElicitRequestFormParams,
   form: { properties: Array<[string, FormProperty]>; values: Record<string, ElicitationValue> },
+  signal?: AbortSignal,
 ): Promise<
   | { kind: "cancel" }
   | { kind: "unchanged" }
   | { kind: "edit"; name: string; value: ElicitationValue }
 > {
   const { properties, values } = form;
-  const labels = properties.map(
-    ([name, schema]) => `${schema.title ?? humanizeName(name)} (${name})`,
+  const labels = uniqueLabels(
+    properties.map(
+      ([name, schema]) => `${fieldDisplayName(name, schema)} (${sanitizeTerminalText(name)})`,
+    ),
   );
-  const selected = await ui.select("Choose a field to edit", labels);
+  const title = "Choose a field to edit";
+  const selected = await promptDialogSelect(ui, {
+    title,
+    actions: labels,
+    signal,
+    blocked: { kind: "question", message: title },
+  });
   if (selected === undefined) {
     return { kind: "cancel" };
   }
@@ -152,29 +194,33 @@ async function editFormField(
     return { kind: "unchanged" };
   }
   const [name, schema] = property;
-  const value = await collectValidField(ui, params, { name, schema, current: values[name] });
+  const value = await collectValidField(
+    ui,
+    params,
+    { name, schema, current: values[name] },
+    signal,
+  );
   if (!("value" in value)) {
     return { kind: "cancel" };
   }
   return { kind: "edit", name, value: value.value };
 }
 
-function formatReview(
-  serverName: string,
+function reviewRows(
   properties: Array<[string, FormProperty]>,
   content: Record<string, string | number | boolean | string[]>,
-): string {
-  const rows = properties.map(
-    ([name, schema]) =>
-      `${schema.title ?? humanizeName(name)}: ${content[name] === undefined ? "(omitted)" : String(content[name])}`,
-  );
-  return [`Review input for ${serverName}`, "", ...rows].join("\n");
+): string[] {
+  return properties.map(([name, schema]) => {
+    return `${fieldDisplayName(name, schema)}: ${sanitizeTerminalDisplayText(formatReviewValue(schema, content[name]))}`;
+  });
 }
+
+type BrowserOpenResult = { ok: true } | { ok: false; message: string };
 
 async function openElicitationBrowser(
   options: ElicitationHandlerOptions,
   url: string,
-): Promise<boolean> {
+): Promise<BrowserOpenResult> {
   try {
     if (options.openBrowser) {
       await abortable(Promise.resolve(options.openBrowser(url)), options.signal);
@@ -183,27 +229,24 @@ async function openElicitationBrowser(
       options.signal?.throwIfAborted();
       await abortable(open(url), options.signal);
     }
-    return options.signal?.aborted !== true;
+    return { ok: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (options.signal?.aborted !== true) {
-      options.ui.notify(`Could not open MCP elicitation URL: ${message}`, "error");
+      const firstLine = message.split(/\r?\n/)[0] ?? message;
+      options.ui.notify(
+        `Could not open MCP elicitation URL: ${sanitizeTerminalText(firstLine)}`,
+        "error",
+      );
     }
-    return false;
+    return { ok: false, message };
   }
 }
 
-export async function handleUrlElicitation(
-  options: ElicitationHandlerOptions,
-  params: ElicitRequestURLParams,
-): Promise<ElicitResult> {
-  if (!options.allowUrl) {
-    throw new ProtocolError(ProtocolErrorCode.InvalidParams, "URL elicitation is not supported");
-  }
-
+function parseUrlElicitationTarget(rawUrl: string): URL {
   let parsed: URL;
   try {
-    parsed = new URL(params.url);
+    parsed = new URL(rawUrl);
   } catch {
     throw new ProtocolError(
       ProtocolErrorCode.InvalidParams,
@@ -216,33 +259,79 @@ export async function handleUrlElicitation(
       "URL elicitation only supports HTTP and HTTPS URLs",
     );
   }
+  return parsed;
+}
 
+function urlDialogTitle(options: ElicitationHandlerOptions): string {
+  return `MCP Browser Request\nServer: ${sanitizeTerminalText(options.serverName)}`;
+}
+
+function urlDialogBody(
+  parsed: URL,
+  params: ElicitRequestURLParams,
+  failure: string | undefined,
+): string {
+  const message = sanitizeTerminalDisplayText(params.message.replace(/\r\n?/g, "\n"));
+  const lines = [
+    ...(failure === undefined ? [] : [`Could not open browser:\n${failure}`, ""]),
+    message,
+    "",
+    `Host: ${parsed.host}`,
+    `Full URL: ${sanitizeTerminalText(params.url)}`,
+    "",
+    failure === undefined
+      ? "Open this URL in your browser?"
+      : "Retry opening this URL in your browser?",
+  ];
+  return lines.join("\n");
+}
+
+export async function handleUrlElicitation(
+  options: ElicitationHandlerOptions,
+  params: ElicitRequestURLParams,
+): Promise<ElicitResult> {
+  if (!options.allowUrl) {
+    throw new ProtocolError(ProtocolErrorCode.InvalidParams, "URL elicitation is not supported");
+  }
+  const parsed = parseUrlElicitationTarget(params.url);
   const ui = options.signal ? bindDialogSignal(options.ui, options.signal) : options.ui;
-  const decision = await ui.select(
-    [
-      "MCP Browser Request",
-      `Server: ${options.serverName}`,
-      "",
-      params.message,
-      "",
-      `Host: ${parsed.host}`,
-      `Full URL: ${params.url}`,
-      "",
-      "Open this URL in your browser?",
-    ].join("\n"),
-    ["Open", "Decline"],
-  );
-  if (decision === undefined || options.signal?.aborted === true) {
-    return { action: "cancel" };
-  }
-  if (decision === "Decline") {
-    return { action: "decline" };
-  }
+  const aborted = (): boolean => options.signal?.aborted === true;
+  let failure: string | undefined;
 
-  if (!(await openElicitationBrowser(options, params.url))) {
-    return { action: "cancel" };
+  while (true) {
+    const failed = failure !== undefined;
+    const title = urlDialogTitle(options);
+    const decision = await promptDialogSelect(ui, {
+      title,
+      body: urlDialogBody(parsed, params, failure),
+      actions: failed ? ["Retry", "Cancel"] : ["Open", "Decline"],
+      signal: options.signal,
+      blocked: { kind: "auth", message: title },
+    });
+    if (decision === undefined || aborted()) {
+      return { action: "cancel" };
+    }
+    if (decision === "Decline") {
+      return { action: "decline" };
+    }
+    if (decision === "Cancel") {
+      return { action: "cancel" };
+    }
+    if (decision !== "Open" && decision !== "Retry") {
+      continue;
+    }
+    const launch = await openElicitationBrowser(options, params.url);
+    if (launch.ok) {
+      if (aborted()) {
+        return { action: "cancel" };
+      }
+      options.onUrlAccepted?.(params.elicitationId);
+      options.ui.notify("Opened browser for MCP elicitation.", "info");
+      return { action: "accept" };
+    }
+    if (aborted()) {
+      return { action: "cancel" };
+    }
+    failure = launch.message;
   }
-  options.onUrlAccepted?.(params.elicitationId);
-  options.ui.notify("Opened browser for MCP elicitation.", "info");
-  return { action: "accept" };
 }

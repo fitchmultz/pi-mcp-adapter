@@ -1,15 +1,9 @@
-import type { McpExposure } from "@earendil-works/pi-coding-agent";
 import type { ConfigSourceSpec } from "./config-contracts.ts";
-import type { ServerEntry } from "./config-types.ts";
-import {
-  normalizeNativeToolExposure,
-  warnNativeField,
-  type NativeEntryContext,
-} from "./config-native-pi-oauth.ts";
+import type { NativeToolExposure, ServerEntry } from "./config-types.ts";
 
 export interface NativeExposureInput {
-  readonly exposure?: McpExposure;
-  readonly toolExposure?: Record<string, McpExposure>;
+  readonly exposure?: NativeToolExposure;
+  readonly toolExposure?: Record<string, NativeToolExposure>;
 }
 
 export interface NativeServerPolicy extends NativeExposureInput {
@@ -90,18 +84,14 @@ export function buildNativePolicyOverrideEntry(input: {
   readonly base: NativeExposureInput & { readonly enabled?: boolean };
   readonly existing: ServerEntry | undefined;
   readonly nativePolicy: NativeServerPolicy | undefined;
-  readonly ctx: NativeEntryContext;
-  readonly resolveDisabled: (
-    enabled: boolean | undefined,
-    hiddenDisabled: boolean,
-  ) => Partial<ServerEntry>;
+  readonly resolveDisabled: (enabled: boolean | undefined) => Partial<ServerEntry>;
 }): { readonly entry: ServerEntry; readonly replacesExisting: boolean } {
-  const { base, existing, nativePolicy, ctx, resolveDisabled } = input;
+  const { base, existing, nativePolicy, resolveDisabled } = input;
   const hasExplicitExposure = base.exposure !== undefined || base.toolExposure !== undefined;
   if (nativePolicy !== undefined && existing !== undefined) {
     const merged = mergeNativePolicy(nativePolicy, base);
-    const mappedExposure = mapNativeExposureFields(merged, ctx);
-    const disabledOverride = resolveDisabled(merged.enabled, mappedExposure.disabled === true);
+    const mappedExposure = mapNativeExposureFields(merged);
+    const disabledOverride = resolveDisabled(merged.enabled);
     if (!hasExplicitExposure) {
       return {
         entry: {
@@ -120,15 +110,12 @@ export function buildNativePolicyOverrideEntry(input: {
       replacesExisting: true,
     };
   }
-  const mappedExposure = mapNativeExposureFields(base, ctx);
-  const disabledOverride = resolveDisabled(base.enabled, mappedExposure.disabled === true);
+  const mappedExposure = mapNativeExposureFields(base);
+  const disabledOverride = resolveDisabled(base.enabled);
   if (hasExplicitExposure && existing !== undefined) {
     return {
       entry: {
-        ...stripExposureOverrides(
-          existing,
-          base.enabled !== undefined || mappedExposure.disabled === true,
-        ),
+        ...stripExposureOverrides(existing, base.enabled !== undefined),
         ...mappedExposure,
         ...disabledOverride,
       },
@@ -141,114 +128,26 @@ export function buildNativePolicyOverrideEntry(input: {
   };
 }
 
-function collectExactDirectNames(keys: readonly string[], ctx: NativeEntryContext): string[] {
-  const exact = keys.filter((key) => !key.includes("*"));
-  const globs = keys.filter((key) => key.includes("*"));
-  if (globs.length > 0) {
-    warnNativeField(
-      ctx,
-      `wildcard direct toolExposure (${globs.join(", ")}) cannot pin tools in Fitch MCP Adapter`,
-    );
+export function mapNativeExposureFields(base: NativeExposureInput): Partial<ServerEntry> {
+  const toolExposure: Record<string, NativeToolExposure> = {};
+  for (const [tool, exposure] of Object.entries(base.toolExposure ?? {})) {
+    toolExposure[tool] = exposure;
   }
-  return exact;
-}
-
-function hiddenExposureFields(
-  visibleKeys: readonly string[],
-  hiddenKeys: readonly string[],
-  directKeys: readonly string[],
-  ctx: NativeEntryContext,
-): Partial<ServerEntry> {
-  if (visibleKeys.length === 0) {
-    return { disabled: true };
+  const hasExplicitToolExposure = base.toolExposure !== undefined;
+  if (hasExplicitToolExposure || base.exposure === "hidden") {
+    if (!Object.hasOwn(toolExposure, "*")) {
+      toolExposure["*"] = base.exposure ?? "codemode";
+    }
+    return { toolExposure };
   }
-  const exact = collectExactDirectNames(directKeys, ctx);
-  return {
-    includeTools: [...visibleKeys],
-    ...(hiddenKeys.length > 0 ? { excludeTools: [...hiddenKeys] } : {}),
-    directTools: exact.length > 0 ? exact : false,
-  };
-}
-
-function directExposureFields(
-  entries: ReadonlyArray<[string, McpExposure]>,
-  hiddenKeys: readonly string[],
-  ctx: NativeEntryContext,
-): Partial<ServerEntry> {
-  const downgraded = entries
-    .filter(([, exp]) => exp === "codemode" || exp === "deferred")
-    .map(([key]) => key);
-  if (downgraded.length > 0) {
-    warnNativeField(
-      ctx,
-      `per-tool deferred overrides (${downgraded.join(", ")}) remain pinned under directTools: true`,
-    );
+  if (base.exposure === "direct") {
+    return { directTools: true };
   }
-  return {
-    directTools: true,
-    ...(hiddenKeys.length > 0 ? { excludeTools: [...hiddenKeys] } : {}),
-  };
-}
-
-function defaultExposureFields(
-  exposure: McpExposure | undefined,
-  directKeys: readonly string[],
-  hiddenKeys: readonly string[],
-  ctx: NativeEntryContext,
-): Partial<ServerEntry> {
-  const exact = collectExactDirectNames(directKeys, ctx);
-  const result: Partial<ServerEntry> = {};
-  if (hiddenKeys.length > 0) {
-    result.excludeTools = [...hiddenKeys];
+  if (base.exposure === "deferred") {
+    return { directTools: false };
   }
-  if (exact.length > 0) {
-    result.directTools = exact;
-  } else if (exposure !== undefined) {
-    result.directTools = false;
+  if (base.exposure === "codemode") {
+    return { toolExposure: { "*": "codemode" } };
   }
-  return result;
-}
-
-function orderedExposureFields(
-  exposure: McpExposure | undefined,
-  entries: ReadonlyArray<[string, McpExposure]>,
-  directKeys: readonly string[],
-  ctx: NativeEntryContext,
-): Partial<ServerEntry> {
-  const toolExposure: Record<string, McpExposure> = Object.fromEntries(entries);
-  if (exposure === "hidden" && !Object.hasOwn(toolExposure, "*")) {
-    toolExposure["*"] = "hidden";
-  }
-  if (exposure === "direct") {
-    return { ...directExposureFields(entries, [], ctx), toolExposure };
-  }
-  const exact = collectExactDirectNames(directKeys, ctx);
-  const result: Partial<ServerEntry> = { toolExposure };
-  if (exact.length > 0) {
-    result.directTools = exact;
-  } else if (exposure !== undefined) {
-    result.directTools = false;
-  }
-  return result;
-}
-
-export function mapNativeExposureFields(
-  base: NativeExposureInput,
-  ctx: NativeEntryContext,
-): Partial<ServerEntry> {
-  const normalized = normalizeNativeToolExposure(base.exposure, base.toolExposure);
-  const { exposure, entries, requiresOrderedExposure } = normalized;
-  const directKeys = entries.filter(([, exp]) => exp === "direct").map(([key]) => key);
-  if (requiresOrderedExposure) {
-    return orderedExposureFields(exposure, entries, directKeys, ctx);
-  }
-  const hiddenKeys = entries.filter(([, exp]) => exp === "hidden").map(([key]) => key);
-  if (exposure === "hidden") {
-    const visibleKeys = entries.filter(([, exp]) => exp !== "hidden").map(([key]) => key);
-    return hiddenExposureFields(visibleKeys, hiddenKeys, directKeys, ctx);
-  }
-  if (exposure === "direct") {
-    return directExposureFields(entries, hiddenKeys, ctx);
-  }
-  return defaultExposureFields(exposure, directKeys, hiddenKeys, ctx);
+  return {};
 }

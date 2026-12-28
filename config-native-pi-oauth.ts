@@ -1,7 +1,8 @@
-import type { McpExposure, McpServerConfig } from "@earendil-works/pi-coding-agent";
+import type { McpServerConfig } from "@earendil-works/pi-coding-agent";
 import type { McpConfig, OAuthConfig, ServerEntry } from "./config-types.ts";
 import { isConfigObject } from "./config-validation.ts";
 import { writeTerminalWarn } from "./logger.ts";
+import { getConfiguredOAuthCallbackPort } from "./mcp-oauth-callback-config.ts";
 
 export interface NativeEntryContext {
   readonly filePath: string;
@@ -14,6 +15,30 @@ export type NativeOAuthConfig = NonNullable<NativeHttpServerConfig["oauth"]>;
 type ClientRegistration = NonNullable<NativeOAuthConfig["clientRegistration"]>;
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+// In-memory provenance only: config files and caller-supplied definitions cannot assert this.
+const nativeOAuthCallbackUrls = new WeakMap<OAuthConfig, string>();
+
+export function getNativeOAuthCallbackUrl(
+  oauth: OAuthConfig | false | undefined,
+): string | undefined {
+  return oauth !== false && oauth !== undefined ? nativeOAuthCallbackUrls.get(oauth) : undefined;
+}
+
+export function copyNativeOAuthCallbackUrl(
+  target: OAuthConfig | false | undefined,
+  source: OAuthConfig | false | undefined,
+): void {
+  if (target === false || target === undefined) {
+    return;
+  }
+  const callbackUrl = getNativeOAuthCallbackUrl(source);
+  if (callbackUrl === undefined) {
+    nativeOAuthCallbackUrls.delete(target);
+    return;
+  }
+  nativeOAuthCallbackUrls.set(target, callbackUrl);
+}
 
 export function warnNativeEntry(ctx: NativeEntryContext, reason: string): null {
   writeTerminalWarn(
@@ -60,11 +85,29 @@ function isValidPort(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
 }
 
-function combineCallbackUrlAndPort(
-  callbackUrl: string,
-  callbackPort: number | undefined,
+type NativeOAuthCallback =
+  | { readonly field: "redirectUri"; readonly value: string }
+  | { readonly field: "callbackUrl"; readonly value: string };
+
+function resolveNativeCallback(
+  oauth: Record<string, unknown>,
   ctx: NativeEntryContext,
-): string | null | undefined {
+): NativeOAuthCallback | null | undefined {
+  const { callbackUrl, callbackPort } = oauth;
+  if (callbackPort !== undefined && !isValidPort(callbackPort)) {
+    return warnNativeEntry(ctx, "oauth.callbackPort must be an integer port");
+  }
+  if (callbackUrl === undefined) {
+    return callbackPort !== undefined
+      ? { field: "redirectUri", value: `http://127.0.0.1:${callbackPort}/callback` }
+      : undefined;
+  }
+  if (typeof callbackUrl !== "string") {
+    return warnNativeEntry(
+      ctx,
+      "oauth.callbackUrl must be a loopback http URI without query or fragment",
+    );
+  }
   const parsed = parseLoopbackUrl(callbackUrl);
   if (!parsed) {
     return warnNativeEntry(
@@ -75,37 +118,18 @@ function combineCallbackUrlAndPort(
   if (parsed.port !== "" && callbackPort !== undefined && Number(parsed.port) !== callbackPort) {
     return warnNativeEntry(ctx, "oauth.callbackUrl and oauth.callbackPort name different ports");
   }
-  if (parsed.port === "" && callbackPort !== undefined) {
-    parsed.port = String(callbackPort);
-    return parsed.toString();
-  }
   if (parsed.port !== "") {
-    return callbackUrl;
+    return { field: "redirectUri", value: callbackUrl };
   }
-  warnNativeField(
-    ctx,
-    "oauth.callbackUrl without a port is not supported by Fitch MCP Adapter and was ignored",
-  );
-  return undefined;
-}
-
-function resolveNativeRedirectUri(
-  oauth: Record<string, unknown>,
-  ctx: NativeEntryContext,
-): string | null | undefined {
-  const { callbackUrl, callbackPort } = oauth;
-  if (callbackPort !== undefined && !isValidPort(callbackPort)) {
-    return warnNativeEntry(ctx, "oauth.callbackPort must be an integer port");
+  if (callbackPort !== undefined) {
+    parsed.port = String(callbackPort);
+    return { field: "redirectUri", value: parsed.toString() };
   }
-  if (callbackUrl === undefined) {
-    return callbackPort !== undefined ? `http://127.0.0.1:${callbackPort}/callback` : undefined;
+  if (typeof oauth.clientId === "string" && oauth.clientId !== "") {
+    parsed.port = String(getConfiguredOAuthCallbackPort());
+    return { field: "redirectUri", value: parsed.toString() };
   }
-  return typeof callbackUrl === "string"
-    ? combineCallbackUrlAndPort(callbackUrl, callbackPort, ctx)
-    : warnNativeEntry(
-        ctx,
-        "oauth.callbackUrl must be a loopback http URI without query or fragment",
-      );
+  return { field: "callbackUrl", value: parsed.toString() };
 }
 
 function validateNativeOAuthFields(
@@ -166,11 +190,11 @@ function validateClientRegistration(
 
 function validateCimdCallback(
   raw: Record<string, unknown>,
-  redirectUri: string | undefined,
+  callback: NativeOAuthCallback | undefined,
   ctx: NativeEntryContext,
 ): boolean {
   const candidate =
-    redirectUri ?? (typeof raw.callbackUrl === "string" ? raw.callbackUrl : undefined);
+    callback?.value ?? (typeof raw.callbackUrl === "string" ? raw.callbackUrl : undefined);
   if (candidate === undefined) {
     return true;
   }
@@ -187,7 +211,7 @@ function validateCimdCallback(
 function buildMappedOAuth(
   raw: Record<string, unknown>,
   registration: ClientRegistration | undefined,
-  redirectUri: string | undefined,
+  callback: NativeOAuthCallback | undefined,
 ): OAuthConfig {
   const oauth: OAuthConfig = {};
   if (typeof raw.clientId === "string") {
@@ -202,8 +226,10 @@ function buildMappedOAuth(
   if (typeof raw.clientName === "string") {
     oauth.clientName = raw.clientName;
   }
-  if (redirectUri !== undefined) {
-    oauth.redirectUri = redirectUri;
+  if (callback?.field === "redirectUri") {
+    oauth.redirectUri = callback.value;
+  } else if (callback?.field === "callbackUrl") {
+    nativeOAuthCallbackUrls.set(oauth, callback.value);
   }
   if (registration === "dcr") {
     oauth.clientMetadataUrl = false;
@@ -290,75 +316,6 @@ export function findAdapterOnlyServerKeys(raw: Record<string, unknown>): string[
   return found;
 }
 
-function matchesNativeToolPattern(pattern: string, toolName: string): boolean {
-  const source = pattern
-    .split("*")
-    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-    .join(".*");
-  return new RegExp(`^${source}$`).test(toolName);
-}
-
-export function hasUnrepresentableToolExposure(
-  entries: ReadonlyArray<[string, McpExposure]>,
-): boolean {
-  const hiddenPatterns = entries
-    .filter(([key, exp]) => exp === "hidden" && key.includes("*"))
-    .map(([key]) => key);
-  const exactVisible = entries
-    .filter(([key, exp]) => exp !== "hidden" && !key.includes("*"))
-    .map(([key]) => key);
-  if (
-    hiddenPatterns.some((pattern) =>
-      exactVisible.some((name) => matchesNativeToolPattern(pattern, name)),
-    )
-  ) {
-    return true;
-  }
-  let seenVisiblePattern = false;
-  for (const [key, exp] of entries) {
-    if (!key.includes("*")) {
-      continue;
-    }
-    if (exp !== "hidden") {
-      seenVisiblePattern = true;
-    } else if (seenVisiblePattern) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export interface NormalizedNativeToolExposure {
-  readonly exposure: McpExposure | undefined;
-  readonly entries: ReadonlyArray<[string, McpExposure]>;
-  readonly requiresOrderedExposure: boolean;
-}
-
-export function normalizeNativeToolExposure(
-  exposure: McpExposure | undefined,
-  toolExposure: Readonly<Record<string, McpExposure>> | undefined,
-): NormalizedNativeToolExposure {
-  const rawEntries = toolExposure ? Object.entries(toolExposure) : [];
-  const wildcardHideIndex = rawEntries.findIndex(([key, exp]) => key === "*" && exp === "hidden");
-  if (wildcardHideIndex === -1) {
-    return {
-      exposure,
-      entries: rawEntries,
-      requiresOrderedExposure: hasUnrepresentableToolExposure(rawEntries),
-    };
-  }
-  // A catch-all `"*": "hidden"` makes hidden the fallback default; exact entries always win in Pi,
-  // and wildcard entries after `"*"` are unreachable.
-  const entries = rawEntries.filter(
-    ([key], index) => key !== "*" && (!key.includes("*") || index < wildcardHideIndex),
-  );
-  return {
-    exposure: "hidden",
-    entries,
-    requiresOrderedExposure: hasUnrepresentableToolExposure(entries),
-  };
-}
-
 export function mapNativeOAuth(
   raw: unknown,
   ctx: NativeEntryContext,
@@ -373,12 +330,12 @@ export function mapNativeOAuth(
   if (registration === null || !validateNativeOAuthFields(raw, ctx)) {
     return null;
   }
-  const redirectUri = resolveNativeRedirectUri(raw, ctx);
-  if (redirectUri === null) {
+  const callback = resolveNativeCallback(raw, ctx);
+  if (callback === null) {
     return null;
   }
-  if (registration === "cimd" && !validateCimdCallback(raw, redirectUri, ctx)) {
+  if (registration === "cimd" && !validateCimdCallback(raw, callback, ctx)) {
     return null;
   }
-  return buildMappedOAuth(raw, registration, redirectUri);
+  return buildMappedOAuth(raw, registration, callback);
 }

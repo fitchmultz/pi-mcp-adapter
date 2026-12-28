@@ -27,7 +27,7 @@ import { createPromptCommand } from "../prompts.ts";
 import { executeCall } from "../proxy-modes.ts";
 import { executeGateway } from "../host-gateway.ts";
 import { reconnectServer } from "../mcp-connection-commands.ts";
-import { flushMetadataCache, updateMetadataCache, updateServerMetadata } from "../init.ts";
+import { flushMetadataCache, updateMetadataCache, updateServerMetadata } from "../init-metadata.ts";
 import { createInitialState } from "../init-state.ts";
 import { registerServers } from "../init-startup.ts";
 import { createMcpRuntimeOwner } from "../runtime-owner.ts";
@@ -1171,6 +1171,175 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     });
   });
 
+  it("retains resource and prompt invalidation after failed list-change refreshes and retries on listing", async () => {
+    let version = 1;
+    let failResources = false;
+    let failPrompts = false;
+    const server = new Server({ name: "retry-list", version: "1.0.0" });
+    server.server.registerCapabilities({
+      tools: {},
+      resources: { listChanged: true },
+      prompts: { listChanged: true },
+    });
+    server.server.setRequestHandler("tools/list", () => ({ tools: [] }));
+    server.server.setRequestHandler("resources/list", () => {
+      if (failResources) {
+        throw new Error("resources temporarily unavailable");
+      }
+      return {
+        resources: [{ name: `res_v${version}`, uri: `docs://res/v${version}` }],
+      };
+    });
+    server.server.setRequestHandler("resources/templates/list", () => ({
+      resourceTemplates: [{ name: `tpl_v${version}`, uriTemplate: `docs://v${version}/{slug}` }],
+    }));
+    server.server.setRequestHandler("prompts/list", () => {
+      if (failPrompts) {
+        throw new Error("prompts temporarily unavailable");
+      }
+      return { prompts: [{ name: `prompt_v${version}` }] };
+    });
+    const definition: ServerDefinition = { url: "https://retry-list.invalid/mcp", auth: false };
+    const { state, connection } = await connectWithProductionRuntime(
+      host,
+      "retry-list",
+      server,
+      definition,
+    );
+    expect(connection.resources[0]?.name).toBe("res_v1");
+    expect(connection.resourceTemplates?.[0]?.name).toBe("tpl_v1");
+    expect(connection.prompts[0]?.name).toBe("prompt_v1");
+    expect(state.promptMetadata.get("retry-list")?.[0]?.originalName).toBe("prompt_v1");
+
+    version = 2;
+    failResources = true;
+    failPrompts = true;
+    await server.server.sendResourceListChanged();
+    await server.server.sendPromptListChanged();
+    await expect.poll(() => connection.resourceTemplatesStale).toBe(true);
+    await expect.poll(() => connection.promptsInvalidated).toBe(true);
+
+    const staleResources = await executeResourceList(state, { server: "retry-list" });
+    expect(staleResources.details).toMatchObject({
+      items: [{ name: "res_v1", uri: "docs://res/v1" }],
+      resourceTemplates: [{ name: "tpl_v1", uriTemplate: "docs://v1/{slug}" }],
+    });
+    const stalePrompts = await executePromptList(state, { server: "retry-list" });
+    expect(stalePrompts.details).toMatchObject({
+      items: [expect.objectContaining({ server: "retry-list", name: "prompt_v1" })],
+    });
+    expect(connection.resourceTemplatesStale).toBe(true);
+    expect(connection.promptsInvalidated).toBe(true);
+
+    failResources = false;
+    failPrompts = false;
+    const freshResources = await executeResourceList(state, { server: "retry-list" });
+    expect(freshResources.details).toMatchObject({
+      items: [{ name: "res_v2", uri: "docs://res/v2" }],
+      resourceTemplates: [{ name: "tpl_v2", uriTemplate: "docs://v2/{slug}" }],
+    });
+    const freshPrompts = await executePromptList(state, { server: "retry-list" });
+    expect(freshPrompts.details).toMatchObject({
+      items: [expect.objectContaining({ server: "retry-list", name: "prompt_v2" })],
+    });
+    expect(connection.resourceTemplatesStale).toBe(false);
+    expect(connection.promptsInvalidated).toBe(false);
+  });
+
+  it("stages startup resource invalidation and refreshes templates after activation", async () => {
+    let version = 1;
+    let resourceCalls = 0;
+    const toolsStarted = Promise.withResolvers<undefined>();
+    const releaseTools = Promise.withResolvers<undefined>();
+    const server = new Server({ name: "startup-resources", version: "1.0.0" });
+    server.server.registerCapabilities({
+      tools: {},
+      resources: { listChanged: true },
+      prompts: {},
+    });
+    server.server.setRequestHandler("tools/list", async () => {
+      toolsStarted.resolve(undefined);
+      await releaseTools.promise;
+      return { tools: [] };
+    });
+    server.server.setRequestHandler("resources/list", () => {
+      resourceCalls += 1;
+      return { resources: [{ name: `res_v${version}`, uri: `docs://res/v${version}` }] };
+    });
+    server.server.setRequestHandler("resources/templates/list", () => ({
+      resourceTemplates: [{ name: `tpl_v${version}`, uriTemplate: `docs://v${version}/{slug}` }],
+    }));
+    server.server.setRequestHandler("prompts/list", () => ({ prompts: [] }));
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const owner = createMcpRuntimeOwner();
+    const definition: ServerDefinition = { url: "https://startup.invalid/mcp", auth: false };
+    const state = createInitialState(host.api, host.context, owner, {
+      config: { settings: {}, mcpServers: { startup: definition } },
+    });
+    onTestFinished(async () => {
+      releaseTools.resolve(undefined);
+      await state.owner.stop();
+      await state.manager.closeAll();
+      await server.close();
+    });
+    const connectSpy = vi.spyOn(Client.prototype, "connect").mockImplementation(function (
+      this: Client,
+      _transport,
+      options,
+    ) {
+      connectSpy.mockRestore();
+      return this.connect(clientTransport, options);
+    });
+    let established:
+      | {
+          resources: string | undefined;
+          templates: string | undefined;
+          stale: boolean | undefined;
+        }
+      | undefined;
+    state.manager.setConnectionChangeListener(() => {
+      const current = state.manager.getConnection("startup");
+      if (current) {
+        established = {
+          resources: current.resources[0]?.name,
+          templates: current.resourceTemplates?.[0]?.name,
+          stale: current.resourceTemplatesStale,
+        };
+      }
+    });
+    const connecting = state.manager.connect("startup", definition);
+    try {
+      await toolsStarted.promise;
+      await expect.poll(() => resourceCalls).toBeGreaterThanOrEqual(1);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      version = 2;
+      await server.server.sendResourceListChanged();
+      await expect.poll(() => resourceCalls).toBeGreaterThanOrEqual(2);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 20);
+      });
+      releaseTools.resolve(undefined);
+      const connection = await connecting;
+      expect(established).toEqual({
+        resources: "res_v1",
+        templates: "tpl_v1",
+        stale: true,
+      });
+      await expect.poll(() => connection.resourceTemplates?.[0]?.name).toBe("tpl_v2");
+      expect(connection.resources[0]?.name).toBe("res_v2");
+      expect(connection.resourceTemplatesStale).toBe(false);
+    } finally {
+      releaseTools.resolve(undefined);
+      await connecting.catch(() => {
+        // Join failed setup cleanup.
+      });
+      connectSpy.mockRestore();
+    }
+  });
+
   it("projects filtered resource counts and resource templates on /mcp reconnect and preserves them after disconnect", async () => {
     const server = new Server({ name: "reconnect-resources", version: "1.0.0" });
     server.server.registerCapabilities({ tools: {}, resources: {} });
@@ -1265,18 +1434,19 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     await server.server.sendResourceListChanged();
     await expect.poll(() => heldResolvers.length).toBe(1);
 
-    // 2) Concurrent executeResourceList starts a second gated v2 template refresh.
+    // 2) Concurrent executeResourceList joins the same-generation v2 template refresh.
+    const refreshSpy = vi.spyOn(state.manager, "refreshStaleResourceCatalogs");
     const inFlightList = executeResourceList(state, { server: "overlap" });
-    await expect.poll(() => heldResolvers.length).toBe(2);
+    await expect.poll(() => refreshSpy.mock.calls.length).toBe(1);
+    expect(heldResolvers).toHaveLength(1);
 
-    // 3) Newer list_changed v3 arrives while both v2 refreshes are in flight.
+    // 3) Newer list_changed v3 arrives while the v2 refresh is in flight.
     version = 3;
     await server.server.sendResourceListChanged();
-    await expect.poll(() => heldResolvers.length).toBe(3);
+    await expect.poll(() => heldResolvers.length).toBe(2);
 
-    // 4) Resolve both older v2 responses first: neither live state nor disk cache may mix index-v3 with v2 templates.
+    // 4) Resolve the older v2 refresh first: neither live state nor disk cache may mix index-v3 with v2 templates.
     heldResolvers[0]?.();
-    heldResolvers[1]?.();
     const listResult = await inFlightList;
     expect(listResult.details).toMatchObject({
       items: [{ name: "index_v1", uri: "docs://index-v1" }],
@@ -1296,7 +1466,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     );
 
     // 5) Resolving the v3 refresh commits (index-v3, v3) atomically to live state and disk cache.
-    heldResolvers[2]?.();
+    heldResolvers[1]?.();
     await expect
       .poll(() => state.resourceTemplates.get("overlap")?.[0]?.uriTemplate)
       .toBe("docs://v3/{slug}");

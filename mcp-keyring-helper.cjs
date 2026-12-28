@@ -141,6 +141,5 @@ async function main() {
 main().catch(
   /** @param {unknown} error */ (error) => {
     writeResponse({ ok: false, error: error instanceof Error ? error.message : String(error) });
-    process.exitCode = 1;
   },
 );

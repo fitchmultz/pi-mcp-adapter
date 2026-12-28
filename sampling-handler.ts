@@ -1,12 +1,6 @@
-import type { Api, AssistantMessage, Message, Model, TextContent } from "@earendil-works/pi-ai";
-import { truncateAtWord } from "./utils.ts";
+import { sanitizeTerminalDisplayText, sanitizeTerminalText, truncateAtWord } from "./utils.ts";
 import { throwIfAborted } from "./abort.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
-import type {
-  ExtensionUIContext,
-  ModelRegistry,
-  UsageRecord,
-} from "@earendil-works/pi-coding-agent";
 import {
   ProtocolError,
   ProtocolErrorCode,
@@ -18,21 +12,139 @@ import {
   type SamplingMessageContentBlock,
 } from "@modelcontextprotocol/client";
 
-export interface SamplingHandlerOptions {
-  serverName: string;
-  autoApprove: boolean;
-  ui?: Pick<ExtensionUIContext, "confirm">;
-  modelRegistry: ModelRegistry;
-  getCurrentModel: () => Model<Api> | undefined;
-  getSignal: () => AbortSignal | undefined;
-  recordUsage?: ((record: UsageRecord) => void) | undefined;
+export interface SamplingDialogOptions {
+  signal?: AbortSignal;
+  timeout?: number;
 }
 
-export type ServerSamplingConfig = Omit<SamplingHandlerOptions, "serverName">;
+export interface SamplingUIContext {
+  confirm: (title: string, message: string, opts?: SamplingDialogOptions) => Promise<boolean>;
+}
 
-export function registerSamplingHandler(
+export interface SamplingModel {
+  readonly id: string;
+  readonly name: string;
+  readonly api: string;
+  readonly provider: string;
+  readonly reasoning: boolean;
+  readonly contextWindow: number;
+  readonly cost: {
+    readonly input: number;
+    readonly output: number;
+  };
+  readonly compat?: object | undefined;
+}
+
+export interface SamplingUsageCost {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+  totalFromProvider?: boolean;
+}
+
+export interface SamplingUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  cost: SamplingUsageCost;
+}
+
+export interface SamplingUsageRecord {
+  kind: "mcp_sampling";
+  provider: string;
+  model: string;
+  usage: SamplingUsage;
+  note?: string;
+}
+
+export interface SamplingTextContent {
+  type: "text";
+  text: string;
+}
+
+export interface SamplingUserMessage {
+  role: "user";
+  content: SamplingTextContent[];
+  timestamp: number;
+}
+
+export interface SamplingAssistantInputMessage {
+  role: "assistant";
+  content: SamplingTextContent[];
+  api: string;
+  provider: string;
+  model: string;
+  usage: SamplingUsage;
+  stopReason: "stop";
+  timestamp: number;
+}
+
+export type SamplingContextMessage = SamplingUserMessage | SamplingAssistantInputMessage;
+
+export interface SamplingCompletionContext {
+  systemPrompt?: string;
+  messages: SamplingContextMessage[];
+}
+
+export interface SamplingCompletionOptions {
+  maxTokens?: number;
+  temperature?: number;
+  metadata?: Record<string, unknown>;
+  signal?: AbortSignal;
+}
+
+export type SamplingResultContentBlock =
+  | SamplingTextContent
+  | { readonly type: "thinking"; readonly thinking?: string }
+  | { readonly type: string };
+
+export interface SamplingCompletionResult {
+  readonly role: "assistant";
+  readonly content: readonly SamplingResultContentBlock[];
+  readonly provider: string;
+  readonly model: string;
+  readonly responseModel?: string;
+  readonly usage: SamplingUsage;
+  readonly stopReason: "stop" | "length" | "toolUse" | "error" | "aborted" | (string & {});
+  readonly errorMessage?: string;
+}
+
+export type SamplingModelAuth =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: string };
+
+export interface SamplingModelRegistry<TModel extends SamplingModel = SamplingModel> {
+  getAvailable: () => readonly TModel[];
+  getApiKeyAndHeaders: (model: TModel) => Promise<SamplingModelAuth>;
+  complete: (
+    model: TModel,
+    context: SamplingCompletionContext,
+    options?: SamplingCompletionOptions,
+  ) => Promise<SamplingCompletionResult>;
+}
+
+export interface SamplingHandlerOptions<TModel extends SamplingModel = SamplingModel> {
+  serverName: string;
+  autoApprove: boolean;
+  ui?: SamplingUIContext;
+  modelRegistry: SamplingModelRegistry<TModel>;
+  getCurrentModel: () => TModel | undefined;
+  getSignal: () => AbortSignal | undefined;
+  recordUsage?: ((record: SamplingUsageRecord) => void) | undefined;
+}
+
+export type ServerSamplingConfig<TModel extends SamplingModel = SamplingModel> = Omit<
+  SamplingHandlerOptions<TModel>,
+  "serverName"
+>;
+
+export function registerSamplingHandler<TModel extends SamplingModel = SamplingModel>(
   client: Client,
-  options: SamplingHandlerOptions,
+  options: SamplingHandlerOptions<TModel>,
   own: (run: () => Promise<CreateMessageResult>) => Promise<CreateMessageResult> = (run) => run(),
 ): void {
   // Own the handler's real promise, not the SDK caller's cancellable response facade.
@@ -44,8 +156,8 @@ export function registerSamplingHandler(
   );
 }
 
-export async function handleSamplingRequest(
-  options: SamplingHandlerOptions,
+export async function handleSamplingRequest<TModel extends SamplingModel = SamplingModel>(
+  options: SamplingHandlerOptions<TModel>,
   request: CreateMessageRequest,
 ): Promise<CreateMessageResult> {
   const params = request.params;
@@ -146,13 +258,12 @@ function isTemperatureCompatEnabled(value: boolean | string): boolean {
   return value !== false;
 }
 
-function modelSupportsTemperature(model: Model<Api>): boolean {
-  if (
-    model.compat &&
-    "supportsTemperature" in model.compat &&
-    model.compat.supportsTemperature !== undefined
-  ) {
-    return isTemperatureCompatEnabled(model.compat.supportsTemperature);
+function modelSupportsTemperature(model: SamplingModel): boolean {
+  if (model.compat && "supportsTemperature" in model.compat) {
+    const value: unknown = model.compat.supportsTemperature;
+    if (typeof value === "boolean" || typeof value === "string") {
+      return isTemperatureCompatEnabled(value);
+    }
   }
   return !(
     TEMPERATURE_REJECTING_MODEL_IDS.has(model.id) &&
@@ -163,10 +274,10 @@ function modelSupportsTemperature(model: Model<Api>): boolean {
 }
 
 function samplingCompletionOptions(
-  model: Model<Api>,
+  model: SamplingModel,
   params: CreateMessageRequest["params"],
   signal: AbortSignal | undefined,
-): NonNullable<Parameters<ModelRegistry["complete"]>[2]> {
+): SamplingCompletionOptions {
   const supportsTemperature = modelSupportsTemperature(model);
   return {
     maxTokens: params.maxTokens,
@@ -185,14 +296,16 @@ function formatRequestApproval(
   messages: ReturnType<typeof convertSamplingMessage>[],
 ): string {
   const lines = [
-    `${serverName} wants to sample ${messages.length} message${messages.length === 1 ? "" : "s"} with ${modelName}.`,
+    `${sanitizeTerminalText(serverName)} wants to sample ${messages.length} message${messages.length === 1 ? "" : "s"} with ${sanitizeTerminalText(modelName)}.`,
   ];
   if (systemPrompt !== undefined && systemPrompt !== "") {
-    lines.push(`System: ${truncateAtWord(systemPrompt, 400)}`);
+    lines.push(`System: ${truncateAtWord(sanitizeTerminalDisplayText(systemPrompt), 400)}`);
   }
   for (const [index, message] of messages.entries()) {
     const text = message.content.map((block) => block.text).join("\n");
-    lines.push(`${index + 1}. ${message.role}: ${truncateAtWord(text, 400)}`);
+    lines.push(
+      `${index + 1}. ${message.role}: ${truncateAtWord(sanitizeTerminalDisplayText(text), 400)}`,
+    );
   }
   return lines.join("\n\n");
 }
@@ -200,7 +313,7 @@ function formatRequestApproval(
 function formatResponseApproval(serverName: string, response: CreateMessageResult): string {
   const text =
     response.content.type === "text" ? response.content.text : `[${response.content.type} content]`;
-  return `${serverName} will receive this response from ${response.model}:\n\n${truncateAtWord(text, 1000)}`;
+  return `${sanitizeTerminalText(serverName)} will receive this response from ${sanitizeTerminalText(response.model)}:\n\n${truncateAtWord(sanitizeTerminalDisplayText(text), 1000)}`;
 }
 
 interface PreferenceBounds {
@@ -224,13 +337,13 @@ function hasActivePriorities(preferences: ModelPreferences | undefined): boolean
   );
 }
 
-function modelTotalCost(model: Model<Api>): number {
+function modelTotalCost(model: SamplingModel): number {
   const input = Number.isFinite(model.cost.input) ? Math.max(0, model.cost.input) : 0;
   const output = Number.isFinite(model.cost.output) ? Math.max(0, model.cost.output) : 0;
   return input + output;
 }
 
-function computePreferenceBounds(models: readonly Model<Api>[]): PreferenceBounds {
+function computePreferenceBounds(models: readonly SamplingModel[]): PreferenceBounds {
   let minCost = Number.POSITIVE_INFINITY;
   let maxCost = 0;
   let maxContext = 1;
@@ -253,7 +366,7 @@ function computePreferenceBounds(models: readonly Model<Api>[]): PreferenceBound
 }
 
 function scoreSamplingModel(input: {
-  model: Model<Api>;
+  model: SamplingModel;
   preferences: ModelPreferences;
   bounds: PreferenceBounds;
 }): number {
@@ -272,11 +385,11 @@ function scoreSamplingModel(input: {
   );
 }
 
-function sortByModelPreferences(
-  models: readonly Model<Api>[],
+function sortByModelPreferences<TModel extends SamplingModel>(
+  models: readonly TModel[],
   preferences: ModelPreferences | undefined,
   bounds: PreferenceBounds,
-): Model<Api>[] {
+): TModel[] {
   const ordered = [...models];
   if (!preferences || !hasActivePriorities(preferences)) {
     return ordered;
@@ -288,16 +401,16 @@ function sortByModelPreferences(
   );
 }
 
-function matchesSamplingHint(model: Model<Api>, normalizedHint: string): boolean {
+function matchesSamplingHint(model: SamplingModel, normalizedHint: string): boolean {
   const searchableNames = [`${model.provider}/${model.id}`, model.id, model.name];
   return searchableNames.some((name) => name.toLowerCase().includes(normalizedHint));
 }
 
-function samplingCandidates(
-  options: SamplingHandlerOptions,
+function samplingCandidates<TModel extends SamplingModel>(
+  options: SamplingHandlerOptions<TModel>,
   modelPreferences: ModelPreferences | undefined,
-): Model<Api>[] {
-  const candidates: Model<Api>[] = [];
+): TModel[] {
+  const candidates: TModel[] = [];
   const availableModels = options.modelRegistry.getAvailable();
   const currentModel = options.getCurrentModel();
   const basePool = currentModel ? [currentModel, ...availableModels] : [...availableModels];
@@ -323,10 +436,10 @@ function samplingCandidates(
   return candidates;
 }
 
-async function resolveSamplingModel(
-  options: SamplingHandlerOptions,
+async function resolveSamplingModel<TModel extends SamplingModel>(
+  options: SamplingHandlerOptions<TModel>,
   modelPreferences: ModelPreferences | undefined,
-): Promise<Model<Api>> {
+): Promise<TModel> {
   const candidates = samplingCandidates(options, modelPreferences);
   const errors: string[] = [];
   const signal = options.getSignal();
@@ -353,7 +466,10 @@ async function resolveSamplingModel(
   );
 }
 
-function addSamplingCandidate(candidates: Model<Api>[], model: Model<Api>): void {
+function addSamplingCandidate<TModel extends SamplingModel>(
+  candidates: TModel[],
+  model: TModel,
+): void {
   if (
     !candidates.some(
       (candidate) => candidate.provider === model.provider && candidate.id === model.id,
@@ -363,8 +479,8 @@ function addSamplingCandidate(candidates: Model<Api>[], model: Model<Api>): void
   }
 }
 
-async function confirmSampling(
-  options: SamplingHandlerOptions,
+async function confirmSampling<TModel extends SamplingModel>(
+  options: SamplingHandlerOptions<TModel>,
   title: string,
   message: string,
 ): Promise<void> {
@@ -385,14 +501,14 @@ async function confirmSampling(
   }
 }
 
-function convertSamplingMessage(message: SamplingMessage) {
+function convertSamplingMessage(message: SamplingMessage): SamplingContextMessage {
   const blocks = Array.isArray(message.content) ? message.content : [message.content];
   if (message.role === "user") {
     return {
       role: "user",
       content: blocks.map(convertUserContent),
       timestamp: Date.now(),
-    } satisfies Message;
+    };
   }
 
   return {
@@ -404,10 +520,10 @@ function convertSamplingMessage(message: SamplingMessage) {
     usage: zeroUsage(),
     stopReason: "stop",
     timestamp: Date.now(),
-  } satisfies Message;
+  };
 }
 
-function convertUserContent(block: SamplingMessageContentBlock): TextContent {
+function convertUserContent(block: SamplingMessageContentBlock): SamplingTextContent {
   if (block.type === "text") {
     return { type: "text", text: block.text };
   }
@@ -417,7 +533,7 @@ function convertUserContent(block: SamplingMessageContentBlock): TextContent {
   );
 }
 
-function convertAssistantContent(block: SamplingMessageContentBlock): TextContent {
+function convertAssistantContent(block: SamplingMessageContentBlock): SamplingTextContent {
   if (block.type === "text") {
     return { type: "text", text: block.text };
   }
@@ -427,7 +543,7 @@ function convertAssistantContent(block: SamplingMessageContentBlock): TextConten
   );
 }
 
-function convertAssistantResult(message: AssistantMessage): CreateMessageResult {
+function convertAssistantResult(message: SamplingCompletionResult): CreateMessageResult {
   if (message.stopReason === "error") {
     throw new ProtocolError(
       ProtocolErrorCode.InternalError,
@@ -443,7 +559,7 @@ function convertAssistantResult(message: AssistantMessage): CreateMessageResult 
 
   const text = message.content
     .flatMap((block) => {
-      if (block.type === "text") {
+      if (block.type === "text" && "text" in block && typeof block.text === "string") {
         return [block.text];
       }
       if (block.type === "thinking") {
@@ -467,12 +583,14 @@ function convertAssistantResult(message: AssistantMessage): CreateMessageResult 
   return {
     role: "assistant",
     content: { type: "text", text },
-    model: `${message.provider}/${message.model}`,
+    model: `${message.provider}/${message.responseModel ?? message.model}`,
     stopReason: mapStopReason(message.stopReason),
   };
 }
 
-function mapStopReason(reason: AssistantMessage["stopReason"]): CreateMessageResult["stopReason"] {
+function mapStopReason(
+  reason: SamplingCompletionResult["stopReason"],
+): CreateMessageResult["stopReason"] {
   if (reason === "stop") {
     return "endTurn";
   }
@@ -485,7 +603,7 @@ function mapStopReason(reason: AssistantMessage["stopReason"]): CreateMessageRes
   return reason;
 }
 
-function zeroUsage(): AssistantMessage["usage"] {
+function zeroUsage(): SamplingUsage {
   return {
     input: 0,
     output: 0,

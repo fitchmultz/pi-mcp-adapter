@@ -35,6 +35,7 @@ import {
   guardGenericCallFailure,
   stderrDetails,
   toolCallResult,
+  validationSchemaHint,
 } from "./proxy-call-result.ts";
 /** The part of a tool call that is identical for proxy and direct tools. */
 type ToolCallTarget = Pick<
@@ -339,6 +340,9 @@ class ToolCallRuntime {
       });
     } catch (error) {
       if (this.beforeDispatchPending) {
+        if (this.uiSession && !this.uiSession.reused) {
+          this.uiSession.close("before_execute_failed");
+        }
         throw error;
       }
       return await this.failure(error);
@@ -487,6 +491,9 @@ class ToolCallRuntime {
       stderrTail,
       aborted: !timedOut && isAbortError(error, this.callerSignal),
       suffix: isInvalidParams ? expectedParametersHint(this.request.target.inputSchema) : "",
+      ...(isInvalidParams
+        ? { truncationHint: validationSchemaHint(this.request.options.detailsBase) }
+        : {}),
       detailsBase: this.request.options.detailsBase,
       outputGuardOptions: this.outputGuardOptions,
     });

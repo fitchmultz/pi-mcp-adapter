@@ -52,6 +52,7 @@ type RecoveryControls = {
   discoveryHeld: boolean;
   holdToken: boolean;
   releaseToken: () => void;
+  tokenRequestAborted: boolean;
   holdRegistration: boolean;
   registrationHeld: boolean;
   releaseRegistration: () => void;
@@ -118,6 +119,7 @@ export class OAuthRecoveryHttp {
     discoveryHeld: false,
     holdToken: false,
     releaseToken: noop,
+    tokenRequestAborted: false,
     holdRegistration: false,
     registrationHeld: false,
     releaseRegistration: noop,
@@ -318,6 +320,11 @@ export class OAuthRecoveryHttp {
       });
     };
     if (this.controls.holdToken) {
+      response.once("close", () => {
+        if (!response.writableEnded) {
+          this.controls.tokenRequestAborted = true;
+        }
+      });
       this.controls.releaseToken = sendToken;
     } else {
       sendToken();

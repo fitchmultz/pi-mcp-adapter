@@ -3,7 +3,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionManager, type SessionStartEvent } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
-import type { McpAdapterOptions, McpConfig, ToolMetadata } from "../types.ts";
+import type { McpAdapterOptions } from "../host-types.ts";
+import type { McpConfig, ToolMetadata } from "../types.ts";
 import { startUiServer } from "../ui-server.ts";
 import type { McpExtensionState } from "../state.ts";
 import type * as Init from "../init-catalog.ts";
@@ -866,7 +867,6 @@ describe("mcpAdapter session lifecycle", () => {
       pi: api,
       ctx: object,
       configOverridePath: "/host/mcp.json",
-      mode: "setup",
     });
     expect(mocks.openMcpAuthPanel).toHaveBeenCalledWith(
       expect.any(Object),
@@ -1431,7 +1431,6 @@ describe("mcpAdapter session lifecycle", () => {
       pi: api,
       ctx: object,
       configOverridePath: undefined,
-      mode: "setup",
     });
   });
 
@@ -1666,6 +1665,28 @@ describe("mcpAdapter session lifecycle", () => {
 
       expect(notify).toHaveBeenCalledWith("MCP initialization failed: init boom", "error");
       expect(mocks.executeStatus).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("returns the stored initialization failure from a gateway waiting for initialization", async () => {
+    const initialization = Promise.withResolvers<McpExtensionState>();
+    mocks.initializeMcp.mockReturnValue(initialization.promise);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {
+      // The assertion below owns the expected initialization diagnostic.
+    });
+    try {
+      const { createMcpAdapter } = await import("../index.ts");
+      const { api, handlers, tool: registeredTool } = await createPi();
+      createMcpAdapter()(api);
+      await handlers.get("session_start")({}, {});
+      const call = registeredTool("mcp").execute("init-wait", { action: "status" });
+      await nextTurn();
+      initialization.reject(new Error("init boom"));
+      const result = await call;
+      expect(result.isError).toBe(true);
+      expect(result.details).toMatchObject({ error: "init_failed", message: "init boom" });
     } finally {
       consoleError.mockRestore();
     }

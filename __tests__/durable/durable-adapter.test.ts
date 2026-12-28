@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setImmediate } from "node:timers/promises";
 import { once } from "node:events";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { OAuthRecoveryHttp } from "../fixtures/oauth-recovery-http.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -22,7 +22,13 @@ import {
   type Registry,
 } from "@earendil-works/pi-durable";
 import { namespacesOf } from "@earendil-works/pi-durable/codemode";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { asObjectRecord } from "../../mcp-output-values.ts";
+import * as metadataCache from "../../metadata-cache.ts";
+import { loadMcpConfig } from "../../config.ts";
+import { shouldCloseOnReconcile } from "../../durable-prompt.ts";
+import { DurableScopedPoolStore, isReusableBaseLocalServer } from "../../durable-pools.ts";
+import { McpLifecycleManager } from "../../lifecycle.ts";
 import { McpServerManager } from "../../server-manager.ts";
 import { Coexistence } from "../../roam/coexistence.ts";
 import { z } from "zod";
@@ -34,6 +40,7 @@ import {
   type DurableExtension,
   type DurableMcpAdapter,
   type DurableMcpAdapterOptions,
+  type DurableOAuthReturnResult,
   type DurableToolExecutionApi,
   type DurableToolRegistration,
 } from "../../durable.ts";
@@ -49,6 +56,7 @@ const rpcRequestSchema = z.object({
 
 interface HttpFixtureOptions {
   readonly serverLabel: string;
+  readonly tools?: ReadonlyArray<{ name: string; inputSchema: Record<string, unknown> }>;
   readonly delayToolMs?: number;
   readonly onInitialize?: () => Promise<void>;
   readonly resources?: ReadonlyArray<{ readonly uri: string; readonly name: string }>;
@@ -115,7 +123,7 @@ async function buildHttpMcpResult(
   }
   if (message.method === "tools/list") {
     return {
-      tools: [
+      tools: options.tools ?? [
         {
           name: "whoami",
           description: `Return identity for ${options.serverLabel}`,
@@ -236,6 +244,216 @@ afterEach(async () => {
 describe("@fitchmultz/pi-mcp-adapter/durable", () => {
   const env = { id: "ssh:machine", cwd: "/workspace" };
 
+  it("retries an aborted remote startup with a live connection scope", async () => {
+    const abort = new AbortController();
+    const { url } = await startHttpMcpServer({
+      serverLabel: "retry",
+      onInitialize: async () => abort.abort(),
+    });
+    const adapter = trackAdapter({
+      env,
+      config: { mcpServers: { work: { url, auth: false, lifecycle: "eager" } } },
+      resolveTransportHooks: () => ({ fetch }),
+    });
+    await expect(adapter.start({ abortSignal: abort.signal })).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await adapter.start();
+    expect(adapter.status().connectedCount).toBe(1);
+    const tool = findTool(adapter.extension, "mcp__work__whoami");
+    expect((await tool.execute({}, makeToolApi(env), {})).structuredOutput).toMatchObject({
+      label: "retry",
+    });
+  });
+
+  it("applies new output settings to an existing remote connection on reconcile", async () => {
+    const onInitialize = vi.fn<() => Promise<void>>(async () => {});
+    const { url } = await startHttpMcpServer({ serverLabel: "retained", onInitialize });
+    const settings = { outputGuard: { maxBytes: 4096 } };
+    const adapter = trackAdapter({
+      env,
+      outputDirectory: await makeTempDir("durable-reconcile-"),
+      config: {
+        settings,
+        mcpServers: { work: { url, auth: false, lifecycle: "eager" } },
+      },
+      resolveTransportHooks: () => ({ fetch }),
+    });
+    await adapter.start();
+    const call = () =>
+      findTool(adapter.extension, "mcp__work__whoami").execute({ pad: 400 }, makeToolApi(env), {});
+    expect(textOf(await call())).toContain("x".repeat(400));
+    settings.outputGuard = { maxBytes: 120 };
+    await adapter.reconcile();
+    const result = await call();
+    expect(textOf(result)).not.toContain("x".repeat(400));
+    expect(asObjectRecord(result.details)?.resultRef).toBeTypeOf("string");
+    expect(onInitialize).toHaveBeenCalledOnce();
+  });
+
+  it("shares a pending transport pool across an unchanged reconcile", async () => {
+    const onInitialize = vi.fn<() => Promise<void>>(async () => {});
+    const { url } = await startHttpMcpServer({ serverLabel: "shared", onInitialize });
+    const creating = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const adapter = trackAdapter({
+      env,
+      config: { mcpServers: { work: { url, auth: false } } },
+      resolveTransportHooks: async () => {
+        creating.resolve(undefined);
+        await release.promise;
+        return { fetch };
+      },
+    });
+    const first = adapter.refresh("work");
+    await creating.promise;
+    await adapter.reconcile();
+    const second = adapter.refresh("work");
+    release.resolve(undefined);
+    await Promise.all([first, second]);
+    expect(adapter.status().connectedCount).toBe(1);
+    expect(onInitialize).toHaveBeenCalledOnce();
+  });
+
+  it("resumes healthy scoped pools and base health checks when a retained hook refresh fails", async () => {
+    const { url } = await startHttpMcpServer({ serverLabel: "resume" });
+    const dir = await makeTempDir("durable-resume-");
+    const hookError = new Error("hook refresh failed");
+    let failBad = false;
+    let hookVersion = 0;
+    const usedHookVersions = new Set<number>();
+    const config = {
+      settings: { outputGuard: { maxBytes: 4096 } },
+      mcpServers: {
+        bad: { url, auth: false as const, lifecycle: "lazy" as const },
+        good: { url, auth: false as const, lifecycle: "lazy" as const },
+      },
+    };
+    const adapter = trackAdapter({
+      cwd: dir,
+      config,
+      resolveTransportHooks: ({ serverName }) => {
+        if (serverName === "bad" && failBad) {
+          throw hookError;
+        }
+        if (serverName !== "bad") {
+          return { fetch };
+        }
+        const version = ++hookVersion;
+        return {
+          fetch: (input, init) => {
+            usedHookVersions.add(version);
+            return fetch(input, init);
+          },
+        };
+      },
+    });
+    await adapter.start();
+    await adapter.refresh("bad");
+    await adapter.refresh("good");
+    const startHealthChecks = vi.spyOn(McpLifecycleManager.prototype, "startHealthChecks");
+    const gracefulShutdown = vi.spyOn(McpLifecycleManager.prototype, "gracefulShutdown");
+    startHealthChecks.mockClear();
+    gracefulShutdown.mockClear();
+    config.settings.outputGuard.maxBytes = 120;
+    usedHookVersions.clear();
+    failBad = true;
+
+    await expect(adapter.reconcile()).rejects.toBe(hookError);
+    expect(startHealthChecks).toHaveBeenCalledTimes(2);
+    expect(gracefulShutdown).toHaveBeenCalledTimes(1);
+    expect(usedHookVersions.size).toBe(0);
+    await adapter.refresh("good");
+    expect(adapter.status().servers.find((server) => server.name === "good")?.status).toBe(
+      "connected",
+    );
+    failBad = false;
+    await adapter.refresh("bad");
+    expect(adapter.status().servers.find((server) => server.name === "bad")?.status).toBe(
+      "connected",
+    );
+    expect([...usedHookVersions]).toEqual([2]);
+  });
+
+  it("evicts a scoped pool when changed reconcile hook resolution fails and recreates it with updated settings", async () => {
+    const { url } = await startHttpMcpServer({ serverLabel: "evicted" });
+    const dir = await makeTempDir("durable-evicted-");
+    const hookError = new Error("changed hook failed");
+    let fail = false;
+    let hookVersion = 0;
+    const usedHookVersions = new Set<number>();
+    const config = {
+      settings: { outputGuard: { maxBytes: 4096 } },
+      mcpServers: { work: { url, auth: false as const, lifecycle: "lazy" as const } },
+    };
+    const adapter = trackAdapter({
+      cwd: dir,
+      config,
+      resolveTransportHooks: () => {
+        if (fail) {
+          throw hookError;
+        }
+        const version = ++hookVersion;
+        return {
+          fetch: (input, init) => {
+            usedHookVersions.add(version);
+            return fetch(input, init);
+          },
+        };
+      },
+    });
+    await adapter.start();
+    await adapter.refresh("work");
+    const api = makeToolApi({ id: "local", cwd: dir });
+    const tool = () => findTool(adapter.extension, "mcp__work__whoami");
+    expect((await tool().execute({}, api, {})).structuredOutput).toEqual({
+      label: "evicted",
+      account: "none",
+    });
+    expect(hookVersion).toBeGreaterThan(0);
+    const initialHookVersion = hookVersion;
+    const gracefulShutdown = vi.spyOn(McpLifecycleManager.prototype, "gracefulShutdown");
+    const closeAll = vi.spyOn(McpServerManager.prototype, "closeAll");
+    const startHealthChecks = vi.spyOn(McpLifecycleManager.prototype, "startHealthChecks");
+    gracefulShutdown.mockClear();
+    closeAll.mockClear();
+    startHealthChecks.mockClear();
+    config.settings.outputGuard.maxBytes = 120;
+    usedHookVersions.clear();
+    fail = true;
+
+    await expect(adapter.reconcile()).rejects.toBe(hookError);
+    expect(gracefulShutdown).toHaveBeenCalledTimes(1);
+    expect(closeAll).toHaveBeenCalledTimes(1);
+    expect(usedHookVersions.size).toBe(0);
+    fail = false;
+    await adapter.refresh("work");
+    expect(hookVersion).toBeGreaterThan(initialHookVersion);
+    expect(startHealthChecks).toHaveBeenCalledTimes(2);
+    const result = await tool().execute({ pad: 400 }, api, {});
+    expect(result.isError).not.toBe(true);
+    expect(asObjectRecord(result.details)?.resultRef).toBeTypeOf("string");
+    expect([...usedHookVersions].every((version) => version > initialHookVersion)).toBe(true);
+  });
+
+  it("applies reordered overlapping exposure rules without reconnecting", async () => {
+    const onInitialize = vi.fn<() => Promise<void>>(async () => {});
+    const { url } = await startHttpMcpServer({ serverLabel: "exposure", onInitialize });
+    const work = {
+      url,
+      auth: false as const,
+      lifecycle: "eager" as const,
+      toolExposure: { "who*": "direct", "*": "hidden" } as const,
+    };
+    const adapter = trackAdapter({ config: { mcpServers: { work } } });
+    await adapter.start();
+    expect(findTool(adapter.extension, "mcp__work__whoami").deferred).toBeUndefined();
+    work.toolExposure = { "*": "hidden", "who*": "direct" };
+    await adapter.reconcile();
+    expect(adapter.extension.tools?.map((tool) => tool.name)).not.toContain("mcp__work__whoami");
+    expect(onInitialize).toHaveBeenCalledOnce();
+  });
+
   it("aborts a pending handshake and queues refresh across reconcile teardown", async () => {
     const started = Promise.withResolvers<undefined>();
     const release = Promise.withResolvers<undefined>();
@@ -279,6 +497,127 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect((await tool.execute({}, makeToolApi(), {})).structuredOutput).toMatchObject({
       label: "new",
     });
+  });
+
+  it("reconciles a change to only a native portless OAuth callback URL", async () => {
+    const home = await makeTempDir("durable-native-oauth-home-");
+    const dir = await makeTempDir("durable-native-oauth-");
+    await mkdir(join(dir, ".pi"), { recursive: true });
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    const writeNative = (callbackPath: string) =>
+      writeFile(
+        join(dir, ".pi", "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            work: {
+              url: "https://mcp.example/mcp",
+              oauth: { callbackUrl: `http://127.0.0.1${callbackPath}` },
+            },
+          },
+        }),
+      );
+    await writeNative("/old");
+    const adapter = trackAdapter({
+      cwd: dir,
+      projectTrusted: true,
+      includeNativePi: true,
+    });
+    await adapter.start();
+    expect(adapter.status().servers.map(({ name }) => name)).toEqual(["work"]);
+    const generation = adapter.generation;
+    const close = vi.spyOn(adapter.manager, "close");
+    await writeNative("/new");
+    await adapter.reconcile();
+    expect(adapter.generation).toBe(generation + 1);
+    expect(close).toHaveBeenCalledWith("work");
+  });
+
+  it("compares native OAuth callback identity for reconcile and base-local reuse", async () => {
+    const home = await makeTempDir("durable-native-oauth-home-");
+    const oldDir = await makeTempDir("durable-native-old-");
+    const newDir = await makeTempDir("durable-native-new-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    await mkdir(join(oldDir, ".pi"), { recursive: true });
+    await mkdir(join(newDir, ".pi"), { recursive: true });
+    const write = (dir: string, callbackPath: string) =>
+      writeFile(
+        join(dir, ".pi", "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            work: {
+              url: "https://mcp.example/mcp",
+              oauth: { callbackUrl: `http://127.0.0.1${callbackPath}` },
+            },
+          },
+        }),
+      );
+    await write(oldDir, "/old");
+    await write(newDir, "/new");
+    const oldConfig = loadMcpConfig(undefined, oldDir, { includeNativePi: true });
+    const newConfig = loadMcpConfig(undefined, newDir, { includeNativePi: true });
+    const oldDef = oldConfig.mcpServers.work;
+    const newDef = newConfig.mcpServers.work;
+    assert(oldDef !== undefined);
+    assert(newDef !== undefined);
+    expect(oldDef).toEqual(newDef);
+    expect(shouldCloseOnReconcile(oldDef, newDef, false, () => false)).toBe(true);
+    expect(
+      isReusableBaseLocalServer({
+        serverName: "work",
+        baseServers: oldConfig.mcpServers,
+        definition: newDef,
+        hasTransportHooks: false,
+        isRemote: false,
+        isCwdSensitive: () => false,
+      }),
+    ).toBe(false);
+  });
+
+  it("drains a scoped pool when only its native OAuth callback URL changes", async () => {
+    const home = await makeTempDir("durable-scoped-oauth-home-");
+    const dirA = await makeTempDir("durable-scoped-oauth-a-");
+    const dirB = await makeTempDir("durable-scoped-oauth-b-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    await mkdir(join(dirB, ".pi", "fitch-mcp-adapter"), { recursive: true });
+    const writeNative = (callbackPath: string) =>
+      writeFile(
+        join(dirB, ".pi", "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            work: {
+              url: "https://mcp.example/mcp",
+              oauth: { callbackUrl: `http://127.0.0.1${callbackPath}` },
+            },
+          },
+        }),
+      );
+    await writeNative("/old");
+    await writeFile(
+      join(dirB, ".pi", "fitch-mcp-adapter", "mcp.json"),
+      JSON.stringify({ mcpServers: { work: { exposeResources: false } } }),
+    );
+    const adapter = trackAdapter({
+      cwd: dirA,
+      projectTrusted: true,
+      includeNativePi: true,
+    });
+    await adapter.start();
+    const gateway = findTool(adapter.extension, "mcp");
+    const envB: DurableExecutionEnv = { id: "local", cwd: dirB };
+    const listed = await gateway.execute(
+      { action: "list-resources", server: "work" },
+      makeToolApi(envB),
+      {},
+    );
+    expect(listed.isError).not.toBe(true);
+    const closeAll = vi.spyOn(McpServerManager.prototype, "closeAll");
+    closeAll.mockClear();
+    await writeNative("/new");
+    await adapter.reconcile({ cwd: dirB });
+    expect(closeAll).toHaveBeenCalledTimes(1);
   });
 
   it.each(["load", "teardown"])(
@@ -344,7 +683,18 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
       }),
     });
     await adapter.start();
-    await findTool(adapter.extension, "mcp").execute({ action: "status" }, makeToolApi(env), {});
+    const resolveScope = vi.spyOn(DurableScopedPoolStore.prototype, "resolveScope");
+    const status = await findTool(adapter.extension, "mcp").execute(
+      { action: "status" },
+      makeToolApi(env),
+      {},
+    );
+    expect(resolveScope).toHaveBeenCalledOnce();
+    for (const name of ["one", "two"]) {
+      const error = adapter.serverInfo(name)?.error;
+      assert.isDefined(error);
+      expect(textOf(status)).toContain(`${name}: failed (0 tools) — ${error}`);
+    }
     expect(adapter.status().connectedCount).toBe(0);
     offline = false;
     routes.clear();
@@ -353,6 +703,53 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     await adapter.close();
     expect(local).not.toHaveBeenCalled();
     expect(routes).toEqual(new Set(["one:/mcp/one", "two:/mcp/two"]));
+  });
+
+  it("keeps a browser callback alive while an unrelated server changes", async () => {
+    vi.stubEnv("PI_CODING_AGENT_DIR", await makeTempDir("durable-browser-"));
+    const wire = new OAuthRecoveryHttp("legacy");
+    await wire.listen();
+    onTestFinished(() => wire.close());
+    const waiting = Promise.withResolvers<undefined>();
+    const callback = Promise.withResolvers<DurableOAuthReturnResult>();
+    const other = { url: `${wire.origin}/other` };
+    const adapter = trackAdapter({
+      env,
+      config: { mcpServers: { auth: { url: `${wire.origin}/mcp` }, other } },
+      resolveTransportHooks: () => ({ fetch }),
+      oauthCallbackHandler: {
+        register: async () => ({
+          redirectUrl: `${wire.origin}/callback`,
+          waitForCallback: () => {
+            waiting.resolve(undefined);
+            return callback.promise;
+          },
+          dispose: vi.fn<() => void>(),
+        }),
+      },
+    });
+    const run = (action: string) =>
+      findTool(adapter.extension, "mcp").execute(
+        { action, server: "auth", args: { waitForCallback: true } },
+        makeToolApi(env),
+        {},
+      );
+    const start = await run("auth-start");
+    expect(start.isError, textOf(start)).not.toBe(true);
+    const completion = Promise.allSettled([run("auth-complete")]);
+    await waiting.promise;
+    other.url = `${wire.origin}/new`;
+    await adapter.reconcile();
+    const browser = await fetch(String(asObjectRecord(start.details)?.authorizationUrl), {
+      redirect: "manual",
+    });
+    callback.resolve(
+      Object.fromEntries(new URL(browser.headers.get("location") ?? "").searchParams),
+    );
+    expect(await completion).toMatchObject([
+      { status: "fulfilled", value: { details: { status: "authenticated" } } },
+    ]);
+    expect(wire.exchanges).toHaveLength(1);
   });
 
   it.each(["complete", "remove", "replace"])(
@@ -415,6 +812,157 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     },
   );
 
+  it("resolves colliding gateway aliases in registration order, including codemode-only tools", async () => {
+    const { url } = await startHttpMcpServer({
+      serverLabel: "collisions",
+      tools: [
+        { name: "who-am-i", inputSchema: { type: "object" } },
+        {
+          name: "who-am_i",
+          inputSchema: { type: "object", properties: { "full name": { type: "string" } } },
+        },
+        { name: "who_am_i", inputSchema: { type: "object" } },
+      ],
+    });
+    const adapter = trackAdapter({
+      config: {
+        mcpServers: {
+          work: { url, auth: false, lifecycle: "eager", toolExposure: { "who-am-i": "hidden" } },
+        },
+      },
+    });
+    await adapter.start();
+    const tools =
+      adapter.extension.tools?.filter((tool) => tool.namespace?.name === "mcp__work") ?? [];
+    expect(tools).toHaveLength(2);
+    expect(tools[0]?.name).toBe("mcp__work__who_am_i");
+    expect(tools[0]?.callers).toEqual(["tools"]);
+    const gateway = findTool(adapter.extension, "mcp");
+    const described = await Promise.all(
+      tools.map((tool) =>
+        gateway.execute({ action: "describe", tool: tool.name }, makeToolApi(), {}),
+      ),
+    );
+    expect(described.map((result) => asObjectRecord(result.details)?.name)).toEqual([
+      "who-am_i",
+      "who_am_i",
+    ]);
+  });
+
+  it("resolves exact registered gateway tool names without connecting unrelated lazy servers", async () => {
+    let coldConnects = 0;
+    let brokenHookCalls = 0;
+    const abortOnBroken = { controller: undefined as AbortController | undefined };
+    const workTools = [
+      { name: "whoami", inputSchema: { type: "object" } },
+      { name: "mcp__work__whoami", inputSchema: { type: "object" } },
+      { name: "healthy", inputSchema: { type: "object" } },
+    ];
+    const work = await startHttpMcpServer({
+      serverLabel: "work",
+      tools: workTools,
+    });
+    const cold = await startHttpMcpServer({
+      serverLabel: "cold",
+      tools: [{ name: "whoami", inputSchema: { type: "object" } }],
+      onInitialize: () => {
+        coldConnects += 1;
+        return Promise.resolve();
+      },
+    });
+    const broken = {
+      url: "http://127.0.0.1:1/unreachable",
+      auth: false as const,
+      lifecycle: "lazy" as const,
+    };
+    const adapter = trackAdapter({
+      config: {
+        mcpServers: {
+          work: { url: work.url, auth: false, lifecycle: "eager" },
+          cold: { url: cold.url, auth: false, lifecycle: "lazy" },
+          broken,
+        },
+      },
+      resolveTransportHooks: ({ serverName }) => {
+        if (serverName === "broken") {
+          brokenHookCalls += 1;
+          abortOnBroken.controller?.abort(new Error("cancelled"));
+          return Promise.reject(new Error("broken server unavailable"));
+        }
+        return Promise.resolve({ fetch });
+      },
+    });
+    await adapter.start();
+    const gateway = findTool(adapter.extension, "mcp");
+    const named = { action: "describe", tool: "mcp__work__whoami" };
+    const described = await gateway.execute(named, makeToolApi(), {});
+    expect(asObjectRecord(described.details)).toMatchObject({
+      mode: "describe",
+      server: "work",
+      name: "whoami",
+    });
+    const called = await gateway.execute(
+      { action: "call", tool: "mcp__work__whoami", args: {} },
+      makeToolApi(),
+      {},
+    );
+    expect(called.isError).not.toBe(true);
+    expect(called.structuredOutput).toEqual({ label: "work", account: "none" });
+    expect(coldConnects).toBe(0);
+    expect(brokenHookCalls).toBe(0);
+
+    const healthy = await gateway.execute(
+      { action: "describe", tool: "healthy" },
+      makeToolApi(),
+      {},
+    );
+    expect(asObjectRecord(healthy.details)).toMatchObject({
+      mode: "describe",
+      server: "work",
+      name: "healthy",
+    });
+    expect(coldConnects).toBe(1);
+    expect(brokenHookCalls).toBe(1);
+    const healthyCall = await gateway.execute(
+      { action: "call", tool: "healthy", args: {} },
+      makeToolApi(),
+      {},
+    );
+    expect(healthyCall.isError).not.toBe(true);
+    expect(healthyCall.structuredOutput).toEqual({ label: "work", account: "none" });
+    expect(brokenHookCalls).toBe(2);
+
+    const controller = new AbortController();
+    abortOnBroken.controller = controller;
+    await expect(
+      gateway.execute({ action: "describe", tool: "healthy" }, makeToolApi(), {
+        abortSignal: controller.signal,
+      }),
+    ).rejects.toThrow(/abort|cancel/i);
+    abortOnBroken.controller = undefined;
+
+    const ambiguous = await gateway.execute(
+      { action: "describe", tool: "whoami" },
+      makeToolApi(),
+      {},
+    );
+    expect(ambiguous.isError).toBe(true);
+    expect(asObjectRecord(ambiguous.details)).toMatchObject({
+      error: "ambiguous_tool",
+      tool: "whoami",
+      servers: ["cold", "work"],
+    });
+    expect(brokenHookCalls).toBe(4);
+
+    const afterDiscovery = await gateway.execute(named, makeToolApi(), {});
+    expect(asObjectRecord(afterDiscovery.details)).toMatchObject({
+      mode: "describe",
+      server: "work",
+      name: "whoami",
+    });
+    expect(brokenHookCalls).toBe(4);
+  });
+
   it("keeps colliding namespaces stable across opposite config and lazy discovery orders", async () => {
     const { url } = await startHttpMcpServer({ serverLabel: "api" });
     const run = async (names: string[]) => {
@@ -467,6 +1015,48 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(count).toBe(1);
     await adapter.refresh();
     expect(count).toBe(2);
+  });
+
+  it("reconnects a lazy-keep-alive stdio server after discovery connects it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const dir = await makeTempDir("durable-lazy-keepalive-");
+    const adapter = trackAdapter({
+      cwd: dir,
+      config: {
+        mcpServers: {
+          srv: {
+            command: process.execPath,
+            args: [OUTPUT_SCHEMA_SERVER],
+            lifecycle: "lazy-keep-alive",
+          },
+        },
+      },
+    });
+    await adapter.start();
+    const api = makeToolApi({ id: "local", cwd: dir });
+    const described = await findTool(adapter.extension, "mcp").execute(
+      { action: "describe", tool: "draft2020-valid" },
+      api,
+      {},
+    );
+    expect(described.isError).not.toBe(true);
+    const first = adapter.manager.getConnection("srv");
+    assert.ok(first, "expected discovery connection");
+    assert.ok(first.transport instanceof StdioClientTransport, "expected a stdio server");
+    const pid = first.transport.pid;
+    assert.ok(pid !== null, "expected a spawned server process");
+
+    process.kill(pid, "SIGTERM");
+    await vi.waitFor(() => expect(first.status).toBe("closed"), { timeout: 5000 });
+    await vi.advanceTimersByTimeAsync(30_001);
+    await vi.waitFor(
+      () => {
+        const current = adapter.manager.getConnection("srv");
+        expect(current?.status).toBe("connected");
+        expect(current).not.toBe(first);
+      },
+      { timeout: 5000 },
+    );
   });
 
   it.each(["https://${DURABLE_MISSING}/mcp", "bad url"])(
@@ -543,12 +1133,40 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
       gateway.execute({ action, server: "alpha", ...args }, makeToolApi(), {});
     const searchRes = await run("search", { query: "secret" });
     expect(textOf(searchRes)).toContain("No tools matching");
+    expect(searchRes.structuredOutput).toEqual({
+      text: textOf(searchRes),
+      count: 0,
+      hasMore: false,
+      nextOffset: null,
+    });
     const hidden = { tool: "secret_admin" };
     expect((await run("describe", hidden)).isError).toBe(true);
     const callExcluded = await run("call", { ...hidden, args: {} });
     expect(callExcluded.isError).toBe(true);
     expect(textOf(callExcluded)).toContain("excluded or hidden");
-    expect(textOf(await run("list-resources"))).toContain("mem://alpha/doc");
+    const first = await run("list-resources", { limit: 1 });
+    expect(textOf(first)).toContain("mem://alpha/doc");
+    expect(first.details).toMatchObject({
+      resources: [{ uri: "mem://alpha/doc" }],
+      resourceTemplates: [],
+      nextOffset: 1,
+    });
+    const second = await run("list-resources", { offset: 1 });
+    expect(second.details).toMatchObject({
+      resources: [],
+      resourceTemplates: [{ uriTemplate: "mem://alpha/{id}" }],
+      nextOffset: null,
+    });
+    const templates = await findTool(adapter.extension, "mcp_list_resource_templates").execute(
+      { server: "alpha" },
+      makeToolApi(),
+      {},
+    );
+    expect(templates.details).toMatchObject({
+      total: 1,
+      resourceTemplates: [{ uriTemplate: "mem://alpha/{id}" }],
+    });
+    expect(templates.details).not.toHaveProperty("resources");
     const readRes = await run("read-resource", { uri: "mem://alpha/doc" });
     expect(textOf(readRes)).toContain("resource:alpha:mem://alpha/doc");
     expect(textOf(await run("list-prompts"))).toContain("summary");
@@ -557,6 +1175,166 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
 
     expect(busyEvents.some((count) => count > 0)).toBe(true);
     expect(busyEvents.at(-1)).toBe(0);
+  });
+
+  it("honors exposeResources: false across Durable tools, gateway, scoped configs, and cached metadata", async () => {
+    vi.stubEnv("PI_CODING_AGENT_DIR", await makeTempDir("durable-resource-cache-"));
+    let hiddenConnects = 0;
+    const hidden = await startHttpMcpServer({
+      serverLabel: "hidden",
+      onInitialize: async () => {
+        hiddenConnects += 1;
+      },
+    });
+    const open = await startHttpMcpServer({ serverLabel: "open" });
+    const dir = await makeTempDir("durable-resource-");
+    const scopedDir = await makeTempDir("durable-resource-scoped-");
+    const baseConfig = {
+      mcpServers: {
+        hidden: {
+          url: hidden.url,
+          auth: false as const,
+          lifecycle: "lazy" as const,
+          exposeResources: false,
+        },
+        open: { url: open.url, auth: false as const, lifecycle: "eager" as const },
+      },
+    };
+    await writeFile(join(dir, ".mcp.json"), JSON.stringify(baseConfig));
+    await writeFile(
+      join(scopedDir, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          open: { url: open.url, auth: false, lifecycle: "lazy", exposeResources: false },
+        },
+      }),
+    );
+    const save = vi.spyOn(metadataCache, "saveMetadataCacheAsync");
+    const adapter = trackAdapter({
+      cwd: dir,
+      projectTrusted: true,
+      includeNativePi: false,
+      metadataCache: true,
+    });
+    await adapter.start();
+    const api = makeToolApi({ id: "local", cwd: dir });
+    const tool = (name: string) => findTool(adapter.extension, name);
+    const gateway = tool("mcp");
+    const list = tool("mcp_list_resources");
+    const templates = tool("mcp_list_resource_templates");
+    const read = tool("mcp_read_resource");
+    const assertHiddenEmpty = async (apiForEnv = api) => {
+      const directList = await list.execute({}, apiForEnv, {});
+      expect(textOf(directList)).toContain("mem://open/doc");
+      expect(textOf(directList)).not.toContain("mem://hidden/");
+      const directTemplates = await templates.execute({}, apiForEnv, {});
+      expect(textOf(directTemplates)).toContain("mem://open/{id}");
+      expect(textOf(directTemplates)).not.toContain("mem://hidden/");
+      expect((await list.execute({ server: "hidden" }, apiForEnv, {})).details).toMatchObject({
+        total: 0,
+        resources: [],
+        resourceTemplates: [],
+      });
+      expect((await templates.execute({ server: "hidden" }, apiForEnv, {})).details).toMatchObject({
+        total: 0,
+        resourceTemplates: [],
+      });
+      expect(
+        (await gateway.execute({ action: "list-resources", server: "hidden" }, apiForEnv, {}))
+          .details,
+      ).toMatchObject({
+        total: 0,
+        resources: [],
+        resourceTemplates: [],
+      });
+      expect(
+        (await read.execute({ server: "hidden", uri: "mem://hidden/doc" }, apiForEnv, {})).details,
+      ).toMatchObject({ error: "resources_disabled", server: "hidden" });
+      expect(
+        (
+          await gateway.execute(
+            { action: "read-resource", server: "hidden", uri: "mem://hidden/doc" },
+            apiForEnv,
+            {},
+          )
+        ).details,
+      ).toMatchObject({ error: "resources_disabled", server: "hidden" });
+    };
+
+    await assertHiddenEmpty();
+    expect(hiddenConnects).toBe(0);
+
+    const dynamicRead = await gateway.execute(
+      { action: "read-resource", server: "open", uri: "mem://open/dynamic/item" },
+      api,
+      {},
+    );
+    expect(dynamicRead.isError).not.toBe(true);
+    expect(textOf(dynamicRead)).toContain("resource:open:mem://open/dynamic/item");
+
+    await adapter.refresh("hidden");
+    expect(hiddenConnects).toBe(1);
+    expect(adapter.manager.getConnection("hidden")?.status).toBe("connected");
+    expect(adapter.status().servers.find(({ name }) => name === "hidden")?.resourceCount).toBe(0);
+    const connectOutcome = await gateway.execute({ action: "connect", server: "hidden" }, api, {});
+    expect(connectOutcome.isError).not.toBe(true);
+    expect(textOf(connectOutcome)).toContain("0 resources");
+    await assertHiddenEmpty();
+
+    const scopedApi = makeToolApi({ id: "local", cwd: scopedDir });
+    const scopedList = await gateway.execute(
+      { action: "list-resources", server: "open" },
+      scopedApi,
+      {},
+    );
+    expect(scopedList.details).toMatchObject({
+      total: 0,
+      resources: [],
+      resourceTemplates: [],
+    });
+    expect(
+      (
+        await gateway.execute(
+          { action: "read-resource", server: "open", uri: "mem://open/doc" },
+          scopedApi,
+          {},
+        )
+      ).details,
+    ).toMatchObject({ error: "resources_disabled", server: "open" });
+
+    await Promise.all(
+      save.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
+    );
+    await adapter.close();
+
+    const cachedAdapter = trackAdapter({
+      cwd: dir,
+      projectTrusted: true,
+      includeNativePi: false,
+      metadataCache: true,
+    });
+    await cachedAdapter.start();
+    expect(
+      cachedAdapter.status().servers.find(({ name }) => name === "hidden")?.resourceCount,
+    ).toBe(0);
+    const cachedApi = makeToolApi({ id: "local", cwd: dir });
+    const cachedGateway = findTool(cachedAdapter.extension, "mcp");
+    const cachedList = findTool(cachedAdapter.extension, "mcp_list_resources");
+    const cachedTemplates = findTool(cachedAdapter.extension, "mcp_list_resource_templates");
+    for (const result of [
+      await cachedList.execute({}, cachedApi, {}),
+      await cachedGateway.execute({ action: "list-resources" }, cachedApi, {}),
+    ]) {
+      expect(textOf(result)).toContain("mem://open/doc");
+      expect(textOf(result)).not.toContain("mem://hidden/");
+    }
+    expect(textOf(await cachedTemplates.execute({}, cachedApi, {}))).not.toContain("mem://hidden/");
+    expect((await cachedList.execute({ server: "hidden" }, cachedApi, {})).details).toMatchObject({
+      total: 0,
+      resources: [],
+      resourceTemplates: [],
+    });
+    expect(hiddenConnects).toBe(1);
   });
 
   it("keeps both owners' resource tools callable in one partial-coexistence registry", async () => {
@@ -760,6 +1538,40 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(textOf(readBack)).toContain("spiller:none:");
   });
 
+  it.each(["connect", "read-resource"])(
+    "shows the connection error and retry after %s fails only in the affected workspace",
+    async (action) => {
+      const { url } = await startHttpMcpServer({ serverLabel: "shared" });
+      const cwd = await makeTempDir("durable-scope-");
+      const other = { id: "local", cwd: await makeTempDir("durable-other-") };
+      let offline = true;
+      const adapter = trackAdapter({
+        cwd,
+        config: { mcpServers: { shared: { url, auth: false, lifecycle: "lazy" } } },
+        resolveTransportHooks: () => ({
+          fetch: (input, init) =>
+            offline ? Promise.reject(new Error("Machine unavailable")) : fetch(input, init),
+        }),
+      });
+      await adapter.start();
+      const gateway = findTool(adapter.extension, "mcp");
+      const run = (args: object) => gateway.execute(args, makeToolApi(other), {});
+      const failure = await run({ action, server: "shared", uri: "mem://shared/doc" });
+      expect(failure.isError).toBe(true);
+      const status = textOf(await run({ action: "status" }));
+      expect(status).toContain("shared: failed");
+      expect(status).toContain("Machine unavailable");
+      expect(status).toContain('mcp({ action: "connect", server: "shared" })');
+      expect(adapter.status().servers[0]?.status).toBe("not-connected");
+      expect(adapter.serverInfo("shared")?.error).toBeUndefined();
+      const separate = await gateway.execute({ action: "status" }, makeToolApi(), {});
+      expect(textOf(separate)).toContain("shared: not-connected");
+      offline = false;
+      expect((await run({ action: "connect", server: "shared" })).isError).not.toBe(true);
+      expect(textOf(await run({ action: "status" }))).toContain("shared: connected");
+    },
+  );
+
   it("isolates per-cwd scoped pools, deduplicates concurrent pool creation, reloads on reconcile, and supports resolveTransportHooks", async () => {
     const srvA = await startHttpMcpServer({
       serverLabel: "proj-a",
@@ -771,7 +1583,11 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
       resources: [{ uri: "mem://b/readme", name: "b-readme" }],
       prompts: [{ name: "prompt-b", description: "Prompt B" }],
     });
-    const srvB2 = await startHttpMcpServer({ serverLabel: "proj-b-v2" });
+    const srvB2Tool = { name: "whoami", inputSchema: { type: "object" } };
+    const srvB2 = await startHttpMcpServer({
+      serverLabel: "proj-b-v2",
+      tools: [srvB2Tool],
+    });
 
     const dirA = await makeTempDir("durable-proj-a-");
     const dirB = await makeTempDir("durable-proj-b-");
@@ -834,6 +1650,9 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     await queued;
     expect(adapter.serverInfo("shared")?.authTarget).toBe(srvB2.url);
     expect((await run("call")).structuredOutput).toEqual({ label: "proj-b-v2", account: "none" });
+    srvB2Tool.name = "renamed";
+    await adapter.refresh("shared");
+    expect(adapter.extension.tools?.map((tool) => tool.name)).toContain("mcp__shared__renamed");
   });
 
   it("discovers ~/.config/pi/mcp.json locally and reads remote ExecutionEnv project configs via readTextFile", async () => {
@@ -905,6 +1724,47 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(remoteRes.structuredOutput).toEqual({ label: "remote-box", account: "none" });
     await remoteAdapter.close();
     expect(signal?.aborted).toBe(true);
+  });
+
+  it("attributes machine config transport conflicts to the concrete config file layer", async () => {
+    const fakeHome = await makeTempDir("durable-machine-conflict-");
+    const localWorkdir = await makeTempDir("durable-local-");
+    const machinePath = join(fakeHome, ".config", "pi", "mcp.json");
+    const projectPath = join(localWorkdir, ".mcp.json");
+    await mkdir(join(fakeHome, ".config", "pi"), { recursive: true });
+    await writeFile(
+      machinePath,
+      JSON.stringify({
+        mcpServers: {
+          mixed: { url: "https://mixed.example/mcp", command: "node", lifecycle: "lazy" },
+          overridden: { url: "https://overridden.example/mcp", lifecycle: "lazy" },
+        },
+      }),
+    );
+    await writeFile(
+      projectPath,
+      JSON.stringify({
+        mcpServers: {
+          mixed: { lifecycle: "eager" },
+          overridden: {
+            url: "https://overridden.example/mcp",
+            command: "node",
+            lifecycle: "lazy",
+          },
+        },
+      }),
+    );
+
+    vi.stubEnv("HOME", fakeHome);
+    const adapter = trackAdapter({ cwd: localWorkdir });
+    const diagnostics = adapter.configDiagnostics();
+    expect(diagnostics).toContain(
+      `${machinePath}: Server "mixed" configures multiple transports ("command" and "url"); set only one of "command", "url", or "socket"`,
+    );
+    expect(diagnostics).toContain(
+      `${projectPath}: Server "overridden" configures multiple transports ("command" and "url"); set only one of "command", "url", or "socket"`,
+    );
+    expect(diagnostics.some((line) => line.startsWith("baseConfig:"))).toBe(false);
   });
 
   it("enforces generation fencing on close and exposes redacted failure errors on serverInfo", async () => {
@@ -1036,6 +1896,34 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(sideEffectCalls).toBe(1);
   });
 
+  it("saves each eager connection once and keeps routed catalogs out of the local cache", async () => {
+    vi.stubEnv("PI_CODING_AGENT_DIR", await makeTempDir("durable-cache-scope-"));
+    const { url } = await startHttpMcpServer({ serverLabel: "local" });
+    const server = { url, auth: false, lifecycle: "eager" } as const;
+    const config = { mcpServers: { one: server, two: server } };
+    const save = vi.spyOn(metadataCache, "saveMetadataCacheAsync");
+    const local = trackAdapter({ config, metadataCache: true });
+    await local.start();
+    await Promise.all(
+      save.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
+    );
+    expect(local.status().connectedCount).toBe(2);
+    expect(save.mock.calls.flatMap(([cache]) => Object.keys(cache.servers)).sort()).toEqual([
+      "one",
+      "two",
+    ]);
+    save.mockClear();
+    const cached = trackAdapter({ config, metadataCache: true });
+    expect(cached.extension.tools?.some((tool) => tool.namespace !== undefined)).toBe(true);
+    for (const options of [{ env }, { resolveTransportHooks: () => ({ fetch }) }]) {
+      const routed = trackAdapter({ ...options, config, metadataCache: true });
+      expect(routed.extension.tools?.filter((tool) => tool.namespace)).toEqual([]);
+      await routed.start();
+      expect(routed.status().connectedCount).toBe(2);
+    }
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("hydrates lazy tools from metadata cache at turn zero without contacting the server until first call", async () => {
     let httpRequests = 0;
     const srv = await startHttpMcpServer({
@@ -1071,5 +1959,147 @@ describe("@fitchmultz/pi-mcp-adapter/durable", () => {
     expect(res.isError).not.toBe(true);
     expect(res.structuredOutput).toEqual({ label: "cached-srv", account: "none" });
     expect(httpRequests).toBeGreaterThan(0);
+  });
+
+  it("keeps generation on an unchanged reconcile after a catalog lookup creates a workspace pool shell", async () => {
+    const started = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const { url } = await startHttpMcpServer({
+      serverLabel: "shell",
+      onToolCall: async () => {
+        started.resolve(undefined);
+        await release.promise;
+      },
+    });
+    const remoteEnv: DurableExecutionEnv = { id: "ssh:machine", cwd: "/workspace" };
+    const adapter = trackAdapter({
+      env: remoteEnv,
+      config: { mcpServers: { work: { url, auth: false, lifecycle: "lazy" } } },
+      resolveTransportHooks: () => ({ fetch }),
+    });
+    await adapter.start();
+    const gateway = findTool(adapter.extension, "mcp");
+    const api = makeToolApi(remoteEnv);
+    await gateway.execute({ action: "status" }, api, {});
+    const generation = adapter.generation;
+    const call = gateway
+      .execute({ action: "call", server: "work", tool: "whoami", args: {} }, api, {})
+      .then(
+        (result) => result,
+        (error: unknown) => error,
+      );
+    await started.promise;
+    await adapter.reconcile();
+    expect(adapter.generation).toBe(generation);
+    release.resolve(undefined);
+    const result = await call;
+    expect(result).not.toBeInstanceOf(Error);
+    expect(asObjectRecord(result)?.structuredOutput).toEqual({ label: "shell", account: "none" });
+  });
+
+  it("ignores reuseBase scoped pools when deciding whether an unchanged reconcile must drain", async () => {
+    const home = await makeTempDir("durable-reuse-home-");
+    const dirA = await makeTempDir("durable-reuse-a-");
+    const dirB = await makeTempDir("durable-reuse-b-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    await mkdir(join(home, ".config", "pi"), { recursive: true });
+    await writeFile(
+      join(home, ".config", "pi", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          work: { url: "https://reuse.example/mcp", auth: false, exposeResources: false },
+        },
+      }),
+    );
+    const adapter = trackAdapter({
+      cwd: dirA,
+      includeNativePi: true,
+      projectTrusted: false,
+    });
+    await adapter.start();
+    const gateway = findTool(adapter.extension, "mcp");
+    const envB: DurableExecutionEnv = { id: "local", cwd: dirB };
+    const listed = await gateway.execute(
+      { action: "list-resources", server: "work" },
+      makeToolApi(envB),
+      {},
+    );
+    expect(listed.isError).not.toBe(true);
+    const generation = adapter.generation;
+    await adapter.reconcile();
+    expect(adapter.generation).toBe(generation);
+  });
+
+  it("reuses a promoted local scoped pool instead of opening a duplicate base connection", async () => {
+    const onInitialize = vi.fn<() => Promise<void>>(async () => {});
+    const { url } = await startHttpMcpServer({ serverLabel: "promoted", onInitialize });
+    const dirA = await makeTempDir("durable-promoted-a-");
+    const dirB = await makeTempDir("durable-promoted-b-");
+    await writeFile(
+      join(dirB, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: { shared: { url, auth: false, lifecycle: "lazy" } },
+      }),
+    );
+    const adapter = trackAdapter({
+      cwd: dirA,
+      projectTrusted: true,
+      includeNativePi: false,
+    });
+    await adapter.start();
+    const gateway = findTool(adapter.extension, "mcp");
+    const api = makeToolApi({ id: "local", cwd: dirB });
+    const call = () =>
+      gateway.execute({ action: "call", server: "shared", tool: "whoami", args: {} }, api, {});
+    expect((await call()).structuredOutput).toEqual({ label: "promoted", account: "none" });
+    expect(onInitialize).toHaveBeenCalledTimes(1);
+    expect(adapter.manager.getConnection("shared")).toBeUndefined();
+    await adapter.reconcile({ cwd: dirB });
+    expect((await call()).structuredOutput).toEqual({ label: "promoted", account: "none" });
+    expect(onInitialize).toHaveBeenCalledTimes(1);
+    expect(adapter.manager.getConnection("shared")).toBeUndefined();
+  });
+
+  it("cancels an in-flight secondary pool call as stale on an unchanged reconcile", async () => {
+    const started = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const { url } = await startHttpMcpServer({
+      serverLabel: "slow-secondary",
+      onToolCall: async () => {
+        started.resolve(undefined);
+        await release.promise;
+      },
+    });
+    const dirA = await makeTempDir("durable-temp-a-");
+    const dirB = await makeTempDir("durable-temp-b-");
+    await writeFile(
+      join(dirB, ".mcp.json"),
+      JSON.stringify({ mcpServers: { shared: { url, auth: false, lifecycle: "lazy" } } }),
+    );
+    const adapter = trackAdapter({
+      cwd: dirA,
+      projectTrusted: true,
+      includeNativePi: false,
+    });
+    await adapter.start();
+    const envB: DurableExecutionEnv = { id: "local", cwd: dirB };
+    const outcome = findTool(adapter.extension, "mcp")
+      .execute(
+        { action: "call", server: "shared", tool: "whoami", args: {} },
+        makeToolApi(envB),
+        {},
+      )
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    await started.promise;
+    const reconcile = adapter.reconcile();
+    const error = await outcome;
+    release.resolve(undefined);
+    await reconcile;
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain("MCP adapter reconciled or closed");
   });
 });

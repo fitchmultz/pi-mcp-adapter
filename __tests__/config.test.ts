@@ -25,12 +25,13 @@ function writeJson(path: string, value: unknown): void {
 
 describe("config discovery", () => {
   const originalHome = process.env.HOME;
-  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
   const originalCwd = process.cwd();
-
   beforeEach(() => {
-    // Each case supplies its own HOME; do not retain a runner's unrelated agentDir.
-    delete process.env.PI_CODING_AGENT_DIR;
+    // Each case supplies its own HOME; do not retain a runner's unrelated config env vars.
+    vi.stubEnv("PI_CODING_AGENT_DIR", undefined);
+    vi.stubEnv("XDG_CONFIG_HOME", undefined);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    vi.stubEnv("CODEX_HOME", undefined);
     vi.resetModules();
   });
 
@@ -40,11 +41,7 @@ describe("config discovery", () => {
     } else {
       process.env.HOME = originalHome;
     }
-    if (originalAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
-    } else {
-      process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-    }
+    vi.unstubAllEnvs();
     process.chdir(originalCwd);
   });
 
@@ -788,13 +785,17 @@ describe("config discovery", () => {
     );
 
     const { writeProjectServerDisabledOverride } = await import("../config.ts");
+    const { parseJsonConfig } = await import("../config-imports.ts");
     expect(writeProjectServerDisabledOverride(undefined, project, "server", true)).toEqual({
       path: join(project, ".pi", "fitch-mcp-adapter", "mcp.json"),
       changed: true,
     });
-    expect(
-      JSON.parse(readFileSync(join(project, ".pi", "fitch-mcp-adapter", "mcp.json"), "utf-8")),
-    ).toEqual({
+    const updatedText = readFileSync(
+      join(project, ".pi", "fitch-mcp-adapter", "mcp.json"),
+      "utf-8",
+    );
+    expect(updatedText).toContain("// Keep this file easy to hand edit.");
+    expect(parseJsonConfig(updatedText)).toEqual({
       mcpServers: {
         server: {
           command: "original",
@@ -1805,6 +1806,7 @@ describe("config discovery", () => {
         auth: "oauth",
         oauth: {
           clientId: "global-client",
+          redirectUri: "http://127.0.0.1:19876/mcp/oauth/callback",
           scope: "project-scope",
           clientSecret: "project-secret",
         },

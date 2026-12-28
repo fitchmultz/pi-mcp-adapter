@@ -92,6 +92,7 @@ export class ConnectionDisposal {
     connection: ServerConnection,
     retired: Set<ServerConnection>,
   ): Promise<void> {
+    connection.cancelBackgroundOperations?.();
     await drainClientOperations(connection.client, "retire");
     await this.dispose(connection);
     retired.delete(connection);
@@ -105,6 +106,7 @@ export class ConnectionDisposal {
     if (existing) {
       return existing;
     }
+    connection.cancelBackgroundOperations?.();
     const closing = (async () => {
       const results = await Promise.allSettled([
         // The SDK client owns its transport.

@@ -40,7 +40,7 @@ function listChangedFilter(client: Client): SubscriptionFilter | undefined {
 }
 
 interface PreparedSubscription {
-  subscription: McpSubscription;
+  subscription?: McpSubscription | undefined;
   openedAt: number;
   timeout: number | undefined;
 }
@@ -50,16 +50,23 @@ export class ConnectionSubscriptions {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly prepared = new WeakMap<ServerConnection, PreparedSubscription>();
   private readonly lifecycle: ConnectionLifecycle;
-  private readonly invalidateTools: (connection: ServerConnection) => void;
-  private readonly catchUp: (name: string) => void;
+  private readonly invalidateCatalogs: (
+    connection: ServerConnection,
+    filter: SubscriptionFilter,
+  ) => void;
+  private readonly catchUp: (
+    name: string,
+    connection: ServerConnection,
+    filter: SubscriptionFilter,
+  ) => void;
 
   constructor(
     lifecycle: ConnectionLifecycle,
-    invalidateTools: (connection: ServerConnection) => void,
-    catchUp: (name: string) => void,
+    invalidateCatalogs: (connection: ServerConnection, filter: SubscriptionFilter) => void,
+    catchUp: (name: string, connection: ServerConnection, filter: SubscriptionFilter) => void,
   ) {
     this.lifecycle = lifecycle;
-    this.invalidateTools = invalidateTools;
+    this.invalidateCatalogs = invalidateCatalogs;
     this.catchUp = catchUp;
   }
 
@@ -91,7 +98,7 @@ export class ConnectionSubscriptions {
     const subscription =
       connection.client.autoOpenedSubscription ??
       (await this.openPrior(serverName, connection.client, options));
-    if (subscription) {
+    if (subscription || connection.client.getProtocolEra() === "modern") {
       this.prepared.set(connection, {
         subscription,
         openedAt: Date.now(),
@@ -102,7 +109,25 @@ export class ConnectionSubscriptions {
 
   activate(serverName: string, connection: ServerConnection): void {
     const entry = this.prepared.get(connection);
-    if (!entry) {
+    this.prepared.delete(connection);
+    if (!entry?.subscription) {
+      const filter =
+        connection.client.getProtocolEra() === "modern"
+          ? listChangedFilter(connection.client)
+          : undefined;
+      if (filter) {
+        this.stop(serverName);
+        const watcher: SubscriptionWatcher = { controller: new AbortController() };
+        this.watchers.set(serverName, watcher);
+        Object.assign(connection, { toolsSubscriptionActive: false });
+        this.scheduleRelisten(serverName, connection, filter, {
+          watcher,
+          attempt: 0,
+          openedAt: entry?.openedAt ?? Date.now(),
+          timeout: entry?.timeout,
+        });
+        return;
+      }
       Object.assign(connection, {
         toolsSubscriptionActive:
           connection.client.getProtocolEra() === "legacy" &&
@@ -110,7 +135,6 @@ export class ConnectionSubscriptions {
       });
       return;
     }
-    this.prepared.delete(connection);
     this.stop(serverName);
     const watcher: SubscriptionWatcher = { controller: new AbortController() };
     this.watchers.set(serverName, watcher);
@@ -180,8 +204,8 @@ export class ConnectionSubscriptions {
         }
         if (connection.toolsSubscriptionActive === true) {
           Object.assign(connection, { toolsSubscriptionActive: false });
-          this.invalidateTools(connection);
         }
+        this.invalidateCatalogs(connection, subscription.honoredFilter);
         if (reason === "local") {
           return;
         }
@@ -251,8 +275,7 @@ export class ConnectionSubscriptions {
           attempt: state.attempt + 1,
           openedAt: Date.now(),
         });
-        this.invalidateTools(connection);
-        this.catchUp(serverName);
+        this.catchUp(serverName, connection, reopened.honoredFilter);
       })
       .catch((error: unknown) => {
         if (!this.isLiveOwner(serverName, connection, state.watcher)) {

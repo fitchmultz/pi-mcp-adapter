@@ -39,6 +39,7 @@ import { asObjectRecord } from "./mcp-output-values.ts";
 import {
   catalogCoverage,
   matchesBackwardCompatibleToolName,
+  selectScopedOriginalMatches,
   undiscoveredServersHint,
 } from "./tool-metadata.ts";
 export interface ExecuteCallOptions {
@@ -196,7 +197,7 @@ class CallLookup {
     toolName: string,
   ): ToolMetadata[] {
     if ((serverOverride ?? "").length > 0) {
-      const originals = metadata.filter((tool) => tool.originalName === toolName);
+      const originals = selectScopedOriginalMatches(metadata, toolName, (tool) => tool);
       if (originals.length > 0) {
         return originals;
       }
@@ -222,13 +223,33 @@ class CallLookup {
     );
   }
 
+  private ambiguousCandidates(serverName?: string): Array<{ server: string; tool: string }> {
+    const servers =
+      serverName !== undefined && serverName.length > 0
+        ? [serverName]
+        : [...this.state.toolMetadata.keys()].filter(
+            (server) => !isServerDisabled(this.state.config.mcpServers[server]),
+          );
+    return servers.flatMap((server) =>
+      this.matches(this.state.toolMetadata.get(server), server).map((tool) => ({
+        server,
+        tool: tool.name,
+      })),
+    );
+  }
+
   ambiguous(serverName?: string): ProxyToolResult {
     const { toolName } = this.request;
+    const candidates = this.ambiguousCandidates(serverName);
+    const candidateList =
+      candidates.length > 0
+        ? ` Matching candidates: ${candidates.map(({ server, tool }) => `${server}/${tool}`).join(", ")}.`
+        : "";
     return {
       content: [
         {
           type: "text",
-          text: `Tool "${toolName}" is ambiguous. Specify its exact server and tool name; no call was dispatched.`,
+          text: `Tool "${toolName}" is ambiguous.${candidateList} Specify its exact server and tool name; no call was dispatched.`,
         },
       ],
       details: {
@@ -236,6 +257,7 @@ class CallLookup {
         error: "ambiguous_tool",
         requestedTool: toolName,
         ...((serverName ?? "").length > 0 ? { server: serverName } : {}),
+        ...(candidates.length > 0 ? { candidates } : {}),
       },
     };
   }
@@ -545,12 +567,14 @@ async function dispatchApprovedCall(
   },
 ): Promise<ProxyToolResult> {
   const { args, identity, beforeDispatch, signal, onUpdate } = request;
-  const approval = await ensureToolCallApproved(state, {
-    serverName,
-    toolMeta,
-    args,
-    signal: ownedSignal,
-  });
+  const approval = await state.manager.withInFlight(serverName, prepared.connection, () =>
+    ensureToolCallApproved(state, {
+      serverName,
+      toolMeta,
+      args,
+      signal: ownedSignal,
+    }),
+  );
   if (!approval.ok) {
     return approvalFailure(approval.reason, serverName, toolMeta);
   }

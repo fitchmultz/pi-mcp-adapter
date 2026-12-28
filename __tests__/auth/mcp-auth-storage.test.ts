@@ -21,8 +21,12 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { z } from "zod";
-import { getAuthEntryAccount } from "../../credential-payloads.ts";
-import { getAuthSecretStore } from "../../keyring-store.ts";
+import {
+  getAuthEntryAccount,
+  removeAuthEntryFromStore,
+  writeSecureAuthEntryToStore,
+} from "../../credential-payloads.ts";
+import { getAuthSecretStore, type AuthSecretStore } from "../../keyring-store.ts";
 import {
   clearAllCredentials,
   formatOAuthCredentialStoreUnavailable,
@@ -621,6 +625,7 @@ describe("mcp-auth storage paths", () => {
     PI_MCP_ADAPTER_KEYRING_RECOVERY_NODE: process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_NODE,
     PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER: process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER,
     PI_MCP_ADAPTER_FAKE_KEYRING_STORE: process.env.PI_MCP_ADAPTER_FAKE_KEYRING_STORE,
+    PI_MCP_ADAPTER_FAKE_KEYRING_FAIL: process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL,
   };
 
   afterEach(() => {
@@ -741,6 +746,34 @@ describe("mcp-auth storage paths", () => {
       expect(chunkEntries.every(([, payload]) => payload.length <= 1800)).toBe(true);
     });
 
+    it("keeps the committed chunks readable after an identical rewrite fails midway", async () => {
+      const identity = { serverName: "rewrite", serverUrl: "https://example.com/mcp" };
+      const entry = { tokens: { accessToken: "x".repeat(5000) } };
+      await saveAuthEntry(identity, entry);
+      const before = readRecoveryStore(storePath);
+      const chunk = z.string().parse(Object.keys(before).find((key) => key.endsWith(".1")));
+      process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL = `write:${chunk}`;
+      await expect(saveAuthEntry(identity, entry)).rejects.toThrow(OAuthCredentialStoreError);
+      expect(readRecoveryStore(storePath)).toEqual(before);
+      expect((await getAuthEntry(identity))?.tokens).toEqual(entry.tokens);
+    });
+
+    it("removes obsolete chunks on logout after replacement cleanup failed", async () => {
+      const identity = { serverName: "stale", serverUrl: "https://example.com/mcp" };
+      await saveAuthEntry(identity, { tokens: { accessToken: "x".repeat(5000) } });
+      const chunk = z
+        .string()
+        .parse(Object.keys(readRecoveryStore(storePath)).find((key) => key.endsWith(".1")));
+      process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL = `remove:${chunk}`;
+      await saveAuthEntry(identity, { tokens: { accessToken: "replacement" } });
+      expect((await getAuthEntry(identity))?.tokens?.accessToken).toBe("replacement");
+      expect(readRecoveryStore(storePath)[chunk]).toBeDefined();
+
+      delete process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL;
+      await clearAllCredentials(identity);
+      expect(readRecoveryStore(storePath)).toEqual({});
+    });
+
     it("reports unavailable status when a chunk is missing", async () => {
       const serverUrl = "https://example.com/mcp";
       await saveAuthEntry(
@@ -829,6 +862,16 @@ exec "$@"
         clearTimeout(timer);
       }
     });
+
+    it("reports packaged helper failures as structured JSON with exit code zero", () => {
+      const result = spawnSync(process.execPath, [resolve("mcp-keyring-helper.cjs")], {
+        input: '{"operation":"invalid"}\n',
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const response: unknown = JSON.parse(result.stdout);
+      expect(response).toEqual({ ok: false, error: "invalid operation" });
+    });
   });
 
   it("does not use the recovery helper for generic secure-store failures", async () => {
@@ -847,5 +890,210 @@ exec "$@"
     ).rejects.toThrow(/OS secure credential store/);
     expect(existsSync(storePath)).toBe(false);
     rmSync(harnessDir, { recursive: true, force: true });
+  });
+
+  it("skips oversized stale chunk bookkeeping during logout instead of looping indefinitely", async () => {
+    const account = getAuthEntryAccount({
+      serverName: "oversized-stale",
+      serverUrl: "https://example.com/mcp",
+    });
+    const staleAccount = `${account}.stale`;
+    const records = new Map<string, string>([
+      [account, JSON.stringify({ tokens: { accessToken: "live-token" } })],
+      [
+        staleAccount,
+        JSON.stringify({
+          __piMcpAdapterOAuthStaleChunks: 1,
+          staleChunks: [{ chunkCount: 1e20, chunkDigest: "0123456789abcdef" }],
+        }),
+      ],
+    ]);
+    const removed: string[] = [];
+    const store: AuthSecretStore = {
+      read: async (key) => records.get(key),
+      write: async (key, value) => {
+        records.set(key, value);
+      },
+      remove: async (key) => {
+        removed.push(key);
+        records.delete(key);
+      },
+    };
+
+    await removeAuthEntryFromStore(store, "oversized-stale", account);
+
+    expect(removed).toEqual([staleAccount, account]);
+    expect(records.size).toBe(0);
+  });
+
+  it("rejects stale bookkeeping exceeding total chunk budget and oversized writes symmetrically", async () => {
+    const account = getAuthEntryAccount({
+      serverName: "budget-limit",
+      serverUrl: "https://example.com/mcp",
+    });
+    const staleAccount = `${account}.stale`;
+    const records = new Map<string, string>([
+      [account, JSON.stringify({ tokens: { accessToken: "live-token" } })],
+      [
+        staleAccount,
+        JSON.stringify({
+          __piMcpAdapterOAuthStaleChunks: 1,
+          staleChunks: [
+            { chunkCount: 1024, chunkDigest: "0123456789abcde0" },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde1" },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde2" },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde3" },
+            { chunkCount: 1, chunkDigest: "0123456789abcde4" },
+          ],
+        }),
+      ],
+    ]);
+    const removed: string[] = [];
+    const writes: string[] = [];
+    const store: AuthSecretStore = {
+      read: async (key) => records.get(key),
+      write: async (key, value) => {
+        writes.push(key);
+        records.set(key, value);
+      },
+      remove: async (key) => {
+        removed.push(key);
+        records.delete(key);
+      },
+    };
+
+    await removeAuthEntryFromStore(store, "budget-limit", account);
+    expect(removed).toEqual([staleAccount, account]);
+    expect(records.size).toBe(0);
+
+    await expect(
+      writeSecureAuthEntryToStore(store, "budget-limit", account, {
+        tokens: { accessToken: "x".repeat(1800 * 1025) },
+      }),
+    ).rejects.toThrow(/OS secure credential store/);
+    expect(writes).toEqual([]);
+  });
+
+  it("drains old stale refs before rotation at budget limit and fails cleanly if draining fails", async () => {
+    const account = getAuthEntryAccount({
+      serverName: "drain-before-rotate",
+      serverUrl: "https://example.com/mcp",
+    });
+    const staleAccount = `${account}.stale`;
+    const previousPayload = JSON.stringify({ tokens: { accessToken: "a".repeat(2000) } });
+    const previousManifest = {
+      __piMcpAdapterOAuthChunked: 1,
+      chunkCount: 2,
+      chunkDigest: hash("sha256", previousPayload, "hex").slice(0, 16),
+    };
+    const existingStale = [
+      { chunkCount: 1024, chunkDigest: "0123456789abcde0" },
+      { chunkCount: 1024, chunkDigest: "0123456789abcde1" },
+      { chunkCount: 1024, chunkDigest: "0123456789abcde2" },
+      { chunkCount: 1024, chunkDigest: "0123456789abcde3" },
+    ];
+    const records = new Map<string, string>([
+      [account, JSON.stringify(previousManifest)],
+      [
+        staleAccount,
+        JSON.stringify({ __piMcpAdapterOAuthStaleChunks: 1, staleChunks: existingStale }),
+      ],
+    ]);
+    let failRemoves = true;
+    const writes: string[] = [];
+    const removedDigests = new Set<string>();
+    const store: AuthSecretStore = {
+      read: async (key) => records.get(key),
+      write: async (key, value) => {
+        writes.push(key);
+        records.set(key, value);
+      },
+      remove: async (key) => {
+        if (failRemoves) {
+          throw new Error("keyring busy");
+        }
+        const match = /\.chunk\.([a-f0-9]{16})\./.exec(key);
+        if (match?.[1] !== undefined) {
+          removedDigests.add(match[1]);
+        }
+        records.delete(key);
+      },
+    };
+
+    await expect(
+      writeSecureAuthEntryToStore(store, "drain-before-rotate", account, {
+        tokens: { accessToken: "b".repeat(2000) },
+      }),
+    ).rejects.toThrow(/OS secure credential store/);
+    expect(writes).toEqual([]);
+    expect(JSON.parse(records.get(staleAccount) ?? "{}")).toEqual({
+      __piMcpAdapterOAuthStaleChunks: 1,
+      staleChunks: existingStale,
+    });
+
+    failRemoves = false;
+    await writeSecureAuthEntryToStore(store, "drain-before-rotate", account, {
+      tokens: { accessToken: "b".repeat(2000) },
+    });
+    expect(removedDigests.has("0123456789abcde0")).toBe(true);
+    expect(records.has(staleAccount)).toBe(false);
+  });
+
+  it("protects live chunks by digest when pre-commit draining encounters a colliding stale count", async () => {
+    const account = getAuthEntryAccount({
+      serverName: "digest-overlap",
+      serverUrl: "https://example.com/mcp",
+    });
+    const staleAccount = `${account}.stale`;
+    const livePayload = JSON.stringify({ tokens: { accessToken: "a".repeat(2000) } });
+    const liveDigest = hash("sha256", livePayload, "hex").slice(0, 16);
+    const liveManifest = {
+      __piMcpAdapterOAuthChunked: 1,
+      chunkCount: 2,
+      chunkDigest: liveDigest,
+    };
+    const chunk0 = `${account}.chunk.${liveDigest}.0`;
+    const chunk1 = `${account}.chunk.${liveDigest}.1`;
+    const records = new Map<string, string>([
+      [account, JSON.stringify(liveManifest)],
+      [chunk0, livePayload.slice(0, 1800)],
+      [chunk1, livePayload.slice(1800)],
+      [
+        staleAccount,
+        JSON.stringify({
+          __piMcpAdapterOAuthStaleChunks: 1,
+          staleChunks: [
+            { chunkCount: 1024, chunkDigest: liveDigest },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde1" },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde2" },
+            { chunkCount: 1024, chunkDigest: "0123456789abcde3" },
+          ],
+        }),
+      ],
+    ]);
+    const removedKeys: string[] = [];
+    const store: AuthSecretStore = {
+      read: async (key) => records.get(key),
+      write: async (key, value) => {
+        if (key.includes(".chunk.")) {
+          throw new Error("chunk write failed");
+        }
+        records.set(key, value);
+      },
+      remove: async (key) => {
+        removedKeys.push(key);
+        records.delete(key);
+      },
+    };
+
+    await expect(
+      writeSecureAuthEntryToStore(store, "digest-overlap", account, {
+        tokens: { accessToken: "b".repeat(2000) },
+      }),
+    ).rejects.toThrow(/OS secure credential store/);
+
+    expect(removedKeys.some((key) => key.includes(`.chunk.${liveDigest}.`))).toBe(false);
+    expect(records.get(chunk0)).toBe(livePayload.slice(0, 1800));
+    expect(records.get(chunk1)).toBe(livePayload.slice(1800));
   });
 });

@@ -75,6 +75,9 @@ export class PanelConnections {
   }
 
   reconnect(server: PanelServer, options: { afterAuth?: boolean } = {}): void {
+    if (this.inFlight === server.data.name) {
+      return;
+    }
     if (
       server.data.connectionStatus === "connecting" ||
       server.data.connectionStatus === "disabled"

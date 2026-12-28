@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Roam workers now start from Git installs without a build step and use the SSH target's adapter configuration when present. Secret commands remain worker-owned.
+- MCP panels keep your selection during reconnects, configuration edits preserve JSONC comments, and Durable and Roam sessions recover from failed connections without interrupting OAuth sign-in.
 
 ## 9.0.36 - 2026-12-27
 

@@ -42,11 +42,7 @@ export function redactTraceText(value: string, maxLength = 160): string {
   }
   let redacted = value
     .replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'<>]+/gi, "[REDACTED_URL]")
-    .replace(/\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, "[REDACTED_AUTH]")
-    .replace(
-      /\b(?:token|secret|password|passwd|api[_-]?key|authorization|cookie)\s*[:=]\s*[^\s,;]+/gi,
-      "$1=[REDACTED]",
-    );
+    .replace(/\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, "[REDACTED_AUTH]");
   if (redacted.length > maxLength) {
     redacted = `${redacted.slice(0, maxLength - 1)}…`;
   }

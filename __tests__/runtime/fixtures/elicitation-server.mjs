@@ -69,11 +69,15 @@ server.setRequestHandler("tools/call", async (request) => {
   }
 
   if (request.params.name === "form") {
+    const message =
+      typeof request.params.arguments?.message === "string"
+        ? request.params.arguments.message
+        : "Provide a name";
     const result = await server.request({
       method: "elicitation/create",
       params: {
         mode: "form",
-        message: "Provide a name",
+        message,
         requestedSchema: {
           type: "object",
           properties: { name: { type: "string", minLength: 1 } },

@@ -1,17 +1,30 @@
 import { isCwdSensitiveStdioServer } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
-import { connectionFingerprint, isGlobalServerDefinition } from "./config-server-scope.ts";
+import {
+  authBindingFingerprint,
+  connectionFingerprint,
+  isGlobalServerDefinition,
+} from "./config-server-scope.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
+import { getMissingConfiguredDirectToolServers, isMissingDirectToolPin } from "./direct-tools.ts";
 import {
   applyConnectionMetadata,
+  clearFailure,
   markKeepAliveAfterConnect,
   recordFailure,
   updateServerMetadata,
   updateStatusBar,
 } from "./init-catalog.ts";
 import { getMetadataCacheUpdates } from "./init-metadata.ts";
-import { configureRequests, registerLifecycle, restoreCachedMetadata } from "./init-startup.ts";
+import {
+  currentStartupDefinition,
+  configureRequests,
+  notifyStartupFailure,
+  registerLifecycle,
+  restoreCachedMetadata,
+  type StartupPolicy,
+  type StartupRequest,
+} from "./init-startup.ts";
 import { logger } from "./logger.ts";
 import {
   cleanupServerSkills,
@@ -21,6 +34,8 @@ import {
 import { publishMcpStatusSnapshot } from "./mcp-status.ts";
 import { verifiedCatalogCache } from "./host-catalog.ts";
 import { loadMetadataCache, type MetadataCache } from "./metadata-cache.ts";
+import { clearPendingAuth, getRuntimeState } from "./mcp-oauth-runtime.ts";
+import { safeResolveServerUrl } from "./prior-discovery.ts";
 import { isAbortError, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
@@ -62,8 +77,18 @@ function requestPolicyFingerprint(config: McpConfig): Record<string, boolean> {
   };
 }
 
+function authBindingChanged(prev: ServerEntry, next: ServerEntry): boolean {
+  return !isDeepStrictEqual(authBindingFingerprint(prev), authBindingFingerprint(next));
+}
+
+export type ReconcileConnectOutcome =
+  | { readonly outcome: "connected"; readonly toolCount: number }
+  | { readonly outcome: "needs-auth" }
+  | { readonly outcome: "failed"; readonly errorMessage: string };
+
 export interface ReconcileSessionResult {
   readonly reconfiguredServers: ReadonlySet<string>;
+  readonly connectOutcomes: ReadonlyMap<string, ReconcileConnectOutcome>;
 }
 
 export interface ReconcileSessionInput {
@@ -77,6 +102,7 @@ export interface ReconcileSessionInput {
   readonly envRaw: string | undefined;
   readonly envDirectToolOverride: string[] | undefined;
   readonly owner: McpRuntimeOwner;
+  readonly toggledServer?: string;
   readonly interruptedServers?: ReadonlyMap<string, boolean>;
   readonly onReconcileInterrupted?: (name: string, wasConnected: boolean) => void;
   readonly onSurfaceChanged: () => void;
@@ -104,7 +130,11 @@ class SessionReconciler {
   private readonly input: ReconcileSessionInput;
   private readonly cache: MetadataCache | null;
   private readonly missingDirectTools: Set<string>;
-  private readonly serversToConnect: Array<[string, ServerEntry]> = [];
+  private readonly serversToConnect: Array<{
+    readonly name: string;
+    readonly definition: ServerEntry;
+    readonly policy: StartupPolicy;
+  }> = [];
 
   constructor(input: ReconcileSessionInput, cache: MetadataCache | null) {
     this.state = input.state;
@@ -139,7 +169,8 @@ class SessionReconciler {
         .filter(({ kind }) => kind === "remove" || kind === "reconnect")
         .map(({ name }) => name),
     );
-    const result = { reconfiguredServers: retiring };
+    const connectOutcomes = new Map<string, ReconcileConnectOutcome>();
+    const result: ReconcileSessionResult = { reconfiguredServers: retiring, connectOutcomes };
     this.state.configRevision += 1;
     const { serverRevisions } = this.state;
     for (const name of retiring) {
@@ -154,10 +185,10 @@ class SessionReconciler {
       delete this.state.retiringServers;
     }
     for (const transition of transitions) {
-      this.applyTransition(transition, prefixChanged);
+      await this.applyTransition(transition, prefixChanged);
     }
 
-    await this.connectPendingServers();
+    await this.connectPendingServers(connectOutcomes);
     this.input.owner.throwIfInactive();
     this.refreshFooter();
     publishMcpStatusSnapshot(this.state);
@@ -249,22 +280,34 @@ class SessionReconciler {
     );
   }
 
-  private applyTransition(transition: ServerTransition, prefixChanged: boolean): void {
+  private async applyTransition(
+    transition: ServerTransition,
+    prefixChanged: boolean,
+  ): Promise<void> {
     switch (transition.kind) {
       case "remove":
-        this.cleanupRemovedServer(transition.name);
+        await this.cleanupRemovedServer(transition.name, true);
         break;
       case "add":
         this.addServer(transition.name, transition.next);
         break;
-      case "reconnect":
-        this.cleanupRemovedServer(transition.name);
+      case "reconnect": {
+        const prev = this.input.previousConfig.mcpServers[transition.name];
+        await this.cleanupRemovedServer(
+          transition.name,
+          prev === undefined || authBindingChanged(prev, transition.next),
+        );
         registerLifecycle(this.state, transition.name, transition.next);
         this.restoreCache(transition.name, transition.next);
         if (transition.wasConnected || this.shouldAutoConnect(transition.name, transition.next)) {
-          this.serversToConnect.push([transition.name, transition.next]);
+          this.serversToConnect.push({
+            name: transition.name,
+            definition: transition.next,
+            policy: this.connectPolicy(transition.name, transition.wasConnected),
+          });
         }
         break;
+      }
       case "update":
         this.updateInPlaceServer(transition.name, transition.prev, transition.next, prefixChanged);
         break;
@@ -286,17 +329,54 @@ class SessionReconciler {
     configureRequests(this.state.manager, ctx, this.state, { clearWhenDisabled: true });
   }
 
-  private cleanupRemovedServer(name: string): void {
+  private async cleanupRemovedServer(name: string, cancelPendingOAuth: boolean): Promise<void> {
     this.state.lifecycle.unregisterServer(name);
     this.clearServerRecords(name);
     this.closeOwnedUiServer(name);
+    if (!cancelPendingOAuth) {
+      return;
+    }
+    const previous = this.input.previousConfig.mcpServers[name];
+    const serverUrl = previous ? safeResolveServerUrl(previous) : undefined;
+    const starting = getRuntimeState(this.state.oauthRuntime).pendingStarts.get(name);
+    if (starting === undefined && serverUrl === undefined) {
+      return;
+    }
+    const reason = `MCP server "${name}" configuration changed during reconciliation`;
+    const cleanup = (async () => {
+      if (starting !== undefined) {
+        starting.controller.abort(new Error(reason));
+        await Promise.allSettled([starting.operation]);
+      }
+      if (serverUrl === undefined) {
+        return;
+      }
+      await clearPendingAuth(
+        this.state.oauthRuntime,
+        { serverName: name, serverUrl },
+        undefined,
+        reason,
+      );
+    })();
+    this.input.owner.track(cleanup);
+    try {
+      await cleanup;
+    } catch (error: unknown) {
+      logger.warn(
+        `MCP: failed to clear pending OAuth flow for ${name}: ${sanitizeTerminalText(error instanceof Error ? error.message : String(error))}`,
+      );
+    }
   }
 
   private addServer(name: string, definition: ServerEntry): void {
     registerLifecycle(this.state, name, definition);
     this.restoreCache(name, definition);
     if (this.shouldAutoConnect(name, definition)) {
-      this.serversToConnect.push([name, definition]);
+      this.serversToConnect.push({
+        name,
+        definition,
+        policy: this.connectPolicy(name, false),
+      });
     }
   }
 
@@ -327,7 +407,11 @@ class SessionReconciler {
       }
     }
     if (this.shouldConnectInPlace(name, prev, next)) {
-      this.serversToConnect.push([name, next]);
+      this.serversToConnect.push({
+        name,
+        definition: next,
+        policy: this.connectPolicy(name, this.input.interruptedServers?.get(name) === true),
+      });
     }
   }
 
@@ -339,6 +423,9 @@ class SessionReconciler {
     if (interrupted !== undefined) {
       return interrupted || this.shouldAutoConnect(name, next);
     }
+    if (!startsAtBoot(next) && this.missingDirectTools.has(name)) {
+      return true;
+    }
     return this.shouldAutoConnect(name, next) && !this.hasAttemptedStartup(prev);
   }
 
@@ -348,6 +435,13 @@ class SessionReconciler {
 
   private shouldAutoConnect(name: string, definition: ServerEntry): boolean {
     return startsAtBoot(definition) || this.missingDirectTools.has(name);
+  }
+
+  private connectPolicy(name: string, restore: boolean): StartupPolicy {
+    if (restore) {
+      return "restore";
+    }
+    return this.missingDirectTools.has(name) ? "pin" : "boot";
   }
 
   private restoreCache(name: string, definition: ServerEntry): void {
@@ -365,6 +459,7 @@ class SessionReconciler {
     this.state.toolMetadata.delete(name);
     this.state.toolCatalogs?.delete(name);
     this.state.resourceCounts.delete(name);
+    this.state.resourceTemplates.delete(name);
     this.state.promptMetadata.delete(name);
     this.state.promptMetadataLive.delete(name);
     this.state.serverInstructions.delete(name);
@@ -373,8 +468,7 @@ class SessionReconciler {
 
   private clearServerRecords(name: string): void {
     this.clearCachedMetadata(name);
-    this.state.failureTracker.delete(name);
-    this.state.failureMessages.delete(name);
+    clearFailure(this.state, name);
     this.state.consentManager.clear(name);
     if (this.state.pendingUiModelContext?.serverName === name) {
       this.state.pendingUiModelContext = undefined;
@@ -408,49 +502,88 @@ class SessionReconciler {
     }
   }
 
-  private async connectPendingServers(): Promise<void> {
+  private async connectPendingServers(
+    outcomes: Map<string, ReconcileConnectOutcome>,
+  ): Promise<void> {
     if (this.serversToConnect.length === 0) {
       return;
     }
     const signal = this.input.owner.signal;
-    await parallelLimit(
-      this.serversToConnect,
-      MAX_CONCURRENT_SERVER_CONNECTS,
-      async ([name, definition]) => {
-        try {
-          const connection = await this.state.manager.connect(name, definition, signal);
-          this.input.owner.throwIfInactive();
-          if (connection.status === "needs-auth") {
-            recordFailure(
-              this.state,
-              name,
-              `OAuth authentication required. Run /mcp-auth ${name}.`,
-            );
-            return;
-          }
-          applyConnectionMetadata(this.state, {
-            serverName: name,
-            connection,
-            definition,
-            reason: "config-reconcile",
-            deferCacheSave: true,
-          });
-        } catch (error) {
-          if (isAbortError(error, signal)) {
-            return;
-          }
-          const message = error instanceof Error ? error.message : String(error);
-          recordFailure(this.state, name, message);
-          logger.debug(
-            `MCP: reconcile connect failed for ${name}: ${sanitizeTerminalText(message)}`,
-          );
+    const tasks: StartupRequest[] = this.serversToConnect.map(({ name, definition, policy }) => ({
+      name,
+      definition,
+      closeGeneration: this.state.manager.getCloseGeneration(name),
+      policy,
+    }));
+    const recordConnectFailure = (name: string, message: string) => {
+      recordFailure(this.state, name, message);
+      if (name !== this.input.toggledServer) {
+        notifyStartupFailure(this.state, name, message);
+      }
+    };
+    await parallelLimit(tasks, MAX_CONCURRENT_SERVER_CONNECTS, async (request) => {
+      const { name } = request;
+      const queuedDefinition = currentStartupDefinition(this.state, request);
+      if (
+        !queuedDefinition ||
+        (request.policy === "pin" &&
+          !startsAtBoot(queuedDefinition) &&
+          !this.hasMissingDirectToolPin(name))
+      ) {
+        return;
+      }
+      try {
+        const connection = await this.state.manager.connect(name, queuedDefinition, signal);
+        this.input.owner.throwIfInactive();
+        const current = currentStartupDefinition(this.state, request);
+        if (!current) {
+          return;
         }
-      },
-    );
+        if (this.state.manager.getConnection(name) !== connection) {
+          return;
+        }
+        if (connection.status === "needs-auth") {
+          const message = `OAuth authentication required. Run /mcp-auth ${name}.`;
+          recordConnectFailure(name, message);
+          outcomes.set(name, { outcome: "needs-auth" });
+          return;
+        }
+        connection.definition = current;
+        applyConnectionMetadata(this.state, {
+          serverName: name,
+          connection,
+          definition: current,
+          reason: "config-reconcile",
+          deferCacheSave: true,
+        });
+        outcomes.set(name, { outcome: "connected", toolCount: connection.tools.length });
+      } catch (error) {
+        if (isAbortError(error, signal)) {
+          return;
+        }
+        if (!currentStartupDefinition(this.state, request)) {
+          return;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        recordConnectFailure(name, message);
+        logger.debug(`MCP: reconcile connect failed for ${name}: ${sanitizeTerminalText(message)}`);
+        outcomes.set(name, { outcome: "failed", errorMessage: message });
+      }
+    });
     const updates = getMetadataCacheUpdates(this.state);
     if (updates.entries.size > 0) {
       await updates.saveAsync(this.state);
     }
+  }
+
+  private hasMissingDirectToolPin(name: string): boolean {
+    return isMissingDirectToolPin(
+      this.state.config,
+      name,
+      this.cache,
+      this.input.envRaw,
+      this.input.envDirectToolOverride,
+    );
   }
 
   private refreshFooter(): void {

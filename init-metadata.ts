@@ -7,6 +7,7 @@ import { buildToolMetadata, isUiResourceUri, preserveResolvedToolNames } from ".
 import {
   computeServerHash,
   getMetadataCacheDiskRevision,
+  isServerCacheUsable,
   loadMetadataCache,
   saveMetadataCache,
   saveMetadataCacheAsync,
@@ -27,6 +28,7 @@ import { getFailureBackoffMap } from "./server-status.ts";
 export function clearFailure(state: McpExtensionState, serverName: string): void {
   state.failureTracker.delete(serverName);
   state.failureMessages.delete(serverName);
+  state.recentStderr?.delete(serverName);
   state.lifecycle.resetReconnectBackoff(serverName);
   const entries = getFailureBackoffMap(state);
   const entry = entries?.get(serverName);
@@ -210,6 +212,7 @@ const appliedMetadata = new WeakMap<
   Readonly<McpExtensionState>,
   Map<string, AppliedMetadataSnapshot>
 >();
+const notifiedConnections = new WeakSet<ServerConnection>();
 
 function getAppliedMetadataMap(
   state: Readonly<McpExtensionState>,
@@ -253,6 +256,17 @@ function isAppliedMetadataCurrent(
       state.config.settings?.toolPrefix,
     );
   return matches ? previous : undefined;
+}
+
+export function isConnectionMetadataApplied(
+  state: McpExtensionState,
+  serverName: string,
+  connection: ServerConnection,
+): boolean {
+  return (
+    appliedMetadata.get(state)?.get(serverName)?.catalog.connection === connection &&
+    notifiedConnections.has(connection)
+  );
 }
 
 export function applyServerMetadata(
@@ -550,13 +564,29 @@ export function getMetadataCacheUpdates(state: Readonly<McpExtensionState>): Met
 export function loadLiveMetadataCache(state: Readonly<McpExtensionState>): MetadataCache | null {
   const cache = loadMetadataCache(state.metadataCacheEnabled, undefined, state.agentDir);
   const entries = getMetadataCacheUpdates(state).entries;
-  if (!state.metadataCacheEnabled || entries.size === 0) {
+  if (!state.metadataCacheEnabled) {
     return cache;
   }
-  return {
+  if (cache === null && entries.size === 0) {
+    return null;
+  }
+  const servers = new Map<string, ServerCacheEntry>();
+  for (const [name, entry] of Object.entries(cache?.servers ?? {})) {
+    const definition = state.config.mcpServers[name];
+    if (definition && isServerCacheUsable(entry, definition)) {
+      servers.set(name, entry);
+    }
+  }
+  for (const [name, entry] of entries) {
+    const definition = state.config.mcpServers[name];
+    if (definition && isServerCacheUsable(entry, definition)) {
+      servers.set(name, entry);
+    }
+  }
+  return Object.freeze({
     version: cache?.version ?? 1,
-    servers: { ...cache?.servers, ...Object.fromEntries(entries) },
-  };
+    servers: Object.freeze(Object.fromEntries(servers)),
+  });
 }
 
 export function collectMetadataCacheUpdate(
@@ -706,6 +736,10 @@ export function notifyToolMetadataUpdated(
   reason: string,
 ): void {
   try {
+    const connection = state.manager.getConnection(serverName);
+    if (connection) {
+      notifiedConnections.add(connection);
+    }
     const result = state.onToolMetadataUpdated?.(serverName, reason);
     if (result && typeof result.catch === "function") {
       result.catch((error: unknown) => {

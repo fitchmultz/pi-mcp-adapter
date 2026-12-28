@@ -11,7 +11,7 @@ import { McpLifecycleManager } from "./lifecycle.ts";
 import { bindServerWorkingDirectories } from "./metadata-cache.ts";
 import { McpServerManager } from "./server-manager.ts";
 import { UiResourceHandler } from "./ui-resource-handler.ts";
-import { openUrl } from "./utils.ts";
+import { openUrl } from "./host-open.ts";
 import {
   createOAuthRuntime,
   hasPendingAuth,
@@ -72,8 +72,17 @@ function bindRuntime(state: McpExtensionState, ownsOAuthRuntime: boolean): void 
   manager.setServerClosedListener((serverName, reason) => {
     if (serverName === undefined) {
       cleanupRuntimeSkills(state);
-    } else if (reason !== "reconnect") {
+    } else if (reason === "disconnect") {
       cleanupServerSkills(state, serverName);
+      if (state.owner.isActive()) {
+        notifyToolMetadataUpdated(state, serverName, "server-closed");
+        updateStatusBar(state);
+      }
+    }
+  });
+  manager.setConnectionStateListener(() => {
+    if (owner.isActive() && state.onToolMetadataUpdated !== undefined) {
+      updateStatusBar(state);
     }
   });
   owner.addCleanup(() => cleanupRuntimeSkills(state));
@@ -215,7 +224,7 @@ export function createInitialState(
     approvedToolCalls: new Map(),
     programmaticConfig: options.config !== undefined,
     ...(options.outputDirectory !== undefined
-      ? { outputDirectory: resolveOutputDirectory(options.outputDirectory, cwd) }
+      ? { outputDirectory: resolveOutputDirectory(options.outputDirectory) }
       : {}),
     oauthRuntime,
     metadataCacheEnabled: metadataCacheAllowed(ctx),

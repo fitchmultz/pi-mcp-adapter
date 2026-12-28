@@ -6,7 +6,6 @@ import { findPackageJSON } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { hostIndex, hostRoot } from "./compat-host.mjs";
 
 /** @param {{ root: string, name: string, base: string }} options */
 async function linkPackage({ root, name, base }) {
@@ -20,8 +19,8 @@ async function linkPackage({ root, name, base }) {
   await symlink(dirname(manifest), target, "junction");
 }
 
-/** @param {string} root @returns {Promise<void>} */
-function executeConsumer(root) {
+/** @param {string} root @param {string} hostRoot @returns {Promise<void>} */
+function executeConsumer(root, hostRoot) {
   return new Promise((accept, reject) => {
     const child = spawn(process.execPath, [join(root, "probe/run.ts")], {
       cwd: root,
@@ -41,6 +40,7 @@ function executeConsumer(root) {
 
 /** @param {string} packageRoot */
 export async function verifyNativeTools(packageRoot) {
+  const { hostIndex, hostRoot } = await import("./compat-host.mjs");
   const root = await mkdtemp(join(tmpdir(), "mcp-native-contracts-"));
   try {
     await writeFile(join(root, "package.json"), JSON.stringify({ private: true, type: "module" }));
@@ -61,7 +61,7 @@ export async function verifyNativeTools(packageRoot) {
         base: pathToFileURL(join(resolve(packageRoot), "dist/index.js")).href,
       });
     }
-    await executeConsumer(root);
+    await executeConsumer(root, hostRoot);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

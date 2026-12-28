@@ -1,4 +1,4 @@
-import { validateClientMetadataUrl, type OAuthClientMetadata } from "@modelcontextprotocol/client";
+import type { OAuthClientMetadata } from "@modelcontextprotocol/client";
 import {
   isNonInteractiveOAuth,
   type OAuthPrivateKeyJwtConfig,
@@ -15,9 +15,14 @@ export function validateOAuthClientMetadataUrl(value: string | false | undefined
     if (typeof value !== "string" || value === "") {
       throw new Error();
     }
-    validateClientMetadataUrl(value);
     const url = new URL(value);
-    if (url.username !== "" || url.password !== "" || unsafeMetadataSpelling(value)) {
+    if (
+      url.protocol !== "https:" ||
+      url.pathname === "/" ||
+      url.username !== "" ||
+      url.password !== "" ||
+      unsafeMetadataSpelling(value)
+    ) {
       throw new Error();
     }
   } catch {
@@ -78,6 +83,8 @@ export interface McpOAuthConfig {
   scope?: string;
   authorizationParams?: Record<string, string>;
   redirectUri?: string;
+  /** Internal native Pi portless callback URL; never loaded from adapter config files. */
+  nativeCallbackUrl?: string;
   clientName?: string;
   clientUri?: string;
   /** Custom client document URL; false disables automatic CIMD for new registrations. */
@@ -86,12 +93,93 @@ export interface McpOAuthConfig {
   clientRegistration?: "auto" | "dcr" | "cimd";
 }
 
+export interface ParsedOAuthCallbackUrl {
+  readonly url: URL;
+  readonly port: number | undefined;
+  readonly callbackHost: string;
+  readonly callbackPath: string;
+}
+
+function validateOAuthLoopbackUrl(url: URL, field: "redirectUri" | "callbackUrl"): void {
+  const hostname = url.hostname.toLowerCase();
+  const isLocalhost = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(hostname);
+  if (url.protocol !== "http:" || !isLocalhost) {
+    throw new Error(`OAuth ${field} must be an http:// localhost or loopback URI`);
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new Error(`OAuth ${field} must not include username or password`);
+  }
+  if (url.hash !== "") {
+    throw new Error(`OAuth ${field} must not include a fragment`);
+  }
+}
+
+function parseOAuthLoopbackUrl(
+  value: string,
+  field: "redirectUri" | "callbackUrl",
+): ParsedOAuthCallbackUrl {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch (error) {
+    throw new Error(`Invalid OAuth ${field}: ${value}`, { cause: error });
+  }
+  validateOAuthLoopbackUrl(url, field);
+  const hostname = url.hostname.toLowerCase();
+  const callbackHost = hostname === "[::1]" ? "::1" : hostname;
+  if (url.port === "") {
+    return { url, port: undefined, callbackHost, callbackPath: url.pathname };
+  }
+  const port = Number.parseInt(url.port, 10);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error(`OAuth ${field} must include an explicit numeric port`);
+  }
+  return { url, port, callbackHost, callbackPath: url.pathname };
+}
+
+export function parseOAuthRedirectUri(redirectUri: string): {
+  port: number;
+  callbackHost: string;
+  callbackPath: string;
+} {
+  const parsed = parseOAuthLoopbackUrl(redirectUri, "redirectUri");
+  if (parsed.port === undefined) {
+    throw new Error("OAuth redirectUri must include an explicit numeric port");
+  }
+  return {
+    port: parsed.port,
+    callbackHost: parsed.callbackHost,
+    callbackPath: parsed.callbackPath,
+  };
+}
+
+export function parseOAuthCallbackUrl(callbackUrl: string): ParsedOAuthCallbackUrl {
+  return parseOAuthLoopbackUrl(callbackUrl, "callbackUrl");
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** Reject explicitly configured empty credentials instead of silently changing client identity. */
+function validateOAuthClientConfiguration(config: McpOAuthConfig): void {
+  if (config.clientId !== undefined && config.clientId.trim() === "") {
+    throw new Error("OAuth clientId must not be empty after environment interpolation");
+  }
+  if (config.clientSecret !== undefined && config.clientSecret.trim() === "") {
+    throw new Error("OAuth clientSecret must not be empty after environment interpolation");
+  }
+}
+
+function normalizedClientMetadataUrl(config: McpOAuthConfig): string | false | undefined {
+  return typeof config.clientMetadataUrl === "string"
+    ? config.clientMetadataUrl.trim()
+    : config.clientMetadataUrl;
+}
+
 /** Validate shapes and method conflicts without resolving or disclosing key sources. */
 export function validateOAuthPrivateKeyJwt(config: McpOAuthConfig): void {
+  validateOAuthClientConfiguration(config);
   const jwt: unknown = config.privateKeyJwt;
   if (jwt === undefined) {
     return;
@@ -104,10 +192,10 @@ export function validateOAuthPrivateKeyJwt(config: McpOAuthConfig): void {
   if (config.clientSecret !== undefined) {
     throw new Error("OAuth privateKeyJwt cannot be combined with clientSecret");
   }
+  const clientMetadataUrl = normalizedClientMetadataUrl(config);
   if (
-    (config.clientId ?? "") === "" &&
-    (typeof config.clientMetadataUrl !== "string" ||
-      config.clientMetadataUrl === sharedClientMetadata.client_id)
+    config.clientId === undefined &&
+    (typeof clientMetadataUrl !== "string" || clientMetadataUrl === sharedClientMetadata.client_id)
   ) {
     throw new Error(
       "OAuth privateKeyJwt requires a configured clientId or custom clientMetadataUrl, not the shared browser identity",
@@ -185,19 +273,20 @@ export function selectClientMetadataUrl(
   config: McpOAuthConfig,
   redirectUrl?: string,
 ): string | undefined {
+  const clientMetadataUrl = normalizedClientMetadataUrl(config);
   if (
     config.clientRegistration === "dcr" ||
-    config.clientMetadataUrl === false ||
-    config.clientSecret !== undefined
+    clientMetadataUrl === false ||
+    (config.clientSecret ?? "") !== ""
   ) {
     return undefined;
   }
   if (
-    config.clientMetadataUrl !== undefined &&
-    config.clientMetadataUrl !== "" &&
-    config.clientMetadataUrl !== sharedClientMetadata.client_id
+    clientMetadataUrl !== undefined &&
+    clientMetadataUrl !== "" &&
+    clientMetadataUrl !== sharedClientMetadata.client_id
   ) {
-    return config.clientMetadataUrl;
+    return clientMetadataUrl;
   }
   if (isNonInteractiveOAuth(config) || config.privateKeyJwt !== undefined) {
     return undefined;

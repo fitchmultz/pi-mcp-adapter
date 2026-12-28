@@ -1,6 +1,10 @@
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import type { CallToolResult } from "@modelcontextprotocol/client";
-import type { UiServerHandle } from "./ui-server-contracts.ts";
+import type {
+  UiReplayBoundaryUpdate,
+  UiServerHandle,
+  UiViewerConnectionState,
+} from "./ui-server-contracts.ts";
 import type {
   UiHostContext,
   UiModelContextUpdate,
@@ -18,9 +22,13 @@ interface SessionChannel {
   push: (name: string, payload: unknown) => void;
   sendInput: (args: Record<string, unknown>) => void;
   close: UiServerHandle["close"];
+  beginReplayBoundary: NonNullable<UiServerHandle["beginReplayBoundary"]>;
   getMessages: UiServerHandle["getSessionMessages"];
   takeModelContext: UiServerHandle["takeModelContext"];
   getHostError: NonNullable<UiServerHandle["getHostError"]>;
+  getViewerConnectionState: NonNullable<UiServerHandle["getViewerConnectionState"]>;
+  getViewerAttachmentCount: NonNullable<UiServerHandle["getViewerAttachmentCount"]>;
+  resetViewerConnectionState: NonNullable<UiServerHandle["resetViewerConnectionState"]>;
   getSummary: UiServerHandle["getStreamSummary"];
 }
 
@@ -45,6 +53,10 @@ export class UiServerSessionHandle implements UiServerHandle {
 
   close = (reason?: string): void => {
     this.#channel.close(reason);
+  };
+
+  beginReplayBoundary = (update: UiReplayBoundaryUpdate): void => {
+    this.#channel.beginReplayBoundary(update);
   };
 
   sendToolInput = (args: Record<string, unknown>): void => {
@@ -78,6 +90,18 @@ export class UiServerSessionHandle implements UiServerHandle {
 
   getHostError = (): string | undefined => {
     return this.#channel.getHostError();
+  };
+
+  getViewerConnectionState = (): UiViewerConnectionState => {
+    return this.#channel.getViewerConnectionState();
+  };
+
+  getViewerAttachmentCount = (): number => {
+    return this.#channel.getViewerAttachmentCount();
+  };
+
+  resetViewerConnectionState = (attachmentCount: number): void => {
+    this.#channel.resetViewerConnectionState(attachmentCount);
   };
 
   getStreamSummary = (): UiStreamSummary | undefined => {

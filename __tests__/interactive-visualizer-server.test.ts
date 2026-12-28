@@ -8,6 +8,50 @@ import type { ServerStreamResultPatchNotification } from "../ui-stream-types.ts"
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const exampleDist = join(__dirname, "..", "examples", "interactive-visualizer", "dist");
 
+function svgFromFrame(frame: ServerStreamResultPatchNotification["params"] | undefined): string {
+  const structuredContent: unknown = frame?.result.structuredContent;
+  if (
+    typeof structuredContent === "object" &&
+    structuredContent !== null &&
+    "svg" in structuredContent &&
+    typeof structuredContent.svg === "string"
+  ) {
+    return structuredContent.svg;
+  }
+  throw new Error("Expected the adventure tool to return an SVG string");
+}
+
+function assertAccessibleAdventureLayout(svg: string): void {
+  expect(svg).toContain('role="button" tabindex="0" data-choice="hide"');
+  expect(svg).not.toMatch(/<rect[^>]*data-choice=/);
+  expect(svg).not.toMatch(/<text[^>]*data-choice=/);
+  const choiceGroups = [
+    ...svg.matchAll(
+      /<g role="button" tabindex="0" data-choice="([^"]+)" aria-label="([^"]+)"[^>]*>.*?<\/g>/g,
+    ),
+  ];
+  expect(choiceGroups).toHaveLength(11);
+  const nodeRects = [...svg.matchAll(/<rect x="([^"]+)" y="([^"]+)" width="140" height="36"/g)].map(
+    (match) => ({
+      x: Number(match[1]),
+      y: Number(match[2]),
+      width: 140,
+      height: 36,
+    }),
+  );
+  expect(nodeRects).toHaveLength(17);
+  for (const [i, a] of nodeRects.entries()) {
+    for (const [j, b] of nodeRects.entries()) {
+      if (j <= i) {
+        continue;
+      }
+      const overlap =
+        a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+      expect(overlap, `nodes ${i} and ${j} overlap`).toBe(false);
+    }
+  }
+}
+
 describe("interactive visualizer", () => {
   it.each([
     { datasets: [{ label: "Test", data: [1] }] },
@@ -107,6 +151,7 @@ describe("interactive visualizer", () => {
       expect(result.structuredContent).toEqual({
         svg: frames[5]?.result.structuredContent?.svg,
       });
+      assertAccessibleAdventureLayout(svgFromFrame(frames[5]));
       expect(result.content).toEqual([
         {
           type: "text",
@@ -123,6 +168,69 @@ describe("interactive visualizer", () => {
     expect(html).toContain("<!doctype html>");
     expect(html).toContain("chart.js");
     expect(html).toContain('<div id="app">');
+  });
+
+  it.each([
+    {
+      name: "point objects",
+      type: "scatter",
+      data: [
+        { x: 1, y: 2 },
+        { x: 2, y: 4 },
+      ],
+    },
+    { name: "plain object data map", type: "bar", data: { January: 10, February: 20 } },
+  ])("accepts valid Chart.js dataset format: $name", async ({ type, data }) => {
+    const manager = new McpServerManager();
+    try {
+      const connection = await manager.connect("example", {
+        command: process.execPath,
+        args: [join(exampleDist, "server.js")],
+      });
+      const datasets = [{ label: "Valid", data, backgroundColor: "#3f6771" }];
+      const result = await connection.client.callTool({
+        name: "show_chart",
+        arguments: {
+          type,
+          title: "Valid format",
+          labels: "A,B",
+          datasets: JSON.stringify(datasets),
+        },
+      });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toEqual({
+        chart: { type, title: "Valid format", labels: ["A", "B"], datasets },
+      });
+    } finally {
+      await manager.closeAll();
+    }
+  });
+
+  it.each([
+    { name: "non-array datasets", datasets: { label: "not an array" } },
+    { name: "primitive dataset entry", datasets: [1] },
+    { name: "scalar dataset data", datasets: [{ label: "Invalid", data: "1,2" }] },
+    { name: "null dataset data", datasets: [{ label: "Invalid", data: null }] },
+  ])("rejects invalid dataset shape: $name", async ({ datasets }) => {
+    const manager = new McpServerManager();
+    try {
+      const connection = await manager.connect("example", {
+        command: process.execPath,
+        args: [join(exampleDist, "server.js")],
+      });
+      const result = await connection.client.callTool({
+        name: "show_chart",
+        arguments: {
+          type: "bar",
+          title: "Invalid format",
+          labels: "A",
+          datasets: JSON.stringify(datasets),
+        },
+      });
+      expect(result.isError).toBe(true);
+    } finally {
+      await manager.closeAll();
+    }
   });
 
   it("emits the Node shebang for the built server", () => {

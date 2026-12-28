@@ -1,7 +1,13 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { nativePiConfigOptions } from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
-import type { McpConfig, McpPanelResult, ImportKind, ServerProvenance } from "./types.ts";
+import {
+  isServerDisabled,
+  type McpConfig,
+  type McpPanelResult,
+  type ImportKind,
+  type ServerProvenance,
+} from "./types.ts";
 import {
   ensureCompatibilityImports,
   getMcpDiscoverySummary,
@@ -24,7 +30,8 @@ import {
   markSetupCompleted as persistSetupCompleted,
   markSharedConfigHintShown,
 } from "./onboarding-state.ts";
-import { openPath } from "./utils.ts";
+import { openPath } from "./host-open.ts";
+import { supportsOAuth } from "./utils.ts";
 import type { SetupPanelCallbacks } from "./mcp-setup-contract.ts";
 import {
   buildPanelNotices,
@@ -122,6 +129,11 @@ function buildSetupCallbacks(input: {
       await openPath(pi, targetPath);
     },
     markSetupCompleted: persistSetupCompleted,
+    refreshDiscovery: () =>
+      inspectMcpConfigSnapshot(configOverridePath, ctx.cwd, {
+        ...discoveryOptions,
+        includeProject: ctx.isProjectTrusted(),
+      }).discoverySummary,
   };
 }
 
@@ -130,9 +142,8 @@ export async function openMcpSetup(input: {
   pi: ExtensionAPI;
   ctx: ExtensionContext;
   configOverridePath?: string | undefined;
-  mode?: "empty" | "setup";
 }): Promise<PanelFlowResult> {
-  const { state, pi, ctx, configOverridePath, mode = "setup" } = input;
+  const { state, pi, ctx, configOverridePath } = input;
   if (!ctx.hasUI) {
     return { configChanged: false };
   }
@@ -153,7 +164,12 @@ export async function openMcpSetup(input: {
   }
 
   const discoveryOptions = nativePiConfigOptions(pi);
-  const discovery = getMcpDiscoverySummary(configOverridePath, ctx.cwd, discoveryOptions);
+  const snapshot = inspectMcpConfigSnapshot(configOverridePath, ctx.cwd, {
+    ...discoveryOptions,
+    includeProject: ctx.isProjectTrusted(),
+  });
+  const discovery = snapshot.discoverySummary;
+  const configErrors = state.configErrors ?? snapshot.errors;
   const onboardingState = loadOnboardingState();
   let configChanged = false;
 
@@ -168,11 +184,16 @@ export async function openMcpSetup(input: {
 
   const { createMcpSetupPanel } = await import("./mcp-setup-panel.ts");
   return ctx.ui.custom<PanelFlowResult>(
-    (tui, _theme, keybindings, done) =>
+    (tui, theme, keybindings, done) =>
       createMcpSetupPanel({
         discovery,
         callbacks,
-        options: { mode, onboardingState, keybindings },
+        options: {
+          onboardingState,
+          keybindings,
+          theme,
+          configErrors,
+        },
         tui,
         done: () => done({ configChanged }),
       }),
@@ -289,7 +310,7 @@ export async function openMcpPanel(input: {
     return { configChanged: false };
   }
   if (Object.keys(state.config.mcpServers).length === 0) {
-    return openMcpSetup({ state, pi, ctx, configOverridePath, mode: "empty" });
+    return openMcpSetup({ state, pi, ctx, configOverridePath });
   }
 
   const config = state.config;
@@ -340,7 +361,10 @@ export async function openMcpAuthPanel(
     return { configChanged: false };
   }
   if (!ctx.isProjectTrusted()) {
-    ctx.ui.notify("Use /mcp-auth <server> while this project is untrusted.", "info");
+    ctx.ui.notify(
+      "Project MCP servers cannot be authenticated until this project is trusted. Use /mcp-auth <server> for a loaded global server, or trust this project first.",
+      "info",
+    );
     return { configChanged: false };
   }
   if (ctx.mode !== "tui") {
@@ -356,11 +380,25 @@ export async function openMcpAuthPanel(
   }
 
   const config = state.config;
-  const oauthServers = Object.entries(config.mcpServers).filter(
+  const serverEntries = Object.entries(config.mcpServers);
+  const oauthServers = serverEntries.filter(
     ([, definition]) => authEligibility(definition) === "eligible",
   );
   if (oauthServers.length === 0) {
-    ctx.ui.notify("No OAuth-capable MCP servers are configured.", "warning");
+    const disabledOAuthServers = serverEntries
+      .filter(([, definition]) => isServerDisabled(definition) && supportsOAuth(definition))
+      .map(([serverName]) => serverName);
+    if (disabledOAuthServers.length > 0) {
+      const enableCommands = disabledOAuthServers
+        .map((serverName) => `/mcp enable ${serverName}`)
+        .join(", ");
+      ctx.ui.notify(
+        `OAuth-capable MCP servers are disabled: ${disabledOAuthServers.join(", ")}. Run ${enableCommands} before authenticating.`,
+        "warning",
+      );
+    } else {
+      ctx.ui.notify("No OAuth-capable MCP servers are configured.", "warning");
+    }
     return { configChanged: false };
   }
 

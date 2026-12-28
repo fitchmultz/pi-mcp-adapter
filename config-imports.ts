@@ -10,7 +10,13 @@ import {
   readNativePiProjectConfig,
   resolveNativeCwd,
 } from "./config-native-pi.ts";
-import { configPathExists, isPathInsideProject, importPaths } from "./config-paths.ts";
+import {
+  canonicalPath,
+  configPathExists,
+  getProjectPiConfigPath,
+  importPaths,
+  isPathInsideProject,
+} from "./config-paths.ts";
 import { setGlobalServerDefinition } from "./config-server-scope.ts";
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
 import type {
@@ -30,10 +36,10 @@ export interface ImportedConfig {
   readonly projectServers?: ReadonlySet<string> | "all";
 }
 
-function openCodeProjectPath(cwd: string): string {
-  const start = resolve(cwd);
-  let current = start;
+function openCodeProjectConfigPaths(cwd: string): string[] {
+  const start = canonicalPath(cwd);
   let gitRoot: string | undefined;
+  let current = start;
   while (true) {
     if (configPathExists(join(current, ".git"))) {
       gitRoot = current;
@@ -45,17 +51,30 @@ function openCodeProjectPath(cwd: string): string {
     }
     current = parent;
   }
-  if (gitRoot === undefined) {
-    return join(start, "opencode.json");
-  }
+  const candidatesIn = (directory: string): string[] => [
+    join(directory, "opencode.json"),
+    join(directory, "opencode.jsonc"),
+    join(directory, ".opencode", "opencode.json"),
+    join(directory, ".opencode", "opencode.jsonc"),
+  ];
   current = start;
   while (true) {
-    const projectConfig = join(current, "opencode.json");
-    if (configPathExists(projectConfig) || current === gitRoot) {
-      return projectConfig;
+    const existing = candidatesIn(current).filter(configPathExists);
+    if (existing.length > 0) {
+      return existing;
+    }
+    if (gitRoot === undefined || current === gitRoot) {
+      return [join(gitRoot ?? start, "opencode.json")];
     }
     current = dirname(current);
   }
+}
+
+function resolveOpenCodeCandidates(cwd: string, includeProject: boolean): string[] {
+  const candidates = includeProject
+    ? [...importPaths().opencode, ...openCodeProjectConfigPaths(cwd)]
+    : importPaths().opencode;
+  return candidates.filter((candidate) => includeProject || !isPathInsideProject(candidate, cwd));
 }
 
 function resolveImportCandidates(
@@ -63,15 +82,21 @@ function resolveImportCandidates(
   cwd: string,
   includeProject: boolean,
 ): string[] {
-  const candidates = importPaths()[importKind];
-  return candidates
-    .map((candidate) => {
-      if (importKind === "opencode" && candidate === "./opencode.json") {
-        return openCodeProjectPath(cwd);
-      }
-      return candidate.startsWith(".") ? resolve(cwd, candidate) : candidate;
-    })
-    .filter((candidate) => includeProject || !isPathInsideProject(candidate, cwd));
+  if (importKind === "opencode") {
+    return resolveOpenCodeCandidates(cwd, includeProject);
+  }
+  const candidates: string[] = [];
+  for (const rawCandidate of importPaths()[importKind]) {
+    const projectRelative = rawCandidate.startsWith(".");
+    if (!includeProject && projectRelative) {
+      continue;
+    }
+    const candidate = projectRelative ? resolve(cwd, rawCandidate) : rawCandidate;
+    if (includeProject || !isPathInsideProject(candidate, cwd)) {
+      candidates.push(candidate);
+    }
+  }
+  return candidates;
 }
 
 /** Locate host files for CLI init without parsing their contents. */
@@ -97,7 +122,8 @@ export function findAvailableImports(cwd = process.cwd()): { kind: ImportKind; p
 }
 
 export function parseJsonConfig(raw: string): unknown {
-  return JSON.parse(stripJsonComments(raw, { trailingCommas: true }));
+  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  return JSON.parse(stripJsonComments(text, { trailingCommas: true }));
 }
 function isTomlParser(value: unknown): value is Pick<typeof Toml, "parse"> {
   return isConfigObject(value) && typeof value.parse === "function";
@@ -111,12 +137,13 @@ export function parseImportedConfig(path: string, raw: string): unknown {
   if (!path.endsWith(".toml")) {
     return parseJsonConfig(raw);
   }
+  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
   // Configuration loading is synchronous. Load the parser only for a real TOML source.
   const toml: unknown = createRequire(import.meta.url)("smol-toml");
   if (!isTomlParser(toml)) {
     throw new Error("Missing TOML parser");
   }
-  return toml.parse(raw);
+  return toml.parse(text);
 }
 
 function isProjectImport(kind: ImportKind, path: string, cwd: string): boolean {
@@ -217,7 +244,6 @@ export interface LoadedSourceConfig {
   readonly config: McpConfig;
   readonly replacedServers?: ReadonlySet<string>;
   readonly nativePolicies?: ReadonlyMap<string, NativeServerPolicy>;
-  readonly errors?: readonly McpConfigValidationError[];
 }
 
 export interface ReadConfigSourceResult {
@@ -255,19 +281,19 @@ function resolveProjectConfigCwds(config: McpConfig, projectRoot: string): McpCo
 export function applySourceConfigTransforms(
   source: ConfigSourceSpec,
   config: McpConfig,
-  errors: readonly McpConfigValidationError[],
 ): LoadedSourceConfig {
   const projectRoot = projectConfigRoot(source);
   const resolved =
     projectRoot !== undefined ? resolveProjectConfigCwds(config, projectRoot) : config;
-  return {
-    config: resolved,
-    ...(errors.length > 0 ? { errors } : {}),
-  };
+  return { config: resolved };
 }
 
+export type NativePiConfigSource = ConfigSourceSpec & {
+  readonly id: "native-pi-global" | "native-pi-project";
+};
+
 export function readConfigSourceWithDiagnostics(
-  source: ConfigSourceSpec,
+  source: NativePiConfigSource,
   cwd: string,
   existingServers?: Readonly<Record<string, ServerEntry>>,
   nativePolicies?: ReadonlyMap<string, NativeServerPolicy>,
@@ -276,25 +302,15 @@ export function readConfigSourceWithDiagnostics(
     const loaded = readNativePiGlobalConfig(source.readPath, cwd);
     return { loaded, errors: loaded?.config.configErrors ?? [] };
   }
-  if (source.id === "native-pi-project") {
-    // Resolve relative stdio `cwd` against the project root owning `.pi/mcp.json`.
-    const projectRoot = dirname(dirname(source.readPath));
-    const loaded = readNativePiProjectConfig(
-      source.readPath,
-      projectRoot,
-      existingServers,
-      nativePolicies,
-    );
-    return { loaded, errors: loaded?.config.configErrors ?? [] };
-  }
-  const { config, errors } = readValidatedConfigWithDiagnostics(
+  // Resolve relative stdio `cwd` against the project root owning `.pi/mcp.json`.
+  const projectRoot = dirname(dirname(source.readPath));
+  const loaded = readNativePiProjectConfig(
     source.readPath,
-    `MCP config from ${source.readPath}`,
+    projectRoot,
+    existingServers,
+    nativePolicies,
   );
-  if (!config) {
-    return { loaded: null, errors };
-  }
-  return { loaded: applySourceConfigTransforms(source, config, errors), errors };
+  return { loaded, errors: loaded?.config.configErrors ?? [] };
 }
 
 function importedServers(config: Record<string, unknown>, kind: ImportKind): unknown {
@@ -306,8 +322,11 @@ function importedServers(config: Record<string, unknown>, kind: ImportKind): unk
       return config.mcp_servers ?? config.mcpServers;
     case "cursor":
     case "windsurf":
-    case "vscode":
       return config.mcpServers ?? config["mcp-servers"];
+    case "vscode":
+      return isConfigObject(config.servers)
+        ? config.servers
+        : (config.mcpServers ?? config["mcp-servers"]);
     case "opencode":
       return config.mcp;
   }
@@ -315,11 +334,9 @@ function importedServers(config: Record<string, unknown>, kind: ImportKind): unk
 
 function mapCodexEntry(entry: Record<string, unknown>): Record<string, unknown> {
   const mapped = { ...entry };
-  if (typeof mapped.bearer_token_env_var === "string") {
+  if (typeof mapped.bearer_token_env_var === "string" && mapped.bearer_token_env_var !== "") {
     mapped.bearerTokenEnv = mapped.bearer_token_env_var;
-    if (mapped.auth === undefined) {
-      mapped.auth = "bearer";
-    }
+    mapped.auth = "bearer";
   }
   if (isConfigObject(mapped.http_headers)) {
     mapped.headers = {
@@ -340,6 +357,17 @@ function mapCodexEntry(entry: Record<string, unknown>): Record<string, unknown> 
   delete mapped.http_headers;
   delete mapped.env_http_headers;
   return mapped;
+}
+
+function invalidImportedEntryMessage(raw: unknown, kind: ImportKind, name: string): string {
+  if (kind === "codex" && isConfigObject(raw) && raw.auth === "chatgpt") {
+    const hasBearer =
+      typeof raw.bearer_token_env_var === "string" && raw.bearer_token_env_var !== "";
+    if (!hasBearer) {
+      return `Skipped ${kind} server entry "${name}": auth "chatgpt" uses a ChatGPT session and is not supported by Fitch MCP Adapter; use OAuth or bearer_token_env_var instead`;
+    }
+  }
+  return `Skipped invalid ${kind} server entry "${name}"`;
 }
 
 function collectExtractedServer(input: {
@@ -364,7 +392,7 @@ function collectExtractedServer(input: {
     kind: "invalid_server",
     filePath: filePath ?? kind,
     serverName: name,
-    message: `Skipped invalid ${kind} server entry "${name}"`,
+    message: invalidImportedEntryMessage(raw, kind, name),
   });
 }
 
@@ -404,6 +432,10 @@ export function extractImportedServers(
   return servers;
 }
 
+export function isProjectImportedServer(imported: ImportedConfig, name: string): boolean {
+  return imported.projectServers === "all" || imported.projectServers?.has(name) === true;
+}
+
 function mapImportedEntry(raw: unknown, kind: ImportKind): ServerEntry | undefined {
   const entry = kind === "codex" && isConfigObject(raw) ? mapCodexEntry(raw) : raw;
   return isServerEntry(entry) ? entry : undefined;
@@ -427,7 +459,12 @@ export function* importedServerSources(
   importKinds: ImportKind[],
   cwd: string,
   readImport?: (importKind: ImportKind) => ImportedConfig | null,
-): Generator<{ importKind: ImportKind; path: string; names: string[] }> {
+): Generator<{
+  importKind: ImportKind;
+  path: string;
+  names: string[];
+  projectServers?: ReadonlySet<string> | "all";
+}> {
   for (const importKind of importKinds) {
     const imported = readImport
       ? readImport(importKind)
@@ -441,6 +478,9 @@ export function* importedServerSources(
         importKind,
         path: imported.path,
         names: Object.keys(extractServers(imported.value, importKind)),
+        ...(imported.projectServers !== undefined
+          ? { projectServers: imported.projectServers }
+          : {}),
       };
     }
   }
@@ -453,13 +493,24 @@ export function addInheritedProvenance(
     userPath: string;
     cwd: string;
     readImport?: (importKind: ImportKind) => ImportedConfig | null;
+    source?: ConfigSourceSpec;
   },
 ): void {
-  const { userPath, cwd, readImport } = target;
+  const { userPath, cwd, readImport, source } = target;
+  const projectPath = getProjectPiConfigPath(cwd);
   for (const imported of importedServerSources(importKinds, cwd, readImport)) {
     for (const name of imported.names) {
       if (!provenance.has(name)) {
-        provenance.set(name, { path: userPath, kind: "import", importKind: imported.importKind });
+        const project =
+          source?.kind === "project" ||
+          imported.projectServers === "all" ||
+          imported.projectServers?.has(name) === true;
+        provenance.set(
+          name,
+          project
+            ? { path: projectPath, kind: "project", importKind: imported.importKind }
+            : { path: userPath, kind: "import", importKind: imported.importKind },
+        );
       }
     }
   }

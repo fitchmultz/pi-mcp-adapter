@@ -5,7 +5,7 @@ import type {
   SessionStartEvent,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { Type, type TUnsafe } from "typebox";
+import type { TUnsafe } from "typebox";
 import type {
   HostBootstrapContext,
   HostBootstrapPatch,
@@ -19,14 +19,7 @@ import type { MetadataCache } from "./metadata-cache.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpExtensionState } from "./state.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
-import { toolErrorOverride } from "./error-signal.ts";
-import {
-  GATEWAY_PROMPT_SNIPPET,
-  buildProxyDescription,
-  gatewayParameters,
-  prepareGatewayArguments,
-} from "./gateway-arguments.ts";
-import { McpHostCommands } from "./host-commands.ts";
+import { createStartupGatewayTool, McpHostCommands } from "./host-commands.ts";
 import {
   CLAIM_HOST_EVENT,
   isBuiltinMcpActive,
@@ -37,13 +30,10 @@ import {
   type McpAdapterHost,
 } from "./host-contract.ts";
 import { logger } from "./logger.ts";
-import { mcpReadPageSchema, mcpScriptOutputSchema } from "./mcp-script-output.ts";
-import {
-  resolvePreSessionToolRenderers,
-  renderMcpProxyToolCall,
-  renderMcpToolResult,
-} from "./tool-result-renderer.ts";
-import { parseEnvDirectToolOverride, type McpAdapterOptions, type McpConfig } from "./types.ts";
+import { resolvePreSessionToolRenderers } from "./tool-result-renderer.ts";
+import { parseEnvDirectToolOverride, type McpConfig } from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
+import { cloneMcpConfig } from "./config-server-scope.ts";
 
 type SessionBootstrap = Pick<
   HostBootstrapContext,
@@ -111,10 +101,10 @@ export class McpHostRuntime implements McpAdapterHost {
   constructor(pi: ExtensionAPI, options: McpAdapterOptions) {
     this.pi = pi;
     this.options = options;
-    this.sessionConfig = options.config !== undefined ? structuredClone(options.config) : undefined;
+    this.sessionConfig = options.config !== undefined ? cloneMcpConfig(options.config) : undefined;
     this.programmaticConfig = this.sessionConfig !== undefined;
     this.config =
-      this.sessionConfig !== undefined ? structuredClone(this.sessionConfig) : { mcpServers: {} };
+      this.sessionConfig !== undefined ? cloneMcpConfig(this.sessionConfig) : { mcpServers: {} };
   }
 
   private claimHost(sessionManager?: ExtensionContext["sessionManager"]): boolean {
@@ -213,40 +203,13 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private registerStartupGateway(): void {
-    const definition: ToolDefinition<TUnsafe<Record<string, unknown>>, Record<string, unknown>> = {
-      ...(this.options.beforeExecute ? { executionMode: "sequential" as const } : {}),
-      name: "mcp",
-      label: "MCP",
-      description: buildProxyDescription(),
-      promptSnippet: GATEWAY_PROMPT_SNIPPET,
-      renderCall: renderMcpProxyToolCall,
-      parameters: Type.Unsafe<Record<string, unknown>>(gatewayParameters),
-      outputSchema: Type.Union([mcpReadPageSchema, mcpScriptOutputSchema]),
-      prepareArguments: prepareGatewayArguments,
-      renderResult: renderMcpToolResult,
-      execute: async (...args) => {
-        const [id, params, signal, onUpdate, rawCtx] = args;
-        throwIfAborted(signal);
-        if (!this.isActiveHost(rawCtx.sessionManager)) {
-          return {
-            content: [{ type: "text", text: "Duplicate MCP adapter instance is inactive." }],
-            details: { error: "inactive_duplicate" },
-            isError: true,
-          };
-        }
-        const ctx = withResolvedExecutionCwd(this.pi, rawCtx);
-        await this.hydratePrint(ctx, signal);
-        const { executeGateway } = await abortable(import("./host-gateway.ts"), signal);
-        const result = await executeGateway(this.pi, this, this.options, [
-          id,
-          params,
-          signal,
-          onUpdate,
-          ctx,
-        ]);
-        return { ...result, ...toolErrorOverride(result.details) };
-      },
-    };
+    const definition = createStartupGatewayTool({
+      pi: this.pi,
+      host: this,
+      options: this.options,
+      isActiveHost: (sessionManager) => this.isActiveHost(sessionManager),
+      hydratePrint: (ctx, signal) => this.hydratePrint(ctx, signal),
+    });
     this.startupGatewayTool = definition;
     this.pi.registerTool(definition);
   }
@@ -458,26 +421,31 @@ export class McpHostRuntime implements McpAdapterHost {
       }
       await this.syncDiskCatalog();
       const services = this.services;
-      if (this.envRaw !== "__none__" && services?.session.hasCatalog === true) {
-        await services.workingSession.recoverSavedMcpTools(this.state, ctx, {
-          config: this.state?.config ?? this.config,
-          activate: () => services.session.awaitReadyState(),
+      if (services) {
+        if (
+          this.envRaw !== "__none__" &&
+          (services.session.hasCatalog || services.session.pendingInitialization !== null)
+        ) {
+          await services.workingSession.recoverSavedMcpTools(this.state, ctx, {
+            config: this.state?.config ?? this.config,
+            activate: () => services.session.awaitReadyState(),
+            pi: this.pi,
+            serverForTool: services.toolLoader.serverForTool,
+            syncToolSurface: () => this.syncDiscoveredTools(),
+          });
+        }
+        services.toolLoader.warnIfCodemodeUnavailable();
+        services.serversPrompt.applyBeforeAgentStart(event, {
+          state: this.state,
+          fallbackConfig: this.config,
+          startupCache: services.session.startupCache,
+          frozen: this.directToolsFrozen,
+          builtinActive: isBuiltinMcpActive(this.pi),
           pi: this.pi,
-          serverForTool: services.toolLoader.serverForTool,
-          syncToolSurface: () => this.syncDiscoveredTools(),
+          codemodeNamespaces: services.toolLoader.codemodeNamespaces,
+          isCodemodeReachable: services.toolLoader.isCodemodeReachable,
         });
       }
-      services?.toolLoader.warnIfCodemodeUnavailable();
-      services?.serversPrompt.applyBeforeAgentStart(event, {
-        state: this.state,
-        fallbackConfig: this.config,
-        startupCache: services.session.startupCache,
-        frozen: this.directToolsFrozen,
-        builtinActive: isBuiltinMcpActive(this.pi),
-        pi: this.pi,
-        codemodeNamespaces: services.toolLoader.codemodeNamespaces,
-        isCodemodeReachable: services.toolLoader.isCodemodeReachable,
-      });
       return event.messageType === "user" ? this.consumeUiContext() : undefined;
     });
     if (!this.programmaticConfig) {
@@ -565,6 +533,7 @@ export class McpHostRuntime implements McpAdapterHost {
     }
     this.lastDiskRevision = adoption.complete ? revision : undefined;
     if (adoption.changed) {
+      this.syncPromptCommands();
       this.syncDiscoveredTools();
     }
   }
@@ -1052,6 +1021,7 @@ export class McpHostRuntime implements McpAdapterHost {
       return {
         content: [{ type: "text", text: "MCP not initialized" }],
         details: { error: "not_initialized" },
+        isError: true,
       };
     }
     const ready = await this.services.session.getToolState(signal);

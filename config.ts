@@ -6,10 +6,9 @@ import type {
   LoadMcpConfigOptions,
 } from "./config-contracts.ts";
 import { inspectMcpConfigSnapshot, mergeConfigLayers } from "./config-snapshot.ts";
-import { copyServerDefinitionScope } from "./config-server-scope.ts";
 export type * from "./config-contracts.ts";
 export { copyServerDefinitionScope } from "./config-server-scope.ts";
-export { inspectMcpConfigSnapshot } from "./config-snapshot.ts";
+export { cloneMcpConfig, inspectMcpConfigSnapshot } from "./config-snapshot.ts";
 export {
   getGlobalNativePiConfigPath,
   getPiGlobalConfigPath,
@@ -65,17 +64,6 @@ export function getMcpDiscoverySummary(
   return inspectMcpConfigSnapshot(overridePath, cwd, options).discoverySummary;
 }
 
-export function cloneMcpConfig(config: McpConfig): McpConfig {
-  const clone = structuredClone(config);
-  for (const [name, definition] of Object.entries(clone.mcpServers)) {
-    const source = config.mcpServers[name];
-    if (source !== undefined) {
-      copyServerDefinitionScope(definition, source);
-    }
-  }
-  return clone;
-}
-
 export function loadMcpConfig(
   overridePath?: string,
   cwd = process.cwd(),
@@ -94,12 +82,16 @@ export function loadMcpConfigWithBase(
   cwd = process.cwd(),
   options: LoadMcpConfigOptions = {},
   baseConfig?: McpConfig,
+  {
+    baseConfigProvenance,
+  }: { readonly baseConfigProvenance?: ReadonlyMap<string, ServerProvenance> } = {},
 ): McpConfig {
   return mergeConfigLayers({
     overridePath,
     cwd,
     loadOptions: options,
     ...(baseConfig !== undefined ? { baseConfig } : {}),
+    ...(baseConfigProvenance !== undefined ? { baseConfigProvenance } : {}),
   }).config;
 }
 

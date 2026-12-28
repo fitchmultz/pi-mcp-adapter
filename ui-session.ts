@@ -1,6 +1,11 @@
 import { UrlElicitationRequiredError } from "@modelcontextprotocol/client";
 import type { McpExtensionState } from "./state.ts";
-import type { UiHostContext, UiSessionMessages, UiStreamSummary } from "./types.ts";
+import type {
+  UiHostContext,
+  UiSessionMessages,
+  UiStreamHostContext,
+  UiStreamSummary,
+} from "./types.ts";
 import { UI_STREAM_HOST_CONTEXT_KEY } from "./ui-stream-types.ts";
 import { logger } from "./logger.ts";
 import { startUiServer } from "./ui-server.ts";
@@ -11,10 +16,16 @@ import type {
   UiSessionRequest,
   UiSessionRuntime,
   UiSessionResultSummary,
+  UiSessionViewer,
 } from "./ui-session-contracts.ts";
 import { createUiStreamIdentity, UiSessionStream } from "./ui-session-stream.ts";
 import { UiSessionEvents } from "./ui-session-events.ts";
-import { closeUiWindow, isUiViewerDisabled, openUiViewer } from "./ui-session-viewer.ts";
+import {
+  closeUiWindow,
+  isUiViewerDisabled,
+  openUiViewer,
+  type UiViewerOpenResult,
+} from "./ui-session-viewer.ts";
 
 export type {
   UiSessionRequest,
@@ -22,9 +33,42 @@ export type {
   UiSessionResultSummary,
   UiSessionViewer,
 } from "./ui-session-contracts.ts";
-export { isUiViewerDisabled } from "./ui-session-viewer.ts";
 
 const MAX_COMPLETED_SESSIONS = 10;
+
+interface UiViewerBinding {
+  launchError: string | undefined;
+  pending: Promise<UiViewerOpenResult> | undefined;
+}
+
+const viewerBindings = new WeakMap<UiServerHandle, UiViewerBinding>();
+
+function viewerBinding(handle: UiServerHandle): UiViewerBinding {
+  let binding = viewerBindings.get(handle);
+  if (binding === undefined) {
+    binding = { launchError: undefined, pending: undefined };
+    viewerBindings.set(handle, binding);
+  }
+  return binding;
+}
+
+function viewerErrorFor(handle: UiServerHandle): string | undefined {
+  const binding = viewerBindings.get(handle);
+  const connection = handle.getViewerConnectionState?.();
+  if (connection === "connected") {
+    if (binding !== undefined) {
+      binding.launchError = undefined;
+    }
+    return undefined;
+  }
+  if (binding?.launchError !== undefined) {
+    return `Couldn't open the MCP UI viewer: ${binding.launchError}. Open manually: ${handle.url}`;
+  }
+  if (connection === "disconnected") {
+    return `MCP UI viewer disconnected. Reopen: ${handle.url}`;
+  }
+  return undefined;
+}
 
 export function summarizeUiSessionResult(
   uiSession: UiSessionRuntime | null,
@@ -39,6 +83,15 @@ export function summarizeUiSessionResult(
     return {
       message: "Interactive UI ended or was replaced; returning the tool result inline.",
       uiOpen: false,
+    };
+  }
+  const viewerError = uiSession.getViewerError?.();
+  if (viewerError !== undefined && viewerError !== "") {
+    return {
+      message: viewerError,
+      uiOpen: false,
+      uiViewer: uiSession.viewer,
+      uiUrl: uiSession.url,
     };
   }
   const hostError = uiSession.getHostError?.();
@@ -57,6 +110,21 @@ export function summarizeUiSessionResult(
     uiOpen: true,
     uiViewer: uiSession.viewer,
     uiUrl: uiSession.url,
+  };
+}
+
+function uiStreamHostContext(
+  streamMode: UiSessionRequest["streamMode"],
+  streamId: string | undefined,
+): UiStreamHostContext | undefined {
+  if (streamMode === undefined || streamId === undefined) {
+    return undefined;
+  }
+  return {
+    mode: streamMode,
+    streamId,
+    intermediateResultPatches: streamMode === "stream-first",
+    partialInput: false,
   };
 }
 
@@ -118,15 +186,120 @@ class UiSession {
       existing.serverName === request.serverName &&
       existing.toolName === request.toolName
     ) {
-      const stream = new UiSessionStream(this.state, request, existing, {
-        ...createUiStreamIdentity(request.streamMode),
-        reused: true,
-      });
-      existing.sendToolInput(request.toolArgs);
-      stream.register();
-      return stream.runtime(existing.viewer ?? "browser");
+      return this.reuse(existing);
     }
     return this.open();
+  }
+
+  private async reuse(existing: UiServerHandle): Promise<UiSessionRuntime | null> {
+    const request = this.request;
+    const identity = createUiStreamIdentity(request.streamMode);
+    const stream = new UiSessionStream(this.state, request, existing, {
+      ...identity,
+      reused: true,
+    });
+    existing.beginReplayBoundary?.({
+      toolArgs: request.streamMode === "stream-first" ? {} : request.toolArgs,
+      streamHostContext: uiStreamHostContext(request.streamMode, identity.streamId),
+    });
+    if (request.streamMode !== "stream-first") {
+      existing.sendToolInput(request.toolArgs);
+    }
+    stream.register();
+    try {
+      const viewer = await this.ensureViewer(existing);
+      throwIfAborted(this.signal);
+      if (!stream.isActive()) {
+        stream.deactivate();
+        return null;
+      }
+      this.state.owner.throwIfInactive();
+      return stream.runtime(viewer, () => viewerErrorFor(existing));
+    } catch (error) {
+      stream.deactivate();
+      throw error;
+    }
+  }
+
+  private async ensureViewer(handle: UiServerHandle): Promise<UiSessionViewer> {
+    throwIfAborted(this.signal);
+    const binding = viewerBinding(handle);
+    if (binding.pending !== undefined) {
+      return await this.awaitPendingViewer(handle, binding.pending);
+    }
+    const connection = handle.getViewerConnectionState?.();
+    if (connection === "connected") {
+      binding.launchError = undefined;
+      return handle.viewer ?? "browser";
+    }
+    // A successful desktop launch can return before the tab attaches to SSE.
+    if (binding.launchError === undefined && connection !== "disconnected") {
+      return handle.viewer ?? "browser";
+    }
+    return await this.openViewerForReuse(handle, binding);
+  }
+
+  private async awaitPendingViewer(
+    handle: UiServerHandle,
+    pending: Promise<UiViewerOpenResult>,
+  ): Promise<UiSessionViewer> {
+    try {
+      return (await abortable(pending, this.signal)).viewer;
+    } catch (error) {
+      if (this.signal.aborted || this.state.uiServer !== handle || !this.state.owner.isActive()) {
+        throw error;
+      }
+      return await this.ensureViewer(handle);
+    }
+  }
+
+  private async openViewerForReuse(
+    handle: UiServerHandle,
+    binding: UiViewerBinding,
+  ): Promise<UiSessionViewer> {
+    closeUiWindow(handle);
+    const attachmentsBeforeLaunch = handle.getViewerAttachmentCount?.();
+    try {
+      const result = await this.launchViewer(handle);
+      if (result.launchError === undefined && attachmentsBeforeLaunch !== undefined) {
+        handle.resetViewerConnectionState?.(attachmentsBeforeLaunch);
+      }
+      return result.viewer;
+    } catch (error) {
+      if (!this.signal.aborted) {
+        binding.launchError = error instanceof Error ? error.message : String(error);
+      }
+      throw error;
+    }
+  }
+
+  private launchViewer(handle: UiServerHandle): Promise<UiViewerOpenResult> {
+    const binding = viewerBinding(handle);
+    if (binding.pending !== undefined) {
+      return abortable(binding.pending, this.signal);
+    }
+    const launch = abortable(
+      openUiViewer({
+        state: this.state,
+        request: this.request,
+        handle,
+        signal: this.signal,
+        isActive: () => this.state.uiServer === handle,
+      }),
+      this.signal,
+    )
+      .then((result) => {
+        binding.launchError = result.launchError;
+        handle.viewer = result.viewer;
+        return result;
+      })
+      .finally(() => {
+        if (binding.pending === launch) {
+          binding.pending = undefined;
+        }
+      });
+    binding.pending = launch;
+    return launch;
   }
 
   private async open(): Promise<UiSessionRuntime | null> {
@@ -139,16 +312,10 @@ class UiSession {
     );
     throwIfAborted(this.signal);
     const identity = createUiStreamIdentity(request.streamMode);
+    const streamHostContext = uiStreamHostContext(request.streamMode, identity.streamId);
     const hostContext: UiHostContext | undefined =
-      request.streamMode !== undefined && identity.streamId !== undefined
-        ? {
-            [UI_STREAM_HOST_CONTEXT_KEY]: {
-              mode: request.streamMode,
-              streamId: identity.streamId,
-              intermediateResultPatches: request.streamMode === "stream-first",
-              partialInput: false,
-            },
-          }
+      streamHostContext !== undefined
+        ? { [UI_STREAM_HOST_CONTEXT_KEY]: streamHostContext }
         : undefined;
     const events = new UiSessionEvents(state, request);
     const handle = await startUiServer({
@@ -179,23 +346,13 @@ class UiSession {
     stream.register();
     this.state.uiServer = handle;
     try {
-      const viewer = await abortable(
-        openUiViewer({
-          state,
-          request,
-          handle,
-          signal: this.signal,
-          isActive: () => stream.isActive(),
-        }),
-        this.signal,
-      );
+      const viewer = await this.launchViewer(handle);
       throwIfAborted(this.signal);
       if (!stream.isActive()) {
         return null;
       }
       state.owner.throwIfInactive();
-      handle.viewer = viewer;
-      return stream.runtime(viewer);
+      return stream.runtime(viewer.viewer, () => viewerErrorFor(handle));
     } catch (error) {
       try {
         handle.close("viewer_failed");

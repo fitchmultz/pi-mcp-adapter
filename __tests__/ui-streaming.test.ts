@@ -16,6 +16,7 @@ import {
 import { UiBoundaryWire, connectUiBoundaryWire } from "./fixtures/strict-ui-boundaries-wire.ts";
 import type { UiResourceContent } from "../types.ts";
 import { createTestState } from "./test-state.ts";
+import { executeUiMessages } from "../proxy-ui-messages.ts";
 import {
   maybeStartUiSession,
   summarizeUiSessionResult,
@@ -562,6 +563,11 @@ describe("UI Streaming", () => {
       expect(summary?.phases).toContain("settled");
       expect(summary?.finalStatus).toBe("ok");
       expect(summary?.lastMessage).toBe("Complete");
+      const messages = await executeUiMessages(createTestState({ uiServer: handle }));
+      expect(messages.details).toMatchObject({ activeSession: true, cleared: false });
+      const first = messages.content[0];
+      assert(first?.type === "text");
+      expect(first.text).toContain("summary-test: mode: stream-first; frames: 3");
     });
   });
 
@@ -633,6 +639,17 @@ describe("UI Streaming", () => {
         },
       });
       await expect.poll(() => events.length).toBe(3);
+      expect(events[1]).toMatchObject({
+        name: "host-context",
+        data: {
+          [UI_STREAM_HOST_CONTEXT_KEY]: {
+            mode: "stream-first",
+            streamId: reused.streamId,
+            intermediateResultPatches: true,
+            partialInput: false,
+          },
+        },
+      });
       expect(events[2]).toEqual({
         name: "result-patch",
         data: {
@@ -660,7 +677,7 @@ describe("UI Streaming", () => {
       await expect.poll(() => events.length).toBe(4);
       expect(events.map((entry) => entry.name)).toEqual([
         "result-patch",
-        "tool-input",
+        "host-context",
         "result-patch",
         "tool-result",
       ]);
@@ -707,7 +724,7 @@ describe("UI Streaming", () => {
       expect(state.completedUiSessions[0]?.stream).toMatchObject({
         streamId: fresh.streamId,
         mode: "stream-first",
-        frames: 5,
+        frames: 3,
       });
     } finally {
       sse?.close();

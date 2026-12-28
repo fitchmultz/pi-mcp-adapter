@@ -4,15 +4,78 @@ import type { ServerProvenance } from "./types.ts";
 import type { ConfigWritePreview } from "./config-contracts.ts";
 import { getPiGlobalWriteTarget, getProjectConfigPath } from "./config-paths.ts";
 import {
-  readRawConfigObject,
-  writeRawConfigObject,
+  readRawConfigSource,
   createRawConfigObject,
   withConfigWrite,
   getServersObject,
   withServersObject,
   buildConfigWritePreview,
+  previewRawConfigUpdate,
+  writeRawConfigUpdate,
+  type RawConfigEdit,
+  type RawConfigSource,
 } from "./config-file.ts";
 import { isConfigObject, isUnknownArray } from "./config-validation.ts";
+
+function readImportsList(raw: Record<string, unknown>): string[] {
+  return isUnknownArray(raw.imports)
+    ? raw.imports.filter((value): value is string => typeof value === "string")
+    : [];
+}
+
+function compatibilityImportsUpdate(
+  source: RawConfigSource,
+  targetPath: string,
+  importKinds: ImportKind[],
+): {
+  added: ImportKind[];
+  nextRaw: Record<string, unknown>;
+  edits: RawConfigEdit[];
+} {
+  const raw = source.raw;
+  const currentImports = readImportsList(raw);
+  const added = [...new Set(importKinds)].filter((kind) => !currentImports.includes(kind));
+  if (added.length === 0) {
+    return { added, nextRaw: raw, edits: [] };
+  }
+  const rawImports = isUnknownArray(raw.imports) ? raw.imports : undefined;
+  let merged: unknown[];
+  const edits: RawConfigEdit[] = [];
+  if (rawImports !== undefined) {
+    merged = [...rawImports, ...added];
+    let index = rawImports.length;
+    for (const kind of added) {
+      edits.push({ path: ["imports", index], value: kind, isArrayInsertion: true });
+      index++;
+    }
+  } else {
+    merged = [...new Set([...currentImports, ...importKinds])];
+    edits.push({ path: ["imports"], value: merged });
+  }
+  const servers = getServersObject(raw, targetPath);
+  return {
+    added,
+    nextRaw: withServersObject({ ...raw, imports: merged }, servers),
+    edits,
+  };
+}
+
+function sharedServerUpdate(
+  source: RawConfigSource,
+  filePath: string,
+  serverName: string,
+  entry: ServerEntry,
+): {
+  nextRaw: Record<string, unknown>;
+  edits: RawConfigEdit[];
+} {
+  const raw = source.raw;
+  const servers = getServersObject(raw, filePath);
+  return {
+    nextRaw: withServersObject(raw, { ...servers, [serverName]: entry }),
+    edits: [{ path: ["mcpServers", serverName], value: entry }],
+  };
+}
 
 export function previewCompatibilityImports(
   importKinds: ImportKind[],
@@ -20,16 +83,9 @@ export function previewCompatibilityImports(
   cwd = process.cwd(),
 ): ConfigWritePreview {
   const { writePath: targetPath } = getPiGlobalWriteTarget(overridePath, cwd);
-  const raw = readRawConfigObject(targetPath);
-  const currentImports = isUnknownArray(raw.imports)
-    ? raw.imports.filter((value): value is string => typeof value === "string")
-    : [];
-  const merged = [...new Set([...currentImports, ...importKinds])];
-  const nextRaw = { ...raw, imports: merged };
-  return buildConfigWritePreview(
-    targetPath,
-    withServersObject(nextRaw, getServersObject(nextRaw, targetPath)),
-  );
+  const source = readRawConfigSource(targetPath);
+  const update = compatibilityImportsUpdate(source, targetPath, importKinds);
+  return previewRawConfigUpdate(targetPath, source, update.nextRaw, update.edits);
 }
 
 export function ensureCompatibilityImports(
@@ -45,20 +101,13 @@ function updateCompatibilityImports(
   targetPath: string,
   importKinds: ImportKind[],
 ): { path: string; added: ImportKind[] } {
-  const raw = readRawConfigObject(targetPath);
-  const currentImports = isUnknownArray(raw.imports)
-    ? raw.imports.filter((value): value is string => typeof value === "string")
-    : [];
-  const merged = [...new Set([...currentImports, ...importKinds])];
-  const added = [...new Set(importKinds)].filter((kind) => !currentImports.includes(kind));
-  if (added.length === 0) {
+  const source = readRawConfigSource(targetPath);
+  const update = compatibilityImportsUpdate(source, targetPath, importKinds);
+  if (update.added.length === 0) {
     return { path: targetPath, added: [] };
   }
-
-  raw.imports = merged;
-  const servers = getServersObject(raw, targetPath);
-  writeRawConfigObject(targetPath, withServersObject(raw, servers));
-  return { path: targetPath, added };
+  writeRawConfigUpdate(targetPath, source, update.nextRaw, update.edits);
+  return { path: targetPath, added: update.added };
 }
 
 export function buildStarterProjectConfig(): McpConfig {
@@ -85,11 +134,9 @@ export function previewSharedServerEntry(
   serverName: string,
   entry: ServerEntry,
 ): ConfigWritePreview {
-  const raw = readRawConfigObject(filePath);
-  const nextRaw = { ...raw };
-  const servers = getServersObject(nextRaw, filePath);
-  servers[serverName] = entry;
-  return buildConfigWritePreview(filePath, withServersObject(nextRaw, servers));
+  const source = readRawConfigSource(filePath);
+  const update = sharedServerUpdate(source, filePath, serverName, entry);
+  return previewRawConfigUpdate(filePath, source, update.nextRaw, update.edits);
 }
 
 export function writeSharedServerEntry(
@@ -101,10 +148,9 @@ export function writeSharedServerEntry(
 }
 
 function updateSharedServerEntry(filePath: string, serverName: string, entry: ServerEntry): string {
-  const raw = readRawConfigObject(filePath);
-  const servers = getServersObject(raw, filePath);
-  servers[serverName] = entry;
-  writeRawConfigObject(filePath, withServersObject(raw, servers));
+  const source = readRawConfigSource(filePath);
+  const update = sharedServerUpdate(source, filePath, serverName, entry);
+  writeRawConfigUpdate(filePath, source, update.nextRaw, update.edits);
   return filePath;
 }
 
@@ -147,17 +193,20 @@ function updateDirectTools(
   filePath: string,
   entries: { name: string; value: true | string[] | false }[],
 ): void {
-  const raw = readRawConfigObject(filePath);
+  const source = readRawConfigSource(filePath);
+  const raw = source.raw;
   const servers = getServersObject(raw, filePath);
-
+  const nextServers: Record<string, unknown> = { ...servers };
+  const edits: RawConfigEdit[] = [];
   for (const { name, value } of entries) {
     // Keep inherited connection details in their source file.
     const existing = servers[name];
     if (existing !== undefined && !isConfigObject(existing)) {
       throw new Error(`Invalid MCP config at ${filePath}: server "${name}" must be an object`);
     }
-    servers[name] = { ...existing, directTools: value };
+    nextServers[name] = { ...existing, directTools: value };
+    edits.push({ path: ["mcpServers", name, "directTools"], value });
   }
-
-  writeRawConfigObject(filePath, withServersObject(raw, servers));
+  const nextRaw = withServersObject(raw, nextServers);
+  writeRawConfigUpdate(filePath, source, nextRaw, edits);
 }

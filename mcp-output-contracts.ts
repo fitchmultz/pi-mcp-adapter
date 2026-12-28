@@ -1,4 +1,4 @@
-import type { ContentBlock } from "./types.ts";
+import type { ContentBlock } from "./host-types.ts";
 
 export const DEFAULT_MCP_OUTPUT_MAX_BYTES = 50 * 1024;
 export const DEFAULT_MCP_OUTPUT_MAX_LINES = 2000;
@@ -63,7 +63,9 @@ export interface McpPayloadFile {
   index: number;
   kind: "audio" | "resource";
   uri?: string;
+  uriOmitted?: true;
   mimeType?: string;
+  mimeTypeOmitted?: true;
   path?: string;
   error?: string;
 }

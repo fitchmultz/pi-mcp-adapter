@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Text } from "@earendil-works/pi-tui";
 import { asObjectRecord } from "./mcp-output-values.ts";
-import { sanitizeTerminalText } from "./utils.ts";
+import { sanitizeTerminalText, sanitizeTerminalDisplayText } from "./utils.ts";
 import { getServerPrefix, resolveToolPrefix, type McpConfig } from "./types.ts";
 
 const NATIVE_MCP_TOOL_PATTERN = /^mcp__(.+?)__(.+)$/;
@@ -337,11 +337,19 @@ export function createMcpDirectToolCallRenderer(
     renderToolCallLines(formatMcpDirectToolCallLines(displayName, args), theme, context);
 }
 
+function renderedTextLines(text: string): string[] {
+  const lines = sanitizeTerminalDisplayText(text).split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines;
+}
+
 function blockToLines(block: McpToolContentBlock): string[] {
   if (block.type === "text") {
-    return block.text.split("\n");
+    return renderedTextLines(block.text);
   }
-  return [`[image: ${block.mimeType}]`];
+  return [`[image: ${sanitizeTerminalText(block.mimeType)}]`];
 }
 
 class ResultPreview {
@@ -370,18 +378,38 @@ class ResultPreview {
     this.remainingChars -= line.length + 1;
     return true;
   }
+}
 
-  appendText(text: string): void {
-    let start = 0;
-    while (start <= text.length) {
-      const newline = text.indexOf("\n", start);
-      const line = newline === -1 ? text.slice(start) : text.slice(start, newline);
-      if (!this.appendLine(line) || newline === -1) {
-        break;
-      }
-      start = newline + 1;
+function scanCollapsedText(
+  text: string,
+  preview: ResultPreview,
+  previouslyVisible: boolean,
+): boolean {
+  let hasVisible = previouslyVisible;
+  let start = 0;
+  while (start <= text.length) {
+    const newline = text.indexOf("\n", start);
+    const isLast = newline === -1;
+    const end = isLast ? text.length : newline;
+    if (isLast && end === start && start > 0 && text.endsWith("\n")) {
+      break;
     }
+    const line = sanitizeTerminalDisplayText(text.slice(start, end));
+    if (!hasVisible && line.trim() !== "") {
+      hasVisible = true;
+    }
+    if (!preview.truncated) {
+      preview.appendLine(line);
+    }
+    if (preview.truncated && hasVisible) {
+      break;
+    }
+    if (isLast) {
+      break;
+    }
+    start = end + 1;
   }
+  return hasVisible;
 }
 
 function collectCollapsedResultLines(
@@ -393,15 +421,22 @@ function collectCollapsedResultLines(
     return { lines: ["(empty result)"], truncated: false };
   }
   const preview = new ResultPreview(maxLines, maxChars);
+  let hasVisible = false;
   for (const block of content) {
     if (block.type === "text") {
-      preview.appendText(block.text);
+      hasVisible = scanCollapsedText(block.text, preview, hasVisible);
     } else {
-      preview.appendLine(`[image: ${block.mimeType}]`);
+      hasVisible = true;
+      if (!preview.truncated) {
+        preview.appendLine(`[image: ${sanitizeTerminalText(block.mimeType)}]`);
+      }
     }
-    if (preview.truncated) {
+    if (preview.truncated && hasVisible) {
       break;
     }
+  }
+  if (!hasVisible) {
+    return { lines: ["(empty result)"], truncated: false };
   }
   if (preview.lines.length === 0) {
     preview.lines.push("");
@@ -422,14 +457,18 @@ export function formatMcpToolResultIdentity(
   if (typeof server !== "string" || server === "") {
     return null;
   }
+  const safeServer = sanitizeTerminalText(server);
+  if (safeServer === "") {
+    return null;
+  }
   if (typeof details.tool === "string") {
-    return `MCP ${server}/${details.tool}`;
+    return `MCP ${safeServer}/${sanitizeTerminalText(details.tool)}`;
   }
   if (typeof details.resourceUri === "string") {
-    return `MCP ${server} resource ${details.resourceUri}`;
+    return `MCP ${safeServer} resource ${sanitizeTerminalText(details.resourceUri)}`;
   }
   if (typeof details.requestedTool === "string") {
-    return `MCP ${server}/${details.requestedTool}`;
+    return `MCP ${safeServer}/${sanitizeTerminalText(details.requestedTool)}`;
   }
   return null;
 }
@@ -445,8 +484,10 @@ export function formatMcpToolResultLines(
   }
 
   const allLines = result.content.flatMap(blockToLines);
-  const lines = allLines.length > 0 ? allLines : ["(empty result)"];
-  return { lines, truncated: false };
+  if (!allLines.some((line) => line.trim() !== "")) {
+    return { lines: ["(empty result)"], truncated: false };
+  }
+  return { lines: allLines, truncated: false };
 }
 
 function partialResultText(result: Pick<AgentToolResult<unknown>, "content">): string {

@@ -1,6 +1,6 @@
-import { isDeepStrictEqual } from "node:util";
 import type { McpConfig, ServerEntry, ToolPrefix } from "./config-types.ts";
 import { isServerDisabled, startsAtBoot } from "./config-protocol.ts";
+import { serverDefinitionsEqual } from "./config-server-scope.ts";
 import type {
   DurableExecutionEnv,
   DurableExtension,
@@ -15,6 +15,7 @@ import {
   formatFailureSummary,
   runtimeStatus,
   serverStage,
+  type ServerStage,
 } from "./server-status.ts";
 import { isUiResourceUri } from "./tool-metadata.ts";
 import { isServerToolAllowed, resolveToolPrefix } from "./tool-names.ts";
@@ -111,13 +112,12 @@ function renderServerLine(entry: DurablePromptServerEntry, summaryBudget: number
   return summary !== "" ? `${head}: ${summary}` : head;
 }
 
-function omittedLine(count: number): string[] {
+function omittedLine(count: number, includeGatewayTool: boolean): string[] {
   if (count <= 0) {
     return [];
   }
-  return [
-    `- … ${count} more server${count === 1 ? "" : "s"}; inspect with \`mcp({ action: "status" })\``,
-  ];
+  const suffix = includeGatewayTool ? '; inspect with `mcp({ action: "status" })`' : "";
+  return [`- … ${count} more server${count === 1 ? "" : "s"}${suffix}`];
 }
 
 export function renderDurableMcpServersSection(
@@ -130,12 +130,16 @@ export function renderDurableMcpServersSection(
     left.serverName.localeCompare(right.serverName),
   );
   const intro = snapshot.includeGatewayTool
-    ? "Configured MCP servers. Load deferred tools with `tool_search`, call namespaced tools from `codemode`, or inspect/connect servers with `mcp`."
-    : "Configured MCP servers. Load deferred tools with `tool_search` or call namespaced tools from `codemode`.";
+    ? "Configured MCP servers. Use the host's tool discovery for deferred or namespaced tools, or inspect/connect servers with `mcp`."
+    : "Configured MCP servers. Use the host's tool discovery for deferred or namespaced tools.";
 
   const heads = sorted.map((entry) => `- ${entry.serverName} (${formatServerStatusNote(entry)})`);
   const measure = (kept: number): number =>
-    [intro, ...heads.slice(0, kept), ...omittedLine(sorted.length - kept)].join("\n").length;
+    [
+      intro,
+      ...heads.slice(0, kept),
+      ...omittedLine(sorted.length - kept, snapshot.includeGatewayTool),
+    ].join("\n").length;
 
   let kept = sorted.length;
   while (kept > 0 && measure(kept) > MAX_SERVERS_SECTION_CHARS) {
@@ -151,7 +155,9 @@ export function renderDurableMcpServersSection(
         );
 
   const lines = sorted.slice(0, kept).map((entry) => renderServerLine(entry, perServer));
-  return [intro, ...lines, ...omittedLine(sorted.length - kept)].join("\n");
+  return [intro, ...lines, ...omittedLine(sorted.length - kept, snapshot.includeGatewayTool)].join(
+    "\n",
+  );
 }
 
 export function buildDurableMcpPromptSection(
@@ -161,6 +167,30 @@ export function buildDurableMcpPromptSection(
     key: DURABLE_MCP_SERVERS_SECTION,
     tag: true,
     render: () => renderDurableMcpServersSection(getSnapshot()),
+  };
+}
+
+function resolveDurableServerStage(input: {
+  readonly definition: ServerEntry | undefined;
+  readonly transportStatus: "connected" | "needs-auth" | "closed" | undefined;
+  readonly catalogKnown: boolean;
+  readonly failure: { readonly timestamp: number; readonly failures: number } | undefined;
+}): { readonly stage: ServerStage; readonly failedAgoSeconds: number | null } {
+  const failedAgoSeconds = input.failure
+    ? failureAgeSeconds(
+        input.failure.timestamp,
+        Date.now(),
+        failureBackoffMs(input.failure.failures),
+      )
+    : null;
+  return {
+    stage: serverStage({
+      definition: input.definition,
+      transport: input.transportStatus,
+      failedAgoSeconds,
+      catalogKnown: input.catalogKnown,
+    }),
+    failedAgoSeconds,
   };
 }
 
@@ -189,14 +219,18 @@ export function buildDurableServerStatusSnapshot(input: {
   }
   const connected = transportStatus === "connected";
   const toolCount = connected ? (liveToolCount ?? 0) : (cachedToolCount ?? 0);
-  const resourceCount = connected ? liveResourceCount : cachedResourceCount;
-  const failedAgoSeconds = failure
-    ? failureAgeSeconds(failure.timestamp, Date.now(), failureBackoffMs(failure.failures))
-    : null;
+  let resourceCount = connected ? liveResourceCount : cachedResourceCount;
+  if (definition?.exposeResources === false) {
+    resourceCount = 0;
+  }
   const catalogKnown = cachedToolCount !== undefined || connected;
-  const status = runtimeStatus(
-    serverStage({ definition, transport: transportStatus, failedAgoSeconds, catalogKnown }),
-  );
+  const { stage, failedAgoSeconds } = resolveDurableServerStage({
+    definition,
+    transportStatus,
+    catalogKnown,
+    failure,
+  });
+  const status = runtimeStatus(stage);
   return {
     name,
     status,
@@ -223,63 +257,7 @@ export function buildDurableStatusSnapshot(
   };
 }
 
-export function formatDurableResourcesPayload(
-  views: ReadonlyArray<{
-    readonly serverName: string;
-    readonly resources: readonly McpResource[];
-    readonly resourceTemplates: readonly McpResourceTemplate[];
-  }>,
-  server: string | undefined,
-  templatesOnly: boolean,
-): DurableToolExecutionResult {
-  const matching = views.filter((view) => server === undefined || view.serverName === server);
-  const resourceTemplates = matching.flatMap((view) =>
-    view.resourceTemplates.map((template) => ({
-      server: view.serverName,
-      uriTemplate: template.uriTemplate,
-      name: template.name,
-      description: template.description ?? "",
-    })),
-  );
-  const payload = templatesOnly
-    ? { resourceTemplates }
-    : {
-        resources: matching.flatMap((view) =>
-          view.resources.map((resource) => ({
-            server: view.serverName,
-            uri: resource.uri,
-            name: resource.name,
-            description: resource.description ?? "",
-          })),
-        ),
-        resourceTemplates,
-      };
-  return {
-    output: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
-    details: payload,
-  };
-}
-
-export function formatDurablePromptsPayload(
-  config: McpConfig,
-  server: string | undefined,
-  getPrompts: (serverName: string) => readonly McpPrompt[],
-): DurableToolExecutionResult {
-  const prompts = Object.entries(config.mcpServers).flatMap(([name, definition]) => {
-    if (isServerDisabled(definition) || (server !== undefined && server !== name)) {
-      return [];
-    }
-    return getPrompts(name).map((prompt) => ({
-      server: name,
-      name: prompt.name,
-      description: prompt.description ?? "",
-    }));
-  });
-  return {
-    output: [{ type: "text", text: JSON.stringify({ prompts }, null, 2) }],
-    details: { mode: "list-prompts", prompts },
-  };
-}
+export { formatDurablePromptsPayload, formatDurableResourcesPayload } from "./durable-listings.ts";
 
 export function formatDurableConnectOutcome(input: {
   readonly server: string;
@@ -290,13 +268,19 @@ export function formatDurableConnectOutcome(input: {
   readonly failureMessage: string | undefined;
 }): DurableToolExecutionResult {
   const mode = input.forceReconnect ? "reconnect" : "connect";
+  if (input.status === "needs-auth") {
+    return formatDurableConnectionError(input.server, "needs-auth");
+  }
   if (input.status !== "connected") {
-    const reason = input.failureMessage ?? "connection failed";
+    const reason =
+      input.failureMessage !== undefined && input.failureMessage.trim() !== ""
+        ? input.failureMessage
+        : "connection failed";
     return {
       output: [{ type: "text", text: `Failed to connect to "${input.server}": ${reason}` }],
       isError: true,
       details: {
-        error: input.status === "needs-auth" ? "auth_required" : "connect_failed",
+        error: "connect_failed",
         server: input.server,
         message: reason,
       },
@@ -317,6 +301,13 @@ export interface DurableFailureRecord {
   readonly timestamp: number;
   readonly message: string;
   readonly failures: number;
+}
+
+export function durableFailure(
+  message: string,
+  previous?: DurableFailureRecord,
+): DurableFailureRecord {
+  return { timestamp: Date.now(), message, failures: (previous?.failures ?? 0) + 1 };
 }
 
 export interface DurableConnectionSummary {
@@ -528,12 +519,10 @@ export class DurableCatalogState {
   }
 
   recordFailure(serverName: string, message: string): void {
-    const previous = this.failureTracker.get(serverName);
-    this.failureTracker.set(serverName, {
-      timestamp: Date.now(),
-      message,
-      failures: (previous?.failures ?? 0) + 1,
-    });
+    this.failureTracker.set(
+      serverName,
+      durableFailure(message, this.failureTracker.get(serverName)),
+    );
   }
 
   buildViews<TView extends { readonly serverName: string }>(input: {
@@ -579,15 +568,16 @@ export class DurableCatalogState {
       ...input,
       isPending: (name) => this.pendingServers.has(name),
       isCached: (name) => this.toolMetadata.has(name),
-      getFailureMessage: (name) => this.failureTracker.get(name)?.message,
+      getFailure: (name) => this.failureTracker.get(name),
     });
   }
 
   buildStatusSnapshot(
     config: McpConfig,
     getConnection: (name: string) => DurableConnectionSummary | undefined,
-    useBaseMetadata = true,
+    getScopedFailure?: (name: string) => DurableFailureRecord | undefined,
   ): McpStatusSnapshot {
+    const useBaseMetadata = getScopedFailure === undefined;
     return buildDurableStatusSnapshot(Object.keys(config.mcpServers), (name) => {
       const conn = getConnection(name);
       const live = conn?.status === "connected";
@@ -599,7 +589,7 @@ export class DurableCatalogState {
         cachedToolCount: useBaseMetadata ? this.toolMetadata.get(name)?.length : undefined,
         liveResourceCount: live ? conn.resources.length : undefined,
         cachedResourceCount: useBaseMetadata ? this.resourceMetadata.get(name)?.length : undefined,
-        failure: useBaseMetadata ? this.failureTracker.get(name) : undefined,
+        failure: getScopedFailure ? getScopedFailure(name) : this.failureTracker.get(name),
       });
     });
   }
@@ -674,12 +664,13 @@ export function buildDurablePromptSnapshotFromViews(input: {
   readonly getStatus: (serverName: string) => string | undefined;
   readonly isPending: (serverName: string) => boolean;
   readonly isCached: (serverName: string) => boolean;
-  readonly getFailureMessage: (serverName: string) => string | undefined;
+  readonly getFailure: (serverName: string) => DurableFailureRecord | undefined;
 }): DurablePromptSnapshot {
   return {
     includeGatewayTool: input.includeGatewayTool,
     servers: input.views.map((view) => {
-      const status = input.getStatus(view.serverName);
+      const transportStatus = normalizeDurableTransportStatus(input.getStatus(view.serverName));
+      const failure = input.getFailure(view.serverName);
       return buildDurablePromptServerEntry({
         serverName: view.serverName,
         alias: view.alias,
@@ -689,11 +680,10 @@ export function buildDurablePromptSnapshotFromViews(input: {
         instructions: view.instructions,
         globalToolPrefix: input.globalToolPrefix,
         isSchemaDeclarable: input.isSchemaDeclarable,
-        connected: status === "connected",
+        transportStatus,
         pending: input.isPending(view.serverName),
-        needsAuth: status === "needs-auth",
-        cached: input.isCached(view.serverName),
-        failureMessage: input.getFailureMessage(view.serverName),
+        catalogKnown: input.isCached(view.serverName) || transportStatus === "connected",
+        failure,
       });
     }),
   };
@@ -708,7 +698,7 @@ export function shouldCloseOnReconcile(
   return (
     nextDef === undefined ||
     isServerDisabled(nextDef) ||
-    !isDeepStrictEqual(prevDef, nextDef) ||
+    !serverDefinitionsEqual(prevDef, nextDef) ||
     (cwdOrEnvChanged && isCwdSensitive(prevDef))
   );
 }
@@ -820,16 +810,27 @@ export function formatDurablePoolError(
   };
 }
 
+export function formatDurableAuthRequiredMessage(
+  serverName: string,
+  includeGatewayTool = true,
+): string {
+  const base = `MCP server "${serverName}" requires OAuth authentication.`;
+  return includeGatewayTool
+    ? `${base} Run mcp({ action: "auth-start", server: ${JSON.stringify(serverName)} }).`
+    : base;
+}
+
 export function formatDurableConnectionError(
   serverName: string,
   status: string,
+  includeGatewayTool = true,
 ): DurableToolExecutionResult {
   if (status === "needs-auth") {
     return {
       output: [
         {
           type: "text",
-          text: `MCP server "${serverName}" requires OAuth authentication. Run mcp({ action: "auth-start", server: ${JSON.stringify(serverName)} }).`,
+          text: formatDurableAuthRequiredMessage(serverName, includeGatewayTool),
         },
       ],
       isError: true,
@@ -890,12 +891,16 @@ export function buildDurableServerCatalogEntry(input: {
   readonly exposesResources: boolean;
 } {
   const tools = input.live ? (input.liveTools ?? []) : (input.cachedTools ?? []);
-  const resources = (
-    input.live ? (input.liveResources ?? []) : (input.cachedResources ?? [])
-  ).filter((resource) => !isUiResourceUri(resource.uri));
-  const resourceTemplates = (
-    input.live ? (input.liveTemplates ?? []) : (input.cachedTemplates ?? [])
-  ).filter((template) => !isUiResourceUri(template.uriTemplate));
+  const resources = visibleDurableResources(
+    input.definition,
+    input.live ? input.liveResources : input.cachedResources,
+    (resource) => !isUiResourceUri(resource.uri),
+  );
+  const resourceTemplates = visibleDurableResources(
+    input.definition,
+    input.live ? input.liveTemplates : input.cachedTemplates,
+    (template) => !isUiResourceUri(template.uriTemplate),
+  );
   const instructions = input.live ? input.liveInstructions : input.cachedInstructions;
   const exposesResources =
     input.definition.exposeResources !== false &&
@@ -916,6 +921,14 @@ export function buildDurableServerCatalogEntry(input: {
   };
 }
 
+function visibleDurableResources<T>(
+  definition: ServerEntry,
+  values: readonly T[] | undefined,
+  visible: (value: T) => boolean,
+): readonly T[] {
+  return definition.exposeResources === false ? [] : (values ?? []).filter(visible);
+}
+
 export function buildDurablePromptServerEntry(input: {
   readonly serverName: string;
   readonly alias: string;
@@ -925,11 +938,10 @@ export function buildDurablePromptServerEntry(input: {
   readonly instructions: string | undefined;
   readonly globalToolPrefix: ToolPrefix | undefined;
   readonly isSchemaDeclarable: (schema: unknown) => boolean;
-  readonly connected: boolean;
+  readonly transportStatus: "connected" | "needs-auth" | "closed" | undefined;
   readonly pending: boolean;
-  readonly needsAuth: boolean;
-  readonly cached: boolean;
-  readonly failureMessage: string | undefined;
+  readonly catalogKnown: boolean;
+  readonly failure: DurableFailureRecord | undefined;
 }): DurablePromptServerEntry {
   const prefix = resolveToolPrefix(input.definition, input.globalToolPrefix);
   const demotedCount = input.tools.filter(
@@ -937,42 +949,40 @@ export function buildDurablePromptServerEntry(input: {
       isServerToolAllowed(tool.name, input.serverName, prefix, input.definition) &&
       !input.isSchemaDeclarable(tool.inputSchema),
   ).length;
+  const { stage } = resolveDurableServerStage({
+    definition: input.definition,
+    transportStatus: input.transportStatus,
+    catalogKnown: input.catalogKnown,
+    failure: input.failure,
+  });
   return {
     serverName: input.serverName,
     namespaceName: input.namespaceName,
     aliased: input.alias !== input.serverName,
-    status: resolveDurablePromptStatus({
-      connected: input.connected,
-      pending: input.pending,
-      needsAuth: input.needsAuth,
-      cached: input.cached,
-      failed: input.failureMessage !== undefined,
-    }),
+    status: resolveDurablePromptStatus(stage, input.pending),
     description: input.definition.description,
     instructions: input.instructions,
     demotedCount,
-    failureMessage: formatDurableFailureReason(input.failureMessage),
+    failureMessage: formatDurableFailureReason(input.failure?.message),
   };
 }
 
-export function resolveDurablePromptStatus(input: {
-  readonly connected: boolean;
-  readonly pending: boolean;
-  readonly needsAuth: boolean;
-  readonly cached: boolean;
-  readonly failed: boolean;
-}): DurablePromptServerEntry["status"] {
-  if (input.connected) {
-    return "connected";
+export function resolveDurablePromptStatus(
+  stage: ServerStage,
+  pending: boolean,
+): DurablePromptServerEntry["status"] {
+  switch (stage) {
+    case "connected":
+      return "connected";
+    case "needs-auth":
+      return "needs-auth";
+    case "failed":
+      return pending ? "connecting" : "failed";
+    case "cached":
+      return pending ? "connecting" : "cached";
+    case "undiscovered":
+      return pending ? "connecting" : "lazy";
+    case "disabled":
+      return "lazy";
   }
-  if (input.pending) {
-    return "connecting";
-  }
-  if (input.needsAuth) {
-    return "needs-auth";
-  }
-  if (input.cached) {
-    return "cached";
-  }
-  return input.failed ? "failed" : "lazy";
 }

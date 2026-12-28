@@ -45,10 +45,18 @@ import type {
   DurableMcpAdapterOptions,
   DurableOAuthCallbackHandler,
 } from "../durable-types.ts";
-import { Coexistence, followOwnership, inactive, type Ownership } from "./coexistence.ts";
+import {
+  Coexistence,
+  followOwnership,
+  inactive,
+  type NativeFileText,
+  type Ownership,
+} from "./coexistence.ts";
+import { messages } from "./messages.ts";
 import { McpAdapterOAuthService } from "./oauth-contract.ts";
 import { mcpAdapterPlugin } from "./plugin.ts";
 import { StatusWorker } from "./status-worker.ts";
+import { sanitizeTerminalText } from "./terminal-text.ts";
 import {
   createMachineFetch,
   createMachineStdioTransport,
@@ -82,6 +90,11 @@ function isFraming(value: unknown): value is Framing {
     "serializeMessage" in value &&
     typeof value.serializeMessage === "function"
   );
+}
+
+function reconcileFailureMessage(error: unknown): string {
+  const message = sanitizeTerminalText(error instanceof Error ? error.message : String(error));
+  return message === "" ? messages("refreshFailed") : message;
 }
 
 // Node cannot strip TypeScript under node_modules. Chord's Git checkouts live
@@ -193,6 +206,67 @@ async function currentTarget(
   const env = location && (await open?.env(location, context));
   // A remote path must never be interpreted as a local project while its environment is unavailable.
   return env ? { cwd: env.cwd, env } : { cwd: runtime.dir };
+}
+
+async function readNativeText(
+  env: ExecutionEnv,
+  path: string,
+  context: Context,
+): Promise<string | undefined> {
+  try {
+    return await readMachineTextFile(env, path, context);
+  } catch (error) {
+    if (context.abortSignal?.aborted === true) {
+      throw error;
+    }
+    return undefined;
+  }
+}
+
+export async function nativeLocationFiles(
+  open: Pick<OpenHarness, "env" | "locations"> | undefined,
+  ownership: Ownership,
+  context: Context,
+): Promise<NativeFileText[]> {
+  if (!open || !ownership.active || (!ownership.machineFile && !ownership.projectFile)) {
+    return [];
+  }
+  const files: NativeFileText[] = [];
+  const seen = new Set<string>();
+  const machines = new Map<string, Promise<string | undefined>>();
+  for (const location of Object.values(open.locations.value)) {
+    const key = `${location.machine}\0${location.folder}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const env = await open.env(location, context);
+    context.abortSignal?.throwIfAborted();
+    if (!env) {
+      continue;
+    }
+    if (ownership.machineFile) {
+      let pending = machines.get(env.id);
+      if (pending === undefined) {
+        pending = readNativeText(env, "~/.config/pi/mcp.json", context);
+        machines.set(env.id, pending);
+      }
+      files.push({ source: "machine", machine: env.id, text: await pending });
+    }
+    if (ownership.projectFile) {
+      const joined = await env.joinPath([location.folder, ".pi", "mcp.json"], context);
+      context.abortSignal?.throwIfAborted();
+      if (joined.ok) {
+        files.push({
+          source: "project",
+          machine: env.id,
+          folder: location.folder,
+          text: await readNativeText(env, joined.value, context),
+        });
+      }
+    }
+  }
+  return files;
 }
 
 function machineHooks(
@@ -384,6 +458,9 @@ export default defineFacet((host) => {
         ownership.cwd = target.cwd;
         ownership.isLocalMachine = target.env === undefined || target.env.id === localEnvId;
       }
+      function liveController(): boolean {
+        return controller !== undefined && controller.phase !== "idle";
+      }
       async function createController(
         target: { cwd: string; env?: ExecutionEnv },
         pass: Context,
@@ -412,8 +489,34 @@ export default defineFacet((host) => {
         controller = created;
         status.env = target.env;
         status.setAdapter(created);
-        await created.start(pass);
+        try {
+          await created.start(pass);
+        } catch (error) {
+          if (controller === created) {
+            retireController();
+          }
+          throw error;
+        }
         return created;
+      }
+      async function applyTarget(
+        target: { cwd: string; env?: ExecutionEnv },
+        pass: Context,
+        myRevision: number,
+      ): Promise<DurableMcpAdapter> {
+        // A failed start retains its original environment, even if the machine reconnects in place.
+        if (controller?.phase === "idle" && status.env !== target.env) {
+          retireController();
+        }
+        if (!controller) {
+          return createController(target, pass);
+        }
+        const active = controller;
+        await active.reconcile({ ...target, context: pass });
+        if (current(myRevision)) {
+          status.env = target.env;
+        }
+        return active;
       }
       async function close(): Promise<void> {
         cancel();
@@ -435,10 +538,9 @@ export default defineFacet((host) => {
         const myRevision = revision;
         passAbort = new AbortController();
         const pass = withAbortSignal(passAbort.signal, context);
-        let creating = false;
         try {
           pass.abortSignal?.throwIfAborted();
-          if (current(myRevision)) {
+          if (current(myRevision) && !liveController()) {
             status.setStarting();
           }
           const target = await currentTarget(runtime, bridges, pass);
@@ -454,19 +556,14 @@ export default defineFacet((host) => {
             return;
           }
           applyOwnership(target);
-          publishingRevision = myRevision;
-          let active: DurableMcpAdapter;
-          if (controller) {
-            await controller.reconcile({ ...target, context: pass });
-            active = controller;
-            if (current(myRevision)) {
-              status.env = target.env;
-            }
-          } else {
-            creating = true;
-            active = await createController(target, pass);
-            creating = false;
+          ownership.setNativeFiles(
+            await nativeLocationFiles(bridges.harness?.value, ownership.ownership, pass),
+          );
+          if (!current(myRevision)) {
+            return;
           }
+          publishingRevision = myRevision;
+          const active = await applyTarget(target, pass, myRevision);
           // A lazy startup may have no catalog changes to trigger onExtensionChange.
           if (current(myRevision)) {
             reconcileError = undefined;
@@ -477,11 +574,13 @@ export default defineFacet((host) => {
             }
           }
         } catch (error) {
-          if (creating && controller) {
-            retireController();
-          }
           if (current(myRevision)) {
-            reconcileError = new Error(status.setFailed());
+            if (liveController()) {
+              status.setReady();
+              reconcileError = new Error(reconcileFailureMessage(error));
+            } else {
+              reconcileError = new Error(status.setFailed());
+            }
             reportError("MCP adapter reconciliation", error);
           }
         } finally {

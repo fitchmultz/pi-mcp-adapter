@@ -29,6 +29,8 @@ export interface UiProxyResult<T = Record<string, unknown>> {
   ok: boolean;
   result?: T;
   error?: string;
+  code?: string;
+  warning?: string;
 }
 
 export interface UiResourceCsp {
@@ -195,8 +197,14 @@ export function createUiModelContextUpdate(
     return { payload, summary: serialized, truncated: false };
   }
 
+  let summary = serialized.slice(0, Math.max(0, maxChars - 1));
+  const head = summary.charCodeAt(summary.length - 1);
+  const next = serialized.charCodeAt(summary.length);
+  if (head >= 0xd800 && head <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    summary = summary.slice(0, -1);
+  }
   return {
-    summary: `${serialized.slice(0, Math.max(0, maxChars - 1))}…`,
+    summary: `${summary}…`,
     truncated: true,
   };
 }

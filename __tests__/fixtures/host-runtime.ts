@@ -113,7 +113,9 @@ export async function openHost(
     holdCompletion?: "request" | "response";
     hostContext?: UiHostContext;
     toolArgs?: Record<string, unknown>;
-    confirm?: boolean;
+    manager?: McpServerManager;
+    consentManager?: ConsentManager;
+    state?: UiServerOptions["state"];
     permissions?: UiResourcePermissions;
     onMessage?: UiServerOptions["onMessage"];
     onError?: UiServerOptions["onError"];
@@ -140,8 +142,9 @@ export async function openHost(
       mimeType: "text/html",
       meta: { permissions: options.permissions ?? {} },
     },
-    manager: new McpServerManager(),
-    consentManager: new ConsentManager(),
+    manager: options.manager ?? options.state?.manager ?? new McpServerManager(),
+    consentManager: options.consentManager ?? options.state?.consentManager ?? new ConsentManager(),
+    ...(options.state === undefined ? {} : { state: options.state }),
     onComplete: (reason) => {
       completions.push(reason);
       if (options.failCompletion === true && reason !== "test-cleanup") {
@@ -387,7 +390,8 @@ export async function openHost(
     setInterval: clock.setInterval,
     clearInterval: clock.clearInterval,
     setTimeout: clock.setTimeout,
-    confirm: () => options.confirm ?? false,
+    // Glimpse's WKWebView has no WKUIDelegate, so native confirm() returns false.
+    confirm: () => false,
     TextEncoder,
     TextDecoder,
   });

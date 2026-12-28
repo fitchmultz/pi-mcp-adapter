@@ -5,7 +5,7 @@ import {
   getFailureMessage,
   getFailureRemainingSeconds,
   recordFailure,
-} from "../init.ts";
+} from "../init-status.ts";
 import { createMcpRuntimeOwner } from "../runtime-owner.ts";
 import { createMcpStatusSnapshot, type McpStatusEventBus } from "../mcp-status.ts";
 import { createTestState } from "./test-state.ts";

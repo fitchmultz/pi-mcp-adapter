@@ -1,4 +1,42 @@
-import type { ServerEntry } from "./config-types.ts";
+import { isDeepStrictEqual } from "node:util";
+import type { McpConfig, ServerEntry } from "./config-types.ts";
+import { copyNativeOAuthCallbackUrl, getNativeOAuthCallbackUrl } from "./config-native-pi-oauth.ts";
+
+export function authBindingFingerprint(definition: ServerEntry): Record<string, unknown> {
+  const nativeCallbackUrl = getNativeOAuthCallbackUrl(definition.oauth);
+  return {
+    url: definition.url,
+    headers: definition.headers,
+    auth: definition.auth,
+    bearerToken: definition.bearerToken,
+    bearerTokenEnv: definition.bearerTokenEnv,
+    oauth: definition.oauth,
+    ...(nativeCallbackUrl !== undefined ? { nativeCallbackUrl } : {}),
+  };
+}
+
+export function serverDefinitionsEqual(
+  left: ServerEntry | undefined,
+  right: ServerEntry | undefined,
+): boolean {
+  if (left === undefined || right === undefined) {
+    return left === right;
+  }
+  return (
+    isDeepStrictEqual(left, right) &&
+    getNativeOAuthCallbackUrl(left.oauth) === getNativeOAuthCallbackUrl(right.oauth)
+  );
+}
+
+export function serverToolExposureOrderEqual(
+  left: ServerEntry | undefined,
+  right: ServerEntry | undefined,
+): boolean {
+  return (
+    left?.toolExposure === undefined ||
+    isDeepStrictEqual(Object.entries(left.toolExposure), Object.entries(right?.toolExposure ?? {}))
+  );
+}
 
 export function connectionFingerprint(definition: ServerEntry): Record<string, unknown> {
   return {
@@ -9,12 +47,7 @@ export function connectionFingerprint(definition: ServerEntry): Record<string, u
     cwd: definition.cwd,
     protocolVersion: definition.protocolVersion,
     retryOnTransportFailure: definition.retryOnTransportFailure,
-    url: definition.url,
-    headers: definition.headers,
-    auth: definition.auth,
-    bearerToken: definition.bearerToken,
-    bearerTokenEnv: definition.bearerTokenEnv,
-    oauth: definition.oauth,
+    ...authBindingFingerprint(definition),
     debug: definition.debug,
     trace: definition.trace,
     requestTimeoutMs: definition.requestTimeoutMs,
@@ -38,5 +71,17 @@ export function setGlobalServerDefinition(entry: ServerEntry, global: boolean): 
 }
 
 export function copyServerDefinitionScope(target: ServerEntry, source: ServerEntry): ServerEntry {
+  copyNativeOAuthCallbackUrl(target.oauth, source.oauth);
   return setGlobalServerDefinition(target, isGlobalServerDefinition(source));
+}
+
+export function cloneMcpConfig(config: McpConfig): McpConfig {
+  const clone = structuredClone(config);
+  for (const [name, definition] of Object.entries(clone.mcpServers)) {
+    const source = config.mcpServers[name];
+    if (source !== undefined) {
+      copyServerDefinitionScope(definition, source);
+    }
+  }
+  return clone;
 }

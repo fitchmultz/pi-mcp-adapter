@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { materializeUiMessages } from "../ui-message-history.ts";
 import { parseBody } from "../ui-http.ts";
 import { startUiServer, type UiServerOptions, type UiServerHandle } from "../ui-server.ts";
+import { UI_ABANDONED_GRACE_MS, UI_WATCHDOG_INTERVAL_MS } from "../ui-session-timing.ts";
 import { ConsentManager } from "../consent-manager.ts";
 import type { McpServerManager } from "../server-manager.ts";
 import type { Client } from "@modelcontextprotocol/client";
@@ -157,6 +158,24 @@ describe("UiServer", () => {
             }
           });
         });
+      }
+    });
+
+    it("keeps an unopened listener alive past the abandoned grace until first viewer access", async () => {
+      const onComplete = vi.fn<NonNullable<UiServerOptions["onComplete"]>>();
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      try {
+        handle = await startUiServer(createServerOptions({ onComplete }));
+        vi.advanceTimersByTime(UI_ABANDONED_GRACE_MS + UI_WATCHDOG_INTERVAL_MS);
+        expect(onComplete).not.toHaveBeenCalled();
+
+        const host = await request(handle.url);
+        expect(host.status).toBe(200);
+
+        vi.advanceTimersByTime(UI_ABANDONED_GRACE_MS + UI_WATCHDOG_INTERVAL_MS);
+        expect(onComplete).toHaveBeenCalledExactlyOnceWith("stale");
+      } finally {
+        vi.useRealTimers();
       }
     });
   });
@@ -600,7 +619,10 @@ describe("UiServer", () => {
         ok: true,
         result: { content: [{ type: "text", text: "tool result" }] },
       });
-      expect(vi.spyOn(manager, "getRequestOptions")).toHaveBeenCalledWith("test-server");
+      expect(vi.spyOn(manager, "getRequestOptions")).toHaveBeenCalledWith(
+        "test-server",
+        expect.any(AbortSignal),
+      );
       expect(vi.spyOn(mockClient, "callTool")).toHaveBeenCalledWith(
         {
           name: "some_tool",
@@ -661,10 +683,8 @@ describe("UiServer", () => {
         result: { content: [{ type: "text", text: "result" }] },
       });
       expect(callTool).toHaveBeenCalledTimes(1);
-      expect(callTool).toHaveBeenCalledWith(
-        { name: "open_ui", arguments: {} },
-        manager.getRequestOptions("test-server"),
-      );
+      expect(callTool.mock.calls[0]?.[0]).toEqual({ name: "open_ui", arguments: {} });
+      expect(callTool.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
       expect(wire.calls.filter((call) => call.method === "tools/call")).toHaveLength(1);
     });
 
@@ -903,6 +923,11 @@ describe("UiServer", () => {
         },
       });
       expect(callRes.status).toBe(403);
+      expect(callRes.body).toMatchObject({
+        ok: false,
+        code: "consent_denied",
+        error: 'Tool calls from UI are denied by configuration for "test-server"',
+      });
       expect(vi.spyOn(mockClient, "callTool")).not.toHaveBeenCalled();
     });
 
@@ -1381,7 +1406,14 @@ describe("UiServer", () => {
 
   describe("POST /proxy/ui/request-display-mode", () => {
     it("changes display mode to fullscreen", async () => {
-      handle = await startUiServer(createServerOptions());
+      handle = await startUiServer(
+        createServerOptions({
+          hostContext: {
+            displayMode: "inline",
+            availableDisplayModes: ["inline", "fullscreen", "pip"],
+          },
+        }),
+      );
 
       const res = await request(`http://localhost:${handle.port}/proxy/ui/request-display-mode`, {
         method: "POST",
@@ -1396,7 +1428,14 @@ describe("UiServer", () => {
     });
 
     it("changes display mode to pip", async () => {
-      handle = await startUiServer(createServerOptions());
+      handle = await startUiServer(
+        createServerOptions({
+          hostContext: {
+            displayMode: "inline",
+            availableDisplayModes: ["inline", "fullscreen", "pip"],
+          },
+        }),
+      );
 
       const res = await request(`http://localhost:${handle.port}/proxy/ui/request-display-mode`, {
         method: "POST",

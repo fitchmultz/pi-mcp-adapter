@@ -11,7 +11,7 @@ import { createTestState } from "./test-state.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import { requireValue } from "./fixtures/extension-lifecycle.ts";
 import { SessionRecoveryAuthRequiredError, withSessionRecovery } from "../session-recovery.ts";
-import { clearFailure } from "../init.ts";
+import { clearFailure } from "../init-status.ts";
 import { executeCall } from "../proxy-modes.ts";
 import { createDirectToolExecutor } from "../direct-tools.ts";
 import { createMcpRuntimeOwner } from "../runtime-owner.ts";

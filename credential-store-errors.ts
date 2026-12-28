@@ -7,6 +7,10 @@ export class AndroidKeystoreRecordError extends Error {
   }
 }
 
+export class InvalidOAuthCredentialRecordError extends Error {
+  override readonly name = "InvalidOAuthCredentialRecordError";
+}
+
 function credentialStoreMessage(message: string, cause: unknown): string {
   if (cause instanceof AndroidKeystoreRecordError) {
     return `${message}. ${cause.message}`;
@@ -14,8 +18,14 @@ function credentialStoreMessage(message: string, cause: unknown): string {
   if (isAndroidStorageFailure(cause)) {
     return `${message}. Android/Termux: install the termux-api package and the matching Termux:API app, then check that termux-keystore list works. Alternatively, configure a supported OS credential store. No plaintext fallback is used.`;
   }
+  if (isNativeKeyringLoaderFailure(cause)) {
+    return `${message}. ${nativeKeyringLoaderGuidance}`;
+  }
   return message;
 }
+
+const nativeKeyringLoaderGuidance =
+  "The native OS credential store module could not be loaded. Reinstall @fitchmultz/pi-mcp-adapter (including its @napi-rs/keyring dependency) and retry.";
 
 export class OAuthCredentialStoreError extends Error {
   readonly code = "OAUTH_CREDENTIAL_STORE_UNAVAILABLE";
@@ -53,8 +63,12 @@ function isAndroidStorageFailure(error: unknown): boolean {
   return (
     process.platform === "android" &&
     ((error instanceof Error && error.name === "AndroidKeystoreError") ||
-      causeChainContains(error, /^Failed to load @napi-rs\/keyring;/))
+      isNativeKeyringLoaderFailure(error))
   );
+}
+
+function isNativeKeyringLoaderFailure(error: unknown): boolean {
+  return causeChainContains(error, /^Failed to load @napi-rs\/keyring(?:;| in recovery helper|:)/);
 }
 
 export function formatOAuthCredentialStoreUnavailable(error: OAuthCredentialStoreError): string {
@@ -63,6 +77,9 @@ export function formatOAuthCredentialStoreUnavailable(error: OAuthCredentialStor
   }
   if (error.cause instanceof AndroidKeystoreRecordError || isAndroidStorageFailure(error.cause)) {
     return error.message;
+  }
+  if (isNativeKeyringLoaderFailure(error)) {
+    return `OAuth credential store unavailable. ${nativeKeyringLoaderGuidance}`;
   }
   if (
     process.platform === "linux" &&

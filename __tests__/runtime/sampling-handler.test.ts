@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { ExtensionUIContext, UsageRecord } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionUIContext,
+  ModelRegistry,
+  UsageRecord,
+} from "@earendil-works/pi-coding-agent";
 import type { CreateMessageRequest, ModelPreferences } from "@modelcontextprotocol/client";
 import type { SamplingHandlerOptions } from "../../sampling-handler.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 import { requireValue } from "../fixtures/extension-lifecycle.ts";
 
 const mocks = {
-  complete: vi.fn<SamplingHandlerOptions["modelRegistry"]["complete"]>(),
+  complete: vi.fn<ModelRegistry["complete"]>(),
 };
 let native: Awaited<ReturnType<typeof createTestExtensionContext>>;
 
@@ -54,32 +58,39 @@ const geminiFlash = {
   baseUrl: "https://generativelanguage.googleapis.com",
 } satisfies Model<"google-generative-ai">;
 
-type SamplingTestOptions = Omit<SamplingHandlerOptions, "modelRegistry" | "ui"> & {
+type PiSamplingHandlerOptions = SamplingHandlerOptions<Model<Api>>;
+
+type SamplingTestOptions = Omit<PiSamplingHandlerOptions, "modelRegistry" | "ui"> & {
   ui?: Pick<ExtensionUIContext, "confirm"> | undefined;
   modelRegistry: Pick<
-    SamplingHandlerOptions["modelRegistry"],
+    PiSamplingHandlerOptions["modelRegistry"],
     "getAvailable" | "getApiKeyAndHeaders"
   >;
 };
 
-function createOptions(overrides: Partial<SamplingTestOptions> = {}): SamplingHandlerOptions {
+function createOptions(overrides: Partial<SamplingTestOptions> = {}): PiSamplingHandlerOptions {
   const { modelRegistry: registryOverride, ui, ...rest } = overrides;
-  const modelRegistry = native.context.modelRegistry;
-  vi.spyOn(modelRegistry, "getAvailable").mockImplementation(
-    () => registryOverride?.getAvailable() ?? [model],
-  );
-  vi.spyOn(modelRegistry, "getApiKeyAndHeaders").mockImplementation(async (...args) => {
-    if (registryOverride !== undefined) {
-      return await registryOverride.getApiKeyAndHeaders(...args);
-    }
-    return { ok: true, apiKey: "key", headers: { authorization: null, "x-test": "1" } };
-  });
+  const baseRegistry: PiSamplingHandlerOptions["modelRegistry"] = native.context.modelRegistry;
+  const modelRegistry: PiSamplingHandlerOptions["modelRegistry"] =
+    registryOverride === undefined
+      ? {
+          getAvailable: () => [model],
+          getApiKeyAndHeaders: async () => ({ ok: true }),
+          complete: (candidate, context, options) =>
+            baseRegistry.complete(candidate, context, options),
+        }
+      : {
+          getAvailable: () => registryOverride.getAvailable(),
+          getApiKeyAndHeaders: (candidate) => registryOverride.getApiKeyAndHeaders(candidate),
+          complete: (candidate, context, options) =>
+            baseRegistry.complete(candidate, context, options),
+        };
   return {
     serverName: "i18n",
     autoApprove: true,
     modelRegistry,
-    getCurrentModel: vi.fn<SamplingHandlerOptions["getCurrentModel"]>(),
-    getSignal: vi.fn<SamplingHandlerOptions["getSignal"]>(),
+    getCurrentModel: vi.fn<PiSamplingHandlerOptions["getCurrentModel"]>(),
+    getSignal: vi.fn<PiSamplingHandlerOptions["getSignal"]>(),
     ...(ui !== undefined ? { ui: { ...native.context.ui, ...ui } } : {}),
     ...rest,
   };
@@ -337,6 +348,45 @@ describe("sampling handler", () => {
     expect(requireValue(ui.confirm.mock.calls[1])[1]).toContain("Bonjour");
   });
 
+  it("sanitizes terminal formatting in sampling approvals without collapsing line breaks", async () => {
+    const { handleSamplingRequest } = await import("../../sampling-handler.ts");
+    const ui = { confirm: vi.fn<ExtensionUIContext["confirm"]>().mockResolvedValue(true) };
+    mocks.complete.mockResolvedValueOnce({
+      role: "assistant",
+      content: [{ type: "text", text: "\u001b[32mBonjour\u001b[0m\r\nSecond line" }],
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "claude-sonnet",
+      usage,
+      stopReason: "stop",
+      timestamp: 1,
+    });
+
+    await handleSamplingRequest(
+      createOptions({ autoApprove: false, ui, serverName: "\u001b[31mi18n\u001b[0m" }),
+      createSamplingRequest({
+        systemPrompt: "\u001b[31mTranslate\u001b[0m\r\nKeep lines.",
+        messages: [
+          {
+            role: "user",
+            content: { type: "text", text: "Hello\r\n\u001b]0;window title\u0007there" },
+          },
+        ],
+        maxTokens: 50,
+      }),
+    );
+
+    const requestApproval = requireValue(ui.confirm.mock.calls[0])[1];
+    const responseApproval = requireValue(ui.confirm.mock.calls[1])[1];
+    expect(requestApproval).toContain("1. user: Hello\nthere");
+    expect(requestApproval).toContain("System: Translate\nKeep lines.");
+    expect(responseApproval).toContain("Bonjour\nSecond line");
+    for (const message of [requestApproval, responseApproval]) {
+      expect(message).not.toMatch(/[\u001b\r\u0007]/);
+      expect(message).not.toContain("window title");
+    }
+  });
+
   it("dismisses the approval dialog when the turn aborts and surfaces the abort reason", async () => {
     const { handleSamplingRequest } = await import("../../sampling-handler.ts");
     const controller = new AbortController();
@@ -391,15 +441,15 @@ describe("sampling handler", () => {
     await runBasicSampling(
       {
         modelRegistry: {
-          getAvailable: vi.fn<SamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
+          getAvailable: vi.fn<PiSamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
             haiku,
             opus,
           ]),
           getApiKeyAndHeaders: vi.fn<
-            SamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
+            PiSamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
           >(async () => ({ ok: true as const, apiKey: "key" })),
         },
-        getCurrentModel: vi.fn<SamplingHandlerOptions["getCurrentModel"]>(() => opus),
+        getCurrentModel: vi.fn<PiSamplingHandlerOptions["getCurrentModel"]>(() => opus),
       },
       { hints: [{ name: "haiku" }] },
     );
@@ -411,15 +461,15 @@ describe("sampling handler", () => {
     await runBasicSampling(
       {
         modelRegistry: {
-          getAvailable: vi.fn<SamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
+          getAvailable: vi.fn<PiSamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
             haiku,
             opus,
           ]),
           getApiKeyAndHeaders: vi.fn<
-            SamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
+            PiSamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
           >(async () => ({ ok: true as const, apiKey: "key" })),
         },
-        getCurrentModel: vi.fn<SamplingHandlerOptions["getCurrentModel"]>(() => opus),
+        getCurrentModel: vi.fn<PiSamplingHandlerOptions["getCurrentModel"]>(() => opus),
       },
       { hints: [{ name: " HAIKU " }] },
     );
@@ -431,15 +481,15 @@ describe("sampling handler", () => {
     await runBasicSampling(
       {
         modelRegistry: {
-          getAvailable: vi.fn<SamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
+          getAvailable: vi.fn<PiSamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
             geminiFlash,
             opus,
           ]),
           getApiKeyAndHeaders: vi.fn<
-            SamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
+            PiSamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
           >(async () => ({ ok: true as const, apiKey: "key" })),
         },
-        getCurrentModel: vi.fn<SamplingHandlerOptions["getCurrentModel"]>(() => opus),
+        getCurrentModel: vi.fn<PiSamplingHandlerOptions["getCurrentModel"]>(() => opus),
       },
       { hints: [{ name: "2.5 Flash" }] },
     );
@@ -451,15 +501,15 @@ describe("sampling handler", () => {
     await runBasicSampling(
       {
         modelRegistry: {
-          getAvailable: vi.fn<SamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
+          getAvailable: vi.fn<PiSamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
             geminiFlash,
             opus,
           ]),
           getApiKeyAndHeaders: vi.fn<
-            SamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
+            PiSamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
           >(async () => ({ ok: true as const, apiKey: "key" })),
         },
-        getCurrentModel: vi.fn<SamplingHandlerOptions["getCurrentModel"]>(() => opus),
+        getCurrentModel: vi.fn<PiSamplingHandlerOptions["getCurrentModel"]>(() => opus),
       },
       { hints: [{ name: "google/gemini" }] },
     );
@@ -471,16 +521,16 @@ describe("sampling handler", () => {
     await runBasicSampling(
       {
         modelRegistry: {
-          getAvailable: vi.fn<SamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
+          getAvailable: vi.fn<PiSamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
             haiku,
             geminiFlash,
             opus,
           ]),
           getApiKeyAndHeaders: vi.fn<
-            SamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
+            PiSamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
           >(async () => ({ ok: true as const, apiKey: "key" })),
         },
-        getCurrentModel: vi.fn<SamplingHandlerOptions["getCurrentModel"]>(() => opus),
+        getCurrentModel: vi.fn<PiSamplingHandlerOptions["getCurrentModel"]>(() => opus),
       },
       { hints: [{ name: "gemini" }, { name: "haiku" }] },
     );
@@ -490,7 +540,7 @@ describe("sampling handler", () => {
 
   it("falls back when hinted models do not have configured auth", async () => {
     const getApiKeyAndHeaders = vi.fn<
-      SamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
+      PiSamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
     >(async (candidate: Model<Api>) => {
       if (candidate.id === "claude-haiku") {
         return { ok: false as const, error: "missing key" };
@@ -501,13 +551,13 @@ describe("sampling handler", () => {
     await runBasicSampling(
       {
         modelRegistry: {
-          getAvailable: vi.fn<SamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
+          getAvailable: vi.fn<PiSamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
             haiku,
             opus,
           ]),
           getApiKeyAndHeaders,
         },
-        getCurrentModel: vi.fn<SamplingHandlerOptions["getCurrentModel"]>(() => opus),
+        getCurrentModel: vi.fn<PiSamplingHandlerOptions["getCurrentModel"]>(() => opus),
       },
       { hints: [{ name: "haiku" }] },
     );
@@ -520,12 +570,14 @@ describe("sampling handler", () => {
   it("preserves current-model-first selection when no hints are provided", async () => {
     await runBasicSampling({
       modelRegistry: {
-        getAvailable: vi.fn<SamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [haiku]),
-        getApiKeyAndHeaders: vi.fn<SamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]>(
-          async () => ({ ok: true as const, apiKey: "key" }),
-        ),
+        getAvailable: vi.fn<PiSamplingHandlerOptions["modelRegistry"]["getAvailable"]>(() => [
+          haiku,
+        ]),
+        getApiKeyAndHeaders: vi.fn<
+          PiSamplingHandlerOptions["modelRegistry"]["getApiKeyAndHeaders"]
+        >(async () => ({ ok: true as const, apiKey: "key" })),
       },
-      getCurrentModel: vi.fn<SamplingHandlerOptions["getCurrentModel"]>(() => opus),
+      getCurrentModel: vi.fn<PiSamplingHandlerOptions["getCurrentModel"]>(() => opus),
     });
 
     expect(requireValue(mocks.complete.mock.calls[0])[0]).toBe(opus);

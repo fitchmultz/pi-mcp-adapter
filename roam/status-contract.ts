@@ -64,6 +64,7 @@ const actions = {
   reconnect: method(target),
   refresh: method(obj({})),
   startSignIn: method(target, obj({ authorizationUrl: str() })),
+  cancelSignIn: method(target),
 };
 
 // Reading a session's report never starts its worker. Only an explicit action reaches it.
@@ -74,7 +75,9 @@ export const McpAdapterStatus = mcpAdapterPlugin.remote("status", {
   admission: obj({}),
   state: statusFields,
   methods: actions,
-  ticks: { manage: { gives: ["reconnect", "refresh", "startSignIn", "signInLinks"] } },
+  ticks: {
+    manage: { gives: ["reconnect", "refresh", "startSignIn", "cancelSignIn", "signInLinks"] },
+  },
 });
 
 export const McpAdapterReport = mcpAdapterPlugin.remote("report", {

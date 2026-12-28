@@ -33,7 +33,7 @@ import { createTestExtensionContext } from "../test-extension-context.ts";
 import { createTestState } from "../test-state.ts";
 import { createAbortHttp } from "../fixtures/abort-http.ts";
 import { createLifecycleHost } from "../fixtures/extension-lifecycle.ts";
-import { createOAuthRecoveryFixture } from "../fixtures/oauth-recovery.ts";
+import { createOAuthRecoveryFixture, settled } from "../fixtures/oauth-recovery.ts";
 import { proxyRuntimeState } from "../fixtures/proxy-runtime.ts";
 
 vi.mock("open", () => ({ default: async () => undefined }));
@@ -209,12 +209,11 @@ describe("transport seams", () => {
     ["~\\project", "project"],
     ["./sub", "project/sub"],
     ["", "project"],
-    ["${UNSET_CWD_VAR}", "project"],
+    [undefined, "project"],
   ])("launches local stdio cwd %j relative to the session or home", async (cwd, expected) => {
     const home = await mkdtemp(join(tmpdir(), "local-stdio-"));
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("UNSET_CWD_VAR", undefined);
     const project = join(home, "project");
     const manager = new McpServerManager(project);
     onTestFinished(async () => {
@@ -225,18 +224,40 @@ describe("transport seams", () => {
     const { client } = await manager.connect("local", {
       command: process.execPath,
       args: [join(import.meta.dirname, "fixtures/manager-cwd-server.ts")],
-      cwd,
+      ...(cwd === undefined ? {} : { cwd }),
     });
     expect(await client.callTool({ name: "cwd", arguments: {} })).toMatchObject({
       content: [{ type: "text", text: await realpath(join(homedir(), expected)) }],
     });
   });
 
+  it("diagnoses missing environment variables in an explicit local stdio cwd", async () => {
+    const home = await mkdtemp(join(tmpdir(), "local-stdio-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("UNSET_CWD_VAR", undefined);
+    const project = join(home, "project");
+    await mkdir(project, { recursive: true });
+    const manager = new McpServerManager(project);
+    onTestFinished(async () => {
+      await manager.closeAll();
+      await rm(home, { recursive: true, force: true });
+    });
+    for (const cwd of ["${UNSET_CWD_VAR}", "${UNSET_CWD_VAR}/sub"]) {
+      await expect(
+        manager.connect("missing-cwd", {
+          command: process.execPath,
+          args: [join(import.meta.dirname, "fixtures/manager-cwd-server.ts")],
+          cwd,
+        }),
+      ).rejects.toThrow("Missing environment variable in MCP server cwd: UNSET_CWD_VAR");
+    }
+  });
+
   const remoteCwd = "/remote/workspace";
   it.each([
     [undefined, remoteCwd],
     ["", remoteCwd],
-    ["${UNSET_CWD_VAR}", remoteCwd],
     ["./sub", "./sub"],
     ["~", "~"],
     ["~/project", "~/project"],
@@ -286,6 +307,27 @@ describe("transport seams", () => {
       expect(close).toHaveBeenCalled();
     },
   );
+
+  it("diagnoses missing environment variables in an explicit delegated stdio cwd", async () => {
+    const manager = new McpServerManager(remoteCwd);
+    let delegated = false;
+    manager.setTransportHooks({
+      createStdioTransport: () => {
+        delegated = true;
+        return new InMemoryTransport();
+      },
+    });
+    onTestFinished(() => manager.closeAll());
+    vi.stubEnv("UNSET_CWD_VAR", undefined);
+    await expect(
+      manager.connect("remote-missing-cwd", {
+        command: "remote-only",
+        args: ["--stdio"],
+        cwd: "${UNSET_CWD_VAR}",
+      }),
+    ).rejects.toThrow("Missing environment variable in MCP server cwd: UNSET_CWD_VAR");
+    expect(delegated).toBe(false);
+  });
 
   it("reports a lost legacy POST response before headers as ambiguous without replay", async () => {
     const http = await createAbortHttp("tools/call");
@@ -382,55 +424,75 @@ describe("external OAuth callbacks", () => {
     },
   );
 
-  it.each(["receiver disconnected", "receiver cancelled", "RFC 9207"])(
-    "releases a failed receiver before a fresh sign-in: %s",
-    async (failure) => {
-      const fixture = await createOAuthRecoveryFixture("legacy", `receiver-${crypto.randomUUID()}`);
-      onTestFinished(fixture.dispose);
-      const dispose = vi.fn<() => void>();
-      const controller = new AbortController();
-      const runtime = createOAuthRuntime({
-        externalCallback: {
-          register: async ({ expectedState }) => ({
-            redirectUrl: "https://receiver.example/x/pi.auth/callback",
-            waitForCallback: async () => {
-              if (failure === "RFC 9207") {
-                return { state: expectedState, code: "missing-issuer" };
-              }
-              if (failure === "receiver cancelled") {
-                controller.abort(new Error(failure));
-              }
-              throw new Error("receiver disconnected");
-            },
-            dispose,
-          }),
-        },
-      });
-      onTestFinished(() => shutdownOAuth(runtime));
-      const start = () =>
-        startAuth(fixture.name, fixture.definition.url, fixture.definition, { runtime });
-      const first = await start();
-      await expect(
-        completeAuthFromInput(fixture.name, undefined, { runtime, signal: controller.signal }),
-      ).rejects.toThrow(failure);
-      expect(dispose).toHaveBeenCalledTimes(1);
-      const second = await start();
-      expect(second.authorizationUrl).not.toBe(first.authorizationUrl);
-      await completeAuthFromInput(fixture.name, await fixture.authorize(second.authorizationUrl), {
-        runtime,
-      });
-      expect(dispose).toHaveBeenCalledTimes(2);
-      expect(fixture.exchanges).toHaveLength(1);
-    },
-  );
+  it.each([
+    { failure: "receiver disconnected", error: "receiver disconnected" },
+    { failure: "receiver cancelled", error: "receiver cancelled" },
+    { failure: "state mismatch", error: "OAuth state mismatch" },
+    { failure: "missing code", error: "OAuth callback missing authorization code" },
+    { failure: "missing issuer", error: 'requires the RFC 9207 "iss" parameter' },
+    { failure: "issuer mismatch", error: "does not match the discovered issuer" },
+  ])("releases a failed receiver before a fresh sign-in: $failure", async ({ failure, error }) => {
+    const fixture = await createOAuthRecoveryFixture("legacy", `receiver-${crypto.randomUUID()}`);
+    onTestFinished(fixture.dispose);
+    const dispose = vi.fn<() => void>();
+    const controller = new AbortController();
+    const runtime = createOAuthRuntime({
+      externalCallback: {
+        register: async ({ expectedState }) => ({
+          redirectUrl: "https://receiver.example/x/pi.auth/callback",
+          waitForCallback: async () => {
+            if (failure === "missing issuer") {
+              return { state: expectedState, code: "missing-issuer" };
+            }
+            if (failure === "issuer mismatch") {
+              return { state: expectedState, code: "code", iss: "https://wrong.invalid" };
+            }
+            if (failure === "state mismatch") {
+              return { state: "wrong-state", code: "code" };
+            }
+            if (failure === "missing code") {
+              return { state: expectedState };
+            }
+            if (failure === "receiver cancelled") {
+              controller.abort(new Error(failure));
+            }
+            throw new Error("receiver disconnected");
+          },
+          dispose,
+        }),
+      },
+    });
+    onTestFinished(() => shutdownOAuth(runtime));
+    const start = () =>
+      startAuth(fixture.name, fixture.definition.url, fixture.definition, { runtime });
+    const first = await start();
+    await expect(
+      completeAuthFromInput(fixture.name, undefined, { runtime, signal: controller.signal }),
+    ).rejects.toThrow(error);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    const second = await start();
+    expect(second.authorizationUrl).not.toBe(first.authorizationUrl);
+    await completeAuthFromInput(fixture.name, await fixture.authorize(second.authorizationUrl), {
+      runtime,
+    });
+    expect(dispose).toHaveBeenCalledTimes(2);
+    expect(fixture.exchanges).toHaveLength(1);
+  });
 
   it("shuts down without waiting for a receiver and disposes its late registration once", async () => {
     const registering = Promise.withResolvers<OAuthExternalCallbackRegistration>();
+    const started = Promise.withResolvers<undefined>();
     const dispose = vi.fn<() => void>();
     const runtime = createOAuthRuntime({
-      externalCallback: { register: () => registering.promise },
+      externalCallback: {
+        register: () => {
+          started.resolve(undefined);
+          return registering.promise;
+        },
+      },
     });
     const pending = startAuth("late", "https://example.test/mcp", undefined, { runtime });
+    await started.promise;
     const stopping = shutdownOAuth(runtime);
     await expect(pending).rejects.toThrow("OAuth runtime stopped");
     await stopping;
@@ -465,6 +527,93 @@ describe("external OAuth callbacks", () => {
       },
     });
     expect(result).toBe("authenticated");
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(fixture.exchanges).toHaveLength(1);
+  });
+
+  it("joins a pasted redirect completion from an external callback waiter", async () => {
+    const fixture = await createOAuthRecoveryFixture("legacy", `wait-${crypto.randomUUID()}`);
+    onTestFinished(fixture.dispose);
+    const dispose = vi.fn<() => void>();
+    const waiting = Promise.withResolvers<undefined>();
+    const callback = Promise.withResolvers<OAuthExternalCallbackResult>();
+    const runtime = createOAuthRuntime({
+      externalCallback: {
+        register: async () => ({
+          redirectUrl: "https://receiver.example/x/pi.auth/callback",
+          waitForCallback: () => {
+            waiting.resolve(undefined);
+            return callback.promise;
+          },
+          dispose,
+        }),
+      },
+    });
+    onTestFinished(() => shutdownOAuth(runtime));
+    const { authorizationUrl } = await startAuth(
+      fixture.name,
+      fixture.definition.url,
+      fixture.definition,
+      { runtime },
+    );
+    const waiter = settled(
+      completeAuthFromInput(fixture.name, undefined, {
+        runtime,
+        waitForCallback: true,
+      }),
+    );
+    await waiting.promise;
+    fixture.controls.holdToken = true;
+    const pasted = completeAuthFromInput(fixture.name, await fixture.authorize(authorizationUrl), {
+      runtime,
+    });
+    await expect.poll(() => fixture.exchanges.length).toBe(1);
+    fixture.controls.releaseToken();
+    expect(await pasted).toBe("authenticated");
+    expect(await waiter).toEqual({ status: "fulfilled", value: "authenticated" });
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(fixture.exchanges).toHaveLength(1);
+  });
+
+  it("rejects a different external callback while a pasted exchange is in flight", async () => {
+    const fixture = await createOAuthRecoveryFixture("legacy", `mismatch-${crypto.randomUUID()}`);
+    onTestFinished(fixture.dispose);
+    const dispose = vi.fn<() => void>();
+    const callback = Promise.withResolvers<OAuthExternalCallbackResult>();
+    let expectedState = "";
+    const runtime = createOAuthRuntime({
+      externalCallback: {
+        register: async ({ expectedState: state }) => {
+          expectedState = state;
+          return {
+            redirectUrl: "https://receiver.example/x/pi.auth/callback",
+            waitForCallback: () => callback.promise,
+            dispose,
+          };
+        },
+      },
+    });
+    onTestFinished(() => shutdownOAuth(runtime));
+    const { authorizationUrl } = await startAuth(
+      fixture.name,
+      fixture.definition.url,
+      fixture.definition,
+      { runtime },
+    );
+    const waiter = settled(
+      completeAuthFromInput(fixture.name, undefined, { runtime, waitForCallback: true }),
+    );
+    const callbackUrl = await fixture.authorize(authorizationUrl);
+    fixture.controls.holdToken = true;
+    const pasted = completeAuthFromInput(fixture.name, callbackUrl, { runtime });
+    await expect.poll(() => fixture.exchanges.length).toBe(1);
+    callback.resolve({ state: expectedState, iss: fixture.origin, code: "different-code" });
+    expect(await waiter).toHaveProperty(
+      "reason.message",
+      `A different OAuth callback is already completing for ${fixture.name}`,
+    );
+    fixture.controls.releaseToken();
+    expect(await pasted).toBe("authenticated");
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(fixture.exchanges).toHaveLength(1);
   });

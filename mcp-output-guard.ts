@@ -5,7 +5,8 @@ import {
   deriveBinaryExtension,
   sanitizeExtension,
 } from "./mcp-output-media.ts";
-import type { ContentBlock, McpSettings } from "./types.ts";
+import type { ContentBlock } from "./host-types.ts";
+import type { McpSettings } from "./types.ts";
 import { asObjectRecord, isUnknownArray, textChunks } from "./mcp-output-values.ts";
 
 type Recordish = Record<string, unknown>;
@@ -21,7 +22,7 @@ import {
   type McpPayloadFile,
   type RetainedMcpResult,
 } from "./mcp-output-contracts.ts";
-import { summarizeMcpResult } from "./mcp-output-summary.ts";
+import { summarizeMcpResult, summarizePayloadFields } from "./mcp-output-summary.ts";
 
 const RENDERED_ENVELOPE_KEYS = new Set([
   "content",
@@ -60,9 +61,9 @@ function outputGuardLimits(
   tuning: { maxBytes?: unknown; maxLines?: unknown; detailsMaxBytes?: unknown } | undefined,
 ): Required<Pick<McpOutputGuardOptions, "maxBytes" | "maxLines" | "detailsMaxBytes">> {
   return {
-    maxBytes: positiveInt(tuning?.maxBytes) ?? DEFAULT_MCP_OUTPUT_MAX_BYTES,
-    maxLines: positiveInt(tuning?.maxLines) ?? DEFAULT_MCP_OUTPUT_MAX_LINES,
-    detailsMaxBytes: positiveInt(tuning?.detailsMaxBytes) ?? DEFAULT_MCP_DETAILS_MAX_BYTES,
+    maxBytes: nonnegativeInt(tuning?.maxBytes) ?? DEFAULT_MCP_OUTPUT_MAX_BYTES,
+    maxLines: nonnegativeInt(tuning?.maxLines) ?? DEFAULT_MCP_OUTPUT_MAX_LINES,
+    detailsMaxBytes: nonnegativeInt(tuning?.detailsMaxBytes) ?? DEFAULT_MCP_DETAILS_MAX_BYTES,
   };
 }
 
@@ -88,14 +89,24 @@ export function guardedMcpDetails(guarded: GuardedMcpOutput): Record<string, unk
  * spilled to a temp file when oversized. Image blocks pass through untouched —
  * they are delivered to the provider as native image content, not text context.
  */
+export type GuardMcpOutputOptions = McpOutputGuardOptions & {
+  /** Compact hint kept in the visible truncation notice (for example schema discovery). */
+  truncationHint?: string;
+};
+
 export async function guardMcpOutput(
   content: ContentBlock[],
-  options: McpOutputGuardOptions = {},
+  options: GuardMcpOutputOptions = {},
 ): Promise<GuardedMcpOutput> {
-  const normalizedContent = normalizeGuardedContent(content, options.emptyTextFallback);
+  const normalized = normalizeGuardedContent(content, options.emptyTextFallback);
+  const normalizedContent = normalized.content;
   const retained = await resolveRetainedResult(options);
   const reference = referenceForRetained(retained);
-  const needsInlineReferenceWhenUntruncated = needsUntruncatedInlineReference(options, retained);
+  const needsInlineReferenceWhenUntruncated = needsUntruncatedInlineReference(
+    options,
+    retained,
+    normalized.hasImagePlaceholder,
+  );
   const affixes = { prefix: options.prefix ?? "", suffix: options.suffix ?? "" };
   if (options.enabled === false) {
     return {
@@ -116,6 +127,7 @@ export async function guardMcpOutput(
     maxBytes: options.maxBytes ?? DEFAULT_MCP_OUTPUT_MAX_BYTES,
     maxLines: options.maxLines ?? DEFAULT_MCP_OUTPUT_MAX_LINES,
     outputDirectory: options.outputDirectory,
+    truncationHint: options.truncationHint,
   });
 
   const includeReference = outputGuard === undefined && needsInlineReferenceWhenUntruncated;
@@ -129,19 +141,23 @@ export async function guardMcpOutput(
 function normalizeGuardedContent(
   content: ContentBlock[],
   emptyTextFallback: string | undefined,
-): ContentBlock[] {
-  const initial =
-    content.length > 0
-      ? sanitizeContent(content)
-      : [{ type: "text" as const, text: emptyTextFallback ?? "(empty result)" }];
-  return withEmptyTextFallback(initial, emptyTextFallback);
+): { content: ContentBlock[]; hasImagePlaceholder: boolean } {
+  const { content: sanitized, hasImagePlaceholder } = sanitizeContent(content);
+  if (sanitized.length === 0) {
+    return {
+      content: [{ type: "text" as const, text: emptyTextFallback ?? "(empty result)" }],
+      hasImagePlaceholder,
+    };
+  }
+  return { content: withEmptyTextFallback(sanitized, emptyTextFallback), hasImagePlaceholder };
 }
 
 function needsUntruncatedInlineReference(
   options: McpOutputGuardOptions,
   retained: RetainedMcpResult,
+  hasImagePlaceholder: boolean,
 ): boolean {
-  if (retained.resultWriteError !== undefined) {
+  if (retained.resultWriteError !== undefined || hasImagePlaceholder) {
     return true;
   }
   if (options.rawMcpResult !== undefined) {
@@ -200,6 +216,7 @@ interface BoundedOutputContext {
   maxBytes: number;
   maxLines: number;
   outputDirectory: string | undefined;
+  truncationHint: string | undefined;
 }
 
 async function truncatedTarget(
@@ -317,14 +334,36 @@ async function boundedTextOutput(
     stats.lines + refStats.lines > ctx.maxLines
   ) {
     const target = await truncatedTarget(ctx.retained, chunks(), ctx.outputDirectory);
-    return truncatedOutput({
+    const hintBlock =
+      ctx.truncationHint !== undefined && ctx.truncationHint !== ""
+        ? `\n\n${ctx.truncationHint}`
+        : "";
+    const hintStats = textStats(hintBlock);
+    const truncated = truncatedOutput({
       text: stats.preview,
       stats,
       target,
       imageBlocks: normalizedContent.filter((block) => block.type === "image"),
-      maxBytes: ctx.maxBytes,
-      maxLines: ctx.maxLines,
+      maxBytes: Math.max(0, ctx.maxBytes - hintStats.bytes),
+      maxLines: Math.max(0, ctx.maxLines - hintStats.lines),
     });
+    if (hintBlock === "") {
+      return truncated;
+    }
+    const first = truncated.content[0];
+    if (first?.type !== "text") {
+      return truncated;
+    }
+    const finalText = `${first.text}${hintBlock}`;
+    const finalStats = textStats(finalText);
+    return {
+      content: [{ ...first, text: finalText }, ...truncated.content.slice(1)],
+      outputGuard: {
+        ...truncated.outputGuard,
+        returnedBytes: finalStats.bytes,
+        returnedLines: finalStats.lines,
+      },
+    };
   }
   return { content: addAffixes(normalizedContent, ctx.prefix, ctx.suffix), outputGuard: undefined };
 }
@@ -333,19 +372,20 @@ function withEmptyTextFallback(
   content: ContentBlock[],
   fallback: string | undefined,
 ): ContentBlock[] {
-  if (fallback === undefined || fallback === "") {
+  if (content.some((block) => block.type === "text" && block.text.trim() !== "")) {
     return content;
   }
-  let emptyText = false;
-  for (const block of content) {
-    if (block.type === "text") {
-      if (block.text !== "" || emptyText) {
-        return content;
-      }
-      emptyText = true;
+  const nonText = content.filter((block) => block.type !== "text");
+  if (fallback !== undefined) {
+    if (fallback === "") {
+      return content;
     }
+    return [{ type: "text", text: fallback }, ...nonText];
   }
-  return [{ type: "text", text: fallback }, ...content.filter((block) => block.type === "image")];
+  if (nonText.length > 0) {
+    return content;
+  }
+  return [{ type: "text", text: "(empty result)" }];
 }
 
 function addAffixes(content: ContentBlock[], prefix: string, suffix: string): ContentBlock[] {
@@ -537,11 +577,16 @@ async function retainedResultEnvelope(ctx: {
   const payloadFiles = (
     await Promise.all(ctx.content.map((block, index) => payloadFileFor(block, index, ctx.options)))
   ).filter((file): file is McpPayloadFile => file !== undefined);
+  if (ctx.options.enabled !== false) {
+    for (const file of payloadFiles) {
+      Object.assign(file, summarizePayloadFields(file));
+    }
+  }
+  const oversized = ctx.size > ctx.maxBytes;
   const envelope = {
-    mcpResult:
-      ctx.size > ctx.maxBytes
-        ? summarizeMcpResult(ctx.result, ctx.size, { path: ctx.path })
-        : ctx.result,
+    mcpResult: oversized
+      ? summarizeMcpResult(ctx.result, ctx.size, { path: ctx.path })
+      : ctx.result,
     resultRef: ctx.path,
     ...(payloadFiles.length > 0 ? { payloadFiles } : {}),
   };
@@ -600,12 +645,12 @@ export {
   DEFAULT_MCP_DETAILS_MAX_BYTES,
 } from "./mcp-output-contracts.ts";
 
-function positiveInt(value: unknown): number | undefined {
+function nonnegativeInt(value: unknown): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return undefined;
   }
   const integer = Math.floor(value);
-  return integer > 0 ? integer : undefined;
+  return integer >= 0 ? integer : undefined;
 }
 
 function envKillSwitch(name: string): boolean | undefined {

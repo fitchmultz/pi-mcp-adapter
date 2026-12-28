@@ -268,7 +268,6 @@ describe("mcp-setup-panel custom keybindings", () => {
       },
       callbacks: createSetupCallbacks(),
       options: {
-        mode: "setup",
         onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
         keybindings: new KeybindingsManager(TUI_KEYBINDINGS, { "tui.select.cancel": "ctrl+b" }),
       },
@@ -298,7 +297,6 @@ describe("mcp-setup-panel custom keybindings", () => {
       discovery: createEmptyDiscovery(),
       callbacks,
       options: {
-        mode: "setup",
         onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
         keybindings: createEmacsKeybindings(),
       },
@@ -320,7 +318,6 @@ describe("mcp-setup-panel custom keybindings", () => {
       discovery: createEmptyDiscovery(),
       callbacks: createSetupCallbacks(),
       options: {
-        mode: "setup",
         onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
       },
       tui: { requestRender: noop },
@@ -350,7 +347,6 @@ describe("mcp-setup-panel custom keybindings", () => {
       discovery: createEmptyDiscovery(),
       callbacks,
       options: {
-        mode: "setup",
         onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
       },
       tui: { requestRender: noop },
@@ -367,30 +363,72 @@ describe("mcp-setup-panel custom keybindings", () => {
     panel.dispose();
   });
 
-  it("shows the actual config precedence including .agents paths", () => {
+  it("derives config precedence from resolved source order and paths", () => {
+    const base = createEmptyDiscovery();
     const panel = createMcpSetupPanel({
-      discovery: createEmptyDiscovery(),
+      discovery: {
+        ...base,
+        sources: [
+          {
+            id: "shared-global",
+            label: "user-global standard MCP",
+            path: "/home/test/.config/mcp/mcp.json",
+            exists: true,
+            scope: "global",
+            kind: "shared",
+            serverCount: 1,
+          },
+          {
+            id: "agents-global",
+            label: "user-global .agents MCP",
+            path: "/home/test/.agents/mcp.json",
+            exists: false,
+            scope: "global",
+            kind: "shared",
+            serverCount: 0,
+          },
+          {
+            id: "native-pi-global",
+            label: "user-global native Pi MCP",
+            path: "/home/test/.pi/agent/mcp.json",
+            exists: true,
+            scope: "global",
+            kind: "shared",
+            serverCount: 2,
+          },
+          {
+            id: "shared-project",
+            label: "project standard MCP",
+            path: "/project/.mcp.json",
+            exists: true,
+            scope: "project",
+            kind: "shared",
+            serverCount: 0,
+          },
+        ],
+      },
       callbacks: createSetupCallbacks(),
       options: {
-        mode: "setup",
         onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
       },
       tui: { requestRender: noop },
       done: noop,
     });
 
-    // Actions for this discovery: view-example, scaffold-project, show-precedence, close.
-    panel.handleInput(DOWN);
+    // An existing project file, even an empty one, cannot be scaffolded.
     panel.handleInput(DOWN);
     const output = panel.render(100).join("\n");
 
     expect(output).toContain("Read order (later entries win):");
-    expect(output).toContain("0. detected host configs (opt-in lowest-precedence fallback)");
-    expect(output).toContain("2. ~/.agents/mcp.json");
-    expect(output).toContain("3. ~/.agents/mcp/mcp.json");
-    expect(output).toContain("4. <Pi agent dir>/mcp.json (read-only native Pi global config)");
-    expect(output).toContain("7. .pi/mcp.json (read-only native Pi project config)");
-    expect(output).toContain("8. .pi/fitch-mcp-adapter/mcp.json");
+    expect(output).toContain(
+      "1. /home/test/.config/mcp/mcp.json (user-global standard MCP, 1 server)",
+    );
+    expect(output).toContain("2. /home/test/.agents/mcp.json (user-global .agents MCP, missing)");
+    expect(output).toContain(
+      "3. /home/test/.pi/agent/mcp.json (user-global native Pi MCP, read-only",
+    );
+    expect(output).toContain("native Pi config, 2 servers)");
+    expect(output).toContain("4. /project/.mcp.json (project standard MCP)");
     panel.dispose();
   });
 
@@ -401,7 +439,6 @@ describe("mcp-setup-panel custom keybindings", () => {
       discovery: createEmptyDiscovery(),
       callbacks,
       options: {
-        mode: "setup",
         onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
       },
       tui: { requestRender: noop },
@@ -468,7 +505,6 @@ describe("panel mouse input", () => {
       discovery: createEmptyDiscovery(),
       callbacks,
       options: {
-        mode: "setup",
         onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
       },
       tui: { requestRender: noop },

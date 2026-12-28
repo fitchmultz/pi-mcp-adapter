@@ -1,3 +1,4 @@
+import { isAbsolute, resolve } from "node:path";
 import { resolveConfigPath } from "./utils.ts";
 import { getServerProvenance, isPathInsideProject } from "./config.ts";
 import type { McpExtensionState } from "./state.ts";
@@ -63,8 +64,12 @@ function hasUntrustedProvenanceOrCwd(input: {
   if (isPathInsideProject(provenance.path, cwd)) {
     return true;
   }
-  const serverCwd = resolveConfigPath(definition.cwd);
-  return serverCwd !== undefined && isPathInsideProject(serverCwd, cwd);
+  const configuredCwd = resolveConfigPath(definition.cwd);
+  if (configuredCwd === undefined) {
+    return false;
+  }
+  const serverCwd = isAbsolute(configuredCwd) ? configuredCwd : resolve(cwd, configuredCwd);
+  return isPathInsideProject(serverCwd, cwd);
 }
 
 function isTrustedSkillOrigin(

@@ -204,11 +204,6 @@ run_owned() {
   return "$status"
 }
 
-referee_dir="$(mktemp -d "${TMPDIR:-/tmp}/pi-mcp-referee.XXXXXX")"
-log_file="$(mktemp "${TMPDIR:-/tmp}/pi-mcp-conformance-log.XXXXXX")"
-run_owned bash conformance/prepare-referee.sh "$referee_dir"
-CONFORMANCE=(node "$referee_dir/dist/index.js")
-
 allows_client_error() {
   [[ "$1" == "auth/scope-retry-limit" || "$1" == "auth/resource-mismatch" ]]
 }
@@ -218,14 +213,41 @@ allows_client_error() {
 # callback port, so the CLI's parallel --suite mode creates false port-contention
 # failures between otherwise independent scenarios.
 focused_scenario=""
-previous=""
-for argument in "$@"; do
-  if [[ "$previous" == "--scenario" ]]; then
-    focused_scenario="$argument"
-    break
-  fi
-  previous="$argument"
+suite_requested=0
+arguments=("$@")
+for ((index = 0; index < ${#arguments[@]}; index += 1)); do
+  argument="${arguments[index]}"
+  case "$argument" in
+    --scenario)
+      if ((index + 1 < ${#arguments[@]})); then
+        focused_scenario="${arguments[index + 1]}"
+        index=$((index + 1))
+      fi
+      ;;
+    --scenario=*)
+      focused_scenario="${argument#--scenario=}"
+      ;;
+    --suite)
+      suite_requested=1
+      if ((index + 1 < ${#arguments[@]})); then
+        index=$((index + 1))
+      fi
+      ;;
+    --suite=*)
+      suite_requested=1
+      ;;
+  esac
 done
+
+if [[ "$suite_requested" -eq 1 ]]; then
+  echo "conformance/run.sh runs the complete client matrix sequentially; use --scenario for a focused run" >&2
+  exit 2
+fi
+
+referee_dir="$(mktemp -d "${TMPDIR:-/tmp}/pi-mcp-referee.XXXXXX")"
+log_file="$(mktemp "${TMPDIR:-/tmp}/pi-mcp-conformance-log.XXXXXX")"
+run_owned bash conformance/prepare-referee.sh "$referee_dir"
+CONFORMANCE=(node "$referee_dir/dist/index.js")
 
 if [[ -n "$focused_scenario" ]]; then
   stream_dir="$(mktemp -d "${TMPDIR:-/tmp}/pi-mcp-conformance-stream.XXXXXX")"
@@ -272,11 +294,6 @@ if [[ -n "$focused_scenario" ]]; then
     exit 1
   fi
   exit 0
-fi
-
-if [[ " $* " == *" --suite "* ]]; then
-  echo "conformance/run.sh runs the complete client matrix sequentially; use --scenario for a focused run" >&2
-  exit 2
 fi
 
 rm -rf "$RESULTS_DIR"

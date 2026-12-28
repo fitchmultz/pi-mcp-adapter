@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,10 +14,13 @@ import {
 } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ServerEntry } from "../../config-types.ts";
+import { resolveToolExposure } from "../../tool-names.ts";
 import {
   createDurableMcpAdapter,
   type DurableContext,
   type DurableMcpAdapter,
+  type DurableMcpAdapterOptions,
 } from "../../durable.ts";
 
 const activeAdapters: DurableMcpAdapter[] = [];
@@ -73,6 +77,23 @@ function makeRemoteEnv(
       }
       return Promise.resolve({ ok: false, error: entry });
     },
+  };
+}
+
+function realFileReader(
+  directoryMode: "undefined" | "EISDIR",
+): NonNullable<DurableMcpAdapterOptions["readEnvTextFile"]> {
+  return async ({ path }) => {
+    try {
+      return await readFile(path, "utf8");
+    } catch (error) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+      if (code === "ENOENT" || (code === "EISDIR" && directoryMode === "undefined")) {
+        return;
+      }
+      throw error;
+    }
   };
 }
 
@@ -395,6 +416,63 @@ describe("remote durable configuration isolation and diagnostics", () => {
     ).toEqual(["machine", "project"]);
   });
 
+  it("resolves project cwds against the owning Git project root on the execution environment", async () => {
+    const { home } = await createIsolatedHome();
+    const workspace = await mkdtemp(join(tmpdir(), "durable-remote-nested-"));
+    tempDirs.push(workspace);
+    const repo = join(workspace, "repo");
+    const nested = join(repo, "packages", "app", "src");
+    await mkdir(join(repo, ".git"), { recursive: true });
+    await mkdir(join(repo, ".pi", "fitch-mcp-adapter"), { recursive: true });
+    await mkdir(nested, { recursive: true });
+    await writeFile(
+      join(repo, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          shared: { command: "node", cwd: "./scripts" },
+          absolute: { command: "node", cwd: "/opt/tools" },
+          home: { command: "node", cwd: "~/tools" },
+          tildeBackslash: { command: "node", cwd: "~\\tools" },
+          envRef: { command: "node", cwd: "${REMOTE_ROOT}/tools" },
+          emptyCwd: { command: "node", cwd: "" },
+          defaultCwd: { command: "node" },
+        },
+      }),
+    );
+    await writeFile(
+      join(repo, ".pi", "mcp.json"),
+      JSON.stringify({ mcpServers: { native: { command: "node", cwd: "./native-tools" } } }),
+    );
+    await writeFile(
+      join(repo, ".pi", "fitch-mcp-adapter", "mcp.json"),
+      JSON.stringify({ mcpServers: { adapter: { command: "node", cwd: "./tools" } } }),
+    );
+
+    const cwds = new Map<string, string | undefined>();
+    const adapter = createDurableMcpAdapter({
+      env: new NodeExecutionEnv({ cwd: nested }),
+      projectTrusted: true,
+      metadataCache: false,
+      shouldManageServer: (name, definition) => {
+        cwds.set(name, definition.cwd);
+        // Inspect the literal env reference before remote dynamic-secret checks reject it.
+        return name !== "envRef";
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start();
+
+    expect(cwds.get("shared")).toBe(join(repo, "scripts"));
+    expect(cwds.get("native")).toBe(join(repo, "native-tools"));
+    expect(cwds.get("adapter")).toBe(join(repo, "tools"));
+    expect(cwds.get("absolute")).toBe("/opt/tools");
+    expect(cwds.get("home")).toBe(join(home, "tools"));
+    expect(cwds.get("tildeBackslash")).toBe(join(home, "tools"));
+    expect(cwds.get("envRef")).toBe("${REMOTE_ROOT}/tools");
+    expect(cwds.get("emptyCwd")).toBe("");
+    expect(cwds.get("defaultCwd")).toBeUndefined();
+  });
+
   it("loads remote servers with a plain Durable context and reloads changes without one", async () => {
     const { adapter, env, files } = await remoteAdapter();
     await adapter.start({ abortSignal: new AbortController().signal });
@@ -412,6 +490,47 @@ describe("remote durable configuration isolation and diagnostics", () => {
         .sort(),
     ).toEqual(["changed", "machine"]);
   });
+
+  it.each([
+    { label: "directory with undefined reader", marker: "directory", directoryMode: "undefined" },
+    { label: "directory with EISDIR reader", marker: "directory", directoryMode: "EISDIR" },
+    { label: "worktree marker file", marker: "worktree", directoryMode: "undefined" },
+  ] as const)(
+    "finds ancestor config from a real Git $label using a custom reader",
+    async ({ marker, directoryMode }) => {
+      const { home } = await createIsolatedHome();
+      const repo = join(home, "repo");
+      const cwd = join(repo, "packages", "app");
+      await mkdir(cwd, { recursive: true });
+      if (marker === "directory") {
+        await mkdir(join(repo, ".git"), { recursive: true });
+        await writeFile(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+      } else {
+        await writeFile(join(repo, ".git"), "gitdir: /worktrees/repo\n");
+      }
+      const configPath = join(repo, ".mcp.json");
+      await writeFile(
+        configPath,
+        JSON.stringify({ mcpServers: { ancestor: { command: "node", lifecycle: "lazy" } } }),
+      );
+      const sources = new Map<string, string | undefined>();
+      const adapter = createDurableMcpAdapter({
+        env: { id: "ssh:remote-box", cwd },
+        metadataCache: false,
+        readEnvTextFile: realFileReader(directoryMode),
+        shouldManageServer: (name, _definition, source) => {
+          sources.set(name, source);
+          return true;
+        },
+      });
+      activeAdapters.push(adapter);
+
+      await adapter.start();
+
+      expect(adapter.serverInfo("ancestor")).toBeDefined();
+      expect(sources.get("ancestor")).toBe(configPath);
+    },
+  );
 
   it.each(["none", "plain", "background", "chord"])(
     "keeps cancellation in Chord children derived from a %s caller context",
@@ -529,6 +648,121 @@ describe("remote durable configuration isolation and diagnostics", () => {
     expect(adapter.serverInfo("project")).toBeDefined();
   });
 
+  it("forwards a real Chord context when the optional Chord peer is unavailable", async () => {
+    const root = await mkdtemp(join(tmpdir(), "durable-chord-fallback-"));
+    tempDirs.push(root);
+    const durableUrl = new URL("../../durable.ts", import.meta.url).href;
+    const probe = `
+      import assert from "node:assert/strict";
+      import { registerHooks } from "node:module";
+      const realChord = await import("@earendil-works/chord/context");
+      const durableUrl = ${JSON.stringify(durableUrl)};
+      let blockedChordImports = 0;
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === "@earendil-works/chord/context" && context.parentURL === durableUrl) {
+            blockedChordImports += 1;
+            const error = new Error("Cannot find package '@earendil-works/chord'");
+            error.code = "ERR_MODULE_NOT_FOUND";
+            throw error;
+          }
+          return nextResolve(specifier, context);
+        },
+      });
+      const { createDurableMcpAdapter } = await import(durableUrl);
+      const key = realChord.createContextKey("workspace");
+      const telemetry = { ...realChord.BACKGROUND_CONTEXT.telemetry };
+      const observed = [];
+      const env = {
+        id: "ssh:remote-box",
+        cwd: "/srv/workspace",
+        joinPath: (parts, context) => {
+          observed.push(context);
+          return Promise.resolve({ ok: true, value: parts.join("/") });
+        },
+      };
+      const parent = realChord.withTelemetry(
+        telemetry,
+        realChord.withContextValue(key, "remote", realChord.BACKGROUND_CONTEXT),
+      );
+      const adapter = createDurableMcpAdapter({ env, metadataCache: false });
+      await adapter.start(parent);
+      assert.ok(blockedChordImports > 0);
+      assert.ok(observed.length > 0);
+      for (const context of observed) {
+        assert.equal(context.value(key), "remote");
+        assert.equal(context.telemetry, telemetry);
+        assert.equal(context.toString(), parent.toString());
+        assert.equal(context.abortSignal?.aborted, false);
+      }
+      const forwarded = observed[0];
+      assert.equal(
+        await realChord.traceIn({ name: "remote.read" }, (child) => child.value(key), forwarded),
+        "remote",
+      );
+      await adapter.close();
+      assert.equal(forwarded.abortSignal?.aborted, true);
+      observed.length = 0;
+
+      const controller = new AbortController();
+      const signalledParent = realChord.withAbortSignal(
+        controller.signal,
+        realChord.withContextValue(key, "remote", realChord.BACKGROUND_CONTEXT),
+      );
+      const signalledAdapter = createDurableMcpAdapter({ env, metadataCache: false });
+      await signalledAdapter.start(signalledParent);
+      assert.ok(observed.length > 0);
+      const reason = new Error("cancel parent");
+      controller.abort(reason);
+      assert.equal(observed[0].abortSignal?.aborted, true);
+      assert.equal(observed[0].abortSignal?.reason, reason);
+      await signalledAdapter.close();
+      observed.length = 0;
+
+      const plainController = new AbortController();
+      const plainAdapter = createDurableMcpAdapter({ env, metadataCache: false });
+      await plainAdapter.start({ abortSignal: plainController.signal });
+      assert.ok(observed.length > 0);
+      const plainContext = observed[0];
+      assert.equal(typeof plainContext.value, "function");
+      assert.equal(plainContext.toString(), "[Context DurableFallback]");
+      const signalKey = { token: Symbol("chord.abortSignal") };
+      const telemetryKey = { token: Symbol("chord.telemetry") };
+      assert.equal(plainContext.value(signalKey), plainContext.abortSignal);
+      assert.equal(plainContext.value(telemetryKey), plainContext.telemetry);
+      assert.equal(plainContext.value(key), undefined);
+      const fallbackChild = realChord.withContextValue(key, "fallback", plainContext);
+      assert.equal(fallbackChild.value(key), "fallback");
+      const fallbackTelemetry = await realChord.traceIn(
+        { name: "fallback.read" },
+        (child) => child.telemetry,
+        plainContext,
+      );
+      assert.equal(fallbackTelemetry, plainContext.telemetry);
+      const plainReason = new Error("cancel plain");
+      plainController.abort(plainReason);
+      assert.equal(plainContext.abortSignal?.aborted, true);
+      assert.equal(plainContext.abortSignal?.reason, plainReason);
+      await plainAdapter.close();
+
+      const standalone = createDurableMcpAdapter({
+        cwd: ${JSON.stringify(root)},
+        config: { mcpServers: {} },
+      });
+      await standalone.start();
+      await standalone.close();
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", probe], {
+      env: {
+        ...process.env,
+        HOME: join(root, "home"),
+        PI_CODING_AGENT_DIR: join(root, "agent"),
+      },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+  });
+
   it.each([
     {
       label: "stdio env command secret (!)",
@@ -635,6 +869,55 @@ describe("remote durable configuration isolation and diagnostics", () => {
 
     await adapter.start(BACKGROUND_CONTEXT);
     expect(adapter.status().servers.map((s) => s.name)).toEqual(["literal"]);
+  });
+
+  it("preserves remote native toolExposure order before appending the fallback exposure", async () => {
+    await createIsolatedHome();
+    const files = new Map([
+      [
+        machinePath,
+        JSON.stringify({
+          mcpServers: {
+            wild: {
+              url: "https://wild.example.com/mcp",
+              exposure: "codemode",
+              toolExposure: { "delete*": "hidden" },
+            },
+            explicit: {
+              url: "https://explicit.example.com/mcp",
+              exposure: "codemode",
+              toolExposure: { "*": "direct", "delete*": "hidden" },
+            },
+          },
+        }),
+      ],
+    ]);
+    const env = makeRemoteEnv(files);
+    const definitions = new Map<string, ServerEntry>();
+    const adapter = createDurableMcpAdapter({
+      env,
+      projectTrusted: false,
+      metadataCache: false,
+      shouldManageServer: (name, definition) => {
+        definitions.set(name, definition);
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+    const wild = definitions.get("wild");
+    const explicit = definitions.get("explicit");
+    assert(wild !== undefined);
+    assert(explicit !== undefined);
+    expect(Object.entries(wild.toolExposure ?? {})).toEqual([
+      ["delete*", "hidden"],
+      ["*", "codemode"],
+    ]);
+    expect(resolveToolExposure("delete_all", wild.toolExposure)).toBe("hidden");
+    expect(Object.entries(explicit.toolExposure ?? {})).toEqual([
+      ["*", "direct"],
+      ["delete*", "hidden"],
+    ]);
   });
 
   it("propagates non-not_found remote read failures instead of treating the file as absent", async () => {

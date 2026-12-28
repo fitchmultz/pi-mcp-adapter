@@ -25,6 +25,17 @@ describe("ConsentManager", () => {
     );
   });
 
+  it("requires a fresh decision after a denial and ignores always/never policies", () => {
+    const manager = new ConsentManager();
+    expect(manager.requiresDecision("server-a")).toBe(true);
+    manager.registerDecision("server-a", false);
+    expect(manager.requiresDecision("server-a")).toBe(true);
+    manager.registerDecision("server-a", true);
+    expect(manager.requiresDecision("server-a")).toBe(false);
+    expect(manager.requiresDecision("server-b", "always")).toBe(false);
+    expect(manager.requiresDecision("server-b", "never")).toBe(false);
+  });
+
   it("replaces earlier decisions", () => {
     const manager = new ConsentManager();
     manager.registerDecision("server-a", false);

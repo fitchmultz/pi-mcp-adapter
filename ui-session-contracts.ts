@@ -26,6 +26,7 @@ export interface UiSessionRuntime {
   viewer: UiSessionViewer;
   isActive: () => boolean;
   getHostError?: () => string | undefined;
+  getViewerError?: () => string | undefined;
   sendToolResult: (result: CallToolResult) => void;
   sendResultPatch: (result: CallToolResult) => void;
   sendToolCancelled: (reason: string) => void;

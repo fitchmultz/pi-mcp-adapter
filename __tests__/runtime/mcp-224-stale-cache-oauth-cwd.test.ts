@@ -39,7 +39,7 @@ import { showDoctor } from "../../mcp-doctor.ts";
 import { executeAuthStart } from "../../proxy-auth.ts";
 import { createMcpRuntimeOwner } from "../../runtime-owner.ts";
 import { McpServerManager } from "../../server-manager.ts";
-import type { McpAdapterOptions } from "../../types.ts";
+import type { McpAdapterOptions } from "../../host-types.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 import { createTestState } from "../test-state.ts";
 

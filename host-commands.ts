@@ -2,16 +2,29 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
+  ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { fuzzyFilter, type AutocompleteItem } from "@earendil-works/pi-tui";
+import { Type, type TUnsafe } from "typebox";
+import { abortable, throwIfAborted } from "./abort.ts";
 import type * as CommandsMod from "./commands.ts";
+import { toolErrorOverride } from "./error-signal.ts";
+import {
+  GATEWAY_PROMPT_SNIPPET,
+  buildProxyDescription,
+  gatewayParameters,
+  prepareGatewayArguments,
+} from "./gateway-arguments.ts";
+import { mcpReadPageSchema, mcpScriptOutputSchema } from "./mcp-script-output.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
   withResolvedExecutionCwd,
   type McpAdapterHost,
   type nativePiConfigOptions as NativePiConfigOptionsType,
 } from "./host-contract.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
 import type { createOwnedUi as CreateOwnedUiType, McpRuntimeOwner } from "./runtime-owner.ts";
+import { renderMcpProxyToolCall, renderMcpToolResult } from "./tool-result-renderer.ts";
 import type { ServerEntry } from "./types.ts";
 
 const MCP_SUBCOMMANDS: AutocompleteItem[] = [
@@ -203,15 +216,16 @@ export class McpHostCommands {
       return;
     }
     const trimmed = args.trim();
-    const parts = trimmed.length === 0 ? [] : trimmed.split(/\s+/);
-    const subcommand = parts[0] ?? "";
+    const separator = trimmed.search(/\s/);
+    const subcommand = separator === -1 ? trimmed : trimmed.slice(0, separator);
+    const remainder = separator === -1 ? "" : trimmed.slice(separator).trim();
     const command: Command = {
       state,
       ctx,
       original,
       owner: state.owner,
-      target: parts[1],
-      rest: parts.slice(1).join(" "),
+      target: remainder.length > 0 ? remainder : undefined,
+      rest: remainder,
     };
     switch (subcommand) {
       case "":
@@ -292,7 +306,6 @@ export class McpHostCommands {
       pi: this.pi,
       ctx,
       configOverridePath: this.host.configPath,
-      mode: "setup",
     });
     if (result.configChanged || this.host.consumePendingSkillReload?.() === true) {
       owner?.throwIfInactive();
@@ -336,19 +349,19 @@ export class McpHostCommands {
     disabled: boolean,
   ): Promise<void> {
     const subcommand = disabled ? "disable" : "enable";
-    if (!ctx.isProjectTrusted()) {
-      this.notify(
-        ctx,
-        "Project MCP changes are unavailable until this project is trusted.",
-        "warning",
-      );
-      return;
-    }
     if (this.host.programmaticConfig) {
       this.notify(
         ctx,
         `/mcp ${subcommand} is unavailable when config is supplied by createMcpAdapter().`,
         "info",
+      );
+      return;
+    }
+    if (!ctx.isProjectTrusted()) {
+      this.notify(
+        ctx,
+        "Project MCP changes are unavailable until this project is trusted.",
+        "warning",
       );
       return;
     }
@@ -522,10 +535,54 @@ export class McpHostCommands {
       ctx,
       signal: ctx.signal,
       runtime: state.oauthRuntime,
+      state,
     });
     if (result.ok) {
       state.owner.throwIfInactive();
       await commands.reconnectServer(state, ctx, serverName, true);
     }
   }
+}
+
+export function createStartupGatewayTool(input: {
+  readonly pi: ExtensionAPI;
+  readonly host: McpAdapterHost;
+  readonly options: McpAdapterOptions;
+  readonly isActiveHost: (sessionManager?: ExtensionContext["sessionManager"]) => boolean;
+  readonly hydratePrint: (ctx: ExtensionContext, signal?: AbortSignal) => Promise<void>;
+}): ToolDefinition<TUnsafe<Record<string, unknown>>, Record<string, unknown>> {
+  return {
+    ...(input.options.beforeExecute ? { executionMode: "sequential" as const } : {}),
+    name: "mcp",
+    label: "MCP",
+    description: buildProxyDescription(),
+    promptSnippet: GATEWAY_PROMPT_SNIPPET,
+    renderCall: renderMcpProxyToolCall,
+    parameters: Type.Unsafe<Record<string, unknown>>(gatewayParameters),
+    outputSchema: Type.Union([mcpReadPageSchema, mcpScriptOutputSchema]),
+    prepareArguments: prepareGatewayArguments,
+    renderResult: renderMcpToolResult,
+    execute: async (...args) => {
+      const [id, params, signal, onUpdate, rawCtx] = args;
+      throwIfAborted(signal);
+      if (!input.isActiveHost(rawCtx.sessionManager)) {
+        return {
+          content: [{ type: "text", text: "Duplicate MCP adapter instance is inactive." }],
+          details: { error: "inactive_duplicate" },
+          isError: true,
+        };
+      }
+      const ctx = withResolvedExecutionCwd(input.pi, rawCtx);
+      await input.hydratePrint(ctx, signal);
+      const { executeGateway } = await abortable(import("./host-gateway.ts"), signal);
+      const result = await executeGateway(input.pi, input.host, input.options, [
+        id,
+        params,
+        signal,
+        onUpdate,
+        ctx,
+      ]);
+      return { ...result, ...toolErrorOverride(result.details) };
+    },
+  };
 }

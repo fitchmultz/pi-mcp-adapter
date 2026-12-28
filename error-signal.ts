@@ -5,8 +5,9 @@
  * returned an error result) or `"call_failed"` (the call itself threw and was caught).
  * Spread this onto the returned result without replacing human or structured content.
  *
- * Other results can set `isError` at their source, such as `server_backoff` before dispatch.
- * A `details.error` code alone (for example `auth_required` or search feedback) does not set it.
+ * Other results can set `isError` at their source, such as `server_backoff` before dispatch and
+ * initialization timeouts, failures or uninitialized states. A `details.error` code alone (for
+ * example `auth_required` or search feedback) does not set it.
  */
 export function toolErrorOverride(details: unknown): { isError: true } | undefined {
   if (details !== null && typeof details === "object" && "error" in details) {

@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { join as joinPosix } from "node:path/posix";
-import { getAdapterPath, getAgentPath, getMetadataCachePath } from "./agent-dir.ts";
+import { expandHomePath, getAdapterPath, getAgentPath, getMetadataCachePath } from "./agent-dir.ts";
 import type { ImportKind } from "./config-types.ts";
 import type { ConfigSourceSpec } from "./config-contracts.ts";
 
@@ -48,6 +48,18 @@ export function configPathExists(path: string): boolean {
   return memo(snapshot?.exists, path, existsSync);
 }
 
+function configuredDirectory(envName: string, fallback: string): string {
+  const configured = process.env[envName]?.trim();
+  return configured !== undefined && configured !== ""
+    ? resolve(expandHomePath(configured))
+    : fallback;
+}
+
+function hasConfiguredDirectory(envName: string): boolean {
+  const configured = process.env[envName]?.trim();
+  return configured !== undefined && configured !== "";
+}
+
 export function getGenericGlobalConfigPath(): string {
   return join(homedir(), ".config", "mcp", "mcp.json");
 }
@@ -72,34 +84,51 @@ export function repoPromptBinaryCandidates(): string[] {
 }
 
 export function importPaths(host: "local" | "remote" = "local"): Record<ImportKind, string[]> {
-  const home = host === "remote" ? "~" : homedir();
-  const joinPath = host === "remote" ? joinPosix : join;
+  const remote = host === "remote";
+  const home = remote ? "~" : homedir();
+  const joinPath = remote ? joinPosix : join;
+  const directory = (envName: string, ...parts: string[]): string => {
+    const fallback = joinPath(home, ...parts);
+    return remote ? fallback : configuredDirectory(envName, fallback);
+  };
+  const xdgConfigHome = directory("XDG_CONFIG_HOME", ".config");
+  const claudeConfigDir = directory("CLAUDE_CONFIG_DIR", ".claude");
+  const claudeJsonPath =
+    !remote && hasConfiguredDirectory("CLAUDE_CONFIG_DIR")
+      ? joinPath(claudeConfigDir, ".claude.json")
+      : joinPath(home, ".claude.json");
+  const codexHome = directory("CODEX_HOME", ".codex");
+  let claudeDesktopRoot = xdgConfigHome;
+  if (remote || process.platform === "darwin") {
+    claudeDesktopRoot = joinPath(home, "Library", "Application Support");
+  } else if (process.platform === "win32") {
+    claudeDesktopRoot = directory("APPDATA", "AppData", "Roaming");
+  }
   return {
     cursor: [joinPath(home, ".cursor", "mcp.json")],
     "claude-code": [
-      joinPath(home, ".claude", "mcp.json"),
-      joinPath(home, ".claude.json"),
-      joinPath(home, ".claude", "claude_desktop_config.json"),
+      joinPath(claudeConfigDir, "mcp.json"),
+      claudeJsonPath,
+      joinPath(claudeConfigDir, "claude_desktop_config.json"),
     ],
-    "claude-desktop": [
-      joinPath(
-        host === "local" && process.platform === "win32"
-          ? (process.env.APPDATA ?? join(home, "AppData", "Roaming"))
-          : joinPath(home, "Library", "Application Support"),
-        "Claude",
-        "claude_desktop_config.json",
-      ),
+    "claude-desktop": [joinPath(claudeDesktopRoot, "Claude", "claude_desktop_config.json")],
+    codex: [joinPath(codexHome, "config.toml"), joinPath(codexHome, "config.json")],
+    opencode: [
+      joinPath(xdgConfigHome, "opencode", "opencode.json"),
+      joinPath(xdgConfigHome, "opencode", "opencode.jsonc"),
     ],
-    codex: [joinPath(home, ".codex", "config.toml"), joinPath(home, ".codex", "config.json")],
-    opencode: [joinPath(home, ".config", "opencode", "opencode.json"), "./opencode.json"],
-    windsurf: [joinPath(home, ".windsurf", "mcp.json")],
+    windsurf: [
+      joinPath(home, ".codeium", "windsurf", "mcp_config.json"),
+      joinPath(home, ".codeium", "windsurf-next", "mcp_config.json"),
+      joinPath(home, ".windsurf", "mcp.json"),
+    ],
     vscode: [".vscode/mcp.json"],
   };
 }
 
 export function getPiGlobalConfigPath(overridePath?: string): string {
   return overridePath !== undefined && overridePath !== ""
-    ? resolve(overridePath)
+    ? resolve(expandHomePath(overridePath))
     : getAdapterPath("mcp.json");
 }
 
@@ -107,8 +136,7 @@ export function getGlobalNativePiConfigPath(): string {
   return getAgentPath("mcp.json");
 }
 
-function walkProjectConfigDirs(cwd: string): string[] {
-  const start = resolve(cwd);
+function walkConfigAncestry(start: string): string[] {
   if (isHomePath(start)) {
     return [start];
   }
@@ -130,6 +158,28 @@ function walkProjectConfigDirs(cwd: string): string[] {
   }
   // Outside a Git repository, stay inside cwd rather than walking up to shared ancestors like /tmp.
   return [start];
+}
+
+function walkProjectConfigDirs(cwd: string): string[] {
+  const rawStart = resolve(cwd);
+  const canonicalStart = canonicalPath(cwd);
+  const rawByCanonical = new Map<string, string>();
+  for (const dir of walkConfigAncestry(rawStart)) {
+    const key = canonicalPath(dir);
+    if (!rawByCanonical.has(key)) {
+      rawByCanonical.set(key, dir);
+    }
+  }
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  for (const dir of walkConfigAncestry(canonicalStart)) {
+    const key = canonicalPath(dir);
+    if (!seen.has(key)) {
+      seen.add(key);
+      dirs.push(rawByCanonical.get(key) ?? dir);
+    }
+  }
+  return dirs;
 }
 
 function resolveProjectConfigPath(cwd: string, relativePath: string): string {
@@ -162,7 +212,7 @@ export function getProjectPiConfigPath(cwd = process.cwd()): string {
   return resolveProjectConfigPath(cwd, PROJECT_PI_CONFIG_NAME);
 }
 
-function canonicalPath(path: string): string {
+export function canonicalPath(path: string): string {
   return memo(snapshot?.canonical, resolve(path), resolveCanonicalPath);
 }
 
@@ -219,9 +269,10 @@ export function samePath(left: string, right: string): boolean {
 function getGlobalConfigSources(
   userPath: string,
   globalNativePiPath: string,
-  projectPiPath: string,
-  { writePath: userWritePath, aliasesSharedProject }: ReturnType<typeof getPiGlobalWriteTarget>,
+  target: ReturnType<typeof getPiGlobalWriteTarget>,
+  aliasesProjectConfig: boolean,
 ): ConfigSourceSpec[] {
+  const { writePath: userWritePath } = target;
   const genericGlobalPath = getGenericGlobalConfigPath();
   const agentsGlobalPaths = getAgentsGlobalConfigPaths();
   const sources: ConfigSourceSpec[] = [];
@@ -253,41 +304,38 @@ function getGlobalConfigSources(
       scope: "global",
     });
   }
-  const aliasesProject = aliasesSharedProject || samePath(userPath, projectPiPath);
-  sources.push({
-    id: "pi-global",
-    label: "Pi global override",
-    readPath: userPath,
-    writePath: userWritePath,
-    kind: aliasesProject ? "project" : "user",
-    shared: aliasesSharedProject,
-    scope: aliasesProject ? "project" : "global",
-  });
+  if (!aliasesProjectConfig) {
+    sources.push({
+      id: "pi-global",
+      label: "Pi global override",
+      readPath: userPath,
+      writePath: userWritePath,
+      kind: "user",
+      shared: false,
+      scope: "global",
+    });
+  }
   return sources;
 }
 
 function getProjectConfigSources(paths: {
-  readonly userPath: string;
   readonly globalNativePiPath: string;
   readonly projectPath: string;
   readonly projectNativePiPath: string;
   readonly projectPiPath: string;
 }): ConfigSourceSpec[] {
-  const { userPath, globalNativePiPath, projectPath, projectNativePiPath, projectPiPath } = paths;
+  const { globalNativePiPath, projectPath, projectNativePiPath, projectPiPath } = paths;
   const sources: ConfigSourceSpec[] = [];
-  if (!samePath(projectPath, userPath)) {
-    sources.push({
-      id: "shared-project",
-      label: "project standard MCP",
-      readPath: projectPath,
-      writePath: projectPiPath,
-      kind: "project",
-      shared: true,
-      scope: "project",
-    });
-  }
+  sources.push({
+    id: "shared-project",
+    label: "project standard MCP",
+    readPath: projectPath,
+    writePath: projectPiPath,
+    kind: "project",
+    shared: true,
+    scope: "project",
+  });
   if (
-    !samePath(projectNativePiPath, userPath) &&
     !samePath(projectNativePiPath, globalNativePiPath) &&
     !samePath(projectNativePiPath, projectPath) &&
     !samePath(projectNativePiPath, projectPiPath)
@@ -302,7 +350,7 @@ function getProjectConfigSources(paths: {
       scope: "project",
     });
   }
-  if (!samePath(projectPiPath, userPath) && !samePath(projectPiPath, projectPath)) {
+  if (!samePath(projectPiPath, projectPath)) {
     sources.push({
       id: "pi-project",
       label: "project Pi override",
@@ -337,15 +385,14 @@ export function getConfigSources(overridePath?: string, cwd = process.cwd()): Co
   const projectPath = getProjectConfigPath(cwd);
   const projectNativePiPath = getProjectNativePiConfigPath(cwd);
   const projectPiPath = getProjectPiConfigPath(cwd);
+  const aliasesProjectConfig =
+    samePath(userPath, projectPath) ||
+    samePath(userPath, projectNativePiPath) ||
+    samePath(userPath, projectPiPath);
+  const target = getPiGlobalWriteTarget(overridePath, cwd);
   return [
-    ...getGlobalConfigSources(
-      userPath,
-      globalNativePiPath,
-      projectPiPath,
-      getPiGlobalWriteTarget(overridePath, cwd),
-    ),
+    ...getGlobalConfigSources(userPath, globalNativePiPath, target, aliasesProjectConfig),
     ...getProjectConfigSources({
-      userPath,
       globalNativePiPath,
       projectPath,
       projectNativePiPath,
@@ -384,33 +431,48 @@ export function findProjectRoots(cwd = process.cwd()): string[] {
   return memo(snapshot?.roots, cwd, walkProjectRoots);
 }
 
+function collectProjectRoots(
+  start: string,
+  displayByCanonical: ReadonlyMap<string, string>,
+  roots: string[],
+  seen: Set<string>,
+): void {
+  let current = start;
+  while (true) {
+    const key = canonicalPath(current);
+    if (
+      !isHomePath(current) &&
+      [".git", "package.json", PROJECT_CONFIG_NAME, ".pi"].some((marker) =>
+        configPathExists(join(current, marker)),
+      ) &&
+      !seen.has(key)
+    ) {
+      roots.push(displayByCanonical.get(key) ?? current);
+      seen.add(key);
+    }
+
+    const parent = dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+}
+
 function walkProjectRoots(cwd: string): string[] {
+  const rawStart = resolve(cwd);
+  const canonicalStart = canonicalPath(cwd);
   const roots: string[] = [];
   const seen = new Set<string>();
-  const startPaths = new Set([resolve(cwd), canonicalPath(cwd)]);
-
-  for (const startPath of startPaths) {
-    let current = startPath;
-    while (true) {
-      if (
-        !isHomePath(current) &&
-        [".git", "package.json", PROJECT_CONFIG_NAME, ".pi"].some((marker) =>
-          configPathExists(join(current, marker)),
-        ) &&
-        !seen.has(current)
-      ) {
-        roots.push(current);
-        seen.add(current);
-      }
-
-      const parent = dirname(current);
-      if (parent === current) {
-        break;
-      }
-      current = parent;
-    }
+  collectProjectRoots(
+    canonicalStart,
+    new Map([[canonicalPath(canonicalStart), rawStart]]),
+    roots,
+    seen,
+  );
+  if (canonicalStart !== rawStart) {
+    collectProjectRoots(rawStart, new Map(), roots, seen);
   }
-
   return roots;
 }
 

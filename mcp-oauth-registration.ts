@@ -159,6 +159,12 @@ export function clientRegistration(
   },
 ): StoredClientInfo {
   const redirectUris = registrationRedirects(info, details.redirectUrl);
+  const tokenEndpointAuthMethod =
+    "token_endpoint_auth_method" in info &&
+    typeof info.token_endpoint_auth_method === "string" &&
+    info.token_endpoint_auth_method !== ""
+      ? info.token_endpoint_auth_method
+      : undefined;
   const clientInfo: StoredClientInfo = {
     clientId: info.client_id,
     ...(info.client_secret !== undefined ? { clientSecret: info.client_secret } : {}),
@@ -168,6 +174,7 @@ export function clientRegistration(
     ...(info.client_secret_expires_at !== undefined
       ? { clientSecretExpiresAt: info.client_secret_expires_at }
       : {}),
+    ...(tokenEndpointAuthMethod !== undefined ? { tokenEndpointAuthMethod } : {}),
     redirectUris,
     // Native CIMD saves only client_id + issuer; DCR's full schema requires redirect_uris.
     ...(info.client_id === details.clientMetadataUrl &&
@@ -193,6 +200,9 @@ export function storedClientInformation(
   return {
     client_id: clientInfo.clientId,
     client_secret: clientInfo.clientSecret,
+    ...(clientInfo.tokenEndpointAuthMethod !== undefined
+      ? { token_endpoint_auth_method: clientInfo.tokenEndpointAuthMethod }
+      : {}),
     ...(clientInfo.clientIdIssuedAt !== undefined
       ? { client_id_issued_at: clientInfo.clientIdIssuedAt }
       : {}),

@@ -9,9 +9,19 @@ import {
 } from "@modelcontextprotocol/ext-apps";
 import { materializeUiMessages } from "../../ui-message-history.ts";
 import { describe, it, expect, afterEach, vi } from "vitest";
+import type { Client } from "@modelcontextprotocol/client";
+import { ConsentManager } from "../../consent-manager.ts";
+import type { McpServerManager } from "../../server-manager.ts";
 import { hostConfiguration } from "../fixtures/host-document.ts";
 import { closeHosts, openHost } from "../fixtures/host-runtime.ts";
+import {
+  createClient,
+  createConnection,
+  createMockManager,
+} from "../fixtures/strict-ui-boundaries-manager.ts";
 import { readToolResult } from "../../host-browser-contracts.ts";
+import { createTestState } from "../test-state.ts";
+import type { McpConfig } from "../../types.ts";
 import type { UiServerOptions } from "../../ui-server-options.ts";
 
 afterEach(closeHosts);
@@ -36,7 +46,9 @@ function createMinimalInput(overrides: Partial<HostHtmlTemplateInput> = {}): Hos
   };
 }
 
-async function initializeApp(host: Awaited<ReturnType<typeof openHost>>): Promise<void> {
+type TestHost = Awaited<ReturnType<typeof openHost>>;
+
+async function initializeApp(host: TestHost): Promise<void> {
   host.dispatchWindow({
     jsonrpc: "2.0",
     id: "initialize",
@@ -61,6 +73,10 @@ async function initializeApp(host: Awaited<ReturnType<typeof openHost>>): Promis
     ).toBe(true),
   );
   host.dispatchWindow({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+}
+
+async function waitForStatus(host: TestHost, text: string): Promise<void> {
+  await vi.waitFor(() => expect(host.element("status").textContent).toBe(text));
 }
 
 describe("buildHostHtmlTemplate", () => {
@@ -243,6 +259,21 @@ describe("buildHostHtmlTemplate", () => {
   });
 
   describe("consent handling", () => {
+    it("includes a hidden native dialog in the host document", () => {
+      const html = buildHostHtmlTemplate(createMinimalInput());
+      const dom = new JSDOM(html);
+      try {
+        const dialog = dom.window.document.getElementById("consent-dialog");
+        expect(dialog?.tagName).toBe("DIALOG");
+        expect(dialog?.hasAttribute("open")).toBe(false);
+        expect(dialog?.classList.contains("panel")).toBe(true);
+        expect(dom.window.document.getElementById("consent-allow-btn")?.textContent).toBe("Allow");
+        expect(dom.window.document.getElementById("consent-deny-btn")?.textContent).toBe("Deny");
+      } finally {
+        dom.window.close();
+      }
+    });
+
     it("injects requireToolConsent=false", () => {
       const html = buildHostHtmlTemplate(createMinimalInput({ requireToolConsent: false }));
 
@@ -255,14 +286,36 @@ describe("buildHostHtmlTemplate", () => {
       expect(hostConfiguration(html).requireToolConsent).toBe(true);
     });
 
-    it("records explicit consent denials", async () => {
-      const host = await openHost({ confirm: false });
+    it("shows server, tool and arguments and records explicit consent denials", async () => {
+      const consentManager = new ConsentManager();
+      const registerDecision = vi.spyOn(consentManager, "registerDecision");
+      const host = await openHost({ consentManager });
+      const args = {
+        query: "hello",
+        nested: { count: 1 },
+        html: "<img src=x onerror=alert(1)>",
+      };
       host.dispatchWindow({
         jsonrpc: "2.0",
         id: "denied",
         method: "tools/call",
-        params: { name: "echo", arguments: {} },
+        params: { name: "echo", arguments: args },
       });
+      const dialog = host.element("consent-dialog");
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      expect(host.element("consent-server").textContent).toBe("test-server");
+      expect(host.element("consent-tool").textContent).toBe("echo");
+      expect(host.element("consent-arguments").textContent).toBe(JSON.stringify(args, null, 2));
+      expect(host.element("consent-description").textContent).toContain(
+        "MCP server test-server requested tool echo",
+      );
+      expect(host.element("consent-description").textContent).toContain(
+        "call server tools on this server for this session",
+      );
+      expect(dialog.querySelector("img, script")).toBeNull();
+      expect(host.document.activeElement).toBe(host.element("consent-deny-btn"));
+
+      host.element("consent-deny-btn").click();
       await vi.waitFor(() =>
         expect(host.appMessages).toContainEqual(
           expect.objectContaining({
@@ -274,9 +327,421 @@ describe("buildHostHtmlTemplate", () => {
           }),
         ),
       );
+      expect(dialog.hasAttribute("open")).toBe(false);
       await host.settleRequests();
       expect(host.requests("/proxy/ui/consent").map((request) => request.status)).toEqual([200]);
-      expect(host.requests("/proxy/tools/call")).toHaveLength(0);
+      expect(registerDecision).toHaveBeenCalledExactlyOnceWith("test-server", false);
+      expect(consentManager.requiresPrompt("test-server")).toBe(true);
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([403]);
+
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "denied-again",
+        method: "tools/call",
+        params: { name: "echo", arguments: {} },
+      });
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      host.element("consent-deny-btn").click();
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual(
+          expect.objectContaining({
+            id: "denied-again",
+            result: {
+              isError: true,
+              content: [{ type: "text", text: "Tool call denied by user." }],
+            },
+          }),
+        ),
+      );
+      await host.settleRequests();
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([
+        403, 403,
+      ]);
+    });
+
+    it("dismisses consent from the dialog cancel/close events without closing the UI session", async () => {
+      const host = await openHost();
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "cancelled",
+        method: "tools/call",
+        params: { name: "echo", arguments: {} },
+      });
+      const dialog = host.element("consent-dialog");
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      // The browser's Escape shortcut must not reach the host session shortcut while consent is open.
+      host.window.dispatchEvent(
+        new host.window.KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(host.requests("/proxy/ui/complete")).toHaveLength(0);
+      expect(host.eventSource.closed).toBe(false);
+      dialog.dispatchEvent(new host.window.Event("cancel", { cancelable: true }));
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual(
+          expect.objectContaining({
+            id: "cancelled",
+            result: {
+              isError: true,
+              content: [{ type: "text", text: "Tool call denied by user." }],
+            },
+          }),
+        ),
+      );
+      expect(dialog.hasAttribute("open")).toBe(false);
+      expect(host.requests("/proxy/ui/complete")).toHaveLength(0);
+      await host.settleRequests();
+      expect(host.requests("/proxy/ui/consent").map((request) => request.status)).toEqual([200]);
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([403]);
+
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "reopened",
+        method: "tools/call",
+        params: { name: "echo", arguments: {} },
+      });
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      // A queued close event from the previous dismissal must not settle the new prompt.
+      dialog.dispatchEvent(new host.window.Event("close"));
+      await host.settleRequests();
+      expect(dialog.hasAttribute("open")).toBe(true);
+      expect(host.appMessages).not.toContainEqual(expect.objectContaining({ id: "reopened" }));
+      host.element("consent-deny-btn").click();
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual(
+          expect.objectContaining({
+            id: "reopened",
+            result: {
+              isError: true,
+              content: [{ type: "text", text: "Tool call denied by user." }],
+            },
+          }),
+        ),
+      );
+
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "closed",
+        method: "tools/call",
+        params: { name: "echo", arguments: {} },
+      });
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      dialog.removeAttribute("open");
+      dialog.dispatchEvent(new host.window.Event("close"));
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual(
+          expect.objectContaining({
+            id: "closed",
+            result: {
+              isError: true,
+              content: [{ type: "text", text: "Tool call denied by user." }],
+            },
+          }),
+        ),
+      );
+      await host.settleRequests();
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([
+        403, 403, 403,
+      ]);
+    });
+
+    it("grants consent for the session and calls the requested server tool", async () => {
+      const manager = createMockManager();
+      const consentManager = new ConsentManager();
+      const registerDecision = vi.spyOn(consentManager, "registerDecision");
+      const host = await openHost({ manager, consentManager });
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "allowed",
+        method: "tools/call",
+        params: { name: "some_tool", arguments: { query: "data" } },
+      });
+      const dialog = host.element("consent-dialog");
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      expect(host.element("consent-tool").textContent).toBe("some_tool");
+      expect(host.element("consent-arguments").textContent).toBe(
+        JSON.stringify({ query: "data" }, null, 2),
+      );
+      host.element("consent-allow-btn").click();
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          id: "allowed",
+          result: { content: [{ type: "text", text: "result" }] },
+        }),
+      );
+      expect(dialog.hasAttribute("open")).toBe(false);
+      await host.settleRequests();
+      expect(registerDecision).toHaveBeenCalledExactlyOnceWith("test-server", true);
+      expect(consentManager.requiresPrompt("test-server")).toBe(false);
+      expect(host.requests("/proxy/ui/consent").map((request) => request.status)).toEqual([200]);
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([
+        403, 200,
+      ]);
+
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "allowed-again",
+        method: "tools/call",
+        params: { name: "some_tool", arguments: { query: "again" } },
+      });
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          id: "allowed-again",
+          result: { content: [{ type: "text", text: "result" }] },
+        }),
+      );
+      await host.settleRequests();
+      expect(dialog.hasAttribute("open")).toBe(false);
+      expect(host.requests("/proxy/ui/consent")).toHaveLength(1);
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([
+        403, 200, 200,
+      ]);
+    });
+
+    it("does not show the dialog when server consent is not required", async () => {
+      const manager = createMockManager();
+      const consentManager = new ConsentManager();
+      consentManager.registerDecision("test-server", true);
+      const host = await openHost({ manager, consentManager });
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "preapproved",
+        method: "tools/call",
+        params: { name: "some_tool", arguments: {} },
+      });
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          id: "preapproved",
+          result: { content: [{ type: "text", text: "result" }] },
+        }),
+      );
+      await host.settleRequests();
+      expect(host.element("consent-dialog").hasAttribute("open")).toBe(false);
+      expect(host.requests("/proxy/ui/consent")).toHaveLength(0);
+      expect(host.requests("/proxy/tools/call")).toHaveLength(1);
+    });
+
+    it("refreshes live consent policy and shares one decision across a concurrent batch", async () => {
+      const callTool = vi.fn<Client["callTool"]>().mockResolvedValue({
+        content: [{ type: "text", text: "result" }],
+      });
+      const manager = createMockManager({
+        getConnection: vi.fn<McpServerManager["getConnection"]>().mockReturnValue(
+          createConnection({
+            status: "connected",
+            client: createClient({ callTool }),
+            tools: [{ name: "some_tool", inputSchema: { type: "object" } }],
+          }),
+        ),
+      });
+      const config: McpConfig = {
+        mcpServers: { "test-server": { command: "demo", uiToolConsent: "always" } },
+      };
+      const state = createTestState({ config, manager });
+      const host = await openHost({ manager, state });
+      const initialPage = await fetch(host.handle.url);
+      expect(hostConfiguration(await initialPage.text()).requireToolConsent).toBe(false);
+
+      const always = state.config.mcpServers["test-server"];
+      assert(always);
+      state.config = {
+        ...state.config,
+        mcpServers: {
+          ...state.config.mcpServers,
+          "test-server": { ...always, uiToolConsent: "once-per-server" },
+        },
+      };
+      const originalFetch = host.window.fetch;
+      let toolCallAttempts = 0;
+      const delayedResponse = Promise.withResolvers<undefined>();
+      host.window.fetch = (input, init) => {
+        let path: string;
+        if (typeof input === "string") {
+          path = input;
+        } else if (input instanceof URL) {
+          path = input.href;
+        } else {
+          path = input.url;
+        }
+        const response = originalFetch(input, init);
+        if (path === "/proxy/tools/call" && ++toolCallAttempts === 2) {
+          return response.then(async (delayed) => {
+            await delayedResponse.promise;
+            return delayed;
+          });
+        }
+        return response;
+      };
+      const dialog = host.element("consent-dialog");
+      const waitForResult = (id: string) =>
+        vi.waitFor(() =>
+          expect(host.appMessages).toContainEqual({
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text: "result" }] },
+          }),
+        );
+
+      for (const [id, query] of [
+        ["first", "one"],
+        ["second", "two"],
+      ] as const) {
+        host.dispatchWindow({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: "some_tool", arguments: { query } },
+        });
+      }
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      host.element("consent-allow-btn").click();
+      await waitForResult("first");
+      delayedResponse.resolve(undefined);
+      await waitForResult("second");
+      await host.settleRequests();
+      expect(dialog.hasAttribute("open")).toBe(false);
+      expect(host.requests("/proxy/ui/consent").map((r) => r.status)).toEqual([200]);
+      expect(host.requests("/proxy/tools/call").map((r) => r.status)).toEqual([403, 403, 200, 200]);
+      expect(callTool).toHaveBeenCalledTimes(2);
+    });
+
+    it("follows live server policy changes and re-prompts after a prior denial", async () => {
+      const callTool = vi.fn<Client["callTool"]>().mockResolvedValue({
+        content: [{ type: "text", text: "result" }],
+      });
+      const manager = createMockManager({
+        getConnection: vi.fn<McpServerManager["getConnection"]>().mockReturnValue(
+          createConnection({
+            status: "connected",
+            client: createClient({ callTool }),
+            tools: [{ name: "some_tool", inputSchema: { type: "object" } }],
+          }),
+        ),
+      });
+      const config: McpConfig = {
+        mcpServers: { "test-server": { command: "demo", uiToolConsent: "once-per-server" } },
+      };
+      const state = createTestState({ config, manager });
+      const host = await openHost({ manager, state });
+      const initialPage = await fetch(host.handle.url);
+      expect(hostConfiguration(await initialPage.text()).requireToolConsent).toBe(true);
+      const dialog = host.element("consent-dialog");
+      const setPolicy = (policy: "once-per-server" | "always" | "never") => {
+        const current = state.config.mcpServers["test-server"];
+        assert(current);
+        state.config = {
+          ...state.config,
+          mcpServers: {
+            ...state.config.mcpServers,
+            "test-server": { ...current, uiToolConsent: policy },
+          },
+        };
+      };
+      const deniedResult = {
+        isError: true,
+        content: [{ type: "text", text: "Tool call denied by user." }],
+      };
+
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "denied",
+        method: "tools/call",
+        params: { name: "some_tool", arguments: {} },
+      });
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      host.element("consent-deny-btn").click();
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual(
+          expect.objectContaining({ id: "denied", result: deniedResult }),
+        ),
+      );
+      await host.settleRequests();
+      expect(callTool).not.toHaveBeenCalled();
+
+      setPolicy("always");
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "always",
+        method: "tools/call",
+        params: { name: "some_tool", arguments: { query: "always" } },
+      });
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          id: "always",
+          result: { content: [{ type: "text", text: "result" }] },
+        }),
+      );
+      expect(dialog.hasAttribute("open")).toBe(false);
+      expect(callTool).toHaveBeenCalledTimes(1);
+
+      setPolicy("never");
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "never",
+        method: "tools/call",
+        params: { name: "some_tool", arguments: { query: "never" } },
+      });
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual(
+          expect.objectContaining({ id: "never", result: deniedResult }),
+        ),
+      );
+      expect(dialog.hasAttribute("open")).toBe(false);
+      await host.settleRequests();
+      expect(callTool).toHaveBeenCalledTimes(1);
+
+      setPolicy("once-per-server");
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "reprompt",
+        method: "tools/call",
+        params: { name: "some_tool", arguments: { query: "again" } },
+      });
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      host.element("consent-allow-btn").click();
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          id: "reprompt",
+          result: { content: [{ type: "text", text: "result" }] },
+        }),
+      );
+      await host.settleRequests();
+      expect(dialog.hasAttribute("open")).toBe(false);
+      expect(host.requests("/proxy/ui/consent").map((request) => request.status)).toEqual([
+        200, 200,
+      ]);
+      expect(host.requests("/proxy/tools/call").map((request) => request.status)).toEqual([
+        403, 200, 403, 403, 200,
+      ]);
+      expect(callTool).toHaveBeenCalledTimes(2);
+    });
+
+    it("closes an open consent dialog when the UI session finishes", async () => {
+      const host = await openHost();
+      host.dispatchWindow({
+        jsonrpc: "2.0",
+        id: "pending",
+        method: "tools/call",
+        params: { name: "echo", arguments: {} },
+      });
+      const dialog = host.element("consent-dialog");
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      host.handle.close("done");
+      await host.eventSource.completed.promise;
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(false));
+      expect(host.element("completion-overlay").classList.contains("visible")).toBe(false);
+      host.clock.advance(1_000);
+      expect(host.element("completion-overlay").classList.contains("visible")).toBe(true);
+      expect(dialog.hasAttribute("open")).toBe(false);
+      await host.settleRequests();
     });
   });
 
@@ -702,6 +1167,75 @@ describe("buildHostHtmlTemplate", () => {
       expect(JSON.stringify(delivered)).toBe(JSON.stringify([patch]));
     });
 
+    it("clears Streaming status when a tool call is cancelled", async () => {
+      const host = await openHost({ toolArgs: { call: 1 } });
+      await initializeApp(host);
+      await waitForStatus(host, "Connected");
+
+      host.handle.sendToolInput({ call: 2 });
+      await waitForStatus(host, "Streaming…");
+
+      host.handle.sendToolCancelled("Tool call cancelled by user");
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          method: "ui/notifications/tool-cancelled",
+          params: { reason: "Tool call cancelled by user" },
+        }),
+      );
+      await waitForStatus(host, "Connected");
+    });
+
+    it("streams reused stream-first patches without redundant status writes", async () => {
+      const host = await openHost({
+        toolArgs: { call: 1 },
+        hostContext: {
+          "pi-mcp-adapter/stream": {
+            mode: "stream-first",
+            streamId: "first",
+            intermediateResultPatches: true,
+            partialInput: false,
+          },
+        },
+      });
+      await initializeApp(host);
+      await waitForStatus(host, "Streaming…");
+
+      host.handle.sendToolResult({ content: [{ type: "text", text: "first" }] });
+      await waitForStatus(host, "Connected");
+
+      const status = host.element("status");
+      const statusWrites: string[] = [];
+      const observer = new host.window.MutationObserver((records) => {
+        statusWrites.push(...records.map(() => status.textContent));
+      });
+      observer.observe(status, { childList: true, characterData: true, subtree: true });
+
+      const firstPatch = { content: [{ type: "text" as const, text: "progress 1" }] };
+      const secondPatch = { content: [{ type: "text" as const, text: "progress 2" }] };
+      const finalResult = { content: [{ type: "text" as const, text: "final" }] };
+      host.handle.sendResultPatch(firstPatch);
+      host.handle.sendResultPatch(secondPatch);
+      host.handle.sendToolResult(finalResult);
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          method: "notifications/pi-mcp-adapter/ui-result-patch",
+          params: secondPatch,
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          method: "ui/notifications/tool-result",
+          params: finalResult,
+        }),
+      );
+      await waitForStatus(host, "Connected");
+      await vi.waitFor(() => expect(statusWrites).toEqual(["Streaming…", "Connected"]));
+      observer.disconnect();
+    });
+
     it.each(["stream-first", "eager"] as const)(
       "buffers early frames until initialization and sends initial tool input only in eager mode (%s)",
       async (mode) => {
@@ -744,11 +1278,7 @@ describe("buildHostHtmlTemplate", () => {
           "notifications/pi-mcp-adapter/ui-result-patch",
           "ui/notifications/tool-result",
         ]);
-        await vi.waitFor(() =>
-          expect(host.element("status").textContent).toBe(
-            mode === "stream-first" ? "Streaming…" : "Connected",
-          ),
-        );
+        await vi.waitFor(() => expect(host.element("status").textContent).toBe("Connected"));
         const initial = {
           jsonrpc: "2.0",
           method: "ui/notifications/tool-input",
@@ -785,6 +1315,33 @@ describe("buildHostHtmlTemplate", () => {
         host.respondToTeardowns();
       },
     );
+
+    it("clears obsolete stream context on a connected app when a reused call is ordinary", async () => {
+      const host = await openHost({
+        hostContext: {
+          "pi-mcp-adapter/stream": {
+            mode: "stream-first",
+            streamId: "stream-1",
+            intermediateResultPatches: true,
+            partialInput: false,
+          },
+        },
+      });
+      await initializeApp(host);
+      host.handle.beginReplayBoundary?.({
+        toolArgs: { call: 2 },
+        streamHostContext: undefined,
+      });
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          method: "ui/notifications/host-context-changed",
+          params: { "pi-mcp-adapter/stream": null },
+        }),
+      );
+      const page = hostConfiguration(await (await fetch(host.handle.url)).text());
+      expect(page.hostContext).not.toHaveProperty("pi-mcp-adapter/stream");
+    });
   });
 
   describe("XSS prevention", () => {

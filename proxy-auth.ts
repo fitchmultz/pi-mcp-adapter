@@ -12,10 +12,14 @@ type AutoAuthResult =
   | { status: "success" }
   | { status: "failed"; message: string };
 
+function oauthRecoverySentence(serverName: string): string {
+  return `Server "${serverName}" requires OAuth authentication. Run mcp({ action: "auth-start", server: "${serverName}" }) to get a browser URL, or /mcp-auth ${serverName} in an interactive local session.`;
+}
+
 export function getAuthRequiredMessage(
   state: McpExtensionState,
   serverName: string,
-  defaultMessage = `Server "${serverName}" requires OAuth authentication. Run mcp({ action: "auth-start", server: "${serverName}" }) to get a browser URL, or /mcp-auth ${serverName} in an interactive local session.`,
+  defaultMessage?: string,
 ): string {
   const oauth = state.config.mcpServers[serverName]?.oauth;
   if (typeof oauth === "object" && oauth.crossAppAccess !== undefined) {
@@ -25,7 +29,11 @@ export function getAuthRequiredMessage(
       `Server "${serverName}" requires enterprise authorization. Check oauth.crossAppAccess IdP configuration and ID-token source, then retry.`,
     );
   }
-  return formatAuthRequiredMessage(state.config, serverName, defaultMessage);
+  return formatAuthRequiredMessage(
+    state.config,
+    serverName,
+    defaultMessage ?? oauthRecoverySentence(serverName),
+  );
 }
 
 function getAuthFailedMessage(
@@ -41,7 +49,7 @@ function getAuthFailedMessage(
   ) {
     return `OAuth authentication failed for "${serverName}": ${message}. ${getAuthRequiredMessage(state, serverName)}`;
   }
-  return `OAuth authentication failed for "${serverName}": ${message}. Run mcp({ action: "auth-start", server: "${serverName}" }) to get a browser URL, or /mcp-auth ${serverName} in an interactive local session.`;
+  return `OAuth authentication failed for "${serverName}": ${message}. ${oauthRecoverySentence(serverName)}`;
 }
 
 function appendSharedCallbackPortHint(
@@ -149,14 +157,7 @@ export async function attemptAutoAuth(
   }
   const serverUrl = target;
   if (!state.ui && !isNonInteractiveOAuth(definition.oauth)) {
-    return {
-      status: "failed",
-      message: getAuthRequiredMessage(
-        state,
-        serverName,
-        `Server "${serverName}" requires OAuth authentication. Run mcp({ action: "auth-start", server: "${serverName}" }) to get a browser URL, or /mcp-auth ${serverName} in an interactive local session.`,
-      ),
-    };
+    return { status: "failed", message: getAuthRequiredMessage(state, serverName) };
   }
 
   onAuthenticate?.();

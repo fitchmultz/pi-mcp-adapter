@@ -4,8 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
-import stripJsonComments from "strip-json-comments";
-import { z } from "zod";
+import { parse as parseJsonc } from "jsonc-parser";
 
 const HOME = os.homedir();
 
@@ -14,7 +13,7 @@ function expandHome(input) {
   if (input === "~") {
     return HOME;
   }
-  if (input.startsWith("~/")) {
+  if (input.startsWith("~/") || input.startsWith("~\\")) {
     return path.resolve(HOME, input.slice(2));
   }
   return path.resolve(input);
@@ -108,12 +107,8 @@ function printHelp(log = console.log) {
 
 // Init edits only imports and the discovery setting. Keep other config values
 // intact; full server validation belongs to the runtime config loader. Object
-// schemas return a copy that omits an own "__proto__" key, so init rewrites the
-// parsed objects themselves. The schemas report a malformed document or settings
-// container at its path.
-const jsonObjectSchema = z.looseObject({});
-const settingsFieldSchema = z.object({ settings: jsonObjectSchema.nullish() });
-const importsSchema = z.array(z.unknown());
+// schemas return a copy that omits an own "__proto__" key, so init keeps the
+// parsed objects themselves and edits JSONC through jsonc-parser.
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
 function isJsonObject(value) {
@@ -127,47 +122,123 @@ function isJsonObject(value) {
  *   imports?: string[] | undefined;
  *   settings?: Record<string, unknown> | null | undefined;
  * }} PiConfig
+ * @typedef {{ kind: string; paths: string[] }} AvailableImport
+ * @typedef {{
+ *   additions: string[];
+ *   setDiscovery: boolean;
+ *   existingImportCount: number;
+ * }} PiConfigEdit
  */
 
-/** @returns {PiConfig} */
-function loadPiConfig() {
-  if (!fs.existsSync(PI_CONFIG_PATH)) {
-    return { mcpServers: {} };
+/** @param {Record<string, unknown>} raw @param {string} filePath @returns {PiConfig} */
+function normalizePiConfig(raw, filePath) {
+  const rawSettings = raw.settings;
+  /** @type {Record<string, unknown> | null | undefined} */
+  let settings;
+  if (rawSettings === undefined || rawSettings === null) {
+    settings = rawSettings;
+  } else if (isJsonObject(rawSettings)) {
+    settings = rawSettings;
+  } else {
+    throw new Error(`Invalid MCP config at ${filePath}: settings must be an object`);
   }
-
-  /** @type {unknown} */
-  const parsed = JSON.parse(
-    stripJsonComments(fs.readFileSync(PI_CONFIG_PATH, "utf-8"), { trailingCommas: true }),
-  );
-  const raw = isJsonObject(parsed) ? parsed : jsonObjectSchema.parse(parsed);
-  const { settings: rawSettings } = raw;
-  const settings =
-    rawSettings === undefined || rawSettings === null || isJsonObject(rawSettings)
-      ? rawSettings
-      : settingsFieldSchema.parse(raw).settings;
-  const servers = raw.mcpServers ?? raw["mcp-servers"] ?? {};
-  if (!isJsonObject(servers)) {
-    throw new Error(
-      `Invalid MCP config at ${PI_CONFIG_PATH}: expected "mcpServers" to be an object`,
-    );
+  const rawServers = raw.mcpServers ?? raw["mcp-servers"] ?? {};
+  if (!isJsonObject(rawServers)) {
+    throw new Error(`Invalid MCP config at ${filePath}: mcpServers must be an object`);
   }
-
   const normalized = { ...raw };
   delete normalized["mcp-servers"];
-
-  const imports = importsSchema.safeParse(raw.imports);
-  // Assigned last: an added settings key follows the existing keys and imports.
+  const rawImports = raw.imports;
+  /** @type {string[] | undefined} */
+  let imports;
+  if (Array.isArray(rawImports)) {
+    imports = rawImports.filter((value) => typeof value === "string");
+  }
   return {
     ...normalized,
-    mcpServers: servers,
-    imports: imports.success
-      ? imports.data.filter((value) => typeof value === "string")
-      : undefined,
+    mcpServers: rawServers,
+    imports,
     settings,
   };
 }
 
-/** @param {(line: string) => void} log @param {{ kind: string; paths: string[] }[]} imports */
+/**
+ * @param {Record<string, unknown>} raw
+ * @param {string} filePath
+ * @param {string[]} additions
+ * @param {boolean} setDiscovery
+ * @returns {{
+ *   nextRaw: Record<string, unknown>;
+ *   edits: Array<{ path: Array<string | number>; value: unknown; isArrayInsertion?: boolean }>;
+ * }}
+ */
+function buildPiConfigUpdate(raw, filePath, additions, setDiscovery) {
+  /** @type {Array<{ path: Array<string | number>; value: unknown; isArrayInsertion?: boolean }>} */
+  const edits = [];
+  let nextRaw = raw;
+  if (setDiscovery) {
+    const settings = raw.settings;
+    const settingsObject = isJsonObject(settings);
+    nextRaw = {
+      ...nextRaw,
+      settings: settingsObject
+        ? { ...settings, hostConfigDiscovery: "on" }
+        : { hostConfigDiscovery: "on" },
+    };
+    edits.push(
+      settingsObject
+        ? { path: ["settings", "hostConfigDiscovery"], value: "on" }
+        : { path: ["settings"], value: { hostConfigDiscovery: "on" } },
+    );
+  }
+  if (additions.length > 0) {
+    const rawImports = raw.imports;
+    if (rawImports !== undefined && !Array.isArray(rawImports)) {
+      throw new Error(
+        `Cannot add host imports to MCP config at ${filePath}: existing imports is not an array`,
+      );
+    }
+    /** @type {unknown[]} */
+    const existingImports = Array.isArray(rawImports) ? rawImports : [];
+    nextRaw = { ...nextRaw, imports: [...existingImports, ...additions] };
+    let index = existingImports.length;
+    for (const addition of additions) {
+      edits.push({ path: ["imports", index], value: addition, isArrayInsertion: true });
+      index++;
+    }
+  }
+  return { nextRaw, edits };
+}
+
+/** @param {string} text @param {PiConfigEdit} edit */
+function verifyPiConfigEdit(text, edit) {
+  /** @type {unknown} */
+  const parsed = parseJsonc(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text, undefined, {
+    allowTrailingComma: true,
+  });
+  if (!isJsonObject(parsed)) {
+    throw new Error("Failed to update MCP config: edited config is not a JSON object");
+  }
+  if (edit.additions.length > 0) {
+    const imports = parsed.imports;
+    if (!Array.isArray(imports)) {
+      throw new Error("Failed to update MCP config: imports were not updated");
+    }
+    for (let index = 0; index < edit.additions.length; index++) {
+      if (imports[edit.existingImportCount + index] !== edit.additions[index]) {
+        throw new Error("Failed to update MCP config: imports were not updated");
+      }
+    }
+  }
+  if (edit.setDiscovery) {
+    const settings = parsed.settings;
+    if (!isJsonObject(settings) || settings.hostConfigDiscovery !== "on") {
+      throw new Error("Failed to update MCP config: host config discovery was not enabled");
+    }
+  }
+}
+
+/** @param {(line: string) => void} log @param {AvailableImport[]} imports */
 function printDiscovery(log, imports) {
   log("Config discovery:\n");
 
@@ -191,27 +262,19 @@ function printDiscovery(log, imports) {
   }
 }
 
-/**
- * @param {PiConfig} config
- * @param {string[]} importsToAdd
- * @param {boolean} discoverHostConfigs
- */
-function extendPiConfig(config, importsToAdd, discoverHostConfigs) {
-  return {
-    ...config,
-    ...(discoverHostConfigs ? { settings: { ...config.settings, hostConfigDiscovery: "on" } } : {}),
-    ...(importsToAdd.length > 0 ? { imports: [...new Set(config.imports), ...importsToAdd] } : {}),
-  };
-}
-
 /** @param {string[]} argv @param {(line: string) => void} [log] */
 async function runInit(argv, log = console.log) {
   const dryRun = argv.includes("--dry-run");
   const discoverHostConfigs = argv.includes("--discover-host-configs");
-  const { findAvailableImports, withConfigWrite, writeRawConfigObject } =
-    await import("./dist/config-file.js");
+  const {
+    findAvailableImports,
+    withConfigWrite,
+    readRawConfigSource,
+    previewRawConfigUpdate,
+    writeRawConfigText,
+  } = await import("./dist/config-file.js");
   const foundImports = findAvailableImports();
-  const existingConfig = loadPiConfig();
+  const existingConfig = normalizePiConfig(readRawConfigSource(PI_CONFIG_PATH).raw, PI_CONFIG_PATH);
   const existingImports = new Set(existingConfig.imports);
   const importsToAdd = foundImports
     .map((entry) => entry.kind)
@@ -243,14 +306,39 @@ async function runInit(argv, log = console.log) {
     return 0;
   }
 
+  const writeState = { updated: false };
   withConfigWrite(PI_CONFIG_PATH, () => {
-    const current = loadPiConfig();
+    const source = readRawConfigSource(PI_CONFIG_PATH);
+    const current = normalizePiConfig(source.raw, PI_CONFIG_PATH);
     const currentImports = new Set(current.imports);
     const additions = foundImports
       .map((entry) => entry.kind)
       .filter((kind) => !currentImports.has(kind));
-    writeRawConfigObject(PI_CONFIG_PATH, extendPiConfig(current, additions, discoverHostConfigs));
+    const setDiscovery = discoverHostConfigs && current.settings?.hostConfigDiscovery !== "on";
+    if (additions.length === 0 && !setDiscovery) {
+      return;
+    }
+    const update = buildPiConfigUpdate(source.raw, PI_CONFIG_PATH, additions, setDiscovery);
+    const nextRaw = source.existed ? update.nextRaw : { mcpServers: {}, ...update.nextRaw };
+    const preview = previewRawConfigUpdate(PI_CONFIG_PATH, source, nextRaw, update.edits);
+    if (!preview.changed) {
+      return;
+    }
+    verifyPiConfigEdit(preview.afterText, {
+      additions,
+      setDiscovery,
+      existingImportCount: Array.isArray(source.raw.imports) ? source.raw.imports.length : 0,
+    });
+    writeRawConfigText(PI_CONFIG_PATH, preview.afterText);
+    writeState.updated = true;
   });
+  if (!writeState.updated) {
+    log("\nNo Pi config changes needed.");
+    log(
+      "Standard MCP configs are discovered automatically, and host-specific imports are already configured or unavailable.",
+    );
+    return 0;
+  }
   log(`Updated ${PI_CONFIG_PATH}`);
   log(
     "Pi will now keep reading standard MCP configs automatically, while these imports cover host-specific config formats.",
@@ -289,6 +377,15 @@ export async function main(argv = process.argv.slice(2), log = console.log, erro
       if (rest.includes("--help") || rest.includes("-h")) {
         printHelp(log);
         return 0;
+      }
+      {
+        const unknownOption = rest.find(
+          (arg) => arg !== "--dry-run" && arg !== "--discover-host-configs",
+        );
+        if (unknownOption !== undefined) {
+          error(`Unknown init option: ${unknownOption}`);
+          return 1;
+        }
       }
       return runInit(rest, log);
     default:

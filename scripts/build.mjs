@@ -98,7 +98,7 @@ async function bundleRuntime(stagingDir) {
     bundle: true,
     format: "esm",
     platform: "node",
-    target: "node24",
+    target: "node26",
     packages: "external",
     splitting: true,
     outdir: stagingDir,

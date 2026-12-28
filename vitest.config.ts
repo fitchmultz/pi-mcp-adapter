@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "node",
+    globalSetup: ["./__tests__/global-setup-temp.ts"],
     setupFiles: ["./__tests__/setup-worker-isolation.ts"],
     env: {
       PI_MCP_ADAPTER_TEST_AUTH_STORE: "memory",

@@ -172,6 +172,7 @@ describe("search ranking", () => {
     expect(rankToolMatches(state, "search")).toHaveLength(2);
     expect(rankToolMatches(state, "search", "demo").map((match) => match.server)).toEqual(["demo"]);
     expect(rankToolMatches(state, "search", "missing")).toEqual([]);
+    expect(rankSuggestions(state, "other_serch", 5)).toEqual(["other_search"]);
 
     state.config.mcpServers.other.disabled = true;
     expect(rankToolMatches(state, "search").map((match) => match.server)).toEqual(["demo"]);

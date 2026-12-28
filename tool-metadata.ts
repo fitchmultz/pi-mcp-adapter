@@ -359,6 +359,22 @@ export function matchesBackwardCompatibleToolName(
   return getToolNameCandidates(tool.originalName, serverName, prefix).has(normalized);
 }
 
+/**
+ * Match exact original names on a scoped server, preferring real tools over generated resource
+ * routes with the same original name (for example, a `read_notes` tool and `notes` resource).
+ */
+export function selectScopedOriginalMatches<T>(
+  candidates: readonly T[],
+  toolName: string,
+  getTool: (candidate: T) => Pick<ToolMetadata, "originalName" | "resourceUri">,
+): T[] {
+  const originals = candidates.filter((candidate) => getTool(candidate).originalName === toolName);
+  const realTools = originals.filter(
+    (candidate) => (getTool(candidate).resourceUri ?? "").length === 0,
+  );
+  return realTools.length > 0 ? realTools : originals;
+}
+
 export function findToolByName(
   metadata: ToolMetadata[] | undefined,
   toolName: string,

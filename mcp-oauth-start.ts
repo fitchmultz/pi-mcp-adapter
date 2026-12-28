@@ -7,15 +7,17 @@ import {
 } from "@modelcontextprotocol/client";
 import { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 import type { McpOAuthConfig } from "./mcp-oauth-config.ts";
-import { ensureCallbackServer, releaseCallbackServer } from "./mcp-callback-server.ts";
+import {
+  ensureCallbackServer,
+  OAUTH_CALLBACK_TIMEOUT_MESSAGE,
+  releaseCallbackServer,
+} from "./mcp-callback-server.ts";
 import {
   getAuthForUrl,
   clearClientInfo,
   clearTokens,
   clearCodeVerifier,
   clearOAuthState,
-  formatOAuthCredentialStoreUnavailable,
-  OAuthCredentialStoreError,
   type AuthEntry,
 } from "./mcp-auth.ts";
 import { isServerDisabled, isNonInteractiveOAuth, type ServerEntry } from "./types.ts";
@@ -27,6 +29,7 @@ import {
   clearPendingAuth,
   getPendingAuthKey,
   getRuntimeState,
+  oauthCleanupFailure,
   useRuntime,
   type AuthDiscovery,
   type AuthenticateOptions,
@@ -42,10 +45,12 @@ import {
   challengeDiscovery,
   extractOAuthConfig,
   resolveStartDiscovery,
+  parseOAuthCallbackUrl,
   parseOAuthRedirectUri,
 } from "./mcp-oauth-discovery.ts";
 import { matchesStoredRedirect } from "./mcp-oauth-registration.ts";
 import { validateCallbackIssuer } from "./mcp-oauth-response.ts";
+import { isDeepStrictEqual } from "node:util";
 
 const MANUAL_AUTH_TIMEOUT_MS = 5 * 60 * 1000;
 type StartContext = {
@@ -107,7 +112,9 @@ async function startNonInteractive(context: StartContext): Promise<{ authorizati
     );
     throwIfAborted(signal);
     const result = await abortable(
-      runSdkAuth(authProvider, { serverUrl, ...discovery, fetchFn: authProvider.fetch }),
+      authProvider.runWithSignal(signal, () =>
+        runSdkAuth(authProvider, { serverUrl, ...discovery, fetchFn: authProvider.fetch }),
+      ),
       signal,
     );
     throwIfAborted(signal);
@@ -144,33 +151,38 @@ function issuerBinding(context: StartContext) {
 }
 type IssuerBinding = ReturnType<typeof issuerBinding>;
 
-function startupCleanupFailure(error: unknown, cleanupError: unknown): AggregateError {
-  const errors = [error, cleanupError];
-  const storeError = errors.find((failure) => failure instanceof OAuthCredentialStoreError);
-  const message = "OAuth startup cleanup failed";
-  return new AggregateError(
-    errors,
-    storeError ? `${formatOAuthCredentialStoreUnavailable(storeError)} ${message}` : message,
-    { cause: cleanupError },
-  );
+type ConfiguredCallback = {
+  readonly port: number | undefined;
+  readonly callbackHost: string;
+  readonly callbackPath: string;
+};
+
+function configuredCallback(config: McpOAuthConfig): ConfiguredCallback | undefined {
+  if (config.redirectUri !== undefined) {
+    return parseOAuthRedirectUri(config.redirectUri);
+  }
+  if (config.nativeCallbackUrl !== undefined) {
+    return parseOAuthCallbackUrl(config.nativeCallbackUrl);
+  }
+  return undefined;
 }
 
 async function reserveCallback(
   context: StartContext,
   oauthState: string,
   binding: IssuerBinding,
-  redirectCallback: ReturnType<typeof parseOAuthRedirectUri> | undefined,
+  redirectCallback: ConfiguredCallback | undefined,
 ): Promise<void> {
   const { config, serverName, serverUrl, signal } = context;
   try {
     await ensureCallbackServer({
-      strictPort: (config.clientId ?? "") !== "" || config.redirectUri !== undefined,
+      strictPort: (config.clientId ?? "") !== "" || redirectCallback?.port !== undefined,
       oauthState,
       reserveState: true,
       validate: binding.validate,
       ...(redirectCallback
         ? {
-            port: redirectCallback.port,
+            ...(redirectCallback.port !== undefined ? { port: redirectCallback.port } : {}),
             callbackHost: redirectCallback.callbackHost,
             callbackPath: redirectCallback.callbackPath,
           }
@@ -182,7 +194,7 @@ async function reserveCallback(
     try {
       await clearOAuthState({ serverName, serverUrl });
     } catch (cleanupError) {
-      throw startupCleanupFailure(error, cleanupError);
+      throw oauthCleanupFailure(error, cleanupError, "startup");
     }
     throw error;
   }
@@ -266,19 +278,21 @@ async function authorizeInteractive(
   storedAuth: AuthEntry | undefined,
 ): Promise<boolean> {
   const result = await abortable(
-    runSdkAuth(flow.authProvider, {
-      serverUrl: context.serverUrl,
-      fetchFn: flow.authProvider.fetch,
-      ...flow.discovery,
-      ...(request?.challenge
-        ? {
-            forceReauthorization: isStrictScopeSuperset(
-              flow.discovery.scope,
-              storedAuth?.tokens?.scope,
-            ),
-          }
-        : {}),
-    }),
+    flow.authProvider.runWithSignal(context.signal, () =>
+      runSdkAuth(flow.authProvider, {
+        serverUrl: context.serverUrl,
+        fetchFn: flow.authProvider.fetch,
+        ...flow.discovery,
+        ...(request?.challenge
+          ? {
+              forceReauthorization: isStrictScopeSuperset(
+                flow.discovery.scope,
+                storedAuth?.tokens?.scope,
+              ),
+            }
+          : {}),
+      }),
+    ),
     context.signal,
   );
   throwIfAborted(context.signal);
@@ -289,6 +303,7 @@ async function startInteractive(
   context: StartContext,
   request: OAuthRequest | undefined,
 ): Promise<{ authorizationUrl: string }> {
+  const requestedConfig = context.config;
   const oauthState = generateState();
   const binding = issuerBinding(context);
   // The provider snapshots its redirect URI, so reserve the receiver first.
@@ -318,11 +333,7 @@ async function startInteractive(
     }));
   if (!registration) {
     throwIfAborted(context.signal);
-    const redirectCallback =
-      context.config.redirectUri !== undefined
-        ? parseOAuthRedirectUri(context.config.redirectUri)
-        : undefined;
-    await reserveCallback(context, oauthState, binding, redirectCallback);
+    await reserveCallback(context, oauthState, binding, configuredCallback(context.config));
   }
   let published = false;
   let authProvider: McpOAuthProvider | undefined;
@@ -370,6 +381,7 @@ async function startInteractive(
         serverName: context.serverName,
         authProvider,
         serverUrl: context.serverUrl,
+        oauthConfig: requestedConfig,
         authorizationUrl,
         discovery: flow.discovery,
         callbackIssuer: { ...binding.callbackIssuer },
@@ -385,7 +397,7 @@ async function startInteractive(
     try {
       await clearPendingAuth(context.runtime, context, oauthState);
     } catch (cleanupError) {
-      throw startupCleanupFailure(error, cleanupError);
+      throw oauthCleanupFailure(error, cleanupError, "startup");
     }
     throw error;
   } finally {
@@ -410,7 +422,13 @@ export async function startAuth(
   const config = definition ? extractOAuthConfig(definition) : {};
   const key = getPendingAuthKey(serverName);
   const previous = state.pendingStarts.get(key);
-  if (previous?.serverUrl === serverUrl) {
+  const request = getOAuthRequest(serverName, serverUrl, runtime);
+  const requiredScope = requiredScopeFor(config, request);
+  if (
+    previous?.serverUrl === serverUrl &&
+    isDeepStrictEqual(previous.oauthConfig, config) &&
+    scopeRequirementSatisfied(previous.requiredScope, requiredScope)
+  ) {
     return abortable(previous.operation, options.signal);
   }
   const controller = new AbortController();
@@ -428,26 +446,41 @@ export async function startAuth(
   };
   previous?.controller.abort(new Error("OAuth flow replaced"));
   const operation = startAuthOnce(context, previous);
-  const starting = { serverUrl, controller, operation };
-  state.pendingStarts.set(key, starting);
+  const entry: PendingAuthStart = {
+    serverUrl,
+    oauthConfig: config,
+    requiredScope,
+    controller,
+    operation,
+  };
+  state.pendingStarts.set(key, entry);
   try {
     return await operation;
   } finally {
-    if (state.pendingStarts.get(key) === starting) {
+    if (state.pendingStarts.get(key) === entry) {
       state.pendingStarts.delete(key);
     }
   }
 }
 
-function pendingAuthSatisfiesChallenge(
-  existing: PendingAuth,
-  request: OAuthRequest | undefined,
+function scopeRequirementSatisfied(
+  scope: string | undefined,
+  requiredScope: string | undefined,
 ): boolean {
-  const requiredScope = request?.challenge?.requiredScope ?? request?.discovered?.scope;
   return (
     requiredScope === undefined ||
     requiredScope === "" ||
-    !isStrictScopeSuperset(requiredScope, existing.discovery.scope)
+    !isStrictScopeSuperset(requiredScope, scope)
+  );
+}
+
+function requiredScopeFor(
+  config: McpOAuthConfig,
+  request: OAuthRequest | undefined,
+): string | undefined {
+  return computeScopeUnion(
+    config.scope ?? request?.discovered?.scope,
+    request?.challenge?.requiredScope,
   );
 }
 
@@ -467,9 +500,12 @@ async function startAuthOnce(
   const existing = getRuntimeState(context.runtime).pendingAuths.get(
     getPendingAuthKey(context.serverName),
   );
+  const requiredScope = requiredScopeFor(context.config, request);
   if (
     existing?.serverUrl === context.serverUrl &&
-    pendingAuthSatisfiesChallenge(existing, request)
+    existing.oauthConfig !== undefined &&
+    isDeepStrictEqual(existing.oauthConfig, context.config) &&
+    scopeRequirementSatisfied(existing.discovery.scope, requiredScope)
   ) {
     return { authorizationUrl: existing.authorizationUrl };
   }
@@ -490,9 +526,13 @@ async function setPendingAuth(
     throw new Error("OAuth runtime stopped");
   }
   const cleanupTimer = setTimeout(() => {
-    clearPendingAuth(runtime, pendingAuth, oauthState).catch((error: unknown) => {
-      writeTerminalError(`MCP Auth: Timed-out flow cleanup failed: ${formatTerminalError(error)}`);
-    });
+    clearPendingAuth(runtime, pendingAuth, oauthState, OAUTH_CALLBACK_TIMEOUT_MESSAGE).catch(
+      (error: unknown) => {
+        writeTerminalError(
+          `MCP Auth: Timed-out flow cleanup failed: ${formatTerminalError(error)}`,
+        );
+      },
+    );
   }, MANUAL_AUTH_TIMEOUT_MS);
   cleanupTimer.unref();
   state.pendingAuths.set(key, { ...pendingAuth, callbackState: oauthState, cleanupTimer });

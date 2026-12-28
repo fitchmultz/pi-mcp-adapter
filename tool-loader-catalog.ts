@@ -1,6 +1,11 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { createDirectToolExecutor, directToolSelection } from "./direct-tools.ts";
+import {
+  createDirectToolExecutor,
+  directToolSelection,
+  resolveDirectToolExposure,
+  type DirectToolExposure,
+} from "./direct-tools.ts";
 import {
   isServerCacheUsable,
   isServerCacheValid,
@@ -16,13 +21,12 @@ import {
   disambiguateToolName,
   isServerDisabled,
   type DirectToolSpec,
-  type McpAdapterOptions,
   type McpConfig,
   type ServerEntry,
   type ToolMetadata,
 } from "./types.ts";
+import type { McpAdapterOptions } from "./host-types.ts";
 import { isMcpToolDemoted } from "./mcp-tool-demotion.ts";
-import { resolveToolExposure } from "./tool-names.ts";
 import { normalizeDirectToolInputSchema } from "./utils.ts";
 import { mcpCodemodeSummary } from "./mcp-servers-prompt.ts";
 
@@ -41,6 +45,7 @@ export type CatalogTool = {
 export type LoaderDependencies = {
   getState: () => McpExtensionState | null;
   getInitPromise: () => Promise<McpExtensionState> | null;
+  getFailureMessage?: (() => string | null) | undefined;
   beforeExecute?: McpAdapterOptions["beforeExecute"];
   syncWorkingDirectory?: McpAdapterHost["syncWorkingDirectory"] | undefined;
   /** Whether the current branch's recorded tool loadout ends with this tool removed. */
@@ -80,26 +85,6 @@ function serverMetadata(
   return { tools: live, allowPins };
 }
 
-function resolveCatalogToolExposure(
-  originalName: string,
-  selection: true | string[] | false,
-  definition: ServerEntry,
-  envActive: boolean,
-): "pinned" | UnpinnedToolExposure {
-  const configured = envActive
-    ? undefined
-    : resolveToolExposure(originalName, definition.toolExposure);
-  if (configured === "direct") {
-    return "pinned";
-  }
-  if (configured === "codemode" || configured === "deferred") {
-    return configured;
-  }
-  const pinned =
-    selection === true || (Array.isArray(selection) && selection.includes(originalName));
-  return pinned ? "pinned" : "deferred";
-}
-
 function trimmedDescription(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed !== undefined && trimmed !== "" ? trimmed : undefined;
@@ -121,12 +106,15 @@ function collectServerCatalog(input: {
     if (tool.resourceUri !== undefined && tool.resourceUri !== "") {
       continue;
     }
-    let exposure: CatalogTool["exposure"] = resolveCatalogToolExposure(
+    let exposure: DirectToolExposure | "pending" = resolveDirectToolExposure(
       tool.originalName,
       selection,
       definition,
       envActive,
     );
+    if (exposure === "hidden") {
+      continue;
+    }
     const demoted = isMcpToolDemoted(tool, envActive ? undefined : definition);
     if (demoted) {
       exposure = "codemode";
@@ -255,6 +243,7 @@ export function hiddenCatalogDefinition(
       {
         beforeExecute: dependencies.beforeExecute,
         syncWorkingDirectory: dependencies.syncWorkingDirectory,
+        getFailureMessage: dependencies.getFailureMessage,
       },
     ),
     renderCall: createMcpDirectToolCallRenderer(name),
@@ -292,6 +281,7 @@ export function catalogDefinition(
     execute: createDirectToolExecutor(dependencies.getState, dependencies.getInitPromise, spec, {
       beforeExecute: dependencies.beforeExecute,
       syncWorkingDirectory: dependencies.syncWorkingDirectory,
+      getFailureMessage: dependencies.getFailureMessage,
     }),
     renderCall: createMcpDirectToolCallRenderer(spec.prefixedName),
     renderResult: renderMcpToolResult,

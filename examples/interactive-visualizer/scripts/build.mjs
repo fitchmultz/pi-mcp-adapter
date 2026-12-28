@@ -50,7 +50,7 @@ async function bundleServer() {
     format: "esm",
     platform: "node",
     outfile: path.join(distDir, "server.js"),
-    target: ["node24"],
+    target: ["node26"],
     banner: {
       js: "#!/usr/bin/env node",
     },

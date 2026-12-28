@@ -5,9 +5,9 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
 import { configPathExists } from "./config-paths.ts";
-import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import stripJsonComments from "strip-json-comments";
+import { expandHomePath } from "./agent-dir.ts";
 import type { McpConfig, ServerEntry } from "./config-types.ts";
 import { isConfigObject, isStringArray, isStringRecord } from "./config-validation.ts";
 import {
@@ -25,6 +25,7 @@ import {
   type NativeServerPolicy,
 } from "./config-native-pi-exposure.ts";
 import { writeTerminalWarn } from "./logger.ts";
+import { NATIVE_OVERRIDE_KEYS } from "./roam/native-config.ts";
 
 export interface LoadedNativePiConfig {
   readonly config: McpConfig;
@@ -39,17 +40,7 @@ type NativeBaseFields = {
   >;
 };
 
-const NATIVE_OVERRIDE_KEYS = new Set(["enabled", "exposure", "toolExposure"]);
 const ENV_REF_PREFIX = /^(?:\$\{\w+\}|\$env:\w+|\{env:\w+\})/;
-
-function expandHomePath(value: string): string {
-  if (value === "~") {
-    return homedir();
-  }
-  return value.startsWith("~/") || value.startsWith("~\\")
-    ? join(homedir(), value.slice(2))
-    : value;
-}
 
 export function resolveNativeCwd(value: string, projectCwd: string): string {
   const expanded = expandHomePath(value);
@@ -150,11 +141,8 @@ function isValidHttpUrl(value: string): boolean {
   return protocol === "http:" || protocol === "https:";
 }
 
-function resolveDisabledOverride(
-  enabled: boolean | undefined,
-  hiddenDisabled: boolean,
-): Partial<ServerEntry> {
-  if (enabled === false || hiddenDisabled) {
+function resolveDisabledOverride(enabled: boolean | undefined): Partial<ServerEntry> {
+  if (enabled === false) {
     return { disabled: true };
   }
   return enabled === true ? { disabled: false } : {};
@@ -189,7 +177,6 @@ function mapOverrideEntry(
     base,
     existing: options.existingServers?.[ctx.serverName],
     nativePolicy: options.nativePolicies?.get(ctx.serverName),
-    ctx,
     resolveDisabled: resolveDisabledOverride,
   });
 }
@@ -313,7 +300,10 @@ function validateDefinitionTypeAndAuth(
     return warnNativeEntryFalse(ctx, "unsupported transport type");
   }
   if (auth !== undefined) {
-    return warnNativeEntryFalse(ctx, "project native Pi auth is not supported");
+    return warnNativeEntryFalse(
+      ctx,
+      'provider-token auth ("auth.provider") is not supported by Fitch MCP Adapter; use OAuth or headers instead',
+    );
   }
   return true;
 }
@@ -359,7 +349,7 @@ function mapDefinitionEntry(
   if (protocolVersion === null) {
     return null;
   }
-  const mappedExposure = mapNativeExposureFields(base, ctx);
+  const mappedExposure = mapNativeExposureFields(base);
   return {
     entry: {
       ...transport,
@@ -367,7 +357,7 @@ function mapDefinitionEntry(
       ...(base.timeout !== undefined ? { requestTimeoutMs: Math.round(base.timeout * 1000) } : {}),
       ...(protocolVersion !== undefined ? { protocolVersion } : {}),
       ...mappedExposure,
-      ...resolveDisabledOverride(base.enabled, mappedExposure.disabled === true),
+      ...resolveDisabledOverride(base.enabled),
     },
     policy: pickNativeServerPolicy(base),
   };

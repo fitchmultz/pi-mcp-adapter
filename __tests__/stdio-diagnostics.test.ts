@@ -26,4 +26,26 @@ describe("mcp-remote callback port detection", () => {
       ]),
     ).toBe(8787);
   });
+
+  it.each([
+    ["--header-command", "print-headers.sh"],
+    ["--instructions-file", "instructions.txt"],
+  ])("finds the port after mcp-remote %s before the URL", (flag, value) => {
+    expect(
+      extractStdioCallbackPort("npx", [
+        "-y",
+        "--package",
+        "mcp-remote",
+        "--",
+        "mcp-remote",
+        flag,
+        value,
+        "https://server/mcp",
+        "8787",
+      ]),
+    ).toBe(8787);
+    expect(
+      extractStdioCallbackPort("mcp-remote", [flag, value, "https://server/mcp", "8787"]),
+    ).toBe(8787);
+  });
 });

@@ -12,19 +12,19 @@ const chartTypeSchema = z.enum([
   "polarArea",
 ]);
 
+const chartDatasetSchema = z.looseObject({
+  label: z.string().optional(),
+  // Chart.js accepts arrays of points/numbers or plain-object label/value maps.
+  data: z.union([z.array(z.unknown()), z.record(z.string(), z.unknown())]),
+  // One color or per-element colors; null or "" leaves the dataset on Chart.js defaults.
+  color: z.union([z.string(), z.array(z.string())]).nullish(),
+});
+
 const chartSpecSchema = z.object({
   type: chartTypeSchema,
   title: z.string().optional(),
   labels: z.array(z.string()),
-  datasets: z.array(
-    z.object({
-      label: z.string().optional(),
-      // Chart.js owns the data-point formats for each controller.
-      data: z.unknown().optional(),
-      // One color or per-element colors; null or "" leaves the dataset on Chart.js defaults.
-      color: z.union([z.string(), z.array(z.string())]).nullish(),
-    }),
-  ),
+  datasets: z.array(chartDatasetSchema),
 });
 export type ChartSpec = z.infer<typeof chartSpecSchema>;
 
@@ -48,6 +48,18 @@ export function extractContent(data: Record<string, unknown>): Visualization | u
   return parsedChart.success ? { type: "chart", chart: parsedChart.data } : undefined;
 }
 
+export function parseChartSpecInput(args: Record<string, unknown>): ChartSpec {
+  const labels =
+    typeof args.labels === "string"
+      ? args.labels.split(",").map((label) => label.trim())
+      : args.labels;
+  const datasets: unknown =
+    typeof args.datasets === "string"
+      ? JSON.parse(args.datasets.length === 0 ? "[]" : args.datasets)
+      : args.datasets;
+  return chartSpecSchema.parse({ ...args, labels, datasets });
+}
+
 export function parseChartInput(args: Record<string, unknown>): ChartSpec | undefined {
   if (
     typeof args.type !== "string" ||
@@ -59,13 +71,5 @@ export function parseChartInput(args: Record<string, unknown>): ChartSpec | unde
   ) {
     return undefined;
   }
-  const labels =
-    typeof args.labels === "string"
-      ? args.labels.split(",").map((label) => label.trim())
-      : args.labels;
-  const datasets: unknown =
-    typeof args.datasets === "string"
-      ? JSON.parse(args.datasets.length === 0 ? "[]" : args.datasets)
-      : args.datasets;
-  return chartSpecSchema.parse({ ...args, labels, datasets });
+  return parseChartSpecInput(args);
 }

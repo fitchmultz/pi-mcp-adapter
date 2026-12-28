@@ -256,10 +256,24 @@ function formatContext(context?: LogContext): string {
   const parts: string[] = [];
   for (const [key, value] of Object.entries(context)) {
     if (value !== undefined && value !== null) {
-      parts.push(`${key}=${typeof value === "string" ? value : JSON.stringify(value)}`);
+      parts.push(`${key}=${formatContextValue(value)}`);
     }
   }
   return parts.length > 0 ? `(${parts.join(", ")})` : "";
+}
+
+function formatContextValue(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  try {
+    const serialized: unknown = JSON.stringify(value, (_key, nested: unknown) =>
+      nested instanceof Error ? { name: nested.name, message: nested.message } : nested,
+    );
+    return typeof serialized === "string" ? serialized : String(value);
+  } catch {
+    return String(value);
+  }
 }
 
 // Singleton instance

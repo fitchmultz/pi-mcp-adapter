@@ -2,7 +2,8 @@
  * Conformance client driver.
  *
  * Spawned by `@modelcontextprotocol/conformance` once per scenario (via
- * conformance/driver.sh, which selects an isolated process-local auth store):
+ * conformance/driver.sh). The driver selects an isolated process-local auth
+ * store itself so direct invocation is also isolated:
  *
  *   MCP_CONFORMANCE_SCENARIO=<scenario> node conformance/driver.ts <server-url>
  *
@@ -32,6 +33,9 @@ import {
   startAuth,
 } from "../mcp-auth-flow.ts";
 import type { ServerEntry } from "../types.ts";
+
+// Isolate OAuth storage for every invocation, including direct runs without driver.sh.
+process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = "memory";
 
 const scenario = process.env.MCP_CONFORMANCE_SCENARIO ?? "";
 const serverUrl = process.argv[2] ?? "";
@@ -99,7 +103,11 @@ if (!SUPPORTED_SCENARIOS.has(scenario)) {
 const scriptedUi = {
   select: async (_title: string, options: string[]) => {
     for (const preferred of ["Use default", "Submit", "Continue"]) {
-      const match = options.find((option) => option === preferred);
+      const match = options.find(
+        (option) =>
+          option === preferred ||
+          (preferred === "Use default" && option.startsWith("Use default (")),
+      );
       if (match !== undefined && match !== "") {
         return match;
       }
@@ -227,6 +235,7 @@ async function runAuthRoundTrip(): Promise<void> {
 }
 
 async function connectWithAuth() {
+  let lastConnectError: unknown;
   for (let attempt = 0; attempt <= MAX_AUTH_ROUND_TRIPS; attempt++) {
     try {
       const connection = await manager.connect(SERVER_NAME, definition);
@@ -238,6 +247,7 @@ async function connectWithAuth() {
         throw new Error(`Unexpected connection status: ${connection.status}`);
       }
     } catch (error) {
+      lastConnectError = error;
       // The HTTP transport probe throws UnauthorizedError out of connect()
       // when the server requires OAuth; the host treats this as needs-auth.
       debugLog(
@@ -255,9 +265,32 @@ async function connectWithAuth() {
       break;
     }
     await manager.close(SERVER_NAME);
-    await runAuthRoundTrip();
+    try {
+      await runAuthRoundTrip();
+    } catch (authError) {
+      if (lastConnectError === undefined) {
+        throw authError;
+      }
+      throw authFallbackFailure(authError, lastConnectError);
+    }
   }
-  throw new Error(`Gave up after ${MAX_AUTH_ROUND_TRIPS} OAuth round-trips`);
+  throw new Error(
+    lastConnectError === undefined
+      ? `Gave up after ${MAX_AUTH_ROUND_TRIPS} OAuth round-trips`
+      : `Gave up after ${MAX_AUTH_ROUND_TRIPS} OAuth round-trips (last connection error: ${errorMessage(lastConnectError)})`,
+    ...(lastConnectError === undefined ? [] : [{ cause: lastConnectError }]),
+  );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function authFallbackFailure(authError: unknown, connectError: unknown): Error {
+  return new Error(
+    `OAuth fallback failed after connection error (${errorMessage(connectError)}): ${errorMessage(authError)}`,
+    { cause: connectError },
+  );
 }
 
 function isAuthFailure(error: unknown): boolean {

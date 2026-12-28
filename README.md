@@ -6,7 +6,7 @@ Connect [Pi](https://github.com/earendil-works/pi) to browsers, databases and AP
 
 ## Install and start
 
-Use Pi 1.9.0+ and Node.js 26.13.1+. Install one adapter per Pi host and restart any open sessions.
+Use Pi 1.9.0+ and Node.js 26.13.1+ (Node 24 is unguaranteed, best-effort at best). Install one adapter per Pi host and restart any open sessions.
 
 ```bash
 pi install npm:@fitchmultz/pi-mcp-adapter
@@ -45,7 +45,7 @@ Servers can also share files, prompts, skills and interactive apps. Run `/mcp pr
 
 Supports Official Pi and Fitch Pi across base `pi-coding-agent`, `@earendil-works/pi-durable` (`@fitchmultz/pi-mcp-adapter/durable`), and `@earendil-works/pi-roam` (bundled `roam/` Chord plugin `fitchmultz.mcpadapter`). Tested on macOS, Linux and Android/Termux. Windows support is best-effort. On Android, prefer the npm package; [source builds](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/docs/development.md#androidtermux-source-builds) need a native compiler.
 
-OAuth requires an unlocked OS credential store. On Android/Termux, [set up Termux:API](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/OAUTH.md#android--termux) to save logins with Android Keystore. No MCP configuration changes are needed. Unauthenticated, header-token and stdio servers work without Keystore.
+OAuth requires an available OS credential store; see [Token Storage](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/OAUTH.md#token-storage) for Linux Secret Service persistence versus keyutils fallback. On Android/Termux, [set up Termux:API](https://github.com/fitchmultz/pi-mcp-adapter/blob/main/OAUTH.md#android--termux) to save logins with Android Keystore. No MCP configuration changes are needed. Unauthenticated, header-token and stdio servers work without Keystore.
 
 Large text results and app histories can include private data. Remove saved files when you no longer need them. If Pi can't save an app's history, retrieve pending messages before reloading or exiting.
 

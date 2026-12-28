@@ -1,6 +1,12 @@
 import type { McpOutputGuardDetails } from "./mcp-output-contracts.ts";
-import type { ContentBlock } from "./types.ts";
+import type { ContentBlock } from "./host-types.ts";
 import { StringDecoder } from "node:string_decoder";
+import {
+  decodeUtf8Base64,
+  isImageMimeType,
+  isUtf8TextMimeType,
+  normalizeMimeType,
+} from "./mcp-output-media.ts";
 
 type TruncatedArtifactTarget =
   | { kind: "retained"; ref?: string; error?: string }
@@ -58,17 +64,40 @@ function targetDetails(
   };
 }
 
-export function sanitizeContent(content: ContentBlock[]): ContentBlock[] {
-  return content.map((block) => {
+export function sanitizeContent(content: ContentBlock[]): {
+  content: ContentBlock[];
+  hasImagePlaceholder: boolean;
+} {
+  let hasImagePlaceholder = false;
+  const sanitized = content.map((block): ContentBlock => {
     if (block.type !== "image") {
       return block;
     }
-    const mimeType =
-      typeof block.mimeType === "string" && block.mimeType.trim() !== ""
-        ? block.mimeType.trim().slice(0, 100)
-        : "image/png";
-    return { ...block, mimeType };
+    const mimeType = normalizeMimeType(block.mimeType) ?? "image/png";
+    const data = typeof block.data === "string" ? block.data.trim() : "";
+    if (data === "") {
+      hasImagePlaceholder = true;
+      return {
+        type: "text",
+        text: `[Image not rendered: empty image data (${mimeType})]`,
+      };
+    }
+    if (isImageMimeType(mimeType)) {
+      return { ...block, mimeType };
+    }
+    if (isUtf8TextMimeType(block.mimeType)) {
+      const text = decodeUtf8Base64(block.data);
+      if (text !== undefined) {
+        return { type: "text", text };
+      }
+    }
+    hasImagePlaceholder = true;
+    return {
+      type: "text",
+      text: `[Image not rendered: ${mimeType}]`,
+    };
   });
+  return { content: sanitized, hasImagePlaceholder };
 }
 
 function reserveBudget(

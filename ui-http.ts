@@ -5,6 +5,12 @@ import { isUiJsonObject } from "./ui-json.ts";
 
 const MAX_BODY_SIZE = 2 * 1024 * 1024;
 
+class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super("Request body too large");
+  }
+}
+
 export function sendJson<T>(res: ServerResponse, status: number, payload: UiProxyResult<T>): void {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
@@ -58,7 +64,8 @@ export async function parseBody(
     }
     return { token: body.token, params: body.params ?? {} };
   } catch (error) {
-    sendJson(res, 400, {
+    const tooLarge = error instanceof RequestBodyTooLargeError;
+    sendJson(res, tooLarge ? 413 : 400, {
       ok: false,
       error: error instanceof Error ? error.message : "Invalid body",
     });
@@ -67,19 +74,26 @@ export async function parseBody(
 }
 
 async function readBody(req: IncomingMessage): Promise<unknown> {
-  let size = 0;
-  const chunks: Buffer[] = [];
+  const body: { size: number; chunks: Buffer[]; tooLarge: boolean } = {
+    size: 0,
+    chunks: [],
+    tooLarge: false,
+  };
   function onData(chunk: unknown): void {
+    if (body.tooLarge) {
+      return;
+    }
     if (!Buffer.isBuffer(chunk)) {
       req.destroy(new Error("Invalid request body chunk"));
       return;
     }
-    size += chunk.length;
-    if (size > MAX_BODY_SIZE) {
-      req.destroy(new Error("Request body too large"));
+    body.size += chunk.length;
+    if (body.size > MAX_BODY_SIZE) {
+      body.tooLarge = true;
+      body.chunks.length = 0;
       return;
     }
-    chunks.push(chunk);
+    body.chunks.push(chunk);
   }
 
   req.on("data", onData);
@@ -88,9 +102,12 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   } finally {
     req.off("data", onData);
   }
+  if (body.tooLarge) {
+    throw new RequestBodyTooLargeError();
+  }
   if (!req.complete) {
     throw new Error("Incomplete request body");
   }
-  const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
-  return body;
+  const parsed: unknown = JSON.parse(Buffer.concat(body.chunks).toString("utf-8"));
+  return parsed;
 }

@@ -16,6 +16,13 @@ describe("toolErrorOverride", () => {
     expect(toolErrorOverride({ ok: true })).toBeUndefined(); // no error breadcrumb at all
   });
 
+  it.each(["init_timeout", "init_failed", "not_initialized"])(
+    "does not classify initialization code %s; producers set isError directly",
+    (code) => {
+      expect(toolErrorOverride({ error: code })).toBeUndefined();
+    },
+  );
+
   it.each([undefined, null, "tool_error", { error: 123 }])(
     "ignores malformed details: %j",
     (details) => {

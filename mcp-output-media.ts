@@ -110,7 +110,11 @@ export function normalizeMimeType(mimeType: unknown): string | undefined {
     return undefined;
   }
   const base = mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  return base === "" ? undefined : base.slice(0, 100);
+  if (base === "") {
+    return undefined;
+  }
+  const canonical = base === "image/jpg" ? "image/jpeg" : base;
+  return canonical.slice(0, 100);
 }
 
 export function isImageMimeType(mimeType: unknown): boolean {

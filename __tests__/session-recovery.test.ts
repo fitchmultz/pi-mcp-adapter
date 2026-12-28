@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -15,6 +15,7 @@ import {
 } from "../session-recovery.ts";
 import { McpServerManager, type ServerConnection } from "../server-manager.ts";
 import type { McpConfig } from "../types.ts";
+import { createTestState } from "./test-state.ts";
 
 type RecoveryCall = (connection: ServerConnection) => Promise<string>;
 
@@ -126,9 +127,13 @@ describe("withSessionRecovery", () => {
     reconnect: McpServerManager["reconnect"];
   }) {
     const manager = new McpServerManager();
-    vi.spyOn(manager, "getConnection").mockImplementation(overrides.getConnection);
-    const reconnect = vi.spyOn(manager, "reconnect").mockImplementation(overrides.reconnect);
-    return { manager, reconnect };
+    const current = vi.spyOn(manager, "getConnection").mockImplementation(overrides.getConnection);
+    const reconnect = vi.spyOn(manager, "reconnect").mockImplementation(async (...args) => {
+      const fresh = await overrides.reconnect(...args);
+      current.mockReturnValue(fresh);
+      return fresh;
+    });
+    return { manager, reconnect, current };
   }
 
   const config: McpConfig = {
@@ -241,11 +246,14 @@ describe("withSessionRecovery", () => {
     const stale = makeConnection("session-1");
     const needsAuth: ServerConnection = { ...makeConnection("session-2"), status: "needs-auth" };
     const authed = makeConnection("session-3");
-    const { manager } = makeManager({
+    const { manager, current } = makeManager({
       getConnection: () => stale,
       reconnect: async () => needsAuth,
     });
-    const onNeedsAuth = vi.fn<() => Promise<ServerConnection>>(async () => authed);
+    const onNeedsAuth = vi.fn<() => Promise<ServerConnection>>(async () => {
+      current.mockReturnValue(authed);
+      return authed;
+    });
 
     const fn = vi.fn<RecoveryCall>(async (conn) => {
       if (conn === stale) {
@@ -261,6 +269,33 @@ describe("withSessionRecovery", () => {
     expect(result).toBe("ok");
     expect(onNeedsAuth).toHaveBeenCalledWith("demo", undefined);
     expect(fn).toHaveBeenNthCalledWith(2, authed);
+  });
+
+  it("uses a concurrent live replacement when authorization returns a superseded connection", async () => {
+    const stale = makeConnection("session-1");
+    const authed = makeConnection("session-2");
+    const replacement = makeConnection("session-3");
+    replacement.tools.push({ name: "winner", inputSchema: { type: "object" } });
+    const { manager, current } = makeManager({
+      getConnection: () => stale,
+      reconnect: async () => ({ ...makeConnection(), status: "needs-auth" }),
+    });
+    const state = createTestState({ manager, config });
+    onTestFinished(async () => state.owner.stop());
+    const onNeedsAuth = async () => {
+      current.mockReturnValue(replacement);
+      return authed;
+    };
+    const fn = vi
+      .fn<RecoveryCall>()
+      .mockRejectedValueOnce(new ProtocolError(-32000, "Server not initialized"))
+      .mockResolvedValueOnce("recovered");
+    await expect(
+      withSessionRecovery({ manager, state, config, onNeedsAuth }, "demo", fn),
+    ).resolves.toBe("recovered");
+    expect(fn).toHaveBeenCalledTimes(2);
+    expect(fn).toHaveBeenNthCalledWith(2, replacement);
+    expect(state.toolMetadata.get("demo")?.[0]?.originalName).toBe("winner");
   });
 
   it("reports auth required when reconnect cannot produce a connected session", async () => {

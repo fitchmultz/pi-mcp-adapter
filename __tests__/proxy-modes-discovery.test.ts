@@ -11,7 +11,7 @@ import {
   executeSearch,
   executeStatus,
 } from "../proxy-modes.ts";
-import { clearFailure, recordFailure } from "../init.ts";
+import { clearFailure, recordFailure } from "../init-status.ts";
 import type { McpExtensionState } from "../state.ts";
 
 function createState(): McpExtensionState {
@@ -407,6 +407,28 @@ describe("proxy discovery", () => {
 
     expect(connect).toHaveBeenCalledOnce();
     expect(connect.mock.calls[0]?.[0]).toBe("github");
+  });
+
+  it("reports equal-prefix ambiguity without fabricated candidates or connection attempts", async () => {
+    const state = createState();
+    state.config.mcpServers = {
+      "github-enterprise": { command: "enterprise" },
+      github_enterprise: { command: "github" },
+    };
+    state.toolMetadata.clear();
+    const connect = vi.spyOn(state.manager, "connect");
+
+    const result = await executeCall(state, { toolName: "github_enterprise_search" });
+
+    expect(connect).not.toHaveBeenCalled();
+    expect(result.details).toEqual({
+      mode: "call",
+      error: "ambiguous_tool",
+      requestedTool: "github_enterprise_search",
+    });
+    expect(firstText(result)).toBe(
+      'Tool "github_enterprise_search" is ambiguous. Specify its exact server and tool name; no call was dispatched.',
+    );
   });
 
   it("does not connect a shorter overlapping prefix after a cached miss", async () => {

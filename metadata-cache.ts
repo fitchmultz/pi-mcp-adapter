@@ -1,7 +1,10 @@
 // metadata-cache.ts - Persistent MCP metadata cache
 import {
   closeSync,
+  fchmodSync,
   fstatSync,
+  chmodSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -11,8 +14,8 @@ import {
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
-import { mkdir, open, readFile, stat, unlink } from "node:fs/promises";
-import { dirname, isAbsolute } from "node:path";
+import { chmod, lstat, mkdir, open, readFile, stat, unlink } from "node:fs/promises";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { hasCwdSafeSshArgs, isSshBinary } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
 import { getMetadataCachePath } from "./agent-dir.ts";
@@ -51,6 +54,7 @@ import {
 import { freezeMetadata } from "./metadata-freeze.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import {
+  getMissingEnvVars,
   interpolateEnvRecord,
   interpolateSecretExpression,
   resolveBearerToken,
@@ -71,8 +75,12 @@ const serializedEntries = new WeakMap<object, string>();
 const validatedFrozenEntries = new WeakSet<object>();
 const toolProjections = new WeakMap<ServerCacheEntry, { key: string; metadata: ToolMetadata[] }>();
 
+function cacheFileIdentity(statInfo: BigIntStats): string {
+  return `${statInfo.dev}:${statInfo.ino}:${statInfo.size}:${statInfo.mtimeNs}`;
+}
+
 function cacheRevision(statInfo: BigIntStats): string {
-  return `${statInfo.dev}:${statInfo.ino}:${statInfo.size}:${statInfo.mtimeNs}:${statInfo.ctimeNs}`;
+  return `${cacheFileIdentity(statInfo)}:${statInfo.ctimeNs}`;
 }
 
 function isFrozenCacheEntry(entry: unknown): entry is ServerCacheEntry {
@@ -344,6 +352,70 @@ export interface SaveMetadataCacheAsyncOptions extends Partial<AsyncStorageLockO
   readonly onSave?: (revisions: MetadataCacheSaveRevisions) => void;
 }
 
+function revisionAfterChmod(path: string, before: BigIntStats, after: BigIntStats): string {
+  const revision = cacheRevision(after);
+  // chmod advances ctime. Carry a matching snapshot across our own permission
+  // repair under the writer lock, never across a replacement or content change.
+  if (
+    snapshot?.path === path &&
+    snapshot.revision === cacheRevision(before) &&
+    cacheFileIdentity(before) === cacheFileIdentity(after)
+  ) {
+    snapshot.revision = revision;
+  }
+  return revision;
+}
+
+function privateCacheRevisionSync(cachePath: string): string {
+  const stats = statSync(cachePath, { bigint: true });
+  if (!stats.isFile() || (stats.mode & 0o777n) === 0o600n) {
+    return cacheRevision(stats);
+  }
+  try {
+    chmodSync(cachePath, 0o600);
+  } catch {
+    // Still merge existing entries when only an atomic replacement can set the mode.
+    return cacheRevision(statSync(cachePath, { bigint: true }));
+  }
+  return revisionAfterChmod(cachePath, stats, statSync(cachePath, { bigint: true }));
+}
+
+async function privateCacheRevisionAsync(cachePath: string): Promise<string> {
+  const stats = await stat(cachePath, { bigint: true });
+  if (!stats.isFile() || (stats.mode & 0o777n) === 0o600n) {
+    return cacheRevision(stats);
+  }
+  try {
+    await chmod(cachePath, 0o600);
+  } catch {
+    // Still merge existing entries when only an atomic replacement can set the mode.
+    return cacheRevision(await stat(cachePath, { bigint: true }));
+  }
+  return revisionAfterChmod(cachePath, stats, await stat(cachePath, { bigint: true }));
+}
+
+function enforcePrivateDirectorySync(cacheDir: string): void {
+  try {
+    const stats = lstatSync(cacheDir);
+    if (stats.isDirectory() && (stats.mode & 0o777) !== 0o700) {
+      chmodSync(cacheDir, 0o700);
+    }
+  } catch {
+    // Missing or non-local directories are left as created by the write path.
+  }
+}
+
+async function enforcePrivateDirectoryAsync(cacheDir: string): Promise<void> {
+  try {
+    const stats = await lstat(cacheDir);
+    if (stats.isDirectory() && (stats.mode & 0o777) !== 0o700) {
+      await chmod(cacheDir, 0o700);
+    }
+  } catch {
+    // Missing or non-local directories are left as created by the write path.
+  }
+}
+
 export function saveMetadataCache(
   cache: MetadataCache,
   enabled = true,
@@ -355,7 +427,9 @@ export function saveMetadataCache(
     return "disabled";
   }
   const cachePath = getMetadataCachePath(agentDir);
-  mkdirSync(dirname(cachePath), { recursive: true });
+  const cacheDir = dirname(cachePath);
+  mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+  enforcePrivateDirectorySync(cacheDir);
 
   try {
     let revisions: MetadataCacheSaveRevisions | undefined;
@@ -396,7 +470,9 @@ export async function saveMetadataCacheAsync(
     return "disabled";
   }
   const cachePath = getMetadataCachePath(options?.agentDir);
-  await mkdir(dirname(cachePath), { recursive: true });
+  const cacheDir = dirname(cachePath);
+  await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+  await enforcePrivateDirectoryAsync(cacheDir);
   const lockOptions: AsyncStorageLockOptions = { ...DEFAULT_ASYNC_CACHE_LOCK, ...options };
 
   try {
@@ -473,9 +549,10 @@ function matchesFreshEntry(existing: unknown, incoming: ServerCacheEntry, now: n
 
 function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
-  const fd = openSync(tmpPath, "w");
+  const fd = openSync(tmpPath, "w", 0o600);
   try {
     try {
+      fchmodSync(fd, 0o600);
       writeFileSync(fd, plan.serialized, "utf-8");
       renameSync(tmpPath, cachePath);
     } catch (error) {
@@ -502,9 +579,10 @@ function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
 
 async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan): Promise<string> {
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
-  const handle = await open(tmpPath, "w");
+  const handle = await open(tmpPath, "w", 0o600);
   try {
     try {
+      await handle.chmod(0o600);
       await handle.writeFile(plan.serialized, "utf-8");
       renameSync(tmpPath, cachePath);
     } catch (error) {
@@ -556,7 +634,7 @@ export function bindServerWorkingDirectories(config: McpConfig, cwd: string): Mc
     if (
       typeof definition.command === "string" &&
       definition.command !== "" &&
-      definition.cwd === undefined
+      !isAbsolute(resolveConfigPath(definition.cwd) ?? "")
     ) {
       defaultStdioDirectories.set(definition, cwd);
     }
@@ -573,7 +651,6 @@ function serverHashIdentity(definition: ServerEntry) {
     args: definition.args,
     socket: resolveConfigPath(definition.socket),
     env: interpolateEnvRecord(definition.env),
-    cwd: resolveConfigPath(definition.cwd),
     url: resolveServerUrl(definition),
     headers: interpolateEnvRecord(definition.headers),
     auth: definition.auth,
@@ -624,6 +701,25 @@ function usesPortableStdioCache(definition: ServerEntry): boolean {
   );
 }
 
+function effectiveStdioCwd(
+  definition: ServerEntry,
+  defaultCwd: string | undefined,
+): string | undefined {
+  if (typeof definition.command !== "string" || definition.command === "") {
+    return resolveConfigPath(definition.cwd);
+  }
+  if (definition.cwd !== undefined && getMissingEnvVars(definition.cwd).length > 0) {
+    return definition.cwd;
+  }
+  const configured = resolveConfigPath(definition.cwd);
+  if (configured === undefined || configured === "") {
+    return defaultCwd;
+  }
+  return isAbsolute(configured) || defaultCwd === undefined
+    ? configured
+    : resolve(defaultCwd, configured);
+}
+
 function currentServerHash(
   identity: ReturnType<typeof serverHashIdentity>,
   definition: ServerEntry,
@@ -631,11 +727,7 @@ function currentServerHash(
 ): string {
   const currentIdentity = {
     ...identity,
-    cwd:
-      identity.cwd ??
-      (typeof definition.command === "string" && definition.command !== ""
-        ? defaultCwd
-        : undefined),
+    cwd: effectiveStdioCwd(definition, defaultCwd),
     protocolVersion: definition.protocolVersion,
   };
   return hashServerIdentity(currentIdentity);
@@ -796,7 +888,7 @@ function existingFromSnapshot(path: string, revision: string): ExistingCacheForS
 
 function readCacheForSave(path: string): ExistingCacheForSave | undefined {
   try {
-    const revision = cacheRevision(statSync(path, { bigint: true }));
+    const revision = privateCacheRevisionSync(path);
     const cached = existingFromSnapshot(path, revision);
     if (cached) {
       return cached;
@@ -810,7 +902,7 @@ function readCacheForSave(path: string): ExistingCacheForSave | undefined {
 
 async function readCacheForSaveAsync(path: string): Promise<ExistingCacheForSave | undefined> {
   try {
-    const revision = cacheRevision(await stat(path, { bigint: true }));
+    const revision = await privateCacheRevisionAsync(path);
     const cached = existingFromSnapshot(path, revision);
     if (cached) {
       return cached;

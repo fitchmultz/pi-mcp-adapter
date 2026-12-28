@@ -17,7 +17,7 @@ import {
   executeSearch,
   executeStatus,
 } from "../proxy-modes.ts";
-import { updateStatusBar } from "../init.ts";
+import { updateStatusBar } from "../init-status.ts";
 import { loadMcpConfig, writeProjectServerDisabledOverride } from "../config.ts";
 import { computeServerHash, type MetadataCache } from "../metadata-cache.ts";
 import { McpServerManager } from "../server-manager.ts";
@@ -135,7 +135,7 @@ describe("disabled MCP servers", () => {
     expect(result.details).toMatchObject({ error: "server_disabled", server: "disabled" });
     const content = result.content[0];
     assert(content?.type === "text");
-    expect(content.text).toContain("/reload");
+    expect(content.text).toContain("/mcp enable disabled");
     expect(connect).not.toHaveBeenCalled();
   });
 
@@ -251,6 +251,29 @@ describe("disabled MCP servers", () => {
     const lower = loadMcpConfig(overridePath, cwd).mcpServers.lower;
     assert(lower !== undefined);
     expect(lower.disabled).toBe(false);
+  });
+
+  it("leaves an already enabled override unchanged when the lower config is disabled", () => {
+    const cwd = mkdtempSync(join(host.directory, "pi-mcp-disabled-noop-"));
+    const overridePath = join(cwd, "factory.json");
+    writeFileSync(
+      overridePath,
+      JSON.stringify({ mcpServers: { lower: { command: "node", disabled: true } } }),
+    );
+    const filePath = join(cwd, ".pi", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(join(cwd, ".pi", "fitch-mcp-adapter"), { recursive: true });
+    const text = `{
+  "mcpServers": {
+    "lower": { "disabled": false, "directTools": true }
+  }
+}
+`;
+    writeFileSync(filePath, text);
+    expect(writeProjectServerDisabledOverride(overridePath, cwd, "lower", false)).toEqual({
+      path: filePath,
+      changed: false,
+    });
+    expect(readFileSync(filePath, "utf8")).toBe(text);
   });
 
   it("enables a server disabled by an import declared in the project override", () => {

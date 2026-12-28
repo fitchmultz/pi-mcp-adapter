@@ -7,7 +7,7 @@
       "type": "FunctionDeclaration",
       "name": "resolveServerUrl"
     },
-    "path": ["body", "body", 6, "block", "body", 0],
+    "path": ["body", "body", 5, "block", "body", 0],
     "nodeType": "ExpressionStatement",
     "operation": "new URL(resolved);",
     "guards": []

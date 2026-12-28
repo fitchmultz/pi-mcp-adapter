@@ -99,12 +99,7 @@ export interface AuthChallengeContext {
 }
 
 export interface SessionRecoveryDeps {
-  state?:
-    | Pick<
-        McpExtensionState,
-        "owner" | "config" | "configRevision" | "cwd" | "retiringServers" | "serverRevisions"
-      >
-    | undefined;
+  state?: McpExtensionState | undefined;
   manager: McpServerManager;
   config: McpConfig;
   signal?: AbortSignal;
@@ -166,6 +161,15 @@ class RecoveryAttempt<T> {
     }
   }
 
+  private currentConnection(): ServerConnection {
+    this.checkCurrent();
+    const connection = this.deps.manager.getConnection(this.serverName);
+    if (connection?.status !== "connected") {
+      throw new Error(`Server "${this.serverName}" is not connected`);
+    }
+    return connection;
+  }
+
   private bindingIsCurrent(): boolean {
     const { state, config } = this.deps;
     if (
@@ -183,7 +187,7 @@ class RecoveryAttempt<T> {
     );
   }
 
-  private async reconnect(stale: ServerConnection, error: Error): Promise<ServerConnection> {
+  private async reconnect(stale: ServerConnection, error: Error): Promise<void> {
     const definition = this.deps.config.mcpServers[this.serverName];
     if (!definition) {
       throw error;
@@ -214,7 +218,32 @@ class RecoveryAttempt<T> {
     if (fresh.status !== "connected") {
       throw error;
     }
-    return fresh;
+    await this.publishReplacedConnection(stale, fresh);
+  }
+
+  private async publishReplacedConnection(
+    stale: ServerConnection,
+    fresh: ServerConnection,
+  ): Promise<void> {
+    const { state } = this.deps;
+    if (!state || fresh === stale || fresh.status !== "connected") {
+      return;
+    }
+    const [{ applyConnectionMetadata, isConnectionMetadataApplied }, { updateStatusBar }] =
+      await Promise.all([import("./init-metadata.ts"), import("./init-status.ts")]);
+    // Another recovery can win while the host metadata modules are loading.
+    const live = this.currentConnection();
+    const definition = state.config.mcpServers[this.serverName];
+    if (!definition || isConnectionMetadataApplied(state, this.serverName, live)) {
+      return;
+    }
+    applyConnectionMetadata(state, {
+      serverName: this.serverName,
+      connection: live,
+      definition,
+      reason: "session-recovery",
+    });
+    updateStatusBar(state);
   }
 
   private isRecoverableAuth(
@@ -254,8 +283,8 @@ class RecoveryAttempt<T> {
    * The single re-dispatch a call may take after recovery. It never recovers again: a second
    * recoverable auth failure becomes an auth-required error instead of another retry.
    */
-  private async replay(fresh: ServerConnection): Promise<T> {
-    this.checkCurrent();
+  private async replay(): Promise<T> {
+    const fresh = this.currentConnection();
     try {
       return await this.dispatch(fresh);
     } catch (error) {
@@ -268,7 +297,8 @@ class RecoveryAttempt<T> {
   }
 
   private async reconnectAndReplay(connection: ServerConnection, error: Error): Promise<T> {
-    return this.replay(await this.reconnect(connection, error));
+    await this.reconnect(connection, error);
+    return this.replay();
   }
 
   private async activateProvider(
@@ -292,14 +322,16 @@ class RecoveryAttempt<T> {
     if (activated.status !== "connected") {
       return { kind: "challenge", challenge: { connection: activated, error } };
     }
+    await this.publishReplacedConnection(failed, activated);
+    const live = this.currentConnection();
     try {
-      return { kind: "result", value: await this.dispatch(activated) };
+      return { kind: "result", value: await this.dispatch(live) };
     } catch (providerError) {
       throwIfAborted(this.deps.signal);
-      if (!this.isRecoverableAuth(providerError, activated, true)) {
+      if (!this.isRecoverableAuth(providerError, live, true)) {
         throw providerError;
       }
-      return { kind: "challenge", challenge: { connection: activated, error: providerError } };
+      return { kind: "challenge", challenge: { connection: live, error: providerError } };
     }
   }
 
@@ -307,9 +339,11 @@ class RecoveryAttempt<T> {
     const definition = this.deps.config.mcpServers[this.serverName];
     const current = this.deps.manager.getConnection(this.serverName);
     if (current && current !== failed && failed.oauthProvider !== false) {
-      return current.status === "connected"
-        ? this.replay(current)
-        : this.reconnectAndReplay(current, error);
+      if (current.status !== "connected") {
+        return this.reconnectAndReplay(current, error);
+      }
+      await this.publishReplacedConnection(failed, current);
+      return this.replay();
     }
     const activation = await this.activateProvider(failed, error);
     if (activation.kind === "result") {
@@ -334,7 +368,8 @@ class RecoveryAttempt<T> {
     if (!fresh || fresh === challenge.connection || fresh.status !== "connected") {
       throw new SessionRecoveryAuthRequiredError(this.serverName);
     }
-    return this.replay(fresh);
+    await this.publishReplacedConnection(challenge.connection, fresh);
+    return this.replay();
   }
 
   async run(): Promise<T> {
@@ -348,12 +383,9 @@ class RecoveryAttempt<T> {
     }
     // Nothing dispatched yet: wait for replacement/auth begun during UI preparation.
     if (connection.status !== "connected") {
-      connection = await this.reconnect(
-        connection,
-        new Error(`Server "${this.serverName}" is not connected`),
-      );
+      await this.reconnect(connection, new Error(`Server "${this.serverName}" is not connected`));
+      connection = this.currentConnection();
     }
-    this.checkCurrent();
     const hadSessionId = hasSessionId(connection);
     try {
       return await this.dispatch(connection);
@@ -364,7 +396,7 @@ class RecoveryAttempt<T> {
         return this.recoverAuth(connection, error);
       }
       if (this.canRetryTransport(error, connection)) {
-        return this.replay(connection);
+        return this.replay();
       }
       if (!(error instanceof Error) || !isTerminatedSession(error, hadSessionId)) {
         throw error;
@@ -380,6 +412,7 @@ class RecoveryAttempt<T> {
     return (
       this.deps.retryOnTransportFailure === true &&
       this.deps.config.mcpServers[this.serverName]?.retryOnTransportFailure === true &&
+      this.deps.manager.getConnection(this.serverName) === connection &&
       connection.client.getProtocolEra() === "modern" &&
       isToolTransportFailure(error)
     );

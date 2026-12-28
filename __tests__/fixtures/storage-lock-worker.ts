@@ -60,10 +60,14 @@ if (kind === "import") {
   if (path === undefined) {
     throw new Error("Expected a config path");
   }
+  let paused = false;
   writeSharedServerEntry(path, "external", {
     get command() {
-      // The config has been read; hold the mutation until the parent finishes its attempt.
-      pause();
+      // Both the change comparison and the JSONC edit serialize this entry.
+      if (!paused) {
+        paused = true;
+        pause();
+      }
       return "external-command";
     },
   });

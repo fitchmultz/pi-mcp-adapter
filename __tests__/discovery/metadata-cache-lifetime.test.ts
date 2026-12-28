@@ -822,11 +822,13 @@ describe("metadata cache lifetime", () => {
       getMetadataCachePath(),
       JSON.stringify({ version: 2, servers: { matched, unmatched, unknown } }),
     );
+    fs.chmodSync(getMetadataCachePath(), 0o644);
 
     const first = loadMetadataCache(true, { mcpServers: { matched: definition } });
     assert.ok(first?.servers.matched);
     expect(Object.keys(first.servers)).toEqual(["matched"]);
     expect(saveMetadataCache(first)).toBe("saved");
+    expect(statSync(getMetadataCachePath()).mode & 0o777).toBe(0o600);
     expect(await saveMetadataCacheAsync(first)).toBe("saved");
     expect(loadMetadataCache(true, { mcpServers: { matched: definition } })).toBe(first);
 
@@ -852,7 +854,12 @@ describe("metadata cache lifetime", () => {
     }
 
     // After a projected load, saving an update must still preserve unmatched and unknown disk records.
-    loadMetadataCache(true, { mcpServers: { matched: definition } });
+    fs.chmodSync(getMetadataCachePath(), 0o644);
+    const projected = loadMetadataCache(true, { mcpServers: { matched: definition } });
+    assert.ok(projected);
+    expect(await saveMetadataCacheAsync(projected)).toBe("saved");
+    expect(statSync(getMetadataCachePath()).mode & 0o777).toBe(0o600);
+    expect(loadMetadataCache(true, { mcpServers: { matched: definition } })).toBe(projected);
     const updated = { ...matched, instructions: "updated-after-projected-load" };
     expect(saveMetadataCache({ version: 2, servers: { matched: updated } })).toBe("saved");
     const persisted: unknown = JSON.parse(readFileSync(getMetadataCachePath(), "utf8"));

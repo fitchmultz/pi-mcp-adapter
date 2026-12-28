@@ -68,7 +68,12 @@ export function isUiViewerDisabled(
   return preference === undefined && state.ui === undefined;
 }
 
-export async function openUiViewer(context: ViewerContext): Promise<UiSessionViewer> {
+export interface UiViewerOpenResult {
+  viewer: UiSessionViewer;
+  launchError?: string;
+}
+
+export async function openUiViewer(context: ViewerContext): Promise<UiViewerOpenResult> {
   const viewer = new UiViewer(context);
   return viewer.open();
 }
@@ -91,7 +96,7 @@ class UiViewer {
     });
   }
 
-  async open(): Promise<UiSessionViewer> {
+  async open(): Promise<UiViewerOpenResult> {
     this.assertActive();
     const remoteLikely = this.remoteByEnv || (await hasActiveRemoteLogin());
     this.assertActive();
@@ -102,8 +107,11 @@ class UiViewer {
     if (useGlimpse) {
       return this.openLocalWindow(remoteLikely);
     }
-    await this.browserWithHint(remoteLikely);
-    return "browser";
+    const launchError = await this.browserWithHint(remoteLikely);
+    return {
+      viewer: "browser",
+      ...(launchError !== null ? { launchError } : {}),
+    };
   }
 
   private useGlimpse(detected: boolean): boolean {
@@ -113,10 +121,12 @@ class UiViewer {
     );
   }
 
-  private async openLocalWindow(remoteLikely: boolean): Promise<UiSessionViewer> {
+  private async openLocalWindow(remoteLikely: boolean): Promise<UiViewerOpenResult> {
     const { request, handle, isActive } = this.context;
     try {
-      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;padding:0;width:100vw;height:100vh;overflow:hidden}iframe{width:100%;height:100%;border:none}</style></head><body><iframe src="${handle.url}"></iframe></body></html>`;
+      const viewerUrl = new URL(handle.url);
+      viewerUrl.searchParams.set("viewer", "glimpse");
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;padding:0;width:100vw;height:100vh;overflow:hidden}iframe{width:100%;height:100%;border:none}</style></head><body><iframe src="${viewerUrl.toString().replace(/&/g, "&amp;")}"></iframe></body></html>`;
       const glimpseWindow = await openGlimpseWindow(html, {
         title: `MCP · ${request.serverName} · ${request.toolName}`,
         width: 1000,
@@ -125,6 +135,11 @@ class UiViewer {
           if (isActive()) {
             handle.close("glimpse-closed");
           }
+        },
+        onError: (error) => {
+          this.log.debug("Glimpse window error", {
+            error: error instanceof Error ? error.message : String(error),
+          });
         },
       });
       if (!isActive() || this.context.signal.aborted || !this.context.state.owner.isActive()) {
@@ -135,22 +150,26 @@ class UiViewer {
       if (remoteLikely) {
         await this.emitRemoteHint(null, true);
       }
-      return "glimpse";
+      return { viewer: "glimpse" };
     } catch (error) {
       this.assertActive();
       this.log.debug("Glimpse unavailable, using browser", {
         error: error instanceof Error ? error.message : String(error),
       });
-      await this.browserWithHint(remoteLikely);
-      return "browser";
+      const launchError = await this.browserWithHint(remoteLikely);
+      return {
+        viewer: "browser",
+        ...(launchError !== null ? { launchError } : {}),
+      };
     }
   }
 
-  private async browserWithHint(remoteLikely: boolean): Promise<void> {
+  private async browserWithHint(remoteLikely: boolean): Promise<string | null> {
     const openError = await this.openBrowser();
     if (openError !== null || remoteLikely) {
       await this.emitRemoteHint(openError);
     }
+    return openError;
   }
 
   private async openBrowser(): Promise<string | null> {
@@ -182,21 +201,24 @@ class UiViewer {
 
   private async emitRemoteHint(openError: string | null, openedOnHost = false): Promise<void> {
     const { state, handle } = this.context;
-    if (!state.ui) {
-      return;
-    }
     const moshi = await probeMoshiGateway();
     this.assertActive();
-    state.ui.notify(
-      remoteAccessHint({
-        url: handle.url,
-        port: handle.port,
-        moshi,
-        openError,
-        openedOnHost,
-      }),
-      openError === null ? "info" : "warning",
-    );
+    const hint = remoteAccessHint({
+      url: handle.url,
+      port: handle.port,
+      moshi,
+      openError,
+      openedOnHost,
+    });
+    if (!state.ui) {
+      if (openError === null) {
+        this.log.info(hint);
+      } else {
+        this.log.warn(hint);
+      }
+      return;
+    }
+    state.ui.notify(hint, openError === null ? "info" : "warning");
   }
 }
 

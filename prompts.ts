@@ -7,7 +7,8 @@ import type {
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { GetPromptResult } from "@modelcontextprotocol/client";
 import type { McpExtensionState } from "./state.ts";
-import { isServerDisabled, type ContentBlock, type PromptMetadata } from "./types.ts";
+import type { ContentBlock } from "./host-types.ts";
+import { isServerDisabled, type PromptMetadata } from "./types.ts";
 import { buildCommandDescription } from "./prompt-catalog.ts";
 export { resolveCachedPrompts } from "./prompt-catalog.ts";
 import { logger, writeTerminalError } from "./logger.ts";
@@ -18,7 +19,7 @@ import { createPromptArgumentCompleter } from "./prompt-completions.ts";
 import { isAbortError, isSessionCancellation } from "./runtime-owner.ts";
 import { sanitizeTerminalText } from "./utils.ts";
 
-export { parsePromptArgs, resolvePromptArgs, type ResolvedPromptArgs } from "./prompt-args.ts";
+export { parsePromptArgs, resolvePromptArgs } from "./prompt-args.ts";
 export { formatPromptContent, formatPromptResult } from "./prompt-content.ts";
 
 export interface PromptInputContent {
@@ -157,7 +158,7 @@ function notifyEmptyPromptContent(ctx: ExtensionContext, metadata: PromptMetadat
 
 function notifyPromptError(ctx: ExtensionContext, message: string): void {
   if (ctx.hasUI) {
-    ctx.ui.notify(message, "error");
+    ctx.ui.notify(sanitizeTerminalText(message), "error");
     return;
   }
   writeTerminalError(sanitizeTerminalText(message));
@@ -246,7 +247,7 @@ async function fetchPrompt(
       recoverAuthConnection,
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = sanitizeTerminalText(error instanceof Error ? error.message : String(error));
     logger.debug(
       `MCP prompt "${metadata.originalName}" on ${metadata.serverName} failed: ${message}`,
     );

@@ -9,6 +9,13 @@ import { MAX_CONCURRENT_SERVER_CONNECTS } from "../../utils.ts";
 import { HostSession } from "../../host-session.ts";
 import { reconcileSessionState } from "../../host-reconcile.ts";
 import * as authStore from "../../mcp-auth.ts";
+import { startAuth } from "../../mcp-auth-flow.ts";
+import {
+  createOAuthRuntime,
+  hasPendingAuth,
+  shutdownOAuth,
+  type OAuthExternalCallbackRegistration,
+} from "../../mcp-oauth-runtime.ts";
 import * as proxyAuth from "../../proxy-auth.ts";
 import { clearTokens } from "../../mcp-auth.ts";
 import {
@@ -19,8 +26,10 @@ import {
 } from "../../metadata-cache.ts";
 import { executeCall } from "../../proxy-call.ts";
 import { catalogAuthHash, verifiedCatalogEntry } from "../../catalog-auth.ts";
+import { McpServerManager } from "../../server-manager.ts";
 import type { McpConfig, ServerCacheEntry, ServerDefinition } from "../../types.ts";
 import { createActivationFixture } from "../fixtures/strict-activation-boundaries.ts";
+import { createLifecycleHost } from "../fixtures/extension-lifecycle.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -259,6 +268,44 @@ it.each([1500.5, Number.MAX_VALUE])(
     expect(state.toolMetadata.get("first")?.[0]?.originalName).toBe("echo");
     expect(state.toolMetadata.get("second")?.[0]?.originalName).toBe("echo");
     expect(state.failureTracker.size).toBe(0);
+  },
+);
+
+it.each(["saved tools", "working directory change"])(
+  "waits for slow discovery before running the prompt: %s",
+  async (reason) => {
+    const fixture = await createActivationFixture();
+    cleanups.push(() => fixture.dispose());
+    const wire = await fixture.wire();
+    const host = await createLifecycleHost();
+    cleanups.push(() => host.dispose());
+    const next = fs.mkdtempSync(`${fixture.directory}/project-`);
+    const runtime = new McpHostRuntime(host.api, {
+      config: { mcpServers: { saved: wire.definition } },
+      transformConfig: (config, ctx) =>
+        ctx.cwd === next
+          ? { mcpServers: { saved: { ...wire.definition, directTools: true } } }
+          : config,
+    });
+    runtime.install();
+    const tool = "mcp__saved__echo";
+    await host.handlers.get("session_start")({}, { cwd: fixture.directory });
+    const context =
+      reason === "saved tools"
+        ? { cwd: fixture.directory, getPendingTools: () => [tool] }
+        : { cwd: next };
+    wire.delay("tools/list");
+    try {
+      const turn = host.handlers
+        .emitBeforeAgentStart(context)
+        .then(() => host.api.getAllTools().map(({ name }) => name));
+      await expect.poll(wire.started).toBe(true);
+      await delay(1100);
+      wire.release();
+      expect(await turn).toContain(tool);
+    } finally {
+      wire.release();
+    }
   },
 );
 
@@ -573,6 +620,358 @@ it("keeps queued and in-flight eager discovery across metadata-only reconciliati
     await startup.completion.catch(() => undefined);
   }
 });
+
+it("skips a queued eager server changed in place to lazy during reconciliation", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire();
+  const queued = await fixture.wire();
+  slow.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`slow${index}`] = { ...slow.definition, lifecycle: "eager" };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "eager" };
+  const state = fixture.state({ config: { mcpServers }, metadataCacheEnabled: false });
+  const startup = connectStartupServers(state, Object.entries(mcpServers), {
+    runtime: state.owner.signal,
+    initial: undefined,
+    isCurrent: state.owner.isActive,
+  });
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    expect(queued.methods).toEqual([]);
+    const nextConfig: McpConfig = {
+      mcpServers: {
+        ...mcpServers,
+        queued: { ...queued.definition, lifecycle: "lazy" },
+      },
+      settings: {},
+    };
+    await reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig,
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    slow.release();
+    queued.release();
+    await startup.completion;
+    expect(queued.methods).toEqual([]);
+    expect(state.manager.getConnection("queued")).toBeUndefined();
+    expect(state.toolMetadata.has("queued")).toBe(false);
+    expect(state.failureMessages.has("queued")).toBe(false);
+  } finally {
+    slow.release();
+    queued.release();
+    await startup.completion.catch(() => undefined);
+  }
+});
+
+it("discovers a queued eager server changed to lazy while enabling direct pins", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire();
+  const queued = await fixture.wire();
+  slow.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`slow${index}`] = { ...slow.definition, lifecycle: "eager" };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "eager" };
+  const state = fixture.state({ config: { mcpServers }, metadataCacheEnabled: false });
+  const startup = connectStartupServers(state, Object.entries(mcpServers), {
+    runtime: state.owner.signal,
+    initial: undefined,
+    isCurrent: state.owner.isActive,
+  });
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    expect(queued.methods).toEqual([]);
+    const nextQueued = { ...queued.definition, lifecycle: "lazy" as const, directTools: true };
+    const nextConfig: McpConfig = {
+      mcpServers: { ...mcpServers, queued: nextQueued },
+      settings: {},
+    };
+    await reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig,
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    slow.release();
+    queued.release();
+    await startup.completion;
+    expect(queued.methods.filter((method) => method === "tools/list")).toHaveLength(1);
+    expect(state.toolMetadata.get("queued")?.[0]?.originalName).toBe("echo");
+    expect(state.manager.getConnection("queued")?.definition).toEqual(nextQueued);
+    expect(state.failureMessages.has("queued")).toBe(false);
+  } finally {
+    slow.release();
+    queued.release();
+    await startup.completion.catch(() => undefined);
+  }
+});
+
+it("cancels a queued reconcile pin when live reconciliation removes the global direct-tool pin", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire();
+  const queued = await fixture.wire();
+  slow.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`slow${index}`] = { ...slow.definition, lifecycle: "lazy" };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "lazy" };
+  const state = fixture.state({
+    config: { mcpServers: {}, settings: { directTools: true } },
+    metadataCacheEnabled: false,
+  });
+  const first = reconcileSessionState({
+    state,
+    ctx: fixture.context,
+    previousConfig: state.config,
+    nextConfig: { mcpServers, settings: { directTools: true } },
+    cwdChanged: false,
+    cwd: fixture.context.cwd,
+    cacheEnabled: false,
+    envRaw: undefined,
+    envDirectToolOverride: undefined,
+    owner: state.owner,
+    onSurfaceChanged: vi.fn<() => void>(),
+  });
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    expect(queued.methods).toEqual([]);
+    await reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig: { mcpServers, settings: {} },
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    slow.release();
+    queued.release();
+    await first;
+    expect(queued.methods).toEqual([]);
+    expect(state.manager.getConnection("queued")).toBeUndefined();
+    expect(state.toolMetadata.has("queued")).toBe(false);
+    expect(state.failureMessages.has("queued")).toBe(false);
+  } finally {
+    slow.release();
+    queued.release();
+    await first.catch(() => undefined);
+  }
+});
+
+it("cancels a queued eager cold pin when live reconciliation removes the global direct-tool pin", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire();
+  const queued = await fixture.wire();
+  slow.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`slow${index}`] = { ...slow.definition, lifecycle: "eager" };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "eager" };
+  const state = fixture.state({
+    config: { mcpServers, settings: { directTools: true } },
+    metadataCacheEnabled: false,
+  });
+  const startup = connectStartupServers(state, Object.entries(mcpServers), {
+    runtime: state.owner.signal,
+    initial: undefined,
+    isCurrent: state.owner.isActive,
+  });
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    expect(queued.methods).toEqual([]);
+    const nextConfig: McpConfig = {
+      mcpServers: {
+        ...mcpServers,
+        queued: { ...queued.definition, lifecycle: "lazy" },
+      },
+      settings: {},
+    };
+    await reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig,
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    slow.release();
+    queued.release();
+    await startup.completion;
+    expect(queued.methods).toEqual([]);
+    expect(state.manager.getConnection("queued")).toBeUndefined();
+    expect(state.toolMetadata.has("queued")).toBe(false);
+    expect(state.failureMessages.has("queued")).toBe(false);
+  } finally {
+    slow.release();
+    queued.release();
+    await startup.completion.catch(() => undefined);
+  }
+});
+
+it("cancels a queued startup lazy pin when live reconciliation removes the global direct-tool pin", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const slow = await fixture.wire();
+  const queued = await fixture.wire();
+  slow.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {};
+  for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+    mcpServers[`slow${index}`] = { ...slow.definition, lifecycle: "lazy" };
+  }
+  mcpServers.queued = { ...queued.definition, lifecycle: "lazy" };
+  const state = fixture.state({
+    config: { mcpServers, settings: { directTools: true } },
+    metadataCacheEnabled: false,
+  });
+  const pending = bootstrapDirectTools(state, Object.keys(mcpServers), {
+    runtime: state.owner.signal,
+    initial: undefined,
+    isCurrent: state.owner.isActive,
+  });
+  let reconcile: ReturnType<typeof reconcileSessionState> | undefined;
+  try {
+    await expect
+      .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+      .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+    expect(queued.methods).toEqual([]);
+    reconcile = reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig: { mcpServers, settings: {} },
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    await expect.poll(() => state.config.settings?.directTools).toBeUndefined();
+    slow.release();
+    queued.release();
+    await Promise.all([pending, reconcile]);
+    expect(queued.methods).toEqual([]);
+    expect(state.manager.getConnection("queued")).toBeUndefined();
+    expect(state.toolMetadata.has("queued")).toBe(false);
+    expect(state.failureMessages.has("queued")).toBe(false);
+  } finally {
+    slow.release();
+    queued.release();
+    await Promise.allSettled(reconcile === undefined ? [pending] : [pending, reconcile]);
+  }
+});
+
+it.each(["lifecycle", "metadata"] as const)(
+  "keeps a queued eager cold pin when reconciliation changes %s",
+  async (change) => {
+    const fixture = await createActivationFixture();
+    cleanups.push(() => fixture.dispose());
+    const slow = await fixture.wire();
+    const queued = await fixture.wire();
+    slow.delay("tools/list");
+    const mcpServers: McpConfig["mcpServers"] = {};
+    for (let index = 0; index < MAX_CONCURRENT_SERVER_CONNECTS; index++) {
+      mcpServers[`slow${index}`] = {
+        ...slow.definition,
+        lifecycle: "eager",
+        directTools: true,
+      };
+    }
+    mcpServers.queued = { ...queued.definition, lifecycle: "eager", directTools: true };
+    const state = fixture.state({ config: { mcpServers }, metadataCacheEnabled: false });
+    const startup = connectStartupServers(state, Object.entries(mcpServers), {
+      runtime: state.owner.signal,
+      initial: undefined,
+      isCurrent: state.owner.isActive,
+    });
+    try {
+      await expect
+        .poll(() => slow.methods.filter((method) => method === "tools/list").length)
+        .toBe(MAX_CONCURRENT_SERVER_CONNECTS);
+      expect(queued.methods).toEqual([]);
+      const nextQueued =
+        change === "lifecycle"
+          ? { ...queued.definition, lifecycle: "lazy" as const, directTools: true }
+          : {
+              ...queued.definition,
+              lifecycle: "eager" as const,
+              directTools: true,
+              includeTools: ["echo"],
+            };
+      const nextConfig: McpConfig = {
+        mcpServers: { ...mcpServers, queued: nextQueued },
+        settings: {},
+      };
+      await reconcileSessionState({
+        state,
+        ctx: fixture.context,
+        previousConfig: state.config,
+        nextConfig,
+        cwdChanged: false,
+        cwd: fixture.context.cwd,
+        cacheEnabled: false,
+        envRaw: undefined,
+        envDirectToolOverride: undefined,
+        owner: state.owner,
+        onSurfaceChanged: vi.fn<() => void>(),
+      });
+      slow.release();
+      queued.release();
+      await startup.completion;
+      expect(queued.methods.filter((method) => method === "tools/list")).toHaveLength(1);
+      expect(state.toolMetadata.get("queued")?.[0]?.originalName).toBe("echo");
+      expect(state.manager.getConnection("queued")?.definition).toEqual(nextQueued);
+      expect(state.failureMessages.has("queued")).toBe(false);
+    } finally {
+      slow.release();
+      queued.release();
+      await startup.completion.catch(() => undefined);
+    }
+  },
+);
 
 it("records a cold lazy pin timeout without waiting for the host deadline", async () => {
   const fixture = await createActivationFixture();
@@ -914,6 +1313,46 @@ it("prioritizes cold pins ahead of queued warm eager servers", async () => {
   }
 }, 20_000);
 
+it("notifies once when both attempts to start an eager cold pin fail", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const connect = vi.spyOn(McpServerManager.prototype, "connect");
+  const state = await fixture.initialize({
+    config: {
+      mcpServers: {
+        bad: {
+          command: process.execPath,
+          args: ["-e", "process.exit(1)"],
+          lifecycle: "eager",
+          directTools: ["echo"],
+        },
+      },
+    },
+  });
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(state.failureMessages.has("bad")).toBe(true);
+  expect(fixture.ui.notify.mock.calls.filter(([, level]) => level === "error")).toHaveLength(1);
+});
+
+it("does not immediately retry a cold pin after a typed ENOENT spawn failure", async () => {
+  const connect = vi.spyOn(McpServerManager.prototype, "connect");
+  const host = await session({
+    mcpServers: {
+      bad: {
+        command: "/definitely/not/a/real/exe-ws4-cold-pin",
+        args: [],
+        lifecycle: "eager",
+        directTools: ["echo"],
+      },
+    },
+  });
+  await host.start();
+  expect(connect).toHaveBeenCalledTimes(1);
+  const state = await host.runtime.getToolState();
+  assert.ok(!("content" in state));
+  expect(state.failureMessages.get("bad")).toContain("ENOENT");
+}, 20_000);
+
 it("does not consume a peer revision while initial live discovery is blocked", async () => {
   const host = await createActivationFixture();
   const wire = await host.wire();
@@ -1136,7 +1575,7 @@ it("shares only public tools across OAuth grants at startup and during peer adop
   const pending = sessionState.surfaceCache(config, true)?.servers[name];
   expect(pending?.tools[2]?.name).toBe("shared");
   expect(pending?.instructions).toBeUndefined();
-  expect(pending?.prompts).toEqual([]);
+  expect(pending?.prompts).toBeUndefined();
   expect(pending?.resources).toEqual([]);
   sessionState.ready(state);
   const expectToolsOnly = (tool: string) => {
@@ -1244,6 +1683,125 @@ it("never publishes the prior OAuth grant's private tools at startup or reconcil
   });
   expect(empty.toolMetadata.has(wire.name)).toBe(false);
 });
+
+it.each(["policy", "url", "oauth", "removed"] as const)(
+  "clears a pending browser OAuth flow only for removed or rebound servers: %s",
+  async (change) => {
+    const fixture = await createActivationFixture();
+    const wire = await fixture.wire({ oauth: true });
+    const name = `pending-${crypto.randomUUID()}`;
+    const definition = { ...wire.definition };
+    const state = fixture.state({
+      config: { mcpServers: { [name]: definition }, settings: {} },
+      metadataCacheEnabled: false,
+    });
+    cleanups.push(async () => {
+      await shutdownOAuth(state.oauthRuntime);
+      await fixture.dispose();
+    });
+    await startAuth(name, wire.url, definition, { runtime: state.oauthRuntime });
+    expect(hasPendingAuth(name, state.oauthRuntime)).toBe(true);
+    const changed = { ...definition };
+    let nextServers: McpConfig["mcpServers"];
+    if (change === "removed") {
+      nextServers = {};
+    } else if (change === "url") {
+      nextServers = { [name]: { ...changed, url: `${wire.url}/changed` } };
+    } else if (change === "oauth") {
+      nextServers = {
+        [name]: {
+          ...changed,
+          oauth: {
+            ...(typeof changed.oauth === "object" ? changed.oauth : {}),
+            scope: "write",
+          },
+        },
+      };
+    } else {
+      nextServers = { [name]: changed };
+    }
+    const nextConfig: McpConfig = { mcpServers: nextServers, settings: { elicitation: false } };
+    await reconcileSessionState({
+      state,
+      ctx: fixture.context,
+      previousConfig: state.config,
+      nextConfig,
+      cwdChanged: false,
+      cwd: fixture.context.cwd,
+      cacheEnabled: false,
+      envRaw: undefined,
+      envDirectToolOverride: undefined,
+      owner: state.owner,
+      onSurfaceChanged: vi.fn<() => void>(),
+    });
+    expect(hasPendingAuth(name, state.oauthRuntime)).toBe(change === "policy");
+  },
+);
+
+it.each(["removed", "rebound"] as const)(
+  "cancels a pending OAuth start before clearing its flow during reconciliation: %s",
+  async (change) => {
+    const fixture = await createActivationFixture();
+    const wire = await fixture.wire({ oauth: true });
+    const name = `starting-${crypto.randomUUID()}`;
+    const definition = { ...wire.definition };
+    const registration = Promise.withResolvers<OAuthExternalCallbackRegistration>();
+    const registerStarted = Promise.withResolvers<undefined>();
+    const dispose = vi.fn<() => void>();
+    const oauthRuntime = createOAuthRuntime({
+      externalCallback: {
+        register: () => {
+          registerStarted.resolve(undefined);
+          return registration.promise;
+        },
+      },
+    });
+    const state = fixture.state({
+      config: { mcpServers: { [name]: definition }, settings: {} },
+      oauthRuntime,
+      metadataCacheEnabled: false,
+    });
+    cleanups.push(async () => {
+      await shutdownOAuth(oauthRuntime);
+      await fixture.dispose();
+    });
+    const start = startAuth(name, wire.url, definition, { runtime: oauthRuntime }).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    try {
+      await registerStarted.promise;
+      const nextServers =
+        change === "removed" ? {} : { [name]: { ...definition, url: `${wire.url}/changed` } };
+      await reconcileSessionState({
+        state,
+        ctx: fixture.context,
+        previousConfig: state.config,
+        nextConfig: { mcpServers: nextServers, settings: { elicitation: false } },
+        cwdChanged: false,
+        cwd: fixture.context.cwd,
+        cacheEnabled: false,
+        envRaw: undefined,
+        envDirectToolOverride: undefined,
+        owner: state.owner,
+        onSurfaceChanged: vi.fn<() => void>(),
+      });
+      registration.resolve({
+        redirectUrl: "https://receiver.example/x/pi.auth/callback",
+        waitForCallback: async () => ({}),
+        dispose,
+      });
+      expect(await start).toMatchObject({ ok: false });
+      expect(hasPendingAuth(name, oauthRuntime)).toBe(false);
+    } finally {
+      registration.resolve({
+        redirectUrl: "https://receiver.example/x/pi.auth/callback",
+        waitForCallback: async () => ({}),
+        dispose,
+      });
+    }
+  },
+);
 
 it("keeps public tools usable through a credential outage spanning cold start and activation", async () => {
   const host = await createActivationFixture();

@@ -1,14 +1,10 @@
 import type { McpExtensionState, CompletedUiSession } from "./state.ts";
 import type { ProxyToolResult } from "./proxy-result.ts";
 import type { UiServerHandle } from "./ui-server-contracts.ts";
-import { parseUiPromptHandoff, type UiSessionMessages } from "./types.ts";
+import { parseUiPromptHandoff, type UiSessionMessages, type UiStreamSummary } from "./types.ts";
 import { materializeUiMessages, uiMessages } from "./ui-message-history.ts";
 import { DEFAULT_MCP_DETAILS_MAX_BYTES } from "./mcp-output-contracts.ts";
-import {
-  resolveMcpOutputGuardOptions,
-  saveMcpOutputStream,
-  formatMcpResultReference,
-} from "./mcp-output-guard.ts";
+import { resolveMcpOutputGuardOptions, saveMcpOutputStream } from "./mcp-output-guard.ts";
 
 async function* section(heading: string, lines: AsyncIterable<string>): AsyncGenerator<string> {
   let shown = false;
@@ -38,6 +34,21 @@ async function* formattedIntents(messages: UiSessionMessages): AsyncGenerator<st
     }
   }
 }
+function streamSummaryLines(stream: UiStreamSummary | undefined): string[] {
+  if (!stream) {
+    return [];
+  }
+  const parts = [
+    `mode: ${stream.mode}`,
+    `frames: ${stream.frames}`,
+    `phases: ${stream.phases.length > 0 ? stream.phases.join(", ") : "none"}`,
+    ...(stream.finalStatus !== undefined ? [`status: ${stream.finalStatus}`] : []),
+    ...(stream.lastMessage !== undefined && stream.lastMessage !== ""
+      ? [`last message: ${stream.lastMessage}`]
+      : []),
+  ];
+  return [`\n- ${stream.streamId}: ${parts.join("; ")}`];
+}
 async function* uiSessionText(session: CompletedUiSession): AsyncGenerator<string> {
   yield `\n## ${session.serverName} / ${session.toolName} (${session.completedAt.toLocaleTimeString()}, ${session.reason})`;
   yield* section("Prompts", plainPrompts(session.messages));
@@ -49,6 +60,12 @@ async function* uiSessionText(session: CompletedUiSession): AsyncGenerator<strin
     }
   }
   yield* section("Notifications", textMessages(session.messages, "notifications"));
+  if (session.stream) {
+    yield "\n\n### Stream:";
+    for (const line of streamSummaryLines(session.stream)) {
+      yield line;
+    }
+  }
 }
 async function* textMessages(
   messages: UiSessionMessages,
@@ -72,36 +89,6 @@ async function* intentMessages(
   }
 }
 
-function inlineSection(heading: string, lines: string[]): string[] {
-  return lines.length > 0 ? [`\n### ${heading}:`, ...lines.map((line) => `- ${line}`)] : [];
-}
-function inlineSessionText(session: CompletedUiSession): string[] {
-  const { messages } = session;
-  const prompts = messages.prompts.filter((prompt) => parseUiPromptHandoff(prompt) === undefined);
-  const intents = [
-    ...messages.intents,
-    ...messages.prompts
-      .map((prompt) => parseUiPromptHandoff(prompt))
-      .filter((handoff) => handoff !== undefined),
-  ];
-  return [
-    `\n## ${session.serverName} / ${session.toolName} (${session.completedAt.toLocaleTimeString()}, ${session.reason})`,
-    ...inlineSection("Prompts", prompts),
-    ...inlineSection(
-      "Intents",
-      intents.map(
-        (intent) => `${intent.intent}${intent.params ? ` (${JSON.stringify(intent.params)})` : ""}`,
-      ),
-    ),
-    ...inlineSection(
-      "Context updates",
-      messages.contexts.map(
-        (context) => `${context.summary}${context.truncated ? " (truncated)" : ""}`,
-      ),
-    ),
-    ...inlineSection("Notifications", messages.notifications),
-  ];
-}
 function hasSessionMessages(messages: UiSessionMessages): boolean {
   return (
     (messages.historyCount ?? 0) > 0 ||
@@ -117,10 +104,10 @@ function activeSessionSnapshot(handle: UiServerHandle | null): CompletedUiSessio
     return undefined;
   }
   const messages = handle.getSessionMessages();
-  if (!hasSessionMessages(messages)) {
+  const stream = handle.getStreamSummary();
+  if (stream === undefined && !hasSessionMessages(messages)) {
     return undefined;
   }
-  const stream = handle.getStreamSummary();
   return {
     serverName: handle.serverName,
     toolName: handle.toolName,
@@ -131,15 +118,14 @@ function activeSessionSnapshot(handle: UiServerHandle | null): CompletedUiSessio
   };
 }
 
-function renderInlineSessions(
+async function renderInlineSessions(
   sessions: CompletedUiSession[],
   warnings: (string | undefined)[],
   hasActive: boolean,
-): ProxyToolResult {
-  const output: string[] = [];
-  output.push(
+): Promise<ProxyToolResult> {
+  const output = [
     `UI Session Messages (${sessions.length} session${sessions.length > 1 ? "s" : ""}):\n`,
-  );
+  ];
 
   const allPrompts: string[] = [];
   const allIntents = sessions.flatMap((session) => session.messages.intents);
@@ -148,7 +134,9 @@ function renderInlineSessions(
     [];
 
   for (const session of sessions) {
-    output.push(...inlineSessionText(session));
+    for await (const chunk of uiSessionText(session)) {
+      output.push(chunk);
+    }
     for (const prompt of session.messages.prompts) {
       allPrompts.push(prompt);
       const handoff = parseUiPromptHandoff(prompt);
@@ -164,7 +152,7 @@ function renderInlineSessions(
       {
         type: "text" as const,
         text:
-          output.join("\n") +
+          output.join("") +
           (warnings.length > 0 ? `\nHistory persistence warning: ${warnings.join("; ")}` : ""),
       },
     ],
@@ -178,6 +166,9 @@ function renderInlineSessions(
       ...(hasActive ? { activeSession: true } : {}),
     },
   };
+}
+function formatPlainResultReference(ref: string): string {
+  return `[MCP result saved: ${JSON.stringify(ref)}. Continue with mcp action "read-result" using this ref with offset and limit to page through the plain text.]`;
 }
 const deliveries = new WeakMap<McpExtensionState, Promise<ProxyToolResult>>();
 
@@ -245,7 +236,7 @@ class UiMessageDelivery {
       content: [
         {
           type: "text",
-          text: `UI Session Messages (${pending.length} sessions). ${formatMcpResultReference(artifact.path)}${warnings.length > 0 ? `\nHistory persistence warning: ${warnings.join("; ")}` : ""}`,
+          text: `UI Session Messages (${pending.length} sessions). ${formatPlainResultReference(artifact.path)}${warnings.length > 0 ? `\nHistory persistence warning: ${warnings.join("; ")}` : ""}`,
         },
       ],
       details: {
@@ -303,7 +294,7 @@ class UiMessageDelivery {
       };
     }
 
-    const inline = renderInlineSessions(sessions, warnings, this.hasActive);
+    const inline = await renderInlineSessions(sessions, warnings, this.hasActive);
     const text = inline.content
       .map((block) => (block.type === "text" ? block.text : ""))
       .join("\n");

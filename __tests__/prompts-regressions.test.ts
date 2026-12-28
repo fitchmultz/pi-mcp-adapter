@@ -9,7 +9,7 @@ import { McpServerManager } from "../server-manager.ts";
 import { createPromptCommand, formatPromptResult, resolveCachedPrompts } from "../prompts.ts";
 import { showPrompts } from "../commands.ts";
 import { computeServerHash, saveMetadataCache } from "../metadata-cache.ts";
-import { updateMetadataCache } from "../init.ts";
+import { updateMetadataCache } from "../init-metadata.ts";
 import type { McpExtensionState } from "../state.ts";
 import type { PromptMetadata } from "../types.ts";
 

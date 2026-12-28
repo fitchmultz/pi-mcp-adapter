@@ -52,4 +52,4 @@ Node's ESM loader cannot `import()` `.node` addons directly, so `keyring-store.t
 
 ## QX-024: Retain supported native SDK operations
 
-`connection-runtime.ts`, `connection-http.ts`, `connection-callbacks.ts`, and `connection-oauth-ownership.ts` retain supported `@modelcontextprotocol/client` compatibility hooks: legacy `SSEClientTransport` fallback after HTTP 404/405/406/415, `ManagedClient.setLoggingLevel` operation tracking, and `saveAuthorizationServerUrl` issuer forwarding for cross-app OAuth.
+`connection-runtime.ts`, `connection-http.ts`, and `connection-oauth-ownership.ts` retain supported `@modelcontextprotocol/client` compatibility hooks: legacy `SSEClientTransport` fallback after HTTP 404/405/406/415, `ManagedClient.setLoggingLevel` operation tracking, and `saveAuthorizationServerUrl` issuer forwarding for cross-app OAuth.

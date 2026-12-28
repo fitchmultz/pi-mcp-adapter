@@ -1,4 +1,3 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
@@ -7,6 +6,15 @@ import type { McpConfig, ServerEntry } from "./types.ts";
 import { snapshotSchema } from "./metadata-freeze.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { throwIfAborted } from "./abort.ts";
+import { sanitizeTerminalText } from "./roam/terminal-text.ts";
+
+export {
+  sanitizeTerminalDisplayText,
+  sanitizeTerminalText,
+  stripOscSequences,
+  stripTerminalEscapeSequences,
+  TERMINAL_ESCAPE_SEQUENCE,
+} from "./roam/terminal-text.ts";
 
 function readAdapterVersion(): string {
   // Source modules sit beside package.json; compiled modules sit one level down in dist/.
@@ -33,46 +41,6 @@ export function normalizeRequestTimeoutMs(timeoutMs: number | undefined): number
   return typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
     ? Math.min(2_147_483_647, Math.max(1, Math.ceil(timeoutMs)))
     : undefined;
-}
-
-async function execOpen(pi: ExtensionAPI, target: string, browser?: string, signal?: AbortSignal) {
-  const options = signal ? { signal } : {};
-  const hasBrowser = browser !== undefined && browser !== "";
-  const os = platform();
-  if (os === "win32") {
-    const { default: open } = await import("open");
-    throwIfAborted(signal);
-    const launcher = await open(target, hasBrowser ? { app: { name: browser } } : undefined);
-    return { code: launcher.exitCode ?? 1, stderr: "" };
-  }
-  // Keep pi.exec on macOS and Linux: open() resolves at spawn without the launcher's exit code.
-  if (os === "darwin") {
-    return pi.exec("open", hasBrowser ? ["-a", browser, target] : [target], options);
-  }
-  return pi.exec(hasBrowser ? browser : "xdg-open", [target], options);
-}
-
-export async function openUrl(
-  pi: ExtensionAPI,
-  url: string,
-  browser?: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  const result = await execOpen(pi, url, browser, signal);
-  if (result.code !== 0) {
-    throw new Error(
-      result.stderr !== "" ? result.stderr : `Failed to open browser (exit code ${result.code})`,
-    );
-  }
-}
-
-export async function openPath(pi: ExtensionAPI, targetPath: string): Promise<void> {
-  const result = await execOpen(pi, targetPath);
-  if (result.code !== 0) {
-    throw new Error(
-      result.stderr !== "" ? result.stderr : `Failed to open path (exit code ${result.code})`,
-    );
-  }
 }
 
 export async function parallelLimit<T, R>(
@@ -108,7 +76,7 @@ export function interpolateEnvVars(value: string): string {
     .replace(/\{env:(\w+)\}/g, (_match: string, name: string) => process.env[name] ?? "");
 }
 
-function getMissingEnvVars(value: string): string[] {
+export function getMissingEnvVars(value: string): string[] {
   const missing = new Set<string>();
   for (const match of value.matchAll(/\$\{(\w+)\}|\$env:(\w+)|\{env:(\w+)\}/g)) {
     const name = match[1] ?? match[2] ?? match[3];
@@ -117,6 +85,15 @@ function getMissingEnvVars(value: string): string[] {
     }
   }
   return [...missing];
+}
+
+export function assertNoMissingEnvVars(value: string, field: string): void {
+  const missing = getMissingEnvVars(value);
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing environment variable${missing.length === 1 ? "" : "s"} in MCP server ${field}: ${missing.join(", ")}`,
+    );
+  }
 }
 
 export function toStringRecord(value: unknown): Record<string, string> | undefined {
@@ -456,12 +433,7 @@ export function resolveServerUrl(definition: Pick<ServerEntry, "url">): string |
   if (typeof configuredUrl !== "string") {
     throw new Error("MCP server URL must be a string");
   }
-  const missing = getMissingEnvVars(configuredUrl);
-  if (missing.length > 0) {
-    throw new Error(
-      `Missing environment variable${missing.length === 1 ? "" : "s"} in MCP server URL: ${missing.join(", ")}`,
-    );
-  }
+  assertNoMissingEnvVars(configuredUrl, "URL");
 
   const resolved = interpolateEnvVars(configuredUrl);
   try {
@@ -492,62 +464,31 @@ export function resolveConfigPath(value: string | null | undefined): string | un
 
 export function resolveBearerToken(
   definition: Pick<ServerEntry, "bearerToken" | "bearerTokenEnv">,
+  options?: { readonly requireEnv?: boolean },
 ): string | undefined {
   if (definition.bearerToken !== undefined) {
+    if (!isCommandSecret(definition.bearerToken)) {
+      const expression = definition.bearerToken.startsWith("!!")
+        ? definition.bearerToken.slice(1)
+        : definition.bearerToken;
+      if (options?.requireEnv === true) {
+        assertNoMissingEnvVars(expression, "bearerToken");
+      } else if (getMissingEnvVars(expression).length > 0) {
+        return undefined;
+      }
+    }
     return interpolateSecretExpression(definition.bearerToken);
   }
-  return definition.bearerTokenEnv !== undefined && definition.bearerTokenEnv !== ""
-    ? process.env[definition.bearerTokenEnv]
-    : undefined;
-}
-
-/** Remove OSC control strings, including payloads that have no terminator. */
-export function stripOscSequences(text: string): string {
-  let result = "";
-  let index = 0;
-  while (index < text.length) {
-    const isEscOsc = text.charCodeAt(index) === 0x1b && text[index + 1] === "]";
-    const isC1Osc = text.charCodeAt(index) === 0x9d;
-    if (!isEscOsc && !isC1Osc) {
-      result += text.charAt(index++);
-      continue;
-    }
-
-    index += isEscOsc ? 2 : 1;
-    index = oscEnd(text, index);
+  if (definition.bearerTokenEnv === undefined || definition.bearerTokenEnv === "") {
+    return undefined;
   }
-  return result;
-}
-
-function oscEnd(text: string, start: number): number {
-  let index = start;
-  while (index < text.length) {
-    const code = text.charCodeAt(index++);
-    if (code === 0x07 || code === 0x9c) {
-      break;
-    }
-    if (code === 0x1b && text[index] === "\\") {
-      index++;
-      break;
-    }
+  const token = process.env[definition.bearerTokenEnv];
+  if (options?.requireEnv === true && token === undefined) {
+    throw new Error(
+      `Missing environment variable in MCP server bearerTokenEnv: ${definition.bearerTokenEnv}`,
+    );
   }
-  return index;
-}
-
-export const TERMINAL_ESCAPE_SEQUENCE =
-  /^(?:\x1b_[\s\S]*?(?:\x07|\x1b\\|$)|\x1b[P^X][\s\S]*?(?:\x1b\\|$)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_])/;
-const TERMINAL_ESCAPE_SEQUENCE_GLOBAL = new RegExp(TERMINAL_ESCAPE_SEQUENCE.source.slice(1), "g");
-
-export function stripTerminalEscapeSequences(text: string): string {
-  return stripOscSequences(text).replace(TERMINAL_ESCAPE_SEQUENCE_GLOBAL, "");
-}
-
-export function sanitizeTerminalText(text: string): string {
-  // Keep utils.ts free of @earendil-works/pi-tui value imports for standalone /runtime consumers.
-  return stripTerminalEscapeSequences(text)
-    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return token;
 }
 
 export function formatTerminalError(error: unknown): string {

@@ -247,7 +247,9 @@ it("keeps the gateway 30-second initialization timeout", async () => {
   await vi.advanceTimersByTimeAsync(29_999);
   expect(settled).toBe(false);
   await vi.advanceTimersByTimeAsync(1);
-  expect((await waiting).details).toMatchObject({ error: "init_timeout", timeoutMs: 30_000 });
+  const result = await waiting;
+  expect(result.details).toMatchObject({ error: "init_timeout", timeoutMs: 30_000 });
+  expect(result.isError).toBe(true);
   expect(discoverySignal.aborted).toBe(false);
   expect(calls).toEqual([]);
 }, 10_000);

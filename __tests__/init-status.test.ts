@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { updateStatusBar } from "../init.ts";
+import { updateStatusBar } from "../init-status.ts";
 import { formatMcpStatus } from "../utils.ts";
 import type { McpSettings } from "../types.ts";
 import { createActivationFixture } from "./fixtures/strict-activation-boundaries.ts";

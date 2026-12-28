@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { abortable } from "../abort.ts";
 import { createDirectToolExecutor } from "../direct-tools.ts";
 import { executeCall, executeConnect } from "../proxy-modes.ts";
-import { lazyConnect } from "../init.ts";
+import { lazyConnect } from "../init-status.ts";
 import { McpServerManager } from "../server-manager.ts";
 import { createTestState } from "./test-state.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";

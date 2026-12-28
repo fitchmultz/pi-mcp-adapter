@@ -306,6 +306,82 @@ describe("McpServerManager HTTP bearer auth", () => {
     expect(headers().authorization).toBe("Bearer named-env-token");
   });
 
+  it("replaces case-variant Authorization headers with the explicit bearer token", async () => {
+    await manager.connect("remote", {
+      url,
+      auth: "bearer",
+      bearerToken: "new-token",
+      headers: { authorization: "Bearer old-token" },
+    });
+
+    expect(headers().authorization).toBe("Bearer new-token");
+  });
+
+  it("fails before connecting when explicit bearer environment variables are missing", async () => {
+    delete process.env.MCP_TEST_MISSING_BEARER;
+    await expect(
+      manager.connect("token", {
+        url,
+        auth: "bearer",
+        bearerToken: "${MCP_TEST_MISSING_BEARER}",
+      }),
+    ).rejects.toThrow(
+      "Missing environment variable in MCP server bearerToken: MCP_TEST_MISSING_BEARER",
+    );
+    await expect(
+      manager.connect("env", {
+        url,
+        auth: "bearer",
+        bearerTokenEnv: "MCP_TEST_MISSING_BEARER",
+      }),
+    ).rejects.toThrow(
+      "Missing environment variable in MCP server bearerTokenEnv: MCP_TEST_MISSING_BEARER",
+    );
+    expect(captures.transports).toHaveLength(0);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("treats explicitly empty bearer credentials as unconfigured", async () => {
+    vi.stubEnv("MCP_TEST_EMPTY_BEARER", "");
+    await manager.connect("empty-token", { url, auth: "bearer", bearerToken: "" });
+    expect(headers().authorization).toBeUndefined();
+    await manager.close("empty-token");
+    await manager.connect("empty-env", {
+      url,
+      auth: "bearer",
+      bearerTokenEnv: "MCP_TEST_EMPTY_BEARER",
+    });
+    const discovers = requests.filter((request) => request.method === "server/discover");
+    expect(discovers.map((request) => request.headers.authorization)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("preserves an explicit Authorization header when bearer env resolution is unset", async () => {
+    delete process.env.MCP_TEST_MISSING_BEARER;
+    await manager.connect("remote", {
+      url,
+      auth: "bearer",
+      bearerTokenEnv: "MCP_TEST_MISSING_BEARER",
+      headers: { Authorization: "Bearer explicit-token" },
+    });
+
+    expect(headers().authorization).toBe("Bearer explicit-token");
+  });
+
+  it("does not interpolate a partial bearer token over an explicit Authorization header", async () => {
+    delete process.env.MCP_TEST_MISSING_BEARER;
+    await manager.connect("remote-partial", {
+      url,
+      auth: "bearer",
+      bearerToken: "id.${MCP_TEST_MISSING_BEARER}",
+      headers: { Authorization: "Bearer explicit-token" },
+    });
+
+    expect(headers().authorization).toBe("Bearer explicit-token");
+  });
+
   it("uses configured headers without implicit OAuth", async () => {
     await manager.connect("remote", { url, headers: { "X-Goog-Api-Key": "api-key" } });
 

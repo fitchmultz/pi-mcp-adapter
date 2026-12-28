@@ -7,7 +7,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { lazyConnect } from "../../init.ts";
+import { lazyConnect } from "../../init-status.ts";
 import { McpLifecycleManager } from "../../lifecycle.ts";
 import { logger } from "../../logger.ts";
 import { executeCall } from "../../proxy-modes.ts";
@@ -302,7 +302,7 @@ describe("lazy-keep-alive lifecycle", () => {
     expect(connect).toHaveBeenCalledWith("hung", hungDef, expect.any(AbortSignal));
     expect(connect).toHaveBeenCalledWith("fast", fastDef, expect.any(AbortSignal));
     expect(onReconnect).toHaveBeenCalledWith("fast");
-    expect(close).toHaveBeenCalledWith("lazy");
+    expect(close).toHaveBeenCalledWith("lazy", "idle");
     expect(onIdleShutdown).toHaveBeenCalledWith("lazy");
 
     // On a later tick while "hung" is STILL pending, "hung" is not duplicated and "lazy" can idle-close again.
@@ -567,14 +567,14 @@ describe("lazy-keep-alive lifecycle", () => {
     lifecycle.registerServer("other", otherDef, { idleTimeout: 0 });
     // At t=90s (only +15s more), lazy must close at its anchored 90s deferral without drifting.
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(close).toHaveBeenCalledWith("lazy");
+    expect(close).toHaveBeenCalledWith("lazy", "idle");
 
     // Now verify an already-due idle deadline fires immediately even if an unrelated change occurs first.
     close.mockClear();
     lazyConnection.lastUsedAt = Date.now() - 120_000;
     lifecycle.registerServer("other", otherDef, { idleTimeout: 0 });
     await vi.advanceTimersByTimeAsync(0);
-    expect(close).toHaveBeenCalledWith("lazy");
+    expect(close).toHaveBeenCalledWith("lazy", "idle");
   });
 
   it("marks lazyConnect first spawns for health-check reconnects", async () => {

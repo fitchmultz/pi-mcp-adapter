@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import {
   InsufficientScopeError,
@@ -13,13 +14,16 @@ import { createMcpAdapter } from "../index.ts";
 import { getAuthSecretStore } from "../keyring-store.ts";
 import {
   startAuth,
+  createOAuthRuntime,
   completeAuthFromInput,
   authenticate,
   hasPendingAuth,
   shutdownOAuth,
   getOAuthRequest,
+  recordOAuthChallenge,
   removeAuth,
 } from "../mcp-auth-flow.ts";
+import { recordOAuthDiscovery } from "../mcp-oauth-runtime.ts";
 import { McpServerManager } from "../server-manager.ts";
 import { getOAuthCallbackPort } from "../mcp-oauth-provider.ts";
 import { executeAuthStart, executeAuthComplete } from "../proxy-modes.ts";
@@ -289,6 +293,94 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     expect(f.exchanges).toHaveLength(1);
   });
 
+  it("replaces an in-flight same-URL start when OAuth configuration changes", async () => {
+    const f = await fixture();
+    const definition = (scope: string) => ({
+      ...f.definition,
+      auth: "oauth" as const,
+      oauth: { scope },
+    });
+    f.controls.holdRegistration = true;
+    const first = settled(
+      startAuth(f.name, f.definition.url, definition("read"), { runtime: f.runtime }),
+    );
+    await expect.poll(() => f.controls.registrationHeld).toBe(true);
+    f.controls.holdRegistration = false;
+    const replacement = await startAuth(f.name, f.definition.url, definition("read write"), {
+      runtime: f.runtime,
+    });
+    expect(scopes(new URL(replacement.authorizationUrl).searchParams.get("scope"))).toEqual([
+      "read",
+      "write",
+    ]);
+    expect(await first).toHaveProperty("status", "rejected");
+    f.controls.releaseRegistration();
+    const callback = await f.authorize(replacement.authorizationUrl);
+    expect((await fetch(callback)).status).toBe(200);
+    expect(await completeAuthFromInput(f.name, undefined, { runtime: f.runtime })).toBe(
+      "authenticated",
+    );
+    expect(f.exchanges).toHaveLength(1);
+  });
+
+  it("replaces an in-flight same-URL start when the discovered scope widens", async () => {
+    const f = await fixture();
+    const binding = { serverName: f.name, serverUrl: f.definition.url, runtime: f.runtime };
+    recordOAuthDiscovery(binding, { scope: "read" });
+    f.controls.holdRegistration = true;
+    const first = settled(f.start());
+    await expect.poll(() => f.controls.registrationHeld).toBe(true);
+    recordOAuthDiscovery(binding, { scope: "read write" });
+    f.controls.holdRegistration = false;
+    const replacement = await f.start();
+    expect(scopes(new URL(replacement.authorizationUrl).searchParams.get("scope"))).toEqual([
+      "read",
+      "write",
+    ]);
+    expect(await first).toHaveProperty("status", "rejected");
+    f.controls.releaseRegistration();
+  });
+
+  it("keeps requested scope when an in-flight wider challenge replaces the start", async () => {
+    const f = await fixture();
+    const definition = (scope: string) => ({
+      ...f.definition,
+      auth: "oauth" as const,
+      oauth: { scope },
+    });
+    recordOAuthChallenge(
+      { serverName: f.name, serverUrl: f.definition.url, runtime: f.runtime },
+      new InsufficientScopeError({ requiredScope: "write" }),
+    );
+    const initial = await startAuth(f.name, f.definition.url, definition("read"), {
+      runtime: f.runtime,
+    });
+    expect(scopes(new URL(initial.authorizationUrl).searchParams.get("scope"))).toEqual([
+      "read",
+      "write",
+    ]);
+    f.controls.holdRegistration = true;
+    const inFlight = settled(
+      startAuth(f.name, f.definition.url, definition("read write"), { runtime: f.runtime }),
+    );
+    await expect.poll(() => f.controls.registrationHeld).toBe(true);
+    f.controls.holdRegistration = false;
+    recordOAuthChallenge(
+      { serverName: f.name, serverUrl: f.definition.url, runtime: f.runtime },
+      new InsufficientScopeError({ requiredScope: "admin" }),
+    );
+    const replacement = await startAuth(f.name, f.definition.url, definition("read write"), {
+      runtime: f.runtime,
+    });
+    expect(scopes(new URL(replacement.authorizationUrl).searchParams.get("scope"))).toEqual([
+      "admin",
+      "read",
+      "write",
+    ]);
+    expect(await inFlight).toHaveProperty("status", "rejected");
+    f.controls.releaseRegistration();
+  });
+
   it.each(["captured", "pasted"] as const)(
     "shares concurrent %s completion without replaying the authorization code",
     async (mode) => {
@@ -330,6 +422,69 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     expect(await completing).toEqual({ status: "fulfilled", value: "authenticated" });
     expect(f.exchanges).toHaveLength(1);
   });
+
+  it.each(["default", "custom"] as const)(
+    "cancels the native token HTTP request when %s code exchange is aborted",
+    async (mode) => {
+      const f = await fixture();
+      const tokenSignals: AbortSignal[] = [];
+      const nativeFetch = globalThis.fetch;
+      vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+        const signal = init?.signal;
+        if (signal && new URL(input instanceof Request ? input.url : input).pathname === "/token") {
+          tokenSignals.push(signal);
+        }
+        return nativeFetch(input, init);
+      });
+      const customTokenSignals: AbortSignal[] = [];
+      const runtime =
+        mode === "default"
+          ? createOAuthRuntime()
+          : createOAuthRuntime({
+              fetch: (input, init) => {
+                const signal = init?.signal;
+                if (
+                  signal &&
+                  new URL(input instanceof Request ? input.url : input).pathname === "/token"
+                ) {
+                  customTokenSignals.push(signal);
+                }
+                return fetch(input, init);
+              },
+            });
+      cleanups.push(() => shutdownOAuth(runtime));
+      const { authorizationUrl } = await startAuth(f.name, f.definition.url, f.definition, {
+        runtime,
+      });
+      const callback = await f.authorize(authorizationUrl);
+      f.controls.holdToken = true;
+      const controller = new AbortController();
+      const reason = new Error("completion cancelled");
+      const completion = settled(
+        completeAuthFromInput(f.name, callback, {
+          runtime,
+          signal: controller.signal,
+        }),
+      );
+      await expect.poll(() => f.exchanges.length).toBe(1);
+      controller.abort(reason);
+      const outcome = await completion;
+      assert(outcome.status === "rejected");
+      expect(outcome.reason).toBe(reason);
+      await expect.poll(() => f.controls.tokenRequestAborted).toBe(true);
+      expect(tokenSignals).toHaveLength(1);
+      expect(tokenSignals[0]?.aborted).toBe(true);
+      expect(customTokenSignals).toHaveLength(mode === "custom" ? 1 : 0);
+      expect(customTokenSignals.every((signal) => signal.aborted)).toBe(true);
+      f.controls.releaseToken();
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(f.exchanges).toHaveLength(1);
+      expect((await f.stored())?.tokens).toBeUndefined();
+      expect(hasPendingAuth(f.name, runtime)).toBe(false);
+    },
+  );
 
   it("logs out and releases the pending callback even when the credential record is damaged", async () => {
     const f = await fixture();
@@ -421,6 +576,40 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       "authenticated",
     );
     expect(b.exchanges).toHaveLength(1);
+  });
+
+  it("reports the authorization deadline to an external callback waiter", async () => {
+    const f = await fixture();
+    const waiting = Promise.withResolvers<AbortSignal>();
+    const runtime = createOAuthRuntime({
+      externalCallback: {
+        register: async () => ({
+          redirectUrl: `${f.origin}/callback`,
+          waitForCallback: async (signal) => {
+            assert.ok(signal);
+            waiting.resolve(signal);
+            await once(signal, "abort");
+            signal.throwIfAborted();
+            return {};
+          },
+          dispose: vi.fn<() => void>(),
+        }),
+      },
+    });
+    cleanups.push(() => shutdownOAuth(runtime));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      await startAuth(f.name, f.definition.url, f.definition, { runtime });
+      const completion = settled(completeAuthFromInput(f.name, undefined, { runtime }));
+      const signal = await waiting.promise;
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      expect(() => signal.throwIfAborted()).toThrow("OAuth authorization expired");
+      const outcome = await completion;
+      assert.equal(outcome.status, "rejected");
+      expect(outcome.reason).toBe(signal.reason);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["logout", "shutdown", "timeout"])(
@@ -1018,7 +1207,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
       const result = await outcome;
       expect(result).toHaveProperty("status", "rejected");
-      expect(result).toHaveProperty("reason.message", expect.stringContaining("callback timeout"));
+      expect(result).toHaveProperty("reason.message", expect.stringContaining("expired"));
     } finally {
       vi.useRealTimers();
     }

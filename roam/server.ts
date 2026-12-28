@@ -140,6 +140,7 @@ export default defineFacet((host) => {
         reconnect: (input, ctx) => dispatch(ctx, (worker) => worker.reconnect(input, ctx)),
         refresh: (input, ctx) => dispatch(ctx, (worker) => worker.refresh(input, ctx)),
         startSignIn: (input, ctx) => dispatch(ctx, (worker) => worker.startSignIn(input, ctx)),
+        cancelSignIn: (input, ctx) => dispatch(ctx, (worker) => worker.cancelSignIn(input, ctx)),
       };
     },
     { admit: admitStatus },

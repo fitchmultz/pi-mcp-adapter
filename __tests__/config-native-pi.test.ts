@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,10 +14,29 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import type { McpConfig } from "../config-types.ts";
 
 function writeJson(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, "utf-8");
+}
+
+function isMcpConfig(value: unknown): value is McpConfig {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "mcpServers" in value &&
+    typeof value.mcpServers === "object" &&
+    value.mcpServers !== null
+  );
+}
+
+function readHostConfig(
+  target: object,
+  property: "sessionConfig" | "config",
+): McpConfig | undefined {
+  const value: unknown = Reflect.get(target, property);
+  return isMcpConfig(value) ? value : undefined;
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 8000): Promise<void> {
@@ -166,15 +186,12 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(config.mcpServers.tildeBin).toEqual({
       command: join(homedir(), "bin", "server"),
       cwd: join(homedir(), "work"),
-      directTools: false,
+      toolExposure: { "*": "codemode" },
     });
   });
 
   it("honors enabled: false, exposure: hidden, and toolExposure safely", async () => {
     const { project } = createWorkspace();
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {
-      /* suppress expected warning */
-    });
     writeJson(join(project, ".pi", "mcp.json"), {
       mcpServers: {
         off: { command: "uv", enabled: false, exposure: "direct" },
@@ -240,54 +257,47 @@ describe("native Pi project .pi/mcp.json support", () => {
     });
 
     const { loadMcpConfig } = await import("../config.ts");
-    const { isServerToolAllowed, isToolAllowed } = await import("../tool-names.ts");
+    const { isServerToolAllowed } = await import("../tool-names.ts");
     const config = loadMcpConfig(undefined, project);
 
     expect(config.mcpServers.off).toMatchObject({ command: "uv", disabled: true });
-    expect(config.mcpServers.allHidden).toMatchObject({ command: "uv", disabled: true });
+    expect(config.mcpServers.allHidden).toEqual({
+      command: "uv",
+      disabled: false,
+      toolExposure: { "*": "hidden" },
+    });
     expect(config.mcpServers.allowlist).toEqual({
       command: "uv",
-      includeTools: ["search", "read_*"],
-      excludeTools: ["secret"],
-      directTools: ["search"],
+      toolExposure: {
+        search: "direct",
+        "read_*": "deferred",
+        secret: "hidden",
+        "*": "hidden",
+      },
     });
     expect(config.mcpServers.wildcardWithExactHidden).toEqual({
       command: "uv",
-      includeTools: ["*"],
-      excludeTools: ["delete_all"],
-      directTools: false,
+      toolExposure: {
+        "*": "codemode",
+        delete_all: "hidden",
+      },
     });
     const wildcardDef = config.mcpServers.wildcardWithExactHidden;
-    expect(
-      isToolAllowed(
-        "delete_all",
-        "srv",
-        "server",
-        wildcardDef?.includeTools,
-        wildcardDef?.excludeTools,
-      ),
-    ).toBe(false);
-    expect(
-      isToolAllowed(
-        "search",
-        "srv",
-        "server",
-        wildcardDef?.includeTools,
-        wildcardDef?.excludeTools,
-      ),
-    ).toBe(true);
+    expect(isServerToolAllowed("delete_all", "srv", "server", wildcardDef ?? {})).toBe(false);
+    expect(isServerToolAllowed("search", "srv", "server", wildcardDef ?? {})).toBe(true);
     expect(config.mcpServers.orderedHiddenBeforeWildcard).toEqual({
       command: "uv",
-      includeTools: ["*"],
-      excludeTools: ["delete_*"],
-      directTools: false,
+      toolExposure: {
+        "delete_*": "hidden",
+        "*": "codemode",
+      },
     });
     expect(config.mcpServers.conflictingExactVisible).toEqual({
       command: "uv",
-      directTools: true,
       toolExposure: {
         "read_*": "hidden",
         read_public: "direct",
+        "*": "direct",
       },
     });
     const exactVisibleDef = config.mcpServers.conflictingExactVisible;
@@ -299,22 +309,27 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(isServerToolAllowed("write_doc", "srv", "server", exactVisibleDef)).toBe(true);
     expect(config.mcpServers.conflictingPatternOrder).toEqual({
       command: "uv",
-      includeTools: ["read_*"],
-      directTools: false,
+      toolExposure: {
+        "read_*": "codemode",
+        "*": "hidden",
+      },
     });
     expect(config.mcpServers.selectiveDirect).toEqual({
       command: "uv",
-      excludeTools: ["admin_*"],
-      directTools: ["ping"],
+      toolExposure: {
+        ping: "direct",
+        "admin_*": "hidden",
+        "*": "deferred",
+      },
     });
     expect(config.mcpServers.directMinusHidden).toEqual({
       command: "uv",
-      directTools: true,
-      excludeTools: ["danger"],
+      toolExposure: {
+        danger: "hidden",
+        slow: "deferred",
+        "*": "direct",
+      },
     });
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("per-tool deferred overrides (slow)"),
-    );
   });
 
   it("translates HTTP OAuth fields and isolates invalid entries from valid siblings", async () => {
@@ -349,6 +364,13 @@ describe("native Pi project .pi/mcp.json support", () => {
         remotePortlessCallback: {
           url: "https://mcp.example.com/portless",
           oauth: {
+            callbackUrl: "http://localhost/oauth/callback",
+          },
+        },
+        remotePortlessFixedClient: {
+          url: "https://mcp.example.com/fixed-portless",
+          oauth: {
+            clientId: "preregistered",
             callbackUrl: "http://localhost/oauth/callback",
           },
         },
@@ -408,6 +430,7 @@ describe("native Pi project .pi/mcp.json support", () => {
 
     const { loadMcpConfig } = await import("../config.ts");
     const { supportsOAuth } = await import("../mcp-oauth-runtime.ts");
+    const { getConfiguredOAuthCallbackPort } = await import("../mcp-oauth-callback-config.ts");
     const config = loadMcpConfig(undefined, project);
 
     expect(Object.keys(config.mcpServers).sort()).toEqual([
@@ -415,6 +438,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       "remoteCustomHeaderOnly",
       "remotePort",
       "remotePortlessCallback",
+      "remotePortlessFixedClient",
       "remoteStaticBearer",
     ]);
     expect(config.mcpServers.remotePort).toEqual({
@@ -442,6 +466,14 @@ describe("native Pi project .pi/mcp.json support", () => {
       auth: "oauth",
       oauth: {},
     });
+    expect(config.mcpServers.remotePortlessFixedClient).toEqual({
+      url: "https://mcp.example.com/fixed-portless",
+      auth: "oauth",
+      oauth: {
+        clientId: "preregistered",
+        redirectUri: `http://localhost:${getConfiguredOAuthCallbackPort()}/oauth/callback`,
+      },
+    });
     expect(config.mcpServers.remoteCustomHeaderOnly).toEqual({
       url: "https://mcp.example.com/tenant",
       auth: "oauth",
@@ -465,7 +497,242 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("legacyAdapterApproveTools"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("legacyAdapterGrantType"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("oauth.authServerMetadataUrl"));
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("oauth.callbackUrl without a port"));
+    expect(warn.mock.calls.flat().join("\n")).not.toContain("oauth.callbackUrl without a port");
+  });
+
+  it("uses an OS-assigned callback port for native portless callbackUrl when the configured port is occupied", async () => {
+    const { project } = createWorkspace();
+    const blocker = createServer();
+    await new Promise<void>((done, reject) => {
+      blocker.once("error", reject);
+      blocker.listen(0, "127.0.0.1", done);
+    });
+    const blocked = blocker.address();
+    if (blocked === null || typeof blocked === "string") {
+      throw new Error("Expected a TCP blocker port");
+    }
+    const blockedPort = blocked.port;
+    const originalPortEnv = process.env.MCP_OAUTH_CALLBACK_PORT;
+    process.env.MCP_OAUTH_CALLBACK_PORT = String(blockedPort);
+    vi.resetModules();
+    try {
+      const { CimdFixture } = await import("./fixtures/oauth-cimd.ts");
+      const fixture = new CimdFixture();
+      try {
+        await fixture.listen();
+        writeJson(join(project, ".pi", "mcp.json"), {
+          mcpServers: {
+            [fixture.name]: {
+              url: fixture.definition.url,
+              oauth: { callbackUrl: "http://127.0.0.1/oauth/callback" },
+            },
+          },
+        });
+        writeJson(join(project, ".pi", "fitch-mcp-adapter", "mcp.json"), {
+          mcpServers: {
+            [fixture.name]: { directTools: true },
+          },
+        });
+        const { cloneMcpConfig, loadMcpConfig } = await import("../config.ts");
+        const definition = cloneMcpConfig(loadMcpConfig(undefined, project)).mcpServers[
+          fixture.name
+        ];
+        if (
+          definition?.auth !== "oauth" ||
+          definition.oauth === undefined ||
+          definition.directTools !== true
+        ) {
+          throw new Error("Expected the native OAuth server to load");
+        }
+        fixture.definition.auth = definition.auth;
+        fixture.definition.oauth = definition.oauth;
+
+        const { authorizationUrl } = await fixture.start();
+        const callback = await fixture.authorize(authorizationUrl);
+        const redirectUri = new URL(callback);
+        expect(redirectUri.hostname).toBe("127.0.0.1");
+        expect(redirectUri.pathname).toBe("/oauth/callback");
+        expect(Number(redirectUri.port)).toBeGreaterThan(0);
+        expect(Number(redirectUri.port)).not.toBe(blockedPort);
+        expect(fixture.authorizations[0]?.searchParams.get("redirect_uri")).toBe(
+          `http://127.0.0.1:${redirectUri.port}/oauth/callback`,
+        );
+        expect((await fetch(callback)).status).toBe(200);
+        expect(await fixture.complete(callback)).toBe("authenticated");
+        expect((await fixture.stored())?.tokens?.accessToken).toBeTruthy();
+        expect(fixture.registrations.length).toBeGreaterThan(0);
+      } finally {
+        await fixture.close("native-portless-callback");
+      }
+    } finally {
+      if (originalPortEnv === undefined) {
+        delete process.env.MCP_OAUTH_CALLBACK_PORT;
+      } else {
+        process.env.MCP_OAUTH_CALLBACK_PORT = originalPortEnv;
+      }
+      await new Promise<void>((done) => {
+        blocker.close(() => done());
+      });
+      vi.resetModules();
+    }
+  }, 15_000);
+
+  it("preserves native portless callback provenance across config copies and transforms", async () => {
+    const { project } = createWorkspace();
+    const callbackUrl = "http://127.0.0.1/oauth/callback";
+    writeJson(join(project, ".pi", "mcp.json"), {
+      mcpServers: {
+        portless: {
+          url: "https://mcp.example.com/portless",
+          oauth: { callbackUrl },
+        },
+      },
+    });
+    const { cloneMcpConfig, loadMcpConfig } = await import("../config.ts");
+    const { resolveRawHostConfig } = await import("../host-config-resolve.ts");
+    const { extractOAuthConfig } = await import("../mcp-oauth-discovery.ts");
+    const { createMcpAdapter } = await import("../index.ts");
+    const { McpHostRuntime } = await import("../host-runtime.ts");
+    const { createTestExtensionContext } = await import("./test-extension-context.ts");
+    const loaded = loadMcpConfig(undefined, project);
+    const cloned = cloneMcpConfig(loaded);
+    const clonedDefinition = cloned.mcpServers.portless;
+    if (!clonedDefinition) {
+      throw new Error("missing cloned portless server");
+    }
+    expect(extractOAuthConfig(clonedDefinition).nativeCallbackUrl).toBe(callbackUrl);
+    const host = await createTestExtensionContext();
+    let installed = false;
+    try {
+      const transformed = resolveRawHostConfig({
+        pi: host.api,
+        ctx: host.context,
+        options: {
+          transformConfig: (config) => {
+            const definition = config.mcpServers.portless;
+            if (!definition) {
+              throw new Error("missing portless server");
+            }
+            return {
+              ...config,
+              mcpServers: {
+                ...config.mcpServers,
+                portless: {
+                  ...definition,
+                  description: "Transformed",
+                  headers: { "X-Test": "1" },
+                  directTools: true,
+                  oauth: {
+                    ...(typeof definition.oauth === "object" ? definition.oauth : {}),
+                  },
+                },
+              },
+            };
+          },
+        },
+        sessionConfig: loaded,
+      }).config.mcpServers.portless;
+      if (!transformed) {
+        throw new Error("missing transformed portless server");
+      }
+      expect(extractOAuthConfig(transformed).nativeCallbackUrl).toBe(callbackUrl);
+
+      const rebound = resolveRawHostConfig({
+        pi: host.api,
+        ctx: host.context,
+        options: {
+          transformConfig: (config) => {
+            const definition = config.mcpServers.portless;
+            if (!definition) {
+              throw new Error("missing portless server");
+            }
+            return {
+              ...config,
+              mcpServers: {
+                ...config.mcpServers,
+                portless: {
+                  ...definition,
+                  oauth: {
+                    ...(typeof definition.oauth === "object" ? definition.oauth : {}),
+                    scope: "write",
+                  },
+                },
+              },
+            };
+          },
+        },
+        sessionConfig: loaded,
+      }).config.mcpServers.portless;
+      if (!rebound) {
+        throw new Error("missing rebound portless server");
+      }
+      expect(extractOAuthConfig(rebound).nativeCallbackUrl).toBeUndefined();
+
+      let capturedConfig: McpConfig | undefined;
+      const install = vi.spyOn(McpHostRuntime.prototype, "install").mockImplementation(function (
+        this: unknown,
+      ) {
+        if (typeof this !== "object" || this === null) {
+          throw new Error("missing adapter host instance");
+        }
+        capturedConfig = readHostConfig(this, "sessionConfig");
+      });
+      try {
+        const adapter = createMcpAdapter({ config: loaded });
+        adapter(host.api);
+      } finally {
+        install.mockRestore();
+      }
+      if (!capturedConfig) {
+        throw new Error("missing adapter host config");
+      }
+      const capturedDefinition = capturedConfig.mcpServers.portless;
+      if (!capturedDefinition) {
+        throw new Error("missing captured portless server");
+      }
+      expect(extractOAuthConfig(capturedDefinition).nativeCallbackUrl).toBe(callbackUrl);
+
+      const runtime = new McpHostRuntime(host.api, {
+        config: loaded,
+        transformConfig: (config) => {
+          const definition = config.mcpServers.portless;
+          if (!definition) {
+            throw new Error("missing portless server");
+          }
+          return {
+            ...config,
+            mcpServers: {
+              ...config.mcpServers,
+              portless: {
+                ...definition,
+                description: "Runtime transformed",
+                headers: { "X-Test": "1" },
+                oauth: {
+                  ...(typeof definition.oauth === "object" ? definition.oauth : {}),
+                },
+              },
+            },
+          };
+        },
+      });
+      runtime.install();
+      installed = true;
+      await host.runner.emit({ type: "session_start", reason: "startup" });
+      const finalConfig = readHostConfig(runtime, "config");
+      if (!finalConfig) {
+        throw new Error("missing final runtime config");
+      }
+      const finalDefinition = finalConfig.mcpServers.portless;
+      if (!finalDefinition) {
+        throw new Error("missing final portless server");
+      }
+      expect(extractOAuthConfig(finalDefinition).nativeCallbackUrl).toBe(callbackUrl);
+    } finally {
+      if (installed) {
+        await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+      }
+      await host.dispose();
+    }
   });
 
   it("skips a legacy adapter-format .pi/mcp.json with top-level adapter keys instead of misinterpreting it", async () => {
@@ -700,7 +967,7 @@ describe("native Pi project .pi/mcp.json support", () => {
     } finally {
       await Promise.try(() => session.dispose());
     }
-  });
+  }, 15_000);
 
   it("skips project .pi/mcp.json when an inline SDK createMcpExtension() coexists so servers never start twice", async () => {
     initTheme();
@@ -892,8 +1159,11 @@ describe("native Pi project .pi/mcp.json support", () => {
       description: "Global company documentation",
       auth: "oauth",
       oauth: { clientRegistration: "cimd" },
-      includeTools: ["search_docs", "get_doc"],
-      directTools: ["search_docs"],
+      toolExposure: {
+        "*": "hidden",
+        search_docs: "direct",
+        get_doc: "deferred",
+      },
     });
     expect(config.mcpServers.globalOnly).toEqual({
       command: "global-bin",
@@ -971,7 +1241,10 @@ describe("native Pi project .pi/mcp.json support", () => {
 
     expect(config.mcpServers.docs).toEqual({
       url: "https://docs.example.com/mcp",
-      directTools: true,
+      toolExposure: {
+        search: "direct",
+        "*": "direct",
+      },
     });
     expect(config.mcpServers.allHidden).toEqual({
       url: "https://hidden.example.com/mcp",
@@ -984,8 +1257,10 @@ describe("native Pi project .pi/mcp.json support", () => {
     });
     expect(config.mcpServers.scoped).toEqual({
       url: "https://scoped.example.com/mcp",
-      includeTools: ["ping"],
-      directTools: ["ping"],
+      toolExposure: {
+        ping: "direct",
+        "*": "hidden",
+      },
     });
   });
 
@@ -1031,8 +1306,10 @@ describe("native Pi project .pi/mcp.json support", () => {
     const scoped = config.mcpServers.scoped;
     expect(scoped).toEqual({
       url: "https://scoped.example.com/mcp",
-      includeTools: ["ping"],
-      directTools: ["ping"],
+      toolExposure: {
+        ping: "direct",
+        "*": "hidden",
+      },
     });
     if (!scoped) {
       throw new Error("Expected scoped server entry");
@@ -1041,8 +1318,10 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(isServerToolAllowed("other", "scoped", "server", scoped)).toBe(false);
     expect(config.mcpServers.pinnedDisabled).toEqual({
       url: "https://disabled.example.com/mcp",
-      includeTools: ["ping"],
-      directTools: ["ping"],
+      toolExposure: {
+        ping: "direct",
+        "*": "hidden",
+      },
       disabled: true,
     });
     expect(config.mcpServers.reEnabled).toEqual({

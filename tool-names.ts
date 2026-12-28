@@ -249,7 +249,7 @@ export function resolveToolExposure(
   if (!toolExposure) {
     return undefined;
   }
-  const exact = toolExposure[toolName];
+  const exact = Object.hasOwn(toolExposure, toolName) ? toolExposure[toolName] : undefined;
   if (exact !== undefined) {
     return exact;
   }

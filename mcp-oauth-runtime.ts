@@ -8,6 +8,12 @@ import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 import { cancelPendingCallback, stopCallbackServer } from "./mcp-callback-server.ts";
 import type { AuthIdentity } from "./mcp-auth.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
+import {
+  OAuthCredentialStoreError,
+  formatOAuthCredentialStoreUnavailable,
+} from "./credential-store-errors.ts";
+import { formatTerminalError } from "./utils.ts";
+import type { McpOAuthConfig } from "./mcp-oauth-config.ts";
 export { supportsOAuth } from "./utils.ts";
 
 /** A completed authorization. Failures reject; there is no partial success to report. */
@@ -25,6 +31,30 @@ export class SessionRecoveryAuthRequiredError extends Error {
     this.authMessage = authMessage;
     this.name = "SessionRecoveryAuthRequiredError";
   }
+}
+
+export function oauthCleanupFailure(
+  primary: unknown,
+  cleanup: unknown,
+  operation: "startup" | "completion" | "cancellation",
+): AggregateError {
+  const describe = (error: unknown): string =>
+    error instanceof OAuthCredentialStoreError
+      ? formatOAuthCredentialStoreUnavailable(error)
+      : formatTerminalError(error);
+  const primaryText = describe(primary);
+  const cleanupText = describe(cleanup);
+  const label = `OAuth ${operation} cleanup failed`;
+  let detail = cleanupText;
+  if (primaryText !== "") {
+    detail =
+      cleanupText === "" || cleanupText === primaryText
+        ? primaryText
+        : `${primaryText}. Cleanup also failed: ${cleanupText}`;
+  }
+  return new AggregateError([primary, cleanup], detail === "" ? label : `${label}: ${detail}`, {
+    cause: cleanup,
+  });
 }
 
 export interface OAuthExternalCallbackResult {
@@ -69,6 +99,8 @@ export interface AuthenticateOptions {
   runtime: McpOAuthRuntime;
   onAuthorizationUrl?: (authorizationUrl: string) => void | Promise<void>;
   signal?: AbortSignal;
+  /** Wait for an interactive local callback instead of requiring it to have arrived already. */
+  waitForCallback?: boolean;
 }
 
 export type AuthDiscovery = {
@@ -88,6 +120,7 @@ export type PendingAuth = {
   serverName: string;
   authProvider: McpOAuthProvider;
   serverUrl: string;
+  oauthConfig?: McpOAuthConfig;
   authorizationUrl: string;
   discovery: AuthDiscovery;
   callbackIssuer: CallbackIssuer;
@@ -112,6 +145,8 @@ export type RuntimeState = {
 
 export type PendingAuthStart = {
   serverUrl: string;
+  oauthConfig: McpOAuthConfig;
+  requiredScope: string | undefined;
   controller: AbortController;
   operation: Promise<{ authorizationUrl: string }>;
 };
@@ -266,6 +301,7 @@ export function cancelPendingAuth(
   runtime: McpOAuthRuntime,
   identity: AuthIdentity,
   oauthState?: string,
+  cancelReason?: string,
 ): string | undefined {
   const state = getRuntimeState(runtime);
   const { serverName } = identity;
@@ -277,7 +313,7 @@ export function cancelPendingAuth(
     (oauthState === undefined || oauthState === "" || pendingAuth.callbackState === oauthState)
   ) {
     clearTimeout(pendingAuth.cleanupTimer);
-    pendingAuth.authProvider.deactivate();
+    pendingAuth.authProvider.deactivate(cancelReason);
     state.pendingAuths.delete(key);
     pendingAuth.registration?.dispose();
     stateToRelease = pendingAuth.callbackState;
@@ -285,7 +321,7 @@ export function cancelPendingAuth(
   if (stateToRelease === undefined || stateToRelease === "") {
     return undefined;
   }
-  cancelPendingCallback(stateToRelease);
+  cancelPendingCallback(stateToRelease, cancelReason);
   return stateToRelease;
 }
 
@@ -294,8 +330,9 @@ export async function clearPendingAuth(
   runtime: McpOAuthRuntime,
   identity: AuthIdentity,
   oauthState?: string,
+  cancelReason?: string,
 ): Promise<void> {
-  const state = cancelPendingAuth(runtime, identity, oauthState);
+  const state = cancelPendingAuth(runtime, identity, oauthState, cancelReason);
   if (state === undefined) {
     return;
   }

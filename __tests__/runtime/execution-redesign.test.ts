@@ -10,10 +10,13 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDirectToolExecutor } from "../../direct-tools.ts";
+import { executeGateway } from "../../host-gateway.ts";
+import { updateServerMetadata } from "../../init-metadata.ts";
 import { executeCall } from "../../proxy-modes.ts";
 import { resolveMcpResultContent } from "../../tool-registrar.ts";
 import * as output from "../../mcp-output-guard.ts";
 import * as resources from "../../resource-tools.ts";
+import { proxyRuntimeState } from "../fixtures/proxy-runtime.ts";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -418,6 +421,122 @@ describe("MCP execution redesign", () => {
         .error,
     ).toBe("approval_required");
     expect(readResource).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves scoped original tools over generated resource aliases with precise guidance", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "mcp-redesign-test-"));
+    directories.push(directory);
+    const { state, connection } = await proxyRuntimeState({
+      name: "read_notes",
+      result: { content: [{ type: "text", text: "real tool result" }] },
+      listResources: () => ({ resources: [{ name: "notes", uri: "test://notes" }] }),
+      readResource: () => ({ contents: [{ uri: "test://notes", text: "notes" }] }),
+    });
+    state.outputDirectory = directory;
+    const callTool = vi.spyOn(connection.client, "callTool");
+    const readResource = vi.spyOn(connection.client, "readResource");
+    updateServerMetadata(state, "demo");
+    const resource = state.toolMetadata
+      .get("demo")
+      ?.find((entry) => entry.resourceUri === "test://notes");
+    assert.ok(resource);
+    const adapterHost = {
+      state,
+      owner: state.owner,
+      initPromise: null,
+      config: state.config,
+      configPath: undefined,
+      programmaticConfig: true,
+      directToolsFrozen: false,
+      syncToolSurface: () => {
+        // Gateway surface sync is not under test.
+      },
+      applyDirectToolConfigChanges: () => {
+        // Gateway config changes are not under test.
+      },
+      setServerDisabled: async () => ({ applied: false }),
+      syncWorkingDirectory: async () => host.context,
+      ensureCommandState: async () => state,
+      getToolState: async () => state,
+    };
+    const invoke = (id: string, params: Record<string, unknown>) =>
+      executeGateway(host.api, adapterHost, {}, [
+        id,
+        params,
+        undefined,
+        undefined,
+        host.runner.createToolContext(id, state.owner.signal),
+      ]);
+
+    const ambiguousCall = await invoke("call", { action: "call", tool: "read_notes" });
+    expect(ambiguousCall.details).toMatchObject({
+      mode: "call",
+      error: "ambiguous_tool",
+      candidates: [
+        { server: "demo", tool: "mcp__demo__read_notes" },
+        { server: "demo", tool: resource.name },
+      ],
+    });
+    expect(text(ambiguousCall)).toContain(
+      "Specify its exact server and tool name; no call was dispatched.",
+    );
+    const called = await invoke("call", { action: "call", tool: "read_notes", server: "demo" });
+    expect(called.details).toMatchObject({ mode: "call", server: "demo", tool: "read_notes" });
+    expect(text(called)).toBe("real tool result");
+    expect(callTool).toHaveBeenCalledOnce();
+    expect(readResource).not.toHaveBeenCalled();
+
+    const ambiguousDescribe = await invoke("describe", { action: "describe", tool: "read_notes" });
+    expect(ambiguousDescribe.details).toMatchObject({ mode: "describe", error: "ambiguous_tool" });
+    expect(text(ambiguousDescribe)).toContain("Specify server and original tool name");
+    const described = await invoke("describe", {
+      action: "describe",
+      tool: "read_notes",
+      server: "demo",
+    });
+    expect(described.details).toMatchObject({ mode: "describe", server: "demo" });
+    expect(described.details.error).toBeUndefined();
+    expect(JSON.parse(text(described))).toMatchObject({
+      server: "demo",
+      path: "mcp__demo__read_notes",
+      name: "read_notes",
+    });
+    expect(JSON.parse(text(described))).not.toHaveProperty("resourceUri");
+    const describedResource = await invoke("resource-describe", {
+      action: "describe",
+      tool: resource.name,
+      server: "demo",
+    });
+    expect(JSON.parse(text(describedResource))).toMatchObject({
+      server: "demo",
+      resourceUri: "test://notes",
+      readWith: { action: "read-resource", server: "demo", uri: "test://notes" },
+    });
+
+    const resourceRead = await invoke("resource", {
+      action: "read-resource",
+      server: "demo",
+      uri: "test://notes",
+    });
+    expect(resourceRead.details).toMatchObject({
+      mode: "call",
+      server: "demo",
+      resourceUri: "test://notes",
+    });
+    expect(text(resourceRead)).toContain("notes");
+    const scopedResource = await executeCall(state, {
+      toolName: "read_notes",
+      serverOverride: "demo",
+      options: { resourceUri: "test://notes" },
+    });
+    expect(scopedResource.details).toMatchObject({
+      mode: "call",
+      server: "demo",
+      resourceUri: "test://notes",
+    });
+    expect(text(scopedResource)).toContain("notes");
+    expect(callTool).toHaveBeenCalledOnce();
+    expect(readResource).toHaveBeenCalledTimes(2);
   });
 
   it("skips redundant metadata recomputation on repeated calls and refreshes when catalog changes", async () => {

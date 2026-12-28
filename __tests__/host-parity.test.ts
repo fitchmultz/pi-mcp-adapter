@@ -27,6 +27,7 @@ import { lazyConnect } from "../init-status.ts";
 import { computeServerHash, saveMetadataCache, serializeTools } from "../metadata-cache.ts";
 import { catalogAuthHash } from "../catalog-auth.ts";
 import { disambiguateToolName, formatToolName } from "../tool-names.ts";
+import type { ServerEntry } from "../config-types.ts";
 import { createLifecycleHost, requireValue } from "./fixtures/extension-lifecycle.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 
@@ -1364,6 +1365,127 @@ describe("Pi host parity (MCP-212)", () => {
         expect(register.mock.calls.map(([tool]) => tool.name)).not.toContain("pin");
       } finally {
         hold.abort();
+        await fixture.runner.emit({ type: "session_shutdown", reason: "quit" });
+        await fixture.dispose();
+      }
+    },
+  );
+
+  it.each<{
+    scenario: string;
+    toolsByServer: Record<string, string[]>;
+    omitted: string;
+    exposesGateway: boolean;
+    definition?: ServerEntry;
+    activePin?: string;
+  }>([
+    {
+      scenario: "frozen active pin",
+      toolsByServer: { docs: ["pin", "read"] },
+      omitted: "docs",
+      exposesGateway: false,
+    },
+    {
+      scenario: "genuinely missing live pin with another working pin",
+      toolsByServer: { working: ["pin"], missing: ["other"] },
+      omitted: "missing",
+      exposesGateway: true,
+    },
+    {
+      scenario: "directTools array with a deferred override and all effective pins registered",
+      definition: {
+        url: "https://example.invalid/mcp",
+        directTools: ["pin", "read"],
+        toolExposure: { pin: "deferred" },
+      },
+      toolsByServer: { docs: ["read"] },
+      omitted: "docs",
+      exposesGateway: false,
+      activePin: disambiguateToolName("read", "docs\0read"),
+    },
+    {
+      scenario: "directTools array with a hidden override and all effective pins registered",
+      definition: {
+        url: "https://example.invalid/mcp",
+        directTools: ["pin", "read"],
+        toolExposure: { pin: "hidden" },
+      },
+      toolsByServer: { docs: ["read"] },
+      omitted: "docs",
+      exposesGateway: false,
+      activePin: disambiguateToolName("read", "docs\0read"),
+    },
+    {
+      scenario: "directTools array with a missing explicit direct override",
+      definition: {
+        url: "https://example.invalid/mcp",
+        directTools: ["pin"],
+        toolExposure: { other: "direct" },
+      },
+      toolsByServer: { docs: ["pin"] },
+      omitted: "docs",
+      exposesGateway: true,
+    },
+  ])(
+    "keeps the gateway hidden only when a missing configured pin is registered ($scenario)",
+    async ({
+      toolsByServer,
+      omitted,
+      exposesGateway,
+      definition: configuredDefinition,
+      activePin = "pin",
+    }) => {
+      createWorkspace();
+      const fixture = await createTestExtensionContext("builtin");
+      const definition = configuredDefinition ?? {
+        url: "https://example.invalid/mcp",
+        directTools: ["pin"],
+      };
+      const servers = Object.keys(toolsByServer);
+      const runtime = new McpHostRuntime(fixture.api, {
+        config: {
+          settings: { freezeDirectTools: true, disableProxyTool: true, toolPrefix: "none" },
+          mcpServers: Object.fromEntries(servers.map((server) => [server, definition])),
+        },
+      });
+      const cachedTool = (name: string) => ({
+        name,
+        description: name,
+        inputSchema: { type: "object" as const },
+      });
+      expect(
+        saveMetadataCache({
+          version: 2,
+          servers: Object.fromEntries(
+            Object.entries(toolsByServer).map(([server, tools]) => [
+              server,
+              {
+                configHash: computeServerHash(definition),
+                authContextHash: requireValue(catalogAuthHash(server, definition)),
+                cachedAt: Date.now(),
+                resources: [],
+                tools: serializeTools(tools.map(cachedTool)),
+              },
+            ]),
+          ),
+        }),
+      ).toBe("saved");
+      runtime.install();
+      try {
+        await fixture.runner.emit({ type: "session_start", reason: "startup" });
+        expect(runtime.directToolsFrozen).toBe(true);
+        expect(fixture.api.getActiveTools()).toContain(activePin);
+        expect(fixture.api.getActiveTools()).not.toContain("mcp");
+        await runtime.getToolState();
+        const state = requireValue(runtime.state);
+        state.toolMetadata.set(omitted, []);
+        await requireValue(state.onToolMetadataUpdated)(omitted, "tools-list-changed");
+        expect(fixture.api.getActiveTools()).toContain(activePin);
+        expect(fixture.api.getActiveTools().includes("mcp")).toBe(exposesGateway);
+        expect(fixture.runner.getToolDefinition("mcp")?.exposure).toBe(
+          exposesGateway ? undefined : "hidden",
+        );
+      } finally {
         await fixture.runner.emit({ type: "session_shutdown", reason: "quit" });
         await fixture.dispose();
       }

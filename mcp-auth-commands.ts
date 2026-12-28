@@ -3,14 +3,56 @@ import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type McpConfig, type McpAuthResult, type ServerEntry } from "./types.ts";
 import { supportsOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import { updateStatusBar } from "./init-catalog.ts";
-import { resolveServerUrl, sanitizeTerminalText } from "./utils.ts";
+import {
+  interpolateSecretExpression,
+  resolveBearerToken,
+  hasServerUrl,
+  resolveServerUrl,
+  sanitizeTerminalText,
+} from "./utils.ts";
 import { isAbortError } from "./runtime-owner.ts";
+import { findUnavailableServerTarget } from "./mcp-inspection-commands.ts";
 
 export function authEligibility(definition: ServerEntry): "eligible" | "disabled" | "unsupported" {
   if (isServerDisabled(definition)) {
     return "disabled";
   }
   return supportsOAuth(definition) ? "eligible" : "unsupported";
+}
+
+function unsupportedOAuthReason(definition: ServerEntry): string {
+  const hasLocalTransport = [definition.command, definition.socket].some(
+    (value) => typeof value === "string" && value.length > 0,
+  );
+  if (!hasServerUrl(definition) || hasLocalTransport) {
+    return "OAuth authentication requires an HTTP server URL; stdio and socket servers do not support OAuth.";
+  }
+  if (definition.auth === false) {
+    return 'Authentication is disabled by "auth": false. Remove it to use OAuth.';
+  }
+  if (definition.oauth === false) {
+    return 'OAuth is disabled by "oauth": false. Remove it to use OAuth.';
+  }
+  if (hasConfiguredBearer(definition)) {
+    return "This server is configured for bearer authentication; OAuth is not used while bearer credentials are configured.";
+  }
+  if (definition.headers && Object.keys(definition.headers).length > 0) {
+    return 'Custom headers disable OAuth auto-detection. Set "auth": "oauth" to use OAuth with this server.';
+  }
+  return 'Set "auth": "oauth" to use OAuth for this HTTP server.';
+}
+
+function hasConfiguredBearer(definition: ServerEntry): boolean {
+  const bearerTokenActive =
+    definition.auth === "bearer" && (resolveBearerToken(definition)?.trim() ?? "") !== "";
+  return (
+    bearerTokenActive ||
+    Object.entries(definition.headers ?? {}).some(
+      ([key, value]) =>
+        key.toLowerCase() === "authorization" &&
+        /^Bearer\s+\S/i.test(interpolateSecretExpression(value).trim()),
+    )
+  );
 }
 
 function authPreconditionFailure(
@@ -20,18 +62,16 @@ function authPreconditionFailure(
 ): McpAuthResult | undefined {
   const eligibility = authEligibility(definition);
   if (eligibility === "disabled") {
-    const message = `Server "${serverName}" is disabled. Run /mcp enable ${serverName}.`;
+    const message = supportsOAuth(definition)
+      ? `Server "${serverName}" is disabled. Run /mcp enable ${serverName} to enable it before authenticating.`
+      : `Server "${serverName}" is disabled and cannot use OAuth authentication. ${unsupportedOAuthReason(definition)}`;
     ui.notify(message, "warning");
     return { ok: false, message };
   }
 
   if (eligibility === "unsupported") {
-    const message = `Server "${serverName}" does not use OAuth authentication. Set "auth": "oauth" or omit auth for auto-detection.`;
-    ui.notify(
-      `Server "${serverName}" does not use OAuth authentication.\n` +
-        `Set "auth": "oauth" or omit auth for auto-detection.`,
-      "error",
-    );
+    const message = `Server "${serverName}" cannot use OAuth authentication. ${unsupportedOAuthReason(definition)}`;
+    ui.notify(message, "error");
     return { ok: false, message };
   }
 
@@ -53,7 +93,8 @@ async function runAuthentication(input: {
     onAuthorizationUrl: (authorizationUrl) => {
       ui.notify(
         `Open this URL to authenticate ${serverName}:\n\n${authorizationUrl}\n\n` +
-          "After approving, return to Pi; the local callback will complete automatically.",
+          "After approving, return to Pi; the local callback will complete automatically. " +
+          "If the browser cannot reach localhost on this Pi session, use auth-start and auth-complete with the full redirected URL.",
         "info",
       );
     },
@@ -111,8 +152,9 @@ export async function authenticateServer(input: {
   ctx: ExtensionContext;
   signal?: AbortSignal | undefined;
   runtime: McpOAuthRuntime;
+  state?: McpExtensionState | undefined;
 }): Promise<McpAuthResult> {
-  const { serverName, config, ctx, signal, runtime } = input;
+  const { serverName, config, ctx, signal, runtime, state } = input;
   const ui = ctx.hasUI ? ctx.ui : undefined;
   const authSignal = signal ?? ctx.signal;
   if (!ui) {
@@ -121,8 +163,11 @@ export async function authenticateServer(input: {
 
   const definition = config.mcpServers[serverName];
   if (!definition) {
-    const message = `Server "${serverName}" not found in config`;
-    ui.notify(message, "error");
+    const unavailable = state
+      ? findUnavailableServerTarget({ state, ctx, targetServer: serverName })
+      : undefined;
+    const message = unavailable?.message ?? `Server "${serverName}" not found in config`;
+    ui.notify(message, unavailable?.level ?? "error");
     return { ok: false, message };
   }
   const failure = authPreconditionFailure(serverName, definition, ui);
@@ -176,6 +221,20 @@ async function removeCredentials(
   return;
 }
 
+function logoutMessage(serverName: string, definition: ServerEntry): string {
+  const message = `OAuth credentials cleared for "${serverName}".`;
+  if (authEligibility(definition) === "eligible") {
+    return message + ` Run /mcp-auth ${serverName} to authenticate again.`;
+  }
+  if (hasConfiguredBearer(definition)) {
+    return message + " Configured bearer credentials remain active.";
+  }
+  if (definition.headers && Object.keys(definition.headers).length > 0) {
+    return message + " Custom headers are still configured.";
+  }
+  return message;
+}
+
 export async function logoutServer(
   serverName: string,
   state: McpExtensionState,
@@ -184,10 +243,9 @@ export async function logoutServer(
   const definition = state.config.mcpServers[serverName];
   const ui = ctx.hasUI ? ctx.ui : undefined;
   if (!definition) {
-    const message = `Server "${serverName}" not found in config`;
-    if (ui) {
-      ui.notify(message, "error");
-    }
+    const unavailable = findUnavailableServerTarget({ state, ctx, targetServer: serverName });
+    const message = unavailable?.message ?? `Server "${serverName}" not found in config`;
+    ui?.notify(message, unavailable?.level ?? "error");
     return { ok: false, message };
   }
 
@@ -218,9 +276,7 @@ export async function logoutServer(
   state.owner.throwIfInactive();
   updateStatusBar(state);
 
-  const message = `OAuth credentials cleared for "${serverName}". Run /mcp-auth ${serverName} to authenticate again.`;
-  if (ui) {
-    ui.notify(message, "info");
-  }
+  const message = logoutMessage(serverName, definition);
+  ui?.notify(message, "info");
   return { ok: true, message };
 }

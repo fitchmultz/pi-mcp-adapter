@@ -58,7 +58,9 @@ function validateResponseState(params: URLSearchParams, expectedState?: string):
     throw new Error("OAuth state missing from redirect URL");
   }
   if ((expectedState ?? "") !== "" && state !== expectedState) {
-    throw new Error("OAuth state mismatch - potential CSRF attack");
+    throw new Error(
+      "OAuth state mismatch. This redirect URL may be expired or from an earlier sign-in attempt; start sign-in again.",
+    );
   }
 }
 

@@ -389,6 +389,59 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
     },
   );
 
+  it("prefers normalized server and prefix matches over prefix ownership for undiscovered servers", async () => {
+    const config: McpConfig = {
+      mcpServers: {
+        foo: { command: "foo" },
+        "foo-bar": { command: "foo-bar" },
+        "audit-logs": { command: "audit" },
+      },
+      settings: { toolPrefix: "server" },
+    };
+    const state = createTestState({ config });
+    mocks.loadMetadataCache.mockReturnValue(null);
+    mocks.initializeMcp.mockResolvedValue(state);
+    const host = await createTestExtensionContext("builtin", createMcpAdapter({ config }));
+    try {
+      await host.runner.emit({ type: "session_start", reason: "startup" });
+      let call = 0;
+      const miss = (token: string) =>
+        host.runner.emitToolResult({
+          type: "tool_result",
+          toolCallId: `search-miss-${++call}`,
+          toolName: "tool_search",
+          input: { query: token },
+          content: [
+            { type: "text", text: `No tool or server in this session has ${token} in its name.` },
+          ],
+          details: { loaded: [], unavailable: [token] },
+          isError: false,
+        });
+      const hint = (server: string) => ({
+        type: "text",
+        text: `${JSON.stringify(server)} is configured, but its tool catalog is not loaded in this session. Use mcp({ action: "connect", server: ${JSON.stringify(server)} }) to load it.`,
+      });
+
+      expect((await miss("+foo_bar"))?.content).toEqual([hint("foo-bar")]);
+      expect(
+        (await miss(formatToolName("list-events__get", "audit-logs", "server")))?.content,
+      ).toEqual([hint("audit-logs")]);
+      expect((await miss("+foo-bar"))?.content).toEqual([hint("foo-bar")]);
+
+      // A loaded server sharing foo-bar's prefix must not mask foo-bar or be suggested itself.
+      state.toolMetadata.set("foo", []);
+      expect((await miss("+foo_bar"))?.content).toEqual([hint("foo-bar")]);
+      expect(await miss("+foo_ping")).toBeUndefined();
+
+      // Exact server names still take precedence over normalized collisions.
+      state.config.mcpServers.foo_bar = { command: "exact" };
+      expect((await miss("+foo_bar"))?.content).toEqual([hint("foo_bar")]);
+    } finally {
+      await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+      await host.dispose();
+    }
+  });
+
   it("keeps the startup catalog snapshot while eager discovery is pending", async () => {
     const endpoint = { url: "https://example.test/mcp", auth: false as const };
     const config: McpConfig = {

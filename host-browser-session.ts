@@ -41,6 +41,7 @@ export class HostBrowserSession {
   private readonly ready: Promise<void>;
   private resolveReady: (() => void) | undefined;
   private initialized = false;
+  private streaming: boolean;
   private forwarding: Promise<void>;
   private readonly initialToolInputEventId: number | undefined;
   /** A completion is requested once and finished once; the reason is the request's. */
@@ -58,6 +59,7 @@ export class HostBrowserSession {
     this.ready = new Promise<void>((resolve) => {
       this.resolveReady = resolve;
     });
+    this.streaming = options.initialToolArgs === undefined;
     this.initialToolInputEventId = options.initialToolInputEventId;
     this.forwarding = this.ready
       .then(() =>
@@ -72,8 +74,11 @@ export class HostBrowserSession {
       if (this.phase !== "finished") {
         this.initialized = true;
         this.resolveReady?.();
-        this.view.setStatus(options.initialToolArgs === undefined ? "Streaming…" : "Connected");
+        this.view.setStatus(this.liveStatus());
       }
+    });
+    this.bridge.addEventListener("requestteardown", () => {
+      this.requestCompletion("teardown");
     });
     this.eventSource = new EventSource(
       "/events?session=" + encodeURIComponent(options.sessionToken),
@@ -89,7 +94,11 @@ export class HostBrowserSession {
     this.bindEvents();
     this.view.doneButton.addEventListener("click", () => this.requestCompletion("done"));
     this.view.cancelButton.addEventListener("click", () => this.requestCompletion("cancel"));
+    this.view.errorCloseButton.addEventListener("click", () => this.requestCompletion("cancel"));
     window.addEventListener("keydown", (event) => {
+      if (this.view.isConsentOpen()) {
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         this.requestCompletion("cancel");
@@ -98,6 +107,23 @@ export class HostBrowserSession {
         this.requestCompletion("done");
       }
     });
+  }
+
+  private liveStatus(): string {
+    if (!this.initialized) {
+      return "Loading UI...";
+    }
+    return this.streaming ? "Streaming…" : "Connected";
+  }
+
+  private setStreaming(streaming: boolean): void {
+    if (this.streaming === streaming) {
+      return;
+    }
+    this.streaming = streaming;
+    if (this.phase !== "finished" && this.initialized) {
+      this.view.setStatus(this.liveStatus());
+    }
   }
 
   private bindEvents(): void {
@@ -124,7 +150,18 @@ export class HostBrowserSession {
           });
       });
     }
-    this.eventSource.addEventListener("error", () => this.view.setStatus("Connection lost", true));
+    this.eventSource.addEventListener("error", () => {
+      if (this.phase === "finished") {
+        return;
+      }
+      this.view.setStatus("Connection lost", true);
+    });
+    this.eventSource.addEventListener("open", () => {
+      if (this.phase === "finished") {
+        return;
+      }
+      this.view.setStatus(this.liveStatus());
+    });
     this.eventSource.addEventListener("session-complete", () => {
       this.finish().catch((error: unknown) => this.reportLifecycleError(error));
     });
@@ -137,16 +174,19 @@ export class HostBrowserSession {
         if (!isToolInput(value)) {
           throw new Error("Invalid tool input");
         }
+        this.setStreaming(true);
         await this.bridge.sendToolInput(value);
         return;
       case "tool-result":
         await this.bridge.sendToolResult(readToolResult(value));
+        this.setStreaming(false);
         return;
       case "tool-cancelled":
         if (!isToolCancelled(value)) {
           throw new Error("Invalid tool cancellation");
         }
         await this.bridge.sendToolCancelled(value);
+        this.setStreaming(false);
         return;
       case "result-patch":
         assertPatchParams(value);
@@ -154,6 +194,7 @@ export class HostBrowserSession {
           method: UI_STREAM_RESULT_PATCH_METHOD,
           params: value,
         });
+        this.setStreaming(true);
         return;
       case "host-context":
         if (isHostContext(value)) {
@@ -165,7 +206,7 @@ export class HostBrowserSession {
     }
   }
 
-  private requestCompletion(reason: "done" | "cancel"): void {
+  private requestCompletion(reason: "done" | "cancel" | "teardown"): void {
     this.complete(reason).catch((error: unknown) => this.reportLifecycleError(error));
   }
 
@@ -180,7 +221,7 @@ export class HostBrowserSession {
     console.error("[host] Session completion failed:", error);
   }
 
-  private async complete(reason: "done" | "cancel"): Promise<void> {
+  private async complete(reason: "done" | "cancel" | "teardown"): Promise<void> {
     if (this.phase !== "live") {
       return;
     }
@@ -203,19 +244,21 @@ export class HostBrowserSession {
     // Completion before initialization cancels buffered delivery; otherwise drain accepted frames.
     this.resolveReady?.();
     await this.forwarding;
-    try {
-      await this.bridge.teardownResource({});
-    } catch (error) {
-      // Apps may omit the optional teardown handler.
-      if (!(
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === -32601
-      )) {
-        console.error("[host] Resource teardown failed:", error);
+    if (this.initialized) {
+      try {
+        await this.bridge.teardownResource({});
+      } catch (error) {
+        this.reportTeardownError(error);
       }
     }
     this.view.closeOrShowDone();
+  }
+
+  private reportTeardownError(error: unknown): void {
+    // Apps may omit the optional teardown handler.
+    if (typeof error === "object" && error !== null && "code" in error && error.code === -32601) {
+      return;
+    }
+    console.error("[host] Resource teardown failed:", error);
   }
 }

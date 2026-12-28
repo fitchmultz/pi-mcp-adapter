@@ -21,21 +21,23 @@ function closeAuthorizationWindow() {
 }
 
 // HTML templates for callback responses
-const HTML_SUCCESS = `<!DOCTYPE html>
+const HTML_RECEIVED = `<!DOCTYPE html>
 <html>
 <head>
-  <title>Pi - Authorization Successful</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pi - Authorization Received</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; background: #1a1a2e; color: #eee; }
-    .container { text-align: center; padding: 2rem; }
-    h1 { color: #4ade80; margin-bottom: 1rem; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 1rem; background: #1a1a2e; color: #eee; }
+    .container { width: 100%; max-width: 36rem; text-align: center; padding: 2rem 1rem; }
+    h1 { color: #93c5fd; margin-bottom: 1rem; }
     p { color: #aaa; }
   </style>
 </head>
 <body>
   <div class="container">
-    <h1>Authorization Successful</h1>
-    <p>You can close this window and return to Pi.</p>
+    <h1>Authorization Received</h1>
+    <p>Return to Pi to finish signing in. You can close this window.</p>
   </div>
   <script>(${closeAuthorizationWindow.toString()})();</script>
 </body>
@@ -44,11 +46,13 @@ const HTML_SUCCESS = `<!DOCTYPE html>
 const HTML_MANUAL_SUCCESS = `<!DOCTYPE html>
 <html>
 <head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pi - Authorization Received</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; background: #1a1a2e; color: #eee; }
-    .container { text-align: center; padding: 2rem; }
-    h1 { color: #4ade80; margin-bottom: 1rem; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 1rem; background: #1a1a2e; color: #eee; }
+    .container { width: 100%; max-width: 36rem; text-align: center; padding: 2rem 1rem; }
+    h1 { color: #93c5fd; margin-bottom: 1rem; }
     p { color: #aaa; }
   </style>
 </head>
@@ -72,13 +76,15 @@ function escapeHtml(value: string): string {
 const HTML_ERROR = (error: string) => `<!DOCTYPE html>
 <html>
 <head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pi - Authorization Failed</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; background: #1a1a2e; color: #eee; }
-    .container { text-align: center; padding: 2rem; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 1rem; background: #1a1a2e; color: #eee; }
+    .container { width: 100%; max-width: 36rem; text-align: center; padding: 2rem 1rem; }
     h1 { color: #f87171; margin-bottom: 1rem; }
     p { color: #aaa; }
-    .error { color: #fca5a5; font-family: monospace; margin-top: 1rem; padding: 1rem; background: rgba(248,113,113,0.1); border-radius: 0.5rem; }
+    .error { color: #fca5a5; font-family: monospace; margin-top: 1rem; padding: 1rem; background: rgba(248,113,113,0.1); border-radius: 0.5rem; overflow-wrap: anywhere; white-space: pre-wrap; max-width: 100%; }
   </style>
 </head>
 <body>
@@ -139,6 +145,8 @@ const callbacks = new Map<string, CallbackEntry>();
 
 /** Timeout for callback completion (5 minutes) */
 const CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
+export const OAUTH_CALLBACK_TIMEOUT_MESSAGE =
+  "OAuth authorization expired after 5 minutes. Run auth-start to get a new URL, then use auth-complete with the full redirected URL if localhost is unreachable.";
 
 interface EnsureCallbackServerOptions {
   strictPort?: boolean;
@@ -226,7 +234,7 @@ function receiveAuthorizationCode(
   clearTimeout(entry.timeout);
   callbacks.delete(state);
   entry.resolve(result);
-  sendHtml(res, 200, HTML_SUCCESS);
+  sendHtml(res, 200, HTML_RECEIVED);
 }
 
 function parseCallbackUrl(req: IncomingMessage): URL | undefined {
@@ -250,11 +258,23 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
   }
   const state = url.searchParams.get("state");
   if (state === null || state === "") {
-    sendHtml(res, 400, HTML_ERROR("Missing required state parameter - potential CSRF attack"));
+    sendHtml(
+      res,
+      400,
+      HTML_ERROR(
+        "Missing required state parameter. The callback URL may be incomplete; return to Pi and start sign-in again.",
+      ),
+    );
     return;
   }
   if (!callbacks.has(state)) {
-    sendHtml(res, 400, HTML_ERROR("Invalid or expired state parameter - potential CSRF attack"));
+    sendHtml(
+      res,
+      400,
+      HTML_ERROR(
+        "This callback URL is invalid, expired, or already used. Return to Pi and start sign-in again if needed.",
+      ),
+    );
     return;
   }
   receiveCallback(state, url.searchParams, res);
@@ -353,8 +373,12 @@ function reuseCallbackServer(endpoint: CallbackEndpoint): boolean {
   const needsRebind = strictPort && getOAuthCallbackPort() !== requiredPort;
   if (needsRebind || callbackServerHost !== requestedHost) {
     if (callbacks.size > 0) {
+      const changed = [
+        ...(callbackServerHost !== requestedHost ? [`host ${requestedHost}`] : []),
+        ...(needsRebind ? [`port ${requiredPort}`] : []),
+      ].join(" and ");
       throw new Error(
-        `OAuth callback server is running on ${callbackServerHost}:${getOAuthCallbackPort()}, but strict callback endpoint ${requestedHost}:${requiredPort} is required and cannot be switched while authorizations are pending; complete or cancel the active OAuth sign-in first`,
+        `OAuth callback server is running on ${callbackServerHost}:${getOAuthCallbackPort()}, but callback ${changed} is required and cannot be switched while authorizations are pending; complete or cancel the active OAuth sign-in first`,
       );
     }
     return false;
@@ -538,7 +562,7 @@ export function waitForCallback(oauthState: string): Promise<OAuthCallbackResult
     const timeout = setTimeout(() => {
       if (callbacks.get(oauthState)?.phase === "awaiting-callback") {
         callbacks.delete(oauthState);
-        reject(new Error("OAuth callback timeout - authorization took too long"));
+        reject(new Error(OAUTH_CALLBACK_TIMEOUT_MESSAGE));
       }
     }, CALLBACK_TIMEOUT_MS);
     timeout.unref();
@@ -550,12 +574,15 @@ export function waitForCallback(oauthState: string): Promise<OAuthCallbackResult
 /**
  * Cancel a pending authorization by state.
  */
-export function cancelPendingCallback(oauthState: string): void {
+export function cancelPendingCallback(
+  oauthState: string,
+  reason = "Authorization cancelled",
+): void {
   const entry = callbacks.get(oauthState);
   callbacks.delete(oauthState);
   if (entry?.phase === "awaiting-callback") {
     clearTimeout(entry.timeout);
-    entry.reject(new Error("Authorization cancelled"));
+    entry.reject(new Error(reason));
   }
 }
 

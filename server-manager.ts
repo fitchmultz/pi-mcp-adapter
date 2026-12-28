@@ -13,8 +13,10 @@ import {
   type ServerDefinition,
   type McpTraceSettings,
 } from "./types.ts";
-import type { ServerSamplingConfig } from "./sampling-handler.ts";
+import type { SamplingModel, ServerSamplingConfig } from "./sampling-handler.ts";
 import type { ServerElicitationConfig } from "./elicitation-handler.ts";
+export type { SamplingModel, ServerSamplingConfig } from "./sampling-handler.ts";
+export type { ServerElicitationConfig } from "./elicitation-handler.ts";
 import { getRuntimeState, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import { normalizeRequestTimeoutMs, normalizeServerTarget } from "./utils.ts";
 import type {
@@ -25,11 +27,12 @@ import type {
   ServerCloseReason,
 } from "./server-connection.ts";
 import { ConnectionLifecycle } from "./connection-lifecycle.ts";
-import { ConnectionFactory, type McpTransportFactoryHooks } from "./connection-factory.ts";
+import { ConnectionFactory } from "./connection-factory.ts";
+import type { McpTransportFactoryHooks } from "./connection-contracts.ts";
 export type {
   McpTransportFactoryHooks,
   McpStdioTransportFactoryInput,
-} from "./connection-factory.ts";
+} from "./connection-contracts.ts";
 import { ConnectionCallbacks } from "./connection-callbacks.ts";
 import { appendStderrToError } from "./connection-stdio.ts";
 import { logger } from "./logger.ts";
@@ -40,6 +43,8 @@ export class McpServerManager {
   private readonly factory: ConnectionFactory;
   private readonly callbacks: ConnectionCallbacks;
   private serverClosedListener: ServerClosedListener | undefined;
+  private connectionChangeListener: (() => void) | undefined;
+  private connectionStateListener: ((serverName: string) => void) | undefined;
   private readonly clearSecrets = () => this.factory.secrets.clear();
 
   constructor(defaultCwd?: string) {
@@ -52,7 +57,7 @@ export class McpServerManager {
         activate: (name, connection) => this.callbacks.activate(name, connection),
         cancelSkillDiscovery: (connection) => this.callbacks.cancelSkillDiscovery(connection),
         close: (name, reason) => {
-          this.callbacks.clearServer(name);
+          this.callbacks.clearServer(name, reason);
           if (reason !== undefined) {
             this.notifyServerClosed(name, reason);
           }
@@ -64,12 +69,24 @@ export class McpServerManager {
         invalidatePrior: (name) => this.invalidatePriorDiscovery(name),
       },
     );
+    this.lifecycle.onConnectionChange = (name) => {
+      this.connectionChangeListener?.();
+      try {
+        this.connectionStateListener?.(name);
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.warn(`MCP: connection state listener failed: ${message}`);
+      }
+    };
     this.callbacks = new ConnectionCallbacks(this.lifecycle);
     this.factory = new ConnectionFactory(this.lifecycle, this.callbacks, defaultCwd);
+    this.callbacks.requestOptionsProvider = (definition) => this.factory.requestOptions(definition);
   }
 
-  setSamplingConfig(config: ServerSamplingConfig | undefined): void {
-    this.callbacks.samplingConfig = config;
+  setSamplingConfig<TModel extends SamplingModel = SamplingModel>(
+    config: ServerSamplingConfig<TModel> | undefined,
+  ): void {
+    this.callbacks.setSamplingConfig(config);
   }
 
   setMetadataListChangedListener(listener: MetadataListChangedListener | undefined): void {
@@ -95,7 +112,12 @@ export class McpServerManager {
   }
 
   setConnectionChangeListener(listener: (() => void) | undefined): void {
-    this.lifecycle.onConnectionChange = listener;
+    this.connectionChangeListener = listener;
+  }
+
+  /** Observe dropped, reconnected, and closed connections without replacing lifecycle scheduling. */
+  setConnectionStateListener(listener: ((serverName: string) => void) | undefined): void {
+    this.connectionStateListener = listener;
   }
 
   private notifyServerClosed(name?: string, reason?: ServerCloseReason): void {
@@ -119,10 +141,14 @@ export class McpServerManager {
     }
   }
 
-  commitRefreshedResourceTemplates(
-    input: Parameters<ConnectionCallbacks["commitRefreshedResourceTemplates"]>[0],
-  ): void {
-    this.callbacks.commitRefreshedResourceTemplates(input);
+  /** @internal */
+  refreshStaleResourceCatalogs(name: string, signal?: AbortSignal): Promise<void> {
+    return this.callbacks.refreshStaleResourceCatalogs(name, signal);
+  }
+
+  /** @internal */
+  refreshPromptCatalog(name: string, signal?: AbortSignal): Promise<void> {
+    return this.callbacks.refreshPromptCatalog(name, signal);
   }
 
   /** Wait for skill work already started on current connections, without connecting any servers. */
@@ -347,7 +373,8 @@ export class McpServerManager {
   }
 
   getStderrTail(name: string): string {
-    const live = this.lifecycle.getConnection(name)?.getStderrTail?.() ?? "";
+    const connection = this.lifecycle.getConnection(name);
+    const live = connection?.status === "closed" ? "" : (connection?.getStderrTail?.() ?? "");
     return live.length > 0 ? live : this.callbacks.getLastStderrTail(name);
   }
 

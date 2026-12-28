@@ -59,25 +59,55 @@ async function resolveHttpRequestInit({
   const commandBearer = isCommandSecret(definition.bearerToken)
     ? definition.bearerToken
     : undefined;
-  const [resolvedHeaders, authorization] = await Promise.all([
-    resolveCommandSecretsRecord(
-      definition.headers,
-      (key) => `MCP server "${serverName}" HTTP header "${key}"`,
-      signal,
-      secrets?.resolve,
-    ),
-    resolveHttpAuthorization({ definition, serverName, secrets, signal }, commandBearer),
-  ]);
-  const headers = resolvedHeaders ?? {};
-  if (authorization !== undefined) {
-    headers.Authorization = authorization;
+  const headersPromise = resolveCommandSecretsRecord(
+    definition.headers,
+    (key) => `MCP server "${serverName}" HTTP header "${key}"`,
+    signal,
+    secrets?.resolve,
+  );
+  let headers: Record<string, string>;
+  let authorization: string | undefined;
+  if (commandBearer !== undefined) {
+    [headers, authorization] = await Promise.all([
+      headersPromise.then((resolved) => resolved ?? {}),
+      resolveHttpAuthorization({ definition, serverName, secrets, signal }, commandBearer),
+    ]);
+  } else {
+    headers = (await headersPromise) ?? {};
+    authorization = await resolveHttpAuthorization(
+      { definition, serverName, secrets, signal },
+      undefined,
+      !hasExplicitAuthorizationHeader(headers),
+    );
   }
+  applyAuthorizationHeader(headers, authorization);
   return validateHeaders(
     headers,
     serverName,
     secrets,
     hasCommandHeader || commandBearer !== undefined,
   );
+}
+
+export function hasExplicitAuthorizationHeader(headers: Record<string, string> = {}): boolean {
+  return Object.entries(headers).some(
+    ([key, value]) => key.toLowerCase() === "authorization" && value.trim() !== "",
+  );
+}
+
+function applyAuthorizationHeader(
+  headers: Record<string, string>,
+  authorization: string | undefined,
+): void {
+  if (authorization === undefined) {
+    return;
+  }
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === "authorization") {
+      delete headers[key];
+    }
+  }
+  headers.Authorization = authorization;
 }
 
 function validateHeaders(
@@ -109,6 +139,7 @@ async function resolveHttpAuthorization(
     signal,
   }: Pick<HttpConnectionOptions, "definition" | "serverName" | "secrets" | "signal">,
   commandBearer: string | undefined,
+  requireBearerEnv = false,
 ): Promise<string | undefined> {
   if (definition.auth !== "bearer") {
     return undefined;
@@ -120,7 +151,7 @@ async function resolveHttpAuthorization(
           `MCP server "${serverName}" HTTP bearer token`,
           signal,
         )
-      : resolveBearerToken(definition);
+      : resolveBearerToken(definition, { requireEnv: requireBearerEnv });
   return token !== undefined && token.length > 0 ? `Bearer ${token}` : undefined;
 }
 
@@ -138,6 +169,11 @@ function extractBearerToken(
   }
   const token = authorization.replace(/^Bearer\s+/i, "").trim();
   return token.length > 0 ? token : undefined;
+}
+
+function isRequestMessage(message: Parameters<Transport["send"]>[0]): boolean {
+  const messages = Array.isArray(message) ? message : [message];
+  return messages.some((item) => "method" in item && "id" in item);
 }
 
 class HttpConnection {
@@ -387,17 +423,24 @@ class HttpConnection {
             this.lastResourceMetadataUrl = resourceMetadataUrl;
           }
           if (this.active() && oauthRuntime !== undefined) {
-            recordOAuthDiscovery(
-              {
-                serverName,
-                serverUrl: this.serverUrl,
-                runtime: oauthRuntime,
-              },
-              {
-                ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
-                ...(scope !== undefined && scope !== "" ? { scope } : {}),
-              },
-            );
+            const binding = {
+              serverName,
+              serverUrl: this.serverUrl,
+              runtime: oauthRuntime,
+            };
+            if (scope !== undefined && scope !== "") {
+              runtime.recordOAuthChallenge(
+                binding,
+                new runtime.InsufficientScopeError({
+                  requiredScope: scope,
+                  ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
+                }),
+              );
+            }
+            recordOAuthDiscovery(binding, {
+              ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
+              ...(scope !== undefined && scope !== "" ? { scope } : {}),
+            });
           }
           const rejectedAccessToken = this.responseTokens.get(context.response);
           provider.invalidateTokenCache();
@@ -471,15 +514,24 @@ class HttpConnection {
 
   create(): { transport: Transport; oauthProvider: boolean } {
     const { transport, provider } = this;
-    const { runtime } = this.options;
+    const { client, runtime } = this.options;
     // First layer of transport-callback patching; the fixed order is http (here) →
     // tool-transport → mcp-trace → connection-handshake. Every wrapper must call the
     // previous handler, and none are ever restored; the SDK chains what it finds at connect.
-    if (provider) {
-      const send = transport.send.bind(transport);
-      transport.send = (message, sendOptions) =>
-        provider.runWithSignal(sendOptions?.requestSignal, () => send(message, sendOptions));
-    }
+    const send = transport.send.bind(transport);
+    transport.send = (message, sendOptions) => {
+      let operationSignal: AbortSignal | undefined;
+      if (isRequestMessage(message) && sendOptions?.requestSignal === undefined) {
+        operationSignal = provider ? provider.signal : client.currentOperationSignal();
+      }
+      const options =
+        operationSignal === undefined
+          ? sendOptions
+          : { ...sendOptions, requestSignal: operationSignal };
+      return provider
+        ? provider.runWithSignal(sendOptions?.requestSignal, () => send(message, options))
+        : send(message, options);
+    };
     const close = transport.close.bind(transport);
     transport.close = () => {
       this.transportClosed = true;

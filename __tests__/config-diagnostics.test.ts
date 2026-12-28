@@ -164,6 +164,7 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
         }),
       ]),
     );
+    expect(bad.errors.find((e) => e.field === "idleTimeout")?.message).toContain("(got -0.5)");
     expect(bad.errors.some((e) => e.serverName === "s1")).toBe(false);
   });
 
@@ -219,12 +220,16 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
           field: "disable",
         }),
         expect.objectContaining({
-          severity: "error",
-          kind: "invalid_numeric_bound",
+          severity: "warning",
+          kind: "unknown_key",
           field: "timeout",
         }),
       ]),
     );
+    const timeoutWarning = result.errors.find(
+      (error) => error.kind === "unknown_key" && error.field === "timeout",
+    );
+    expect(timeoutWarning?.message).toContain("requestTimeoutMs");
   });
 
   it("reads each config file at most once per snapshot and reports blocked untrusted project servers", async () => {

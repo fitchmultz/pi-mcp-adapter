@@ -207,7 +207,7 @@ For browser authorization, this will:
 
 ### Remote/headless authentication
 
-When Pi runs over SSH or in a headless environment, use the proxy tool to retrieve the authorization URL instead of relying on OS browser launch.:
+When Pi runs over SSH or in a headless environment, use the proxy tool to retrieve the authorization URL instead of relying on OS browser launch:
 
 ```
 mcp({ action: "auth-start", server: "my-oauth-server" })
@@ -324,7 +324,7 @@ A Node.js HTTP server runs on a loopback callback endpoint and handles the activ
 
 ## Token Storage
 
-On supported Apple Silicon macOS and Linux hosts, persistent OAuth entries are stored in service `fitch-mcp-adapter.oauth`, with the account `v2-sha256-<SHA-256 of the UTF-8 JSON array [serverName, serverUrl]>`, using macOS Keychain or Linux Secret Service/libsecret through `@napi-rs/keyring`. The stored entry contains tokens, dynamic client information, legacy verifier/state fields when present, and the server URL binding.
+On supported Apple Silicon macOS and Linux hosts, persistent OAuth entries are stored in service `fitch-mcp-adapter.oauth`, with the account `v2-sha256-<SHA-256 of the UTF-8 JSON array [serverName, serverUrl]>`, using macOS Keychain or `@napi-rs/keyring` on Linux. On Linux, Secret Service/libsecret persists credentials across login and reboot; when Secret Service is unavailable, `@napi-rs/keyring` automatically falls back to the kernel keyutils keyring, which is session/memory-only and may not survive relogin or reboot. The stored entry contains tokens, dynamic client information, legacy verifier/state fields when present, and the server URL binding.
 
 Persistent reads, updates, and logout use async SQLite locks under `<OS home>/.fitch-mcp-adapter/locks/`. Each lock is keyed by the credential service and URL-scoped account. The lock namespace does not change with `PI_CODING_AGENT_DIR`.
 
@@ -334,13 +334,13 @@ Contended credential locks wait up to 2.5 seconds via Node SQLite's `busy_timeou
 
 Active connections cache valid tokens in memory and proactively refresh tokens within 60 seconds of expiry when a refresh token is stored. Concurrent refreshes for the same server and URL coalesce in-process and serialize across processes through a dedicated SQLite lock database (`refresh-<digest>.sqlite`) under `<OS home>/.fitch-mcp-adapter/locks/`. Before calling the token endpoint, each waiter re-reads stored tokens and adopts any fresh token written by another request or process without replaying a stale refresh token. Same-issuer refresh responses that omit `refresh_token` or `scope` preserve the previously stored values, and `invalid_grant` token invalidation clears storage only if it still holds the failing token snapshot. Lock databases contain no credentials and remain on disk. Do not remove or replace them while an adapter process may use them. See the [Node SQLite and filesystem requirements](docs/reference.md#requirements).
 
-The adapter fails closed when the OS credential store is unavailable. On headless Linux, configure an unlocked Secret Service-compatible keyring before using persistent OAuth; the adapter does not silently fall back to plaintext token files.
+The adapter fails closed when no OS credential store is available and never falls back to plaintext token files. On Linux, configure an unlocked Secret Service-compatible keyring when credentials must persist.
 
-Final runtime shutdown joins owned SDK operations, including background GET/reconnect provider work and cancellation tails. Per-server cancellation stays prompt; closing the runtime waits for actual provider promises, not just the cancelled public request. Granted scopes and issuer bindings remain part of the saved OAuth record. Active browser flows and callback memory are not serialized, and no operation is replayed to recover them. On Linux, preserve and unlock the private credential store when replacing a host; a Linux kernel keyring alone does not prove persistent Secret Service storage.
+Final runtime shutdown joins owned SDK operations, including background GET/reconnect provider work and cancellation tails. Per-server cancellation stays prompt; closing the runtime waits for actual provider promises, not just the cancelled public request. Granted scopes and issuer bindings remain part of the saved OAuth record. Active browser flows and callback memory are not serialized, and no operation is replayed to recover them. On Linux, preserve and unlock the Secret Service keyring when replacing a host.
 
-On Linux, if credential access fails because Pi inherited a revoked session keyring, the adapter makes one best-effort retry through `keyctl session - node <packaged helper>`. This lets explicit re-authentication write fresh credentials from a new session keyring without restarting a long-lived tmux or server process. The recovery path requires `keyctl` and `node` on `PATH`; missing, locked, or otherwise unavailable credential stores still fail closed.
+On Linux, if credential access fails because Pi inherited a revoked session keyring, the adapter makes one best-effort retry through `keyctl session - node <packaged helper>`. This lets explicit re-authentication write fresh credentials from a new session keyring without restarting a long-lived tmux or server process. The recovery path requires `keyctl` and `node` on `PATH`; if no credential store can serve the operation, it still fails closed.
 
-Logging out removes only the configured name and exact URL's entry and matching automatic-import sources. Other URLs' credentials and unmatched legacy records stay untouched. Sign in again to restore access after logging out.
+Logging out removes only the configured name and exact URL's entry. Other URLs' credentials and unmatched legacy keyring records stay untouched. Old plaintext `mcp-oauth/` records from earlier versions are neither imported nor deleted. Sign in again to restore access after logging out.
 
 Credential reads, writes, field clears, and logout use an explicit `{ serverName, serverUrl }` identity. The stored `serverUrl` always comes from that identity. URLs are not normalized: even a trailing slash selects a separate login. Changing a URL leaves the previous URL's credentials intact but does not use them for the new URL. Client and token issuer bindings also remain strict: a changed authorization-server issuer requires explicitly clearing credentials before authenticating again, including for CIMD. Normal authentication never silently changes stored-login or issuer bindings.
 
@@ -370,7 +370,7 @@ A cryptographically secure random state parameter is generated for each flow and
 
 ### OS Credential Store
 
-Persistent OAuth credentials are stored in the OS credential store or encrypted with its help on [Android/Termux](#android--termux). Normal legacy imports remove their plaintext source after successful import; the explicit v4 migration leaves all old sources untouched. On Linux, revoked session-keyring errors can be retried once through a fresh `keyctl session` helper during explicit re-authentication.
+Persistent OAuth credentials are stored in the OS credential store or encrypted with its help on [Android/Termux](#android--termux). Old plaintext `mcp-oauth/` records from earlier versions are neither imported nor deleted. On Linux, see [Token Storage](#token-storage) for store selection and persistence; revoked session-keyring errors can be retried once through a fresh `keyctl session` helper during explicit re-authentication.
 
 ### URL Validation
 
@@ -411,17 +411,17 @@ Dynamic browser OAuth uses a lazy OS-assigned port on the default loopback host 
 
 For pre-registered OAuth clients (`oauth.clientId`), the callback redirect URI must match the registered port. Native OAuth sign-ins can share a loopback host, port, and path because the adapter routes callbacks by `state`. The adapter queues `mcp-remote <url> <port>` startup handshakes that may need to sign in. A server with a usable stored access token for the default `mcp-remote` OAuth identity can connect without waiting.
 
-If another process holds the port, use `/mcp doctor` to check for shared ports. Finish or stop the process holding the port. If the OAuth client allows a different port, set `oauth.redirectUri` to a different localhost URI, such as `http://localhost:8788/callback`, or set `MCP_OAUTH_CALLBACK_PORT` if no redirect URI is configured.
+If another process holds the port, use `/mcp doctor` to check for shared ports. Finish or stop the process holding the port. If the OAuth client allows a different port, set `oauth.redirectUri` to a different localhost URI, such as `http://localhost:8788/callback`, or set `MCP_OAUTH_CALLBACK_PORT` if no redirect URI is configured. If loopback callbacks remain unreachable, use `auth-start` and paste the full redirect URL with `auth-complete` as described in [Remote/headless authentication](#remoteheadless-authentication).
 
 ### Browser doesn't open
 
-If the browser fails to open (e.g., in SSH sessions), the authorization URL will be displayed. Copy it manually to your browser.
+If the browser fails to open (for example, over SSH), open the displayed authorization URL manually. If your browser cannot reach Pi's localhost callback, run `auth-start` and open the new URL it returns. After approval, copy the full redirect URL from the address bar and pass it to `auth-complete` within five minutes of `auth-start`. See [Remote/headless authentication](#remoteheadless-authentication).
 
 ## Architecture
 
 The OAuth implementation uses the following modules:
 
-- `mcp-auth.ts` - Auth storage and retrieval through the OS credential store, with one-way legacy `tokens.json` import
+- `mcp-auth.ts` - Auth storage and retrieval through the OS credential store
 - `mcp-oauth-provider.ts` - SDK OAuthClientProvider implementation
 - `mcp-callback-server.ts` - Node.js HTTP callback server
 - `mcp-auth-flow.ts` - High-level auth flow using SDK transport
