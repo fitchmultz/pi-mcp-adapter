@@ -858,6 +858,16 @@ exec "$@"
         clearTimeout(timer);
       }
     });
+
+    it("reports packaged helper failures as structured JSON with exit code zero", () => {
+      const result = spawnSync(process.execPath, [resolve("mcp-keyring-helper.cjs")], {
+        input: '{"operation":"invalid"}\n',
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const response: unknown = JSON.parse(result.stdout);
+      expect(response).toEqual({ ok: false, error: "invalid operation" });
+    });
   });
 
   it("does not use the recovery helper for generic secure-store failures", async () => {

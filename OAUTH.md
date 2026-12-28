@@ -324,7 +324,7 @@ A Node.js HTTP server runs on a loopback callback endpoint and handles the activ
 
 ## Token Storage
 
-On supported Apple Silicon macOS and Linux hosts, persistent OAuth entries are stored in service `fitch-mcp-adapter.oauth`, with the account `v2-sha256-<SHA-256 of the UTF-8 JSON array [serverName, serverUrl]>`, using macOS Keychain or Linux Secret Service/libsecret through `@napi-rs/keyring`. The stored entry contains tokens, dynamic client information, legacy verifier/state fields when present, and the server URL binding.
+On supported Apple Silicon macOS and Linux hosts, persistent OAuth entries are stored in service `fitch-mcp-adapter.oauth`, with the account `v2-sha256-<SHA-256 of the UTF-8 JSON array [serverName, serverUrl]>`, using macOS Keychain or `@napi-rs/keyring` on Linux. On Linux, Secret Service/libsecret persists credentials across login and reboot; when Secret Service is unavailable, `@napi-rs/keyring` automatically falls back to the kernel keyutils keyring, which is session/memory-only and may not survive relogin or reboot. The stored entry contains tokens, dynamic client information, legacy verifier/state fields when present, and the server URL binding.
 
 Persistent reads, updates, and logout use async SQLite locks under `<OS home>/.fitch-mcp-adapter/locks/`. Each lock is keyed by the credential service and URL-scoped account. The lock namespace does not change with `PI_CODING_AGENT_DIR`.
 
@@ -334,11 +334,11 @@ Contended credential locks wait up to 2.5 seconds via Node SQLite's `busy_timeou
 
 Active connections cache valid tokens in memory and proactively refresh tokens within 60 seconds of expiry when a refresh token is stored. Concurrent refreshes for the same server and URL coalesce in-process and serialize across processes through a dedicated SQLite lock database (`refresh-<digest>.sqlite`) under `<OS home>/.fitch-mcp-adapter/locks/`. Before calling the token endpoint, each waiter re-reads stored tokens and adopts any fresh token written by another request or process without replaying a stale refresh token. Same-issuer refresh responses that omit `refresh_token` or `scope` preserve the previously stored values, and `invalid_grant` token invalidation clears storage only if it still holds the failing token snapshot. Lock databases contain no credentials and remain on disk. Do not remove or replace them while an adapter process may use them. See the [Node SQLite and filesystem requirements](docs/reference.md#requirements).
 
-The adapter fails closed when the OS credential store is unavailable. On headless Linux, configure an unlocked Secret Service-compatible keyring before using persistent OAuth; the adapter does not silently fall back to plaintext token files.
+The adapter fails closed when no OS credential store is available and never falls back to plaintext token files. On Linux, configure an unlocked Secret Service-compatible keyring when credentials must persist.
 
-Final runtime shutdown joins owned SDK operations, including background GET/reconnect provider work and cancellation tails. Per-server cancellation stays prompt; closing the runtime waits for actual provider promises, not just the cancelled public request. Granted scopes and issuer bindings remain part of the saved OAuth record. Active browser flows and callback memory are not serialized, and no operation is replayed to recover them. On Linux, preserve and unlock the private credential store when replacing a host; a Linux kernel keyring alone does not prove persistent Secret Service storage.
+Final runtime shutdown joins owned SDK operations, including background GET/reconnect provider work and cancellation tails. Per-server cancellation stays prompt; closing the runtime waits for actual provider promises, not just the cancelled public request. Granted scopes and issuer bindings remain part of the saved OAuth record. Active browser flows and callback memory are not serialized, and no operation is replayed to recover them. On Linux, preserve and unlock the Secret Service keyring when replacing a host.
 
-On Linux, if credential access fails because Pi inherited a revoked session keyring, the adapter makes one best-effort retry through `keyctl session - node <packaged helper>`. This lets explicit re-authentication write fresh credentials from a new session keyring without restarting a long-lived tmux or server process. The recovery path requires `keyctl` and `node` on `PATH`; missing, locked, or otherwise unavailable credential stores still fail closed.
+On Linux, if credential access fails because Pi inherited a revoked session keyring, the adapter makes one best-effort retry through `keyctl session - node <packaged helper>`. This lets explicit re-authentication write fresh credentials from a new session keyring without restarting a long-lived tmux or server process. The recovery path requires `keyctl` and `node` on `PATH`; if no credential store can serve the operation, it still fails closed.
 
 Logging out removes only the configured name and exact URL's entry. Other URLs' credentials and unmatched legacy keyring records stay untouched. Old plaintext `mcp-oauth/` records from earlier versions are neither imported nor deleted. Sign in again to restore access after logging out.
 
@@ -370,7 +370,7 @@ A cryptographically secure random state parameter is generated for each flow and
 
 ### OS Credential Store
 
-Persistent OAuth credentials are stored in the OS credential store or encrypted with its help on [Android/Termux](#android--termux). Old plaintext `mcp-oauth/` records from earlier versions are neither imported nor deleted. On Linux, revoked session-keyring errors can be retried once through a fresh `keyctl session` helper during explicit re-authentication.
+Persistent OAuth credentials are stored in the OS credential store or encrypted with its help on [Android/Termux](#android--termux). Old plaintext `mcp-oauth/` records from earlier versions are neither imported nor deleted. On Linux, see [Token Storage](#token-storage) for store selection and persistence; revoked session-keyring errors can be retried once through a fresh `keyctl session` helper during explicit re-authentication.
 
 ### URL Validation
 

@@ -118,11 +118,7 @@ function parseRequest(request) {
 async function main() {
   const request = parseRequest(JSON.parse(await readStdin()));
   const Entry = loadKeyringEntryClass();
-  const entry = new Entry(
-    request.service,
-    request.account,
-    process.platform === "linux" ? { linux: { store: "secret-service" } } : undefined,
-  );
+  const entry = new Entry(request.service, request.account);
 
   if (request.operation === "read") {
     const value = entry.getPassword();
