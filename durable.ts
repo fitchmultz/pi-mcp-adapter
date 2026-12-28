@@ -199,6 +199,28 @@ function isChordContext(context: DurableContext | undefined): context is Context
   return typeof asObjectRecord(context)?.value === "function";
 }
 
+function forwardMissingChordContext(parent: Context, signal: AbortSignal | undefined): Context {
+  const parentSignal = parent.abortSignal;
+  let abortSignal = parentSignal;
+  if (signal !== undefined) {
+    abortSignal = parentSignal === undefined ? signal : AbortSignal.any([parentSignal, signal]);
+  }
+  return {
+    get abortSignal() {
+      return abortSignal;
+    },
+    get telemetry() {
+      return parent.telemetry;
+    },
+    value(key) {
+      return parent.value(key);
+    },
+    toString() {
+      return parent.toString();
+    },
+  };
+}
+
 async function toChordEnvContext(
   context: DurableContext | undefined,
   signal: AbortSignal | undefined,
@@ -214,6 +236,9 @@ async function toChordEnvContext(
     }
   });
   if (!chord) {
+    if (parent) {
+      return forwardMissingChordContext(parent, signal);
+    }
     return { ...context, abortSignal };
   }
   const base = parent ?? chord.BACKGROUND_CONTEXT;

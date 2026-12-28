@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -643,6 +644,105 @@ describe("remote durable configuration isolation and diagnostics", () => {
     });
     await adapter.start(parent);
     expect(adapter.serverInfo("project")).toBeDefined();
+  });
+
+  it("forwards a real Chord context when the optional Chord peer is unavailable", async () => {
+    const root = await mkdtemp(join(tmpdir(), "durable-chord-fallback-"));
+    tempDirs.push(root);
+    const durableUrl = new URL("../../durable.ts", import.meta.url).href;
+    const probe = `
+      import assert from "node:assert/strict";
+      import { registerHooks } from "node:module";
+      const realChord = await import("@earendil-works/chord/context");
+      const durableUrl = ${JSON.stringify(durableUrl)};
+      let blockedChordImports = 0;
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === "@earendil-works/chord/context" && context.parentURL === durableUrl) {
+            blockedChordImports += 1;
+            const error = new Error("Cannot find package '@earendil-works/chord'");
+            error.code = "ERR_MODULE_NOT_FOUND";
+            throw error;
+          }
+          return nextResolve(specifier, context);
+        },
+      });
+      const { createDurableMcpAdapter } = await import(durableUrl);
+      const key = realChord.createContextKey("workspace");
+      const telemetry = { ...realChord.BACKGROUND_CONTEXT.telemetry };
+      const observed = [];
+      const env = {
+        id: "ssh:remote-box",
+        cwd: "/srv/workspace",
+        joinPath: (parts, context) => {
+          observed.push(context);
+          return Promise.resolve({ ok: true, value: parts.join("/") });
+        },
+      };
+      const parent = realChord.withTelemetry(
+        telemetry,
+        realChord.withContextValue(key, "remote", realChord.BACKGROUND_CONTEXT),
+      );
+      const adapter = createDurableMcpAdapter({ env, metadataCache: false });
+      await adapter.start(parent);
+      assert.ok(blockedChordImports > 0);
+      assert.ok(observed.length > 0);
+      for (const context of observed) {
+        assert.equal(context.value(key), "remote");
+        assert.equal(context.telemetry, telemetry);
+        assert.equal(context.toString(), parent.toString());
+        assert.equal(context.abortSignal?.aborted, false);
+      }
+      const forwarded = observed[0];
+      assert.equal(
+        await realChord.traceIn({ name: "remote.read" }, (child) => child.value(key), forwarded),
+        "remote",
+      );
+      await adapter.close();
+      assert.equal(forwarded.abortSignal?.aborted, true);
+      observed.length = 0;
+
+      const controller = new AbortController();
+      const signalledParent = realChord.withAbortSignal(
+        controller.signal,
+        realChord.withContextValue(key, "remote", realChord.BACKGROUND_CONTEXT),
+      );
+      const signalledAdapter = createDurableMcpAdapter({ env, metadataCache: false });
+      await signalledAdapter.start(signalledParent);
+      assert.ok(observed.length > 0);
+      const reason = new Error("cancel parent");
+      controller.abort(reason);
+      assert.equal(observed[0].abortSignal?.aborted, true);
+      assert.equal(observed[0].abortSignal?.reason, reason);
+      await signalledAdapter.close();
+      observed.length = 0;
+
+      const plainController = new AbortController();
+      const plainAdapter = createDurableMcpAdapter({ env, metadataCache: false });
+      await plainAdapter.start({ abortSignal: plainController.signal });
+      assert.ok(observed.length > 0);
+      const plainReason = new Error("cancel plain");
+      plainController.abort(plainReason);
+      assert.equal(observed[0].abortSignal?.aborted, true);
+      assert.equal(observed[0].abortSignal?.reason, plainReason);
+      await plainAdapter.close();
+
+      const standalone = createDurableMcpAdapter({
+        cwd: ${JSON.stringify(root)},
+        config: { mcpServers: {} },
+      });
+      await standalone.start();
+      await standalone.close();
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", probe], {
+      env: {
+        ...process.env,
+        HOME: join(root, "home"),
+        PI_CODING_AGENT_DIR: join(root, "agent"),
+      },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
   });
 
   it.each([
