@@ -115,6 +115,8 @@ export async function openHost(
     toolArgs?: Record<string, unknown>;
     manager?: McpServerManager;
     consentManager?: ConsentManager;
+    config?: UiServerOptions["config"];
+    state?: UiServerOptions["state"];
     permissions?: UiResourcePermissions;
     onMessage?: UiServerOptions["onMessage"];
     onError?: UiServerOptions["onError"];
@@ -141,8 +143,10 @@ export async function openHost(
       mimeType: "text/html",
       meta: { permissions: options.permissions ?? {} },
     },
-    manager: options.manager ?? new McpServerManager(),
-    consentManager: options.consentManager ?? new ConsentManager(),
+    manager: options.manager ?? options.state?.manager ?? new McpServerManager(),
+    consentManager: options.consentManager ?? options.state?.consentManager ?? new ConsentManager(),
+    ...(options.config === undefined ? {} : { config: options.config }),
+    ...(options.state === undefined ? {} : { state: options.state }),
     onComplete: (reason) => {
       completions.push(reason);
       if (options.failCompletion === true && reason !== "test-cleanup") {

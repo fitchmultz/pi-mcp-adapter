@@ -2,7 +2,7 @@ import type { ServerResponse } from "node:http";
 import type { CallToolRequest } from "@modelcontextprotocol/client";
 import type { ServerConnection } from "./server-manager.ts";
 import type { UiServerOptions } from "./ui-server-options.ts";
-import { resolveUiToolConsent } from "./consent-manager.ts";
+import { resolveUiToolConsent, uiToolConsentRequiredMessage } from "./consent-manager.ts";
 import { withSessionRecovery } from "./session-recovery.ts";
 import {
   ensureToolCallApproved,
@@ -54,6 +54,15 @@ export class UiToolProxy {
   async call(params: unknown, res: ServerResponse, isOpen: () => boolean): Promise<void> {
     const options = this.options;
     const consentPolicy = resolveUiToolConsent(this.config, options.serverName);
+    if (options.consentManager.requiresDecision(options.serverName, consentPolicy)) {
+      const response = {
+        ok: false,
+        error: uiToolConsentRequiredMessage(options.serverName),
+        code: "consent_required",
+      };
+      sendJson(res, 403, response);
+      return;
+    }
     options.consentManager.ensureApproved(options.serverName, consentPolicy);
     const args = parseToolCall(params);
     if (!args) {

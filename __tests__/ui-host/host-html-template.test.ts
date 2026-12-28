@@ -9,11 +9,19 @@ import {
 } from "@modelcontextprotocol/ext-apps";
 import { materializeUiMessages } from "../../ui-message-history.ts";
 import { describe, it, expect, afterEach, vi } from "vitest";
+import type { Client } from "@modelcontextprotocol/client";
 import { ConsentManager } from "../../consent-manager.ts";
+import type { McpServerManager } from "../../server-manager.ts";
 import { hostConfiguration } from "../fixtures/host-document.ts";
 import { closeHosts, openHost } from "../fixtures/host-runtime.ts";
-import { createMockManager } from "../fixtures/strict-ui-boundaries-manager.ts";
+import {
+  createClient,
+  createConnection,
+  createMockManager,
+} from "../fixtures/strict-ui-boundaries-manager.ts";
 import { readToolResult } from "../../host-browser-contracts.ts";
+import { createTestState } from "../test-state.ts";
+import type { McpConfig } from "../../types.ts";
 import type { UiServerOptions } from "../../ui-server-options.ts";
 
 afterEach(closeHosts);
@@ -507,6 +515,90 @@ describe("buildHostHtmlTemplate", () => {
       expect(host.element("consent-dialog").hasAttribute("open")).toBe(false);
       expect(host.requests("/proxy/ui/consent")).toHaveLength(0);
       expect(host.requests("/proxy/tools/call")).toHaveLength(1);
+    });
+
+    it("refreshes live consent policy and shares one decision across a concurrent batch", async () => {
+      const callTool = vi.fn<Client["callTool"]>().mockResolvedValue({
+        content: [{ type: "text", text: "result" }],
+      });
+      const manager = createMockManager({
+        getConnection: vi.fn<McpServerManager["getConnection"]>().mockReturnValue(
+          createConnection({
+            status: "connected",
+            client: createClient({ callTool }),
+            tools: [{ name: "some_tool", inputSchema: { type: "object" } }],
+          }),
+        ),
+      });
+      const config: McpConfig = {
+        mcpServers: { "test-server": { command: "demo", uiToolConsent: "always" } },
+      };
+      const state = createTestState({ config, manager });
+      const host = await openHost({ manager, state });
+      const initialPage = await fetch(host.handle.url);
+      expect(hostConfiguration(await initialPage.text()).requireToolConsent).toBe(false);
+
+      const always = state.config.mcpServers["test-server"];
+      assert(always);
+      state.config = {
+        ...state.config,
+        mcpServers: {
+          ...state.config.mcpServers,
+          "test-server": { ...always, uiToolConsent: "once-per-server" },
+        },
+      };
+      const originalFetch = host.window.fetch;
+      let toolCallAttempts = 0;
+      const delayedResponse = Promise.withResolvers<undefined>();
+      host.window.fetch = (input, init) => {
+        let path: string;
+        if (typeof input === "string") {
+          path = input;
+        } else if (input instanceof URL) {
+          path = input.href;
+        } else {
+          path = input.url;
+        }
+        const response = originalFetch(input, init);
+        if (path === "/proxy/tools/call" && ++toolCallAttempts === 2) {
+          return response.then(async (delayed) => {
+            await delayedResponse.promise;
+            return delayed;
+          });
+        }
+        return response;
+      };
+      const dialog = host.element("consent-dialog");
+      const waitForResult = (id: string) =>
+        vi.waitFor(() =>
+          expect(host.appMessages).toContainEqual({
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text: "result" }] },
+          }),
+        );
+
+      for (const [id, query] of [
+        ["first", "one"],
+        ["second", "two"],
+      ] as const) {
+        host.dispatchWindow({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: "some_tool", arguments: { query } },
+        });
+      }
+      await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+      host.element("consent-allow-btn").click();
+      await waitForResult("first");
+      delayedResponse.resolve(undefined);
+      await waitForResult("second");
+      await host.settleRequests();
+      expect(dialog.hasAttribute("open")).toBe(false);
+      expect(host.requests("/proxy/ui/consent").map((r) => r.status)).toEqual([200]);
+      expect(host.requests("/proxy/tools/call").map((r) => r.status)).toEqual([403, 403, 200, 200]);
+      expect(callTool).toHaveBeenCalledTimes(2);
     });
 
     it("closes an open consent dialog when the UI session finishes", async () => {
