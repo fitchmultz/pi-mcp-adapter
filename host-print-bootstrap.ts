@@ -343,24 +343,30 @@ export class PrintDeferredController {
       return undefined;
     }
     const generation = this.state?.generation ?? this.host.currentGeneration();
-    if (this.state !== null) {
-      await this.ensureHydrated(ctx);
-      if (!this.host.isCurrentStart(generation) || !this.host.isActiveHost(ctx.sessionManager)) {
-        return undefined;
+    try {
+      if (this.state !== null) {
+        await this.ensureHydrated(ctx);
+        if (!this.isCurrentInput(generation, ctx)) {
+          return { action: "handled" };
+        }
       }
+      const spaceIndex = event.text.indexOf(" ");
+      const commandName = spaceIndex === -1 ? event.text.slice(1) : event.text.slice(1, spaceIndex);
+      const args = spaceIndex === -1 ? "" : event.text.slice(spaceIndex + 1);
+      const transformed = await this.host.transformPromptCommand(
+        commandName,
+        args,
+        ctx,
+        event.images,
+      );
+      return this.isCurrentInput(generation, ctx) ? transformed : { action: "handled" };
+    } catch {
+      return { action: "handled" };
     }
-    const spaceIndex = event.text.indexOf(" ");
-    const commandName = spaceIndex === -1 ? event.text.slice(1) : event.text.slice(1, spaceIndex);
-    const args = spaceIndex === -1 ? "" : event.text.slice(spaceIndex + 1);
-    const transformed = await this.host.transformPromptCommand(
-      commandName,
-      args,
-      ctx,
-      event.images,
-    );
-    return this.host.isCurrentStart(generation) && this.host.isActiveHost(ctx.sessionManager)
-      ? transformed
-      : undefined;
+  }
+
+  private isCurrentInput(generation: number, ctx: ExtensionContext): boolean {
+    return this.host.isCurrentStart(generation) && this.host.isActiveHost(ctx.sessionManager);
   }
 
   private async hydrate(current: PrintDeferredState, target: ExtensionContext): Promise<void> {

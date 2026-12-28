@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -695,6 +695,53 @@ describe("print-mode on-demand catalog hydration", () => {
       );
       expect(h.errors).toEqual([]);
     } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("transforms MCP prompts in an eager print session without registering commands", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true, lifecycle: "eager" });
+    const h = await openPrintSession(workspace, { fixtureModel: true });
+    try {
+      expect(h.api.getCommands().some((command) => command.name.startsWith("mcp__"))).toBe(false);
+      await h.session.prompt("/mcp__demo__brief mcp");
+      expect(h.session.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "fixture response" }],
+      });
+      expect(h.session.messages).toContainEqual(
+        expect.objectContaining({
+          role: "user",
+          content: [{ type: "text", text: "Give me the brief on mcp for today." }],
+        }),
+      );
+      expect(h.api.getCommands().some((command) => command.name.startsWith("mcp__"))).toBe(false);
+      expect(h.errors).toEqual([]);
+    } finally {
+      await h.dispose();
+    }
+  }, 20_000);
+
+  it("returns handled when the print session restarts during prompts/get", async () => {
+    const workspace = await createPrintWorkspace({ prompts: true });
+    const marker = join(workspace.root, "prompts-get-started");
+    const release = join(workspace.root, "prompts-get-release");
+    vi.stubEnv("MCP_TEST_PROMPTS_HOLD_MARKER", marker);
+    vi.stubEnv("MCP_TEST_PROMPTS_HOLD_RELEASE", release);
+    const h = await openPrintSession(workspace, { fixtureModel: true });
+    const writeError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const prompt = h.session.prompt("/mcp__demo__brief wait");
+      await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 10_000 });
+      const restart = h.session.extensionRunner.emit({ type: "session_start", reason: "startup" });
+      writeFileSync(release, "release");
+      await Promise.all([prompt, restart]);
+      expect(h.session.messages.filter((message) => message.role === "user")).toEqual([]);
+      expect(h.session.messages.filter((message) => message.role === "assistant")).toEqual([]);
+      expect(h.errors).toEqual([]);
+    } finally {
+      writeFileSync(release, "release");
+      writeError.mockRestore();
       await h.dispose();
     }
   }, 20_000);

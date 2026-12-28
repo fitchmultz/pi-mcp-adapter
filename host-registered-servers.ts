@@ -254,16 +254,20 @@ export class HostPromptRegistry {
     if (!spec) {
       return undefined;
     }
-    const owner = this.getState()?.owner;
-    await this.syncWorkingDirectory(ctx);
-    owner?.throwIfInactive();
-    const activeOwner = this.getState()?.owner ?? owner;
-    activeOwner?.throwIfInactive();
-    const command = await this.commandFor(commandName, spec);
-    activeOwner?.throwIfInactive();
-    const input = await command.buildInput(args, ctx, images);
-    activeOwner?.throwIfInactive();
-    return input ? { action: "transform", ...input } : { action: "handled" };
+    try {
+      const owner = this.getState()?.owner;
+      await this.syncWorkingDirectory(ctx);
+      owner?.throwIfInactive();
+      const activeOwner = this.getState()?.owner ?? owner;
+      activeOwner?.throwIfInactive();
+      const command = await this.commandFor(commandName, spec);
+      activeOwner?.throwIfInactive();
+      const input = await command.buildInput(args, ctx, images);
+      activeOwner?.throwIfInactive();
+      return input ? { action: "transform", ...input } : { action: "handled" };
+    } catch {
+      return { action: "handled" };
+    }
   }
 
   private commandFor(
