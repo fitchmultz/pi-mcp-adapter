@@ -922,6 +922,10 @@ export class McpHostRuntime implements McpAdapterHost {
         envRaw: this.envRaw,
         envDirectToolOverride: this.envDirectToolOverride,
         isCurrentStart: (generation) => generation === this.startGeneration,
+        isActiveHost: (sessionManager) => this.isActiveHost(sessionManager),
+        transformPromptCommand: (commandName, args, ctx, images) =>
+          this.services?.prompts.transformPromptCommand(commandName, args, ctx, images) ??
+          Promise.resolve(undefined),
         shutdown: () => this.shutdown(),
         applyDeferred: (ctx, resolved) =>
           this.applyBootstrapPatch({
@@ -942,6 +946,9 @@ export class McpHostRuntime implements McpAdapterHost {
           return this.directToolsFrozen ? this.services?.serversPrompt : undefined;
         },
       });
+      this.pi.on("input", (event, ctx) =>
+        this.printController?.handleInput(event, this.resolveContextCwd(ctx)),
+      );
     }
     return this.printController;
   }

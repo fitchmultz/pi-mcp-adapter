@@ -3,6 +3,8 @@ import type {
   BeforeAgentStartEvent,
   ExtensionAPI,
   ExtensionContext,
+  InputEvent,
+  InputEventResult,
   SessionEntry,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
@@ -169,6 +171,13 @@ interface PrintDeferredHost {
   readonly envRaw: string | undefined;
   readonly envDirectToolOverride: string[] | undefined;
   readonly isCurrentStart: (generation: number) => boolean;
+  readonly isActiveHost: (sessionManager: ExtensionContext["sessionManager"]) => boolean;
+  readonly transformPromptCommand: (
+    commandName: string,
+    args: string,
+    ctx: ExtensionContext,
+    images: InputEvent["images"],
+  ) => Promise<Exclude<InputEventResult, { action: "continue" }> | undefined>;
   readonly shutdown: () => Promise<void>;
   readonly applyDeferred: (ctx: ExtensionContext, resolved: ResolvedHostConfig) => void;
   readonly hydrate: (
@@ -315,6 +324,41 @@ export class PrintDeferredController {
     });
     this.hydrationPromise = pending;
     return pending;
+  }
+
+  async handleInput(
+    event: InputEvent,
+    ctx: ExtensionContext,
+  ): Promise<InputEventResult | undefined> {
+    const current = this.state;
+    if (
+      current === null ||
+      event.source !== "interactive" ||
+      !this.host.isActiveHost(ctx.sessionManager) ||
+      !event.text.startsWith("/mcp__")
+    ) {
+      return;
+    }
+    const spaceIndex = event.text.indexOf(" ");
+    const commandName = spaceIndex === -1 ? event.text.slice(1) : event.text.slice(1, spaceIndex);
+    const args = spaceIndex === -1 ? "" : event.text.slice(spaceIndex + 1);
+    await this.ensureHydrated(ctx);
+    if (
+      !this.host.isCurrentStart(current.generation) ||
+      !this.host.isActiveHost(ctx.sessionManager)
+    ) {
+      return undefined;
+    }
+    const transformed = await this.host.transformPromptCommand(
+      commandName,
+      args,
+      ctx,
+      event.images,
+    );
+    return this.host.isCurrentStart(current.generation) &&
+      this.host.isActiveHost(ctx.sessionManager)
+      ? transformed
+      : undefined;
   }
 
   private async hydrate(current: PrintDeferredState, target: ExtensionContext): Promise<void> {

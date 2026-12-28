@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import type {
   ExtensionAPI,
   ExtensionContext,
+  InputEvent,
+  InputEventResult,
   ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import { copyServerDefinitionScope, isPathInsideProject } from "./config.ts";
@@ -35,6 +37,7 @@ import {
 } from "./types.ts";
 
 const NATIVE_MCP_TOOL_PATTERN = /^mcp__(.+?)__(.+)$/;
+type PromptInputResult = Exclude<InputEventResult, { action: "continue" }>;
 
 export function resolveHostConfig(input: {
   readonly pi: ExtensionAPI;
@@ -202,6 +205,10 @@ export class HostPromptRegistry {
   private readonly syncWorkingDirectory: (ctx: ExtensionContext) => Promise<ExtensionContext>;
   private readonly active = new Map<string, PromptMetadata>();
   private readonly registeredSpecs = new Map<string, PromptMetadata>();
+  private readonly commands = new Map<
+    string,
+    Promise<ReturnType<typeof Prompts.createPromptCommand>>
+  >();
 
   constructor(
     pi: ExtensionAPI,
@@ -237,6 +244,56 @@ export class HostPromptRegistry {
     this.syncSpecs(prompts);
   }
 
+  async transformPromptCommand(
+    commandName: string,
+    args: string,
+    ctx: ExtensionContext,
+    images: InputEvent["images"],
+  ): Promise<PromptInputResult | undefined> {
+    const spec = this.active.get(commandName);
+    if (!spec) {
+      return undefined;
+    }
+    const owner = this.getState()?.owner;
+    await this.syncWorkingDirectory(ctx);
+    owner?.throwIfInactive();
+    const activeOwner = this.getState()?.owner ?? owner;
+    activeOwner?.throwIfInactive();
+    const command = await this.commandFor(commandName, spec);
+    activeOwner?.throwIfInactive();
+    const input = await command.buildInput(args, ctx, images);
+    activeOwner?.throwIfInactive();
+    return input ? { action: "transform", ...input } : { action: "handled" };
+  }
+
+  private commandFor(
+    commandName: string,
+    spec: PromptMetadata,
+  ): Promise<ReturnType<typeof Prompts.createPromptCommand>> {
+    let command = this.commands.get(commandName);
+    if (!command) {
+      command = import("./prompts.ts").then(({ createPromptCommand }) =>
+        createPromptCommand(this.pi, this.getState, spec, () => this.active.get(commandName)),
+      );
+      this.commands.set(commandName, command);
+    }
+    return command;
+  }
+
+  private async runCommand(
+    commandName: string,
+    spec: PromptMetadata,
+    args: string,
+    ctx: ExtensionContext,
+  ): Promise<void> {
+    const owner = this.getState()?.owner;
+    await this.syncWorkingDirectory(ctx);
+    owner?.throwIfInactive();
+    const current = await this.commandFor(commandName, spec);
+    owner?.throwIfInactive();
+    await current.handler(args, ctx);
+  }
+
   private syncSpecs(specs: Iterable<PromptMetadata>): void {
     const nextActive = new Map<string, PromptMetadata>();
     for (const spec of specs) {
@@ -257,26 +314,12 @@ export class HostPromptRegistry {
       this.active.set(commandName, spec);
       const description = buildCommandDescription(spec);
       if (!isDeepStrictEqual(this.registeredSpecs.get(commandName), spec)) {
-        let command: ReturnType<typeof Prompts.createPromptCommand> | undefined;
-        const loadCommand = async () => {
-          const { createPromptCommand } = await import("./prompts.ts");
-          command ??= createPromptCommand(this.pi, this.getState, spec, () =>
-            this.active.get(commandName),
-          );
-          return command;
-        };
+        this.commands.delete(commandName);
         this.pi.registerCommand(commandName, {
           description,
           getArgumentCompletions: async (prefix) =>
-            (await loadCommand()).getArgumentCompletions?.(prefix) ?? null,
-          handler: async (args, ctx) => {
-            const owner = this.getState()?.owner;
-            await this.syncWorkingDirectory(ctx);
-            owner?.throwIfInactive();
-            const current = await loadCommand();
-            owner?.throwIfInactive();
-            await current.handler(args, ctx);
-          },
+            (await this.commandFor(commandName, spec)).getArgumentCompletions?.(prefix) ?? null,
+          handler: (args, ctx) => this.runCommand(commandName, spec, args, ctx),
         });
         this.registeredSpecs.set(commandName, spec);
       }
