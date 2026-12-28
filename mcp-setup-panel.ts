@@ -1,6 +1,7 @@
 import {
   matchesKey,
   type Component,
+  type KeyId,
   type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
@@ -52,6 +53,8 @@ export class McpSetupPanel implements Component {
     readonly terminal?: { readonly rows: number; readonly columns?: number };
   };
   private readonly keys: PanelKeys;
+  private readonly previewScrollUp: KeyId | null;
+  private readonly previewScrollDown: KeyId | null;
   private inactivityTimeout: ReturnType<typeof setTimeout> | null = null;
   private static readonly INACTIVITY_MS = 60_000;
 
@@ -69,6 +72,8 @@ export class McpSetupPanel implements Component {
     this.done = done;
     this.tui = tui;
     this.keys = createPanelKeys(options.keybindings);
+    this.previewScrollUp = this.previewScrollKey("ctrl+u", "ctrl+b");
+    this.previewScrollDown = this.previewScrollKey("ctrl+d", "ctrl+f");
     for (const entry of discovery.imports) {
       this.selectedImports.add(entry.kind);
       this.committedImports.add(entry.kind);
@@ -169,12 +174,37 @@ export class McpSetupPanel implements Component {
     }
   }
 
+  private previewScrollKey(primary: KeyId, fallback: KeyId): KeyId | null {
+    if (!this.keys.claimsKey(primary)) {
+      return primary;
+    }
+    return this.keys.claimsKey(fallback) ? null : fallback;
+  }
+
+  private previewScrollHint(): string | null {
+    const keys = [this.previewScrollUp, this.previewScrollDown].filter(
+      (key): key is KeyId => key !== null,
+    );
+    return keys.length > 0 ? `${keys.join("/")} scroll` : null;
+  }
+
   private getSelectedAction(): Action | undefined {
     return this.actions[this.actionCursor];
   }
 
   private resetPreviewScroll(): void {
     this.previewScroll = null;
+  }
+
+  private advanceReferencePreview(): void {
+    if (this.previewMaxScroll <= 0) {
+      return;
+    }
+    const base = this.previewScroll ?? this.lastPreviewScroll;
+    this.previewScroll =
+      base >= this.previewMaxScroll
+        ? 0
+        : Math.min(this.previewMaxScroll, base + this.previewPageStep);
   }
 
   private changeScreen(screen: Screen): void {
@@ -209,20 +239,17 @@ export class McpSetupPanel implements Component {
       return;
     }
 
+    if (this.screen === "imports") {
+      this.handleImportsInput(data);
+    } else if (this.screen === "paths") {
+      this.handlePathsInput(data);
+    } else {
+      this.handleActionInput(data);
+    }
+
     if (this.handlePreviewScrollInput(data)) {
       return;
     }
-
-    if (this.screen === "imports") {
-      this.handleImportsInput(data);
-      return;
-    }
-    if (this.screen === "paths") {
-      this.handlePathsInput(data);
-      return;
-    }
-
-    this.handleActionInput(data);
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -274,9 +301,9 @@ export class McpSetupPanel implements Component {
       return false;
     }
     let direction = 0;
-    if (matchesKey(data, "ctrl+u")) {
+    if (this.previewScrollUp !== null && matchesKey(data, this.previewScrollUp)) {
       direction = -1;
-    } else if (matchesKey(data, "ctrl+d")) {
+    } else if (this.previewScrollDown !== null && matchesKey(data, this.previewScrollDown)) {
       direction = 1;
     }
     if (direction === 0) {
@@ -441,6 +468,7 @@ export class McpSetupPanel implements Component {
       return;
     }
     if (action.id === "view-example" || action.id === "show-precedence") {
+      this.advanceReferencePreview();
       this.tui.requestRender();
       return;
     }
@@ -555,6 +583,7 @@ export class McpSetupPanel implements Component {
       selectedImports: this.selectedImports,
       notice: this.notice,
       previewScroll: this.previewScroll,
+      previewScrollHint: this.previewScrollHint(),
       ...(this.tui.terminal?.rows !== undefined ? { maxRows: this.tui.terminal.rows } : {}),
     }).render(width);
     this.renderedItems = { screen: this.screen, itemRows: rendered.itemRows };

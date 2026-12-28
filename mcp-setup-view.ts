@@ -39,6 +39,7 @@ export interface SetupViewState {
   selectedImports: ReadonlySet<ImportKind>;
   notice: { text: string; tone: "success" | "warning" | "muted" } | null;
   previewScroll: number | null;
+  previewScrollHint: string | null;
   maxRows?: number;
 }
 
@@ -116,7 +117,9 @@ export class SetupView {
           screen.previewLines = [...errors, ...screen.previewLines];
           minBodyRows = this.minimumBodyRows(screen);
         }
-        const compactFeedback = scrollErrors ? notices : feedback;
+        const compactFeedback = scrollErrors
+          ? [...notices, this.configErrorSummaryLine(innerW)]
+          : feedback;
         const allocation = allocateRowGroups(
           [fullHints.slice(0, 1), compactFeedback, fullHints.slice(1), [compactTitle]],
           totalBudget - minBodyRows,
@@ -254,6 +257,11 @@ export class SetupView {
     return lines;
   }
 
+  private configErrorSummaryLine(innerW: number): string {
+    const count = this.state.options.configErrors?.length ?? 0;
+    return this.padLine(this.s.needsAuth(`${count} config error${count === 1 ? "" : "s"}`), innerW);
+  }
+
   private noticeLines(innerW: number, contentW: number): string[] {
     const lines: string[] = [];
     if (!this.state.notice) {
@@ -295,7 +303,13 @@ export class SetupView {
           : listCount;
       previewRows = previewCount;
     } else {
-      const allocation = this.allocateSplit(bodyBudget, listCount, previewCount);
+      const listLines =
+        listCount +
+        (screen.kind === "actions" &&
+        screen.actions.some((action) => action.id === "add-known-server")
+          ? 1
+          : 0);
+      const allocation = this.allocateSplit(bodyBudget, listLines, previewCount);
       listBudget = allocation.listRows;
       previewRows = allocation.previewRows;
     }
@@ -353,16 +367,13 @@ export class SetupView {
         this.padLine(this.s.description(`… ${windowState.range.above} more above`), innerW),
       );
     }
-    if (windowState.showHeading) {
-      lines.push(this.padLine(this.s.title("Add a known server"), innerW));
-    }
     this.renderActionRows({
       actions: screen.actions,
       start: windowState.range.start,
       end: windowState.range.end,
       innerW,
       lines,
-      includeHeadings: false,
+      includeHeadings: windowState.showHeading,
       rowOffset,
     });
     if (windowState.range.below > 0) {
@@ -415,16 +426,16 @@ export class SetupView {
 
   private allocateSplit(
     bodyBudget: number,
-    listCount: number,
+    listLines: number,
     previewCount: number,
   ): { listRows: number; previewRows: number } {
     if (bodyBudget <= 0) {
       return { listRows: 0, previewRows: 0 };
     }
     if (previewCount === 0) {
-      return { listRows: Math.min(listCount, bodyBudget), previewRows: 0 };
+      return { listRows: Math.min(listLines, bodyBudget), previewRows: 0 };
     }
-    if (listCount === 0) {
+    if (listLines === 0) {
       const previewRows =
         previewCount > 1 && bodyBudget < 2 ? 0 : Math.min(previewCount, bodyBudget);
       return { listRows: 0, previewRows };
@@ -433,17 +444,17 @@ export class SetupView {
       return { listRows: 1, previewRows: 0 };
     }
     if (previewCount === 1) {
-      const listRows = Math.min(listCount, bodyBudget - 1);
+      const listRows = Math.min(listLines, bodyBudget - 1);
       return { listRows, previewRows: 1 };
     }
     if (bodyBudget < 3) {
-      return { listRows: Math.min(listCount, bodyBudget), previewRows: 0 };
+      return { listRows: Math.min(listLines, bodyBudget), previewRows: 0 };
     }
-    const share = Math.floor((bodyBudget * listCount) / (listCount + previewCount));
+    const share = Math.floor((bodyBudget * listLines) / (listLines + previewCount));
     const previewReserve = Math.min(previewCount, 2);
-    const listRows = Math.max(1, Math.min(listCount, bodyBudget - previewReserve, share));
+    const listRows = Math.max(1, Math.min(listLines, bodyBudget - previewReserve, share));
     const previewRows = Math.min(previewCount, bodyBudget - listRows);
-    return { listRows: Math.min(listCount, bodyBudget - previewRows), previewRows };
+    return { listRows: Math.min(listLines, bodyBudget - previewRows), previewRows };
   }
 
   private actionWindowWithHeading(
@@ -465,16 +476,14 @@ export class SetupView {
       return { range, showHeading: false };
     }
     const adjusted = this.windowRangeOrEmpty(actions.length, cursor, listBudget - 1);
-    const showHeading = this.needsActionHeading(actions, adjusted);
-    return { range: adjusted, showHeading };
+    if (this.needsActionHeading(actions, adjusted)) {
+      return { range: adjusted, showHeading: true };
+    }
+    return { range, showHeading: false };
   }
 
   private needsActionHeading(actions: Action[], range: { start: number; end: number }): boolean {
-    return (
-      range.end > range.start &&
-      actions[range.start]?.id === "add-known-server" &&
-      (range.start === 0 || actions[range.start - 1]?.id !== "add-known-server")
-    );
+    return actions.slice(range.start, range.end).some((action) => action.id === "add-known-server");
   }
 
   private windowRangeOrEmpty(
@@ -544,7 +553,9 @@ export class SetupView {
         range: { start: startRow, end: rowOffset + lines.length },
       };
     }
-    const usable = Math.max(1, rows - 1);
+    const hint = this.state.previewScrollHint;
+    const visibleHint = hint !== null && rows >= 2 ? hint : null;
+    const usable = Math.max(1, rows - (visibleHint !== null ? 1 : 0));
     const maxScroll = Math.max(0, previewLines.length - usable);
     const firstChange = firstChangedPreviewLine(previewLines);
     const autoScroll = firstChange >= 0 ? Math.max(0, firstChange - Math.floor(usable / 2)) : 0;
@@ -554,8 +565,8 @@ export class SetupView {
     for (const line of shown) {
       lines.push(this.padLine(line, innerW));
     }
-    if (rows >= 2) {
-      lines.push(this.padLine(this.s.hint("ctrl+u/ctrl+d scroll"), innerW));
+    if (visibleHint !== null) {
+      lines.push(this.padLine(this.s.hint(visibleHint), innerW));
     }
     return {
       scroll,
@@ -618,12 +629,11 @@ export class SetupView {
       }
       const selected = index === this.state.actionCursor;
       const cursor = selected ? this.s.selected("›") : " ";
+      const label =
+        action.id === "add-known-server" && !includeHeadings ? `Add ${action.label}` : action.label;
       this.itemRows.set(rowOffset + lines.length, index);
       lines.push(
-        this.padLine(
-          `${cursor} ${truncateToWidth(action.label, this.contentWidth(innerW) - 2)}`,
-          innerW,
-        ),
+        this.padLine(`${cursor} ${truncateToWidth(label, this.contentWidth(innerW) - 2)}`, innerW),
       );
     }
   }

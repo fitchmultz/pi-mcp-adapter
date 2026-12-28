@@ -1,4 +1,4 @@
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +7,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { noop } from "./helpers.ts";
 import { createMcpPanel } from "../../mcp-panel.ts";
 import { getSetupActions } from "../../mcp-setup-actions.ts";
-import { createMcpSetupPanel, type SetupPanelCallbacks } from "../../mcp-setup-panel.ts";
+import {
+  createMcpSetupPanel,
+  type SetupPanelCallbacks,
+  type SetupPanelOptions,
+} from "../../mcp-setup-panel.ts";
 import type { McpDiscoverySummary } from "../../config.ts";
 import { computeServerHash } from "../../metadata-cache.ts";
 import type { McpConfig, McpPanelCallbacks } from "../../types.ts";
@@ -143,6 +147,41 @@ function cacheEntry(config: McpConfig, serverName: string, tools: string[]) {
 async function flush(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
+}
+
+function longWritePreview() {
+  return {
+    path: "/tmp/x/.mcp.json",
+    existed: false,
+    changed: true,
+    beforeText: "",
+    afterText: "",
+    diffText: [
+      "- old",
+      "+ new",
+      ...Array.from({ length: 20 }, (_, index) => ` context ${index}`),
+    ].join("\n"),
+  };
+}
+
+function setupPanel(input: {
+  rows: number;
+  columns: number;
+  discovery?: McpDiscoverySummary;
+  callbacks?: Partial<SetupPanelCallbacks>;
+  options?: Partial<SetupPanelOptions>;
+  done?: () => void;
+}) {
+  return createMcpSetupPanel({
+    discovery: input.discovery ?? createDiscovery(),
+    callbacks: setupCallbacks(input.callbacks),
+    options: {
+      onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
+      ...input.options,
+    },
+    tui: { requestRender: noop, terminal: { rows: input.rows, columns: input.columns } },
+    done: input.done ?? noop,
+  });
 }
 
 describe("short terminal panel and setup rendering", () => {
@@ -339,6 +378,167 @@ describe("short terminal panel and setup rendering", () => {
   );
 });
 
+describe("setup preview controls and references", () => {
+  const renderText = (panel: ReturnType<typeof createMcpSetupPanel>, width: number): string =>
+    strip(panel.render(width).join("\n"));
+  const pressDown = (panel: ReturnType<typeof createMcpSetupPanel>, count = 1): void => {
+    for (let index = 0; index < count; index++) {
+      panel.handleInput("\x1b[B");
+    }
+  };
+  const scrollHint = (panel: ReturnType<typeof createMcpSetupPanel>, width: number): string =>
+    renderText(panel, width)
+      .split("\n")
+      .find((line) => line.includes("scroll")) ?? "";
+
+  it("gives configured selection keys priority and preserves free preview bindings", async () => {
+    const preview = longWritePreview();
+    const nav = setupPanel({
+      rows: 8,
+      columns: 60,
+      callbacks: { previewStarterProject: () => preview },
+      options: {
+        keybindings: new KeybindingsManager(TUI_KEYBINDINGS, {
+          "tui.select.up": ["up", "ctrl+u"],
+        }),
+      },
+    });
+    try {
+      const initial = renderText(nav, 60);
+      expect(scrollHint(nav, 60)).toContain("ctrl+b/ctrl+d scroll");
+      nav.handleInput("\x04");
+      expect(renderText(nav, 60)).not.toBe(initial);
+      nav.handleInput("\x02");
+      expect(renderText(nav, 60)).toBe(initial);
+      pressDown(nav);
+      expect(renderText(nav, 60)).toContain("› Scaffold project");
+      nav.handleInput("\x15");
+      expect(renderText(nav, 60)).toContain("› View example");
+    } finally {
+      nav.dispose();
+    }
+
+    const scaffoldProjectConfig = vi.fn<SetupPanelCallbacks["scaffoldProjectConfig"]>(async () => ({
+      path: "/tmp/x/.mcp.json",
+    }));
+    const confirm = setupPanel({
+      rows: 8,
+      columns: 60,
+      callbacks: { previewStarterProject: () => preview, scaffoldProjectConfig },
+      options: {
+        keybindings: new KeybindingsManager(TUI_KEYBINDINGS, {
+          "tui.select.confirm": ["enter", "ctrl+d"],
+        }),
+      },
+    });
+    try {
+      pressDown(confirm);
+      expect(scrollHint(confirm, 60)).toContain("ctrl+u/ctrl+f scroll");
+      const before = renderText(confirm, 60);
+      confirm.handleInput("\x06");
+      expect(renderText(confirm, 60)).not.toBe(before);
+      confirm.handleInput("\x15");
+      expect(renderText(confirm, 60)).toBe(before);
+      confirm.handleInput("\x04");
+      await flush();
+      expect(scaffoldProjectConfig).toHaveBeenCalledTimes(1);
+    } finally {
+      confirm.dispose();
+    }
+  });
+
+  it("labels hidden-heading preset writes explicitly and keeps the heading at 100x40", () => {
+    const compact = setupPanel({
+      rows: 6,
+      columns: 40,
+      callbacks: { previewKnownServer: () => longWritePreview() },
+    });
+    try {
+      pressDown(compact, 3);
+      expect(renderText(compact, 40)).not.toContain("Add a known server");
+      expect(renderText(compact, 40)).toContain("› Add DeepWiki");
+      expect(renderText(compact, 40)).toContain("enter select");
+    } finally {
+      compact.dispose();
+    }
+
+    const wide = setupPanel({ rows: 40, columns: 100 });
+    try {
+      pressDown(wide, 3);
+      const initial = wide.render(100).map(strip);
+      expect(initial.findIndex((line) => line.includes("Add a known server"))).toBeGreaterThan(
+        initial.findIndex((line) => line.includes("View example")),
+      );
+      for (const label of ["DeepWiki", "Context7", "Notion", "GitHub", "Chrome DevTools"]) {
+        const lines = wide.render(100).map(strip);
+        expect(lines.filter((line) => line.includes("Add a known server"))).toHaveLength(1);
+        expect(lines.findIndex((line) => line.includes("Add a known server"))).toBeLessThan(
+          lines.findIndex((line) => line.includes(`› ${label}`)),
+        );
+        pressDown(wide);
+      }
+    } finally {
+      wide.dispose();
+    }
+  });
+
+  it("keeps validation errors discoverable alongside the changed write line", () => {
+    const panel = setupPanel({
+      rows: 6,
+      columns: 64,
+      callbacks: { previewKnownServer: () => longWritePreview() },
+      options: {
+        configErrors: Array.from({ length: 4 }, (_, index) => ({
+          severity: "error",
+          kind: "invalid_server",
+          filePath: "/x",
+          message: `issue-${index}`,
+        })),
+      },
+    });
+    try {
+      pressDown(panel, 3);
+      const lines = panel.render(64);
+      const initial = strip(lines.join("\n"));
+      expect(lines.length).toBeLessThanOrEqual(6);
+      expect(initial).toContain("- old");
+      expect(initial).toContain("4 config errors");
+      expect(initial).not.toContain("issue-0");
+      let errorsVisible = false;
+      for (let attempt = 0; attempt < 20 && !errorsVisible; attempt++) {
+        panel.handleInput("\x15");
+        errorsVisible = renderText(panel, 64).includes("issue-0");
+      }
+      expect(errorsVisible).toBe(true);
+    } finally {
+      panel.dispose();
+    }
+  });
+
+  it("advances clipped reference previews on Enter and wraps at the last page", () => {
+    const panel = setupPanel({ rows: 8, columns: 60 });
+    try {
+      const initial = renderText(panel, 60);
+      panel.handleInput("\r");
+      const next = renderText(panel, 60);
+      expect(next).not.toBe(initial);
+      expect(next).toContain("› View example");
+      let current = next;
+      for (let attempt = 0; attempt < 20 && current !== initial; attempt++) {
+        panel.handleInput("\r");
+        current = renderText(panel, 60);
+      }
+      expect(current).toBe(initial);
+      pressDown(panel, 2);
+      const precedence = renderText(panel, 60);
+      panel.handleInput("\r");
+      expect(renderText(panel, 60)).not.toBe(precedence);
+    } finally {
+      panel.dispose();
+    }
+  });
+});
+
 describe("setup action refresh and import selection", () => {
   it("refreshes scaffold and preset actions after writes without overwriting existing servers", async () => {
     const directory = tempDir("pi-mcp-setup-");
@@ -410,7 +610,7 @@ describe("setup action refresh and import selection", () => {
       ),
     ).toBe(false);
     const afterWrite = strip(presetPanel.render(100).join("\n"));
-    expect(afterWrite).toContain("› Context7");
+    expect(afterWrite).toContain("› Add Context7");
     expect(afterWrite).toContain("Look up current library");
     terminal.rows = 40;
     const presetOutput = strip(presetPanel.render(100).join("\n"));
@@ -485,8 +685,11 @@ describe("setup action refresh and import selection", () => {
     panel.handleInput("\r");
     panel.handleInput("\x1b[B");
     panel.handleInput(" ");
+    panel.handleInput("\x1b");
     await vi.advanceTimersByTimeAsync(120_000);
     expect(done).not.toHaveBeenCalled();
+    panel.handleInput("\r");
+    expect(strip(panel.render(100).join("\n"))).toContain("[x] codex");
     panel.handleInput("\r");
     await flush();
     expect(adoptImports).toHaveBeenCalledWith(["codex"]);

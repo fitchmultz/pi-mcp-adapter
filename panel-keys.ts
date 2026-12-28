@@ -19,6 +19,7 @@ export interface PanelKeys {
   selectConfirm: (data: string) => boolean;
   back: (data: string) => boolean;
   quit: (data: string) => boolean;
+  claimsKey: (key: KeyId) => boolean;
   labels: () => { navigate: string; confirm: string; back: string; quit: string };
   selectPage: (
     data: string,
@@ -29,6 +30,14 @@ export interface PanelKeys {
 }
 
 const QUIT_KEY: KeyId = "ctrl+c";
+const SELECT_KEYBINDINGS = [
+  "tui.select.up",
+  "tui.select.down",
+  "tui.select.pageUp",
+  "tui.select.pageDown",
+  "tui.select.confirm",
+  "tui.select.cancel",
+] as const;
 
 function formatPanelKey(key: KeyId): string {
   return process.platform === "darwin"
@@ -46,6 +55,9 @@ export function createPanelKeys(active: PanelKeybindings = getKeybindings()): Pa
     selectConfirm: (data) => active.matches(data, "tui.select.confirm"),
     back: (data) => !matchesKey(data, QUIT_KEY) && active.matches(data, "tui.select.cancel"),
     quit: (data) => matchesKey(data, QUIT_KEY),
+    claimsKey: (key) =>
+      key === QUIT_KEY ||
+      SELECT_KEYBINDINGS.some((binding) => active.getKeys(binding).includes(key)),
     labels: () => ({
       navigate: [
         ...new Set([...active.getKeys("tui.select.up"), ...active.getKeys("tui.select.down")]),
