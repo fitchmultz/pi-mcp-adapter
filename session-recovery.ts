@@ -225,16 +225,16 @@ class RecoveryAttempt<T> {
     stale: ServerConnection,
     fresh: ServerConnection,
   ): Promise<void> {
-    const { state, config } = this.deps;
-    const definition = config.mcpServers[this.serverName];
-    if (!state || !definition || fresh === stale || fresh.status !== "connected") {
+    const { state } = this.deps;
+    if (!state || fresh === stale || fresh.status !== "connected") {
       return;
     }
     const [{ applyConnectionMetadata, isConnectionMetadataApplied }, { updateStatusBar }] =
       await Promise.all([import("./init-metadata.ts"), import("./init-status.ts")]);
     // Another recovery can win while the host metadata modules are loading.
     const live = this.currentConnection();
-    if (isConnectionMetadataApplied(state, this.serverName, live)) {
+    const definition = state.config.mcpServers[this.serverName];
+    if (!definition || isConnectionMetadataApplied(state, this.serverName, live)) {
       return;
     }
     applyConnectionMetadata(state, {

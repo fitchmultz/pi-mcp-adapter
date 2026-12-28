@@ -15,6 +15,7 @@ import { executeCall } from "../proxy-modes.ts";
 import { createDirectToolExecutor } from "../direct-tools.ts";
 import { withSessionRecovery } from "../session-recovery.ts";
 import { WorkingSessionCoordinator } from "../host-working-session.ts";
+import { reconcileSessionState, type ReconcileSessionResult } from "../host-reconcile.ts";
 import { createTestState } from "./test-state.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import { firstText } from "./fixtures/proxy-runtime.ts";
@@ -38,6 +39,7 @@ async function recoveryFixture(
   kind: "terminated" | "uninitialized" | "invalid-arguments" | "rate-limited",
   repeat = false,
   onRetry: () => Promise<void> = () => Promise.resolve(),
+  onReconnectInitialize?: (state: ReturnType<typeof createTestState>) => Promise<void>,
 ) {
   let sessions = 0;
   const toolCallSessionIds: string[] = [];
@@ -52,6 +54,9 @@ async function recoveryFixture(
       return;
     }
     if (message.method === "initialize") {
+      if (sessions === 1 && onReconnectInitialize) {
+        await onReconnectInitialize(state);
+      }
       response.setHeader("Mcp-Session-Id", `session-${++sessions}`);
     }
     if (message.method === "tools/call") {
@@ -224,6 +229,53 @@ describe("session recovery — Streamable HTTP wire path", () => {
     expect(reasons).toEqual(["updated"]);
     expect(notifiedConnections[0]).toBe(fixture.state.manager.getConnection("demo"));
     expect(fixture.state.toolMetadata.get("demo")?.[0]?.originalName).toBe("search");
+  });
+
+  it("publishes replacement metadata from the live definition after a filter change during recovery", async () => {
+    let reconcileResult: ReconcileSessionResult | undefined;
+    const fixture = await recoveryFixture("terminated", false, undefined, async (state) => {
+      const previousConfig = state.config;
+      const previousDefinition = previousConfig.mcpServers.demo;
+      assert.ok(previousDefinition);
+      reconcileResult = await reconcileSessionState({
+        state,
+        owner: state.owner,
+        ctx: host.context,
+        cwd: host.context.cwd,
+        cwdChanged: false,
+        previousConfig,
+        nextConfig: {
+          ...previousConfig,
+          mcpServers: {
+            ...previousConfig.mcpServers,
+            demo: { ...previousDefinition, excludeTools: ["search"] },
+          },
+        },
+        cacheEnabled: false,
+        envRaw: undefined,
+        envDirectToolOverride: undefined,
+        onSurfaceChanged: () => {},
+      });
+    });
+    const publishedTools: string[][] = [];
+    fixture.state.onToolMetadataUpdated = () => {
+      publishedTools.push(
+        (fixture.state.toolMetadata.get("demo") ?? []).map((tool) => tool.originalName),
+      );
+    };
+    const result = await executeCall(fixture.state, {
+      toolName: "mcp__demo__search",
+      args: {},
+      serverOverride: "demo",
+    });
+    expect(result.details.error).toBeUndefined();
+    expect(firstText(result)).toContain("ok");
+    expect(reconcileResult?.reconfiguredServers.has("demo")).toBe(false);
+    expect(fixture.state.config.mcpServers.demo?.excludeTools).toEqual(["search"]);
+    expect(fixture.state.toolMetadata.get("demo") ?? []).not.toContainEqual(
+      expect.objectContaining({ originalName: "search" }),
+    );
+    expect(publishedTools).toEqual([[]]);
   });
 });
 
