@@ -203,7 +203,10 @@ function printDiscovererNeeds(config: McpConfig): {
     if (exposure && Object.values(exposure).includes("codemode")) {
       codemode = true;
     }
-    if (exposure?.["*"] !== "codemode" && exposure?.["*"] !== "hidden") {
+    if (
+      (exposure?.["*"] !== "codemode" && exposure?.["*"] !== "hidden") ||
+      Object.values(exposure).includes("deferred")
+    ) {
       toolSearch = true;
     }
   }
