@@ -66,6 +66,58 @@ describe("MCP host ownership", () => {
     expect(events).toHaveBeenCalledTimes(registrationCount * 2);
   });
 
+  it("allows a reloaded factory on a shared event bus while blocking duplicate adapters in the same session", async () => {
+    const first = await createLifecycleHost();
+    onTestFinished(() => first.dispose());
+    const second = await createLifecycleHost();
+    onTestFinished(() => second.dispose());
+    const third = await createLifecycleHost();
+    onTestFinished(() => third.dispose());
+
+    // Share one underlying event bus with distinct ExtensionAPI event wrappers (like resourceLoader.reload).
+    const listeners = new Map<string, Set<(data: unknown) => void>>();
+    const makeEvents = () => ({
+      emit(channel: string, data: unknown) {
+        for (const listener of listeners.get(channel) ?? []) {
+          listener(data);
+        }
+      },
+      on(channel: string, handler: (data: unknown) => void) {
+        const set = listeners.get(channel) ?? new Set<(data: unknown) => void>();
+        set.add(handler);
+        listeners.set(channel, set);
+        return () => set.delete(handler);
+      },
+    });
+    for (const host of [first, second, third]) {
+      Object.defineProperty(host.api, "events", { value: makeEvents(), configurable: true });
+    }
+
+    // Preloaded first factory is never bound to a session; second factory must still register cleanly.
+    createMcpAdapter({ config: { mcpServers: {} } })(first.api);
+    createMcpAdapter({ config: { mcpServers: {} } })(second.api);
+    createMcpAdapter({ config: { mcpServers: {} } })(third.api);
+    expect(first.spies.registerCommand).toHaveBeenCalledTimes(2);
+    expect(second.spies.registerCommand).toHaveBeenCalledTimes(2);
+    expect(third.spies.registerCommand).toHaveBeenCalledTimes(2);
+
+    // When second and third bind to the same sessionManager, second wins and third stays inert.
+    const sharedCtx = await createTestExtensionContext();
+    onTestFinished(() => sharedCtx.dispose());
+    second.spies.getFlag.mockClear();
+    await second.handlers.get("session_start")(
+      { reason: "startup" },
+      { sessionManager: sharedCtx.context.sessionManager },
+    );
+    third.spies.getFlag.mockClear();
+    await third.handlers.get("session_start")(
+      { reason: "startup" },
+      { sessionManager: sharedCtx.context.sessionManager },
+    );
+    expect(second.spies.getFlag).toHaveBeenCalledWith("mcp-config");
+    expect(third.spies.getFlag).not.toHaveBeenCalled();
+  });
+
   it("stops publishing both status channels when the owner stops", async () => {
     const native = await createTestExtensionContext();
     onTestFinished(native.dispose);

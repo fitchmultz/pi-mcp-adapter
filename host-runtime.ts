@@ -130,8 +130,13 @@ export class McpHostRuntime implements McpAdapterHost {
       this.sessionConfig !== undefined ? structuredClone(this.sessionConfig) : { mcpServers: {} };
   }
 
-  private claimHost(): boolean {
-    const probe = { claimed: false };
+  private claimHost(sessionManager?: ExtensionContext["sessionManager"]): boolean {
+    const probe = {
+      claimed: false,
+      owner: this,
+      events: this.pi.events,
+      sessionManager,
+    };
     const host: { events?: Partial<ExtensionAPI["events"]> } = this.pi;
     host.events?.emit?.(CLAIM_HOST_EVENT, probe);
     if (probe.claimed) {
@@ -139,14 +144,24 @@ export class McpHostRuntime implements McpAdapterHost {
       return false;
     }
     this.disposed = false;
+    this.releaseClaim?.();
     this.releaseClaim = host.events?.on?.(CLAIM_HOST_EVENT, (request) => {
       if (
-        !this.disposed &&
-        typeof request === "object" &&
-        request !== null &&
-        "claimed" in request &&
-        isPiRuntimeActive(this.pi)
+        this.disposed ||
+        typeof request !== "object" ||
+        request === null ||
+        !("claimed" in request) ||
+        ("owner" in request && request.owner === this) ||
+        !isPiRuntimeActive(this.pi)
       ) {
+        return;
+      }
+      const sameApi = "events" in request && request.events === this.pi.events;
+      const sameSession =
+        this.sessionManager !== undefined &&
+        "sessionManager" in request &&
+        request.sessionManager === this.sessionManager;
+      if (sameApi || sameSession) {
         request.claimed = true;
       }
     });
@@ -336,7 +351,10 @@ export class McpHostRuntime implements McpAdapterHost {
 
   private registerEvents(): void {
     this.pi.on("session_start", (event, ctx) => {
-      if (this.disposed && !this.claimHost()) {
+      if (!this.claimHost(ctx.sessionManager)) {
+        this.disposed = true;
+        this.releaseClaim?.();
+        this.releaseClaim = undefined;
         return;
       }
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
@@ -581,6 +599,7 @@ export class McpHostRuntime implements McpAdapterHost {
     this.releaseClaim?.();
     this.releaseClaim = undefined;
     const { state, owner, oauthRuntime, sessionManager } = this;
+    this.sessionManager = undefined;
     try {
       const needsCleanup =
         [this.modules, state, owner, oauthRuntime].some((v) => v !== null) ||
