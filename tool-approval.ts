@@ -1,7 +1,13 @@
 import { abortable } from "./abort.ts";
 import { combineAbortSignals, type McpRuntimeOwner } from "./runtime-owner.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { dialogPages } from "./dialog-pages.ts";
+import {
+  dialogBodyRows,
+  dialogFits,
+  paginateDialogRows,
+  pagerDialogActions,
+  wrapDialogText,
+} from "./dialog-pages.ts";
 import {
   getToolNameCandidates,
   matchesToolPattern,
@@ -108,30 +114,35 @@ function approvalPreviewArgs(
 async function inspectApprovalArgs(
   ui: NonNullable<ToolApprovalState["ui"]>,
   title: string,
-  pages: readonly string[],
+  rows: readonly string[],
   ownedSignal: AbortSignal | undefined,
 ): Promise<void> {
+  const paged = await paginateDialogRows(rows.join("\n"), {
+    headerLines: (pageIndex, pageCount) => [
+      title,
+      "",
+      `All arguments${pageCount > 1 ? ` (page ${pageIndex + 1}/${pageCount})` : ""}:`,
+    ],
+    compactHeaderLines: (pageIndex, pageCount) => [
+      `All arguments (page ${pageIndex + 1}/${pageCount})`,
+    ],
+    actions: pagerDialogActions,
+  });
+  if (!paged.fits) {
+    return;
+  }
   let pageIndex = 0;
   while (true) {
-    const actions: string[] = [];
-    if (pageIndex > 0) {
-      actions.push("Previous page");
-    }
-    if (pageIndex < pages.length - 1) {
-      actions.push("Next page");
-    }
-    actions.push("Back");
-    const pageLabel = pages.length > 1 ? ` (page ${pageIndex + 1}/${pages.length})` : "";
     const decision = await abortable(
       ui.select(
-        `${title}\n\nAll arguments${pageLabel}:\n${pages[pageIndex] ?? ""}`,
-        actions,
+        paged.titles[pageIndex] ?? "",
+        paged.actions[pageIndex] ?? [],
         ownedSignal ? { signal: ownedSignal } : {},
       ),
       ownedSignal,
     );
     if (decision === "Next page") {
-      pageIndex = Math.min(pages.length - 1, pageIndex + 1);
+      pageIndex = Math.min(paged.pageCount - 1, pageIndex + 1);
       continue;
     }
     if (decision === "Previous page") {
@@ -193,31 +204,35 @@ async function promptToolApproval(input: {
   if (!state.ui) {
     return { ok: false, reason: "approval_required_headless" };
   }
-  const {
-    pages,
-    rows: fullRows,
-    pageRows,
-  } = await dialogPages(JSON.stringify(approvalPreviewArgs(toolMeta, args), null, 2));
-  ownedSignal?.throwIfAborted();
-  const clipped = pages.length > 1;
-  const preview = clipped
-    ? [...fullRows.slice(0, pageRows - 1), "…"].join("\n")
-    : fullRows.join("\n");
   const title = `MCP: ${sanitizeTerminalText(serverName)} wants to run ${sanitizeTerminalText(toolMeta.originalName)}`;
+  const headerLines = [title, "", "Arguments:"];
+  const rows = await wrapDialogText(JSON.stringify(approvalPreviewArgs(toolMeta, args), null, 2));
+  ownedSignal?.throwIfAborted();
+  const baseActions = ["Allow once", "Allow for session", "Deny"];
+  const fullTitle = [...headerLines, rows.join("\n")].join("\n");
+  const clipped = !(await dialogFits(fullTitle, baseActions));
   const actions = clipped
     ? ["Allow once", "Allow for session", "Show full arguments", "Deny"]
-    : ["Allow once", "Allow for session", "Deny"];
+    : baseActions;
+  let previewLines = rows;
+  if (clipped) {
+    const previewRows = await dialogBodyRows(headerLines, actions);
+    const paddedPreview = [...rows.slice(0, Math.max(0, previewRows - 1)), "…"];
+    const paddedTitle = `${title}\n\nArguments:\n${paddedPreview.join("\n")}`;
+    previewLines = (await dialogFits(paddedTitle, actions)) ? paddedPreview : [];
+  }
+  let selectTitle =
+    previewLines.length === 0 ? title : `${title}\n\nArguments:\n${previewLines.join("\n")}`;
+  if (!(await dialogFits(selectTitle, actions))) {
+    selectTitle = "MCP tool approval";
+  }
   while (true) {
     const decision = await abortable(
-      state.ui.select(
-        `${title}\n\nArguments:\n${preview}`,
-        actions,
-        ownedSignal ? { signal: ownedSignal } : {},
-      ),
+      state.ui.select(selectTitle, actions, ownedSignal ? { signal: ownedSignal } : {}),
       ownedSignal,
     );
     if (decision === "Show full arguments") {
-      await inspectApprovalArgs(state.ui, title, pages, ownedSignal);
+      await inspectApprovalArgs(state.ui, title, rows, ownedSignal);
       continue;
     }
     if (decision === "Allow once") {

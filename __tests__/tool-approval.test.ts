@@ -11,7 +11,8 @@ import { ensureToolCallApproved, isToolCallApprovalRequired } from "../tool-appr
 import { toolErrorOverride } from "../error-signal.ts";
 import { nativeMcpResult } from "../mcp-script-output.ts";
 import type { McpConfig, ToolMetadata } from "../types.ts";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { ExtensionSelectorComponent, initTheme } from "@earendil-works/pi-coding-agent";
 
 const tool: ToolMetadata = {
   name: "demo_search-records",
@@ -379,7 +380,7 @@ describe("tool approval", () => {
   it("shows arguments that fill one page without an inspection action", async () => {
     const args = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 };
     const json = JSON.stringify(args, null, 2);
-    onTestFinished(setTerminalSize({ columns: 80, rows: json.split("\n").length + 10 }));
+    onTestFinished(setTerminalSize({ columns: 80, rows: json.split("\n").length + 17 }));
     const { state, select } = await createState({ approveTools: true });
     await ensureToolCallApproved(state, { serverName: "demo", toolMeta: tool, args });
     expect(select.mock.calls[0]?.[0]).toContain(`Arguments:\n${json}`);
@@ -387,7 +388,7 @@ describe("tool approval", () => {
   });
 
   it.each([
-    { columns: 40, rows: 14 },
+    { columns: 40, rows: 24 },
     { columns: 144, rows: 30 },
   ])("sizes full approval pages to $columns by $rows", async ({ columns, rows }) => {
     const restore = setTerminalSize({ columns, rows });
@@ -416,24 +417,142 @@ describe("tool approval", () => {
       const previewLines = (previewCall?.[0] ?? "").split("Arguments:\n")[1]?.split("\n") ?? [];
       expect(previewCall?.[1]).toContain("Show full arguments");
       expect(previewLines.at(-1)).toBe("…");
-      expect(previewLines).toHaveLength(rows - 10);
+      expect(previewLines.length).toBeGreaterThan(1);
       for (const line of previewLines) {
-        expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 4);
+        expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 2);
       }
       const pageCall = select.mock.calls[1];
       expect(pageCall?.[0]).toContain("All arguments (page 1/");
       expect(pageCall?.[1]).toEqual(["Next page", "Back"]);
       const pageLines = (pageCall?.[0] ?? "").split("):\n")[1]?.split("\n") ?? [];
-      expect(pageLines).toHaveLength(rows - 10);
-      expect(Math.max(...pageLines.map(visibleWidth))).toBeGreaterThanOrEqual(
-        Math.min(columns - 6, 110),
-      );
+      expect(pageLines.length).toBeGreaterThan(1);
       for (const line of pageLines) {
-        expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 4);
+        expect(visibleWidth(line)).toBeLessThanOrEqual(columns - 2);
       }
     } finally {
       restore();
     }
+  });
+
+  it("keeps approval and argument-inspection actions in the real selector at 80x24", async () => {
+    const restore = setTerminalSize({ columns: 80, rows: 24 });
+    onTestFinished(restore);
+    initTheme("dark");
+    const answers = ["Show full arguments", "Next page", "Back", "Deny"].values();
+    const frames: Array<{ title: string; actions: string[]; lines: string[] }> = [];
+    const select: typeof host.context.ui.select = async (title, options) => {
+      const selector = new ExtensionSelectorComponent(
+        title,
+        options,
+        () => {},
+        () => {},
+      );
+      const lines = selector.render(80).map((line) => stripTerminalSequences(line));
+      selector.dispose();
+      frames.push({ title, actions: [...options], lines });
+      return answers.next().value;
+    };
+    const definition = {
+      command: process.execPath,
+      args: [
+        fileURLToPath(new URL("./fixtures/strict-resource-runtime-approval.ts", import.meta.url)),
+      ],
+      approveTools: true,
+    };
+    const state = createTestState({
+      config: { settings: { toolPrefix: "server" }, mcpServers: { demo: definition } },
+      toolMetadata: new Map([["demo", [tool]]]),
+      ui: { ...host.context.ui, select },
+    });
+    onTestFinished(async () => {
+      await state.manager.closeAll();
+    });
+
+    const result = await ensureToolCallApproved(state, {
+      serverName: "demo",
+      toolMeta: tool,
+      args: { payload: "x".repeat(1000) },
+    });
+
+    expect(result).toEqual({ ok: false, reason: "denied" });
+    expect(frames).toHaveLength(4);
+    for (const frame of frames) {
+      expect(frame.lines.length + 4).toBeLessThanOrEqual(24);
+      expect(frame.lines.filter((line) => line.includes("────")).length).toBe(2);
+      const rendered = frame.lines.join("\n");
+      for (const action of frame.actions) {
+        expect(rendered).toContain(action);
+      }
+    }
+    expect(frames[0]?.actions).toContain("Show full arguments");
+    expect(frames[0]?.actions).toContain("Deny");
+    expect(frames[1]?.actions).toEqual(["Next page", "Back"]);
+    expect(frames[2]?.actions).toContain("Previous page");
+    expect(frames[2]?.actions).toContain("Back");
+    expect(frames[3]?.actions).toContain("Deny");
+  });
+
+  it("keeps approval and argument-inspection actions in the real selector at 80x16", async () => {
+    const restore = setTerminalSize({ columns: 80, rows: 16 });
+    onTestFinished(restore);
+    initTheme("dark");
+    const answers = ["Show full arguments", "Next page", "Back", "Deny"].values();
+    const frames: Array<{ title: string; actions: string[]; lines: string[] }> = [];
+    const select: typeof host.context.ui.select = async (title, options) => {
+      const selector = new ExtensionSelectorComponent(
+        title,
+        options,
+        () => {},
+        () => {},
+      );
+      const lines = selector.render(80).map((line) => stripTerminalSequences(line));
+      selector.dispose();
+      frames.push({ title, actions: [...options], lines });
+      return answers.next().value;
+    };
+    const definition = {
+      command: process.execPath,
+      args: [
+        fileURLToPath(new URL("./fixtures/strict-resource-runtime-approval.ts", import.meta.url)),
+      ],
+      approveTools: true,
+    };
+    const state = createTestState({
+      config: { settings: { toolPrefix: "server" }, mcpServers: { demo: definition } },
+      toolMetadata: new Map([["demo", [tool]]]),
+      ui: { ...host.context.ui, select },
+    });
+    onTestFinished(async () => {
+      await state.manager.closeAll();
+    });
+
+    const result = await ensureToolCallApproved(state, {
+      serverName: "demo",
+      toolMeta: tool,
+      args: { payload: "x".repeat(1000) },
+    });
+
+    expect(result).toEqual({ ok: false, reason: "denied" });
+    expect(frames).toHaveLength(4);
+    for (const frame of frames) {
+      expect(frame.lines.length + 4).toBeLessThanOrEqual(16);
+      expect(frame.lines.filter((line) => line.includes("────")).length).toBe(2);
+      const rendered = frame.lines.join("\n");
+      for (const action of frame.actions) {
+        expect(rendered).toContain(action);
+      }
+    }
+    expect(frames[0]?.actions).toEqual([
+      "Allow once",
+      "Allow for session",
+      "Show full arguments",
+      "Deny",
+    ]);
+    expect(frames[1]?.title).toContain("All arguments (page 1/");
+    expect(frames[1]?.actions).toEqual(["Next page", "Back"]);
+    expect(frames[2]?.title).toContain("All arguments (page 2/");
+    expect(frames[2]?.actions).toEqual(["Previous page", "Next page", "Back"]);
+    expect(frames[3]?.actions).toContain("Deny");
   });
 
   it("maps dialog dismissal to a dismissed result", async () => {

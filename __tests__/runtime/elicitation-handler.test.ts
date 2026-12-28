@@ -1,13 +1,14 @@
 import { setTerminalSize } from "../fixtures/terminal-size.ts";
 import { createPanelHost } from "../fixtures/panel-host.ts";
-import { initTheme } from "@earendil-works/pi-coding-agent";
+import { ExtensionSelectorComponent, initTheme } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import assert from "node:assert/strict";
 import { ChildProcess } from "node:child_process";
 import type { ElicitRequest } from "@modelcontextprotocol/client";
 import type open from "open";
 import type { ElicitationUIContext } from "../../elicitation-handler.ts";
 import { createElicitationUi } from "./fixtures/elicitation-ui.ts";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 
 const mocks = vi.hoisted(() => ({
   open: vi.fn<typeof open>(),
@@ -17,6 +18,53 @@ vi.mock("open", () => ({ default: mocks.open }));
 
 function request(params: ElicitRequest["params"]): ElicitRequest {
   return { method: "elicitation/create", params };
+}
+
+interface RenderedSelectorFrame {
+  readonly title: string;
+  readonly actions: readonly string[];
+  readonly lines: readonly string[];
+}
+
+function createRenderedSelectorUi(
+  answers: readonly (string | undefined)[] = [],
+  inputs: readonly (string | undefined)[] = [],
+): {
+  ui: ElicitationUIContext;
+  frames: RenderedSelectorFrame[];
+} {
+  initTheme("dark");
+  const scripted = createElicitationUi(answers, inputs);
+  const frames: RenderedSelectorFrame[] = [];
+  const select: ElicitationUIContext["select"] = async (title, options, opts) => {
+    const selector = new ExtensionSelectorComponent(
+      title,
+      options,
+      () => {},
+      () => {},
+    );
+    const lines = selector.render(80).map((line) => stripTerminalSequences(line));
+    selector.dispose();
+    frames.push({ title, actions: [...options], lines });
+    return scripted.select(title, options, opts);
+  };
+  return {
+    ui: {
+      select,
+      input: scripted.input,
+      notify: scripted.notify,
+    },
+    frames,
+  };
+}
+
+function expectFitsFullscreen(frame: RenderedSelectorFrame, rows = 24): void {
+  expect(frame.lines.length + 4).toBeLessThanOrEqual(rows);
+  expect(frame.lines.filter((line) => line.includes("────")).length).toBe(2);
+  const text = frame.lines.join("\n");
+  for (const action of frame.actions) {
+    expect(text).toContain(action);
+  }
 }
 
 describe("MCP elicitation", () => {
@@ -542,7 +590,224 @@ describe("MCP elicitation", () => {
         .split("\n")
         .filter((line) => line.includes("界"))
         .map(visibleWidth),
-    ).toEqual(Array<number>(12).fill(128));
+    ).toEqual(Array<number>(2).fill(130));
+  });
+
+  it("fits a long URL elicitation's controls in the real selector at 80x24", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 24 }));
+    const { ui, frames } = createRenderedSelectorUi(["Open"]);
+    const url = `https://authorize.example.com/callback?${"x".repeat(1450)}`;
+
+    const result = await handleElicitationRequest(
+      {
+        serverName: "payments",
+        ui,
+        allowUrl: true,
+        openBrowser: () => Promise.resolve(),
+      },
+      request({
+        mode: "url",
+        message: "Authorize the payment provider",
+        elicitationId: "payment-long",
+        url,
+      }),
+    );
+
+    expect(result).toEqual({ action: "accept" });
+    expect(frames).toHaveLength(1);
+    const frame = frames[0];
+    assert.ok(frame !== undefined);
+    expect(frame.actions).toEqual(["Open", "Next page", "Decline"]);
+    expect(frame.title).toContain("(Page 1 of ");
+    expectFitsFullscreen(frame);
+  });
+
+  it("keeps long form consent controls reachable across pages at 80x24", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 24 }));
+    const { ui, frames } = createRenderedSelectorUi(["Next page", "Continue", "Submit"]);
+    const message = "Review ".repeat(100);
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: false },
+      request({
+        mode: "form",
+        message,
+        requestedSchema: { type: "object", properties: {} },
+      }),
+    );
+
+    expect(result).toEqual({ action: "accept", content: {} });
+    expect(frames).toHaveLength(3);
+    const first = frames[0];
+    const second = frames[1];
+    assert.ok(first !== undefined);
+    assert.ok(second !== undefined);
+    expect(first.actions).toEqual(["Continue", "Next page", "Decline"]);
+    expectFitsFullscreen(first);
+    expect(second.actions).toEqual(["Continue", "Previous page", "Decline"]);
+    expectFitsFullscreen(second);
+  });
+
+  it("paginates long reviewed field values without hiding review actions at 80x24", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 24 }));
+    const longValue = "界".repeat(320);
+    const { ui, frames } = createRenderedSelectorUi(
+      ["Continue", "Next page", "Submit"],
+      [longValue],
+    );
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: false },
+      request({
+        mode: "form",
+        message: "Enter the deployment note",
+        requestedSchema: {
+          type: "object",
+          properties: { note: { type: "string", title: "Deployment note" } },
+          required: ["note"],
+        },
+      }),
+    );
+
+    expect(result).toEqual({ action: "accept", content: { note: longValue } });
+    expect(frames).toHaveLength(3);
+    const firstReview = frames[1];
+    const secondReview = frames[2];
+    assert.ok(firstReview !== undefined);
+    assert.ok(secondReview !== undefined);
+    expect(firstReview.actions).toEqual(["Submit", "Edit", "Next page", "Decline"]);
+    expectFitsFullscreen(firstReview);
+    expect(secondReview.actions).toEqual(["Submit", "Edit", "Previous page", "Decline"]);
+    expectFitsFullscreen(secondReview);
+  });
+
+  it("keeps long form consent reviewable in the real selector at 80x16", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const message = "Review ".repeat(100);
+    const { ui, frames } = createRenderedSelectorUi([
+      "Review message",
+      "Next page",
+      "Back",
+      "Continue",
+      "Submit",
+    ]);
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: false },
+      request({
+        mode: "form",
+        message,
+        requestedSchema: { type: "object", properties: {} },
+      }),
+    );
+
+    expect(result).toEqual({ action: "accept", content: {} });
+    expect(frames).toHaveLength(5);
+    const main = frames[0];
+    const pagerFirst = frames[1];
+    const pagerSecond = frames[2];
+    assert.ok(main !== undefined);
+    assert.ok(pagerFirst !== undefined);
+    assert.ok(pagerSecond !== undefined);
+    expect(main.actions).toEqual(["Continue", "Review message", "Decline"]);
+    expect(pagerFirst.title).toContain("Message (Page 1 of ");
+    expect(pagerFirst.actions).toEqual(["Next page", "Back"]);
+    expect(pagerSecond.title).toContain("Message (Page 2 of ");
+    expect(pagerSecond.actions).toEqual(["Previous page", "Next page", "Back"]);
+    expect(frames[3]?.actions).toEqual(["Continue", "Review message", "Decline"]);
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 16);
+    }
+  });
+
+  it("keeps a long URL reviewable in the real selector at 80x16", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const { ui, frames } = createRenderedSelectorUi([
+      "Show full details",
+      "Next page",
+      "Back",
+      "Open",
+    ]);
+    const url = `https://authorize.example.com/callback?${"x".repeat(1450)}`;
+
+    const result = await handleElicitationRequest(
+      {
+        serverName: "payments",
+        ui,
+        allowUrl: true,
+        openBrowser: () => Promise.resolve(),
+      },
+      request({
+        mode: "url",
+        message: "Authorize the payment provider",
+        elicitationId: "payment-16",
+        url,
+      }),
+    );
+
+    expect(result).toEqual({ action: "accept" });
+    expect(frames).toHaveLength(4);
+    const main = frames[0];
+    const pagerFirst = frames[1];
+    const pagerSecond = frames[2];
+    assert.ok(main !== undefined);
+    assert.ok(pagerFirst !== undefined);
+    assert.ok(pagerSecond !== undefined);
+    expect(main.actions).toEqual(["Open", "Show full details", "Decline"]);
+    expect(pagerFirst.title).toContain("Full details (Page 1 of ");
+    expect(pagerFirst.actions).toEqual(["Next page", "Back"]);
+    expect(pagerSecond.title).toContain("Full details (Page 2 of ");
+    expect(pagerSecond.actions).toEqual(["Previous page", "Next page", "Back"]);
+    expect(frames[3]?.actions).toEqual(["Open", "Show full details", "Decline"]);
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 16);
+    }
+  });
+
+  it("keeps long reviewed field values reviewable in the real selector at 80x16", async () => {
+    const { handleElicitationRequest } = await import("../../elicitation-handler.ts");
+    onTestFinished(setTerminalSize({ columns: 80, rows: 16 }));
+    const longValue = "界".repeat(320);
+    const { ui, frames } = createRenderedSelectorUi(
+      ["Continue", "Review fields", "Next page", "Back", "Submit"],
+      [longValue],
+    );
+
+    const result = await handleElicitationRequest(
+      { serverName: "demo", ui, allowUrl: false },
+      request({
+        mode: "form",
+        message: "Enter the deployment note",
+        requestedSchema: {
+          type: "object",
+          properties: { note: { type: "string", title: "Deployment note" } },
+          required: ["note"],
+        },
+      }),
+    );
+
+    expect(result).toEqual({ action: "accept", content: { note: longValue } });
+    expect(frames).toHaveLength(5);
+    const reviewMain = frames[1];
+    const pagerFirst = frames[2];
+    const pagerSecond = frames[3];
+    assert.ok(reviewMain !== undefined);
+    assert.ok(pagerFirst !== undefined);
+    assert.ok(pagerSecond !== undefined);
+    expect(reviewMain.actions).toEqual(["Submit", "Edit", "Review fields", "Decline"]);
+    expect(pagerFirst.title).toContain("Review fields (Page 1 of ");
+    expect(pagerFirst.actions).toEqual(["Next page", "Back"]);
+    expect(pagerSecond.title).toContain("Review fields (Page 2 of ");
+    expect(pagerSecond.actions).toEqual(["Previous page", "Next page", "Back"]);
+    expect(`${pagerFirst.title}\n${pagerSecond.title}`).toContain("界");
+    for (const frame of frames) {
+      expectFitsFullscreen(frame, 16);
+    }
   });
 
   it("paginates multiline browser-launch failures and keeps retry controls available", async () => {
