@@ -7,6 +7,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type, type TUnsafe } from "typebox";
 import type {
+  HostBootstrapContext,
   HostBootstrapPatch,
   HostRuntimeServices,
   LoadedHostModules,
@@ -44,15 +45,10 @@ import {
 } from "./tool-result-renderer.ts";
 import { parseEnvDirectToolOverride, type McpAdapterOptions, type McpConfig } from "./types.ts";
 
-interface SessionBootstrap {
-  ctx: ExtensionContext;
-  wasFrozen: boolean;
-  startGeneration: number;
-  previousState: McpExtensionState | null;
-  sessionStartEvent?: SessionStartEvent | undefined;
-  preResolved?: ResolvedHostConfig | undefined;
-  backgroundEager?: boolean | undefined;
-}
+type SessionBootstrap = Pick<
+  HostBootstrapContext,
+  "ctx" | "wasFrozen" | "previousState" | "sessionStartEvent" | "preResolved" | "backgroundEager"
+> & { startGeneration: number };
 
 type DeferredSaveAction =
   | "settlePins"
@@ -927,12 +923,10 @@ export class McpHostRuntime implements McpAdapterHost {
         sessionConfig: this.sessionConfig,
         envRaw: this.envRaw,
         envDirectToolOverride: this.envDirectToolOverride,
-        isCurrentStart: (generation) => generation === this.startGeneration,
         currentGeneration: () => this.startGeneration,
         isActiveHost: (sessionManager) => this.isActiveHost(sessionManager),
-        transformPromptCommand: (commandName, args, ctx, images) =>
-          this.services?.prompts.transformPromptCommand(commandName, args, ctx, images) ??
-          Promise.resolve(undefined),
+        transformPromptCommand: async (commandName, args, ctx, images) =>
+          this.services?.prompts.transformPromptCommand(commandName, args, ctx, images),
         shutdown: () => this.shutdown(),
         applyDeferred: (ctx, resolved) =>
           this.applyBootstrapPatch({
@@ -951,10 +945,9 @@ export class McpHostRuntime implements McpAdapterHost {
             preResolved,
             backgroundEager: false,
           });
-          const session = this.services?.session;
-          if (session?.pendingInitialization) {
+          if (this.services?.session.pendingInitialization) {
             // Eager startup must settle before the first prompt; never start deferred sessions.
-            await session.awaitReadyState();
+            await this.services.session.awaitReadyState();
           }
           return this.directToolsFrozen ? this.services?.serversPrompt : undefined;
         },

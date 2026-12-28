@@ -177,7 +177,6 @@ interface PrintDeferredHost {
   readonly sessionConfig: McpConfig | undefined;
   readonly envRaw: string | undefined;
   readonly envDirectToolOverride: string[] | undefined;
-  readonly isCurrentStart: (generation: number) => boolean;
   readonly currentGeneration: () => number;
   readonly isActiveHost: (sessionManager: ExtensionContext["sessionManager"]) => boolean;
   readonly transformPromptCommand: (
@@ -334,7 +333,7 @@ export class PrintDeferredController {
     generation: number,
     sessionStartEvent?: SessionStartEvent,
   ): Promise<ResolvedHostConfig | undefined> {
-    if (!this.host.isCurrentStart(generation)) {
+    if (generation !== this.host.currentGeneration()) {
       return;
     }
     if (!isPiRuntimeActive(this.host.pi)) {
@@ -430,7 +429,7 @@ export class PrintDeferredController {
   }
 
   private isCurrentInput(generation: number, ctx: ExtensionContext): boolean {
-    if (!this.host.isCurrentStart(generation)) {
+    if (generation !== this.host.currentGeneration()) {
       return false;
     }
     try {
@@ -464,7 +463,7 @@ export class PrintDeferredController {
     const resolved = sameContext(target, current) ? current.resolved : this.resolve(target);
     const keepFrozen = canKeepFrozenPrompt(current, target, resolved);
     const prompt = await this.host.hydrate(target, current.generation, resolved);
-    if (this.state === current && this.host.isCurrentStart(current.generation)) {
+    if (this.state === current && current.generation === this.host.currentGeneration()) {
       if (keepFrozen && current.frozenSnapshot) {
         prompt?.freezeSection(current.frozenSnapshot.section);
       }
