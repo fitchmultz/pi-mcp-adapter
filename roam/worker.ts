@@ -388,6 +388,8 @@ export default defineFacet((host) => {
         target: { cwd: string; env?: ExecutionEnv },
         pass: Context,
       ): Promise<DurableMcpAdapter> {
+        await mkdir(outputDirectory, { recursive: true, mode: 0o700 });
+        pass.abortSignal?.throwIfAborted();
         const id = Symbol();
         activeControllerId = id;
         activePlacementKey = placementKey(bridges);
@@ -505,7 +507,6 @@ export default defineFacet((host) => {
         work = work.then(reconcile);
       }
       try {
-        await mkdir(outputDirectory, { recursive: true, mode: 0o700 });
         if (context.abortSignal?.aborted === true) {
           return;
         }
