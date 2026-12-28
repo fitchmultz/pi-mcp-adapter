@@ -98,10 +98,15 @@ export async function guardMcpOutput(
   content: ContentBlock[],
   options: GuardMcpOutputOptions = {},
 ): Promise<GuardedMcpOutput> {
-  const normalizedContent = normalizeGuardedContent(content, options.emptyTextFallback);
+  const normalized = normalizeGuardedContent(content, options.emptyTextFallback);
+  const normalizedContent = normalized.content;
   const retained = await resolveRetainedResult(options);
   const reference = referenceForRetained(retained);
-  const needsInlineReferenceWhenUntruncated = needsUntruncatedInlineReference(options, retained);
+  const needsInlineReferenceWhenUntruncated = needsUntruncatedInlineReference(
+    options,
+    retained,
+    normalized.hasImagePlaceholder,
+  );
   const affixes = { prefix: options.prefix ?? "", suffix: options.suffix ?? "" };
   if (options.enabled === false) {
     return {
@@ -136,19 +141,23 @@ export async function guardMcpOutput(
 function normalizeGuardedContent(
   content: ContentBlock[],
   emptyTextFallback: string | undefined,
-): ContentBlock[] {
-  const sanitized = sanitizeContent(content);
+): { content: ContentBlock[]; hasImagePlaceholder: boolean } {
+  const { content: sanitized, hasImagePlaceholder } = sanitizeContent(content);
   if (sanitized.length === 0) {
-    return [{ type: "text" as const, text: emptyTextFallback ?? "(empty result)" }];
+    return {
+      content: [{ type: "text" as const, text: emptyTextFallback ?? "(empty result)" }],
+      hasImagePlaceholder,
+    };
   }
-  return withEmptyTextFallback(sanitized, emptyTextFallback);
+  return { content: withEmptyTextFallback(sanitized, emptyTextFallback), hasImagePlaceholder };
 }
 
 function needsUntruncatedInlineReference(
   options: McpOutputGuardOptions,
   retained: RetainedMcpResult,
+  hasImagePlaceholder: boolean,
 ): boolean {
-  if (retained.resultWriteError !== undefined) {
+  if (retained.resultWriteError !== undefined || hasImagePlaceholder) {
     return true;
   }
   if (options.rawMcpResult !== undefined) {

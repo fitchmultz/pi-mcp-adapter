@@ -64,17 +64,22 @@ function targetDetails(
   };
 }
 
-export function sanitizeContent(content: ContentBlock[]): ContentBlock[] {
-  return content.map((block) => {
+export function sanitizeContent(content: ContentBlock[]): {
+  content: ContentBlock[];
+  hasImagePlaceholder: boolean;
+} {
+  let hasImagePlaceholder = false;
+  const sanitized = content.map((block): ContentBlock => {
     if (block.type !== "image") {
       return block;
     }
     const mimeType = normalizeMimeType(block.mimeType) ?? "image/png";
     const data = typeof block.data === "string" ? block.data.trim() : "";
     if (data === "") {
+      hasImagePlaceholder = true;
       return {
         type: "text",
-        text: `[Image not rendered: empty image data (${mimeType}); raw image data is preserved in the saved MCP result.]`,
+        text: `[Image not rendered: empty image data (${mimeType})]`,
       };
     }
     if (isImageMimeType(mimeType)) {
@@ -86,11 +91,13 @@ export function sanitizeContent(content: ContentBlock[]): ContentBlock[] {
         return { type: "text", text };
       }
     }
+    hasImagePlaceholder = true;
     return {
       type: "text",
-      text: `[Image not rendered: ${mimeType}; raw image data is preserved in the saved MCP result.]`,
+      text: `[Image not rendered: ${mimeType}]`,
     };
   });
+  return { content: sanitized, hasImagePlaceholder };
 }
 
 function reserveBudget(

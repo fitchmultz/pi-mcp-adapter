@@ -292,6 +292,25 @@ describe("MCP tool result renderer", () => {
     });
   });
 
+  it("uses the empty-result placeholder for empty and whitespace-only text when expanded", () => {
+    expect(formatMcpToolResultLines(result([{ type: "text", text: "   \n\t  \n" }]), true)).toEqual(
+      { lines: ["(empty result)"], truncated: false },
+    );
+    expect(formatMcpToolResultLines(result([]), true)).toEqual({
+      lines: ["(empty result)"],
+      truncated: false,
+    });
+    expect(
+      formatMcpToolResultLines(
+        result([
+          { type: "text", text: "  \n" },
+          { type: "text", text: "visible" },
+        ]),
+        true,
+      ),
+    ).toEqual({ lines: ["  ", "visible"], truncated: false });
+  });
+
   it("uses placeholders for images", () => {
     const display = formatMcpToolResultLines(
       result([

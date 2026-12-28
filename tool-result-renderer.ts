@@ -352,15 +352,6 @@ function blockToLines(block: McpToolContentBlock): string[] {
   return [`[image: ${sanitizeTerminalText(block.mimeType)}]`];
 }
 
-function hasVisibleContent(content: AgentToolResult<McpToolResultDetails>["content"]): boolean {
-  return content.some((block) => {
-    if (block.type === "text") {
-      return renderedTextLines(block.text).some((line) => line.trim() !== "");
-    }
-    return true;
-  });
-}
-
 class ResultPreview {
   readonly lines: string[] = [];
   truncated = false;
@@ -493,7 +484,7 @@ export function formatMcpToolResultLines(
   }
 
   const allLines = result.content.flatMap(blockToLines);
-  if (!hasVisibleContent(result.content)) {
+  if (!allLines.some((line) => line.trim() !== "")) {
     return { lines: ["(empty result)"], truncated: false };
   }
   return { lines: allLines, truncated: false };

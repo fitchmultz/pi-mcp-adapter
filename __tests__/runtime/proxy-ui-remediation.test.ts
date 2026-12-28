@@ -106,8 +106,10 @@ describe("proxy, output, and UI host behavior", () => {
     expect(text).toContain(svg);
     expect(text).toContain("empty image data (image/png)");
     expect(text).toContain("image/tiff");
+    expect(text).not.toContain("raw image data is preserved");
     expect(guarded.mcpResult).toEqual(raw);
-    expect(guarded.resultRef).toBeDefined();
+    assert.ok(typeof guarded.resultRef === "string" && guarded.resultRef !== "");
+    expect(text).toContain(guarded.resultRef);
   });
 
   it("keeps data URIs and long MIME types out of inline resource summaries", async () => {
