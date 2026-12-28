@@ -34,13 +34,14 @@ import {
   McpAdapterReport,
   McpAdapterStatus,
   reportFields,
+  statusFields,
 } from "./status-contract.ts";
 
 const reported = obj({ incarnation: str(), ...reportFields });
 const board = mcpAdapterPlugin.local("board", {
   version: 1,
   params: { session: SessionId },
-  members: { ...reportFields, put: method(reported) },
+  members: { ...statusFields, put: method(reported) },
 });
 
 const manage = allow({ granted: ["manage"] });

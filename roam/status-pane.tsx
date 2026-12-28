@@ -5,6 +5,7 @@ import {
   ActionRow,
   ErrorLine,
   KeyIcon,
+  NotAvailable,
   PlugConnectIcon,
   RefreshIcon,
   RowHeading,
@@ -19,13 +20,12 @@ import {
 import { type ReactElement, useEffect, useRef, useState } from "react";
 import { messages } from "./messages.ts";
 import { openProviderTab } from "./provider-tab.ts";
-import { McpAdapterStatus, type StatusSnapshot } from "./status-contract.ts";
+import { McpAdapterStatus, type AdapterStatus, type ServerSnapshot } from "./status-contract.ts";
 import styles from "./status-pane.module.css";
 
 type Manage = Access<typeof McpAdapterStatus, "manage">;
-type Server = StatusSnapshot["servers"][number];
-const problemText = (value: string | undefined): string | undefined =>
-  value?.trim() === "" ? undefined : value;
+type Server = ServerSnapshot;
+type VisibleStatus = Exclude<AdapterStatus, { readonly kind: "starting" }>;
 const chips = {
   "needs-auth": { semantic: "warning", label: "needsAuth" },
   "not-connected": { semantic: "neutral", label: "onDemand" },
@@ -161,65 +161,6 @@ function ServerControl({
     >
       {label}
     </Button>
-  );
-}
-
-function EmptyState({
-  unavailableReason,
-  manage,
-  refreshPending,
-  reload,
-}: {
-  readonly unavailableReason: string | undefined;
-  readonly manage: Manage | undefined;
-  readonly refreshPending: boolean;
-  readonly reload: () => void;
-}): ReactElement | null {
-  const { t } = useMessages(messages);
-  if (unavailableReason !== undefined) {
-    return manage === undefined ? null : (
-      <RowList>
-        <ActionRow
-          Icon={RefreshIcon}
-          label={t("refresh")}
-          disabled={refreshPending}
-          onChoose={reload}
-        />
-      </RowList>
-    );
-  }
-  return (
-    <>
-      <RowHeading>{t("empty")}</RowHeading>
-      <RowNote>{t("emptyNative")}</RowNote>
-      {manage === undefined ? null : (
-        <RowList>
-          <ActionRow
-            Icon={RefreshIcon}
-            label={t("refresh")}
-            disabled={refreshPending}
-            onChoose={reload}
-          />
-        </RowList>
-      )}
-    </>
-  );
-}
-
-function ProblemLines({
-  unavailableReason,
-  diagnostics,
-}: {
-  readonly unavailableReason: string | undefined;
-  readonly diagnostics: readonly string[];
-}): ReactElement {
-  return (
-    <>
-      {unavailableReason === undefined ? null : <ErrorLine text={unavailableReason} />}
-      {diagnostics.map((diagnostic, index) => (
-        <ErrorLine key={`${index}-${diagnostic}`} text={diagnostic} />
-      ))}
-    </>
   );
 }
 
@@ -361,29 +302,86 @@ function ServerRow({
   );
 }
 
+function RetryAction({
+  manage,
+  pending,
+  label,
+  onRefresh,
+}: {
+  readonly manage: Manage | undefined;
+  readonly pending: boolean;
+  readonly label: string;
+  readonly onRefresh: () => void;
+}): ReactElement | null {
+  if (manage === undefined) {
+    return null;
+  }
+  return (
+    <RowList>
+      <ActionRow Icon={RefreshIcon} label={label} disabled={pending} onChoose={onRefresh} />
+    </RowList>
+  );
+}
+
+function SummaryRefresh({
+  manage,
+  pending,
+  label,
+  onRefresh,
+}: {
+  readonly manage: Manage | undefined;
+  readonly pending: boolean;
+  readonly label: string;
+  readonly onRefresh: () => void;
+}): ReactElement | null {
+  if (manage === undefined) {
+    return null;
+  }
+  return (
+    <Button hierarchy="tertiary" iconStart={<RefreshIcon />} pending={pending} onClick={onRefresh}>
+      {label}
+    </Button>
+  );
+}
+
 export function McpServersPane({ session }: { readonly session: SessionId }): ReactElement {
   const { t } = useMessages(messages);
   const hold = useHeld(McpAdapterStatus, { session }, ["status"]);
   const held = hold.kind === "ready" ? hold.held : undefined;
-  const status = held?.data.status;
   const manage = held?.can.manage;
   const signInLinks = useWatch(manage?.signInLinks);
-  const refresh = useAction(manage);
   if (hold.kind === "loading") {
     return <RowNote>{t("loading")}</RowNote>;
   }
   if (hold.kind === "unavailable") {
-    return <ErrorLine text={hold.why ?? t("unavailable")} />;
+    return hold.why === undefined ? <NotAvailable /> : <ErrorLine text={hold.why} />;
   }
   if (hold.kind === "failed") {
     return <ErrorLine text={hold.error} />;
   }
-  if (!status) {
+  const status = hold.held.data.status;
+  if (status === null) {
     return <RowNote>{t("offline")}</RowNote>;
   }
-  const unavailableReason = problemText(status.unavailableReason);
-  const diagnostics =
-    status.diagnostics?.map(problemText).filter((text): text is string => text !== undefined) ?? [];
+  if (status.kind === "starting") {
+    return <RowNote>{t("loading")}</RowNote>;
+  }
+  // A visit owns one status kind; leaving ready clears its refresh error, while
+  // ready updates during a refresh keep the same mounted action.
+  return <StatusPane key={status.kind} status={status} manage={manage} signInLinks={signInLinks} />;
+}
+
+function StatusPane({
+  status,
+  manage,
+  signInLinks,
+}: {
+  readonly status: VisibleStatus;
+  readonly manage: Manage | undefined;
+  readonly signInLinks: Readonly<Record<string, string>> | undefined;
+}): ReactElement {
+  const { t } = useMessages(messages);
+  const refresh = useAction(manage);
   const reload = (): void => {
     if (manage) {
       refresh
@@ -391,30 +389,41 @@ export function McpServersPane({ session }: { readonly session: SessionId }): Re
         .catch((error: unknown) => reportError("MCP refresh", error));
     }
   };
+  const retry = (
+    <RetryAction
+      manage={manage}
+      pending={refresh.pending}
+      label={t("refresh")}
+      onRefresh={reload}
+    />
+  );
+  if (status.kind === "failed" || status.kind === "unavailable") {
+    const problem = status.kind === "failed" ? t("startupFailed") : t("machineUnavailable");
+    return (
+      <Stack className={styles.pane} align="stretch" gap="small">
+        <ErrorLine text={problem} />
+        {retry}
+      </Stack>
+    );
+  }
   return (
     <Stack className={styles.pane} align="stretch" gap="small">
-      <ProblemLines unavailableReason={unavailableReason} diagnostics={diagnostics} />
       {status.servers.length === 0 ? (
-        <EmptyState
-          unavailableReason={unavailableReason}
-          manage={manage}
-          refreshPending={refresh.pending}
-          reload={reload}
-        />
+        <>
+          <RowHeading>{t("empty")}</RowHeading>
+          <RowNote>{t("emptyNative")}</RowNote>
+          {retry}
+        </>
       ) : (
         <>
           <RowNote
             end={
-              manage === undefined ? null : (
-                <Button
-                  hierarchy="tertiary"
-                  iconStart={<RefreshIcon />}
-                  pending={refresh.pending}
-                  onClick={reload}
-                >
-                  {t("refresh")}
-                </Button>
-              )
+              <SummaryRefresh
+                manage={manage}
+                pending={refresh.pending}
+                label={t("refresh")}
+                onRefresh={reload}
+              />
             }
           >
             <span role="status">{t("summary", status.connectedCount, status.totalTools)}</span>

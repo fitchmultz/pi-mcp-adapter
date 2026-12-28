@@ -16,6 +16,7 @@ import {
   BACKGROUND_CONTEXT as context,
   constant,
   defineFacet,
+  deny,
   type JsonObject,
   memoryLinkPair,
   NO_TIME,
@@ -33,8 +34,12 @@ import {
 } from "@earendil-works/pi-roam/v1/server/auth";
 import { builtInPlugin, ids, pluginFacet, testPlugin } from "@earendil-works/pi-roam/v1/testing";
 import {
+  ActionRow,
   componentOf,
   Components,
+  ErrorLine,
+  NotAvailable,
+  RowHeading,
   RowList,
   RowNote,
   ValueRow,
@@ -51,6 +56,7 @@ import {
   McpAdapterActions,
   McpAdapterReport,
   McpAdapterStatus,
+  type AdapterStatus,
   type StatusSnapshot,
 } from "../../roam/status-contract.ts";
 import { McpServersPane } from "../../roam/status-pane.tsx";
@@ -110,6 +116,11 @@ if (!isHostCards(loadedHostCards)) {
   throw new Error("Host transcript projection is unavailable");
 }
 const hostCards = loadedHostCards;
+
+function readyStatus(status: AdapterStatus | null): StatusSnapshot {
+  assert(status?.kind === "ready");
+  return status;
+}
 
 beforeAll(async () => {
   await cp("roam", pluginDir, { recursive: true });
@@ -299,7 +310,7 @@ describe("live status pane", () => {
     await withStatus(
       (wire) => ({ work: work(wire), broken: invalid, disabled: { ...invalid, disabled: true } }),
       async (board) => {
-        expect(board.status.value?.servers).toEqual(
+        expect(readyStatus(board.status.value).servers).toEqual(
           expect.arrayContaining([
             expect.objectContaining({ name: "work", supportsAuth: true }),
             expect.objectContaining({ name: "broken", supportsAuth: false }),
@@ -309,7 +320,7 @@ describe("live status pane", () => {
         await expect(board.startSignIn({ serverName: "broken" }, context)).rejects.toThrow(
           messages("signInFailed"),
         );
-        expect(board.status.value?.servers).toHaveLength(3);
+        expect(readyStatus(board.status.value).servers).toHaveLength(3);
       },
     );
   });
@@ -325,8 +336,8 @@ describe("live status pane", () => {
       async (board, _receiver, wire) => {
         expect(await board.startSignIn(target, context)).toEqual({ authorizationUrl: "" });
         await vi.waitFor(() => {
-          expect(board.status.value?.connectedCount).toBe(1);
-          expect(board.status.value?.servers[0]?.signingIn).toBeUndefined();
+          expect(readyStatus(board.status.value).connectedCount).toBe(1);
+          expect(readyStatus(board.status.value).servers[0]?.signingIn).toBeUndefined();
         });
         expect(board.signInLinks?.value).toEqual({});
         expect(wire.exchanges.map((entry) => entry.get("grant_type"))).toEqual([
@@ -344,7 +355,7 @@ describe("live status pane", () => {
       (wire) => ({ work: work(wire) }),
       async (board, receiver, wire) => {
         await board.reconnect(target, context);
-        const row = () => board.status.value?.servers[0];
+        const row = () => readyStatus(board.status.value).servers[0];
         await vi.waitFor(() => expect(row()?.status).toBe("needs-auth"));
         const first = await board.startSignIn(target, context);
         expect(row()?.signingIn).toBe(true);
@@ -396,7 +407,7 @@ describe("live status pane", () => {
       (wire) => ({ work: work(wire) }),
       async (board, receiver, wire) => {
         await board.reconnect(target, context);
-        const row = () => board.status.value?.servers[0];
+        const row = () => readyStatus(board.status.value).servers[0];
         await vi.waitFor(() => expect(row()?.status).toBe("needs-auth"));
         const links = board.signInLinks;
         assert(links);
@@ -458,7 +469,7 @@ describe("live status pane", () => {
       (wire) => ({ work: work(wire) }),
       async (board, receiver, wire) => {
         await board.reconnect(target, context);
-        const row = () => board.status.value?.servers[0];
+        const row = () => readyStatus(board.status.value).servers[0];
         await vi.waitFor(() => expect(row()?.status).toBe("needs-auth"));
         const links = board.signInLinks;
         assert(links);
@@ -499,14 +510,11 @@ describe("live status pane", () => {
     await withStatus(
       () => ({}),
       async (board) => {
-        await vi.waitFor(() =>
-          expect(board.status.value?.unavailableReason).toMatch(/unavailable/),
-        );
+        await vi.waitFor(() => expect(board.status.value).toEqual({ kind: "unavailable" }));
         online = true;
         await board.refresh({}, context);
         await vi.waitFor(() => {
-          expect(board.status.value?.unavailableReason).toBeUndefined();
-          expect(board.status.value?.servers[0]?.name).toBe("work");
+          expect(readyStatus(board.status.value).servers[0]?.name).toBe("work");
         });
       },
       async () => (online ? env : undefined),
@@ -517,36 +525,29 @@ describe("live status pane", () => {
     await withStatus(
       () => ({}),
       async (board) => {
-        await vi.waitFor(() =>
-          expect(board.status.value?.unavailableReason).toMatch(/unavailable/),
-        );
+        await vi.waitFor(() => expect(board.status.value).toEqual({ kind: "unavailable" }));
         await expect(board.refresh({}, context)).resolves.toBeNull();
-        expect(board.status.value?.unavailableReason).toMatch(/unavailable/);
-        expect(board.status.value?.servers).toEqual([]);
+        expect(board.status.value).toEqual({ kind: "unavailable" });
       },
       async () => undefined,
     );
   });
 
-  it("rejects malformed Refresh, preserves working servers and diagnostics, then recovers", async () => {
+  it("rejects malformed Refresh, reports startup failure, then recovers", async () => {
     await withStatus(
       (wire) => ({ work: work(wire) }),
       async (board, _receiver, _wire, configFile) => {
         const original = await readFile(configFile, "utf8");
-        await vi.waitFor(() => expect(board.status.value?.servers).toHaveLength(1));
-        const working = board.status.value?.servers[0];
+        await vi.waitFor(() => expect(readyStatus(board.status.value).servers).toHaveLength(1));
+        const working = readyStatus(board.status.value).servers[0];
         assert(working);
         await writeFile(configFile, "{");
-        await expect(board.refresh({}, context)).rejects.toThrow(/JSON|property name|Expected/i);
-        await vi.waitFor(() => {
-          expect(board.status.value?.diagnostics?.join("\n")).toMatch(/json|parse|config/i);
-          expect(board.status.value?.servers).toEqual([working]);
-        });
+        await expect(board.refresh({}, context)).rejects.toThrow(messages("startupFailed"));
+        await vi.waitFor(() => expect(board.status.value).toEqual({ kind: "failed" }));
         await writeFile(configFile, original);
-        await board.refresh({}, context);
+        await expect(board.refresh({}, context)).resolves.toBeNull();
         await vi.waitFor(() => {
-          expect(board.status.value?.diagnostics).toBeUndefined();
-          expect(board.status.value?.servers).toEqual([working]);
+          expect(readyStatus(board.status.value).servers).toEqual([working]);
         });
       },
     );
@@ -578,7 +579,7 @@ describe("live status pane", () => {
         await board.reconnect({ serverName: "broken" }, context);
         await vi.waitFor(() => {
           const byName = new Map(
-            board.status.value?.servers.map((server) => [server.name, server.status]),
+            readyStatus(board.status.value).servers.map((server) => [server.name, server.status]),
           );
           expect(byName.get("healthy")).toBe("connected");
           expect(byName.get("broken")).toBe("failed");
@@ -591,7 +592,8 @@ describe("live status pane", () => {
           expect((await readFile(brokenLog, "utf8")).trim().split("\n")).toHaveLength(2);
         });
         expect(
-          board.status.value?.servers.find((server) => server.name === "healthy")?.status,
+          readyStatus(board.status.value).servers.find((server) => server.name === "healthy")
+            ?.status,
         ).toBe("connected");
         expect(Number((await readFile(healthyLog, "utf8")).trim())).toBe(healthyPid);
         expect(process.kill(healthyPid, 0)).toBe(true);
@@ -606,7 +608,7 @@ describe("live status pane", () => {
         (wire) => ({ work: work(wire) }),
         async (board, receiver, wire) => {
           await board.reconnect(target, context);
-          const row = () => board.status.value?.servers[0];
+          const row = () => readyStatus(board.status.value).servers[0];
           await vi.waitFor(() => expect(row()?.status).toBe("needs-auth"));
           const start = board.startSignIn;
           const click = async (): Promise<URL> => {
@@ -703,6 +705,7 @@ describe("sign-in from a browser gesture", () => {
             const pending = object.writable(false);
             return {
               status: object.derive([pending], ([signingIn]): StatusSnapshot => ({
+                kind: "ready",
                 servers: [
                   {
                     name: "Work",
@@ -845,6 +848,7 @@ describe("sign-in from a browser gesture", () => {
             const pending = object.writable(false);
             return {
               status: object.derive([pending], ([signingIn]): StatusSnapshot => ({
+                kind: "ready",
                 servers: [
                   {
                     name: "Work",
@@ -1027,7 +1031,8 @@ describe("sign-in from a browser gesture", () => {
                   });
                   await reconnect({ serverName: "work" }, context);
                   await vi.waitFor(
-                    () => expect(board.status.value?.servers[0]?.status).toBe("needs-auth"),
+                    () =>
+                      expect(readyStatus(board.status.value).servers[0]?.status).toBe("needs-auth"),
                     { timeout: 5000 },
                   );
                   const started = await startSignIn({ serverName: "work" }, context);
@@ -1045,8 +1050,8 @@ describe("sign-in from a browser gesture", () => {
                   expect((await fetch(callback)).status).toBe(200);
                   await vi.waitFor(
                     () => {
-                      expect(board.status.value?.servers[0]?.status).toBe("connected");
-                      expect(board.status.value?.servers[0]?.signingIn).toBeUndefined();
+                      expect(readyStatus(board.status.value).servers[0]?.status).toBe("connected");
+                      expect(readyStatus(board.status.value).servers[0]?.signingIn).toBeUndefined();
                     },
                     { timeout: 5000 },
                   );
@@ -1068,6 +1073,287 @@ describe("sign-in from a browser gesture", () => {
     } finally {
       vi.unstubAllEnvs();
       await wire.close();
+    }
+  });
+});
+
+describe("status states", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function withPane(
+    status: AdapterStatus | null,
+    exercise: (pane: {
+      readonly calls: { refresh: number };
+      readonly errors: unknown[];
+      readonly setStatus: (next: AdapterStatus | null) => void;
+    }) => Promise<void>,
+    options?: {
+      readonly denial?: string;
+      readonly refresh?: () => Promise<null>;
+    },
+  ): Promise<void> {
+    const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
+    for (const key of [
+      "window",
+      "document",
+      "HTMLElement",
+      "Element",
+      "Node",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+    ] as const) {
+      vi.stubGlobal(key, dom.window[key]);
+    }
+    const errors: unknown[] = [];
+    const calls = { refresh: 0 };
+    let updateStatus: ((next: AdapterStatus | null) => void) | undefined;
+    const host = createHost({
+      address: Server(),
+      principal: { kind: "server" },
+      onError: (error) => errors.push(error),
+    });
+    const root = createRoot(document.body);
+    try {
+      const page = chordFacet((app, self) => {
+        app.serve(Components, {
+          compose: (table, ctx) =>
+            keyedEntries(
+              table,
+              (entries) => Object.fromEntries(entries.map((entry) => [entry.token.name, entry])),
+              (issue) => ctx.report(issue),
+            ),
+        });
+        self.contribute(Components, [
+          componentOf(RowNote, ({ children, end }) => createElement("div", null, children, end)),
+          componentOf(RowList, ({ children }) => createElement("ul", null, children)),
+          componentOf(ValueRow, ({ label, description, control }) =>
+            createElement("li", null, label, description, control),
+          ),
+          componentOf(ErrorLine, ({ text }) => createElement("div", { role: "alert" }, text)),
+          componentOf(RowHeading, ({ children }) => createElement("h2", null, children)),
+          componentOf(ActionRow, ({ label, disabled, onChoose }) =>
+            createElement("button", { disabled, onClick: onChoose }, label),
+          ),
+          componentOf(NotAvailable, () => createElement("div", null, "Not available")),
+        ]);
+        app.serve(
+          McpAdapterStatus,
+          (_params, _principal, _admission, object) => {
+            const current = object.writable<AdapterStatus | null>(status);
+            updateStatus = (next) => {
+              current.set(next);
+            };
+            return {
+              status: object.derive([current], ([value]) => value),
+              signInLinks: () => object.derive([current], (): Record<string, string> => ({})),
+              startSignIn: async () => ({ authorizationUrl: "" }),
+              cancelSignIn: async () => null,
+              refresh: async () => {
+                calls.refresh += 1;
+                return options?.refresh === undefined ? null : options.refresh();
+              },
+              reconnect: async () => null,
+            };
+          },
+          {
+            admit: () =>
+              constant(
+                options?.denial === undefined
+                  ? allow({ granted: ["manage"] })
+                  : deny(options.denial),
+              ),
+          },
+        );
+      });
+      const loaded = await host.load(
+        [
+          { name: "translations", facet: translationsFacet() },
+          { name: "pane", facet: page },
+        ],
+        context,
+      );
+      expect(loaded.failed).toEqual([]);
+      root.render(
+        createElement(HostProvider, { host }, createElement(McpServersPane, { session })),
+      );
+      await exercise({
+        calls,
+        errors,
+        setStatus: (next) => {
+          assert(updateStatus);
+          updateStatus(next);
+        },
+      });
+    } finally {
+      root.unmount();
+      await host.close(context);
+      await setImmediate();
+      dom.window.close();
+    }
+  }
+
+  it("shows offline without a retry action when no worker reports", async () => {
+    await withPane(null, async ({ errors }) => {
+      await vi.waitFor(() => expect(document.body.textContent).toContain(messages("offline")));
+      expect(document.querySelector("button")).toBeNull();
+      expect(errors).toEqual([]);
+    });
+  });
+
+  it("shows loading while an active worker starts", async () => {
+    await withPane({ kind: "starting" }, async ({ errors }) => {
+      await vi.waitFor(() => expect(document.body.textContent).toContain(messages("loading")));
+      expect(document.body.textContent).not.toContain(messages("offline"));
+      expect(document.querySelector("button")).toBeNull();
+      expect(errors).toEqual([]);
+    });
+  });
+
+  it("shows the unavailable machine message and retries", async () => {
+    await withPane({ kind: "unavailable" }, async ({ calls, errors }) => {
+      await vi.waitFor(() =>
+        expect(document.body.textContent).toContain(messages("machineUnavailable")),
+      );
+      expect(document.body.textContent).not.toContain(messages("offline"));
+      const button = document.querySelector("button");
+      assert(button);
+      expect(button.textContent).toBe(messages("refresh"));
+      button.click();
+      await vi.waitFor(() => expect(calls.refresh).toBe(1));
+      expect(errors).toEqual([]);
+    });
+  });
+
+  it("shows the startup failure message and retries", async () => {
+    await withPane({ kind: "failed" }, async ({ calls, errors }) => {
+      await vi.waitFor(() =>
+        expect(document.body.textContent).toContain(messages("startupFailed")),
+      );
+      expect(document.body.textContent).not.toContain(messages("offline"));
+      const button = document.querySelector("button");
+      assert(button);
+      expect(button.textContent).toBe(messages("refresh"));
+      button.click();
+      await vi.waitFor(() => expect(calls.refresh).toBe(1));
+      expect(errors).toEqual([]);
+    });
+  });
+
+  it("clears a failed refresh beneath a recovered ready server list", async () => {
+    await withPane(
+      { kind: "failed" },
+      async ({ calls, setStatus, errors }) => {
+        await vi.waitFor(() =>
+          expect(document.body.textContent).toContain(messages("startupFailed")),
+        );
+        const button = document.querySelector("button");
+        assert(button);
+        button.click();
+        await vi.waitFor(() => expect(calls.refresh).toBe(1));
+        await setImmediate();
+        setStatus({
+          kind: "ready",
+          servers: [
+            {
+              name: "remote",
+              status: "connected",
+              toolCount: 1,
+              resourceCount: 0,
+              supportsAuth: false,
+              managedBy: "adapter",
+            },
+          ],
+          totalTools: 1,
+          connectedCount: 1,
+          updatedAt: 2,
+        });
+        await vi.waitFor(() => expect(document.body.textContent).toContain("remote"));
+        expect(document.body.textContent).not.toContain(messages("startupFailed"));
+        expect(document.body.textContent).not.toContain(messages("offline"));
+        expect(document.querySelector('[role="alert"]')).toBeNull();
+        expect(errors).toEqual([]);
+      },
+      {
+        refresh: async () => {
+          throw new Error(messages("startupFailed"));
+        },
+      },
+    );
+  });
+
+  it("keeps a refresh failure after a ready status update", async () => {
+    let rejectRefresh: ((reason: unknown) => void) | undefined;
+    const rejected = new Promise<null>((_, reject) => {
+      rejectRefresh = reject;
+    });
+    const ready = (updatedAt: number, totalTools: number): AdapterStatus => ({
+      kind: "ready",
+      servers: [
+        {
+          name: "remote",
+          status: "connected",
+          toolCount: totalTools,
+          resourceCount: 0,
+          supportsAuth: false,
+          managedBy: "adapter",
+        },
+      ],
+      totalTools,
+      connectedCount: 1,
+      updatedAt,
+    });
+    await withPane(
+      ready(1, 1),
+      async ({ calls, setStatus, errors }) => {
+        await vi.waitFor(() => expect(document.body.textContent).toContain("1 tool"));
+        const button = document.querySelector("button");
+        assert(button);
+        button.click();
+        await vi.waitFor(() => expect(calls.refresh).toBe(1));
+        setStatus(ready(2, 2));
+        await vi.waitFor(() => expect(document.body.textContent).toContain("2 tools"));
+        assert(rejectRefresh);
+        rejectRefresh(new Error("refresh failed"));
+        await vi.waitFor(() => expect(document.body.textContent).toContain("refresh failed"));
+        expect(document.querySelector('[role="alert"]')?.textContent).toBe("refresh failed");
+        expect(errors).toEqual([]);
+      },
+      { refresh: () => rejected },
+    );
+  });
+
+  it("shows empty separately from loading and failure with a refresh action", async () => {
+    await withPane(
+      { kind: "ready", servers: [], totalTools: 0, connectedCount: 0, updatedAt: 1 },
+      async ({ calls, errors }) => {
+        await vi.waitFor(() => expect(document.body.textContent).toContain(messages("empty")));
+        expect(document.body.textContent).not.toContain(messages("loading"));
+        expect(document.body.textContent).not.toContain(messages("offline"));
+        const button = document.querySelector("button");
+        assert(button);
+        button.click();
+        await vi.waitFor(() => expect(calls.refresh).toBe(1));
+        expect(errors).toEqual([]);
+      },
+    );
+  });
+
+  it("shows the native unavailable state instead of the offline placeholder", async () => {
+    const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await withPane(
+        null,
+        async ({ errors }) => {
+          await vi.waitFor(() => expect(document.body.textContent).toContain("Not available"));
+          expect(document.body.textContent).not.toContain(messages("offline"));
+          expect(errors).toEqual([]);
+        },
+        { denial: "No access to this session" },
+      );
+    } finally {
+      reported.mockRestore();
     }
   });
 });
@@ -1406,6 +1692,7 @@ it("admits session readers, follows the reporting worker, and forgets its status
     context,
   );
   const status: StatusSnapshot = {
+    kind: "ready",
     servers: [
       {
         name: "Work",
@@ -1439,7 +1726,9 @@ it("admits session readers, follows the reporting worker, and forgets its status
               async (reader) => {
                 const view = await reader.get(McpAdapterStatus, { session });
                 expect(view.status.value).toEqual(status);
-                expect(view.status.value?.servers[0]).not.toHaveProperty("authorizationUrl");
+                expect(readyStatus(view.status.value).servers[0]).not.toHaveProperty(
+                  "authorizationUrl",
+                );
                 expect(view.signInLinks).toBeUndefined();
                 expect(view.startSignIn).toBeUndefined();
               },
@@ -1447,11 +1736,6 @@ it("admits session readers, follows the reporting worker, and forgets its status
               { principal: viewer },
             );
             expect(sink.missing.value).toBe(false);
-            await sink.report({ status: null, signInLinks: {} }, worker);
-            expect(board.status.value).toBeNull();
-            expect(board.signInLinks?.value).toEqual({});
-            await sink.report({ status, signInLinks }, worker);
-            expect(board.status.value).toEqual(status);
           },
           page,
           { principal: { kind: "worker", session } },

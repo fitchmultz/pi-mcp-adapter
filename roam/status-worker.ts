@@ -21,25 +21,17 @@ import type {
 } from "../durable-types.ts";
 import { messages } from "./messages.ts";
 import { mcpAdapterPlugin } from "./plugin.ts";
-import { McpAdapterActions, McpAdapterReport, type StatusSnapshot } from "./status-contract.ts";
+import {
+  McpAdapterActions,
+  McpAdapterReport,
+  type AdapterStatus,
+  type ServerSnapshot,
+} from "./status-contract.ts";
 import { sanitizeTerminalText } from "./terminal-text.ts";
 
 function sanitizeDiagnostic(text: string): string | undefined {
   const clean = sanitizeTerminalText(text);
   return clean === "" ? undefined : clean;
-}
-
-function sanitizeDiagnostics(entries: readonly string[]): string[] {
-  const result: string[] = [];
-  const seen = new Set<string>();
-  for (const entry of entries) {
-    const clean = sanitizeDiagnostic(entry);
-    if (clean !== undefined && !seen.has(clean)) {
-      seen.add(clean);
-      result.push(clean);
-    }
-  }
-  return result;
 }
 
 function signInDiagnostic(result: DurableToolExecutionResult): string | undefined {
@@ -125,15 +117,14 @@ interface SignIn {
 
 export class StatusWorker {
   env: DurableExecutionEnv | undefined;
-  reload: (() => Promise<void>) | undefined;
   private adapter: DurableMcpAdapter | undefined;
+  private reload: (() => Promise<void>) | undefined;
   private send: (() => Promise<void>) | undefined;
   private readonly connecting = new Map<string, Promise<void>>();
   private refreshing: Promise<void> | undefined;
   private readonly signingIn = new Map<string, SignIn>();
   private readonly failed = new Map<string, string>();
-  private diagnostics: readonly string[] = [];
-  private unavailableReason: string | undefined;
+  private phase: "starting" | "unavailable" | "failed" | "ready" = "starting";
 
   constructor(host: Parameters<Parameters<typeof defineFacet>[0]>[0]) {
     // The worker holds the report even with no pane open. Keep this dependency separate from tool registration.
@@ -161,9 +152,12 @@ export class StatusWorker {
       ({ session }, _principal, _admitted, self) => {
         const runtime = self.registry(WorkerRuntime);
         const current = (name?: string): DurableMcpAdapter => {
-          const adapter = this.adapter;
-          if (session !== runtime.value.session || adapter === undefined) {
+          if (session !== runtime.value.session) {
             throw new Error(messages("offline"));
+          }
+          const adapter = this.adapter;
+          if (adapter === undefined) {
+            throw new Error(messages("failed"));
           }
           if (
             name !== undefined &&
@@ -179,21 +173,21 @@ export class StatusWorker {
             this.adapter
               ?.status()
               .servers.filter(({ status }) => status === "connected")
-              .map(({ name }) => name),
+              .map(({ name }) => name) ?? [],
           );
           // Use the worker's serialized placement/configuration pass, including when the list is empty.
-          await this.reload?.();
+          const reload = this.reload;
+          if (!reload) {
+            throw new Error(messages("offline"));
+          }
+          await reload();
           if (session !== runtime.value.session) {
             throw new Error(messages("offline"));
           }
-          if (this.adapter === undefined) {
-            if (this.hasReport()) {
-              this.publish();
-              return;
-            }
-            throw new Error(messages("offline"));
-          }
           const active = this.adapter;
+          if (active === undefined) {
+            return;
+          }
           const targets = active
             .status()
             .servers.filter(
@@ -321,8 +315,7 @@ export class StatusWorker {
   setAdapter(adapter: DurableMcpAdapter | undefined): void {
     if (adapter === undefined) {
       this.env = undefined;
-      this.diagnostics = [];
-      this.unavailableReason = undefined;
+      this.phase = "starting";
     }
     this.adapter = adapter;
     this.connecting.clear();
@@ -337,18 +330,49 @@ export class StatusWorker {
     }
   }
 
-  setDiagnostics(entries: readonly string[]): void {
-    this.diagnostics = sanitizeDiagnostics(entries);
+  setReload(reload: (() => Promise<void>) | undefined): void {
+    this.reload = reload;
+  }
+
+  setStarting(): void {
+    if (this.phase === "starting" || (this.phase === "ready" && this.adapter !== undefined)) {
+      return;
+    }
+    this.phase = "starting";
     this.publish();
   }
 
-  setUnavailableReason(reason: string | undefined): void {
-    const next = reason === undefined ? undefined : sanitizeDiagnostic(reason);
-    if (this.unavailableReason === next) {
+  setUnavailable(): void {
+    this.phase = "unavailable";
+    this.publish();
+  }
+
+  setFailed(): string {
+    this.phase = "failed";
+    this.publish();
+    return messages("startupFailed");
+  }
+
+  setReady(): void {
+    if (!this.adapter) {
+      this.setStarting();
       return;
     }
-    this.unavailableReason = next;
+    this.phase = "ready";
     this.publish();
+  }
+
+  private signInLinks(): Record<string, string> {
+    const links: Record<string, string> = {};
+    if (this.phase !== "ready") {
+      return links;
+    }
+    for (const [name, attempt] of this.signingIn) {
+      if (attempt.authorizationUrl !== undefined) {
+        links[name] = attempt.authorizationUrl;
+      }
+    }
+    return links;
   }
 
   publish(): void {
@@ -375,16 +399,7 @@ export class StatusWorker {
       try {
         do {
           dirty = false;
-          const links = new Map<string, string>();
-          for (const [name, attempt] of this.signingIn) {
-            if (attempt.authorizationUrl !== undefined) {
-              links.set(name, attempt.authorizationUrl);
-            }
-          }
-          await sink.report(
-            { status: this.snapshot(), signInLinks: Object.fromEntries(links) },
-            ctx,
-          );
+          await sink.report({ status: this.snapshot(), signInLinks: this.signInLinks() }, ctx);
         } while (again());
       } catch (error) {
         if (sink.state.value.kind === "live" && ctx.abortSignal?.aborted !== true) {
@@ -404,13 +419,11 @@ export class StatusWorker {
     };
     try {
       watch.start(async (change) => {
-        if (change.kind === "value" && change.value && this.hasReport()) {
+        if (change.kind === "value" && change.value) {
           this.publish();
         }
       });
-      if (this.hasReport()) {
-        this.publish();
-      }
+      this.publish();
       await until(sink.state, (state) => state.kind !== "live", ctx);
     } finally {
       this.send = undefined;
@@ -511,33 +524,13 @@ export class StatusWorker {
     attempt.resolveReleased();
   }
 
-  private hasReport(): boolean {
-    return (
-      this.adapter !== undefined ||
-      this.unavailableReason !== undefined ||
-      this.diagnostics.length > 0
-    );
-  }
-
-  private snapshot(): StatusSnapshot | null {
+  private snapshot(): AdapterStatus {
+    if (this.phase !== "ready") {
+      return { kind: this.phase };
+    }
     const adapter = this.adapter;
-    const diagnostics = sanitizeDiagnostics([
-      ...this.diagnostics,
-      ...(adapter?.configDiagnostics() ?? []),
-    ]);
-    const unavailableReason = this.unavailableReason;
     if (!adapter) {
-      if (diagnostics.length === 0 && unavailableReason === undefined) {
-        return null;
-      }
-      return {
-        updatedAt: Date.now(),
-        totalTools: 0,
-        connectedCount: 0,
-        servers: [],
-        ...(diagnostics.length > 0 ? { diagnostics } : {}),
-        ...(unavailableReason !== undefined ? { unavailableReason } : {}),
-      };
+      return { kind: "starting" };
     }
     const { servers, totalTools, connectedCount } = adapter.status();
     for (const name of this.failed.keys()) {
@@ -545,13 +538,14 @@ export class StatusWorker {
         this.failed.delete(name);
       }
     }
-    const snapshot: StatusSnapshot = {
+    return {
+      kind: "ready",
       updatedAt: Date.now(),
       totalTools,
       connectedCount,
       servers: servers.map(({ name, status, toolCount, resourceCount }) => {
         const info = serverInfo(adapter, name);
-        const entry: StatusSnapshot["servers"][number] = {
+        const entry: ServerSnapshot = {
           name,
           status: this.connecting.has(name) ? "connecting" : status,
           toolCount,
@@ -565,8 +559,11 @@ export class StatusWorker {
         if (this.signingIn.has(name)) {
           entry.signingIn = true;
         }
-        if (status === "failed" && info?.error !== undefined) {
-          entry.error = info.error;
+        if (status === "failed") {
+          const error = info?.error === undefined ? undefined : sanitizeDiagnostic(info.error);
+          if (error !== undefined) {
+            entry.error = error;
+          }
         } else if (this.failed.has(name)) {
           const error = this.failed.get(name);
           if (error !== undefined) {
@@ -576,12 +573,5 @@ export class StatusWorker {
         return entry;
       }),
     };
-    if (diagnostics.length > 0) {
-      snapshot.diagnostics = diagnostics;
-    }
-    if (unavailableReason !== undefined) {
-      snapshot.unavailableReason = unavailableReason;
-    }
-    return snapshot;
   }
 }

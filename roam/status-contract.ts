@@ -38,17 +38,26 @@ const server = obj({
 });
 
 export const StatusSnapshot = obj({
+  kind: lit("ready"),
   servers: arr(server),
   totalTools: int({ min: 0 }),
   connectedCount: int({ min: 0 }),
   updatedAt: int({ min: 0 }),
-  diagnostics: opt(arr(str())),
-  unavailableReason: opt(str()),
 });
 export type StatusSnapshot = Static<typeof StatusSnapshot>;
+export type ServerSnapshot = StatusSnapshot["servers"][number];
+
+export const AdapterStatus = union([
+  obj({ kind: lit("starting") }),
+  obj({ kind: lit("unavailable") }),
+  obj({ kind: lit("failed") }),
+  StatusSnapshot,
+]);
+export type AdapterStatus = Static<typeof AdapterStatus>;
 
 // Published together, but a session reader never receives the manager's sign-in links.
-export const reportFields = { status: union([StatusSnapshot, nul()]), signInLinks: map(str()) };
+export const reportFields = { status: AdapterStatus, signInLinks: map(str()) };
+export const statusFields = { status: union([AdapterStatus, nul()]), signInLinks: map(str()) };
 
 const target = obj({ serverName: str({ min: 1 }) });
 const actions = {
@@ -64,7 +73,7 @@ export const McpAdapterStatus = mcpAdapterPlugin.remote("status", {
   params: { session: SessionId },
   hostAddress: () => Server(),
   admission: obj({}),
-  state: reportFields,
+  state: statusFields,
   methods: actions,
   ticks: {
     manage: { gives: ["reconnect", "refresh", "startSignIn", "cancelSignIn", "signInLinks"] },
