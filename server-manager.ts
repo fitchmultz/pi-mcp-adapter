@@ -373,7 +373,8 @@ export class McpServerManager {
   }
 
   getStderrTail(name: string): string {
-    const live = this.lifecycle.getConnection(name)?.getStderrTail?.() ?? "";
+    const connection = this.lifecycle.getConnection(name);
+    const live = connection?.status === "closed" ? "" : (connection?.getStderrTail?.() ?? "");
     return live.length > 0 ? live : this.callbacks.getLastStderrTail(name);
   }
 

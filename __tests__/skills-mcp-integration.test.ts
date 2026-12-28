@@ -1152,6 +1152,171 @@ describe("MCP Skills (SEP-2640) integration", () => {
     }
   });
 
+  it("cancels stale skill verification and rediscovers skills after a failed resources/list_changed", async () => {
+    const { InMemoryTransport } = await import("@modelcontextprotocol/client");
+    const { McpServer } = await import("@modelcontextprotocol/server");
+    const { SkillsExtension, skillEntry } = await import("@modelcontextprotocol/server/ext/skills");
+    const ConnectionRuntime = await import("../connection-runtime.ts");
+    const { ConnectionCallbacks } = await import("../connection-callbacks.ts");
+    const { ConnectionLifecycle } = await import("../connection-lifecycle.ts");
+
+    const v1Main = "---\nname: v1-skill\ndescription: Version 1 skill.\n---\nBody.\n";
+    const v2Main = "---\nname: v2-skill\ndescription: Version 2 skill.\n---\nBody.\n";
+    const v3Main = "---\nname: v3-skill\ndescription: Version 3 skill.\n---\nBody.\n";
+    const v1Skill = await skillEntry("v1-skill", { "SKILL.md": v1Main });
+    const v2Skill = await skillEntry("v2-skill", { "SKILL.md": v2Main });
+    const v3Skill = await skillEntry("v3-skill", { "SKILL.md": v3Main });
+    const allSkills = [v1Skill, v2Skill, v3Skill];
+    let currentSkill = v1Skill;
+    let skillListAttempts = 0;
+    let failResources = false;
+    let failTemplates = false;
+    let version = 1;
+    const v2ReadStarted = Promise.withResolvers<AbortSignal>();
+    const releaseV2Read = Promise.withResolvers<undefined>();
+
+    const skills = new SkillsExtension({
+      source: {
+        list: async () => {
+          skillListAttempts += 1;
+          return { skills: [currentSkill] };
+        },
+        get: async (uri) => allSkills.find((skill) => skill.uri === uri),
+        read: async (uri, ctx) => {
+          if (uri === v2Skill.uri) {
+            v2ReadStarted.resolve(ctx.mcpReq.signal);
+            await releaseV2Read.promise;
+            return { text: v2Main };
+          }
+          if (uri === v1Skill.uri) {
+            return { text: v1Main };
+          }
+          return uri === v3Skill.uri ? { text: v3Main } : undefined;
+        },
+      },
+    });
+    const server = new McpServer(
+      { name: "skills-list-changed-retry", version: "1.0.0" },
+      { extensions: [skills] },
+    );
+    server.server.registerCapabilities({ tools: {}, resources: { listChanged: true } });
+    server.server.setRequestHandler("tools/list", () => ({ tools: [] }));
+    server.server.setRequestHandler("resources/list", () => {
+      if (failResources) {
+        throw new Error("simulated resources outage");
+      }
+      return { resources: [{ name: `r_v${version}`, uri: `docs://v${version}` }] };
+    });
+    server.server.setRequestHandler("resources/templates/list", () => {
+      if (failTemplates) {
+        throw new Error("simulated templates outage");
+      }
+      return {
+        resourceTemplates: [{ name: `t_v${version}`, uriTemplate: `docs://v${version}/{id}` }],
+      };
+    });
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const published: Array<{
+      readonly reason: string;
+      readonly resources: readonly string[];
+      readonly skills: readonly string[];
+    }> = [];
+    const callbackRef: { current?: InstanceType<typeof ConnectionCallbacks> } = {};
+    const lifecycle = new ConnectionLifecycle(
+      async (_name, def) => {
+        const currentCallbacks = requireValue(callbackRef.current);
+        const client = currentCallbacks.createClient("ctrl", def, ConnectionRuntime);
+        await client.connect(clientTransport);
+        return {
+          client,
+          transport: clientTransport,
+          definition: def,
+          tools: [],
+          resources: [],
+          resourceTemplates: [],
+          prompts: [],
+          lastUsedAt: Date.now(),
+          status: "connected",
+        };
+      },
+      () => Promise.resolve(),
+      {
+        publish: (conn) => callbackRef.current?.publish(conn),
+        activate: (name, conn) => callbackRef.current?.activate(name, conn),
+        cancelSkillDiscovery: (conn) => callbackRef.current?.cancelSkillDiscovery(conn),
+        close: (name) => callbackRef.current?.clearServer(name),
+        closeAll: () => callbackRef.current?.clear(),
+        invalidatePrior: () => undefined,
+      },
+    );
+    const callbacks = new ConnectionCallbacks(lifecycle);
+    callbackRef.current = callbacks;
+    callbacks.metadataListChangedListener = (serverName, reason) => {
+      const current = lifecycle.getConnection(serverName);
+      published.push({
+        reason,
+        resources: current?.resources.map((entry) => entry.uri) ?? [],
+        skills: current?.skills?.map((entry) => entry.name) ?? [],
+      });
+    };
+    await server.connect(serverTransport);
+
+    try {
+      const connection = await lifecycle.connect("ctrl", {
+        url: "https://skills-retry.invalid/mcp",
+        auth: false,
+      });
+      await expect.poll(() => connection.skills?.map((skill) => skill.name)).toEqual(["v1-skill"]);
+      expect(skillListAttempts).toBe(1);
+      published.length = 0;
+
+      // A template failure starts a paused v2 skill verification after a successful notification.
+      currentSkill = v2Skill;
+      failTemplates = true;
+      await server.server.sendResourceListChanged();
+      const staleSignal = await v2ReadStarted.promise;
+      const staleDiscovery = callbacks.pendingSkillDiscovery(connection);
+      expect(staleDiscovery).toBeDefined();
+      expect(staleSignal.aborted).toBe(false);
+
+      // The failed notification must cancel that stale work as well as clear skill failure state.
+      failResources = true;
+      version = 2;
+      const generationBeforeFailure = connection.resourceTemplatesGeneration ?? 0;
+      await server.server.sendResourceListChanged();
+      await expect
+        .poll(() => connection.resourceTemplatesGeneration ?? 0)
+        .toBeGreaterThan(generationBeforeFailure);
+      expect(staleSignal.aborted).toBe(true);
+      releaseV2Read.resolve(undefined);
+      await requireValue(staleDiscovery);
+      expect(connection.skills?.map((skill) => skill.name)).toEqual(["v1-skill"]);
+      expect(published).toEqual([]);
+
+      // The next resource refresh publishes refreshed catalogs and rediscovers skills once.
+      failResources = false;
+      failTemplates = false;
+      version = 3;
+      currentSkill = v3Skill;
+      const skillListsBeforeRefresh = skillListAttempts;
+      await callbacks.refreshStaleResourceCatalogs("ctrl");
+      await expect.poll(() => connection.skills?.map((skill) => skill.name)).toEqual(["v3-skill"]);
+      expect(published).toEqual([
+        {
+          reason: "resources-list-changed",
+          resources: ["docs://v3"],
+          skills: ["v1-skill"],
+        },
+        { reason: "skills-refresh", resources: ["docs://v3"], skills: ["v3-skill"] },
+      ]);
+      expect(skillListAttempts).toBe(skillListsBeforeRefresh + 1);
+    } finally {
+      releaseV2Read.resolve(undefined);
+      await Promise.allSettled([lifecycle.closeAll(), server.close()]);
+    }
+  });
+
   it("skips the startup skills grace wait when resolved config disables skills or has only lazy servers", async () => {
     const ws = createWorkspace();
     const { HostSkillsTracker } = await import("../mcp-skills-store.ts");

@@ -56,6 +56,39 @@ interface HttpTestHarness {
   close: () => Promise<void>;
 }
 
+function respondToSkillsRead(
+  body: z.infer<typeof JSONRPCRequestSchema>,
+  response: ServerResponse,
+  mode: "modern" | "legacy",
+  skills: { read: (uri: string) => string | undefined } | undefined,
+): boolean {
+  if (body.method !== "resources/read" || !skills) {
+    return false;
+  }
+  const rawParams: unknown = body.params;
+  if (
+    typeof rawParams !== "object" ||
+    rawParams === null ||
+    !("uri" in rawParams) ||
+    typeof rawParams.uri !== "string"
+  ) {
+    return false;
+  }
+  const text = skills.read(rawParams.uri);
+  if (text === undefined) {
+    return false;
+  }
+  machineJson(response, {
+    jsonrpc: "2.0",
+    id: body.id,
+    result: {
+      ...(mode === "modern" ? { resultType: "complete", ttlMs: 0, cacheScope: "private" } : {}),
+      contents: [{ uri: rawParams.uri, text }],
+    },
+  });
+  return true;
+}
+
 async function createHttpHarness(options?: {
   capabilities?: z.infer<typeof ServerCapabilitiesSchema>;
   failResourcesList?: boolean;
@@ -65,6 +98,10 @@ async function createHttpHarness(options?: {
   onList?: (send: () => void) => void;
   ttlMs?: number;
   catalog?: { version?: string; required?: string; fail?: boolean; scope?: string };
+  skills?: {
+    list: () => readonly unknown[];
+    read: (uri: string) => string | undefined;
+  };
 }): Promise<HttpTestHarness> {
   const methods: string[] = [];
   let mode: "modern" | "legacy" = "modern";
@@ -131,6 +168,8 @@ async function createHttpHarness(options?: {
         };
       case "prompts/list":
         return { ...complete, prompts: promptNames.map((name) => ({ name })) };
+      case "skills/list":
+        return { ...complete, skills: options?.skills?.list() ?? [] };
       default:
         return {
           ...(mode === "modern" ? { resultType: "complete" } : {}),
@@ -226,6 +265,9 @@ async function createHttpHarness(options?: {
         id: body.id,
         error: { code: -32603, message: "resources temporarily unavailable" },
       });
+      return;
+    }
+    if (respondToSkillsRead(body, response, mode, options?.skills)) {
       return;
     }
     machineJson(response, { jsonrpc: "2.0", id: body.id, result: buildResult(body.method) });
@@ -589,6 +631,83 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
     await expect.poll(() => connection.prompts.map((prompt) => prompt.name)).toEqual(["prompt_v2"]);
     expect(connection.resourceTemplatesStale).toBe(false);
     expect(connection.promptsInvalidated).toBe(false);
+  });
+
+  it("rediscovers skills after a failed subscription catch-up without duplicate scans", async () => {
+    const { skillEntry } = await import("@modelcontextprotocol/server/ext/skills");
+    const v1Main = "---\nname: v1-skill\ndescription: Version 1 skill.\n---\nBody.\n";
+    const v2Main = "---\nname: v2-skill\ndescription: Version 2 skill.\n---\nBody.\n";
+    const v1Skill = await skillEntry("v1-skill", { "SKILL.md": v1Main });
+    const v2Skill = await skillEntry("v2-skill", { "SKILL.md": v2Main });
+    let currentSkill = v1Skill;
+    let currentSkillText = v1Main;
+    let skillListCount = 0;
+    const harness = await createHttpHarness({
+      capabilities: {
+        tools: {},
+        resources: { listChanged: true },
+        extensions: { "io.modelcontextprotocol/skills": {} },
+      },
+      skills: {
+        list: () => {
+          skillListCount += 1;
+          return [currentSkill];
+        },
+        read: (uri) => (uri === currentSkill.uri ? currentSkillText : undefined),
+      },
+    });
+    cleanups.push(harness.close);
+    const manager = new McpServerManager();
+    cleanups.push(() => manager.closeAll());
+    const published: Array<{
+      readonly reason: string;
+      readonly resources: readonly string[];
+      readonly skills: readonly string[];
+    }> = [];
+    manager.setMetadataListChangedListener((name, reason) => {
+      const connection = manager.getConnection(name);
+      published.push({
+        reason,
+        resources: connection?.resources.map((resource) => resource.name) ?? [],
+        skills: connection?.skills?.map((skill) => skill.name) ?? [],
+      });
+    });
+    const connection = await manager.connect("skills", { url: harness.url, auth: false });
+    await expect.poll(() => connection.skills?.map((skill) => skill.name)).toEqual(["v1-skill"]);
+    expect(skillListCount).toBe(1);
+    published.length = 0;
+
+    const resourceListCalls = () =>
+      harness.methods.filter((method) => method === "resources/list").length;
+    const templateListCalls = () =>
+      harness.methods.filter((method) => method === "resources/templates/list").length;
+    harness.resourceNames = ["r2"];
+    harness.templateNames = ["t2"];
+    currentSkill = v2Skill;
+    currentSkillText = v2Main;
+    harness.failResourcesList = true;
+    const resourceCallsBeforeDrop = resourceListCalls();
+    harness.dropSubscriptionAbruptly();
+    await expect.poll(harness.subscriptionCount, { timeout: 2_500 }).toBe(2);
+    await expect.poll(resourceListCalls, { timeout: 2_500 }).toBe(resourceCallsBeforeDrop + 1);
+    await manager.refreshStaleResourceCatalogs("skills");
+    expect(skillListCount).toBe(1);
+    expect(published).toEqual([]);
+    expect(connection.resourceTemplatesStale).toBe(true);
+
+    harness.failResourcesList = false;
+    const resourceCallsBeforeRetry = resourceListCalls();
+    const templateCallsBeforeRetry = templateListCalls();
+    const skillListsBeforeRetry = skillListCount;
+    await manager.refreshStaleResourceCatalogs("skills");
+    await expect.poll(() => connection.skills?.map((skill) => skill.name)).toEqual(["v2-skill"]);
+    expect(published).toEqual([
+      { reason: "resources-list-changed", resources: ["r2"], skills: ["v1-skill"] },
+      { reason: "skills-refresh", resources: ["r2"], skills: ["v2-skill"] },
+    ]);
+    expect(skillListCount).toBe(skillListsBeforeRetry + 1);
+    expect(resourceListCalls()).toBe(resourceCallsBeforeRetry + 1);
+    expect(templateListCalls()).toBe(templateCallsBeforeRetry + 1);
   });
 
   it("applies the configured timeout to notification-driven catalog refreshes", async () => {

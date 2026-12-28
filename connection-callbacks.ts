@@ -622,6 +622,8 @@ export class ConnectionCallbacks {
     connection.resourceTemplatesStale = true;
     const generation = (connection.resourceTemplatesGeneration ?? 0) + 1;
     connection.resourceTemplatesGeneration = generation;
+    delete connection.skillDiscoveryFailed;
+    this.cancelSkillDiscovery(connection);
     return generation;
   }
 
@@ -720,8 +722,6 @@ export class ConnectionCallbacks {
       return;
     }
     const generation = this.invalidateResourcesCatalog(connection, resources);
-    delete connection.skillDiscoveryFailed;
-    this.cancelSkillDiscovery(connection);
     this.startResourceRefresh(serverName, connection, generation).catch(() => undefined);
   }
 

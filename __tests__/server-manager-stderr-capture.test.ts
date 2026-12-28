@@ -288,6 +288,19 @@ describe("McpServerManager stderr capture", () => {
     expect(instance.getStderrTail("demo")).toBe("");
   });
 
+  it("uses the latest failed replacement stderr tail instead of a retired closed connection", async () => {
+    const instance = manager();
+    const noisy = await instance.connect("demo", stdio("crash-mid-session"));
+    await noisy.client.callTool({ name: "warn" });
+    await vi.waitFor(() => {
+      expect(instance.getStderrTail("demo")).toContain("benign startup warning");
+    });
+    const failure = await connectionFailure(instance.reconnect("demo", stdio("tail"), noisy));
+    expect(failure.message).toContain("line-2 — line-3 — line-4");
+    expect(noisy.status).toBe("closed");
+    expect(instance.getStderrTail("demo")).toBe("line-1\nline-2\nline-3\nline-4");
+  });
+
   it("emits reconnect close and connection state events for an unexpected stdio exit", async () => {
     const instance = manager();
     const closed = Promise.withResolvers<undefined>();
