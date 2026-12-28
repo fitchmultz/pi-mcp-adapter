@@ -10,7 +10,7 @@ import {
   type ServerDefinition,
 } from "./types.ts";
 import { sharedCatalogEntry } from "./catalog-auth.ts";
-import { isMissingDirectToolPin } from "./direct-tool-pins.ts";
+import { isMissingDirectToolPin } from "./direct-tools.ts";
 import {
   loadMetadataCache,
   isServerCacheValid,
@@ -119,7 +119,6 @@ export type StartupRequest = {
   readonly definition: ServerDefinition;
   readonly closeGeneration: number;
   readonly policy: StartupPolicy;
-  readonly pinRequired?: boolean;
 };
 
 type StartupTask = StartupRequest & {
@@ -131,7 +130,7 @@ type DirectToolTask = {
   readonly name: string;
   readonly definition: ServerDefinition | undefined;
   readonly closeGeneration: number;
-  readonly pinRequired: boolean;
+  readonly policy: StartupPolicy;
 };
 
 function skippedStartupResult(name: string, definition: ServerDefinition): StartupResult {
@@ -235,7 +234,6 @@ function startupPinAvailable(
 ): boolean {
   return (
     request.policy !== "pin" ||
-    request.pinRequired !== true ||
     startsAtBoot(definition) ||
     isMissingDirectToolPin(
       state.config,
@@ -422,7 +420,6 @@ export function connectStartupServers(
       definition,
       closeGeneration: state.manager.getCloseGeneration(name),
       policy: coldPin ? "pin" : "boot",
-      pinRequired: coldPin,
       coldPin,
       deferred,
     };
@@ -562,7 +559,7 @@ export async function bootstrapDirectTools(
       name,
       definition: state.config.mcpServers[name],
       closeGeneration: state.manager.getCloseGeneration(name),
-      pinRequired: attempt === "retry" || missing.has(name),
+      policy: attempt === "retry" || missing.has(name) ? "pin" : "restore",
     }));
     const bootstrapResults = await parallelLimit(tasks, MAX_CONCURRENT_SERVER_CONNECTS, (task) =>
       bootstrapServer(state, task, startup, reportFailure),
@@ -614,8 +611,7 @@ async function bootstrapServer(
     name,
     definition,
     closeGeneration,
-    policy: "pin",
-    pinRequired: task.pinRequired,
+    policy: task.policy,
   };
   try {
     const result = await connectStartup(state, request, startup);

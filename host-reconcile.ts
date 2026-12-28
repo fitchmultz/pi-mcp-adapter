@@ -6,8 +6,7 @@ import {
   isGlobalServerDefinition,
 } from "./config-server-scope.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isMissingDirectToolPin } from "./direct-tool-pins.ts";
-import { getMissingConfiguredDirectToolServers } from "./direct-tools.ts";
+import { getMissingConfiguredDirectToolServers, isMissingDirectToolPin } from "./direct-tools.ts";
 import {
   applyConnectionMetadata,
   clearFailure,

@@ -3,12 +3,35 @@ import type { TUnsafe } from "typebox";
 import type { McpExtensionState } from "./state.ts";
 import type { McpAdapterHost } from "./host-contract.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
-import { parseDirectToolSelectors } from "./metadata-cache.ts";
-export { getMissingConfiguredDirectToolServers } from "./metadata-cache.ts";
+import {
+  getMissingConfiguredDirectToolServers,
+  parseDirectToolSelectors,
+  type MetadataCache,
+} from "./metadata-cache.ts";
+export { getMissingConfiguredDirectToolServers };
+import { parseEnvDirectToolOverride } from "./tool-names.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
 import type { DirectToolSpec, McpConfig } from "./types.ts";
 import { nativeMcpResult } from "./mcp-script-output.ts";
 export { buildProxyDescription } from "./gateway-arguments.ts";
+
+/** Whether a server is still required to discover a selected direct-tool pin. */
+export function isMissingDirectToolPin(
+  config: McpConfig,
+  name: string,
+  cache: MetadataCache | null,
+  envRaw: string | undefined,
+  envDirectToolOverride?: string[],
+): boolean {
+  if (envRaw === "__none__") {
+    return false;
+  }
+  return getMissingConfiguredDirectToolServers(
+    config,
+    cache,
+    envDirectToolOverride ?? parseEnvDirectToolOverride(envRaw),
+  ).includes(name);
+}
 
 export function directToolSelection(
   config: McpConfig,

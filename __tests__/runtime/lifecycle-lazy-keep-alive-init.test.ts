@@ -16,6 +16,7 @@ import {
   type MockInstance,
 } from "vitest";
 import type * as Config from "../../config.ts";
+import type * as Direct from "../../direct-tools.ts";
 import type * as Metadata from "../../metadata-cache.ts";
 import type * as ToolMetadata from "../../tool-metadata.ts";
 import { McpServerManager, type ServerConnection } from "../../server-manager.ts";
@@ -86,7 +87,8 @@ vi.mock("../../tool-metadata.ts", async (importOriginal) => ({
   totalToolCount: vi.fn<typeof ToolMetadata.totalToolCount>(() => 0),
 }));
 
-vi.mock("../../direct-tools.ts", () => ({
+vi.mock("../../direct-tools.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof Direct>()),
   getMissingConfiguredDirectToolServers: mocks.getMissingConfiguredDirectToolServers,
 }));
 
