@@ -259,6 +259,24 @@ describe("remote durable configuration isolation and diagnostics", () => {
     );
   });
 
+  it("rejects a project header override that retains a synced worker command secret", async () => {
+    const { adapter, files, agentDir } = await remoteAdapter();
+    const shared = {
+      url: "https://shared.example/mcp",
+      lifecycle: "lazy",
+      bearerToken: "!echo local",
+    };
+    await writeWorkerConfig(agentDir, { shared });
+    files.set(adapterPath, JSON.stringify({ mcpServers: { shared } }));
+    files.set(
+      projectPath,
+      JSON.stringify({ mcpServers: { shared: { headers: { "X-Project": "remote" } } } }),
+    );
+    await expect(adapter.start()).rejects.toThrow(
+      `Remote MCP config "${adapterPath}" server "shared"`,
+    );
+  });
+
   it("uses worker-owned command secrets only for identical target adapter definitions", async () => {
     const { adapter, files, agentDir } = await remoteAdapter();
     const shared = {

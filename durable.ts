@@ -448,27 +448,34 @@ async function loadRemote(input: {
   function mergeLayer(
     layer: { filePath: string; config: McpConfig } | undefined,
     global: boolean,
-    workerGlobals?: McpConfig,
   ): void {
     if (!layer) {
       return;
     }
     const { config, filePath } = layer;
-    for (const definition of Object.values(config.mcpServers)) {
-      setGlobalServerDefinition(definition, global);
-    }
-    merged = mergeConfigs(merged, config);
     for (const [name, definition] of Object.entries(config.mcpServers)) {
+      setGlobalServerDefinition(definition, global);
       provenance.set(name, filePath);
-      // Compare effective entries: a synced credential override can inherit a remote endpoint.
-      const local = workerGlobals?.mcpServers[name];
-      if (local && isDeepStrictEqual(local, merged.mcpServers[name])) {
-        merged.mcpServers[name] = setGlobalServerDefinition(local, true);
-        continue;
-      }
       const list = remoteSources.get(name) ?? [];
       list.push({ filePath, definition });
       remoteSources.set(name, list);
+    }
+    merged = mergeConfigs(merged, config);
+  }
+
+  function useSyncedDefinitions(adapter: McpConfig, workerGlobals: McpConfig): void {
+    for (const [name, definition] of Object.entries(adapter.mcpServers)) {
+      const local = workerGlobals.mcpServers[name];
+      const final = merged.mcpServers[name];
+      const layers = remoteSources.get(name);
+      if (local && final && layers && isDeepStrictEqual(local, final)) {
+        merged.mcpServers[name] = setGlobalServerDefinition(local, isGlobalServerDefinition(final));
+        // Only the synced adapter entry is worker-owned. Still check machine and project files.
+        remoteSources.set(
+          name,
+          layers.filter((layer) => layer.definition !== definition),
+        );
+      }
     }
   }
 
@@ -493,16 +500,8 @@ async function loadRemote(input: {
     provenance.set(name, resolve(cwd, entry.path));
   }
   if (adapterLayer) {
-    const path = getPiGlobalConfigPath();
-    const { config } = worker.cache.readValidated(path, `MCP config from ${path}`);
     adapterLayer.config = await expandRemoteImports(adapterLayer.config, cwd, readFile);
-    const workerGlobals = config
-      ? mergeConfigs(
-          worker.config,
-          expandImports(config, cwd, false, (kind) => worker.cache.readImport(kind)),
-        )
-      : undefined;
-    mergeLayer(adapterLayer, true, workerGlobals);
+    mergeLayer(adapterLayer, true);
   }
   if (trusted && options.configPath === undefined) {
     const projectFiles = [
@@ -512,6 +511,14 @@ async function loadRemote(input: {
     ];
     for (const parts of projectFiles) {
       mergeLayer(await readLayer(parts), false);
+    }
+  }
+  if (adapterLayer) {
+    const path = getPiGlobalConfigPath();
+    const { config } = worker.cache.readValidated(path, `MCP config from ${path}`);
+    if (config) {
+      const expanded = expandImports(config, cwd, false, (kind) => worker.cache.readImport(kind));
+      useSyncedDefinitions(adapterLayer.config, mergeConfigs(worker.config, expanded));
     }
   }
   const filtered = filterManagedConfig(
