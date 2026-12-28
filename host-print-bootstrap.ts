@@ -389,10 +389,10 @@ export class PrintDeferredController {
     return { deferred: true };
   }
 
-  async refresh(ctx: ExtensionContext): Promise<void> {
+  async refresh(ctx: ExtensionContext): Promise<boolean> {
     const current = this.state;
     if (current === null) {
-      return;
+      return false;
     }
     const resolved = resolvePrintBootstrap({
       pi: this.host.pi,
@@ -403,7 +403,7 @@ export class PrintDeferredController {
       envDirectToolOverride: this.host.envDirectToolOverride,
     });
     if (this.state !== current || !this.host.isCurrentStart(current.generation)) {
-      return;
+      return false;
     }
     current.ctx = ctx;
     current.resolvedCwd = ctx.cwd;
@@ -415,8 +415,8 @@ export class PrintDeferredController {
     };
     this.host.applyDeferred(ctx, resolved, current.generation);
     if (!resolved.canDefer) {
-      await this.ensureHydrated(ctx);
-      return;
+      await this.ensureHydrated(ctx, { reuseConfig: false });
+      return false;
     }
     activatePrintDiscoveryTools(
       this.host.pi,
@@ -424,9 +424,13 @@ export class PrintDeferredController {
       resolved.config,
       this.settled,
     );
+    return true;
   }
 
-  ensureHydrated(ctx?: ExtensionContext): Promise<void> {
+  ensureHydrated(
+    ctx?: ExtensionContext,
+    options?: { readonly reuseConfig?: boolean },
+  ): Promise<void> {
     if (this.hydrationPromise) {
       return this.hydrationPromise;
     }
@@ -434,7 +438,8 @@ export class PrintDeferredController {
     if (current === null) {
       return Promise.resolve();
     }
-    const pending = this.runHydration(current, ctx ?? current.ctx, () => {
+    const reuseConfig = options?.reuseConfig !== false;
+    const pending = this.runHydration(current, ctx ?? current.ctx, reuseConfig, () => {
       if (this.hydrationPromise === pending) {
         this.hydrationPromise = null;
       }
@@ -446,11 +451,14 @@ export class PrintDeferredController {
   private async runHydration(
     current: PrintDeferredState,
     ctx: ExtensionContext,
+    reuseConfig: boolean,
     clearPending: () => void,
   ): Promise<void> {
     try {
       const sameContext =
-        ctx.cwd === current.resolvedCwd && ctx.isProjectTrusted() === current.resolvedTrusted;
+        reuseConfig &&
+        ctx.cwd === current.resolvedCwd &&
+        ctx.isProjectTrusted() === current.resolvedTrusted;
       await this.host.hydrate(ctx, current.generation, sameContext ? current.resolved : undefined);
       if (this.state === current && this.host.isCurrentStart(current.generation)) {
         this.state = null;

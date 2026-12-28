@@ -735,8 +735,10 @@ export class McpHostRuntime implements McpAdapterHost {
     if (this.programmaticConfig || isBuiltinMcpActive(this.pi) || this.runtimeCwd === undefined) {
       return;
     }
-    if (this.printController?.active === true) {
-      await this.printController.refresh(resolvedCtx);
+    if (
+      this.printController?.active === true &&
+      (await this.printController.refresh(resolvedCtx))
+    ) {
       return;
     }
     const reconcile = this.services?.reconcile;
@@ -795,7 +797,7 @@ export class McpHostRuntime implements McpAdapterHost {
       return { applied: false };
     }
     const resolvedCtx = this.resolveContextCwd(ctx);
-    await this.hydratePrint(resolvedCtx);
+    await this.hydratePrint(resolvedCtx, undefined, false);
     const { services } = await this.ensureModulesAndServices();
     let result: LiveServerToggleResult = { applied: false };
     await services.reconcile.enqueue(async () => {
@@ -895,13 +897,16 @@ export class McpHostRuntime implements McpAdapterHost {
     });
   }
 
-  private async hydratePrint(ctx?: ExtensionContext, signal?: AbortSignal): Promise<void> {
+  private async hydratePrint(
+    ctx?: ExtensionContext,
+    signal?: AbortSignal,
+    reuseConfig = true,
+  ): Promise<void> {
     if (this.printController?.active !== true) {
       return;
     }
-    const pending = this.printController.ensureHydrated(
-      ctx ? this.resolveContextCwd(ctx) : undefined,
-    );
+    const target = ctx ? this.resolveContextCwd(ctx) : undefined;
+    const pending = this.printController.ensureHydrated(target, { reuseConfig });
     await (signal ? abortable(pending, signal) : pending);
   }
 
