@@ -121,14 +121,18 @@ interface ToolLoader {
     config: McpConfig,
     cache: MetadataCache | null,
     env?: string[] | null,
-    registerGateways?: (pinnedCount: number) => boolean | undefined,
+    registerGateways?: (
+      registeredPins: ReadonlyMap<string, ReadonlySet<string>>,
+    ) => boolean | undefined,
   ) => DirectToolSpec[];
   /** Refresh deferred tools and settle pins that had no verified schema when the catalog froze. */
   syncDeferred: (
     config: McpConfig,
     cache: MetadataCache | null,
     env?: string[] | null,
-    registerGateways?: (pinnedCount: number) => boolean | undefined,
+    registerGateways?: (
+      registeredPins: ReadonlyMap<string, ReadonlySet<string>>,
+    ) => boolean | undefined,
   ) => void;
   activateDiscoverers: (manager: ExtensionContext["sessionManager"] | undefined) => void;
   warnIfCodemodeUnavailable: () => void;
@@ -349,6 +353,24 @@ class Loader implements ToolLoader {
     return new Map(this.pi.getAllTools().map((tool) => [tool.name, tool]));
   }
 
+  private registeredPins(
+    registered = this.registeredTools(),
+  ): ReadonlyMap<string, ReadonlySet<string>> {
+    const pins = new Map<string, Set<string>>();
+    for (const registration of this.registered.values()) {
+      if (registration.exposure.kind !== "pinned" || !registered.has(registration.name)) {
+        continue;
+      }
+      let tools = pins.get(registration.server);
+      if (tools === undefined) {
+        tools = new Set();
+        pins.set(registration.server, tools);
+      }
+      tools.add(registration.originalName);
+    }
+    return pins;
+  }
+
   private pinRemoved(name: string, registered: ReadonlyMap<string, ToolInfo>): boolean {
     const tool = registered.get(name);
     return (
@@ -510,7 +532,7 @@ class Loader implements ToolLoader {
     resolved: readonly CatalogTool[],
     cache: MetadataCache | null,
     pendingPinServers: ReadonlySet<string>,
-  ): number {
+  ): ReadonlyMap<string, ReadonlySet<string>> {
     const active = new Set(this.pi.getActiveTools());
     const available = new Set(resolved.map((item) => key(item.selection)));
     const claimed = new Set(resolved.map((item) => item.name));
@@ -551,14 +573,7 @@ class Loader implements ToolLoader {
       this.activatePins(gained);
     }
     this.syncMetadataNames();
-    const tools = this.registeredTools();
-    let pinnedCount = 0;
-    for (const registration of this.registered.values()) {
-      if (registration.exposure.kind === "pinned" && tools.has(registration.name)) {
-        pinnedCount += 1;
-      }
-    }
-    return pinnedCount;
+    return this.registeredPins();
   }
 
   syncDeferred: ToolLoader["syncDeferred"] = (config, cache, env, registerGateways) => {
@@ -568,12 +583,12 @@ class Loader implements ToolLoader {
       env,
       this.dependencies.getState,
     );
-    const pinnedCount = this.syncDeferredOnly(
+    const registeredPins = this.syncDeferredOnly(
       this.resolveNames(specs, config),
       cache,
       pendingPinServers,
     );
-    registerGateways?.(pinnedCount);
+    registerGateways?.(registeredPins);
   };
 
   sync: ToolLoader["sync"] = (config, cache, env, registerGateways) => {
@@ -630,7 +645,7 @@ class Loader implements ToolLoader {
     const pins = registered
       ? pinned.filter((item) => registered.has(item.name)).map((item) => item.spec)
       : [];
-    registerGateways?.(pins.length);
+    registerGateways?.(registered ? this.registeredPins(registered) : new Map());
     return pins;
   };
 

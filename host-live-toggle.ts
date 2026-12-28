@@ -553,8 +553,8 @@ export function createHostServices(input: {
   const serversPrompt = new modules.serversPrompt.McpServersPromptState();
   const directOverride = envRaw === "__none__" ? null : envDirectToolOverride;
   const syncToolsSurface = (config: McpConfig, cache: MetadataCache | null) => {
-    toolLoader.sync(config, cache, directOverride, (pinnedCount) =>
-      tools.syncGateways(config, cache, pinnedCount),
+    toolLoader.sync(config, cache, directOverride, (registeredPins) =>
+      tools.syncGateways(config, cache, registeredPins),
     );
   };
   return {
@@ -578,8 +578,8 @@ export function createHostServices(input: {
       syncToolsSurface(config, session.surfaceCache(config, cacheEnabled)),
     syncDeferredCatalog: (config, cacheEnabled) => {
       const cache = session.surfaceCache(config, cacheEnabled);
-      toolLoader.syncDeferred(config, cache, directOverride, (pinnedCount) =>
-        tools.syncGateways(config, cache, pinnedCount),
+      toolLoader.syncDeferred(config, cache, directOverride, (registeredPins) =>
+        tools.syncGateways(config, cache, registeredPins),
       );
     },
     reset: () => {

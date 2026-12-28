@@ -1370,53 +1370,75 @@ describe("Pi host parity (MCP-212)", () => {
     },
   );
 
-  it("keeps a frozen active pin without exposing the gateway when its server removes it", async () => {
-    createWorkspace();
-    const fixture = await createTestExtensionContext("builtin");
-    const definition = { url: "https://example.invalid/mcp", directTools: ["pin"] };
-    const runtime = new McpHostRuntime(fixture.api, {
-      config: {
-        settings: { freezeDirectTools: true, disableProxyTool: true, toolPrefix: "none" },
-        mcpServers: { docs: definition },
-      },
-    });
-    const cachedTool = (name: string) => ({
-      name,
-      description: name,
-      inputSchema: { type: "object" as const },
-    });
-    expect(
-      saveMetadataCache({
-        version: 2,
-        servers: {
-          docs: {
-            configHash: computeServerHash(definition),
-            authContextHash: requireValue(catalogAuthHash("docs", definition)),
-            cachedAt: Date.now(),
-            resources: [],
-            tools: serializeTools([cachedTool("pin"), cachedTool("read")]),
-          },
+  it.each([
+    {
+      scenario: "frozen active pin",
+      toolsByServer: { docs: ["pin", "read"] },
+      omitted: "docs",
+      exposesGateway: false,
+    },
+    {
+      scenario: "genuinely missing live pin with another working pin",
+      toolsByServer: { working: ["pin"], missing: ["other"] },
+      omitted: "missing",
+      exposesGateway: true,
+    },
+  ])(
+    "keeps the gateway hidden only when a missing configured pin is registered ($scenario)",
+    async ({ toolsByServer, omitted, exposesGateway }) => {
+      createWorkspace();
+      const fixture = await createTestExtensionContext("builtin");
+      const definition = { url: "https://example.invalid/mcp", directTools: ["pin"] };
+      const servers = Object.keys(toolsByServer);
+      const runtime = new McpHostRuntime(fixture.api, {
+        config: {
+          settings: { freezeDirectTools: true, disableProxyTool: true, toolPrefix: "none" },
+          mcpServers: Object.fromEntries(servers.map((server) => [server, definition])),
         },
-      }),
-    ).toBe("saved");
-    runtime.install();
-    try {
-      await fixture.runner.emit({ type: "session_start", reason: "startup" });
-      expect(runtime.directToolsFrozen).toBe(true);
-      expect(fixture.api.getActiveTools()).toContain("pin");
-      expect(fixture.api.getActiveTools()).not.toContain("mcp");
-      await runtime.getToolState();
-      const state = requireValue(runtime.state);
-      state.toolMetadata.set("docs", []);
-      await requireValue(state.onToolMetadataUpdated)("docs", "tools-list-changed");
-      expect(fixture.api.getActiveTools()).toContain("pin");
-      expect(fixture.api.getActiveTools()).not.toContain("mcp");
-      expect(fixture.runner.getToolDefinition("mcp")?.exposure).toBe("hidden");
-    } finally {
-      await fixture.runner.emit({ type: "session_shutdown", reason: "quit" });
-      await fixture.dispose();
-    }
-  });
+      });
+      const cachedTool = (name: string) => ({
+        name,
+        description: name,
+        inputSchema: { type: "object" as const },
+      });
+      expect(
+        saveMetadataCache({
+          version: 2,
+          servers: Object.fromEntries(
+            Object.entries(toolsByServer).map(([server, tools]) => [
+              server,
+              {
+                configHash: computeServerHash(definition),
+                authContextHash: requireValue(catalogAuthHash(server, definition)),
+                cachedAt: Date.now(),
+                resources: [],
+                tools: serializeTools(tools.map(cachedTool)),
+              },
+            ]),
+          ),
+        }),
+      ).toBe("saved");
+      runtime.install();
+      try {
+        await fixture.runner.emit({ type: "session_start", reason: "startup" });
+        expect(runtime.directToolsFrozen).toBe(true);
+        expect(fixture.api.getActiveTools()).toContain("pin");
+        expect(fixture.api.getActiveTools()).not.toContain("mcp");
+        await runtime.getToolState();
+        const state = requireValue(runtime.state);
+        state.toolMetadata.set(omitted, []);
+        await requireValue(state.onToolMetadataUpdated)(omitted, "tools-list-changed");
+        expect(fixture.api.getActiveTools()).toContain("pin");
+        expect(fixture.api.getActiveTools().includes("mcp")).toBe(exposesGateway);
+        expect(fixture.runner.getToolDefinition("mcp")?.exposure).toBe(
+          exposesGateway ? undefined : "hidden",
+        );
+      } finally {
+        await fixture.runner.emit({ type: "session_shutdown", reason: "quit" });
+        await fixture.dispose();
+      }
+    },
+  );
 
   it("defers tool-surface mutations during working_session_save and reports active blockers truthfully", async () => {
     const { project } = createWorkspace();

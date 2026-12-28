@@ -78,12 +78,12 @@ describe("MCP catalog registration", () => {
   it("registers pins as active direct tools and the rest of the catalog deferred", async () => {
     const h = await host();
     const loader = createToolLoader(h.api, { getState: () => null, getInitPromise: () => null });
-    const gatewayPins: number[] = [];
-    const pins = loader.sync(config, cache(), undefined, (pinnedCount) => {
-      gatewayPins.push(pinnedCount);
+    const gatewayPins: string[][] = [];
+    const pins = loader.sync(config, cache(), undefined, (registeredPins) => {
+      gatewayPins.push([...registeredPins.keys()]);
     });
     expect(pins.map((spec) => spec.prefixedName)).toEqual(["mcp__demo__pinned"]);
-    expect(gatewayPins).toEqual([1]);
+    expect(gatewayPins).toEqual([["demo"]]);
     expect(h.definitions.size).toBe(3);
     expect(h.active()).toEqual([{ name: "mcp" }, { name: "read" }, { name: "mcp__demo__pinned" }]);
     expect(definition(h, "mcp__demo__pinned")).not.toHaveProperty("exposure");
@@ -255,16 +255,16 @@ describe("MCP catalog registration", () => {
     const initial = loader.sync({ mcpServers: { ...config.mcpServers, other } }, cached);
     expect(initial.map((spec) => spec.prefixedName)).toEqual([removed, retained]);
 
-    const gatewayPins: number[] = [];
-    const pins = loader.sync({ mcpServers: { other } }, cached, undefined, (pinnedCount) => {
-      gatewayPins.push(pinnedCount);
+    const gatewayPins: string[][] = [];
+    const pins = loader.sync({ mcpServers: { other } }, cached, undefined, (registeredPins) => {
+      gatewayPins.push([...registeredPins.keys()]);
     });
     expect(definition(h, removed).exposure).toBe("hidden");
     expect(h.api.getAllTools().map((entry) => entry.name)).toContain(removed);
     expect(h.active()).not.toContainEqual({ name: removed });
     expect(h.active()).toContainEqual({ name: retained });
     expect(pins.map((spec) => spec.prefixedName)).toEqual([retained]);
-    expect(gatewayPins).toEqual([1]);
+    expect(gatewayPins).toEqual([["other"]]);
   });
 
   it("defers images when replaying a recorded tool removal", () => {

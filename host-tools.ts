@@ -120,16 +120,21 @@ export class McpHostTools {
     });
   }
 
-  syncGateways(config: McpConfig, cache: MetadataCache | null, pinnedCount: number): boolean {
-    // Live metadata proves discovery even when the cache projection omits live servers.
+  syncGateways(
+    config: McpConfig,
+    cache: MetadataCache | null,
+    registeredPins: ReadonlyMap<string, ReadonlySet<string>>,
+  ): boolean {
     const missingConfiguredDirectToolServers = getMissingConfiguredDirectToolServers(
       config,
       cache,
       this.envRaw === "__none__" ? undefined : this.envDirectToolOverride,
-    ).filter((server) => this.host.state?.toolMetadata.get(server) === undefined);
+    ).filter(
+      (server) => !this.configuredPinsRegistered(config, server, registeredPins.get(server)),
+    );
     const shouldRegisterProxyTool =
       config.settings?.disableProxyTool !== true ||
-      pinnedCount === 0 ||
+      registeredPins.size === 0 ||
       this.hasPinnedResources(config, cache) ||
       missingConfiguredDirectToolServers.length > 0;
 
@@ -142,6 +147,36 @@ export class McpHostTools {
     }
     return shouldRegisterProxyTool;
   }
+
+  private configuredPinsRegistered(
+    config: McpConfig,
+    server: string,
+    registered: ReadonlySet<string> | undefined,
+  ): boolean {
+    if (registered === undefined || registered.size === 0) {
+      return false;
+    }
+    const selection = directToolSelection(
+      config,
+      server,
+      this.envRaw === "__none__" ? undefined : this.envDirectToolOverride,
+    );
+    if (selection === true) {
+      return true;
+    }
+    if (Array.isArray(selection)) {
+      return selection.every((tool) => registered.has(tool));
+    }
+    const exposure = config.mcpServers[server]?.toolExposure;
+    return (
+      exposure !== undefined &&
+      Object.entries(exposure).every(
+        ([pattern, value]) =>
+          value !== "direct" || pattern.includes("*") || registered.has(pattern),
+      )
+    );
+  }
+
   private hasPinnedResources(config: McpConfig, cache: MetadataCache | null): boolean {
     return (
       this.envRaw !== "__none__" &&
