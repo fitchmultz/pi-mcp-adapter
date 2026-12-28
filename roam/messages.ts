@@ -12,6 +12,8 @@ export const messages = mcpAdapterPlugin.messages({
     empty: "No MCP servers configured",
     loading: "Loading MCP servers…",
     offline: "Server status is available when this session is running.",
+    machineUnavailable: "This session's machine is unavailable.",
+    startupFailed: "MCP servers didn’t start.",
     summary: (connected: number, count: number) => `${connected} connected · ${tools(count)}`,
     tools,
     connected: "Connected",
