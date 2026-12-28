@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join as joinPosix } from "node:path/posix";
 import { getAdapterPath, getAgentPath } from "./agent-dir.ts";
 import type { ImportKind } from "./config-types.ts";
 import type { ConfigSourceSpec } from "./config-contracts.ts";
@@ -70,27 +71,28 @@ export function repoPromptBinaryCandidates(): string[] {
   ];
 }
 
-export function importPaths(): Record<ImportKind, string[]> {
-  const home = homedir();
+export function importPaths(host: "local" | "remote" = "local"): Record<ImportKind, string[]> {
+  const home = host === "remote" ? "~" : homedir();
+  const joinPath = host === "remote" ? joinPosix : join;
   return {
-    cursor: [join(home, ".cursor", "mcp.json")],
+    cursor: [joinPath(home, ".cursor", "mcp.json")],
     "claude-code": [
-      join(home, ".claude", "mcp.json"),
-      join(home, ".claude.json"),
-      join(home, ".claude", "claude_desktop_config.json"),
+      joinPath(home, ".claude", "mcp.json"),
+      joinPath(home, ".claude.json"),
+      joinPath(home, ".claude", "claude_desktop_config.json"),
     ],
     "claude-desktop": [
-      join(
-        process.platform === "win32"
+      joinPath(
+        host === "local" && process.platform === "win32"
           ? (process.env.APPDATA ?? join(home, "AppData", "Roaming"))
-          : join(home, "Library", "Application Support"),
+          : joinPath(home, "Library", "Application Support"),
         "Claude",
         "claude_desktop_config.json",
       ),
     ],
-    codex: [join(home, ".codex", "config.toml"), join(home, ".codex", "config.json")],
-    opencode: [join(home, ".config", "opencode", "opencode.json"), "./opencode.json"],
-    windsurf: [join(home, ".windsurf", "mcp.json")],
+    codex: [joinPath(home, ".codex", "config.toml"), joinPath(home, ".codex", "config.json")],
+    opencode: [joinPath(home, ".config", "opencode", "opencode.json"), "./opencode.json"],
+    windsurf: [joinPath(home, ".windsurf", "mcp.json")],
     vscode: [".vscode/mcp.json"],
   };
 }

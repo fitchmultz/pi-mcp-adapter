@@ -104,7 +104,10 @@ function isTomlParser(value: unknown): value is Pick<typeof Toml, "parse"> {
 }
 
 function readImportedConfig(path: string): unknown {
-  const raw = readFileSync(path, "utf-8");
+  return parseImportedConfig(path, readFileSync(path, "utf-8"));
+}
+
+export function parseImportedConfig(path: string, raw: string): unknown {
   if (!path.endsWith(".toml")) {
     return parseJsonConfig(raw);
   }

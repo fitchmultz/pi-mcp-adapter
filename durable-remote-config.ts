@@ -1,12 +1,45 @@
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
-import { parseJsonConfig } from "./config-imports.ts";
-import type { McpConfig, NativeToolExposure, ServerEntry } from "./config-types.ts";
+import { type ImportedConfig, parseImportedConfig, parseJsonConfig } from "./config-imports.ts";
+import { expandImports } from "./config-merge.ts";
+import { importPaths } from "./config-paths.ts";
+import type { ImportKind, McpConfig, NativeToolExposure, ServerEntry } from "./config-types.ts";
 import { isConfigObject } from "./config-validation.ts";
 import { isCommandSecret } from "./utils.ts";
 
 export interface RemoteServerSourceLayer {
   readonly filePath: string;
   readonly definition: ServerEntry;
+}
+
+export async function expandRemoteImports(
+  config: McpConfig,
+  cwd: string,
+  read: (path: string) => Promise<{ filePath: string; text: string | undefined }>,
+): Promise<McpConfig> {
+  if (config.imports === undefined || config.imports.length === 0) {
+    return config;
+  }
+  const paths = importPaths("remote");
+  const imports = new Map<ImportKind, ImportedConfig>();
+  for (const kind of config.imports) {
+    for (const candidate of paths[kind]) {
+      // A global adapter file cannot opt into project-relative imports.
+      if (!candidate.startsWith("~/")) {
+        continue;
+      }
+      const { filePath, text } = await read(candidate);
+      if (text === undefined) {
+        continue;
+      }
+      try {
+        imports.set(kind, { path: filePath, value: parseImportedConfig(filePath, text) });
+      } catch (error) {
+        throw new Error(`Invalid MCP import in "${filePath}"`, { cause: error });
+      }
+      break;
+    }
+  }
+  return expandImports(config, cwd, false, (kind) => imports.get(kind) ?? null);
 }
 
 const WORKER_ENV_INTERPOLATION_RE = /\$\{\w+\}|\$env:\w+|\{env:\w+\}/;

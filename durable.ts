@@ -11,7 +11,7 @@ import {
   loadMcpConfig,
   loadMcpConfigWithBase,
 } from "./config.ts";
-import { expandImports, mergeConfigs } from "./config-merge.ts";
+import { mergeConfigs } from "./config-merge.ts";
 import { mergeConfigLayers } from "./config-snapshot.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
@@ -20,6 +20,7 @@ import { isAbortError } from "./runtime-owner.ts";
 import { resolveServerUrl } from "./utils.ts";
 import {
   assertNoRemoteDynamicSecrets,
+  expandRemoteImports,
   parseConfigText,
   parseConfigTextStrict,
   type RemoteServerSourceLayer,
@@ -431,9 +432,14 @@ async function loadRemote(input: {
   const remoteSources = new Map<string, RemoteServerSourceLayer[]>();
   let merged: McpConfig = { mcpServers: {} };
 
-  async function readLayer(path: string | string[]) {
+  async function readFile(path: string | string[]) {
     const filePath = await resolveRemotePath(env, path, context);
     const text = await readEnvFile(env, filePath, context, options.readEnvTextFile);
+    return { filePath, text };
+  }
+
+  async function readLayer(path: string | string[]) {
+    const { filePath, text } = await readFile(path);
     return text === undefined
       ? undefined
       : { filePath, config: parseConfigTextStrict(text, filePath) };
@@ -488,7 +494,7 @@ async function loadRemote(input: {
   if (adapterLayer) {
     const path = getPiGlobalConfigPath();
     const { config } = worker.cache.readValidated(path, `MCP config from ${path}`);
-    adapterLayer.config = expandImports(adapterLayer.config, cwd, false);
+    adapterLayer.config = await expandRemoteImports(adapterLayer.config, cwd, readFile);
     mergeLayer(adapterLayer, true, config);
   }
   if (trusted && options.configPath === undefined) {

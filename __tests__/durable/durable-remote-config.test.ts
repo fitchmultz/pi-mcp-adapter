@@ -171,6 +171,53 @@ describe("remote durable configuration isolation and diagnostics", () => {
     expect(reads).not.toContain(join(agentDir, "fitch-mcp-adapter", "mcp.json"));
   });
 
+  it("reads adapter imports only from the target, including TOML and missing imports", async () => {
+    const { adapter, files, home, sources } = await remoteAdapter();
+    const worker = { url: "https://worker.example/mcp", lifecycle: "lazy" };
+    const target = { url: "https://target.example/mcp", lifecycle: "lazy" };
+    const cursor = join(home, ".cursor");
+    await mkdir(cursor, { recursive: true });
+    await writeFile(join(cursor, "mcp.json"), JSON.stringify({ mcpServers: { worker } }));
+    files.set(adapterPath, JSON.stringify({ imports: ["cursor", "codex"], mcpServers: {} }));
+    const remoteCursor = "/home/remote/.cursor/mcp.json";
+    files.set(remoteCursor, JSON.stringify({ mcpServers: { target } }));
+    files.set(
+      "/home/remote/.codex/config.toml",
+      '[mcp_servers.codex]\ncommand = "node"\nlifecycle = "lazy"',
+    );
+    await adapter.start();
+    expect(adapter.serverInfo("worker")).toBeUndefined();
+    expect(adapter.serverInfo("target")?.authTarget).toBe(target.url);
+    expect(sources.get("target")).toBe(adapterPath);
+    expect(adapter.serverInfo("codex")).toBeDefined();
+    files.delete(remoteCursor);
+    await adapter.reconcile({});
+    expect(adapter.serverInfo("target")).toBeUndefined();
+    expect(adapter.serverInfo("worker")).toBeUndefined();
+  });
+
+  it("checks target imports against worker-owned command secrets", async () => {
+    const { adapter, files, agentDir } = await remoteAdapter();
+    const shared = {
+      url: "https://shared.example/mcp",
+      lifecycle: "lazy",
+      bearerToken: "!echo local",
+    };
+    await writeWorkerConfig(agentDir, { shared });
+    const remoteCursor = "/home/remote/.cursor/mcp.json";
+    files.set(adapterPath, JSON.stringify({ imports: ["cursor"], mcpServers: {} }));
+    files.set(remoteCursor, JSON.stringify({ mcpServers: { shared } }));
+    await adapter.start();
+    expect(adapter.serverInfo("shared")?.authTarget).toBe(shared.url);
+    files.set(
+      remoteCursor,
+      JSON.stringify({ mcpServers: { shared: { ...shared, bearerToken: "!echo remote" } } }),
+    );
+    await expect(adapter.reconcile({})).rejects.toThrow(
+      `Remote MCP config "${adapterPath}" server "shared"`,
+    );
+  });
+
   it("does not fall back on an unreadable target adapter file", async () => {
     await createIsolatedHome();
     const env = makeRemoteEnv(
