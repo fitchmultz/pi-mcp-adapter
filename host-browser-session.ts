@@ -42,6 +42,10 @@ export class HostBrowserSession {
   private resolveReady: (() => void) | undefined;
   private initialized = false;
   private streaming: boolean;
+  private renderedStatus: { text: string; isError: boolean } = {
+    text: "Loading UI...",
+    isError: false,
+  };
   private forwarding: Promise<void>;
   private readonly initialToolInputEventId: number | undefined;
   /** A completion is requested once and finished once; the reason is the request's. */
@@ -74,7 +78,7 @@ export class HostBrowserSession {
       if (this.phase !== "finished") {
         this.initialized = true;
         this.resolveReady?.();
-        this.view.setStatus(this.liveStatus());
+        this.setStatus(this.liveStatus());
       }
     });
     this.bridge.addEventListener("requestteardown", () => {
@@ -116,6 +120,21 @@ export class HostBrowserSession {
     return this.streaming ? "Streaming…" : "Connected";
   }
 
+  private setStatus(text: string, isError = false): void {
+    if (this.renderedStatus.text === text && this.renderedStatus.isError === isError) {
+      return;
+    }
+    this.renderedStatus = { text, isError };
+    this.view.setStatus(text, isError);
+  }
+
+  private setStreaming(streaming: boolean): void {
+    this.streaming = streaming;
+    if (this.phase !== "finished" && this.initialized) {
+      this.setStatus(this.liveStatus());
+    }
+  }
+
   private bindEvents(): void {
     for (const [name, subject] of Object.entries(eventSubjects)) {
       this.eventSource.addEventListener(name, (event: MessageEvent<string>) => {
@@ -144,13 +163,13 @@ export class HostBrowserSession {
       if (this.phase === "finished") {
         return;
       }
-      this.view.setStatus("Connection lost", true);
+      this.setStatus("Connection lost", true);
     });
     this.eventSource.addEventListener("open", () => {
       if (this.phase === "finished") {
         return;
       }
-      this.view.setStatus(this.liveStatus());
+      this.setStatus(this.liveStatus());
     });
     this.eventSource.addEventListener("session-complete", () => {
       this.finish().catch((error: unknown) => this.reportLifecycleError(error));
@@ -164,22 +183,19 @@ export class HostBrowserSession {
         if (!isToolInput(value)) {
           throw new Error("Invalid tool input");
         }
-        this.streaming = true;
-        this.view.setStatus("Streaming…");
+        this.setStreaming(true);
         await this.bridge.sendToolInput(value);
         return;
       case "tool-result":
         await this.bridge.sendToolResult(readToolResult(value));
-        this.streaming = false;
-        if (this.phase !== "finished") {
-          this.view.setStatus("Connected");
-        }
+        this.setStreaming(false);
         return;
       case "tool-cancelled":
         if (!isToolCancelled(value)) {
           throw new Error("Invalid tool cancellation");
         }
         await this.bridge.sendToolCancelled(value);
+        this.setStreaming(false);
         return;
       case "result-patch":
         assertPatchParams(value);
@@ -187,6 +203,7 @@ export class HostBrowserSession {
           method: UI_STREAM_RESULT_PATCH_METHOD,
           params: value,
         });
+        this.setStreaming(true);
         return;
       case "host-context":
         if (isHostContext(value)) {
@@ -204,6 +221,7 @@ export class HostBrowserSession {
 
   private reportHostError(message: string): void {
     this.view.showError(message);
+    this.renderedStatus = { text: "Error", isError: true };
     this.proxy
       .advisory("/proxy/ui/error", { message })
       .catch((error: unknown) => this.reportLifecycleError(error));

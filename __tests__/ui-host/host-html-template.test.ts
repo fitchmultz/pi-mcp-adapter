@@ -946,6 +946,91 @@ describe("buildHostHtmlTemplate", () => {
       expect(JSON.stringify(delivered)).toBe(JSON.stringify([patch]));
     });
 
+    it("clears Streaming status when a tool call is cancelled", async () => {
+      const host = await openHost({ toolArgs: { call: 1 } });
+      await initializeApp(host);
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          method: "ui/notifications/tool-input",
+          params: { arguments: { call: 1 } },
+        }),
+      );
+      await vi.waitFor(() => expect(host.element("status").textContent).toBe("Connected"));
+
+      host.handle.sendToolInput({ call: 2 });
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          method: "ui/notifications/tool-input",
+          params: { arguments: { call: 2 } },
+        }),
+      );
+      await vi.waitFor(() => expect(host.element("status").textContent).toBe("Streaming…"));
+
+      host.handle.sendToolCancelled("Tool call cancelled by user");
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          method: "ui/notifications/tool-cancelled",
+          params: { reason: "Tool call cancelled by user" },
+        }),
+      );
+      await vi.waitFor(() => expect(host.element("status").textContent).toBe("Connected"));
+    });
+
+    it("streams reused stream-first patches without redundant status writes", async () => {
+      const host = await openHost({
+        toolArgs: { call: 1 },
+        hostContext: {
+          "pi-mcp-adapter/stream": {
+            mode: "stream-first",
+            streamId: "first",
+            intermediateResultPatches: true,
+            partialInput: false,
+          },
+        },
+      });
+      await initializeApp(host);
+      const status = host.element("status");
+      await vi.waitFor(() => expect(status.textContent).toBe("Streaming…"));
+
+      host.handle.sendToolResult({ content: [{ type: "text", text: "first" }] });
+      await vi.waitFor(() => expect(status.textContent).toBe("Connected"));
+
+      const statusWrites: string[] = [];
+      const observer = new host.window.MutationObserver((records) => {
+        for (const _record of records) {
+          statusWrites.push(status.textContent);
+        }
+      });
+      observer.observe(status, { childList: true, characterData: true, subtree: true });
+
+      const firstPatch = { content: [{ type: "text" as const, text: "progress 1" }] };
+      const secondPatch = { content: [{ type: "text" as const, text: "progress 2" }] };
+      const finalResult = { content: [{ type: "text" as const, text: "final" }] };
+      host.handle.sendResultPatch(firstPatch);
+      host.handle.sendResultPatch(secondPatch);
+      host.handle.sendToolResult(finalResult);
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          method: "notifications/pi-mcp-adapter/ui-result-patch",
+          params: secondPatch,
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(host.appMessages).toContainEqual({
+          jsonrpc: "2.0",
+          method: "ui/notifications/tool-result",
+          params: finalResult,
+        }),
+      );
+      await vi.waitFor(() => expect(status.textContent).toBe("Connected"));
+      await vi.waitFor(() => expect(statusWrites).toEqual(["Streaming…", "Connected"]));
+      observer.disconnect();
+    });
+
     it.each(["stream-first", "eager"] as const)(
       "buffers early frames until initialization and sends initial tool input only in eager mode (%s)",
       async (mode) => {

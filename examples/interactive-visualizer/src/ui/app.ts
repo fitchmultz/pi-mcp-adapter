@@ -262,6 +262,10 @@ app.addEventListener("toolresult", (result) => {
   renderContent(extractContent(result));
 });
 
+app.addEventListener("toolcancelled", ({ reason }) => {
+  setStatus(reason === undefined || reason.length === 0 ? "Cancelled" : `Cancelled: ${reason}`);
+});
+
 app.addEventListener("toolinput", ({ arguments: args }) => {
   if (!args) {
     return;
