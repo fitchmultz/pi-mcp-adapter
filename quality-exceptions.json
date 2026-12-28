@@ -13,19 +13,6 @@
     "guards": []
   },
   {
-    "id": "QX-001",
-    "file": "mcp-trace.ts",
-    "rule": "eslint/no-param-reassign",
-    "scope": {
-      "type": "FunctionDeclaration",
-      "name": "wrapTransportWithMcpTrace"
-    },
-    "path": ["body", "body", 3, "expression", "left"],
-    "nodeType": "MemberExpression",
-    "operation": "transport.send",
-    "guards": []
-  },
-  {
     "id": "QX-007",
     "file": "__tests__/fixtures/oauth-cross-app-stdio.ts",
     "rule": "typescript/no-deprecated",
@@ -76,19 +63,6 @@
     "path": ["body", "body", 5, "expression", "left"],
     "nodeType": "MemberExpression",
     "operation": "connection.client.onerror",
-    "guards": []
-  },
-  {
-    "id": "QX-012",
-    "file": "__tests__/index-lifecycle.test.ts",
-    "rule": "eslint/no-param-reassign",
-    "scope": {
-      "type": "FunctionExpression",
-      "name": "transformsSuppliedConfig"
-    },
-    "path": ["body", "body", 2, "expression", "left"],
-    "nodeType": "MemberExpression",
-    "operation": "config.mcpServers.docs.env.ORIGINAL",
     "guards": []
   },
   {
