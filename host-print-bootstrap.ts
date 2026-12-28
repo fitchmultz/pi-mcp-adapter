@@ -415,7 +415,7 @@ export class PrintDeferredController {
     };
     this.host.applyDeferred(ctx, resolved, current.generation);
     if (!resolved.canDefer) {
-      await this.ensureHydrated(ctx, { reuseConfig: false });
+      await this.ensureHydrated(ctx);
       return false;
     }
     activatePrintDiscoveryTools(
@@ -427,10 +427,7 @@ export class PrintDeferredController {
     return true;
   }
 
-  ensureHydrated(
-    ctx?: ExtensionContext,
-    options?: { readonly reuseConfig?: boolean },
-  ): Promise<void> {
+  ensureHydrated(ctx?: ExtensionContext): Promise<void> {
     if (this.hydrationPromise) {
       return this.hydrationPromise;
     }
@@ -438,8 +435,7 @@ export class PrintDeferredController {
     if (current === null) {
       return Promise.resolve();
     }
-    const reuseConfig = options?.reuseConfig !== false;
-    const pending = this.runHydration(current, ctx ?? current.ctx, reuseConfig, () => {
+    const pending = this.runHydration(current, ctx ?? current.ctx, () => {
       if (this.hydrationPromise === pending) {
         this.hydrationPromise = null;
       }
@@ -451,14 +447,11 @@ export class PrintDeferredController {
   private async runHydration(
     current: PrintDeferredState,
     ctx: ExtensionContext,
-    reuseConfig: boolean,
     clearPending: () => void,
   ): Promise<void> {
     try {
       const sameContext =
-        reuseConfig &&
-        ctx.cwd === current.resolvedCwd &&
-        ctx.isProjectTrusted() === current.resolvedTrusted;
+        ctx.cwd === current.resolvedCwd && ctx.isProjectTrusted() === current.resolvedTrusted;
       await this.host.hydrate(ctx, current.generation, sameContext ? current.resolved : undefined);
       if (this.state === current && this.host.isCurrentStart(current.generation)) {
         this.state = null;

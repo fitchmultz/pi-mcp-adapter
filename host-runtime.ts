@@ -797,7 +797,7 @@ export class McpHostRuntime implements McpAdapterHost {
       return { applied: false };
     }
     const resolvedCtx = this.resolveContextCwd(ctx);
-    await this.hydratePrint(resolvedCtx, undefined, false);
+    await this.hydratePrint(resolvedCtx);
     const { services } = await this.ensureModulesAndServices();
     let result: LiveServerToggleResult = { applied: false };
     await services.reconcile.enqueue(async () => {
@@ -897,16 +897,13 @@ export class McpHostRuntime implements McpAdapterHost {
     });
   }
 
-  private async hydratePrint(
-    ctx?: ExtensionContext,
-    signal?: AbortSignal,
-    reuseConfig = true,
-  ): Promise<void> {
+  private async hydratePrint(ctx?: ExtensionContext, signal?: AbortSignal): Promise<void> {
     if (this.printController?.active !== true) {
       return;
     }
-    const target = ctx ? this.resolveContextCwd(ctx) : undefined;
-    const pending = this.printController.ensureHydrated(target, { reuseConfig });
+    const pending = this.printController.ensureHydrated(
+      ctx ? this.resolveContextCwd(ctx) : undefined,
+    );
     await (signal ? abortable(pending, signal) : pending);
   }
 
