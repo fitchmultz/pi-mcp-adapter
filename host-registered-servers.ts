@@ -252,10 +252,6 @@ export class HostPromptRegistry {
     ctx: ExtensionContext,
     images: InputEvent["images"],
   ): Promise<PromptInputResult | undefined> {
-    const spec = this.active.get(commandName);
-    if (!spec) {
-      return undefined;
-    }
     let owner: McpRuntimeOwner | null | undefined;
     try {
       owner = this.getState()?.owner;
@@ -263,6 +259,10 @@ export class HostPromptRegistry {
       owner?.throwIfInactive();
       const activeOwner = this.getState()?.owner ?? owner;
       activeOwner?.throwIfInactive();
+      const spec = this.active.get(commandName);
+      if (!spec) {
+        return undefined;
+      }
       const command = await this.commandFor(commandName, spec);
       activeOwner?.throwIfInactive();
       const input = await command.buildInput(args, ctx, images);

@@ -396,4 +396,82 @@ describe("deferred print context switches", () => {
       await host.dispose();
     }
   }, 20_000);
+
+  it("transforms a workspace prompt found only after hydrating and switching cwd", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pi-mcp-print-switch-"));
+    roots.push(root);
+    const agentDir = join(root, "agent");
+    const launchDir = join(root, "launch");
+    const projectDir = join(root, "project");
+    await Promise.all([
+      mkdir(join(agentDir, "fitch-mcp-adapter"), { recursive: true }),
+      mkdir(launchDir),
+      mkdir(join(projectDir, ".pi", "fitch-mcp-adapter"), { recursive: true }),
+    ]);
+    const docs: ServerEntry = {
+      command: process.execPath,
+      args: [resolve("__tests__/fixtures/prompts-server.mjs")],
+      lifecycle: "lazy",
+    };
+    await Promise.all([
+      writeFile(
+        join(agentDir, "fitch-mcp-adapter", "mcp.json"),
+        JSON.stringify({ mcpServers: {} }),
+      ),
+      writeFile(
+        join(agentDir, "fitch-mcp-adapter", "mcp-cache.json"),
+        JSON.stringify({
+          version: 2,
+          servers: {
+            docs: {
+              configHash: computeServerHash(docs, projectDir),
+              cachedAt: Date.now(),
+              tools: [{ name: "noop", inputSchema: { type: "object", properties: {} } }],
+              prompts: [
+                {
+                  name: "brief",
+                  description: "Daily brief on a topic",
+                  arguments: [
+                    { name: "topic", description: "Topic to summarize", required: true },
+                    { name: "date", description: "Optional ISO date", required: false },
+                  ],
+                },
+              ],
+              resources: [],
+            },
+          },
+        }),
+      ),
+      writeFile(
+        join(projectDir, ".pi", "fitch-mcp-adapter", "mcp.json"),
+        JSON.stringify({
+          mcpServers: { docs },
+          settings: { sampling: false, elicitation: false },
+        }),
+      ),
+    ]);
+    const host = await openPrintHost({
+      root,
+      agentDir,
+      cwd: launchDir,
+      initialCwd: launchDir,
+    });
+    try {
+      await host.toolSearch();
+      host.setCwd(projectDir);
+      const result = await host.session.extensionRunner.emitInput(
+        "/mcp__docs__brief mcp",
+        undefined,
+        "interactive",
+        undefined,
+      );
+      expect(result).toMatchObject({
+        action: "transform",
+        text: "Give me the brief on mcp for today.",
+      });
+      expect(host.errors).toEqual([]);
+    } finally {
+      await host.dispose();
+    }
+  }, 20_000);
 });
