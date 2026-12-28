@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { materializeUiMessages } from "../ui-message-history.ts";
 import { parseBody } from "../ui-http.ts";
 import { startUiServer, type UiServerOptions, type UiServerHandle } from "../ui-server.ts";
+import { UI_ABANDONED_GRACE_MS, UI_WATCHDOG_INTERVAL_MS } from "../ui-session-timing.ts";
 import { ConsentManager } from "../consent-manager.ts";
 import type { McpServerManager } from "../server-manager.ts";
 import type { Client } from "@modelcontextprotocol/client";
@@ -157,6 +158,24 @@ describe("UiServer", () => {
             }
           });
         });
+      }
+    });
+
+    it("keeps an unopened listener alive past the abandoned grace until first viewer access", async () => {
+      const onComplete = vi.fn<NonNullable<UiServerOptions["onComplete"]>>();
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      try {
+        handle = await startUiServer(createServerOptions({ onComplete }));
+        vi.advanceTimersByTime(UI_ABANDONED_GRACE_MS + UI_WATCHDOG_INTERVAL_MS);
+        expect(onComplete).not.toHaveBeenCalled();
+
+        const host = await request(handle.url);
+        expect(host.status).toBe(200);
+
+        vi.advanceTimersByTime(UI_ABANDONED_GRACE_MS + UI_WATCHDOG_INTERVAL_MS);
+        expect(onComplete).toHaveBeenCalledExactlyOnceWith("stale");
+      } finally {
+        vi.useRealTimers();
       }
     });
   });

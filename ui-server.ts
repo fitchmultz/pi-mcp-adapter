@@ -47,8 +47,8 @@ class UiHttpServer {
   private readonly log: ReturnType<typeof logger.child>;
   /** The listener is open until its first completion, whenever that arrives. */
   private phase: "open" | "closed" = "open";
-  private lastHeartbeatAt = Date.now();
-  private hasViewerActivity = false;
+  /** Viewer expiry starts at first authenticated viewer activity, not listener creation. */
+  private lastHeartbeatAt: number | null = null;
   private hasConnectedViewer = false;
   private viewerAttachmentCount = 0;
   private watchdog: NodeJS.Timeout | null = null;
@@ -101,8 +101,11 @@ class UiHttpServer {
         this.touchHeartbeat();
         return;
       }
-      if (Date.now() - this.lastHeartbeatAt >= UI_ABANDONED_GRACE_MS) {
-        this.close(this.hasViewerActivity ? "stale" : "unopened");
+      if (
+        this.lastHeartbeatAt !== null &&
+        Date.now() - this.lastHeartbeatAt >= UI_ABANDONED_GRACE_MS
+      ) {
+        this.close("stale");
       }
     }, UI_WATCHDOG_INTERVAL_MS);
     this.watchdog.unref();
@@ -397,7 +400,6 @@ class UiHttpServer {
 
   private touchHeartbeat(): void {
     this.lastHeartbeatAt = Date.now();
-    this.hasViewerActivity = true;
   }
 
   private isCancelledRequest(error: unknown): boolean {
