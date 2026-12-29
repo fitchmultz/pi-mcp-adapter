@@ -139,12 +139,19 @@ describe("remote durable configuration isolation and diagnostics", () => {
     await writeFile(join(dir, "mcp.json"), JSON.stringify({ mcpServers, imports }));
   }
 
-  it("loads the target adapter but not native machine config when native Pi is disabled", async () => {
+  it("loads the target adapter but not native machine or agent config when native Pi is disabled", async () => {
     await createIsolatedHome();
+    const nativePiPath = "/home/remote/.pi/agent/mcp.json";
     const server = { command: "node", lifecycle: "lazy" };
     const env = makeRemoteEnv(
       new Map([
         [machinePath, JSON.stringify({ mcpServers: { native: server } })],
+        [
+          nativePiPath,
+          JSON.stringify({
+            mcpServers: { nativeOnly: { url: "https://native.internal/mcp", lifecycle: "lazy" } },
+          }),
+        ],
         [adapterPath, JSON.stringify({ mcpServers: { target: server } })],
       ]),
     );
@@ -1150,35 +1157,6 @@ describe("remote durable configuration isolation and diagnostics", () => {
       "https://worker-adapter.example/mcp",
     );
     expect(seen.get("atlas")?.definition.command).toBe("ssh");
-  });
-
-  it("skips remote ~/.pi/agent/mcp.json when includeNativePi is false", async () => {
-    await createIsolatedHome();
-    const nativePiPath = "/home/remote/.pi/agent/mcp.json";
-    const env = makeRemoteEnv(
-      new Map([
-        [
-          nativePiPath,
-          JSON.stringify({
-            mcpServers: { nativeOnly: { url: "https://native.internal/mcp", lifecycle: "lazy" } },
-          }),
-        ],
-        [
-          adapterPath,
-          JSON.stringify({
-            mcpServers: { adapterOnly: { url: "https://adapter.internal/mcp", lifecycle: "lazy" } },
-          }),
-        ],
-      ]),
-    );
-    const adapter = createDurableMcpAdapter({
-      env,
-      includeNativePi: false,
-      metadataCache: false,
-    });
-    activeAdapters.push(adapter);
-    await adapter.start(BACKGROUND_CONTEXT);
-    expect(adapter.status().servers.map(({ name }) => name)).toEqual(["adapterOnly"]);
   });
 
   it("reconciles synced command secrets across remote shared-global and pi-global layers", async () => {
