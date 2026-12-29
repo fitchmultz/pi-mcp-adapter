@@ -357,7 +357,7 @@ function launchHostInitialization(
     return init.initializeMcp(input.pi, ctx, owner, {
       catalogPublished: input.deferred,
       catalogCache: input.startupCache,
-      catalogCacheVerified: true,
+      catalogCacheVerified: !input.deferred,
       backgroundEager: input.backgroundEager ?? true,
       ...init.buildHostInitOptions({
         programmaticConfig: input.programmaticConfig,

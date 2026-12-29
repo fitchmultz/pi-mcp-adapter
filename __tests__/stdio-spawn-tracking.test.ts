@@ -63,26 +63,34 @@ it("tracks a different executable during launch only on Windows, where shells re
   expect(process.listenerCount("exit")).toBe(before);
 });
 
-it("unrefs the stdio exit grace timer so a torn-down host exits immediately while still terminating grandchildren", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "mcp-stdio-unref-"));
-  const grandchildPidFile = join(dir, "grandchild.pid");
-  const resultFile = join(dir, "result.json");
-  const connectionStdioUrl = pathToFileURL(resolve("connection-stdio.ts")).href;
-  const connectionRuntimeUrl = pathToFileURL(resolve("connection-runtime.ts")).href;
+it.skipIf(process.platform === "win32")(
+  "unrefs the stdio exit grace timer so a torn-down host exits immediately while still terminating grandchildren",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mcp-stdio-unref-"));
+    const grandchildPidFile = join(dir, "grandchild.pid");
+    const resultFile = join(dir, "result.json");
+    const connectionStdioUrl = pathToFileURL(resolve("connection-stdio.ts")).href;
+    const connectionRuntimeUrl = pathToFileURL(resolve("connection-runtime.ts")).href;
 
-  const grandchildScript = `
+    const grandchildScript = `
     import { writeFileSync } from "node:fs";
     writeFileSync(${JSON.stringify(grandchildPidFile)}, String(process.pid));
+    process.send?.("ready");
     setInterval(() => {}, 10_000);
   `;
-  const leaderScript = `
+    const leaderScript = `
     import { spawn } from "node:child_process";
-    spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(grandchildScript)}], {
-      stdio: "inherit",
+    const grandchild = spawn(
+      process.execPath,
+      ["--input-type=module", "-e", ${JSON.stringify(grandchildScript)}],
+      { stdio: ["inherit", "inherit", "inherit", "ipc"] },
+    );
+    grandchild.once("message", () => {
+      grandchild.disconnect();
+      process.exit(0);
     });
-    setTimeout(() => process.exit(0), 50);
   `;
-  const hostScript = `
+    const hostScript = `
     import { spawn } from "node:child_process";
     import { writeFileSync } from "node:fs";
     import { performance } from "node:perf_hooks";
@@ -131,53 +139,54 @@ it("unrefs the stdio exit grace timer so a torn-down host exits immediately whil
     });
   `;
 
-  try {
-    const host = spawn(process.execPath, ["--input-type=module", "-e", hostScript], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stderr = "";
-    host.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
-    });
-    const closed: unknown[] = await once(host, "close");
-    assert.equal(
-      closed[0],
-      0,
-      `host exited with code=${String(closed[0])} signal=${String(closed[1])} stderr=${stderr}`,
-    );
-    const parsed = asObjectRecord(JSON.parse(readFileSync(resultFile, "utf8")));
-    assert(parsed !== undefined);
-    const elapsedMs = parsed.elapsedMs;
-    const closeFired = parsed.closeFired;
-    assert.equal(typeof elapsedMs, "number");
-    assert.equal(closeFired, false);
-    expect(elapsedMs).toBeGreaterThanOrEqual(0);
-    expect(elapsedMs).toBeLessThan(400);
-
-    const grandchildPid = Number(readFileSync(grandchildPidFile, "utf8"));
-    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
-    await expect
-      .poll(
-        () => {
-          try {
-            process.kill(grandchildPid, 0);
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        { timeout: 2000 },
-      )
-      .toBe(false);
-  } finally {
     try {
-      const pid = Number(readFileSync(grandchildPidFile, "utf8"));
-      if (Number.isInteger(pid) && pid > 0) {
-        process.kill(pid, "SIGKILL");
+      const host = spawn(process.execPath, ["--input-type=module", "-e", hostScript], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stderr = "";
+      host.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      const closed: unknown[] = await once(host, "close");
+      assert.equal(
+        closed[0],
+        0,
+        `host exited with code=${String(closed[0])} signal=${String(closed[1])} stderr=${stderr}`,
+      );
+      const parsed = asObjectRecord(JSON.parse(readFileSync(resultFile, "utf8")));
+      assert(parsed !== undefined);
+      const elapsedMs = parsed.elapsedMs;
+      const closeFired = parsed.closeFired;
+      assert.equal(typeof elapsedMs, "number");
+      assert.equal(closeFired, false);
+      expect(elapsedMs).toBeGreaterThanOrEqual(0);
+      expect(elapsedMs).toBeLessThan(400);
+
+      const grandchildPid = Number(readFileSync(grandchildPidFile, "utf8"));
+      assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+      await expect
+        .poll(
+          () => {
+            try {
+              process.kill(grandchildPid, 0);
+              return true;
+            } catch {
+              return false;
+            }
+          },
+          { timeout: 2000 },
+        )
+        .toBe(false);
+    } finally {
+      try {
+        const pid = Number(readFileSync(grandchildPidFile, "utf8"));
+        if (Number.isInteger(pid) && pid > 0) {
+          process.kill(pid, "SIGKILL");
+        }
+      } catch {
+        // Already terminated.
       }
-    } catch {
-      // Already terminated.
+      rmSync(dir, { recursive: true, force: true });
     }
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+  },
+);

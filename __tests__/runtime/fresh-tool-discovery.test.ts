@@ -1991,7 +1991,7 @@ it("verifies cached OAuth catalog entries only once across startup and restart",
   expect(inspectSpy).toHaveBeenCalledTimes(2);
 });
 
-it("verifies cached OAuth catalog entries only once across deferred startup and live activation", async () => {
+it("re-verifies deferred startupCache on live activation when OAuth credentials are cleared", async () => {
   const host = await createActivationFixture();
   cleanups.push(() => host.dispose());
   const oauthWire = await host.wire({ oauth: true });
@@ -2005,7 +2005,7 @@ it("verifies cached OAuth catalog entries only once across deferred startup and 
     version: 2,
     servers: {
       [oauthWire.name]: {
-        ...entry(oauthWire.definition, "deferred_oauth", Date.now()),
+        ...entry(oauthWire.definition, "private_first_grant", Date.now()),
         authContextHash,
         toolsCacheScope: "private",
       },
@@ -2020,10 +2020,15 @@ it("verifies cached OAuth catalog entries only once across deferred startup and 
 
   await host.runner.emit({ type: "session_start", reason: "startup" });
   expect(inspectSpy).toHaveBeenCalledTimes(1);
+  expect(runtime.state).toBeNull();
+
+  inspectSpy.mockClear();
+  await clearTokens({ serverName: oauthWire.name, serverUrl: oauthWire.url });
+
   const state = await runtime.getToolState();
   assert.ok(!("content" in state));
-  expect(state.toolMetadata.get(oauthWire.name)?.[2]?.originalName).toBe("deferred_oauth");
-  expect(inspectSpy).toHaveBeenCalledTimes(1);
+  expect(inspectSpy).toHaveBeenCalled();
+  expect(state.toolMetadata.has(oauthWire.name)).toBe(false);
 });
 
 it("still verifies an unverified catalogCache passed directly to initializeMcp", async () => {
