@@ -6,7 +6,12 @@ import type {
   ToolDefinition,
   ToolInfo,
 } from "@earendil-works/pi-coding-agent";
-import { activateDiscoveryTool, isDeactivated, removedToolsOnBranch } from "./tool-branch.ts";
+import {
+  activateDiscoveryTool,
+  createBranchRemovalLookup,
+  isDeactivated,
+  removedToolsOnBranch,
+} from "./tool-branch.ts";
 import { isFrozenMetadata } from "./metadata-freeze.ts";
 import type { MetadataCache } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
@@ -371,21 +376,6 @@ class Loader implements ToolLoader {
     return pins;
   }
 
-  private createBranchRemovalLookup(): (name: string) => boolean {
-    const { removedToolsOnBranch: readRemovedTools, removedOnBranch } = this.dependencies;
-    if (readRemovedTools !== undefined) {
-      let removed: ReadonlySet<string> | undefined;
-      return (name) => {
-        removed ??= readRemovedTools();
-        return removed.has(name);
-      };
-    }
-    if (removedOnBranch !== undefined) {
-      return removedOnBranch;
-    }
-    return () => false;
-  }
-
   private pinRemoved(
     name: string,
     registered: ReadonlyMap<string, ToolInfo>,
@@ -403,7 +393,7 @@ class Loader implements ToolLoader {
   private activatePins(
     gained: ReadonlySet<string>,
     registered = this.registeredTools(),
-    isRemovedOnBranch = this.createBranchRemovalLookup(),
+    isRemovedOnBranch = createBranchRemovalLookup(this.dependencies.removedToolsOnBranch),
   ): void {
     const pins = [...this.registered.values()]
       .filter(
@@ -746,14 +736,9 @@ class Loader implements ToolLoader {
   }
 
   activateDiscoverers: ToolLoader["activateDiscoverers"] = (manager) => {
-    let removed: ReadonlySet<string> | undefined;
-    const getRemoved =
-      manager === undefined
-        ? undefined
-        : () => {
-            removed ??= removedToolsOnBranch(manager);
-            return removed;
-          };
+    const isRemovedOnBranch = createBranchRemovalLookup(
+      manager === undefined ? undefined : () => removedToolsOnBranch(manager),
+    );
     for (const [tool, exposure] of [
       ["tool_search", "deferred"],
       ["codemode", "codemode"],
@@ -761,7 +746,7 @@ class Loader implements ToolLoader {
       if (
         !this.settledDiscoverers.has(tool) &&
         this.hasExposure(exposure) &&
-        activateDiscoveryTool(this.pi, manager, tool, getRemoved)
+        activateDiscoveryTool(this.pi, tool, isRemovedOnBranch)
       ) {
         this.settledDiscoverers.add(tool);
         if (tool === "codemode") {
@@ -787,7 +772,7 @@ class Loader implements ToolLoader {
     this.settledDiscoverers.clear();
     this.warnedCodemodeUnavailable = false;
     const registered = this.registeredTools();
-    const isRemovedOnBranch = this.createBranchRemovalLookup();
+    const isRemovedOnBranch = createBranchRemovalLookup(this.dependencies.removedToolsOnBranch);
     for (const registration of this.registered.values()) {
       const exposure = registration.exposure;
       if (exposure.kind === "pending") {

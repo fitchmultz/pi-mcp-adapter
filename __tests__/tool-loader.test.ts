@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { removedOnBranch, removedToolsOnBranch } from "../tool-branch.ts";
+import { removedToolsOnBranch } from "../tool-branch.ts";
 import { createToolLoader } from "../tool-loader.ts";
 import { computeServerHash } from "../metadata-cache.ts";
 import { executeCall, executeDescribe, executeSearch } from "../proxy-modes.ts";
@@ -273,7 +273,7 @@ describe("MCP catalog registration", () => {
     manager.appendMessage({ role: "system", content: "", toolsRemoved: [{ name }], timestamp: 1 });
     const getBranch = vi.spyOn(manager, "getBranch");
 
-    expect(removedOnBranch(manager, name)).toBe(true);
+    expect(removedToolsOnBranch(manager)).toEqual(new Set([name]));
     expect(getBranch.mock.calls).toEqual([[undefined, { images: "defer" }]]);
   });
 
@@ -328,20 +328,13 @@ describe("MCP catalog registration", () => {
     expect(h.api.getActiveTools()).toContain("codemode");
   });
 
-  it("matches per-tool removedOnBranch in a single getBranch pass", () => {
+  it("replays tool removal and addition precedence in a single getBranch pass", () => {
     const manager = SessionManager.inMemory();
     const removedOnce = "mcp__demo__removed_once";
     const removedThenAdded = "mcp__demo__removed_then_added";
     const addedThenRemoved = "mcp__demo__added_then_removed";
     const sameEntryAddedWins = "mcp__demo__same_entry_added_wins";
     const neverTouched = "mcp__demo__never_touched";
-    const names = [
-      removedOnce,
-      removedThenAdded,
-      addedThenRemoved,
-      sameEntryAddedWins,
-      neverTouched,
-    ];
     const addedTool = (name: string) => ({
       name,
       description: name,
@@ -371,15 +364,10 @@ describe("MCP catalog registration", () => {
     const removed = removedToolsOnBranch(manager);
     expect(getBranch).toHaveBeenCalledTimes(1);
     expect(getBranch.mock.calls).toEqual([[undefined, { images: "defer" }]]);
-
-    getBranch.mockClear();
-    for (const name of names) {
-      expect(removed.has(name)).toBe(removedOnBranch(manager, name));
-    }
-    expect(getBranch).toHaveBeenCalledTimes(names.length);
-    expect([...removed].toSorted((a, b) => a.localeCompare(b))).toEqual(
-      [removedOnce, addedThenRemoved].toSorted((a, b) => a.localeCompare(b)),
-    );
+    expect(removed).toEqual(new Set([removedOnce, addedThenRemoved]));
+    expect(removed.has(removedThenAdded)).toBe(false);
+    expect(removed.has(sameEntryAddedWins)).toBe(false);
+    expect(removed.has(neverTouched)).toBe(false);
   });
 
   it("scans the branch once across multiple pins in sync and settlePins", async () => {
@@ -452,7 +440,7 @@ describe("MCP catalog registration", () => {
     const loader = createToolLoader(h.api, {
       getState: () => null,
       getInitPromise: () => null,
-      removedOnBranch: (name) => recorded && name === "mcp__demo__pinned",
+      removedToolsOnBranch: () => (recorded ? new Set(["mcp__demo__pinned"]) : new Set()),
     });
     loader.sync(config, cache());
     h.api.setActiveTools(["mcp", "read"]);
@@ -471,7 +459,7 @@ describe("MCP catalog registration", () => {
     const loader = createToolLoader(h.api, {
       getState: () => null,
       getInitPromise: () => null,
-      removedOnBranch: (name) => recorded && name === "mcp__demo__pinned",
+      removedToolsOnBranch: () => (recorded ? new Set(["mcp__demo__pinned"]) : new Set()),
     });
     loader.sync(config, cache());
     loader.sync({ mcpServers: {} }, null);
@@ -494,7 +482,7 @@ describe("MCP catalog registration", () => {
     const loader = createToolLoader(h.api, {
       getState: () => null,
       getInitPromise: () => null,
-      removedOnBranch: () => true,
+      removedToolsOnBranch: () => new Set(["mcp__demo__pinned"]),
     });
     loader.sync(unpinned, cache());
     expect(definition(h, "mcp__demo__pinned").exposure).toBe("deferred");
@@ -511,7 +499,7 @@ describe("MCP catalog registration", () => {
     const loader = createToolLoader(h.api, {
       getState: () => null,
       getInitPromise: () => null,
-      removedOnBranch: (name) => recorded && name === "mcp__demo__pinned",
+      removedToolsOnBranch: () => (recorded ? new Set(["mcp__demo__pinned"]) : new Set()),
     });
     loader.sync(config, cache());
     const shrunk = cache();

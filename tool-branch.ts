@@ -59,22 +59,18 @@ export function removedToolsOnBranch(manager: ExtensionContext["sessionManager"]
   return removed;
 }
 
-/** Replays the branch's recorded tool loadout (Pi docs/session-format.md) for one tool. */
-export function removedOnBranch(
-  manager: ExtensionContext["sessionManager"],
-  name: string,
-): boolean {
-  let removed = false;
-  for (const entry of getDeferredBranch(manager)) {
-    const changes = branchToolChanges(entry);
-    if (changes?.toolsRemoved?.some((tool) => tool.name === name) === true) {
-      removed = true;
-    }
-    if (changes?.toolsAdded?.some((tool) => tool.name === name) === true) {
-      removed = false;
-    }
+/** Creates a per-pass lookup that replays branch removals at most once when queried. */
+export function createBranchRemovalLookup(
+  readRemovedTools: (() => ReadonlySet<string>) | undefined,
+): (name: string) => boolean {
+  if (readRemovedTools === undefined) {
+    return () => false;
   }
-  return removed;
+  let removed: ReadonlySet<string> | undefined;
+  return (name) => {
+    removed ??= readRemovedTools();
+    return removed.has(name);
+  };
 }
 
 /** Fitch Pi also reports deselections that haven't reached the branch history yet. */
@@ -82,37 +78,18 @@ export function isDeactivated(tool: ToolInfo): boolean {
   return Reflect.get(tool, "deactivated") === true;
 }
 
-function isToolRemovedOnBranch(
-  manager: ExtensionContext["sessionManager"] | undefined,
-  name: string,
-  removed?: ReadonlySet<string> | (() => ReadonlySet<string>),
-): boolean {
-  if (typeof removed === "function") {
-    return removed().has(name);
-  }
-  if (removed !== undefined) {
-    return removed.has(name);
-  }
-  return manager !== undefined && removedOnBranch(manager, name);
-}
-
 /** A deliberate deselection settles the decision; a missing discovery tool can register later. */
 export function activateDiscoveryTool(
   pi: ExtensionAPI,
-  manager: ExtensionContext["sessionManager"] | undefined,
   name: "tool_search" | "codemode",
-  removed?: ReadonlySet<string> | (() => ReadonlySet<string>),
+  isRemovedOnBranch: (name: string) => boolean,
 ): boolean {
   const tool = pi.getAllTools().find((candidate) => candidate.name === name);
   if (tool?.reachesTools === undefined) {
     return false;
   }
   const active = pi.getActiveTools();
-  if (
-    !active.includes(name) &&
-    !isDeactivated(tool) &&
-    !isToolRemovedOnBranch(manager, name, removed)
-  ) {
+  if (!active.includes(name) && !isDeactivated(tool) && !isRemovedOnBranch(name)) {
     pi.setActiveTools([...active, name]);
   }
   return true;
