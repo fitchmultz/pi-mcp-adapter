@@ -1,0 +1,445 @@
+import { checkValue, invalid } from "@earendil-works/pi-roam/v1";
+import {
+  DecryptedServerSecrets,
+  isValidHttpHeaderName,
+  type PublicMcpServer,
+  type UpsertHttpServer,
+  type UpsertMcpServer,
+  type UpsertStdioServer,
+} from "./settings-contract.ts";
+
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
+const SENSITIVE_PLAIN_HEADER_NAMES = new Set(["authorization", "proxy-authorization", "cookie"]);
+
+export interface SecretMetadata {
+  readonly hasBearerToken: boolean;
+  readonly secretHeaderNames: readonly string[];
+  readonly secretEnvNames: readonly string[];
+}
+
+export function validateServerName(raw: string): string {
+  const name = raw.trim();
+  if (name === "" || CONTROL_CHARS.test(name)) {
+    throw invalid("args", "Enter a valid MCP server name.");
+  }
+  return name;
+}
+
+function validateHttpUrl(raw: string): string {
+  const url = raw.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw invalid("args", "Enter a valid http:// or https:// MCP server URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw invalid("args", "MCP server URLs must use http:// or https://.");
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw invalid(
+      "args",
+      "Do not include credentials in the server URL. Use the Bearer token or secret header fields instead.",
+    );
+  }
+  return url;
+}
+
+function validateCommand(raw: string): string {
+  const command = raw.trim();
+  if (command === "" || CONTROL_CHARS.test(command)) {
+    throw invalid("args", "Enter a valid command for the stdio MCP server.");
+  }
+  return command;
+}
+
+function trimmedKeys(
+  raw: Readonly<Record<string, string>> | undefined,
+  caseInsensitive = false,
+): Set<string> {
+  const keys = new Set<string>();
+  if (raw === undefined) {
+    return keys;
+  }
+  for (const key of Object.keys(raw)) {
+    const trimmed = key.trim();
+    if (trimmed !== "") {
+      keys.add(caseInsensitive ? trimmed.toLowerCase() : trimmed);
+    }
+  }
+  return keys;
+}
+
+function deleteMatchingKey(
+  record: Record<string, string>,
+  target: string,
+  caseInsensitive: boolean,
+): void {
+  if (!caseInsensitive) {
+    delete record[target];
+    return;
+  }
+  const needle = target.toLowerCase();
+  for (const existingKey of Object.keys(record)) {
+    if (existingKey.toLowerCase() === needle) {
+      delete record[existingKey];
+    }
+  }
+}
+
+function sanitizeKeyValueMap(
+  raw: Readonly<Record<string, string>> | undefined,
+  label: string,
+  excludeKeys?: ReadonlySet<string>,
+  isHttpHeaders = false,
+): Record<string, string> | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const result: Record<string, string> = {};
+  for (const [rawKey, value] of Object.entries(raw)) {
+    const key = rawKey.trim();
+    if (key === "" || CONTROL_CHARS.test(key) || (isHttpHeaders && !isValidHttpHeaderName(key))) {
+      throw invalid("args", `Invalid ${label} name "${key}".`);
+    }
+    const normalized = isHttpHeaders ? key.toLowerCase() : key;
+    if (isHttpHeaders && SENSITIVE_PLAIN_HEADER_NAMES.has(normalized)) {
+      throw invalid(
+        "args",
+        `Do not put "${key}" in plain custom headers. Use the Bearer token or Secret headers fields instead.`,
+      );
+    }
+    if (excludeKeys?.has(normalized) === true) {
+      continue;
+    }
+    if (isHttpHeaders) {
+      deleteMatchingKey(result, key, true);
+    }
+    result[key] = value;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+export function hasAnySecret(payload: DecryptedServerSecrets): boolean {
+  return (
+    (payload.bearerToken !== undefined && payload.bearerToken !== "") ||
+    (payload.headers !== undefined && Object.keys(payload.headers).length > 0) ||
+    (payload.env !== undefined && Object.keys(payload.env).length > 0)
+  );
+}
+
+function isDecryptedServerSecrets(value: unknown): value is DecryptedServerSecrets {
+  return checkValue(DecryptedServerSecrets, value) === undefined;
+}
+
+export function decodeSecretPayload(bytes: Uint8Array): DecryptedServerSecrets {
+  const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+  if (!isDecryptedServerSecrets(parsed)) {
+    return {};
+  }
+  return parsed;
+}
+
+export function metadataOfServer(server: PublicMcpServer | undefined): SecretMetadata {
+  if (server === undefined) {
+    return { hasBearerToken: false, secretHeaderNames: [], secretEnvNames: [] };
+  }
+  if (server.kind === "http") {
+    return {
+      hasBearerToken: server.hasBearerToken,
+      secretHeaderNames: server.secretHeaderNames,
+      secretEnvNames: [],
+    };
+  }
+  return {
+    hasBearerToken: false,
+    secretHeaderNames: [],
+    secretEnvNames: server.secretEnvNames,
+  };
+}
+
+export function metadataOfPayload(payload: DecryptedServerSecrets): SecretMetadata {
+  return {
+    hasBearerToken: payload.bearerToken !== undefined && payload.bearerToken !== "",
+    secretHeaderNames: Object.keys(payload.headers ?? {}).sort((a, b) => a.localeCompare(b)),
+    secretEnvNames: Object.keys(payload.env ?? {}).sort((a, b) => a.localeCompare(b)),
+  };
+}
+
+function hasHttpSecretMutation(
+  existing: PublicMcpServer | undefined,
+  server: UpsertHttpServer,
+): boolean {
+  if (
+    (server.bearerToken !== undefined && server.bearerToken !== "") ||
+    server.clearBearerToken === true ||
+    Object.keys(server.secretHeaders ?? {}).length > 0 ||
+    (server.removeSecretHeaders?.length ?? 0) > 0
+  ) {
+    return true;
+  }
+  if (existing !== undefined && existing.kind !== "http") {
+    return existing.secretEnvNames.length > 0;
+  }
+  if (existing?.kind === "http" && existing.secretHeaderNames.length > 0) {
+    const plainKeys = trimmedKeys(server.headers, true);
+    return existing.secretHeaderNames.some((key) => plainKeys.has(key.toLowerCase()));
+  }
+  return false;
+}
+
+function hasStdioSecretMutation(
+  existing: PublicMcpServer | undefined,
+  server: UpsertStdioServer,
+): boolean {
+  if (Object.keys(server.secretEnv ?? {}).length > 0 || (server.removeSecretEnv?.length ?? 0) > 0) {
+    return true;
+  }
+  if (existing !== undefined && existing.kind !== "stdio") {
+    return existing.hasBearerToken || existing.secretHeaderNames.length > 0;
+  }
+  if (existing?.kind === "stdio" && existing.secretEnvNames.length > 0) {
+    const plainKeys = trimmedKeys(server.env);
+    return existing.secretEnvNames.some((key) => plainKeys.has(key));
+  }
+  return false;
+}
+
+export function hasSecretMutation(
+  existing: PublicMcpServer | undefined,
+  server: UpsertMcpServer,
+): boolean {
+  return server.kind === "http"
+    ? hasHttpSecretMutation(existing, server)
+    : hasStdioSecretMutation(existing, server);
+}
+
+/** Whether updating this server must preserve any already-stored secret values from Pi Secrets. */
+export function preservesAnyExistingSecret(
+  existing: PublicMcpServer | undefined,
+  server: UpsertMcpServer,
+): boolean {
+  if (existing === undefined || existing.kind !== server.kind) {
+    return false;
+  }
+  if (server.kind === "http" && existing.kind === "http") {
+    const keepsBearer =
+      existing.hasBearerToken &&
+      server.clearBearerToken !== true &&
+      (server.bearerToken === undefined || server.bearerToken === "");
+    const removed = new Set(
+      (server.removeSecretHeaders ?? []).map((key) => key.trim().toLowerCase()),
+    );
+    const replaced = trimmedKeys(server.secretHeaders, true);
+    const demoted = trimmedKeys(server.headers, true);
+    const keepsHeader = existing.secretHeaderNames.some((key) => {
+      const lower = key.toLowerCase();
+      return !removed.has(lower) && !replaced.has(lower) && !demoted.has(lower);
+    });
+    return keepsBearer || keepsHeader;
+  }
+  if (server.kind === "stdio" && existing.kind === "stdio") {
+    const removed = new Set((server.removeSecretEnv ?? []).map((key) => key.trim()));
+    const replaced = trimmedKeys(server.secretEnv);
+    const demoted = trimmedKeys(server.env);
+    return existing.secretEnvNames.some(
+      (key) => !removed.has(key) && !replaced.has(key) && !demoted.has(key),
+    );
+  }
+  return false;
+}
+
+function mergeSecretRecord(input: {
+  readonly existing: Readonly<Record<string, string>> | undefined;
+  readonly updates: Readonly<Record<string, string>> | undefined;
+  readonly removals: readonly string[] | undefined;
+  readonly plainKeys: ReadonlySet<string>;
+  readonly label: string;
+  readonly caseInsensitive: boolean;
+}): Record<string, string> | undefined {
+  const next: Record<string, string> = { ...input.existing };
+  for (const rawName of input.removals ?? []) {
+    deleteMatchingKey(next, rawName.trim(), input.caseInsensitive);
+  }
+  for (const plainKey of input.plainKeys) {
+    deleteMatchingKey(next, plainKey, input.caseInsensitive);
+  }
+  if (input.updates !== undefined) {
+    for (const [rawKey, value] of Object.entries(input.updates)) {
+      const key = rawKey.trim();
+      const invalidHeader = input.label === "header" && !isValidHttpHeaderName(key);
+      if (key === "" || CONTROL_CHARS.test(key) || invalidHeader) {
+        throw invalid("args", `Invalid secret ${input.label} name.`);
+      }
+      if (value === "") {
+        throw invalid("args", `Enter a value for secret ${input.label} "${key}".`);
+      }
+      deleteMatchingKey(next, key, input.caseInsensitive);
+      next[key] = value;
+    }
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+export function mergeHttpSecrets(
+  existing: DecryptedServerSecrets,
+  server: UpsertHttpServer,
+): DecryptedServerSecrets {
+  let bearerToken = existing.bearerToken;
+  if (server.clearBearerToken === true) {
+    bearerToken = undefined;
+  } else if (server.bearerToken !== undefined && server.bearerToken !== "") {
+    bearerToken = server.bearerToken;
+  }
+  const plainKeys = trimmedKeys(server.headers, true);
+  for (const key of trimmedKeys(server.secretHeaders, true)) {
+    plainKeys.delete(key);
+  }
+  const headers = mergeSecretRecord({
+    existing: existing.headers,
+    updates: server.secretHeaders,
+    removals: server.removeSecretHeaders,
+    plainKeys,
+    label: "header",
+    caseInsensitive: true,
+  });
+  return {
+    ...(bearerToken !== undefined && bearerToken !== "" ? { bearerToken } : {}),
+    ...(headers !== undefined ? { headers } : {}),
+  };
+}
+
+export function mergeStdioSecrets(
+  existing: DecryptedServerSecrets,
+  server: UpsertStdioServer,
+): DecryptedServerSecrets {
+  const plainKeys = trimmedKeys(server.env);
+  for (const key of trimmedKeys(server.secretEnv)) {
+    plainKeys.delete(key);
+  }
+  const env = mergeSecretRecord({
+    existing: existing.env,
+    updates: server.secretEnv,
+    removals: server.removeSecretEnv,
+    plainKeys,
+    label: "environment variable",
+    caseInsensitive: false,
+  });
+  return env !== undefined ? { env } : {};
+}
+
+function commonFieldsOf(
+  server: UpsertMcpServer,
+): Pick<
+  PublicMcpServer,
+  | "description"
+  | "lifecycle"
+  | "disabled"
+  | "directTools"
+  | "exposeResources"
+  | "exposeSkills"
+  | "toolPrefix"
+  | "idleTimeout"
+  | "requestTimeoutMs"
+  | "protocolVersion"
+> {
+  const description = server.description?.trim();
+  return {
+    ...(description !== undefined && description !== "" ? { description } : {}),
+    ...(server.lifecycle !== undefined ? { lifecycle: server.lifecycle } : {}),
+    ...(server.disabled !== undefined ? { disabled: server.disabled } : {}),
+    ...(server.directTools !== undefined ? { directTools: server.directTools } : {}),
+    ...(server.exposeResources !== undefined ? { exposeResources: server.exposeResources } : {}),
+    ...(server.exposeSkills !== undefined ? { exposeSkills: server.exposeSkills } : {}),
+    ...(server.toolPrefix !== undefined ? { toolPrefix: server.toolPrefix } : {}),
+    ...(server.idleTimeout !== undefined ? { idleTimeout: server.idleTimeout } : {}),
+    ...(server.requestTimeoutMs !== undefined ? { requestTimeoutMs: server.requestTimeoutMs } : {}),
+    ...(server.protocolVersion !== undefined ? { protocolVersion: server.protocolVersion } : {}),
+  };
+}
+
+export function buildPublicServer(
+  server: UpsertMcpServer,
+  metadata: SecretMetadata,
+): PublicMcpServer {
+  const common = commonFieldsOf(server);
+  if (server.kind === "http") {
+    const url = validateHttpUrl(server.url);
+    const headers = sanitizeKeyValueMap(
+      server.headers,
+      "header",
+      new Set(metadata.secretHeaderNames.map((name) => name.toLowerCase())),
+      true,
+    );
+    return {
+      kind: "http",
+      url,
+      ...(server.auth !== undefined ? { auth: server.auth } : {}),
+      ...(headers !== undefined ? { headers } : {}),
+      hasBearerToken: metadata.hasBearerToken,
+      secretHeaderNames: [...metadata.secretHeaderNames],
+      ...common,
+    };
+  }
+  const command = validateCommand(server.command);
+  const cwd = server.cwd?.trim();
+  const env = sanitizeKeyValueMap(
+    server.env,
+    "environment variable",
+    new Set(metadata.secretEnvNames),
+  );
+  return {
+    kind: "stdio",
+    command,
+    args: [...server.args],
+    ...(cwd !== undefined && cwd !== "" ? { cwd } : {}),
+    ...(env !== undefined ? { env } : {}),
+    secretEnvNames: [...metadata.secretEnvNames],
+    ...common,
+  };
+}
+
+export function assertServerTargetName(
+  servers: Readonly<Record<string, PublicMcpServer>>,
+  name: string,
+  previousName: string | undefined,
+): void {
+  if (previousName === undefined) {
+    if (Object.hasOwn(servers, name)) {
+      throw invalid("args", `An MCP server named "${name}" already exists.`);
+    }
+    return;
+  }
+  if (!Object.hasOwn(servers, previousName)) {
+    throw invalid("args", `MCP server "${previousName}" no longer exists.`);
+  }
+  if (previousName !== name && Object.hasOwn(servers, name)) {
+    throw invalid("args", `An MCP server named "${name}" already exists.`);
+  }
+}
+
+function clonePublicServer(server: PublicMcpServer): PublicMcpServer {
+  if (server.kind === "http") {
+    return {
+      ...server,
+      ...(server.headers !== undefined ? { headers: { ...server.headers } } : {}),
+      secretHeaderNames: [...server.secretHeaderNames],
+    };
+  }
+  return {
+    ...server,
+    args: [...server.args],
+    ...(server.env !== undefined ? { env: { ...server.env } } : {}),
+    secretEnvNames: [...server.secretEnvNames],
+  };
+}
+
+export function clonePublicServers(
+  servers: Readonly<Record<string, PublicMcpServer>>,
+): Record<string, PublicMcpServer> {
+  const result: Record<string, PublicMcpServer> = {};
+  for (const [name, server] of Object.entries(servers)) {
+    result[name] = clonePublicServer(server);
+  }
+  return result;
+}

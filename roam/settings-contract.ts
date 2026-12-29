@@ -181,7 +181,14 @@ export const RemoveServerInput = obj({
 });
 export type RemoveServerInput = Static<typeof RemoveServerInput>;
 
-export const SETTINGS_READ = [...SETTING_FIELD_NAMES, "servers", "secretsRevision"] as const;
+export const SETTINGS_READ = [
+  ...SETTING_FIELD_NAMES,
+  "servers",
+  "secretsRevision",
+  "revision",
+] as const;
+
+export const ConfigureResult = obj({ revision: int({ min: 0 }) });
 
 export const McpAdapterSettingsKind = mcpAdapterPlugin.thing("settings", {
   version: 1,
@@ -192,9 +199,10 @@ export const McpAdapterSettingsKind = mcpAdapterPlugin.thing("settings", {
     ...settingFields,
     servers: map(PublicMcpServer),
     secretsRevision: str(),
+    revision: int({ min: 0 }),
   },
   methods: {
-    configure: method(SettingsPatch),
+    configure: method(SettingsPatch, ConfigureResult),
     upsertServer: method(UpsertServerInput),
     removeServer: method(RemoveServerInput),
   },
@@ -222,6 +230,7 @@ export const AdapterSettingsSnapshot = obj({
   values: SettingsValues,
   servers: map(PublicMcpServer),
   secretsRevision: str(),
+  revision: int({ min: 0 }),
 });
 export type McpAdapterSettingsSnapshot = Static<typeof AdapterSettingsSnapshot>;
 
@@ -465,6 +474,7 @@ export function mergeSettingsLayers(layers: readonly SettingsLayerRead[]):
       values: nearest.snapshot.values,
       servers,
       secretsRevision: revisions.join("|"),
+      revision: nearest.snapshot.revision,
     },
     secrets,
     unavailable,

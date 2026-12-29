@@ -143,51 +143,29 @@ export function shouldSyncLimitFromServer(input: {
 export interface AcknowledgedLimit {
   readonly text: string;
   readonly value: number | null;
+  readonly revision: number;
 }
 
 /**
- * Record a newly acknowledged save in the unconfirmed watch queue.
- * Keeps `acknowledged` updated even when `canonicalText === latestServer` if an earlier
- * unconfirmed save is still ahead of the watch (the `10 -> 15 -> 10` settle-before-watch race).
+ * Reconcile a single monotonic-revision acknowledgement when a watched `revision` arrives.
+ * Ignores stale watches (`watchedRevision < acknowledged.revision`), and clears `acknowledged`
+ * once the watch catches up (`watchedRevision >= acknowledged.revision`) — handling both
+ * coalesced watches (`rev 1 -> rev 3`) and later external writes (`rev 4`) cleanly.
  */
-export function advanceAckQueueOnSettle(input: {
-  readonly queue: readonly AcknowledgedLimit[];
-  readonly canonicalText: string;
-  readonly value: number | null;
-  readonly latestServerText: string;
-}): readonly AcknowledgedLimit[] {
-  if (input.queue.length === 0 && input.canonicalText === input.latestServerText) {
-    return [];
-  }
-  const last = input.queue.at(-1);
-  if (last !== undefined && last.text === input.canonicalText) {
-    return input.queue;
-  }
-  return [...input.queue, { text: input.canonicalText, value: input.value }];
-}
-
-/**
- * Advance the unconfirmed watch queue when a watched `serverText` tick arrives.
- * Returns `ignoreWatch: true` when the tick matches an older superseded save in the queue
- * so a delayed `"15"` tick never overwrites an already-acknowledged newer `"10"` save.
- */
-export function advanceAckQueueOnWatch(input: {
-  readonly queue: readonly AcknowledgedLimit[];
-  readonly nextServerText: string;
-}): {
-  readonly queue: readonly AcknowledgedLimit[];
+export function advanceAcknowledgedOnWatch(
+  acknowledged: AcknowledgedLimit | undefined,
+  watchedRevision: number,
+): {
+  readonly acknowledged: AcknowledgedLimit | undefined;
   readonly ignoreWatch: boolean;
 } {
-  if (input.queue.length === 0) {
-    return { queue: [], ignoreWatch: false };
+  if (acknowledged === undefined) {
+    return { acknowledged: undefined, ignoreWatch: false };
   }
-  if (input.queue[0]?.text === input.nextServerText) {
-    const remaining = input.queue.slice(1);
-    return { queue: remaining, ignoreWatch: remaining.length > 0 };
+  if (watchedRevision < acknowledged.revision) {
+    return { acknowledged, ignoreWatch: true };
   }
-  // Watch jumped to a value not at the head of our queue (e.g. a later external write
-  // superseded our unconfirmed saves); drop stale acknowledgements and reconcile normally.
-  return { queue: [], ignoreWatch: false };
+  return { acknowledged: undefined, ignoreWatch: false };
 }
 
 /**
@@ -613,13 +591,14 @@ interface LimitFieldController {
     submittedSeq: number | undefined,
     canonicalText: string | undefined,
     submittedValue: number | null | undefined,
-    ok: boolean,
+    committedRevision: number | undefined,
   ) => void;
   readonly reset: () => void;
 }
 
 function useLimitField(
   serverValue: number | null,
+  watchedRevision: number,
   pending: boolean,
   onClearError: () => void,
 ): LimitFieldController {
@@ -628,9 +607,11 @@ function useLimitField(
   const [acknowledged, setAcknowledged] = useState<AcknowledgedLimit | undefined>(undefined);
   const textRef = useRef<string>(text);
   const serverTextRef = useRef<string>(serverText);
+  const revisionRef = useRef<number>(watchedRevision);
   const pendingRef = useRef<boolean>(pending);
   textRef.current = text;
   serverTextRef.current = serverText;
+  revisionRef.current = watchedRevision;
   pendingRef.current = pending;
 
   const seqRef = useRef<{
@@ -638,23 +619,20 @@ function useLimitField(
     synced: number;
     submitted: number | undefined;
     submittedText: string | undefined;
-    ackQueue: readonly AcknowledgedLimit[];
+    acknowledged: AcknowledgedLimit | undefined;
   }>({
     edit: 0,
     synced: 0,
     submitted: undefined,
     submittedText: undefined,
-    ackQueue: [],
+    acknowledged: undefined,
   });
 
   useEffect(() => {
     const state = seqRef.current;
-    const advanced = advanceAckQueueOnWatch({
-      queue: state.ackQueue,
-      nextServerText: serverText,
-    });
-    state.ackQueue = advanced.queue;
-    setAcknowledged(advanced.queue.at(-1));
+    const advanced = advanceAcknowledgedOnWatch(state.acknowledged, watchedRevision);
+    state.acknowledged = advanced.acknowledged;
+    setAcknowledged(advanced.acknowledged);
     if (advanced.ignoreWatch) {
       return;
     }
@@ -676,7 +654,7 @@ function useLimitField(
       textRef.current = serverText;
       setText(serverText);
     }
-  }, [serverText]);
+  }, [serverText, watchedRevision]);
 
   const baselineText = acknowledged?.text ?? serverText;
   const baselineValue = acknowledged !== undefined ? acknowledged.value : serverValue;
@@ -694,7 +672,7 @@ function useLimitField(
         pending,
         nextValue: value,
         serverText,
-        acknowledgedText: seqRef.current.ackQueue.at(-1)?.text,
+        acknowledgedText: seqRef.current.acknowledged?.text,
       });
       textRef.current = value;
       onClearError();
@@ -710,25 +688,25 @@ function useLimitField(
       submittedSeq: number | undefined,
       canonicalText: string | undefined,
       submittedValue: number | null | undefined,
-      ok: boolean,
+      committedRevision: number | undefined,
     ) => {
       const state = seqRef.current;
       const latestServer = serverTextRef.current;
+      const ok = committedRevision !== undefined;
       const hasSubmitted = ok && submittedSeq !== undefined && canonicalText !== undefined;
       if (hasSubmitted && submittedValue !== undefined) {
-        state.ackQueue = advanceAckQueueOnSettle({
-          queue: state.ackQueue,
-          canonicalText,
-          value: submittedValue,
-          latestServerText: latestServer,
-        });
-        setAcknowledged(state.ackQueue.at(-1));
+        const nextAck =
+          revisionRef.current < committedRevision
+            ? { text: canonicalText, value: submittedValue, revision: committedRevision }
+            : undefined;
+        state.acknowledged = nextAck;
+        setAcknowledged(nextAck);
       }
-      if (!hasSubmitted || state.ackQueue.length === 0) {
+      if (!hasSubmitted || state.acknowledged === undefined) {
         state.submitted = undefined;
         state.submittedText = undefined;
       }
-      const effectiveBaseline = state.ackQueue.at(-1)?.text ?? latestServer;
+      const effectiveBaseline = state.acknowledged?.text ?? latestServer;
       const settledTarget = hasSubmitted ? canonicalText : effectiveBaseline;
       const settledSynced = nextSyncedSeqOnSettle({
         editSeq: state.edit,
@@ -745,7 +723,7 @@ function useLimitField(
       }
     },
     reset: () => {
-      const target = seqRef.current.ackQueue.at(-1)?.text ?? serverTextRef.current;
+      const target = seqRef.current.acknowledged?.text ?? serverTextRef.current;
       seqRef.current.synced = seqRef.current.edit;
       seqRef.current.submitted = undefined;
       seqRef.current.submittedText = undefined;
@@ -773,8 +751,19 @@ export function McpAdapterSettings({
   const serverEntries = Object.entries(servers).sort(([a], [b]) => a.localeCompare(b));
 
   const clearLimitsError = (): void => setLimitsError(undefined);
-  const idleField = useLimitField(values.idleTimeout, action.pending, clearLimitsError);
-  const requestField = useLimitField(values.requestTimeoutMs, action.pending, clearLimitsError);
+  const watchedRevision = held.data.revision;
+  const idleField = useLimitField(
+    values.idleTimeout,
+    watchedRevision,
+    action.pending,
+    clearLimitsError,
+  );
+  const requestField = useLimitField(
+    values.requestTimeoutMs,
+    watchedRevision,
+    action.pending,
+    clearLimitsError,
+  );
 
   const handleSaveLimits = (): void => {
     if (edit === undefined || action.pending) {
@@ -819,18 +808,18 @@ export function McpAdapterSettings({
     void action
       .run((ctx) => edit.configure(patch, ctx))
       .then((result) => {
-        const ok = result.kind === "done";
+        const committedRevision = result.kind === "done" ? result.value.revision : undefined;
         idleField.finishSubmitted(
           idleSubmittedSeq,
           submittedIdleText,
           idleChanged ? parsedIdle.value : undefined,
-          ok,
+          committedRevision,
         );
         requestField.finishSubmitted(
           requestSubmittedSeq,
           submittedRequestText,
           requestChanged ? parsedRequest.value : undefined,
-          ok,
+          committedRevision,
         );
       })
       .catch((error: unknown) => {
@@ -838,13 +827,13 @@ export function McpAdapterSettings({
           idleSubmittedSeq,
           submittedIdleText,
           idleChanged ? parsedIdle.value : undefined,
-          false,
+          undefined,
         );
         requestField.finishSubmitted(
           requestSubmittedSeq,
           submittedRequestText,
           requestChanged ? parsedRequest.value : undefined,
-          false,
+          undefined,
         );
         reportError("MCP adapter settings", error);
       });

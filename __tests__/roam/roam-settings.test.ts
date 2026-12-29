@@ -44,8 +44,7 @@ import {
 } from "../../roam/settings-contract.ts";
 import { buildServerUpsertInput, initialServerDraft } from "../../roam/settings-server-draft.ts";
 import {
-  advanceAckQueueOnSettle,
-  advanceAckQueueOnWatch,
+  advanceAcknowledgedOnWatch,
   buildLimitsPatch,
   nextSyncedSeqOnEdit,
   nextSyncedSeqOnSettle,
@@ -216,7 +215,7 @@ describe("Roam native MCP adapter settings", () => {
       async (ctx) => {
         const edit = withTicks(await ctx.get(McpAdapterSettingsKind.contract, seeded), "edit");
         assert(edit !== undefined);
-        await edit.configure(patch, ctx);
+        return edit.configure(patch, ctx);
       },
       context,
       { principal: adminPrincipal },
@@ -268,6 +267,7 @@ describe("Roam native MCP adapter settings", () => {
           },
           servers: read.servers.value,
           secretsRevision: read.secretsRevision.value,
+          revision: read.revision.value,
         };
       },
       context,
@@ -352,8 +352,11 @@ describe("Roam native MCP adapter settings", () => {
       idleTimeout: 5,
       requestTimeoutMs: 15000,
     };
-    await configureAsAdmin(allConfigured);
-    expect((await readPublicState()).values).toEqual(allConfigured);
+    const configuredResult = await configureAsAdmin(allConfigured);
+    const afterConfigure = await readPublicState();
+    expect(afterConfigure.values).toEqual(allConfigured);
+    expect(configuredResult.revision).toBeGreaterThan(initial.revision);
+    expect(afterConfigure.revision).toBe(configuredResult.revision);
 
     // Policy file (pi.json) value + lock withholds edit tick and rejects locked writes.
     const policyPath = join(server.dataDir, "pi.json");
@@ -847,6 +850,7 @@ describe("Roam native MCP adapter settings", () => {
             },
           },
           secretsRevision: "rev-live",
+          revision: 1,
         },
         {
           "settings-srv": {
@@ -900,6 +904,7 @@ describe("Roam native MCP adapter settings", () => {
           values: { ...DEFAULT_SETTINGS_VALUES, includeNativePi: true, disableProxyTool: null },
           servers: {},
           secretsRevision: "rev-2",
+          revision: 2,
         });
         await adapter.reconcile();
         expect(
@@ -941,6 +946,7 @@ describe("Roam native MCP adapter settings", () => {
         values: { ...DEFAULT_SETTINGS_VALUES, disableProxyTool: null },
         servers: {},
         secretsRevision: "rev-unset",
+        revision: 1,
       });
 
       const env = new NodeExecutionEnv({ cwd: projectDir });
@@ -961,6 +967,7 @@ describe("Roam native MCP adapter settings", () => {
           values: { ...DEFAULT_SETTINGS_VALUES, disableProxyTool: false },
           servers: {},
           secretsRevision: "rev-enabled",
+          revision: 2,
         });
         await adapter.reconcile();
         expect((adapter.extension.tools ?? []).map((tool) => tool.name)).toContain("mcp");
@@ -1267,57 +1274,33 @@ describe("Roam native MCP adapter settings", () => {
       }),
     ).toBe(true);
 
-    // Rapid 10 -> 15 -> 10 settle-before-watch race:
-    // Save #1 ("15") settles before watch updates from "10", then Save #2 ("10") also settles
-    // before watch delivers "15". Delayed watch "15" is ignored and "10" catches up cleanly!
-    const afterSave15 = advanceAckQueueOnSettle({
-      queue: [],
-      canonicalText: "15",
-      value: 15,
-      latestServerText: "10",
-    });
-    expect(afterSave15).toEqual([{ text: "15", value: 15 }]);
-
-    const afterSave10 = advanceAckQueueOnSettle({
-      queue: afterSave15,
-      canonicalText: "10",
-      value: 10,
-      latestServerText: "10",
-    });
-    expect(afterSave10).toEqual([
-      { text: "15", value: 15 },
-      { text: "10", value: 10 },
-    ]);
-    expect(afterSave10.at(-1)).toEqual({ text: "10", value: 10 });
-
-    const onDelayed15 = advanceAckQueueOnWatch({
-      queue: afterSave10,
-      nextServerText: "15",
-    });
-    expect(onDelayed15).toEqual({
-      queue: [{ text: "10", value: 10 }],
+    // Monotonic integer revision handles coalesced watch (rev 1 -> rev 3) AND external rev 4:
+    // Start at rev 1 ("10"), save "15" -> rev 2, save "10" -> rev 3 (replaces prior ack).
+    const ackRev3 = { text: "10", value: 10, revision: 3 };
+    // Stale rev 2 ("15") is ignored because 2 < 3.
+    expect(advanceAcknowledgedOnWatch(ackRev3, 2)).toEqual({
+      acknowledged: ackRev3,
       ignoreWatch: true,
     });
-
-    const onFinal10 = advanceAckQueueOnWatch({
-      queue: onDelayed15.queue,
-      nextServerText: "10",
-    });
-    expect(onFinal10).toEqual({
-      queue: [],
+    // Coalesced watch jumps straight from rev 1 -> rev 3 ("10"): clears ack and reconciles.
+    expect(advanceAcknowledgedOnWatch(ackRev3, 3)).toEqual({
+      acknowledged: undefined,
       ignoreWatch: false,
     });
-
-    // External value jumping past our queue clears stale acknowledgements and reconciles.
+    // Later external tab saves "15" at rev 4: no stale ack remains, so "15" syncs cleanly!
+    expect(advanceAcknowledgedOnWatch(undefined, 4)).toEqual({
+      acknowledged: undefined,
+      ignoreWatch: false,
+    });
     expect(
-      advanceAckQueueOnWatch({
-        queue: afterSave10,
-        nextServerText: "25",
+      shouldSyncLimitFromServer({
+        editSeq: 2,
+        syncedSeq: 2,
+        submittedSeq: undefined,
+        submittedText: undefined,
+        nextServerText: "15",
       }),
-    ).toEqual({
-      queue: [],
-      ignoreWatch: false,
-    });
+    ).toBe(true);
   });
 
   it("preserves per-server timeouts and validates RFC 7230 header names in editor drafts", () => {
