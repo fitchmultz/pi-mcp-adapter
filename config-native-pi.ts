@@ -253,19 +253,22 @@ function mapStdioEntry(
   raw: Record<string, unknown>,
   ctx: NativeEntryContext,
   projectCwd: string,
+  expandLocalPaths: boolean,
 ): ServerEntry | null {
   if (!validateStdioFields(raw, ctx) || typeof raw.command !== "string") {
     return null;
   }
-  const entry: ServerEntry = { command: expandHomePath(raw.command) };
+  const entry: ServerEntry = {
+    command: expandLocalPaths ? expandHomePath(raw.command) : raw.command,
+  };
   if (isStringArray(raw.args)) {
-    entry.args = raw.args.map(expandHomePath);
+    entry.args = expandLocalPaths ? raw.args.map(expandHomePath) : [...raw.args];
   }
   if (isStringRecord(raw.env)) {
     entry.env = { ...raw.env };
   }
   if (typeof raw.cwd === "string") {
-    entry.cwd = resolveNativeCwd(raw.cwd, projectCwd);
+    entry.cwd = expandLocalPaths ? resolveNativeCwd(raw.cwd, projectCwd) : raw.cwd;
   }
   return entry;
 }
@@ -274,6 +277,7 @@ function mapTransportEntry(
   raw: Record<string, unknown>,
   ctx: NativeEntryContext,
   cwd: string,
+  expandLocalPaths: boolean,
 ): ServerEntry | null {
   const { type, url, command } = raw;
   if (
@@ -283,7 +287,7 @@ function mapTransportEntry(
     return mapHttpEntry(raw, ctx);
   }
   if (typeof command === "string" && (type === undefined || type === "stdio")) {
-    return mapStdioEntry(raw, ctx, cwd);
+    return mapStdioEntry(raw, ctx, cwd, expandLocalPaths);
   }
   return warnNativeEntry(ctx, 'needs either "command" (stdio) or "url" (streamable HTTP)');
 }
@@ -333,6 +337,7 @@ function mapDefinitionEntry(
   raw: Record<string, unknown>,
   ctx: NativeEntryContext,
   cwd: string,
+  expandLocalPaths: boolean,
 ): { readonly entry: ServerEntry; readonly policy: NativeServerPolicy } | null {
   if (!validateDefinitionTypeAndAuth(raw, ctx)) {
     return null;
@@ -341,7 +346,7 @@ function mapDefinitionEntry(
   if (!base) {
     return null;
   }
-  const transport = mapTransportEntry(raw, ctx, cwd);
+  const transport = mapTransportEntry(raw, ctx, cwd, expandLocalPaths);
   if (!transport) {
     return null;
   }
@@ -367,6 +372,7 @@ interface MapEntryOptions {
   readonly cwd: string;
   readonly allowOverrides: boolean;
   readonly adapterConfigHint: string;
+  readonly expandLocalPaths?: boolean;
   readonly existingServers?: Readonly<Record<string, ServerEntry>> | undefined;
   readonly nativePolicies?: ReadonlyMap<string, NativeServerPolicy> | undefined;
 }
@@ -392,16 +398,15 @@ function mapNativeServerEntry(
     }
     return mapOverrideEntry(raw, ctx, options);
   }
-  const mapped = mapDefinitionEntry(raw, ctx, options.cwd);
+  const mapped = mapDefinitionEntry(raw, ctx, options.cwd, options.expandLocalPaths !== false);
   return mapped === null
     ? null
     : { entry: mapped.entry, replacesExisting: true, policy: mapped.policy };
 }
 
-function parseNativeConfigFile(filePath: string): Record<string, unknown> | null {
+function parseNativeConfigText(rawText: string, filePath: string): Record<string, unknown> | null {
   let raw: unknown;
   try {
-    const rawText = readFileSync(filePath, "utf-8");
     const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
     raw = JSON.parse(stripJsonComments(text, { trailingCommas: true }));
   } catch (error) {
@@ -413,6 +418,17 @@ function parseNativeConfigFile(filePath: string): Record<string, unknown> | null
     return null;
   }
   return raw;
+}
+
+function parseNativeConfigFile(filePath: string): Record<string, unknown> | null {
+  let rawText: string;
+  try {
+    rawText = readFileSync(filePath, "utf-8");
+  } catch (error) {
+    writeTerminalWarn(`Failed to load native Pi MCP config from ${filePath}:`, error);
+    return null;
+  }
+  return parseNativeConfigText(rawText, filePath);
 }
 
 function collectNativeServerEntries(
@@ -443,17 +459,11 @@ function collectNativeServerEntries(
   };
 }
 
-function readNativePiConfigFile(
+function mapParsedNativePiConfig(
+  raw: Record<string, unknown>,
   filePath: string,
   options: MapEntryOptions,
 ): LoadedNativePiConfig | null {
-  if (!configPathExists(filePath)) {
-    return null;
-  }
-  const raw = parseNativeConfigFile(filePath);
-  if (!raw) {
-    return null;
-  }
   const adapterTopKeys = findAdapterOnlyTopLevelKeys(raw);
   if (adapterTopKeys.length > 0) {
     writeTerminalWarn(
@@ -471,6 +481,44 @@ function readNativePiConfigFile(
     return null;
   }
   return collectNativeServerEntries(raw.mcpServers, filePath, options);
+}
+
+function readNativePiConfigFile(
+  filePath: string,
+  options: MapEntryOptions,
+): LoadedNativePiConfig | null {
+  if (!configPathExists(filePath)) {
+    return null;
+  }
+  const raw = parseNativeConfigFile(filePath);
+  if (!raw) {
+    return null;
+  }
+  return mapParsedNativePiConfig(raw, filePath, options);
+}
+
+/**
+ * Parse and translate native Pi global `<agentDir>/mcp.json` text (including remote files).
+ * Unsupported or invalid entries warn and are skipped individually so sibling servers remain usable.
+ */
+export function parseNativePiGlobalConfigText(
+  rawText: string,
+  filePath: string,
+  cwd: string,
+  options?: { readonly expandLocalPaths?: boolean },
+): LoadedNativePiConfig | null {
+  const raw = parseNativeConfigText(rawText, filePath);
+  if (!raw) {
+    return null;
+  }
+  return mapParsedNativePiConfig(raw, filePath, {
+    cwd,
+    allowOverrides: false,
+    adapterConfigHint: "<agentDir>/fitch-mcp-adapter/mcp.json",
+    ...(options?.expandLocalPaths !== undefined
+      ? { expandLocalPaths: options.expandLocalPaths }
+      : {}),
+  });
 }
 
 /**

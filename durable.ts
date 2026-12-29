@@ -502,6 +502,8 @@ async function loadRemote(input: {
     rawLayers: rawRemoteGlobals,
     machineLayer,
     cwd,
+    env,
+    context,
     getMerged: () => merged,
     setMerged: (next) => {
       merged = next;
@@ -534,7 +536,6 @@ async function loadRemote(input: {
         overridePath: options.configPath,
         cwd,
         loadOptions: buildLocalLoadOptions(false, includeNativePi, overlay),
-        includeHostDiscovery: false,
       }).config,
     merged,
     remoteSources,

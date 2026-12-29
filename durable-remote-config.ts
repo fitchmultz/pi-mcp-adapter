@@ -5,6 +5,7 @@ import type { ConfigSourceSpec } from "./config-contracts.ts";
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
 import { type ImportedConfig, parseImportedConfig, parseJsonConfig } from "./config-imports.ts";
 import { expandImports, hasConfiguredTransport, mergeConfigs } from "./config-merge.ts";
+import { parseNativePiGlobalConfigText } from "./config-native-pi.ts";
 import { mergeOpenCodeConfigs } from "./config-opencode.ts";
 import { importPaths } from "./config-paths.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
@@ -132,6 +133,8 @@ export async function applyRemoteGlobalLayers(input: {
   readonly rawLayers: readonly RawRemoteGlobalLayer[];
   readonly machineLayer: { readonly filePath: string; readonly config: McpConfig } | undefined;
   readonly cwd: string;
+  readonly env: DurableExecutionEnv;
+  readonly context: DurableContext;
   readonly getMerged: () => McpConfig;
   readonly setMerged: (config: McpConfig) => void;
   readonly provenance: Map<string, string>;
@@ -156,11 +159,17 @@ export async function applyRemoteGlobalLayers(input: {
   }
   const mergedConfigs: McpConfig[] = [];
   for (const raw of input.rawLayers) {
-    const parsed = parseConfigTextStrict(
-      raw.text,
-      raw.filePath,
-      raw.spec.nativePi === true ? input.getMerged().mcpServers : undefined,
-    );
+    const parsed =
+      raw.spec.nativePi === true
+        ? await resolveRemoteNativePaths(
+            parseNativePiGlobalConfigText(raw.text, raw.filePath, input.cwd, {
+              expandLocalPaths: false,
+            })?.config ?? { mcpServers: {} },
+            input.env,
+            input.cwd,
+            input.context,
+          )
+        : parseConfigTextStrict(raw.text, raw.filePath, undefined);
     const config =
       raw.spec.expandImports === true
         ? await expandRemoteImports(parsed, input.cwd, input.readFile)
@@ -554,6 +563,62 @@ function isRemoteHomePath(value: string): boolean {
 // DurableExecutionEnv has no target platform field, so recognize both path flavors.
 function isRemoteAbsolutePath(value: string): boolean {
   return posix.isAbsolute(value) || win32.isAbsolute(value);
+}
+
+async function expandRemoteHomeArg(
+  env: DurableExecutionEnv,
+  value: string,
+  context: DurableContext,
+): Promise<string> {
+  if (!isRemoteHomePath(value)) {
+    return value;
+  }
+  const homePath = value.startsWith("~\\") ? `~/${value.slice(2)}` : value;
+  return resolveRemotePath(env, homePath, context);
+}
+
+async function resolveRemoteNativePaths(
+  config: McpConfig,
+  env: DurableExecutionEnv,
+  projectRoot: string,
+  context: DurableContext,
+): Promise<McpConfig> {
+  let changed = false;
+  const mcpServers: Record<string, ServerEntry> = {};
+  for (const [name, entry] of Object.entries(config.mcpServers)) {
+    let next = entry;
+    if (typeof next.command === "string") {
+      const command = await expandRemoteHomeArg(env, next.command, context);
+      if (command !== next.command) {
+        next = { ...next, command };
+        changed = true;
+      }
+    }
+    if (Array.isArray(next.args)) {
+      let argsChanged = false;
+      const args: string[] = [];
+      for (const arg of next.args) {
+        const resolved = await expandRemoteHomeArg(env, arg, context);
+        if (resolved !== arg) {
+          argsChanged = true;
+        }
+        args.push(resolved);
+      }
+      if (argsChanged) {
+        next = { ...next, args };
+        changed = true;
+      }
+    }
+    if (typeof next.cwd === "string" && next.cwd !== "") {
+      const cwd = await resolveRemoteProjectCwd(env, next.cwd, projectRoot, context);
+      if (cwd !== next.cwd) {
+        next = { ...next, cwd };
+        changed = true;
+      }
+    }
+    mcpServers[name] = next;
+  }
+  return changed ? { ...config, mcpServers } : config;
 }
 
 /** Match local project cwd resolution using target-side path primitives. */
