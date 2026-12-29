@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.39 - 2026-12-29
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- feat(roam): add native Global Settings screen and Pi Secrets vault storage (#398) ([815dc3c](https://github.com/fitchmultz/pi-mcp-adapter/commit/815dc3c38784650bed6887e0712f0890cae50da7))
+
+### What's Changed
+
+- feat(roam): add native Global Settings screen and Pi Secrets vault storage by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/398
+- fix: keychain guidance, cancelled reconciles, stdio callback gate, and freeze docs by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/399
+- fix(ci,roam): diff PR merge base via HEAD^1 and await settled worker status by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/400
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.38...v9.0.39
+
 ## 9.0.38 - 2026-12-29
 
 <!-- npm-release:unreleased:start -->
