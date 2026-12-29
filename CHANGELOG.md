@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.38 - 2026-12-29
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- chore: allow Node 24 installs without support guarantee (#397) ([a63b32e](https://github.com/fitchmultz/pi-mcp-adapter/commit/a63b32ec95d104771111cc7f9002ed09489c8c55))
+
+### What's Changed
+
+- chore: allow Node 24 installs without support guarantee by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/397
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.37...v9.0.38
+
 ## 9.0.37 - 2026-12-28
 
 <!-- npm-release:unreleased:start -->
