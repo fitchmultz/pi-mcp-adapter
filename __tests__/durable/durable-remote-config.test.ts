@@ -1235,8 +1235,9 @@ describe("remote durable configuration isolation and diagnostics", () => {
     );
   });
 
-  it("does not clear worker-supplied replacement tracking on an earlier settings-only remote global layer", async () => {
+  it("strips worker fallback fields while preserving earlier remote global settings on later transport replacement", async () => {
     const { home } = await createIsolatedHome();
+    const agentsPath = "/home/remote/.agents/mcp.json";
     const nativePiPath = "/home/remote/.pi/agent/mcp.json";
     await mkdir(join(home, ".config", "mcp"), { recursive: true });
     await writeFile(
@@ -1254,6 +1255,14 @@ describe("remote durable configuration isolation and diagnostics", () => {
     );
 
     const files = new Map<string, string>([
+      [
+        agentsPath,
+        JSON.stringify({
+          mcpServers: {
+            atlas: { directTools: true },
+          },
+        }),
+      ],
       [
         nativePiPath,
         JSON.stringify({
@@ -1288,8 +1297,11 @@ describe("remote durable configuration isolation and diagnostics", () => {
     expect(seen.get("atlas")).toMatchObject({
       url: "https://atlas.internal/mcp",
       lifecycle: "lazy",
+      directTools: true,
+      toolExposure: { "*": "direct" },
     });
     expect(seen.get("atlas")?.command).toBeUndefined();
+    expect(seen.get("atlas")?.args).toBeUndefined();
     expect(seen.get("atlas")?.protocolVersion).toBeUndefined();
   });
 });
