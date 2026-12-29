@@ -1,10 +1,13 @@
 import { posix, win32 } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { throwIfAborted } from "./abort.ts";
+import type { ConfigSourceSpec } from "./config-contracts.ts";
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
 import { type ImportedConfig, parseImportedConfig, parseJsonConfig } from "./config-imports.ts";
-import { expandImports, mergeConfigs } from "./config-merge.ts";
+import { expandImports, hasConfiguredTransport, mergeConfigs } from "./config-merge.ts";
 import { mergeOpenCodeConfigs } from "./config-opencode.ts";
 import { importPaths } from "./config-paths.ts";
+import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import type { ImportKind, McpConfig, NativeToolExposure, ServerEntry } from "./config-types.ts";
 import { configuredTransportFields, isConfigObject } from "./config-validation.ts";
 import type {
@@ -28,6 +31,152 @@ export interface RemoteServerSourceLayer {
   readonly definition: ServerEntry;
   /** The layer was applied before worker-local configuration and may be overridden by it. */
   readonly beforeWorkerLocal?: boolean;
+}
+
+export interface RemoteGlobalSourceSpec {
+  readonly id: ConfigSourceSpec["id"];
+  readonly path: string;
+  readonly requiresNativePi?: boolean;
+  readonly nativePi?: boolean;
+  readonly expandImports?: boolean;
+}
+
+export const REMOTE_GLOBAL_SOURCES: readonly RemoteGlobalSourceSpec[] = [
+  { id: "shared-global", path: "~/.config/mcp/mcp.json", expandImports: true },
+  { id: "agents-global", path: "~/.agents/mcp.json", expandImports: true },
+  { id: "agents-nested-global", path: "~/.agents/mcp/mcp.json", expandImports: true },
+  {
+    id: "native-pi-global",
+    path: "~/.pi/agent/mcp.json",
+    requiresNativePi: true,
+    nativePi: true,
+  },
+  { id: "pi-global", path: "~/.pi/agent/fitch-mcp-adapter/mcp.json", expandImports: true },
+];
+
+export interface RawRemoteGlobalLayer {
+  readonly spec: RemoteGlobalSourceSpec;
+  readonly filePath: string;
+  readonly text: string;
+}
+
+export async function readRemoteGlobalLayers(input: {
+  readonly includeNativePi: boolean;
+  readonly readFile: (path: string) => Promise<{ filePath: string; text: string | undefined }>;
+}): Promise<RawRemoteGlobalLayer[]> {
+  const layers: RawRemoteGlobalLayer[] = [];
+  for (const spec of REMOTE_GLOBAL_SOURCES) {
+    if (spec.requiresNativePi === true && !input.includeNativePi) {
+      continue;
+    }
+    const { filePath, text } = await input.readFile(spec.path);
+    if (text !== undefined) {
+      layers.push({ spec, filePath, text });
+    }
+  }
+  return layers;
+}
+
+export function collectWorkerSuppliedServers(
+  existing: Readonly<Record<string, ServerEntry>>,
+  workerServers: Readonly<Record<string, ServerEntry>>,
+): Set<string> {
+  const supplied = new Set<string>();
+  for (const [name, definition] of Object.entries(workerServers)) {
+    if (!Object.hasOwn(existing, name) || hasConfiguredTransport(definition)) {
+      supplied.add(name);
+    }
+  }
+  return supplied;
+}
+
+function collectReplacedWorkerServers(
+  servers: Readonly<Record<string, ServerEntry>>,
+  workerSupplied: Set<string>,
+): Set<string> {
+  const replaced = new Set<string>();
+  for (const [name, definition] of Object.entries(servers)) {
+    if (workerSupplied.has(name) && hasConfiguredTransport(definition)) {
+      replaced.add(name);
+      workerSupplied.delete(name);
+    }
+  }
+  return replaced;
+}
+
+export async function applyRemoteGlobalLayers(input: {
+  readonly rawLayers: readonly RawRemoteGlobalLayer[];
+  readonly cwd: string;
+  readonly workerSupplied: Set<string>;
+  readonly getMergedServers: () => Readonly<Record<string, ServerEntry>>;
+  readonly readFile: (path: string) => Promise<{ filePath: string; text: string | undefined }>;
+  readonly mergeGlobalLayer: (
+    layer: {
+      readonly filePath: string;
+      readonly config: McpConfig;
+      readonly beforeWorkerLocal: boolean;
+    },
+    replaceServers?: ReadonlySet<string>,
+  ) => void;
+}): Promise<McpConfig[]> {
+  const mergedConfigs: McpConfig[] = [];
+  for (const raw of input.rawLayers) {
+    const parsed = parseConfigTextStrict(
+      raw.text,
+      raw.filePath,
+      raw.spec.nativePi === true ? input.getMergedServers() : undefined,
+    );
+    const config =
+      raw.spec.expandImports === true
+        ? await expandRemoteImports(parsed, input.cwd, input.readFile)
+        : parsed;
+    const replaceServers = collectReplacedWorkerServers(config.mcpServers, input.workerSupplied);
+    input.mergeGlobalLayer(
+      { filePath: raw.filePath, config, beforeWorkerLocal: false },
+      replaceServers.size > 0 ? replaceServers : undefined,
+    );
+    mergedConfigs.push(config);
+  }
+  return mergedConfigs;
+}
+
+export function reconcileSyncedRemoteGlobalLayers(input: {
+  readonly remoteGlobalLayers: readonly McpConfig[];
+  readonly loadWorkerGlobals: () => McpConfig;
+  readonly merged: McpConfig;
+  readonly remoteSources: Map<string, RemoteServerSourceLayer[]>;
+}): void {
+  const remoteGlobalDefs = new Map<string, Set<ServerEntry>>();
+  for (const layer of input.remoteGlobalLayers) {
+    for (const [name, definition] of Object.entries(layer.mcpServers)) {
+      let defs = remoteGlobalDefs.get(name);
+      if (!defs) {
+        defs = new Set();
+        remoteGlobalDefs.set(name, defs);
+      }
+      defs.add(definition);
+    }
+  }
+  if (remoteGlobalDefs.size === 0) {
+    return;
+  }
+  const workerGlobals = input.loadWorkerGlobals();
+  for (const [name, defs] of remoteGlobalDefs) {
+    const local = workerGlobals.mcpServers[name];
+    const final = input.merged.mcpServers[name];
+    const layers = input.remoteSources.get(name);
+    if (local && final && layers && isDeepStrictEqual(local, final)) {
+      input.merged.mcpServers[name] = setGlobalServerDefinition(
+        local,
+        isGlobalServerDefinition(final),
+      );
+      // Only synced remote global entries are worker-owned. Still check machine and project files.
+      input.remoteSources.set(
+        name,
+        layers.filter((layer) => !defs.has(layer.definition)),
+      );
+    }
+  }
 }
 
 export async function expandRemoteImports(

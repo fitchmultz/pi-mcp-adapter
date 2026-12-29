@@ -1,28 +1,29 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import type { Context, ContextKey } from "@earendil-works/chord/context";
 import {
   cloneMcpConfig,
-  getPiGlobalConfigPath,
   getServerProvenance,
   loadMcpConfig,
   loadMcpConfigWithBase,
 } from "./config.ts";
-import { expandImports, mergeConfigs, pruneOrphanOverrideEntries } from "./config-merge.ts";
+import { mergeConfigs, pruneOrphanOverrideEntries } from "./config-merge.ts";
 import { mergeConfigLayers } from "./config-snapshot.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
 import { isAbortError } from "./runtime-owner.ts";
 import { resolveServerUrl } from "./utils.ts";
 import {
+  applyRemoteGlobalLayers,
   assertNoRemoteDynamicSecrets,
-  expandRemoteImports,
+  collectWorkerSuppliedServers,
   isRemoteEnv,
   mergeRemoteProjectLayers,
   parseConfigTextStrict,
   readEnvFile,
+  readRemoteGlobalLayers,
+  reconcileSyncedRemoteGlobalLayers,
   resolveRemotePath,
   type RemoteServerSourceLayer,
 } from "./durable-remote-config.ts";
@@ -419,22 +420,21 @@ function loadLocal(
   });
 }
 
-function reconcileSyncedRemoteDefinitions(input: {
-  readonly adapterLayer: { readonly config: McpConfig };
-  readonly worker: ReturnType<typeof mergeConfigLayers>;
-  readonly cwd: string;
-  readonly useSyncedDefinitions: (adapter: McpConfig, workerGlobals: McpConfig) => void;
-}): void {
-  const path = getPiGlobalConfigPath();
-  const { config } = input.worker.cache.readValidated(path, `MCP config from ${path}`);
-  if (config) {
-    const expanded = expandImports(config, input.cwd, false, (kind) =>
-      input.worker.cache.readImport(kind),
-    );
-    input.useSyncedDefinitions(
-      input.adapterLayer.config,
-      mergeConfigs(input.worker.config, expanded),
-    );
+async function loadRemoteMachineLayer(
+  readFile: (path: string) => Promise<{ filePath: string; text: string | undefined }>,
+  mergeGlobalLayer: (layer: {
+    readonly filePath: string;
+    readonly config: McpConfig;
+    readonly beforeWorkerLocal: boolean;
+  }) => void,
+): Promise<void> {
+  const { filePath, text } = await readFile("~/.config/pi/mcp.json");
+  if (text !== undefined) {
+    mergeGlobalLayer({
+      filePath,
+      config: parseConfigTextStrict(text, filePath, {}),
+      beforeWorkerLocal: true,
+    });
   }
 }
 
@@ -461,20 +461,14 @@ async function loadRemote(input: {
     return { filePath, text };
   }
 
-  async function readGlobalLayer(path: string, kind: "machine" | "adapter") {
-    const { filePath, text } = await readFile(path);
-    if (text === undefined) {
-      return;
-    }
-    // Adapter pins can target imports that have not been expanded yet.
-    const config = parseConfigTextStrict(text, filePath, kind === "machine" ? {} : undefined);
-    return { filePath, config, beforeWorkerLocal: kind === "machine" };
-  }
-
-  function mergeGlobalLayer(layer: Awaited<ReturnType<typeof readGlobalLayer>>): void {
-    if (!layer) {
-      return;
-    }
+  function mergeGlobalLayer(
+    layer: {
+      readonly filePath: string;
+      readonly config: McpConfig;
+      readonly beforeWorkerLocal: boolean;
+    },
+    replaceServers?: ReadonlySet<string>,
+  ): void {
     const { config, filePath, beforeWorkerLocal } = layer;
     for (const [name, definition] of Object.entries(config.mcpServers)) {
       setGlobalServerDefinition(definition, true);
@@ -483,47 +477,40 @@ async function loadRemote(input: {
       list.push({ filePath, definition, beforeWorkerLocal });
       remoteSources.set(name, list);
     }
-    merged = mergeConfigs(merged, config);
-  }
-
-  function useSyncedDefinitions(adapter: McpConfig, workerGlobals: McpConfig): void {
-    for (const [name, definition] of Object.entries(adapter.mcpServers)) {
-      const local = workerGlobals.mcpServers[name];
-      const final = merged.mcpServers[name];
-      const layers = remoteSources.get(name);
-      if (local && final && layers && isDeepStrictEqual(local, final)) {
-        merged.mcpServers[name] = setGlobalServerDefinition(local, isGlobalServerDefinition(final));
-        // Only the synced adapter entry is worker-owned. Still check machine and project files.
-        remoteSources.set(
-          name,
-          layers.filter((layer) => layer.definition !== definition),
-        );
-      }
-    }
+    merged = mergeConfigs(merged, config, replaceServers ? { replaceServers } : undefined);
   }
 
   if (options.configPath === undefined && includeNativePi) {
-    mergeGlobalLayer(await readGlobalLayer("~/.config/pi/mcp.json", "machine"));
+    await loadRemoteMachineLayer(readFile, mergeGlobalLayer);
   }
   // Roam supplies a machine reader even for the worker's own NodeExecutionEnv.
-  const adapterLayer =
-    options.configPath === undefined && !["node:local", "local"].includes(env.id)
-      ? await readGlobalLayer("~/.pi/agent/fitch-mcp-adapter/mcp.json", "adapter")
-      : undefined;
+  const remoteMachine =
+    options.configPath === undefined && !["node:local", "local"].includes(env.id);
+  const rawRemoteGlobals = remoteMachine
+    ? await readRemoteGlobalLayers({ includeNativePi, readFile })
+    : [];
+  const replacedWorkerSources = new Set(rawRemoteGlobals.map(({ spec }) => spec.id));
   const worker = mergeConfigLayers({
     overridePath: options.configPath,
     cwd,
     loadOptions: buildLocalLoadOptions(false, includeNativePi, overlay),
-    sourceFilter: (source) => !adapterLayer || source.id !== "pi-global",
+    sourceFilter: (source) => !replacedWorkerSources.has(source.id),
     collectProvenance: true,
   });
+  const workerSupplied = collectWorkerSuppliedServers(merged.mcpServers, worker.config.mcpServers);
   merged = mergeConfigs(merged, worker.config);
   for (const [name, entry] of worker.provenance) {
     provenance.set(name, resolve(cwd, entry.path));
   }
-  if (adapterLayer) {
-    adapterLayer.config = await expandRemoteImports(adapterLayer.config, cwd, readFile);
-    mergeGlobalLayer(adapterLayer);
+  const mergedRemoteGlobals = await applyRemoteGlobalLayers({
+    rawLayers: rawRemoteGlobals,
+    cwd,
+    workerSupplied,
+    getMergedServers: () => merged.mcpServers,
+    readFile,
+    mergeGlobalLayer,
+  });
+  if (mergedRemoteGlobals.length > 0) {
     merged = pruneOrphanOverrideEntries(merged);
   }
   if (trusted && options.configPath === undefined) {
@@ -539,9 +526,18 @@ async function loadRemote(input: {
     });
     merged = pruneOrphanOverrideEntries(merged);
   }
-  if (adapterLayer) {
-    reconcileSyncedRemoteDefinitions({ adapterLayer, worker, cwd, useSyncedDefinitions });
-  }
+  reconcileSyncedRemoteGlobalLayers({
+    remoteGlobalLayers: mergedRemoteGlobals,
+    loadWorkerGlobals: () =>
+      mergeConfigLayers({
+        overridePath: options.configPath,
+        cwd,
+        loadOptions: buildLocalLoadOptions(false, includeNativePi, overlay),
+        includeHostDiscovery: false,
+      }).config,
+    merged,
+    remoteSources,
+  });
   const overlaid = applyPreFilterOverlay({ config: merged, provenance }, overlay);
   const filtered = filterManagedConfig(overlaid, options.shouldManageServer, {
     envId: env.id,

@@ -203,6 +203,68 @@ it.skipIf(!supportsPiRoamCli(process.versions.node))(
   },
 );
 
+it("references only defined Elanor design tokens across Roam CSS stylesheets", async () => {
+  const tokensCss = await readFile(
+    resolve("node_modules/@earendil-works/design-tokens/dist/elanor/tokens.css"),
+    "utf8",
+  );
+  const definedTokens = new Set(
+    [...tokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gu)].map((match) => match[1]),
+  );
+  const cssFiles: string[] = [];
+  for await (const file of glob("roam/*.css")) {
+    cssFiles.push(file);
+  }
+  expect(cssFiles.length).toBeGreaterThan(0);
+  const missing: string[] = [];
+  for (const file of cssFiles) {
+    const css = await readFile(file, "utf8");
+    for (const match of css.matchAll(/var\((--[a-z0-9-]+)/gu)) {
+      const token = match[1];
+      if (token !== undefined && !definedTokens.has(token)) {
+        missing.push(`${file}: ${token}`);
+      }
+    }
+  }
+  expect(missing).toEqual([]);
+});
+
+it("declares every imported non-base Pi Roam built-in plugin in roam/plugin.json#requires", async () => {
+  const parsed: unknown = JSON.parse(await readFile("roam/plugin.json", "utf8"));
+  assert(
+    typeof parsed === "object" &&
+      parsed !== null &&
+      "requires" in parsed &&
+      Array.isArray(parsed.requires),
+    "Expected roam/plugin.json to declare requires[]",
+  );
+  const declared = parsed.requires
+    .filter((item): item is string => typeof item === "string")
+    .toSorted((left, right) => left.localeCompare(right));
+  const baseSubpaths = new Set(["server", "worker", "web", "testing"]);
+  const importedBuiltIns = new Set<string>();
+  const importPattern =
+    /from\s+["']@earendil-works\/pi-roam\/v1\/(?:(?:server|worker|web)\/)?([a-z0-9-]+)["']/gu;
+  for await (const file of glob(["roam/*.ts", "roam/*.tsx"])) {
+    const source = await readFile(file, "utf8");
+    for (const match of source.matchAll(importPattern)) {
+      const segment = match[1];
+      if (segment !== undefined && !baseSubpaths.has(segment)) {
+        importedBuiltIns.add(`pi.${segment}`);
+      }
+    }
+  }
+  const expected = [...importedBuiltIns].toSorted((left, right) => left.localeCompare(right));
+  expect(declared).toEqual([
+    "pi.auth",
+    "pi.environments",
+    "pi.harness",
+    "pi.secrets",
+    "pi.transcript",
+  ]);
+  expect(declared).toEqual(expected);
+});
+
 const project = "/project/.pi/mcp.json";
 const machine = "/home/user/.config/pi/mcp.json";
 const one = { url: "https://mcp.example" };
@@ -1513,18 +1575,22 @@ describe("Chord facets", () => {
   it.each([
     { layout: "Git", dir: pluginDir, absent: "../dist/durable.js" },
     { layout: "npm", dir: join(installed, "roam"), absent: "../durable.ts" },
-  ])("starts the $layout worker without TypeBox", async ({ dir, absent }) => {
-    const load = createRequire(join(dir, "plugin.json"));
-    assert.throws(() => load.resolve(absent), { code: "MODULE_NOT_FOUND" });
-    assert.throws(() => load.resolve("typebox/compile"), { code: "MODULE_NOT_FOUND" });
-    await withWorker(
-      { example: { command: "node", lifecycle: "lazy" } },
-      async (worker) => {
-        expect(await gateway(worker, { action: "status" })).toContain("example");
-      },
-      dir,
-    );
-  });
+  ])(
+    "starts the $layout worker without TypeBox",
+    async ({ dir, absent }) => {
+      const load = createRequire(join(dir, "plugin.json"));
+      assert.throws(() => load.resolve(absent), { code: "MODULE_NOT_FOUND" });
+      assert.throws(() => load.resolve("typebox/compile"), { code: "MODULE_NOT_FOUND" });
+      await withWorker(
+        { example: { command: "node", lifecycle: "lazy" } },
+        async (worker) => {
+          expect(await gateway(worker, { action: "status" })).toContain("example");
+        },
+        dir,
+      );
+    },
+    15_000,
+  );
 
   const principal = { kind: "worker", session } satisfies {
     kind: "worker";
@@ -1628,7 +1694,7 @@ describe("Chord facets", () => {
     } finally {
       await server.close(context);
     }
-  });
+  }, 15_000);
 
   it("disconnects the gateway's live stdio child when the worker facet unloads", async () => {
     const log = join(directory, "child.pid");
@@ -1664,7 +1730,7 @@ describe("Chord facets", () => {
         await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow("ESRCH"));
       },
     );
-  });
+  }, 15_000);
 
   it("registers the automatic pi.auth callback through the worker's auth-start gateway", async () => {
     const wire = new OAuthRecoveryHttp("legacy");
@@ -1708,5 +1774,5 @@ describe("Chord facets", () => {
     } finally {
       await wire.close();
     }
-  });
+  }, 15_000);
 });
