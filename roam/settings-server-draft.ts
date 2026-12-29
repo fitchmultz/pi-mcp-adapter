@@ -242,7 +242,11 @@ function buildBearerFields(draft: ServerDraft):
     }
   | { readonly ok: false; readonly errorKey: ValidationErrorKey } {
   if (draft.auth !== "bearer") {
-    return { ok: true, fields: {} };
+    return {
+      ok: true,
+      fields:
+        draft.hasStoredBearerToken && draft.clearBearerToken ? { clearBearerToken: true } : {},
+    };
   }
   const hasNewBearerToken = draft.bearerToken.trim() !== "";
   if (hasNewBearerToken) {

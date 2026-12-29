@@ -297,20 +297,30 @@ describe("Roam native MCP adapter settings UI", () => {
       });
       expect(requestInput.value).toBe("30000");
 
-      // Resolve idleTimeout save and push remote update changing requestTimeoutMs to 60000.
+      // Deliver remote update changing requestTimeoutMs to 60000 WHILE idleOnlySave is STILL in flight!
       await act(async () => {
-        idleOnlySave.resolve({ revision: 3 });
-        await Promise.resolve();
-      });
-      await act(async () => {
-        pushServerState?.({ idleTimeout: 15, requestTimeoutMs: 60000, revision: 3 });
+        pushServerState?.({ idleTimeout: 25, requestTimeoutMs: 60000, revision: 3 });
       });
 
-      // Unsubmitted requestTimeoutMs accepts the remote update "60000" (NOT frozen by idleTimeout's pending save!).
+      // Unsubmitted requestTimeoutMs updates immediately during the in-flight window (NOT frozen by idleTimeout's save!),
+      // while submitted idleTimeout keeps its in-flight value "15".
       await vi.waitFor(() => {
         expect(requestInput.value).toBe("60000");
       });
       expect(idleInput.value).toBe("15");
+
+      // Now resolve idleTimeout save and push its committed state.
+      await act(async () => {
+        idleOnlySave.resolve({ revision: 4 });
+        await Promise.resolve();
+      });
+      await act(async () => {
+        pushServerState?.({ idleTimeout: 15, requestTimeoutMs: 60000, revision: 4 });
+      });
+      await vi.waitFor(() => {
+        expect(idleInput.value).toBe("15");
+      });
+      expect(requestInput.value).toBe("60000");
       expect(errors).toEqual([]);
     } finally {
       await act(async () => {

@@ -768,9 +768,9 @@ describe("Roam native MCP adapter settings", () => {
     const draft = initialServerDraft("switch-auth", beforeSwitch, () => ++seed);
     expect(draft.auth).toBe("bearer");
 
-    // Hidden bearer draft/clear fields must NOT be submitted when auth is switched to Auto.
+    // Switching to Auto without clicking Remove preserves the stored token and ignores unsaved draft text.
     const switchedToAuto = buildServerUpsertInput(
-      { ...draft, auth: "auto", bearerToken: "unsaved-draft", clearBearerToken: true },
+      { ...draft, auth: "auto", bearerToken: "unsaved-draft", clearBearerToken: false },
       "switch-auth",
     );
     assert(switchedToAuto.ok);
@@ -804,6 +804,27 @@ describe("Roam native MCP adapter settings", () => {
     const bearerOverlay = settingsToOverlay(bearerAtomic.snapshot, bearerAtomic.secrets);
     expect(bearerOverlay.servers?.["switch-auth"]?.auth).toBe("bearer");
     expect(bearerOverlay.servers?.["switch-auth"]?.bearerToken).toBe("stored-bearer-token");
+
+    // Clicking Remove on a stored bearer token and saving under a non-bearer auth mode deletes the secret.
+    const afterBearer = (await readPublicState()).servers["switch-auth"];
+    assert(afterBearer !== undefined && afterBearer.kind === "http");
+    const clearUnderNone = buildServerUpsertInput(
+      {
+        ...initialServerDraft("switch-auth", afterBearer, () => ++seed),
+        auth: "none",
+        clearBearerToken: true,
+      },
+      "switch-auth",
+    );
+    assert(clearUnderNone.ok);
+    assert(clearUnderNone.input.server.kind === "http");
+    expect(clearUnderNone.input.server.auth).toBe(false);
+    expect(clearUnderNone.input.server.clearBearerToken).toBe(true);
+    await upsertAsAdmin(clearUnderNone.input);
+    const afterClear = (await readPublicState()).servers["switch-auth"];
+    assert(afterClear !== undefined && afterClear.kind === "http");
+    expect(afterClear.auth).toBe(false);
+    expect(afterClear.hasBearerToken).toBe(false);
 
     await removeAsAdmin("switch-auth");
   });

@@ -216,6 +216,60 @@ function ReadOnlyServerView({ server }: { readonly server: PublicMcpServer }): R
   );
 }
 
+function BearerTokenField({
+  draft,
+  hasStoredBearer,
+  disabled,
+  onChange,
+}: {
+  readonly draft: ServerDraft;
+  readonly hasStoredBearer: boolean;
+  readonly disabled: boolean;
+  readonly onChange: (patch: Partial<ServerDraft>) => void;
+}): ReactElement | null {
+  const { t } = useMessages(messages);
+  const toggleClear = (): void =>
+    onChange({ clearBearerToken: !draft.clearBearerToken, bearerToken: "" });
+  const toggleLabel = draft.clearBearerToken ? t("keepBearerToken") : t("removeEntry");
+
+  if (draft.auth === "bearer") {
+    const activeStored = hasStoredBearer && !draft.clearBearerToken;
+    return (
+      <InputRow
+        data={{ "data-mcp-server-bearer": "" }}
+        description={activeStored ? t("bearerTokenStored") : undefined}
+        end={
+          hasStoredBearer ? (
+            <Button disabled={disabled} hierarchy="tertiary" onClick={toggleClear} type="button">
+              {toggleLabel}
+            </Button>
+          ) : undefined
+        }
+        label={t("bearerToken")}
+        onChange={(bearerToken) => onChange({ bearerToken, clearBearerToken: false })}
+        placeholder={activeStored ? t("bearerTokenStoredPlaceholder") : t("bearerTokenPlaceholder")}
+        secret
+        value={draft.bearerToken}
+      />
+    );
+  }
+  if (!hasStoredBearer) {
+    return null;
+  }
+  return (
+    <ValueRow
+      control={
+        <Button disabled={disabled} hierarchy="tertiary" onClick={toggleClear} type="button">
+          {toggleLabel}
+        </Button>
+      }
+      data={{ "data-mcp-stored-bearer": "" }}
+      description={draft.clearBearerToken ? t("removeEntry") : t("bearerTokenStored")}
+      label={t("bearerToken")}
+    />
+  );
+}
+
 function HttpTransportFields({
   draft,
   existing,
@@ -271,37 +325,12 @@ function HttpTransportFields({
           presentation="dropdown"
           value={draft.auth}
         />
-        {draft.auth === "bearer" ? (
-          <InputRow
-            data={{ "data-mcp-server-bearer": "" }}
-            description={
-              hasStoredBearer && !draft.clearBearerToken ? t("bearerTokenStored") : undefined
-            }
-            end={
-              hasStoredBearer ? (
-                <Button
-                  disabled={disabled}
-                  hierarchy="tertiary"
-                  onClick={() =>
-                    onChange({ clearBearerToken: !draft.clearBearerToken, bearerToken: "" })
-                  }
-                  type="button"
-                >
-                  {draft.clearBearerToken ? t("keepBearerToken") : t("removeEntry")}
-                </Button>
-              ) : undefined
-            }
-            label={t("bearerToken")}
-            onChange={(bearerToken) => onChange({ bearerToken, clearBearerToken: false })}
-            placeholder={
-              hasStoredBearer && !draft.clearBearerToken
-                ? t("bearerTokenStoredPlaceholder")
-                : t("bearerTokenPlaceholder")
-            }
-            secret
-            value={draft.bearerToken}
-          />
-        ) : null}
+        <BearerTokenField
+          disabled={disabled}
+          draft={draft}
+          hasStoredBearer={hasStoredBearer}
+          onChange={onChange}
+        />
       </RowList>
       <RowHeading>{t("customHeaders")}</RowHeading>
       <RowNote>{t("customHeadersNote")}</RowNote>
