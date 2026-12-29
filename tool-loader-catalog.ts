@@ -50,6 +50,8 @@ export type LoaderDependencies = {
   syncWorkingDirectory?: McpAdapterHost["syncWorkingDirectory"] | undefined;
   /** Whether the current branch's recorded tool loadout ends with this tool removed. */
   removedOnBranch?: ((name: string) => boolean) | undefined;
+  /** All tool names removed at the end of the current branch's recorded tool loadout. */
+  removedToolsOnBranch?: (() => ReadonlySet<string>) | undefined;
   prepareSavedToolNames?: ((config: McpConfig) => void) | undefined;
   readonly savedToolNames?: ReadonlyMap<string, string | null> | undefined;
 };

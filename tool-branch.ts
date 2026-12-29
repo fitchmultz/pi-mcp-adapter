@@ -40,6 +40,25 @@ export function getDeferredEntry(
   return manager.getEntry(id, { images: "defer" });
 }
 
+/** Replays the branch's recorded tool loadout (Pi docs/session-format.md) in a single pass. */
+export function removedToolsOnBranch(manager: ExtensionContext["sessionManager"]): Set<string> {
+  const removed = new Set<string>();
+  for (const entry of getDeferredBranch(manager)) {
+    const changes = branchToolChanges(entry);
+    if (changes?.toolsRemoved !== undefined) {
+      for (const tool of changes.toolsRemoved) {
+        removed.add(tool.name);
+      }
+    }
+    if (changes?.toolsAdded !== undefined) {
+      for (const tool of changes.toolsAdded) {
+        removed.delete(tool.name);
+      }
+    }
+  }
+  return removed;
+}
+
 /** Replays the branch's recorded tool loadout (Pi docs/session-format.md) for one tool. */
 export function removedOnBranch(
   manager: ExtensionContext["sessionManager"],
@@ -63,11 +82,26 @@ export function isDeactivated(tool: ToolInfo): boolean {
   return Reflect.get(tool, "deactivated") === true;
 }
 
+function isToolRemovedOnBranch(
+  manager: ExtensionContext["sessionManager"] | undefined,
+  name: string,
+  removed?: ReadonlySet<string> | (() => ReadonlySet<string>),
+): boolean {
+  if (typeof removed === "function") {
+    return removed().has(name);
+  }
+  if (removed !== undefined) {
+    return removed.has(name);
+  }
+  return manager !== undefined && removedOnBranch(manager, name);
+}
+
 /** A deliberate deselection settles the decision; a missing discovery tool can register later. */
 export function activateDiscoveryTool(
   pi: ExtensionAPI,
   manager: ExtensionContext["sessionManager"] | undefined,
   name: "tool_search" | "codemode",
+  removed?: ReadonlySet<string> | (() => ReadonlySet<string>),
 ): boolean {
   const tool = pi.getAllTools().find((candidate) => candidate.name === name);
   if (tool?.reachesTools === undefined) {
@@ -77,7 +111,7 @@ export function activateDiscoveryTool(
   if (
     !active.includes(name) &&
     !isDeactivated(tool) &&
-    (manager === undefined || !removedOnBranch(manager, name))
+    !isToolRemovedOnBranch(manager, name, removed)
   ) {
     pi.setActiveTools([...active, name]);
   }

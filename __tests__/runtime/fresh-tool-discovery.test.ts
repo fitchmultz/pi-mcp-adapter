@@ -1943,3 +1943,107 @@ it("bounds stalled discovery, keeps stale results and refreshes on the same conn
   expect(state.manager.getConnection("demo")).toBe(connection);
   expect(connection.tools[0]?.name).toBe("later");
 });
+
+it("verifies cached OAuth catalog entries only once across startup and restart", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const oauthWire = await host.wire({ oauth: true });
+  const eagerWire = await host.wire();
+  const tokens = (
+    await authStore.getAuthEntry({ serverName: oauthWire.name, serverUrl: oauthWire.url })
+  )?.tokens;
+  assert.ok(tokens);
+  const authContextHash = catalogAuthHash(oauthWire.name, oauthWire.definition, tokens);
+  assert.ok(authContextHash !== undefined);
+  const config: McpConfig = {
+    mcpServers: {
+      [oauthWire.name]: oauthWire.definition,
+      [eagerWire.name]: { ...eagerWire.definition, lifecycle: "eager" },
+    },
+  };
+  saveMetadataCache({
+    version: 2,
+    servers: {
+      [oauthWire.name]: {
+        ...entry(oauthWire.definition, "cached_oauth", Date.now()),
+        authContextHash,
+        toolsCacheScope: "private",
+      },
+    },
+  });
+  const inspectSpy = vi.spyOn(authStore, "inspectAuthForUrl");
+  const runtime = new McpHostRuntime(host.api, { config });
+  runtime.install();
+  cleanups.push(async () => {
+    await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+  });
+
+  await host.runner.emit({ type: "session_start", reason: "startup" });
+  const firstState = await runtime.getToolState();
+  assert.ok(!("content" in firstState));
+  expect(firstState.toolMetadata.get(oauthWire.name)?.[2]?.originalName).toBe("cached_oauth");
+  expect(inspectSpy).toHaveBeenCalledTimes(1);
+
+  await host.runner.emit({ type: "session_start", reason: "reload" });
+  const restartedState = await runtime.getToolState();
+  assert.ok(!("content" in restartedState));
+  expect(restartedState.toolMetadata.get(oauthWire.name)?.[2]?.originalName).toBe("cached_oauth");
+  expect(inspectSpy).toHaveBeenCalledTimes(2);
+});
+
+it("verifies cached OAuth catalog entries only once across deferred startup and live activation", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const oauthWire = await host.wire({ oauth: true });
+  const tokens = (
+    await authStore.getAuthEntry({ serverName: oauthWire.name, serverUrl: oauthWire.url })
+  )?.tokens;
+  assert.ok(tokens);
+  const authContextHash = catalogAuthHash(oauthWire.name, oauthWire.definition, tokens);
+  assert.ok(authContextHash !== undefined);
+  saveMetadataCache({
+    version: 2,
+    servers: {
+      [oauthWire.name]: {
+        ...entry(oauthWire.definition, "deferred_oauth", Date.now()),
+        authContextHash,
+        toolsCacheScope: "private",
+      },
+    },
+  });
+  const inspectSpy = vi.spyOn(authStore, "inspectAuthForUrl");
+  const runtime = new McpHostRuntime(host.api, { config: oauthWire.config });
+  runtime.install();
+  cleanups.push(async () => {
+    await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+  });
+
+  await host.runner.emit({ type: "session_start", reason: "startup" });
+  expect(inspectSpy).toHaveBeenCalledTimes(1);
+  const state = await runtime.getToolState();
+  assert.ok(!("content" in state));
+  expect(state.toolMetadata.get(oauthWire.name)?.[2]?.originalName).toBe("deferred_oauth");
+  expect(inspectSpy).toHaveBeenCalledTimes(1);
+});
+
+it("still verifies an unverified catalogCache passed directly to initializeMcp", async () => {
+  const host = await createActivationFixture();
+  cleanups.push(() => host.dispose());
+  const oauthWire = await host.wire({ oauth: true });
+  const inspectSpy = vi.spyOn(authStore, "inspectAuthForUrl");
+  const state = await host.initialize({
+    config: oauthWire.config,
+    catalogCache: {
+      version: 2,
+      servers: {
+        [oauthWire.name]: {
+          ...entry(oauthWire.definition, "wrong_grant", Date.now()),
+          authContextHash: "mismatched-hash",
+          toolsCacheScope: "private",
+        },
+      },
+    },
+  });
+  expect(inspectSpy).toHaveBeenCalledTimes(1);
+  expect(state.toolMetadata.has(oauthWire.name)).toBe(false);
+});
