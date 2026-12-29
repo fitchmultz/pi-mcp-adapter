@@ -53,14 +53,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (process.env.FIXTURE_HOLD === "1") continue;
   }
-  if (request.method === "tools/list" && process.env.FIXTURE_LIST_ERROR) {
-    process.stdout.write(JSON.stringify({
-      jsonrpc: "2.0",
-      id: request.id,
-      error: { code: -32603, message: process.env.FIXTURE_LIST_ERROR },
-    }) + "\\n");
-    continue;
-  }
   const result = request.method === "initialize"
     ? { protocolVersion: "2025-11-25", capabilities: { tools: {} },
         serverInfo: { name: "auth-fixture", version: "1.0.0" } }
@@ -369,23 +361,6 @@ describe("mcp-remote OAuth during stdio connection", () => {
     await vi.waitFor(() => {
       expect(connection.getStderrTail?.()).toContain(prompt.trim());
     });
-  });
-
-  it("explains a callback-port collision reported by mcp-remote during tools/list", async () => {
-    const { manager, definition } = await setup();
-    const port = 8787;
-    await expect(
-      manager.connect(serverName, {
-        ...definition,
-        args: [...definition.args, String(port)],
-        env: {
-          ...definition.env,
-          FIXTURE_LIST_ERROR: `mcp-remote: Callback port ${port} is already in use`,
-        },
-      }),
-    ).rejects.toThrow(
-      `OAuth callback port ${port} is already in use. Finish the other sign-in or free the port, then reconnect.`,
-    );
   });
 
   it("leaves --silent in place when the adapter inherits stderr in debug mode", async () => {

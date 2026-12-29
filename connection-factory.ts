@@ -45,6 +45,7 @@ import {
   attachStdioDiagnostics,
   createStdioConnection,
   hasMcpRemoteAccessToken,
+  McpRemoteCallbackPortInUseError,
   parseStdioMcpRemote,
   StdioDiagnostics,
   type StdioMcpRemote,
@@ -56,7 +57,7 @@ import {
   supportsPriorDiscovery,
   toSdkPriorDiscovery,
 } from "./prior-discovery.ts";
-import { cleanupFailures } from "./connection-disposal.ts";
+import { cleanupFailures, containsCleanupFailure } from "./connection-disposal.ts";
 import { populateConnectionCatalogs } from "./connection-discovery.ts";
 
 import {
@@ -187,13 +188,10 @@ export class ConnectionFactory {
   }
 
   private async withStdioCallbackPortGate<T>(
-    port: number | undefined,
+    port: number,
     signal: AbortSignal | undefined,
-    run: (release?: () => void) => Promise<T>,
+    run: (release: () => void) => Promise<T>,
   ): Promise<T> {
-    if (port === undefined) {
-      return run();
-    }
     throwIfAborted(signal);
     const existing = stdioCallbackPortQueues.get(port);
     const waiters = existing ?? new Set<() => void>();
@@ -245,17 +243,37 @@ export class ConnectionFactory {
         releaseCallbackPort,
       });
     if (
-      mcpRemote?.port !== undefined &&
-      mcpRemote.tokenUrl !== undefined &&
-      (await hasMcpRemoteAccessToken(mcpRemote.tokenUrl, {
-        definition,
-        defaultCwd: this.defaultCwd,
-        signal,
-      }))
+      mcpRemote?.port === undefined ||
+      (mcpRemote.tokenUrl !== undefined &&
+        (await hasMcpRemoteAccessToken(mcpRemote.tokenUrl, {
+          definition,
+          defaultCwd: this.defaultCwd,
+          signal,
+        })))
     ) {
       return run();
     }
-    return this.withStdioCallbackPortGate(mcpRemote?.port, signal, run);
+    const { port } = mcpRemote;
+    const gate = { releasedForDiscovery: false };
+    try {
+      return await this.withStdioCallbackPortGate(port, signal, (release) =>
+        run(() => {
+          gate.releasedForDiscovery = true;
+          release();
+        }),
+      );
+    } catch (error) {
+      if (
+        !gate.releasedForDiscovery ||
+        !(error instanceof McpRemoteCallbackPortInUseError) ||
+        containsCleanupFailure(error)
+      ) {
+        throw error;
+      }
+      // Even a live proxy can leave the failed OAuth flow pending and suppress sign-in on replay.
+      // Setup closed the first attempt. Hold the gate through discovery on a fresh connection.
+      return this.withStdioCallbackPortGate(port, signal, () => run());
+    }
   }
 
   private async createConnection(options: ConnectionOptions): Promise<ServerConnection> {

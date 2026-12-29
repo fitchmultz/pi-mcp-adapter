@@ -354,6 +354,15 @@ const progressUrl = process.argv[5];
 const catalogUrl = process.argv[6];
 const rl = createInterface({ input: process.stdin });
 
+async function bindCallbackPort() {
+  const listener = createServer();
+  await new Promise((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen({ port, host: "127.0.0.1", exclusive: true }, resolve);
+  });
+  return listener;
+}
+
 rl.on("line", async (line) => {
   const msg = JSON.parse(line);
   if (!("id" in msg)) return;
@@ -361,11 +370,7 @@ rl.on("line", async (line) => {
     try {
       let callbackListener;
       if (!process.env.MCP_REMOTE_FIXTURE_ALREADY_AUTHENTICATED) {
-        callbackListener = createServer();
-        await new Promise((resolve, reject) => {
-          callbackListener.once("error", reject);
-          callbackListener.listen({ port, host: "127.0.0.1", exclusive: true }, resolve);
-        });
+        callbackListener = await bindCallbackPort();
       }
       if (progressUrl) {
         await (await fetch(progressUrl + ":start")).text();
@@ -393,7 +398,28 @@ rl.on("line", async (line) => {
     return;
   }
   if (msg.method === "tools/list") {
-    if (catalogUrl) await (await fetch(catalogUrl)).text();
+    if (catalogUrl) {
+      const response = await fetch(catalogUrl, { headers: { "x-fixture-pid": String(process.pid) } });
+      await response.text();
+      if (response.status === 401) {
+        try {
+          const callback = await bindCallbackPort();
+          await new Promise((resolve) => callback.close(resolve));
+        } catch (error) {
+          if (error.code !== "EADDRINUSE") throw error;
+          if (process.env.MCP_REMOTE_FIXTURE_EXIT_ON_COLLISION === "1") {
+            process.stderr.write(error.stack + "\\n", () => process.exit(1));
+          } else {
+            process.stdout.write(JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: { code: -32603, message: "mcp-remote: Callback port " + port + " is already in use" },
+            }) + "\\n");
+          }
+          return;
+        }
+      }
+    }
     process.stdout.write(JSON.stringify({
       jsonrpc: "2.0",
       id: msg.id,
@@ -404,6 +430,108 @@ rl.on("line", async (line) => {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
 });
 `;
+
+async function startLateOAuthDiscovery({ externalHolder = false, proxyExit = false } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "mcp-229-late-oauth-"));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const fixtureScript = join(root, "mcp-remote-fixture.mjs");
+  await writeFile(fixtureScript, MCP_REMOTE_CALLBACK_FIXTURE_SOURCE);
+  const portHolder = createServer();
+  const callbackPort = await listenLoopback(portHolder);
+  if (externalHolder) {
+    cleanups.push(() => closeHttpServer(portHolder));
+  } else {
+    await closeHttpServer(portHolder);
+  }
+
+  const firstListing = Promise.withResolvers<ServerResponse>();
+  const competingSignIn = Promise.withResolvers<ServerResponse>();
+  const listingPids: number[] = [];
+  const barrier = createServer((req, res) => {
+    if (req.url === "/catalog") {
+      listingPids.push(Number(req.headers["x-fixture-pid"]));
+      if (listingPids.length === 1) {
+        firstListing.resolve(res);
+      } else {
+        res.writeHead(401).end();
+      }
+    } else if (req.url === "/competing:start") {
+      competingSignIn.resolve(res);
+    } else {
+      res.end();
+    }
+  });
+  const origin = `http://127.0.0.1:${await listenLoopback(barrier)}`;
+  cleanups.push(() => closeHttpServer(barrier));
+  const manager = new McpServerManager(root);
+  cleanups.push(() => manager.closeAll());
+  const signal = AbortSignal.timeout(4_000);
+  const base = {
+    command: process.execPath,
+    env: { MCP_REMOTE_CONFIG_DIR: join(root, "auth") },
+    protocolVersion: "legacy" as const,
+  };
+  const first = manager.connect(
+    "first",
+    {
+      ...base,
+      args: [
+        fixtureScript,
+        "mcp-remote",
+        "https://first.invalid/mcp",
+        String(callbackPort),
+        "",
+        `${origin}/catalog`,
+      ],
+      env: {
+        ...base.env,
+        MCP_REMOTE_FIXTURE_ALREADY_AUTHENTICATED: "1",
+        MCP_REMOTE_FIXTURE_EXIT_ON_COLLISION: proxyExit ? "1" : "0",
+      },
+    },
+    signal,
+  );
+  const listing = await Promise.race([
+    firstListing.promise,
+    first.then(() => {
+      throw new Error("First connection finished before the catalog request");
+    }),
+  ]);
+  cleanups.push(async () => {
+    if (!listing.writableEnded) {
+      listing.end();
+    }
+  });
+
+  async function startCompetingSignIn() {
+    const competing = manager.connect(
+      "competing",
+      {
+        ...base,
+        args: [
+          fixtureScript,
+          "mcp-remote",
+          "https://competing.invalid/mcp",
+          String(callbackPort),
+          `${origin}/competing`,
+        ],
+      },
+      signal,
+    );
+    const held = await Promise.race([
+      competingSignIn.promise,
+      competing.then(() => {
+        throw new Error("Competing connection finished before binding the port");
+      }),
+    ]);
+    cleanups.push(async () => {
+      held.end();
+    });
+    return { competing, held };
+  }
+
+  return { callbackPort, first, listing, listingPids, startCompetingSignIn };
+}
 
 describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and active cwd", () => {
   it("keeps stale tools deferred until discovery, then activates configured pins even with freezing enabled", async () => {
@@ -735,6 +863,48 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
       await first;
     }
     expect((await first).tools.map((tool) => tool.name)).toEqual(["channels_list"]);
+  });
+
+  it.each(["protocol error", "proxy exit"] as const)(
+    "retries a tools/list 401 after a competing sign-in releases the port (%s)",
+    async (outcome) => {
+      const createClient = vi.spyOn(ConnectionCallbacks.prototype, "createClient");
+      const recordStderrTail = vi.spyOn(ConnectionCallbacks.prototype, "recordStderrTail");
+      cleanups.push(async () => {
+        createClient.mockRestore();
+        recordStderrTail.mockRestore();
+      });
+      const { first, listing, listingPids, startCompetingSignIn } = await startLateOAuthDiscovery({
+        proxyExit: outcome === "proxy exit",
+      });
+      const { competing, held } = await startCompetingSignIn();
+      listing.writeHead(401).end();
+      const [firstPid] = listingPids;
+      assert(firstPid !== undefined && Number.isSafeInteger(firstPid) && firstPid > 0);
+      await vi.waitFor(() =>
+        expect(recordStderrTail).toHaveBeenCalledWith("first", expect.any(String)),
+      );
+      await nextTick();
+      expect(() => process.kill(firstPid, 0)).toThrow("ESRCH");
+      expect(createClient.mock.calls.map(([name]) => name)).toEqual(["first", "competing"]);
+      held.end();
+      expect((await first).tools.map((tool) => tool.name)).toEqual(["channels_list"]);
+      expect((await competing).status).toBe("connected");
+      expect(listingPids).toHaveLength(2);
+      expect(listingPids[1]).not.toBe(firstPid);
+    },
+  );
+
+  it("reports an external holder that still owns the callback port after one retry", async () => {
+    const { callbackPort, first, listing, listingPids } = await startLateOAuthDiscovery({
+      externalHolder: true,
+    });
+    listing.writeHead(401).end();
+    await expect(first).rejects.toThrow(
+      `OAuth callback port ${callbackPort} is already in use. Finish the other sign-in or free the port, then reconnect.`,
+    );
+    expect(listingPids).toHaveLength(2);
+    expect(new Set(listingPids).size).toBe(2);
   });
 
   it("serializes concurrent mcp-remote stdio handshakes sharing callbackPort 8787 and reports shared-port diagnostics", async () => {
