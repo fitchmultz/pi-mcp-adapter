@@ -97,19 +97,36 @@ export function nextSyncedSeqOnEdit(input: {
 }
 
 /**
- * Compute the updated `syncedSeq` once an in-flight save settles.
- * For a field whose save succeeded, compare against `submittedText` rather than a potentially
- * stale pre-watch `serverText` so reverting to the old value mid-flight stays dirty until the
- * watch catches up; for failed or unsubmitted fields, compare against `serverText`.
+ * Compute the updated `syncedSeq` and display target once an in-flight save settles.
+ * - If another tab already advanced the watched revision past our committed save
+ *   (`watchedRevision > committedRevision`) and the user made no post-submit edits,
+ *   sync immediately to `serverText` and mark clean.
+ * - If our save succeeded ahead of the watch (`watchedRevision <= committedRevision`),
+ *   compare against `submittedText` rather than stale pre-watch `serverText`.
+ * - For failed or unsubmitted fields, compare against `serverText`.
  */
 export function nextSyncedSeqOnSettle(input: {
   readonly editSeq: number;
   readonly syncedSeq: number;
+  readonly submittedSeq?: number | undefined;
   readonly currentText: string;
   readonly serverText: string;
   readonly submittedText?: string | undefined;
   readonly ok?: boolean | undefined;
+  readonly watchedRevision?: number | undefined;
+  readonly committedRevision?: number | undefined;
 }): number {
+  const supersededByRemote =
+    input.ok === true &&
+    input.committedRevision !== undefined &&
+    input.watchedRevision !== undefined &&
+    input.watchedRevision > input.committedRevision;
+  if (supersededByRemote) {
+    if (input.submittedSeq !== undefined && input.editSeq === input.submittedSeq) {
+      return input.editSeq;
+    }
+    return input.currentText.trim() === input.serverText ? input.editSeq : input.syncedSeq;
+  }
   const settledTarget =
     input.ok === true && input.submittedText !== undefined ? input.submittedText : input.serverText;
   if (input.currentText.trim() === settledTarget) {
@@ -707,14 +724,18 @@ function useLimitField(
         state.submittedText = undefined;
       }
       const effectiveBaseline = state.acknowledged?.text ?? latestServer;
-      const settledTarget = hasSubmitted ? canonicalText : effectiveBaseline;
+      const supersededByRemote = hasSubmitted && revisionRef.current > committedRevision;
+      const settledTarget = hasSubmitted && !supersededByRemote ? canonicalText : effectiveBaseline;
       const settledSynced = nextSyncedSeqOnSettle({
         editSeq: state.edit,
         syncedSeq: state.synced,
+        submittedSeq,
         currentText: textRef.current,
         serverText: effectiveBaseline,
         submittedText: canonicalText,
         ok,
+        watchedRevision: revisionRef.current,
+        committedRevision,
       });
       state.synced = settledSynced;
       if (settledSynced === state.edit && textRef.current !== settledTarget) {
