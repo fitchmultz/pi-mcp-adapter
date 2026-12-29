@@ -110,7 +110,7 @@ export interface FrozenToolsSnapshot {
   readonly cacheEnabled: boolean | undefined;
 }
 
-/** Whether a cwd-driven session restart can keep already-frozen tool declarations untouched. */
+/** Whether reconciliation can preserve the frozen tools and prompt snapshot. */
 export function canPreserveFrozenTools(
   wasFrozen: boolean,
   previous: FrozenToolsSnapshot,

@@ -599,6 +599,26 @@ describe("OAuth credential-store diagnostics", () => {
     }
   });
 
+  it.each([
+    ["native error name", new Error("errSecInteractionNotAllowed")],
+    ["native error message", new Error("User interaction is not allowed.")],
+    ["OSStatus in the message", new Error("Security framework error: -25308")],
+    ["numeric error code", Object.assign(new Error("Keychain access failed"), { code: -25308 })],
+  ])("recognizes macOS Keychain interaction denial from the %s", (_label, nativeError) => {
+    const bindingError = new Error("Couldn't access platform storage", { cause: nativeError });
+    const error = new OAuthCredentialStoreError("write failed", "write", bindingError);
+    const guidance =
+      process.platform === "darwin"
+        ? /macOS Keychain.*same session.*security unlock-keychain/
+        : undefined;
+
+    expect(error.message).toMatch(guidance ?? /^write failed$/);
+    expect(formatOAuthCredentialStoreUnavailable(error)).toMatch(
+      guidance ??
+        /^OAuth credential store unavailable\. Configure or unlock the OS credential store and retry\.$/,
+    );
+  });
+
   it("recognizes a revoked Linux keyring through the error cause chain", () => {
     const nativeError = new Error("Couldn't access platform storage: KeyRevoked", {
       cause: new Error("KeyRevoked"),

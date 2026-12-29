@@ -534,7 +534,7 @@ export function createHostServices(input: {
     getInitPromise: () => session.startLive(),
     getFailureMessage: () => session.failureMessage,
     beforeExecute: options.beforeExecute,
-    syncWorkingDirectory: (ctx) => host.syncWorkingDirectory(ctx),
+    syncWorkingDirectory: (ctx, signal) => host.syncWorkingDirectory(ctx, signal),
     prepareSavedToolNames: (config) => workingSession.reserveForConfig(config),
     savedToolNames: workingSession.savedToolNames,
     removedOnBranch: (name) => {

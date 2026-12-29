@@ -38,7 +38,7 @@ export interface McpAdapterHost {
     disabled: boolean,
     ctx: ExtensionContext,
   ) => Promise<LiveServerToggleResult>;
-  syncWorkingDirectory: (ctx: ExtensionContext) => Promise<ExtensionContext>;
+  syncWorkingDirectory: (ctx: ExtensionContext, signal?: AbortSignal) => Promise<ExtensionContext>;
   ensureCommandState: (
     owner: McpRuntimeOwner | null,
     ctx: ExtensionContext,

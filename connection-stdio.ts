@@ -431,6 +431,8 @@ class McpRemoteReauthenticationError extends Error {
   }
 }
 
+export class McpRemoteCallbackPortInUseError extends Error {}
+
 const MCP_REMOTE_BROWSER_PROMPT = /^(?:\[\d+\] )?Please authorize this client by visiting:/;
 // Only the start of each line is needed; SDK warnings may end with an arbitrarily long response body.
 const MAX_AUTH_LINE_PREFIX = 256;
@@ -569,19 +571,25 @@ export class StdioDiagnostics {
       .split(/\r?\n/)
       .map((line) => sanitizeTerminalText(line))
       .filter((line) => line.length > 0);
-    if (lines.length === 0) {
-      return error;
-    }
     const base = error instanceof Error ? error.message : String(error);
     const detail = lines.slice(-MAX_CAPTURED_STDERR_LINES).join(" — ");
-    const combined = `${base} ${detail}`;
-    const portHint =
-      this.callbackPort !== undefined && /EADDRINUSE|address already in use/i.test(combined)
-        ? `; OAuth callback port ${this.callbackPort} is already in use — finish or stop the other OAuth/mcp-remote process sharing port ${this.callbackPort}, or configure a distinct callback port`
-        : "";
-    return new Error(`${base} (${detail}${portHint})`, {
-      cause: error,
-    });
+    const port = this.callbackPort;
+    // If the proxy exited, the bind error can be several stack frames above the short display tail.
+    const collisionText = isConnectionTransportError(error)
+      ? `${base}\n${this.tail.toString("utf8")}`
+      : base;
+    if (
+      port !== undefined &&
+      new RegExp(
+        `callback port ${port} is already in use|\\b(?:EADDRINUSE|address already in use)\\b[^\\r\\n]*:${port}\\b`,
+        "i",
+      ).test(collisionText)
+    ) {
+      const hint = `OAuth callback port ${port} is already in use. Finish the other sign-in or free the port, then reconnect. Use a distinct callback port if the OAuth registration allows it.`;
+      const diagnostics = detail.length === 0 ? hint : `${detail}; ${hint}`;
+      return new McpRemoteCallbackPortInUseError(`${base} (${diagnostics})`, { cause: error });
+    }
+    return detail.length > 0 ? new Error(`${base} (${detail})`, { cause: error }) : error;
   }
 }
 

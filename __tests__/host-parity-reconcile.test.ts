@@ -418,13 +418,89 @@ describe("Pi host parity reconcile (MCP-212)", () => {
     }
   });
 
-  it("unfreezes and re-syncs direct tools on change_dir when two projects both set freezeDirectTools", async () => {
+  it.each([
+    { toolName: "mcp", params: { action: "status" } },
+    { toolName: "mcp__initial__noop", params: {} },
+  ])(
+    "does not start queued cwd reconciliation after cancelling $toolName",
+    async ({ toolName, params }) => {
+      const { root, project } = createWorkspace();
+      const next = join(root, "next");
+      const abandoned = join(root, "abandoned");
+      const startLog = join(root, "abandoned-start.log");
+      const command = process.execPath;
+      const args = [resolve("__tests__/fixtures/tools-only-server.mjs")];
+      mkdirSync(next);
+      writeJson(join(project, ".mcp.json"), {
+        mcpServers: { initial: { command, args, directTools: true } },
+      });
+      writeJson(join(abandoned, ".mcp.json"), {
+        mcpServers: {
+          abandoned: { command, args, lifecycle: "eager", env: { MCP_START_LOG_FILE: startLog } },
+        },
+      });
+
+      const host = await createLifecycleHost();
+      const runtime = new McpHostRuntime(host.api, {});
+      runtime.install();
+      try {
+        await host.handlers.get("session_start")({}, { cwd: project });
+        await waitFor(() => host.api.getActiveTools().includes("mcp__initial__noop"));
+        const { manager } = requireValue(runtime.state);
+        const ctx = host.runner.createContext();
+        const definition = requireValue(host.runner.getToolDefinition(toolName));
+        const closing = Promise.withResolvers<undefined>();
+        const releaseClose = Promise.withResolvers<undefined>();
+        const close = manager.close.bind(manager);
+        vi.spyOn(manager, "close").mockImplementationOnce(async (name) => {
+          closing.resolve(undefined);
+          await releaseClose.promise;
+          await close(name);
+        });
+        const first = runtime.syncWorkingDirectory({ ...ctx, cwd: next });
+        try {
+          await closing.promise;
+          const queued = Promise.withResolvers<undefined>();
+          const sync = runtime.syncWorkingDirectory.bind(runtime);
+          vi.spyOn(runtime, "syncWorkingDirectory").mockImplementationOnce((toolCtx, signal) => {
+            const pending = sync(toolCtx, signal);
+            queued.resolve(undefined);
+            return pending;
+          });
+          const controller = new AbortController();
+          const cancelled = new Error("cancelled before cwd reconciliation");
+          const call = definition.execute("queued", params, controller.signal, undefined, {
+            ...host.runner.createToolContext("queued", controller.signal),
+            cwd: abandoned,
+          });
+          await Promise.race([queued.promise, call]);
+          controller.abort(cancelled);
+          await expect(call).rejects.toBe(cancelled);
+        } finally {
+          releaseClose.resolve(undefined);
+          await first;
+        }
+
+        // This invocation joins the same queue, so the cancelled turn must have drained.
+        await runtime.syncWorkingDirectory({ ...ctx, cwd: next });
+        expect(readStartCount(startLog)).toBe(0);
+        await runtime.syncWorkingDirectory({ ...ctx, cwd: abandoned });
+        expect(readStartCount(startLog)).toBe(1);
+      } finally {
+        await host.dispose();
+      }
+    },
+  );
+
+  it("rebuilds frozen direct tools for a different project and keeps them frozen for unchanged configuration", async () => {
     const { root } = createWorkspace();
     const fixtureServer = resolve("__tests__/fixtures/tools-only-server.mjs");
     const projectA = join(root, "freeze-a");
     const projectB = join(root, "freeze-b");
+    const nestedB = join(projectB, "nested");
     mkdirSync(projectA, { recursive: true });
-    mkdirSync(projectB, { recursive: true });
+    mkdirSync(nestedB, { recursive: true });
+    mkdirSync(join(projectB, ".git"));
     writeJson(join(projectA, ".pi", "fitch-mcp-adapter", "mcp.json"), {
       settings: { freezeDirectTools: true },
       mcpServers: {
@@ -434,7 +510,12 @@ describe("Pi host parity reconcile (MCP-212)", () => {
     writeJson(join(projectB, ".pi", "fitch-mcp-adapter", "mcp.json"), {
       settings: { freezeDirectTools: true },
       mcpServers: {
-        "proj-b": { command: process.execPath, args: [fixtureServer], directTools: true },
+        "proj-b": {
+          command: process.execPath,
+          args: [fixtureServer],
+          cwd: projectB,
+          directTools: true,
+        },
       },
     });
 
@@ -450,13 +531,19 @@ describe("Pi host parity reconcile (MCP-212)", () => {
       expect(beforeA.systemPromptOptions.sections.mcp_servers).toContain("proj-a");
       expect(beforeA.systemPromptOptions.sections.mcp_servers).not.toContain("proj-b");
 
+      const syncToolSurface = vi.spyOn(runtime, "syncToolSurface");
       const beforeB = await host.handlers.emitBeforeAgentStart({ cwd: projectB });
       await waitFor(() => host.api.getActiveTools().includes("mcp__proj_b__noop"));
       expect(host.api.getActiveTools()).not.toContain("mcp__proj_a__noop");
       expect(beforeB.systemPromptOptions.sections.mcp_servers).toContain("proj-b");
       expect(beforeB.systemPromptOptions.sections.mcp_servers).not.toContain("proj-a");
-      const beforeBAgain = await host.handlers.emitBeforeAgentStart({ cwd: projectB });
-      expect(beforeBAgain.systemPromptOptions.sections.mcp_servers).toBe(
+      expect(syncToolSurface).toHaveBeenCalled();
+      syncToolSurface.mockClear();
+      const beforeNested = await host.handlers.emitBeforeAgentStart({ cwd: nestedB });
+      expect(runtime.state?.cwd).toBe(nestedB);
+      expect(syncToolSurface).not.toHaveBeenCalled();
+      expect(host.api.getActiveTools()).toContain("mcp__proj_b__noop");
+      expect(beforeNested.systemPromptOptions.sections.mcp_servers).toBe(
         beforeB.systemPromptOptions.sections.mcp_servers,
       );
       expect(runtime.directToolsFrozen).toBe(true);
@@ -465,7 +552,12 @@ describe("Pi host parity reconcile (MCP-212)", () => {
       writeJson(join(projectB, ".pi", "fitch-mcp-adapter", "mcp.json"), {
         settings: { freezeDirectTools: true },
         mcpServers: {
-          "proj-b": { command: process.execPath, args: [fixtureServer], directTools: true },
+          "proj-b": {
+            command: process.execPath,
+            args: [fixtureServer],
+            cwd: projectB,
+            directTools: true,
+          },
           "proj-c": { command: process.execPath, args: [fixtureServer], directTools: true },
         },
       });

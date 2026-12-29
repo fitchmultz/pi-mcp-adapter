@@ -45,6 +45,7 @@ import {
   attachStdioDiagnostics,
   createStdioConnection,
   hasMcpRemoteAccessToken,
+  McpRemoteCallbackPortInUseError,
   parseStdioMcpRemote,
   StdioDiagnostics,
   type StdioMcpRemote,
@@ -56,7 +57,7 @@ import {
   supportsPriorDiscovery,
   toSdkPriorDiscovery,
 } from "./prior-discovery.ts";
-import { cleanupFailures } from "./connection-disposal.ts";
+import { cleanupFailures, containsCleanupFailure } from "./connection-disposal.ts";
 import { populateConnectionCatalogs } from "./connection-discovery.ts";
 
 import {
@@ -187,13 +188,10 @@ export class ConnectionFactory {
   }
 
   private async withStdioCallbackPortGate<T>(
-    port: number | undefined,
+    port: number,
     signal: AbortSignal | undefined,
-    run: () => Promise<T>,
+    run: (release: () => void) => Promise<T>,
   ): Promise<T> {
-    if (port === undefined) {
-      return run();
-    }
     throwIfAborted(signal);
     const existing = stdioCallbackPortQueues.get(port);
     const waiters = existing ?? new Set<() => void>();
@@ -202,10 +200,12 @@ export class ConnectionFactory {
     } else {
       stdioCallbackPortQueues.set(port, waiters);
     }
-    try {
-      throwIfAborted(signal);
-      return await run();
-    } finally {
+    let released = false;
+    const release = () => {
+      if (released) {
+        return;
+      }
+      released = true;
       const next = waiters.values().next().value;
       if (next) {
         waiters.delete(next);
@@ -213,6 +213,12 @@ export class ConnectionFactory {
       } else {
         stdioCallbackPortQueues.delete(port);
       }
+    };
+    try {
+      throwIfAborted(signal);
+      return await run(release);
+    } finally {
+      release();
     }
   }
 
@@ -227,22 +233,50 @@ export class ConnectionFactory {
       typeof definition.command === "string"
         ? parseStdioMcpRemote(definition.command, definition.args ?? [])
         : undefined;
-    const run = () => this.createUngated({ name, definition, signal, requestSignal, mcpRemote });
-    if (
-      mcpRemote?.port !== undefined &&
-      mcpRemote.tokenUrl !== undefined &&
-      (await hasMcpRemoteAccessToken(mcpRemote.tokenUrl, {
+    const run = (releaseCallbackPort?: () => void) =>
+      this.createConnection({
+        name,
         definition,
-        defaultCwd: this.defaultCwd,
         signal,
-      }))
+        requestSignal,
+        mcpRemote,
+        releaseCallbackPort,
+      });
+    if (
+      mcpRemote?.port === undefined ||
+      (mcpRemote.tokenUrl !== undefined &&
+        (await hasMcpRemoteAccessToken(mcpRemote.tokenUrl, {
+          definition,
+          defaultCwd: this.defaultCwd,
+          signal,
+        })))
     ) {
       return run();
     }
-    return this.withStdioCallbackPortGate(mcpRemote?.port, signal, run);
+    const { port } = mcpRemote;
+    const gate = { releasedForDiscovery: false };
+    try {
+      return await this.withStdioCallbackPortGate(port, signal, (release) =>
+        run(() => {
+          gate.releasedForDiscovery = true;
+          release();
+        }),
+      );
+    } catch (error) {
+      if (
+        !gate.releasedForDiscovery ||
+        !(error instanceof McpRemoteCallbackPortInUseError) ||
+        containsCleanupFailure(error)
+      ) {
+        throw error;
+      }
+      // Even a live proxy can leave the failed OAuth flow pending and suppress sign-in on replay.
+      // Setup closed the first attempt. Hold the gate through discovery on a fresh connection.
+      return this.withStdioCallbackPortGate(port, signal, () => run());
+    }
   }
 
-  private async createUngated(options: ConnectionOptions): Promise<ServerConnection> {
+  private async createConnection(options: ConnectionOptions): Promise<ServerConnection> {
     const { name, definition, signal } = options;
     throwIfAborted(signal);
     validateServerProtocolConfig(definition);
@@ -300,6 +334,7 @@ type ConnectionOptions = {
   signal: AbortSignal | undefined;
   requestSignal: AbortSignal | undefined;
   mcpRemote: StdioMcpRemote | undefined;
+  releaseCallbackPort: (() => void) | undefined;
 };
 
 type SetupOptions = ConnectionOptions & {
@@ -491,6 +526,8 @@ class ConnectionSetup {
       if (fallback) {
         return { kind: "retry", transport: fallback };
       }
+      // mcp-remote releases the OAuth callback listener before serving MCP over stdio.
+      this.options.releaseCallbackPort?.();
       return { kind: "connected", connection: await this.discover(transport) };
     } catch (error) {
       if (this.canActivateOAuth(error)) {

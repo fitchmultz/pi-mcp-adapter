@@ -303,7 +303,7 @@ async function prepareGatewayState(
       signal,
     });
     owner?.throwIfInactive();
-    await abortable(host.syncWorkingDirectory(ctx), signal);
+    await abortable(host.syncWorkingDirectory(ctx, signal), signal);
     owner?.throwIfInactive();
     if (owner && owner !== host.owner) {
       throw new Error("MCP session replaced");
