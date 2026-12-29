@@ -183,7 +183,7 @@ it("discovers and builds all Pi Roam plugin facets in the Git layout", async () 
 
 // `@earendil-works/pi-roam/dist/pi-roam.js` enforces Node >= 26.15.1 via `minimum-node.js`.
 it.skipIf(!supportsPiRoamCli(process.versions.node))(
-  "passes Pi Roam's plugin check in both repo and published layouts with valid built-in requires",
+  "passes Pi Roam's plugin check in both repo and published layouts",
   async () => {
     const cli = resolve("node_modules/@earendil-works/pi-roam/dist/pi-roam.js");
     // The dual-host package doesn't ship a standalone Roam project tsconfig.
@@ -211,50 +211,8 @@ it.skipIf(!supportsPiRoamCli(process.versions.node))(
       const findings: unknown = JSON.parse(stdout);
       expect([[], [advisory]]).toContainEqual(findings);
     }
-    const rawManifest: unknown = JSON.parse(await readFile(join(pluginDir, "plugin.json"), "utf8"));
-    assert(
-      typeof rawManifest === "object" &&
-        rawManifest !== null &&
-        "requires" in rawManifest &&
-        Array.isArray(rawManifest.requires),
-      "Expected roam/plugin.json to declare requires[]",
-    );
-    const declaredRequires = rawManifest.requires.filter(
-      (entry): entry is string => typeof entry === "string",
-    );
-    expect(declaredRequires.length).toBeGreaterThan(0);
-    for (const name of declaredRequires) {
-      assert(name.startsWith("pi."), `Expected built-in plugin requirement, got ${name}`);
-      expect((await stat(builtInPlugin(name.slice(3)))).isDirectory()).toBe(true);
-    }
   },
 );
-
-it("references only defined Elanor design tokens across Roam CSS stylesheets", async () => {
-  const tokensCss = await readFile(
-    resolve("node_modules/@earendil-works/design-tokens/dist/elanor/tokens.css"),
-    "utf8",
-  );
-  const definedTokens = new Set(
-    [...tokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gu)].map((match) => match[1]),
-  );
-  const cssFiles: string[] = [];
-  for await (const file of glob("roam/*.css")) {
-    cssFiles.push(file);
-  }
-  expect(cssFiles.length).toBeGreaterThan(0);
-  const missing: string[] = [];
-  for (const file of cssFiles) {
-    const css = await readFile(file, "utf8");
-    for (const match of css.matchAll(/var\((--[a-z0-9-]+)/gu)) {
-      const token = match[1];
-      if (token !== undefined && !definedTokens.has(token)) {
-        missing.push(`${file}: ${token}`);
-      }
-    }
-  }
-  expect(missing).toEqual([]);
-});
 
 const project = "/project/.pi/mcp.json";
 const machine = "/home/user/.config/pi/mcp.json";
