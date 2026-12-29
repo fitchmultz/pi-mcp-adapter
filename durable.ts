@@ -9,7 +9,6 @@ import {
   loadMcpConfigWithBase,
 } from "./config.ts";
 import { mergeConfigs, pruneOrphanOverrideEntries } from "./config-merge.ts";
-import { mergeConfigLayers } from "./config-snapshot.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
 import { isAbortError } from "./runtime-owner.ts";
@@ -18,6 +17,7 @@ import {
   applyRemoteGlobalLayers,
   assertNoRemoteDynamicSecrets,
   isRemoteEnv,
+  loadWorkerFallbackConfig,
   mergeRemoteProjectLayers,
   parseConfigTextStrict,
   readEnvFile,
@@ -463,8 +463,9 @@ async function loadRemote(input: {
     readonly filePath: string;
     readonly config: McpConfig;
     readonly beforeWorkerLocal: boolean;
+    readonly replaceServers?: ReadonlySet<string>;
   }): void {
-    const { config, filePath, beforeWorkerLocal } = layer;
+    const { config, filePath, beforeWorkerLocal, replaceServers } = layer;
     for (const [name, definition] of Object.entries(config.mcpServers)) {
       setGlobalServerDefinition(definition, true);
       provenance.set(name, filePath);
@@ -472,7 +473,11 @@ async function loadRemote(input: {
       list.push({ filePath, definition, beforeWorkerLocal });
       remoteSources.set(name, list);
     }
-    merged = mergeConfigs(merged, config);
+    merged = mergeConfigs(
+      merged,
+      config,
+      replaceServers !== undefined && replaceServers.size > 0 ? { replaceServers } : undefined,
+    );
   }
 
   const machineLayer =
@@ -486,12 +491,11 @@ async function loadRemote(input: {
     ? await readRemoteGlobalLayers({ includeNativePi, readFile })
     : [];
   const replacedWorkerSources = new Set(rawRemoteGlobals.map(({ spec }) => spec.id));
-  const worker = mergeConfigLayers({
+  const { worker, unfilteredConfig } = loadWorkerFallbackConfig({
     overridePath: options.configPath,
     cwd,
     loadOptions: buildLocalLoadOptions(false, includeNativePi, overlay),
-    sourceFilter: (source) => !replacedWorkerSources.has(source.id),
-    collectProvenance: true,
+    replacedWorkerSources,
   });
   merged = mergeConfigs(merged, worker.config);
   for (const [name, entry] of worker.provenance) {
@@ -531,12 +535,7 @@ async function loadRemote(input: {
   }
   reconcileSyncedRemoteGlobalLayers({
     remoteGlobalLayers: mergedRemoteGlobals,
-    loadWorkerGlobals: () =>
-      mergeConfigLayers({
-        overridePath: options.configPath,
-        cwd,
-        loadOptions: buildLocalLoadOptions(false, includeNativePi, overlay),
-      }).config,
+    loadWorkerGlobals: () => unfilteredConfig,
     merged,
     remoteSources,
   });

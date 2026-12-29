@@ -1484,4 +1484,113 @@ describe("remote durable configuration isolation and diagnostics", () => {
       headers: { Authorization: "!echo harmless-fixture" },
     });
   });
+
+  it("replaces whole server definitions from remote ~/.pi/agent/mcp.json instead of retaining earlier same-transport fields", async () => {
+    await createIsolatedHome();
+    const agentsPath = "/home/remote/.agents/mcp.json";
+    const nativePiPath = "/home/remote/.pi/agent/mcp.json";
+    const files = new Map<string, string>([
+      [
+        agentsPath,
+        JSON.stringify({
+          mcpServers: {
+            svc: {
+              command: "node",
+              args: ["old-server.js"],
+              env: { STALE_VAR: "old" },
+              lifecycle: "lazy",
+            },
+          },
+        }),
+      ],
+      [
+        nativePiPath,
+        JSON.stringify({
+          mcpServers: {
+            svc: {
+              command: "node",
+              args: ["new-server.js"],
+            },
+          },
+        }),
+      ],
+    ]);
+
+    const seen = new Map<string, ServerEntry>();
+    const env = makeRemoteEnv(files);
+    const adapter = createDurableMcpAdapter({
+      env,
+      metadataCache: false,
+      shouldManageServer: (name, definition) => {
+        seen.set(name, definition);
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+
+    expect(seen.get("svc")).toEqual({
+      command: "node",
+      args: ["new-server.js"],
+    });
+  });
+
+  it("preserves worker hostConfigDiscovery opt-out when the opting-out worker layer is shadowed remotely", async () => {
+    const { home } = await createIsolatedHome();
+    const sharedDir = join(home, ".config", "mcp");
+    const agentsDir = join(home, ".agents");
+    const cursorDir = join(home, ".cursor");
+    await mkdir(sharedDir, { recursive: true });
+    await mkdir(agentsDir, { recursive: true });
+    await mkdir(cursorDir, { recursive: true });
+    await writeFile(
+      join(sharedDir, "mcp.json"),
+      JSON.stringify({ settings: { hostConfigDiscovery: "on" }, mcpServers: {} }),
+      "utf8",
+    );
+    await writeFile(
+      join(agentsDir, "mcp.json"),
+      JSON.stringify({ settings: { hostConfigDiscovery: "off" }, mcpServers: {} }),
+      "utf8",
+    );
+    await writeFile(
+      join(cursorDir, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          cursorOnly: { url: "https://cursor-only.example.test/mcp", lifecycle: "lazy" },
+        },
+      }),
+      "utf8",
+    );
+
+    const files = new Map<string, string>([
+      [
+        "/home/remote/.agents/mcp.json",
+        JSON.stringify({
+          mcpServers: {
+            remoteAgent: { url: "https://remote-agent.example.test/mcp", lifecycle: "lazy" },
+          },
+        }),
+      ],
+    ]);
+
+    const seen = new Map<string, ServerEntry>();
+    const env = makeRemoteEnv(files);
+    const adapter = createDurableMcpAdapter({
+      env,
+      metadataCache: false,
+      shouldManageServer: (name, definition) => {
+        seen.set(name, definition);
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+
+    expect(seen.has("cursorOnly")).toBe(false);
+    expect(seen.get("remoteAgent")).toMatchObject({
+      url: "https://remote-agent.example.test/mcp",
+      lifecycle: "lazy",
+    });
+  });
 });

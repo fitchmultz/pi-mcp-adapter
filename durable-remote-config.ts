@@ -1,7 +1,7 @@
 import { posix, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { throwIfAborted } from "./abort.ts";
-import type { ConfigSourceSpec } from "./config-contracts.ts";
+import type { ConfigSourceSpec, LoadMcpConfigOptions } from "./config-contracts.ts";
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
 import { type ImportedConfig, parseImportedConfig, parseJsonConfig } from "./config-imports.ts";
 import { expandImports, hasConfiguredTransport, mergeConfigs } from "./config-merge.ts";
@@ -9,6 +9,7 @@ import { parseNativePiGlobalConfigText } from "./config-native-pi.ts";
 import { mergeOpenCodeConfigs } from "./config-opencode.ts";
 import { importPaths } from "./config-paths.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
+import { mergeConfigLayers, type MergeConfigLayersResult } from "./config-snapshot.ts";
 import type { ImportKind, McpConfig, NativeToolExposure, ServerEntry } from "./config-types.ts";
 import { configuredTransportFields, isConfigObject } from "./config-validation.ts";
 import type {
@@ -59,6 +60,36 @@ export interface RawRemoteGlobalLayer {
   readonly spec: RemoteGlobalSourceSpec;
   readonly filePath: string;
   readonly text: string;
+}
+
+export function loadWorkerFallbackConfig(input: {
+  readonly overridePath: string | undefined;
+  readonly cwd: string;
+  readonly loadOptions: LoadMcpConfigOptions;
+  readonly replacedWorkerSources: ReadonlySet<ConfigSourceSpec["id"]>;
+}): { readonly worker: MergeConfigLayersResult; readonly unfilteredConfig: McpConfig } {
+  const { overridePath, cwd, loadOptions, replacedWorkerSources } = input;
+  if (replacedWorkerSources.size === 0) {
+    const worker = mergeConfigLayers({
+      overridePath,
+      cwd,
+      loadOptions,
+      collectProvenance: true,
+    });
+    return { worker, unfilteredConfig: worker.config };
+  }
+  const unfiltered = mergeConfigLayers({ overridePath, cwd, loadOptions });
+  const worker = mergeConfigLayers({
+    overridePath,
+    cwd,
+    loadOptions:
+      unfiltered.hostConfigDiscovery === "off"
+        ? { ...loadOptions, hostConfigDiscoveryOverride: "off" }
+        : loadOptions,
+    sourceFilter: (source) => !replacedWorkerSources.has(source.id),
+    collectProvenance: true,
+  });
+  return { worker, unfilteredConfig: unfiltered.config };
 }
 
 export async function readRemoteGlobalLayers(input: {
@@ -144,6 +175,7 @@ export async function applyRemoteGlobalLayers(input: {
     readonly filePath: string;
     readonly config: McpConfig;
     readonly beforeWorkerLocal: boolean;
+    readonly replaceServers?: ReadonlySet<string>;
   }) => void;
 }): Promise<McpConfig[]> {
   let remoteOnly: McpConfig = input.machineLayer?.config ?? { mcpServers: {} };
@@ -159,29 +191,41 @@ export async function applyRemoteGlobalLayers(input: {
   }
   const mergedConfigs: McpConfig[] = [];
   for (const raw of input.rawLayers) {
-    const parsed =
-      raw.spec.nativePi === true
-        ? await resolveRemoteNativePaths(
-            parseNativePiGlobalConfigText(raw.text, raw.filePath, input.cwd, {
-              expandLocalPaths: false,
-            })?.config ?? { mcpServers: {} },
-            input.env,
-            input.cwd,
-            input.context,
-          )
-        : parseConfigTextStrict(raw.text, raw.filePath, undefined);
-    const config =
-      raw.spec.expandImports === true
-        ? await expandRemoteImports(parsed, input.cwd, input.readFile)
-        : parsed;
+    let config: McpConfig;
+    let replaceServers: ReadonlySet<string> | undefined;
+    if (raw.spec.nativePi === true) {
+      const nativeParsed = parseNativePiGlobalConfigText(raw.text, raw.filePath, input.cwd, {
+        expandLocalPaths: false,
+      });
+      config = await resolveRemoteNativePaths(
+        nativeParsed?.config ?? { mcpServers: {} },
+        input.env,
+        input.cwd,
+        input.context,
+      );
+      replaceServers = nativeParsed?.replacedServers;
+    } else {
+      const parsed = parseConfigTextStrict(raw.text, raw.filePath, undefined);
+      config =
+        raw.spec.expandImports === true
+          ? await expandRemoteImports(parsed, input.cwd, input.readFile)
+          : parsed;
+    }
     recordRemoteLayerServers(
       raw.filePath,
       config.mcpServers,
       remoteProvenance,
       remoteTransportServers,
     );
-    input.mergeGlobalLayer({ filePath: raw.filePath, config, beforeWorkerLocal: false });
-    remoteOnly = mergeConfigs(remoteOnly, config);
+    const mergeOptions =
+      replaceServers !== undefined && replaceServers.size > 0 ? { replaceServers } : undefined;
+    input.mergeGlobalLayer({
+      filePath: raw.filePath,
+      config,
+      beforeWorkerLocal: false,
+      ...mergeOptions,
+    });
+    remoteOnly = mergeConfigs(remoteOnly, config, mergeOptions);
     mergedConfigs.push(config);
   }
   input.setMerged(
