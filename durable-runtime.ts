@@ -203,7 +203,7 @@ export class DurableMcpRuntime
     return this.currentExtension;
   }
   get includeGatewayTool(): boolean {
-    return this.options.includeGatewayTool !== false;
+    return this.options.includeGatewayTool ?? this.config.settings?.disableProxyTool !== true;
   }
   get includeResourceTools(): boolean {
     return this.options.includeResourceTools !== false;

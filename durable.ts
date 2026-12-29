@@ -992,11 +992,14 @@ export function createDurableMcpAdapter(options?: DurableMcpAdapterOptions): Dur
       ? (options ?? {})
       : {
           ...options,
-          get includeGatewayTool(): boolean {
-            return (
-              resolveOverlay()?.settings?.disableProxyTool !== true &&
-              options.includeGatewayTool !== false
-            );
+          get includeGatewayTool(): boolean | undefined {
+            const disableProxy = resolveOverlay()?.settings?.disableProxyTool;
+            if (disableProxy === true) {
+              return false;
+            }
+            return disableProxy === false
+              ? (options.includeGatewayTool ?? true)
+              : options.includeGatewayTool;
           },
           get includeResourceTools(): boolean {
             return (

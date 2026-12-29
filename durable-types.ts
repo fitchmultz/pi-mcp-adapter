@@ -219,7 +219,7 @@ export interface DurableMcpAdapterOptions {
     readonly definition: ServerEntry;
   }) => Promise<DurableTransportHooks | undefined> | DurableTransportHooks | undefined;
   readonly oauthCallbackHandler?: DurableOAuthCallbackHandler;
-  readonly includeGatewayTool?: boolean;
+  readonly includeGatewayTool?: boolean | undefined;
   readonly includeResourceTools?: boolean;
   readonly markDirectForRoam?: boolean;
   readonly oauthRuntime?: McpOAuthRuntime;

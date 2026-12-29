@@ -822,6 +822,61 @@ describe("Roam native MCP adapter settings", () => {
     }
   });
 
+  it("preserves file-based mcp.json disableProxyTool: true when Roam setting is unset", async () => {
+    const echoServer = await startAuthEchoMcpServer();
+    const sandbox = await mkdtemp(join(tmpdir(), "mcp-settings-proxy-"));
+    const homeDir = join(sandbox, "home");
+    const projectDir = join(sandbox, "project");
+    vi.stubEnv("HOME", homeDir);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(homeDir, ".pi", "agent"));
+    try {
+      await mkdir(projectDir, { recursive: true });
+      await mkdir(homeDir, { recursive: true });
+      await writeFile(
+        join(projectDir, ".mcp.json"),
+        JSON.stringify({
+          settings: { disableProxyTool: true },
+          mcpServers: { "file-srv": { url: echoServer.url, auth: false } },
+        }),
+      );
+
+      let activeOverlay: DurableMcpSettingsOverlay | undefined = settingsToOverlay({
+        values: { ...DEFAULT_SETTINGS_VALUES, disableProxyTool: null },
+        servers: {},
+        secretsRevision: "rev-unset",
+      });
+
+      const env = new NodeExecutionEnv({ cwd: projectDir });
+      const adapter = createDurableMcpAdapter({
+        env,
+        cwd: projectDir,
+        projectTrusted: true,
+        metadataCache: false,
+        resolveOverlay: () => activeOverlay,
+      });
+      try {
+        await adapter.start();
+        // Unset Roam disableProxyTool preserves mcp.json's disableProxyTool: true.
+        expect((adapter.extension.tools ?? []).map((tool) => tool.name)).not.toContain("mcp");
+
+        // Explicitly setting Roam disableProxyTool: false re-enables the gateway tool.
+        activeOverlay = settingsToOverlay({
+          values: { ...DEFAULT_SETTINGS_VALUES, disableProxyTool: false },
+          servers: {},
+          secretsRevision: "rev-enabled",
+        });
+        await adapter.reconcile();
+        expect((adapter.extension.tools ?? []).map((tool) => tool.name)).toContain("mcp");
+      } finally {
+        await adapter.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await echoServer.close();
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
   it("inherits Global Settings servers and vaulted secrets when a workspace overrides timeouts or same-name servers", async () => {
     // Configure a Global server with a vaulted bearer token AND a shared server name.
     await upsertAsAdmin({
