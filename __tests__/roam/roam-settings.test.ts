@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   BACKGROUND_CONTEXT as context,
+  PluginError,
   sessionOf,
   until,
   withTicks,
@@ -2015,10 +2016,12 @@ describe("Roam native MCP adapter settings", () => {
         }
       }, context);
       assert(
-        getRotatedOutError !== undefined,
-        "expected rotated-out tokenV1 to be removed immediately",
+        getRotatedOutError instanceof PluginError,
+        "expected rotated-out tokenV1 to be removed immediately with PluginError",
       );
+      expect(getRotatedOutError.code).toBe("pi.secrets.access-denied");
       expect(valueUnavailable(getRotatedOutError)).toBe(true);
+      expect(listStoredTokens(server1.dataDir, sweepSeeded.thing)).not.toContain(tokenV1);
 
       // Separately plant an orphan token directly in Secrets (simulating a crash between put and tx commit).
       const orphanToken = await server1.host.root(async (ctx) => {
@@ -2049,10 +2052,12 @@ describe("Roam native MCP adapter settings", () => {
         }
       }, context);
       assert(
-        orphanAfterRestartError !== undefined,
-        "expected startup keepOnly sweep to remove orphan token",
+        orphanAfterRestartError instanceof PluginError,
+        "expected startup keepOnly sweep to remove orphan token with PluginError",
       );
+      expect(orphanAfterRestartError.code).toBe("pi.secrets.access-denied");
       expect(valueUnavailable(orphanAfterRestartError)).toBe(true);
+      expect(listStoredTokens(server2.dataDir, sweepSeeded.thing)).not.toContain(orphanToken);
 
       const readAfterRestart = await server2.host.root(
         async (ctx) => {
