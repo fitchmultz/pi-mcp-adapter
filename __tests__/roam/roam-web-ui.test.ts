@@ -254,7 +254,18 @@ async function withStatus(
         await server.root(
           async (root) => {
             const board = await root.get(McpAdapterStatus, { session });
-            await vi.waitFor(() => expect(board.status.value).not.toBeNull(), { timeout: 3000 });
+            await vi.waitFor(
+              () => {
+                const status = board.status.value;
+                assert(
+                  machineEnv === undefined
+                    ? status?.kind === "ready"
+                    : status !== null && status.kind !== "starting",
+                  `Expected settled status, got ${status?.kind ?? "null"}`,
+                );
+              },
+              { timeout: 5000 },
+            );
             // testPlugin's server route starts no sessions. Run its actions on the linked worker.
             await worker.root(
               async (caller) => {
@@ -1025,7 +1036,9 @@ describe("sign-in from a browser gesture", () => {
           await server.root(
             async (root) => {
               const board = await root.get(McpAdapterStatus, { session });
-              await vi.waitFor(() => expect(board.status.value).not.toBeNull(), { timeout: 5000 });
+              await vi.waitFor(() => expect(board.status.value?.kind).toBe("ready"), {
+                timeout: 5000,
+              });
               await worker.root(
                 async (caller) => {
                   const { reconnect, startSignIn } = await caller.get(McpAdapterActions, {
