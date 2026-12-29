@@ -12,7 +12,9 @@ For installation and a first task, start with the [README](../README.md). This g
 
 ## Requirements
 
-Use Pi 1.9.0 or later and Node.js `>=26.13.1` (Node 24 is unguaranteed, best-effort at best). macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is supported on a best-effort basis and is not tested in CI. If you encounter a Windows issue, please [file an issue](https://github.com/fitchmultz/pi-mcp-adapter/issues) or open a PR.
+Use Pi 1.9.0 or later. Node.js 26.13.1+ is tested and supported. The package's `engines.node` range does not block installing on Node 24, but Node 24 has no support guarantee and is not tested in CI.
+
+macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is supported on a best-effort basis and is not tested in CI. If you encounter a Windows issue, please [file an issue](https://github.com/fitchmultz/pi-mcp-adapter/issues) or open a PR.
 
 Cache, config and onboarding writes and persistent OAuth credential operations use Node's built-in [`node:sqlite`](https://nodejs.org/docs/latest-v26.x/api/sqlite.html) module for cross-process locking. It is a release candidate in Node 26. These operations require it to be enabled, without `--no-experimental-sqlite`.
 
