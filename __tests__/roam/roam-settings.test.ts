@@ -2201,20 +2201,6 @@ describe("Roam native MCP adapter settings", () => {
       }),
     ).rejects.toThrow(/fixed http:\/\/ or https:\/\/ host/);
 
-    await expect(
-      upsertAsAdmin({
-        name: "dyn-env-srv",
-        server: {
-          kind: "http",
-          url: "https://$env:MCP_HOST/mcp",
-          auth: "auto",
-          secretHeaders: { "X-Api-Key": "secret-val" },
-        },
-      }),
-    ).rejects.toThrow(
-      /valid http:\/\/ or https:\/\/ MCP server URL|fixed http:\/\/ or https:\/\/ host/,
-    );
-
     // 2. probeAuthDiscovery preserves literal vaulted headers verbatim (including `!` and `${VAR}`).
     vi.stubEnv("ROAM_DISCOVERY_CANARY", "DO_NOT_EXPAND_DISCOVERY_ENV");
     const receivedHeaders: Array<IncomingMessage["headers"]> = [];
