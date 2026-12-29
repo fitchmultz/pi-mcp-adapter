@@ -55,6 +55,7 @@ export type ValidationErrorKey =
   | "invalidServerCommand"
   | "invalidServerArgs"
   | "invalidHeaderName"
+  | "invalidEnvName"
   | "invalidSecretEntry";
 
 function toTriChoice(value: boolean | undefined): TriChoice {
@@ -283,7 +284,7 @@ function buildStdioUpsert(
   }
   const env = collectPlainEntries(draft.env);
   if (!env.ok) {
-    return { ok: false, errorKey: "invalidHeaderName" };
+    return { ok: false, errorKey: "invalidEnvName" };
   }
   const secretEnv = collectSecretEntries(draft.newSecretEnv);
   if (!secretEnv.ok) {

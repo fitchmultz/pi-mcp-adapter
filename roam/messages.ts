@@ -237,6 +237,7 @@ export const messages = mcpAdapterPlugin.messages({
     invalidServerCommand: "Enter a command to run.",
     invalidServerArgs: "Check quotes or trailing backslash in arguments.",
     invalidHeaderName: "Enter a name for every custom header.",
+    invalidEnvName: "Enter a name for every environment variable.",
     invalidSecretEntry: "Enter both a name and a value for every new secret entry.",
     secretCount: (count: number) => (count === 1 ? "1 secret" : `${count} secrets`),
   },
@@ -470,6 +471,7 @@ export const messages = mcpAdapterPlugin.messages({
     invalidServerArgs:
       "Prüfe Anführungszeichen oder einen abschließenden Backslash in den Argumenten.",
     invalidHeaderName: "Gib für jeden benutzerdefinierten Header einen Namen ein.",
+    invalidEnvName: "Gib für jede Umgebungsvariable einen Namen ein.",
     invalidSecretEntry: "Gib für jeden neuen geheimen Eintrag sowohl Name als auch Wert ein.",
     secretCount: (count: number) => (count === 1 ? "1 Geheimnis" : `${count} Geheimnisse`),
   },

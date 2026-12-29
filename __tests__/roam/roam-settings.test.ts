@@ -980,6 +980,35 @@ describe("Roam native MCP adapter settings", () => {
     ).toBe(false);
   });
 
+  it("reports field-specific validation errors for missing HTTP header and stdio env names", () => {
+    let seed = 0;
+    const base = initialServerDraft(undefined, undefined, () => ++seed);
+
+    const missingHeader = buildServerUpsertInput(
+      {
+        ...base,
+        name: "http-srv",
+        kind: "http",
+        url: "https://api.example.com/mcp",
+        headers: [{ id: 1, key: "   ", value: "abc" }],
+      },
+      undefined,
+    );
+    expect(missingHeader).toEqual({ ok: false, errorKey: "invalidHeaderName" });
+
+    const missingEnv = buildServerUpsertInput(
+      {
+        ...base,
+        name: "stdio-srv",
+        kind: "stdio",
+        command: "node",
+        env: [{ id: 1, key: "   ", value: "abc" }],
+      },
+      undefined,
+    );
+    expect(missingEnv).toEqual({ ok: false, errorKey: "invalidEnvName" });
+  });
+
   it("round-trips stdio command arguments and maintains full EN/DE message parity", () => {
     const sample = ["-y", "@scope/pkg", "path with spaces", "it's", `a"b`, ""];
     const formatted = formatCommandArgs(sample);

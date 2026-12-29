@@ -62,7 +62,6 @@ import {
   McpAdapterServerSecrets,
   type McpAdapterSettingsId,
   McpAdapterSettingsKind,
-  type McpAdapterSettingsSnapshot,
   mergeSettingsLayers,
   SETTINGS_READ,
   type SettingsLayerRead,
@@ -184,11 +183,6 @@ function oauthHandler(runtime: WorkerRuntime, lifetime: Context): DurableOAuthCa
   };
 }
 
-interface ActiveAdapterSettings {
-  readonly thing: McpAdapterSettingsId;
-  readonly snapshot: McpAdapterSettingsSnapshot;
-}
-
 interface Bridges {
   harness?: NativeWatchable<OpenHarness | undefined>;
   settings?: NativeWatchable<SessionSettings | null | undefined>;
@@ -196,48 +190,10 @@ interface Bridges {
     starter: NativeWatchable<MachineProcessStarter>;
     fetcher: NativeWatchable<MachineFetcher>;
   };
-  adapterSettings?: readonly ActiveAdapterSettings[] | undefined;
+  adapterSettings?: readonly McpAdapterSettingsId[] | undefined;
   ownership: Ownership;
   sawHarness: boolean;
   changed?: () => void;
-}
-
-interface ReadableAdapterSettings {
-  readonly includeNativePi: NativeWatchable<boolean | null>;
-  readonly hostConfigDiscovery: NativeWatchable<"off" | "on" | null>;
-  readonly toolPrefix: NativeWatchable<"server" | "none" | "short" | "mcp" | null>;
-  readonly disableProxyTool: NativeWatchable<boolean | null>;
-  readonly directTools: NativeWatchable<boolean | null>;
-  readonly freezeDirectTools: NativeWatchable<boolean | null>;
-  readonly exposeResources: NativeWatchable<boolean | null>;
-  readonly exposeSkills: NativeWatchable<boolean | null>;
-  readonly autoAuth: NativeWatchable<boolean | null>;
-  readonly traceEnabled: NativeWatchable<boolean | null>;
-  readonly idleTimeout: NativeWatchable<number | null>;
-  readonly requestTimeoutMs: NativeWatchable<number | null>;
-  readonly servers: NativeWatchable<McpAdapterSettingsSnapshot["servers"]>;
-  readonly secretsRevision: NativeWatchable<string>;
-}
-
-function readSettingsSnapshot(read: ReadableAdapterSettings): McpAdapterSettingsSnapshot {
-  return {
-    values: {
-      includeNativePi: read.includeNativePi.value,
-      hostConfigDiscovery: read.hostConfigDiscovery.value,
-      toolPrefix: read.toolPrefix.value,
-      disableProxyTool: read.disableProxyTool.value,
-      directTools: read.directTools.value,
-      freezeDirectTools: read.freezeDirectTools.value,
-      exposeResources: read.exposeResources.value,
-      exposeSkills: read.exposeSkills.value,
-      autoAuth: read.autoAuth.value,
-      traceEnabled: read.traceEnabled.value,
-      idleTimeout: read.idleTimeout.value,
-      requestTimeoutMs: read.requestTimeoutMs.value,
-    },
-    servers: read.servers.value,
-    secretsRevision: read.secretsRevision.value,
-  };
 }
 
 async function readAdapterSettingsLayers(
@@ -264,7 +220,7 @@ async function readAdapterSettingsLayers(
 
 async function resolveOverlayForPass(
   runtime: WorkerRuntime,
-  activeSettings: readonly ActiveAdapterSettings[] | undefined,
+  activeSettings: readonly McpAdapterSettingsId[] | undefined,
   pass: Context,
 ): Promise<{
   readonly overlay: DurableMcpSettingsOverlay | undefined;
@@ -280,11 +236,7 @@ async function resolveOverlayForPass(
       unavailableErrors: new Map(),
     };
   }
-  const layers = await readAdapterSettingsLayers(
-    runtime,
-    activeSettings.map((entry) => entry.thing),
-    pass,
-  );
+  const layers = await readAdapterSettingsLayers(runtime, activeSettings, pass);
   const merged = mergeSettingsLayers(layers);
   if (merged === undefined) {
     return {
@@ -505,17 +457,18 @@ export default defineFacet((host) => {
     thingHarness(part, McpAdapterSettingsKind, (held) => {
       // `held` is ordered outermost (Global) -> nearest (workspace). Watch every readable
       // layer so ancestor servers stay inherited when a nearer workspace overrides options.
-      const readable: Array<{
-        readonly thing: McpAdapterSettingsId;
-        readonly read: ReadableAdapterSettings;
-      }> = [];
+      const readable: McpAdapterSettingsId[] = [];
+      const watchables: NativeWatchable<unknown>[] = [];
       for (const entry of held) {
         if (!entry.granted.has("read")) {
           continue;
         }
         const read = withTicks(entry.ref, "read");
         if (read !== undefined) {
-          readable.push({ thing: entry.thing, read });
+          readable.push(entry.thing);
+          for (const key of SETTINGS_READ) {
+            watchables.push(read[key]);
+          }
         }
       }
       if (readable.length === 0) {
@@ -523,16 +476,10 @@ export default defineFacet((host) => {
         bridges.changed?.();
         return {};
       }
-      bridges.adapterSettings = readable.map(({ thing, read }) => ({
-        thing,
-        snapshot: readSettingsSnapshot(read),
-      }));
+      bridges.adapterSettings = readable;
       bridges.changed?.();
       return {
-        again: againWhen<unknown, unknown>(
-          readable.flatMap(({ read }) => SETTINGS_READ.map((key) => read[key])),
-          (value) => value,
-        ),
+        again: againWhen<unknown, unknown>(watchables, (value) => value),
       };
     });
   });
