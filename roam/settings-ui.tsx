@@ -25,12 +25,12 @@ import {
   type McpAdapterSettingsPatch,
   type McpAdapterSettingsValues,
   type PublicMcpServer,
-  SETTINGS_READ,
+  SETTINGS_UI_READ,
 } from "./settings-contract.ts";
 import { ServerEditorSheet, ServerSummaryDescription } from "./settings-server-sheet.tsx";
 import styles from "./settings-ui.module.css";
 
-export { SETTINGS_READ };
+export { SETTINGS_UI_READ };
 
 type SettingsGroup = "discovery" | "exposure" | "limits";
 type SettingsMakeProps = MakeProps<InputOf<typeof McpAdapterSettingsKind>>;
@@ -757,7 +757,7 @@ function useLimitField(
 export function McpAdapterSettings({
   held,
   readOnly,
-}: ThingSettingsProps<typeof McpAdapterSettingsKind, typeof SETTINGS_READ>): ReactElement {
+}: ThingSettingsProps<typeof McpAdapterSettingsKind, typeof SETTINGS_UI_READ>): ReactElement {
   const { t } = useMessages(messages);
   const edit = readOnly ? undefined : held.can.edit;
   const action = useAction(held);
@@ -945,7 +945,6 @@ export function McpAdapterSettings({
           existingName={editorTarget.mode === "edit" ? editorTarget.name : undefined}
           key={editorTarget.mode === "edit" ? `edit:${editorTarget.name}` : "new"}
           onClose={() => setEditorTarget(undefined)}
-          openedRevision={watchedRevision}
         />
       ) : null}
     </Stack>
@@ -1035,7 +1034,7 @@ function FromOverridden({
     McpAdapterSettingsKind,
     props.workspace,
     thing,
-    SETTINGS_READ,
+    SETTINGS_UI_READ,
     (data): McpAdapterSettingsValues => extractValues(data),
     DEFAULT_SETTINGS_VALUES,
   );

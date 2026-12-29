@@ -122,6 +122,7 @@ export const PublicHttpServer = obj({
   headers: opt(map(str())),
   hasBearerToken: bool(),
   secretHeaderNames: arr(str()),
+  revision: opt(int({ min: 0 })),
   ...commonServerFields,
 });
 export type PublicHttpServer = Static<typeof PublicHttpServer>;
@@ -134,6 +135,7 @@ export const PublicStdioServer = obj({
   cwd: opt(str()),
   env: opt(map(str())),
   secretEnvNames: arr(str()),
+  revision: opt(int({ min: 0 })),
   ...commonServerFields,
 });
 export type PublicStdioServer = Static<typeof PublicStdioServer>;
@@ -172,22 +174,20 @@ export type UpsertMcpServer = Static<typeof UpsertMcpServer>;
 export const UpsertServerInput = obj({
   name: str({ min: 1 }),
   previousName: opt(str({ min: 1 })),
-  expectedRevision: opt(int({ min: 0 })),
+  expectedServerRevision: opt(int({ min: 0 })),
   server: UpsertMcpServer,
 });
 export type UpsertServerInput = Static<typeof UpsertServerInput>;
 
 export const RemoveServerInput = obj({
   name: str({ min: 1 }),
+  expectedServerRevision: opt(int({ min: 0 })),
 });
 export type RemoveServerInput = Static<typeof RemoveServerInput>;
 
-export const SETTINGS_READ = [
-  ...SETTING_FIELD_NAMES,
-  "servers",
-  "secretsRevision",
-  "revision",
-] as const;
+export const SETTINGS_UI_READ = [...SETTING_FIELD_NAMES, "servers", "revision"] as const;
+
+export const SETTINGS_READ = [...SETTINGS_UI_READ, "secretsRevision"] as const;
 
 export const ConfigureResult = obj({ revision: int({ min: 0 }) });
 

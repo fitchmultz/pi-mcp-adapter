@@ -390,11 +390,14 @@ async function resolveWorkerSecrets(input: {
   return { secrets, unavailable };
 }
 
-function assertExpectedRevision(
-  currentRevision: number,
-  expectedRevision: number | undefined,
+function assertExpectedServerRevision(
+  existingServer: PublicMcpServer | undefined,
+  expectedServerRevision: number | undefined,
 ): void {
-  if (expectedRevision !== undefined && currentRevision !== expectedRevision) {
+  if (
+    expectedServerRevision !== undefined &&
+    (existingServer === undefined || (existingServer.revision ?? 0) !== expectedServerRevision)
+  ) {
     throw invalid(
       "args",
       "This MCP server was modified while you were editing it. Close and reopen it to load the latest version before saving.",
@@ -433,12 +436,12 @@ export function serveAdapterSettings(host: RoamServerHost): void {
           const previousName =
             input.previousName !== undefined ? validateServerName(input.previousName) : undefined;
           const currentConfig = await configurations.get(thing, ctx);
-          assertExpectedRevision(currentConfig?.revision ?? 0, input.expectedRevision);
           const existingServers = currentConfig?.servers ?? {};
           assertServerTargetName(existingServers, name, previousName);
 
           const existingServer =
             previousName !== undefined ? existingServers[previousName] : undefined;
+          assertExpectedServerRevision(existingServer, input.expectedServerRevision);
           const existingToken =
             previousName !== undefined
               ? (await secretRefs.get(thing, ctx))?.tokens[previousName]
@@ -463,14 +466,17 @@ export function serveAdapterSettings(host: RoamServerHost): void {
             await self.tx(async (tx) => {
               const configDraft = await tx.draft(configurations, thing);
               const refDraft = await tx.draft(secretRefs, thing);
-              assertExpectedRevision(configDraft.revision, input.expectedRevision);
               assertServerTargetName(configDraft.servers, name, previousName);
+              const currentServer =
+                previousName !== undefined ? configDraft.servers[previousName] : undefined;
+              assertExpectedServerRevision(currentServer, input.expectedServerRevision);
               const fromServers = clonePublicServers(configDraft.servers);
               const nextServers: Record<string, PublicMcpServer> = { ...fromServers };
               if (previousName !== undefined && previousName !== name) {
                 delete nextServers[previousName];
               }
-              nextServers[name] = publicServer;
+              const nextRevision = configDraft.revision + 1;
+              nextServers[name] = { ...publicServer, revision: nextRevision };
               tx.check(() =>
                 checkLocks(
                   policy,
@@ -481,7 +487,7 @@ export function serveAdapterSettings(host: RoamServerHost): void {
                 ),
               );
               configDraft.servers = nextServers;
-              configDraft.revision += 1;
+              configDraft.revision = nextRevision;
               applySecretTokenTransition({
                 refDraft,
                 configDraft,
@@ -512,6 +518,7 @@ export function serveAdapterSettings(host: RoamServerHost): void {
             if (!Object.hasOwn(configDraft.servers, name)) {
               return null;
             }
+            assertExpectedServerRevision(configDraft.servers[name], input.expectedServerRevision);
             const fromServers = clonePublicServers(configDraft.servers);
             const nextServers: Record<string, PublicMcpServer> = { ...fromServers };
             delete nextServers[name];

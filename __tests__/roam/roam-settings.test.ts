@@ -626,7 +626,7 @@ describe("Roam native MCP adapter settings", () => {
     await removeAsAdmin("acme-http", "local-stdio");
   });
 
-  it("rejects stale server edits via expectedRevision so concurrent token rotation never pairs with an old URL", async () => {
+  it("scopes optimistic concurrency per server for edits and removals without blocking unrelated changes", async () => {
     await upsertAsAdmin({
       name: "concurrent-srv",
       server: {
@@ -636,19 +636,55 @@ describe("Roam native MCP adapter settings", () => {
         bearerToken: "tok-v1",
       },
     });
+    await upsertAsAdmin({
+      name: "other-srv",
+      server: {
+        kind: "http",
+        url: "https://other.example/mcp",
+        auth: false,
+      },
+    });
 
-    // Tab A opens the server editor at revision R1 (URL = v1).
+    // Tab A opens `concurrent-srv` at its per-server revision.
     const tabAState = await readPublicState();
     const tabAServer = tabAState.servers["concurrent-srv"];
-    assert(tabAServer !== undefined);
+    assert(tabAServer !== undefined && tabAServer.revision !== undefined);
+    const tabAServerRevision = tabAServer.revision;
     let seed = 0;
     const tabADraft = initialServerDraft("concurrent-srv", tabAServer, () => ++seed);
 
-    // Tab B concurrently rotates both URL (v2) and bearer token (tok-v2).
+    // Unrelated adapter timeout change AND editing `other-srv` bump doc revision,
+    // NOT `concurrent-srv`'s per-server revision — so Tab A can still save `concurrent-srv`!
+    await configureAsAdmin({ idleTimeout: 9 });
+    await upsertAsAdmin({
+      name: "other-srv",
+      previousName: "other-srv",
+      server: {
+        kind: "http",
+        url: "https://other-v2.example/mcp",
+        auth: false,
+      },
+    });
+    const afterUnrelated = buildServerUpsertInput(
+      { ...tabADraft, description: "Saved alongside unrelated edits" },
+      "concurrent-srv",
+      tabAServerRevision,
+    );
+    assert(afterUnrelated.ok);
+    expect(afterUnrelated.input.expectedServerRevision).toBe(tabAServerRevision);
+    await upsertAsAdmin(afterUnrelated.input);
+
+    // Now reopen Tab A at the updated per-server revision, while Tab B rotates URL + token.
+    const reopenedState = await readPublicState();
+    const reopenedServer = reopenedState.servers["concurrent-srv"];
+    assert(reopenedServer !== undefined && reopenedServer.revision !== undefined);
+    const reopenedRevision = reopenedServer.revision;
+    const reopenedDraft = initialServerDraft("concurrent-srv", reopenedServer, () => ++seed);
+
     await upsertAsAdmin({
       name: "concurrent-srv",
       previousName: "concurrent-srv",
-      expectedRevision: tabAState.revision,
+      expectedServerRevision: reopenedRevision,
       server: {
         kind: "http",
         url: "https://v2.concurrent.example/mcp",
@@ -657,43 +693,61 @@ describe("Roam native MCP adapter settings", () => {
       },
     });
 
-    // Tab A submits a description edit with its stale `expectedRevision` -> MUST be rejected!
+    // Tab A's stale edit is rejected, keeping v2 URL paired with tok-v2.
     const staleSubmit = buildServerUpsertInput(
-      { ...tabADraft, description: "Stale tab description" },
+      { ...reopenedDraft, description: "Stale tab description" },
       "concurrent-srv",
-      tabAState.revision,
+      reopenedRevision,
     );
     assert(staleSubmit.ok);
-    expect(staleSubmit.input.expectedRevision).toBe(tabAState.revision);
     await expect(upsertAsAdmin(staleSubmit.input)).rejects.toThrow(
       /modified while you were editing/i,
     );
-
-    // Stored server still has v2 URL paired with tok-v2 (never reverted URL to v1!).
     const afterReject = await readAsWorker();
     expect(afterReject.snapshot.servers["concurrent-srv"]).toMatchObject({
       url: "https://v2.concurrent.example/mcp",
     });
     expect(afterReject.secrets["concurrent-srv"]).toEqual({ bearerToken: "tok-v2" });
 
-    // Re-opening at the latest revision allows the edit cleanly.
-    const freshState = await readPublicState();
-    const freshServer = freshState.servers["concurrent-srv"];
-    assert(freshServer !== undefined);
-    const freshDraft = initialServerDraft("concurrent-srv", freshServer, () => ++seed);
-    const freshSubmit = buildServerUpsertInput(
-      { ...freshDraft, description: "Fresh description" },
-      "concurrent-srv",
-      freshState.revision,
-    );
-    assert(freshSubmit.ok);
-    await upsertAsAdmin(freshSubmit.input);
+    // Delete + recreate `concurrent-srv` under the same name gets a strictly higher per-server
+    // revision so a stale Remove confirmation cannot delete the replacement server!
+    const beforeReplace = (await readPublicState()).servers["concurrent-srv"];
+    assert(beforeReplace?.revision !== undefined);
+    const staleRemoveRev = beforeReplace.revision;
+    await removeAsAdmin("concurrent-srv");
+    await upsertAsAdmin({
+      name: "concurrent-srv",
+      server: {
+        kind: "http",
+        url: "https://replacement.example/mcp",
+        auth: false,
+      },
+    });
+    const replacement = (await readPublicState()).servers["concurrent-srv"];
+    assert(replacement?.revision !== undefined);
+    expect(replacement.revision).toBeGreaterThan(staleRemoveRev);
+
+    await expect(
+      server.host.root(
+        async (ctx) => {
+          const edit = withTicks(await ctx.get(McpAdapterSettingsKind.contract, seeded), "edit");
+          assert(edit !== undefined);
+          await edit.removeServer(
+            { name: "concurrent-srv", expectedServerRevision: staleRemoveRev },
+            ctx,
+          );
+        },
+        context,
+        { principal: adminPrincipal },
+      ),
+    ).rejects.toThrow(/modified while you were editing/i);
+    // Replacement server is still present untouched!
     expect((await readPublicState()).servers["concurrent-srv"]).toMatchObject({
-      url: "https://v2.concurrent.example/mcp",
-      description: "Fresh description",
+      url: "https://replacement.example/mcp",
     });
 
-    await removeAsAdmin("concurrent-srv");
+    await configureAsAdmin({ idleTimeout: null });
+    await removeAsAdmin("concurrent-srv", "other-srv");
   });
 
   it("preserves explicit Auto auth mode without forcing stored bearer token back on", async () => {
