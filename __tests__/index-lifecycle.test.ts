@@ -1824,8 +1824,7 @@ describe("mcpAdapter session lifecycle", () => {
       expect(spies.setActiveTools).not.toHaveBeenCalled();
       expect(registeredTool("remote_search").description).toBe("Search");
 
-      // Changed effective config in another cwd while freezeDirectTools stays enabled: keeps
-      // the session alive and directToolsFrozen intact without busting the prompt cache.
+      // A changed config reconciles in place. The extra lazy server has no tool declarations yet.
       const nextFrozenConfig: McpConfig = {
         mcpServers: {
           remote: { url: "https://remote.example.test/mcp", directTools: true },

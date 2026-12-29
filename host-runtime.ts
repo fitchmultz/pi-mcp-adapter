@@ -681,11 +681,16 @@ export class McpHostRuntime implements McpAdapterHost {
     );
   }
 
-  async syncWorkingDirectory(ctx: ExtensionContext): Promise<ExtensionContext> {
+  async syncWorkingDirectory(
+    ctx: ExtensionContext,
+    signal?: AbortSignal,
+  ): Promise<ExtensionContext> {
+    throwIfAborted(signal);
     const resolvedCtx = this.resolveContextCwd(ctx);
     const generation = this.startGeneration;
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
+      throwIfAborted(signal);
     }
     if (this.printController?.active === true) {
       if (
@@ -697,6 +702,8 @@ export class McpHostRuntime implements McpAdapterHost {
     }
     if (this.runtimeCwd !== undefined && this.services) {
       await this.services.reconcile.enqueue(async () => {
+        // Once started, reconciliation belongs to the session, not the tool call.
+        throwIfAborted(signal);
         if (this.needsWorkingDirectoryReconcile(resolvedCtx)) {
           await this.reconcileLiveSession(resolvedCtx, generation);
         }

@@ -189,7 +189,7 @@ export class ConnectionFactory {
   private async withStdioCallbackPortGate<T>(
     port: number | undefined,
     signal: AbortSignal | undefined,
-    run: () => Promise<T>,
+    run: (release?: () => void) => Promise<T>,
   ): Promise<T> {
     if (port === undefined) {
       return run();
@@ -202,10 +202,12 @@ export class ConnectionFactory {
     } else {
       stdioCallbackPortQueues.set(port, waiters);
     }
-    try {
-      throwIfAborted(signal);
-      return await run();
-    } finally {
+    let released = false;
+    const release = () => {
+      if (released) {
+        return;
+      }
+      released = true;
       const next = waiters.values().next().value;
       if (next) {
         waiters.delete(next);
@@ -213,6 +215,12 @@ export class ConnectionFactory {
       } else {
         stdioCallbackPortQueues.delete(port);
       }
+    };
+    try {
+      throwIfAborted(signal);
+      return await run(release);
+    } finally {
+      release();
     }
   }
 
@@ -227,7 +235,15 @@ export class ConnectionFactory {
       typeof definition.command === "string"
         ? parseStdioMcpRemote(definition.command, definition.args ?? [])
         : undefined;
-    const run = () => this.createUngated({ name, definition, signal, requestSignal, mcpRemote });
+    const run = (releaseCallbackPort?: () => void) =>
+      this.createConnection({
+        name,
+        definition,
+        signal,
+        requestSignal,
+        mcpRemote,
+        releaseCallbackPort,
+      });
     if (
       mcpRemote?.port !== undefined &&
       mcpRemote.tokenUrl !== undefined &&
@@ -242,7 +258,7 @@ export class ConnectionFactory {
     return this.withStdioCallbackPortGate(mcpRemote?.port, signal, run);
   }
 
-  private async createUngated(options: ConnectionOptions): Promise<ServerConnection> {
+  private async createConnection(options: ConnectionOptions): Promise<ServerConnection> {
     const { name, definition, signal } = options;
     throwIfAborted(signal);
     validateServerProtocolConfig(definition);
@@ -300,6 +316,7 @@ type ConnectionOptions = {
   signal: AbortSignal | undefined;
   requestSignal: AbortSignal | undefined;
   mcpRemote: StdioMcpRemote | undefined;
+  releaseCallbackPort: (() => void) | undefined;
 };
 
 type SetupOptions = ConnectionOptions & {
@@ -491,6 +508,8 @@ class ConnectionSetup {
       if (fallback) {
         return { kind: "retry", transport: fallback };
       }
+      // mcp-remote releases the OAuth callback listener before serving MCP over stdio.
+      this.options.releaseCallbackPort?.();
       return { kind: "connected", connection: await this.discover(transport) };
     } catch (error) {
       if (this.canActivateOAuth(error)) {

@@ -351,7 +351,7 @@ import { createInterface } from "node:readline";
 
 const port = Number(process.argv[4]);
 const progressUrl = process.argv[5];
-let callbackListener;
+const catalogUrl = process.argv[6];
 const rl = createInterface({ input: process.stdin });
 
 rl.on("line", async (line) => {
@@ -359,6 +359,7 @@ rl.on("line", async (line) => {
   if (!("id" in msg)) return;
   if (msg.method === "initialize") {
     try {
+      let callbackListener;
       if (!process.env.MCP_REMOTE_FIXTURE_ALREADY_AUTHENTICATED) {
         callbackListener = createServer();
         await new Promise((resolve, reject) => {
@@ -371,6 +372,11 @@ rl.on("line", async (line) => {
       } else {
         await new Promise((resolve) => setTimeout(resolve, 40));
       }
+      // mcp-remote releases the OAuth listener before serving stdio.
+      if (callbackListener) {
+        await new Promise((resolve) => callbackListener.close(resolve));
+      }
+      if (progressUrl) await (await fetch(progressUrl + ":end")).text();
     } catch (err) {
       process.stderr.write(String(err && err.stack ? err.stack : err) + "\\n");
       process.exit(1);
@@ -387,11 +393,7 @@ rl.on("line", async (line) => {
     return;
   }
   if (msg.method === "tools/list") {
-    if (callbackListener) {
-      await new Promise((resolve) => callbackListener.close(resolve));
-      callbackListener = undefined;
-    }
-    if (progressUrl) await (await fetch(progressUrl + ":end")).text();
+    if (catalogUrl) await (await fetch(catalogUrl)).text();
     process.stdout.write(JSON.stringify({
       jsonrpc: "2.0",
       id: msg.id,
@@ -683,6 +685,57 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
       }
     },
   );
+
+  it("releases the shared stdio OAuth callback port before tools/list finishes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mcp-229-oauth-port-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const fixtureScript = join(root, "mcp-remote-fixture.mjs");
+    await writeFile(fixtureScript, MCP_REMOTE_CALLBACK_FIXTURE_SOURCE);
+    const probe = createServer();
+    const sharedPort = await listenLoopback(probe);
+    await closeHttpServer(probe);
+
+    const listing = Promise.withResolvers<ServerResponse>();
+    const barrier = createServer((_req, res) => listing.resolve(res));
+    const port = await listenLoopback(barrier);
+    cleanups.push(() => closeHttpServer(barrier));
+    const manager = new McpServerManager(root);
+    cleanups.push(() => manager.closeAll());
+    const command = process.execPath;
+    const first = manager.connect("first", {
+      command,
+      args: [
+        fixtureScript,
+        "mcp-remote",
+        "https://first.invalid/mcp",
+        String(sharedPort),
+        "",
+        `http://127.0.0.1:${port}/catalog`,
+      ],
+    });
+    const response = await Promise.race([
+      listing.promise,
+      first.then(() => {
+        throw new Error("First connection settled without waiting for tools/list");
+      }),
+    ]);
+    try {
+      const second = await manager.connect(
+        "second",
+        {
+          command,
+          args: [fixtureScript, "mcp-remote", "https://second.invalid/mcp", String(sharedPort)],
+        },
+        AbortSignal.timeout(2_000),
+      );
+      expect(second.status).toBe("connected");
+      expect(second.tools.map((tool) => tool.name)).toEqual(["channels_list"]);
+    } finally {
+      response.end();
+      await first;
+    }
+    expect((await first).tools.map((tool) => tool.name)).toEqual(["channels_list"]);
+  });
 
   it("serializes concurrent mcp-remote stdio handshakes sharing callbackPort 8787 and reports shared-port diagnostics", async () => {
     const root = await mkdtemp(join(tmpdir(), "mcp-224-oauth-port-"));

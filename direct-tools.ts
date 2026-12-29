@@ -140,7 +140,7 @@ export function createDirectToolExecutor(
     throwIfAborted(signal);
     const owner = getState()?.owner;
     const resolvedCtx = syncWorkingDirectory
-      ? await abortable(syncWorkingDirectory(ctx), signal)
+      ? await abortable(syncWorkingDirectory(ctx, signal), signal)
       : ctx;
     owner?.throwIfInactive();
     if (owner && owner !== getState()?.owner) {

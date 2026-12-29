@@ -21,11 +21,16 @@ function credentialStoreMessage(message: string, cause: unknown): string {
   if (isNativeKeyringLoaderFailure(cause)) {
     return `${message}. ${nativeKeyringLoaderGuidance}`;
   }
+  if (isMacKeychainInteractionDenied(cause)) {
+    return `${message}. ${macKeychainGuidance}`;
+  }
   return message;
 }
 
 const nativeKeyringLoaderGuidance =
   "The native OS credential store module could not be loaded. Reinstall @fitchmultz/pi-mcp-adapter (including its @napi-rs/keyring dependency) and retry.";
+const macKeychainGuidance =
+  "macOS Keychain disallowed user interaction. Unlock the keychain in the same session and retry. Over SSH, run `security unlock-keychain` and enter your password at the prompt. If Keychain needs an approval prompt, retry from a macOS desktop session.";
 
 export class OAuthCredentialStoreError extends Error {
   readonly code = "OAUTH_CREDENTIAL_STORE_UNAVAILABLE";
@@ -51,7 +56,12 @@ export function causeChainContains(error: unknown, pattern: RegExp): boolean {
       Reflect.get(current, "message"),
       Reflect.get(current, "code"),
     ];
-    if (values.some((value) => typeof value === "string" && pattern.test(value))) {
+    if (
+      values.some(
+        (value) =>
+          (typeof value === "string" || typeof value === "number") && pattern.test(String(value)),
+      )
+    ) {
       return true;
     }
     current = Reflect.get(current, "cause");
@@ -71,6 +81,16 @@ function isNativeKeyringLoaderFailure(error: unknown): boolean {
   return causeChainContains(error, /^Failed to load @napi-rs\/keyring(?:;| in recovery helper|:)/);
 }
 
+function isMacKeychainInteractionDenied(error: unknown): boolean {
+  return (
+    process.platform === "darwin" &&
+    causeChainContains(
+      error,
+      /\berrSecInteractionNotAllowed\b|\buser interaction is not allowed\b|(?<!\d)-25308\b/i,
+    )
+  );
+}
+
 export function formatOAuthCredentialStoreUnavailable(error: OAuthCredentialStoreError): string {
   if (causeChainContains(error, /database is locked|SQLITE_BUSY/)) {
     return "OAuth credential storage is busy in another process. Retry after its operation finishes.";
@@ -80,6 +100,9 @@ export function formatOAuthCredentialStoreUnavailable(error: OAuthCredentialStor
   }
   if (isNativeKeyringLoaderFailure(error)) {
     return `OAuth credential store unavailable. ${nativeKeyringLoaderGuidance}`;
+  }
+  if (isMacKeychainInteractionDenied(error.cause)) {
+    return `OAuth credential store unavailable. ${macKeychainGuidance}`;
   }
   if (
     process.platform === "linux" &&
