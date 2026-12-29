@@ -1,0 +1,864 @@
+import assert from "node:assert/strict";
+import { cp, glob, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import {
+  BACKGROUND_CONTEXT as context,
+  sessionOf,
+  until,
+  withTicks,
+  type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
+import { makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
+import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import {
+  ids,
+  owner,
+  person,
+  PolicySnapshots,
+  runTool,
+  type TestServer,
+  testServer,
+  within,
+} from "@earendil-works/pi-roam/v1/testing";
+import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createDurableMcpAdapter } from "../../durable.ts";
+import type { DurableMcpSettingsOverlay } from "../../durable-types.ts";
+import manifest from "../../package.json" with { type: "json" };
+import { messages } from "../../roam/messages.ts";
+import {
+  DEFAULT_SETTINGS_VALUES,
+  formatCommandArgs,
+  McpAdapterServerSecrets,
+  type McpAdapterSettingsId,
+  McpAdapterSettingsKind,
+  type McpAdapterSettingsPatch,
+  parseCommandArgs,
+  settingsToOverlay,
+  type UpsertServerInput,
+} from "../../roam/settings-contract.ts";
+import { buildServerUpsertInput, initialServerDraft } from "../../roam/settings-server-draft.ts";
+import { reconcileLimitDraft } from "../../roam/settings-ui.tsx";
+
+async function stageRoamPlugin(): Promise<{ readonly root: string; readonly pluginDir: string }> {
+  const root = await mkdtemp(join(tmpdir(), "mcp-roam-settings-"));
+  const pkg = join(root, "package");
+  const pluginDir = join(pkg, "roam");
+  await cp("roam", pluginDir, { recursive: true });
+  for await (const file of glob([
+    "*.ts",
+    "package.json",
+    "docs/client-metadata.json",
+    "mcp-keyring-helper.cjs",
+  ])) {
+    await cp(file, join(pkg, file));
+  }
+  await cp("dist", join(pkg, "dist"), { recursive: true });
+  for (const name of Object.keys(manifest.dependencies)) {
+    const link = join(root, "node_modules", name);
+    await mkdir(dirname(link), { recursive: true });
+    await symlink(resolve("node_modules", name), link, "junction");
+  }
+  return { root, pluginDir };
+}
+
+async function findSeededSettings(server: TestServer): Promise<{
+  readonly workspace: WorkspaceId;
+  readonly thing: McpAdapterSettingsId;
+}> {
+  return server.host.root(async (ctx) => {
+    const [seed, fileVault] = await Promise.all([
+      ctx.get(OneThing, { kind: McpAdapterSettingsKind.name }),
+      ctx.get(OneThing, { kind: ids.kind("pi.secrets.file") }),
+    ]);
+    const [id] = await Promise.all([
+      until(seed.thing, (value) => value !== "", within("MCP Adapter seed", ctx)),
+      until(fileVault.thing, (value) => value !== "", within("File vault seed", ctx)),
+    ]);
+    const workspace = await (await ctx.get(Things, {})).pi({}, ctx);
+    return { workspace, thing: ids.thing(id, McpAdapterSettingsKind) };
+  }, context);
+}
+
+interface JsonRpcBody {
+  readonly id?: string | number;
+  readonly method: string;
+  readonly params?: { readonly name?: string };
+}
+
+function isJsonRpcBody(value: unknown): value is JsonRpcBody {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "method" in value &&
+    typeof value.method === "string"
+  );
+}
+
+async function startAuthEchoMcpServer(): Promise<{
+  readonly url: string;
+  readonly requests: Array<{
+    readonly auth: string | undefined;
+    readonly custom: string | undefined;
+  }>;
+  readonly close: () => Promise<void>;
+}> {
+  const requests: Array<{
+    readonly auth: string | undefined;
+    readonly custom: string | undefined;
+  }> = [];
+
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (req.method !== "POST") {
+      res.writeHead(405).end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      if (Buffer.isBuffer(chunk)) {
+        chunks.push(chunk);
+      } else if (typeof chunk === "string") {
+        chunks.push(Buffer.from(chunk));
+      }
+    }
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!isJsonRpcBody(parsed)) {
+      res.writeHead(400).end();
+      return;
+    }
+    const body = parsed;
+    const auth =
+      typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+    const custom =
+      typeof req.headers["x-secret-key"] === "string" ? req.headers["x-secret-key"] : undefined;
+    requests.push({ auth, custom });
+
+    if (body.method === "notifications/initialized") {
+      res.writeHead(202).end();
+      return;
+    }
+    let result: unknown = {};
+    if (body.method === "initialize") {
+      result = {
+        protocolVersion: "2025-11-25",
+        capabilities: { tools: {} },
+        serverInfo: { name: "settings-echo", version: "1.0.0" },
+      };
+    } else if (body.method === "tools/list") {
+      result = {
+        tools: [
+          {
+            name: "whoami",
+            description: "Returns observed auth headers.",
+            inputSchema: { type: "object", properties: {} },
+          },
+        ],
+      };
+    } else if (body.method === "tools/call" && body.params?.name === "whoami") {
+      result = { content: [{ type: "text", text: JSON.stringify({ auth, custom }) }] };
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+  };
+
+  const httpServer = createServer((req, res) => {
+    void handleRequest(req, res).catch(() => {
+      if (!res.headersSent) {
+        res.writeHead(500).end();
+      }
+    });
+  });
+  await new Promise<void>((resolveListen) => {
+    httpServer.listen(0, "127.0.0.1", () => resolveListen());
+  });
+  const address = httpServer.address();
+  assert(address !== null && typeof address === "object");
+  return {
+    url: `http://127.0.0.1:${address.port}/mcp`,
+    requests,
+    close: async () => {
+      await new Promise<void>((resolveClose, rejectClose) => {
+        httpServer.close((error) => {
+          if (error) {
+            rejectClose(error);
+          } else {
+            resolveClose();
+          }
+        });
+      });
+    },
+  };
+}
+
+describe("Roam native MCP adapter settings", () => {
+  let staged: { readonly root: string; readonly pluginDir: string };
+  let server: TestServer;
+  let adminPrincipal: Awaited<ReturnType<typeof owner>>;
+  let seeded: { readonly workspace: WorkspaceId; readonly thing: McpAdapterSettingsId };
+  let session: ReturnType<typeof sessionOf>;
+
+  const configureAsAdmin = (patch: McpAdapterSettingsPatch) =>
+    server.host.root(
+      async (ctx) => {
+        const edit = withTicks(await ctx.get(McpAdapterSettingsKind.contract, seeded), "edit");
+        assert(edit !== undefined);
+        await edit.configure(patch, ctx);
+      },
+      context,
+      { principal: adminPrincipal },
+    );
+
+  const upsertAsAdmin = (input: UpsertServerInput) =>
+    server.host.root(
+      async (ctx) => {
+        const edit = withTicks(await ctx.get(McpAdapterSettingsKind.contract, seeded), "edit");
+        assert(edit !== undefined);
+        await edit.upsertServer(input, ctx);
+      },
+      context,
+      { principal: adminPrincipal },
+    );
+
+  const removeAsAdmin = (...names: string[]) =>
+    server.host.root(
+      async (ctx) => {
+        const edit = withTicks(await ctx.get(McpAdapterSettingsKind.contract, seeded), "edit");
+        assert(edit !== undefined);
+        for (const name of names) {
+          await edit.removeServer({ name }, ctx);
+        }
+      },
+      context,
+      { principal: adminPrincipal },
+    );
+
+  const readPublicState = () =>
+    server.host.root(
+      async (ctx) => {
+        const read = withTicks(await ctx.get(McpAdapterSettingsKind.contract, seeded), "read");
+        assert(read !== undefined);
+        return {
+          values: {
+            includeNativePi: read.includeNativePi.value,
+            hostConfigDiscovery: read.hostConfigDiscovery.value,
+            toolPrefix: read.toolPrefix.value,
+            disableProxyTool: read.disableProxyTool.value,
+            directTools: read.directTools.value,
+            freezeDirectTools: read.freezeDirectTools.value,
+            exposeResources: read.exposeResources.value,
+            exposeSkills: read.exposeSkills.value,
+            autoAuth: read.autoAuth.value,
+            traceEnabled: read.traceEnabled.value,
+            idleTimeout: read.idleTimeout.value,
+            requestTimeoutMs: read.requestTimeoutMs.value,
+          },
+          servers: read.servers.value,
+          secretsRevision: read.secretsRevision.value,
+        };
+      },
+      context,
+      { principal: adminPrincipal },
+    );
+
+  const readAsWorker = () =>
+    server.host.root(
+      async (ctx) => {
+        const service = await ctx.get(McpAdapterServerSecrets, { session });
+        return service.read({ thing: seeded.thing }, ctx);
+      },
+      context,
+      { principal: { kind: "worker" as const, session } },
+    );
+
+  beforeAll(async () => {
+    staged = await stageRoamPlugin();
+    server = await testServer({ plugins: [staged.pluginDir] }, context);
+    adminPrincipal = await owner(server, context);
+    seeded = await findSeededSettings(server);
+    const created = await server.host.root(async (ctx) => {
+      const things = await ctx.get(Things, {});
+      return makeWorkspace(
+        things,
+        SessionWorkspace,
+        {
+          workspace: seeded.workspace,
+          name: "MCP Settings Test Session",
+          by: { kind: "person", person: adminPrincipal.person },
+          input: { model: null, location: null },
+        },
+        ctx,
+      );
+    }, context);
+    session = sessionOf(created.workspace);
+  });
+
+  afterAll(async () => {
+    try {
+      await server.close(context);
+    } finally {
+      await rm(staged.root, { recursive: true, force: true });
+    }
+  });
+
+  it("seeds default adapter settings, enforces admin-only edits, and supports policy value + lock", async () => {
+    const initial = await readPublicState();
+    expect(initial.values).toEqual(DEFAULT_SETTINGS_VALUES);
+    expect(initial.servers).toEqual({});
+
+    const viewerPrincipal = await person(
+      server,
+      { name: "Viewer", in: [seeded.workspace], role: "viewer" },
+      context,
+    );
+    const viewerTicks = await server.host.root(
+      async (ctx) => {
+        const ref = await ctx.get(McpAdapterSettingsKind.contract, seeded);
+        return {
+          canRead: withTicks(ref, "read") !== undefined,
+          canEdit: withTicks(ref, "edit") !== undefined,
+        };
+      },
+      context,
+      { principal: viewerPrincipal },
+    );
+    expect(viewerTicks).toEqual({ canRead: true, canEdit: false });
+
+    const allConfigured = {
+      includeNativePi: false,
+      hostConfigDiscovery: "off" as const,
+      toolPrefix: "short" as const,
+      disableProxyTool: true,
+      directTools: true,
+      freezeDirectTools: true,
+      exposeResources: false,
+      exposeSkills: false,
+      autoAuth: false,
+      traceEnabled: true,
+      idleTimeout: 5,
+      requestTimeoutMs: 15000,
+    };
+    await configureAsAdmin(allConfigured);
+    expect((await readPublicState()).values).toEqual(allConfigured);
+
+    // Policy file (pi.json) value + lock withholds edit tick and rejects locked writes.
+    const policyPath = join(server.dataDir, "pi.json");
+    await writeFile(
+      policyPath,
+      JSON.stringify({
+        kinds: {
+          [McpAdapterSettingsKind.name]: {
+            value: { toolPrefix: "mcp", idleTimeout: 12 },
+            lock: true,
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    await until(
+      await server.host.registry(PolicySnapshots, context),
+      (now) => now?.locked.has(McpAdapterSettingsKind.name) === true,
+      within("MCP adapter locked policy", context),
+    );
+
+    const afterPolicy = await server.host.root(
+      async (ctx) => {
+        const ref = await ctx.get(McpAdapterSettingsKind.contract, seeded);
+        const read = withTicks(ref, "read");
+        assert(read !== undefined);
+        await until(read.toolPrefix, (value) => value === "mcp", within("policy toolPrefix", ctx));
+        return {
+          toolPrefix: read.toolPrefix.value,
+          idleTimeout: read.idleTimeout.value,
+          canEdit: withTicks(ref, "edit") !== undefined,
+        };
+      },
+      context,
+      { principal: adminPrincipal },
+    );
+    expect(afterPolicy).toEqual({ toolPrefix: "mcp", idleTimeout: 12, canEdit: false });
+
+    await expect(
+      server.host.root(async (ctx) => {
+        const edit = withTicks(await ctx.get(McpAdapterSettingsKind.contract, seeded), "edit");
+        assert(edit !== undefined);
+        await edit.configure({ toolPrefix: "none" }, ctx);
+      }, context),
+    ).rejects.toThrow(/lock|forbidden/i);
+
+    await writeFile(policyPath, JSON.stringify({ kinds: {} }), { mode: 0o600 });
+    await until(
+      await server.host.registry(PolicySnapshots, context),
+      (now) => now?.locked.has(McpAdapterSettingsKind.name) !== true,
+      within("MCP adapter unlocked policy", context),
+    );
+    await configureAsAdmin(DEFAULT_SETTINGS_VALUES);
+  });
+
+  it("manages HTTP and stdio servers with write-only pi.secrets storage and strict validation", async () => {
+    await expect(
+      upsertAsAdmin({
+        name: "bad-url",
+        server: { kind: "http", url: "https://user:pass@example.com/mcp" },
+      }),
+    ).rejects.toThrow(/credentials in the server URL/i);
+
+    for (const forbiddenHeader of ["Authorization", "proxy-authorization", "Cookie"]) {
+      await expect(
+        upsertAsAdmin({
+          name: "bad-header",
+          server: {
+            kind: "http",
+            url: "https://api.example.com/mcp",
+            headers: { [forbiddenHeader]: "secret-value" },
+          },
+        }),
+      ).rejects.toThrow(/Bearer token|Secret headers/i);
+    }
+
+    await upsertAsAdmin({
+      name: "acme-http",
+      server: {
+        kind: "http",
+        url: "https://v1.acme.example/mcp",
+        auth: "bearer",
+        bearerToken: "super-secret-bearer-v1",
+        headers: { "X-Tenant": "acme" },
+        secretHeaders: { "X-Api-Key": "secret-key-v1" },
+      },
+    });
+
+    await expect(
+      upsertAsAdmin({
+        name: "acme-http",
+        server: { kind: "http", url: "https://overwrite.example/mcp" },
+      }),
+    ).rejects.toThrow(/already exists/i);
+
+    await upsertAsAdmin({
+      name: "local-stdio",
+      server: {
+        kind: "stdio",
+        command: "npx",
+        args: ["-y", "@example/mcp"],
+        cwd: "/tmp",
+        env: { LOG_LEVEL: "info" },
+        secretEnv: { API_TOKEN: "stdio-secret-token" },
+      },
+    });
+
+    const publicState = await readPublicState();
+    const serializedPublic = JSON.stringify(publicState);
+    expect(serializedPublic).not.toContain("super-secret-bearer-v1");
+    expect(serializedPublic).not.toContain("secret-key-v1");
+    expect(serializedPublic).not.toContain("stdio-secret-token");
+    expect(publicState.servers["acme-http"]).toMatchObject({
+      kind: "http",
+      url: "https://v1.acme.example/mcp",
+      auth: "bearer",
+      headers: { "X-Tenant": "acme" },
+      hasBearerToken: true,
+      secretHeaderNames: ["X-Api-Key"],
+    });
+    expect(publicState.servers["local-stdio"]).toMatchObject({
+      kind: "stdio",
+      command: "npx",
+      args: ["-y", "@example/mcp"],
+      cwd: "/tmp",
+      env: { LOG_LEVEL: "info" },
+      secretEnvNames: ["API_TOKEN"],
+    });
+
+    // Non-worker principal (even owner) is DENIED access to McpAdapterServerSecrets.
+    await expect(
+      server.host.root(
+        async (ctx) => {
+          const service = await ctx.get(McpAdapterServerSecrets, { session });
+          await service.read({ thing: seeded.thing }, ctx);
+        },
+        context,
+        { principal: adminPrincipal },
+      ),
+    ).rejects.toThrow(/worker|denied|forbidden/i);
+
+    // Worker reads atomic { snapshot, secrets, unavailable } from the same committed revision.
+    const v1Atomic = await readAsWorker();
+    expect(v1Atomic.unavailable).toEqual([]);
+    expect(v1Atomic.snapshot.servers["acme-http"]).toMatchObject({
+      url: "https://v1.acme.example/mcp",
+    });
+    expect(v1Atomic.secrets["acme-http"]).toEqual({
+      bearerToken: "super-secret-bearer-v1",
+      headers: { "X-Api-Key": "secret-key-v1" },
+    });
+    expect(v1Atomic.secrets["local-stdio"]).toEqual({
+      env: { API_TOKEN: "stdio-secret-token" },
+    });
+
+    // Updating URL + bearer token atomically advances both snapshot and secrets together.
+    await upsertAsAdmin({
+      name: "acme-http",
+      previousName: "acme-http",
+      server: {
+        kind: "http",
+        url: "https://v2.acme.example/mcp",
+        auth: "bearer",
+        bearerToken: "super-secret-bearer-v2",
+        headers: { "X-Tenant": "acme" },
+      },
+    });
+    const v2Atomic = await readAsWorker();
+    expect(v2Atomic.snapshot.secretsRevision).not.toBe(v1Atomic.snapshot.secretsRevision);
+    expect(v2Atomic.snapshot.servers["acme-http"]).toMatchObject({
+      url: "https://v2.acme.example/mcp",
+    });
+    expect(v2Atomic.secrets["acme-http"]).toEqual({
+      bearerToken: "super-secret-bearer-v2",
+      headers: { "X-Api-Key": "secret-key-v1" },
+    });
+
+    await removeAsAdmin("acme-http", "local-stdio");
+  });
+
+  it("preserves explicit Auto auth mode without forcing stored bearer token back on", async () => {
+    await upsertAsAdmin({
+      name: "switch-auth",
+      server: {
+        kind: "http",
+        url: "https://auth.acme.example/mcp",
+        auth: "bearer",
+        bearerToken: "stored-bearer-token",
+      },
+    });
+
+    const beforeSwitch = (await readPublicState()).servers["switch-auth"];
+    assert(beforeSwitch !== undefined);
+    let seed = 0;
+    const draft = initialServerDraft("switch-auth", beforeSwitch, () => ++seed);
+    expect(draft.auth).toBe("bearer");
+
+    // Hidden bearer draft/clear fields must NOT be submitted when auth is switched to Auto.
+    const switchedToAuto = buildServerUpsertInput(
+      { ...draft, auth: "auto", bearerToken: "unsaved-draft", clearBearerToken: true },
+      "switch-auth",
+    );
+    assert(switchedToAuto.ok);
+    assert(switchedToAuto.input.server.kind === "http");
+    expect(switchedToAuto.input.server.auth).toBe("auto");
+    expect(switchedToAuto.input.server.bearerToken).toBeUndefined();
+    expect(switchedToAuto.input.server.clearBearerToken).toBeUndefined();
+    await upsertAsAdmin(switchedToAuto.input);
+
+    const afterSwitch = (await readPublicState()).servers["switch-auth"];
+    assert(afterSwitch !== undefined && afterSwitch.kind === "http");
+    expect(afterSwitch.auth).toBe("auto");
+    expect(afterSwitch.hasBearerToken).toBe(true);
+    const reopenedDraft = initialServerDraft("switch-auth", afterSwitch, () => ++seed);
+    expect(reopenedDraft.auth).toBe("auto");
+
+    const autoAtomic = await readAsWorker();
+    expect(autoAtomic.secrets["switch-auth"]).toBeUndefined();
+    const autoOverlay = settingsToOverlay(autoAtomic.snapshot, autoAtomic.secrets);
+    expect(autoOverlay.servers?.["switch-auth"]?.auth).toBeUndefined();
+    expect(autoOverlay.servers?.["switch-auth"]?.bearerToken).toBeUndefined();
+
+    const backToBearer = buildServerUpsertInput(
+      { ...reopenedDraft, auth: "bearer" },
+      "switch-auth",
+    );
+    assert(backToBearer.ok);
+    await upsertAsAdmin(backToBearer.input);
+    const bearerAtomic = await readAsWorker();
+    expect(bearerAtomic.secrets["switch-auth"]).toEqual({ bearerToken: "stored-bearer-token" });
+    const bearerOverlay = settingsToOverlay(bearerAtomic.snapshot, bearerAtomic.secrets);
+    expect(bearerOverlay.servers?.["switch-auth"]?.auth).toBe("bearer");
+    expect(bearerOverlay.servers?.["switch-auth"]?.bearerToken).toBe("stored-bearer-token");
+
+    await removeAsAdmin("switch-auth");
+  });
+
+  it("reports per-server valueUnavailable without breaking unaffected servers or silently wiping secrets", async () => {
+    await upsertAsAdmin({
+      name: "broken-srv",
+      server: {
+        kind: "http",
+        url: "https://broken.example/mcp",
+        auth: "bearer",
+        bearerToken: "lost-after-restore",
+      },
+    });
+
+    await server.host.root(async (ctx) => {
+      const secretStore = await ctx.get(Secrets, {});
+      await secretStore.keepOnly({ thing: seeded.thing, tokens: [] }, ctx);
+    }, context);
+
+    await upsertAsAdmin({
+      name: "healthy-srv",
+      server: {
+        kind: "http",
+        url: "https://healthy.example/mcp",
+        auth: "bearer",
+        bearerToken: "!literal-bang-token",
+      },
+    });
+
+    const atomic = await readAsWorker();
+    expect(atomic.unavailable).toEqual(["broken-srv"]);
+    expect(atomic.secrets["broken-srv"]).toBeUndefined();
+    expect(atomic.secrets["healthy-srv"]).toEqual({ bearerToken: "!literal-bang-token" });
+
+    const overlay = settingsToOverlay(atomic.snapshot, atomic.secrets, new Set(atomic.unavailable));
+    expect(overlay.servers?.["broken-srv"]).toBeUndefined();
+    expect(overlay.servers?.["healthy-srv"]).toMatchObject({
+      url: "https://healthy.example/mcp",
+      auth: "bearer",
+      bearerToken: "!!literal-bang-token",
+    });
+
+    await expect(
+      upsertAsAdmin({
+        name: "broken-srv",
+        previousName: "broken-srv",
+        server: {
+          kind: "http",
+          url: "https://broken.example/mcp",
+          auth: "bearer",
+          secretHeaders: { "X-Extra": "new-secret" },
+        },
+      }),
+    ).rejects.toThrow(/could not be decrypted from Pi Secrets/i);
+
+    await removeAsAdmin("broken-srv", "healthy-srv");
+  });
+
+  it("stores new credentials and retires old ones when switching transport on an existing server", async () => {
+    await upsertAsAdmin({
+      name: "morph-srv",
+      server: { kind: "stdio", command: "node", args: ["server.js"] },
+    });
+
+    // Credential-free stdio -> HTTP with bearer token + secret header.
+    await upsertAsAdmin({
+      name: "morph-srv",
+      previousName: "morph-srv",
+      server: {
+        kind: "http",
+        url: "https://morphed.example/mcp",
+        auth: "bearer",
+        bearerToken: "fresh-http-token",
+        secretHeaders: { "X-Api-Key": "fresh-http-key" },
+      },
+    });
+    const asHttp = await readAsWorker();
+    expect(asHttp.snapshot.servers["morph-srv"]).toMatchObject({
+      kind: "http",
+      url: "https://morphed.example/mcp",
+      hasBearerToken: true,
+      secretHeaderNames: ["X-Api-Key"],
+    });
+    expect(asHttp.secrets["morph-srv"]).toEqual({
+      bearerToken: "fresh-http-token",
+      headers: { "X-Api-Key": "fresh-http-key" },
+    });
+
+    // Credentialed HTTP -> credential-free stdio clears old HTTP secrets.
+    await upsertAsAdmin({
+      name: "morph-srv",
+      previousName: "morph-srv",
+      server: { kind: "stdio", command: "node", args: ["local.js"] },
+    });
+    const backToStdio = await readAsWorker();
+    expect(backToStdio.snapshot.servers["morph-srv"]).toMatchObject({
+      kind: "stdio",
+      command: "node",
+      secretEnvNames: [],
+    });
+    expect(backToStdio.secrets["morph-srv"]).toBeUndefined();
+
+    // Credential-free HTTP -> stdio WITH secretEnv persists secretEnv.
+    await upsertAsAdmin({
+      name: "morph-srv",
+      previousName: "morph-srv",
+      server: { kind: "http", url: "https://plain.example/mcp", auth: false },
+    });
+    await upsertAsAdmin({
+      name: "morph-srv",
+      previousName: "morph-srv",
+      server: {
+        kind: "stdio",
+        command: "node",
+        args: ["env.js"],
+        secretEnv: { SECRET_KEY: "stdio-after-http" },
+      },
+    });
+    const stdioWithSecret = await readAsWorker();
+    expect(stdioWithSecret.snapshot.servers["morph-srv"]).toMatchObject({
+      kind: "stdio",
+      secretEnvNames: ["SECRET_KEY"],
+    });
+    expect(stdioWithSecret.secrets["morph-srv"]).toEqual({
+      env: { SECRET_KEY: "stdio-after-http" },
+    });
+
+    await removeAsAdmin("morph-srv");
+  });
+
+  it("merges Settings-configured HTTP servers with mcp.json and honors live overlay flags on the real HTTP boundary", async () => {
+    const echoServer = await startAuthEchoMcpServer();
+    const sandbox = await mkdtemp(join(tmpdir(), "mcp-settings-durable-"));
+    const homeDir = join(sandbox, "home");
+    const projectDir = join(sandbox, "project");
+    vi.stubEnv("HOME", homeDir);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(homeDir, ".pi", "agent"));
+    try {
+      await mkdir(join(projectDir, ".pi"), { recursive: true });
+      await mkdir(homeDir, { recursive: true });
+      await writeFile(
+        join(projectDir, ".mcp.json"),
+        JSON.stringify({ mcpServers: { "file-srv": { url: echoServer.url, auth: false } } }),
+      );
+      await writeFile(
+        join(projectDir, ".pi", "mcp.json"),
+        JSON.stringify({ mcpServers: { "native-pi-srv": { url: echoServer.url, auth: false } } }),
+      );
+
+      let activeOverlay: DurableMcpSettingsOverlay | undefined = settingsToOverlay(
+        {
+          values: {
+            ...DEFAULT_SETTINGS_VALUES,
+            includeNativePi: false,
+            disableProxyTool: true,
+            exposeResources: false,
+            toolPrefix: "server",
+          },
+          servers: {
+            "settings-srv": {
+              kind: "http",
+              url: echoServer.url,
+              auth: "bearer",
+              hasBearerToken: true,
+              secretHeaderNames: ["X-Secret-Key"],
+              directTools: true,
+              lifecycle: "eager",
+            },
+          },
+          secretsRevision: "rev-live",
+        },
+        {
+          "settings-srv": {
+            bearerToken: "!bang-secret-token",
+            headers: { "X-Secret-Key": "!bang-header" },
+          },
+        },
+      );
+
+      const env = new NodeExecutionEnv({ cwd: projectDir });
+      const adapter = createDurableMcpAdapter({
+        env,
+        cwd: projectDir,
+        projectTrusted: true,
+        metadataCache: false,
+        resolveOverlay: () => activeOverlay,
+      });
+      try {
+        await adapter.start();
+        expect(
+          adapter
+            .status()
+            .servers.map((entry) => entry.name)
+            .sort(),
+        ).toEqual(["file-srv", "settings-srv"]);
+        const toolNames = (adapter.extension.tools ?? []).map((tool) => tool.name);
+        expect(toolNames).not.toContain("mcp");
+        expect(toolNames).not.toContain("mcp_read_resource");
+        expect(toolNames).toContain("mcp__settings_srv__whoami");
+
+        const whoamiTool = (adapter.extension.tools ?? []).find(
+          (tool) => tool.name === "mcp__settings_srv__whoami",
+        );
+        assert(whoamiTool !== undefined);
+        const text = await runTool(
+          { tools: [{ ...whoamiTool, direct: true }] },
+          "mcp__settings_srv__whoami",
+          {},
+          context,
+        );
+        expect(JSON.parse(text)).toEqual({
+          auth: "Bearer !bang-secret-token",
+          custom: "!bang-header",
+        });
+        expect(echoServer.requests.at(-1)).toEqual({
+          auth: "Bearer !bang-secret-token",
+          custom: "!bang-header",
+        });
+
+        activeOverlay = settingsToOverlay({
+          values: { ...DEFAULT_SETTINGS_VALUES, includeNativePi: true, disableProxyTool: null },
+          servers: {},
+          secretsRevision: "rev-2",
+        });
+        await adapter.reconcile();
+        expect(
+          adapter
+            .status()
+            .servers.map((entry) => entry.name)
+            .sort(),
+        ).toEqual(["file-srv", "native-pi-srv"]);
+        expect((adapter.extension.tools ?? []).map((tool) => tool.name)).toContain("mcp");
+      } finally {
+        await adapter.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await echoServer.close();
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it("reconciles limits inputs without clobbering newer keystrokes typed while a save is in flight", () => {
+    expect(
+      reconcileLimitDraft({
+        currentText: " 15 ",
+        nextServerText: "15",
+        previousServerText: "10",
+        submittedText: "15",
+      }),
+    ).toBe("15");
+    expect(
+      reconcileLimitDraft({
+        currentText: "150",
+        nextServerText: "15",
+        previousServerText: "10",
+        submittedText: "15",
+      }),
+    ).toBe("150");
+    expect(
+      reconcileLimitDraft({
+        currentText: "10",
+        nextServerText: "20",
+        previousServerText: "10",
+        submittedText: undefined,
+      }),
+    ).toBe("20");
+  });
+
+  it("round-trips stdio command arguments and maintains full EN/DE message parity", () => {
+    const sample = ["-y", "@scope/pkg", "path with spaces", "it's", `a"b`, ""];
+    const formatted = formatCommandArgs(sample);
+    expect(parseCommandArgs(formatted)).toEqual(sample);
+    expect(parseCommandArgs(`--flag "unclosed`)).toBeUndefined();
+    expect(parseCommandArgs(`trailing\\`)).toBeUndefined();
+
+    const translations = messages.translations as ReadonlyArray<{
+      readonly locale: string;
+      readonly messages: Readonly<Record<string, unknown>>;
+    }>;
+    const en = translations.find((item) => item.locale === "en");
+    const de = translations.find((item) => item.locale === "de");
+    assert(en !== undefined && de !== undefined);
+    expect(Object.keys(de.messages).sort()).toEqual(Object.keys(en.messages).sort());
+  });
+});

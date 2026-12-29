@@ -124,6 +124,8 @@ export class StatusWorker {
   private refreshing: Promise<void> | undefined;
   private readonly signingIn = new Map<string, SignIn>();
   private readonly failed = new Map<string, string>();
+  private settingsServers: ReadonlySet<string> = new Set();
+  private unavailableSecretServers: ReadonlyMap<string, string> = new Map();
   private phase: "starting" | "unavailable" | "failed" | "ready" = "starting";
 
   constructor(host: Parameters<Parameters<typeof defineFacet>[0]>[0]) {
@@ -334,6 +336,14 @@ export class StatusWorker {
     this.reload = reload;
   }
 
+  setSettingsServers(
+    names: ReadonlySet<string> | undefined,
+    unavailableSecrets?: ReadonlyMap<string, string>,
+  ): void {
+    this.settingsServers = names ?? new Set();
+    this.unavailableSecretServers = unavailableSecrets ?? new Map();
+  }
+
   setStarting(): void {
     if (this.phase === "starting" || (this.phase === "ready" && this.adapter !== undefined)) {
       return;
@@ -538,40 +548,58 @@ export class StatusWorker {
         this.failed.delete(name);
       }
     }
+    const activeServers = servers.map(({ name, status, toolCount, resourceCount }) => {
+      const info = serverInfo(adapter, name);
+      const entry: ServerSnapshot = {
+        name,
+        status: this.connecting.has(name) ? "connecting" : status,
+        toolCount,
+        resourceCount: resourceCount ?? 0,
+        managedBy: "adapter",
+        supportsAuth: info?.supportsAuth === true,
+        source: this.settingsServers.has(name) ? "settings" : "file",
+      };
+      if (info?.description !== undefined) {
+        entry.description = info.description;
+      }
+      if (this.signingIn.has(name)) {
+        entry.signingIn = true;
+      }
+      if (status === "failed") {
+        const error = info?.error === undefined ? undefined : sanitizeDiagnostic(info.error);
+        if (error !== undefined) {
+          entry.error = error;
+        }
+      } else if (this.failed.has(name)) {
+        const error = this.failed.get(name);
+        if (error !== undefined) {
+          entry.error = error;
+        }
+      }
+      return entry;
+    });
+    const activeNames = new Set(activeServers.map(({ name }) => name));
+    for (const [name, error] of this.unavailableSecretServers) {
+      if (activeNames.has(name)) {
+        continue;
+      }
+      activeServers.push({
+        name,
+        status: "failed",
+        toolCount: 0,
+        resourceCount: 0,
+        managedBy: "adapter",
+        supportsAuth: false,
+        source: "settings",
+        error,
+      });
+    }
     return {
       kind: "ready",
       updatedAt: Date.now(),
       totalTools,
       connectedCount,
-      servers: servers.map(({ name, status, toolCount, resourceCount }) => {
-        const info = serverInfo(adapter, name);
-        const entry: ServerSnapshot = {
-          name,
-          status: this.connecting.has(name) ? "connecting" : status,
-          toolCount,
-          resourceCount: resourceCount ?? 0,
-          managedBy: "adapter",
-          supportsAuth: info?.supportsAuth === true,
-        };
-        if (info?.description !== undefined) {
-          entry.description = info.description;
-        }
-        if (this.signingIn.has(name)) {
-          entry.signingIn = true;
-        }
-        if (status === "failed") {
-          const error = info?.error === undefined ? undefined : sanitizeDiagnostic(info.error);
-          if (error !== undefined) {
-            entry.error = error;
-          }
-        } else if (this.failed.has(name)) {
-          const error = this.failed.get(name);
-          if (error !== undefined) {
-            entry.error = error;
-          }
-        }
-        return entry;
-      }),
+      servers: activeServers,
     };
   }
 }

@@ -1,5 +1,5 @@
 import type { Transport } from "@modelcontextprotocol/client";
-import type { McpConfig, ServerEntry } from "./config-types.ts";
+import type { HostConfigDiscovery, McpConfig, McpSettings, ServerEntry } from "./config-types.ts";
 import type { McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { McpServerManager } from "./server-manager.ts";
 import type { McpStatusSnapshot } from "./types.ts";
@@ -175,6 +175,14 @@ export interface DurableTransportHooks {
   ) => Promise<Transport> | Transport;
 }
 
+export interface DurableMcpSettingsOverlay {
+  readonly includeNativePi?: boolean;
+  readonly hostConfigDiscovery?: HostConfigDiscovery;
+  readonly settings?: Partial<McpSettings>;
+  readonly exposeResources?: boolean;
+  readonly servers?: Readonly<Record<string, ServerEntry>>;
+}
+
 export interface DurableMcpAdapterOptions {
   readonly extensionName?: string;
   readonly cwd?: string;
@@ -216,6 +224,7 @@ export interface DurableMcpAdapterOptions {
   readonly markDirectForRoam?: boolean;
   readonly oauthRuntime?: McpOAuthRuntime;
   readonly metadataCache?: boolean;
+  readonly resolveOverlay?: () => DurableMcpSettingsOverlay | undefined;
 }
 
 export interface DurableServerInfo {

@@ -1,7 +1,11 @@
 import { mcpAdapterPlugin } from "./plugin.ts";
 
-function tools(count: number): string {
+function toolsEn(count: number): string {
   return count === 1 ? "1 tool" : `${count} tools`;
+}
+
+function toolsDe(count: number): string {
+  return count === 1 ? "1 Werkzeug" : `${count} Werkzeuge`;
 }
 
 type Place = "first" | "later";
@@ -17,8 +21,8 @@ export const messages = mcpAdapterPlugin.messages({
     machineUnavailable: "This session's machine is unavailable.",
     startupFailed: "MCP servers didn’t start.",
     refreshFailed: "MCP servers couldn’t refresh.",
-    summary: (connected: number, count: number) => `${connected} connected · ${tools(count)}`,
-    tools,
+    summary: (connected: number, count: number) => `${connected} connected · ${toolsEn(count)}`,
+    tools: toolsEn,
     connected: "Connected",
     connecting: "Connecting…",
     cached: "Cached",
@@ -36,6 +40,8 @@ export const messages = mcpAdapterPlugin.messages({
       `Sign-in didn’t open a tab. Use the sign-in link for ${server}.`,
     signInFailed: "Sign-in didn’t finish. Try again.",
     refresh: "Refresh",
+    sourceSettings: "Settings",
+    sourceFile: "mcp.json",
     checked: "Checked MCP servers",
     checking: "Checking MCP servers",
     searched: "Searched MCP tools",
@@ -84,5 +90,387 @@ export const messages = mcpAdapterPlugin.messages({
       `${place === "first" ? "Listed" : "listed"} MCP resource templates${count === 1 ? "" : ` ${count} times`}`,
     resourcesRead: (count: number, place: Place) =>
       `${place === "first" ? "Read" : "read"} ${count} MCP ${count === 1 ? "resource" : "resources"}`,
+
+    // Settings kind & ticks
+    kindTitle: "Fitch MCP Adapter",
+    tickRead: "Read",
+    tickEdit: "Edit",
+    settingsHelp:
+      "Unset fields keep the value from mcp.json or the adapter default. Servers added here merge on top of mcp.json servers, and always stay managed by Fitch MCP Adapter even when Pi’s built-in MCP plugin (pi.mcp) is enabled.",
+    makeServersHint:
+      "Create this settings override first, then add or edit Roam-configured MCP servers on its Settings screen.",
+
+    // Settings groups
+    groupServers: "Configured MCP servers",
+    groupServersNote:
+      "Servers added here are stored in Roam Settings, with bearer tokens and secret headers or environment values encrypted in Pi Secrets. Existing mcp.json file servers are still discovered automatically.",
+    groupDiscovery: "Discovery & coexistence",
+    groupExposure: "Tool exposure & safety",
+    groupLimits: "Limits & timeouts",
+
+    // Tri-state & enum labels
+    optionDefault: "Default",
+    optionOn: "On",
+    optionOff: "Off",
+    prefixServer: "Server",
+    prefixNone: "None",
+    prefixShort: "Short",
+    prefixMcp: "MCP",
+
+    // Adapter-wide setting labels & descriptions
+    includeNativePi: "Include native Pi configs",
+    includeNativePiDescription:
+      "Read Pi’s native mcp.json files alongside adapter configs (default: on).",
+    hostConfigDiscovery: "Host config discovery",
+    hostConfigDiscoveryDescription:
+      "Discover MCP configs from other installed editors such as Cursor or Claude Code (default: off).",
+    toolPrefix: "Tool name prefix",
+    toolPrefixDescription:
+      "Prefix applied to registered MCP tool names when not overridden per server.",
+    disableProxyTool: "Disable mcp gateway tool",
+    disableProxyToolDescription:
+      "Hide the unified mcp gateway tool so only direct or resource tools are exposed.",
+    directTools: "Register tools directly",
+    directToolsDescription:
+      "Expose MCP server tools directly in the model tool list by default instead of deferred.",
+    freezeDirectTools: "Freeze direct tools",
+    freezeDirectToolsDescription:
+      "Keep direct tool registrations fixed after startup so metadata refreshes preserve prompt cache.",
+    exposeResources: "Expose MCP resources",
+    exposeResourcesDescription:
+      "Register resource listing and reading tools for servers that offer resources (default: on).",
+    exposeSkills: "Expose MCP skills",
+    exposeSkillsDescription:
+      "Surface verified MCP skills from trusted servers into Pi resource discovery (default: on).",
+    autoAuth: "Auto-authenticate",
+    autoAuthDescription: "Start interactive OAuth automatically when a server requires sign-in.",
+    traceEnabled: "Protocol tracing",
+    traceEnabledDescription:
+      "Write metadata-only JSONL protocol trace events without payloads, tokens, or URLs.",
+    idleTimeout: "Idle timeout (minutes)",
+    idleTimeoutDescription:
+      "Disconnect idle servers after this many minutes. Enter 0 to keep open, or leave blank for mcp.json / 10 min default.",
+    idleTimeoutPlaceholder: "Default (10)",
+    requestTimeoutMs: "Request timeout (ms)",
+    requestTimeoutMsDescription:
+      "Maximum milliseconds to wait for an MCP request. Leave blank for mcp.json / SDK default.",
+    requestTimeoutPlaceholder: "Default",
+    saveTimeouts: "Save limits",
+    resetTimeouts: "Reset",
+    invalidIdleTimeout: "Idle timeout must be a whole number of minutes (0 or greater).",
+    invalidRequestTimeout: "Request timeout must be a positive whole number of milliseconds.",
+
+    // Server CRUD
+    noConfiguredServers:
+      "No servers configured in Settings yet. Servers in mcp.json continue to work untouched.",
+    addServer: "Add MCP server",
+    editServerTitle: (name: string) => name,
+    newServerTitle: "New MCP server",
+    serverName: "Server name",
+    serverNamePlaceholder: "github",
+    serverTransport: "Transport",
+    transportHttp: "HTTP / URL",
+    transportStdio: "Stdio command",
+    transportChangeSecretsWarning:
+      "Switching transport will remove this server’s stored write-only credentials when you save.",
+    serverUrl: "Server URL",
+    serverUrlPlaceholder: "https://mcp.example.com/mcp",
+    serverAuth: "Authentication",
+    authAuto: "Auto",
+    authOAuth: "OAuth",
+    authBearer: "Bearer token",
+    authNone: "None",
+    bearerToken: "Bearer token",
+    bearerTokenPlaceholder: "Enter bearer token",
+    bearerTokenStoredPlaceholder: "Stored in Secrets (enter new token to replace)",
+    bearerTokenStored: "Bearer token stored",
+    clearBearerToken: "Remove stored bearer token",
+    keepBearerToken: "Keep stored bearer token",
+    customHeaders: "Custom headers",
+    customHeadersNote: "Plain, non-secret HTTP headers sent with each request.",
+    secretHeaders: "Secret headers",
+    secretHeadersNote:
+      "Encrypted in Pi Secrets on the server. Values are write-only and never shown again.",
+    addHeader: "Add header",
+    addSecretHeader: "Add secret header",
+    headerNamePlaceholder: "Header name",
+    headerValuePlaceholder: "Header value",
+    secretHeaderValuePlaceholder: "Secret header value",
+    serverCommand: "Command",
+    serverCommandPlaceholder: "npx",
+    serverArgs: "Arguments",
+    serverArgsPlaceholder: "-y @modelcontextprotocol/server-everything",
+    serverCwd: "Working directory",
+    serverCwdPlaceholder: "Session folder (default)",
+    envVars: "Environment variables",
+    envVarsNote: "Non-secret environment variables passed to the stdio process.",
+    secretEnvVars: "Secret environment variables",
+    secretEnvVarsNote:
+      "Encrypted in Pi Secrets on the server. Values are write-only and never shown again.",
+    addEnvVar: "Add variable",
+    addSecretEnvVar: "Add secret variable",
+    envNamePlaceholder: "VAR_NAME",
+    envValuePlaceholder: "Value",
+    secretEnvValuePlaceholder: "Secret value",
+    storedInSecrets: "Stored in Secrets",
+    removeEntry: "Remove",
+    serverOptions: "Server options",
+    serverDescription: "Description",
+    serverDescriptionPlaceholder: "Optional summary shown in tool descriptions",
+    serverLifecycle: "Lifecycle",
+    lifecycleLazy: "Lazy",
+    lifecycleLazyKeepAlive: "Lazy keep-alive",
+    lifecycleKeepAlive: "Keep-alive",
+    lifecycleEager: "Eager",
+    serverProtocol: "Protocol version",
+    protocolAuto: "Auto",
+    protocolLegacy: "Legacy",
+    serverDisabled: "Disabled",
+    saveServer: "Save server",
+    saving: "Saving…",
+    removeServer: "Remove server",
+    removeServerTitle: (name: string) => `Remove ${name}?`,
+    removeServerBody:
+      "Removes this Settings-configured server and deletes any credentials stored for it in Pi Secrets. Servers defined in mcp.json are unaffected.",
+    invalidServerName: "Enter a valid server name.",
+    invalidServerUrl: "Enter an http:// or https:// URL.",
+    invalidServerCommand: "Enter a command to run.",
+    invalidServerArgs: "Check quotes or trailing backslash in arguments.",
+    invalidHeaderName: "Enter a name for every custom header.",
+    invalidSecretEntry: "Enter both a name and a value for every new secret entry.",
+    secretCount: (count: number) => (count === 1 ? "1 secret" : `${count} secrets`),
+  },
+  de: {
+    title: "MCP-Server",
+    empty: "Keine vom Adapter verwalteten MCP-Server",
+    emptyNative:
+      "Hier erscheinen nur Adapter-Server. Pi verwaltet Server, die über die integrierte MCP-Unterstützung hinzugefügt wurden.",
+    loading: "MCP-Server werden geladen…",
+    offline: "Der Serverstatus ist verfügbar, solange diese Sitzung läuft.",
+    machineUnavailable: "Der Rechner dieser Sitzung ist nicht verfügbar.",
+    startupFailed: "MCP-Server konnten nicht gestartet werden.",
+    refreshFailed: "MCP-Server konnten nicht aktualisiert werden.",
+    summary: (connected: number, count: number) => `${connected} verbunden · ${toolsDe(count)}`,
+    tools: toolsDe,
+    connected: "Verbunden",
+    connecting: "Verbindet…",
+    cached: "Zwischengespeichert",
+    onDemand: "Bei Bedarf",
+    needsAuth: "Anmeldung erforderlich",
+    failed: "Verbindung fehlgeschlagen",
+    disabled: "Deaktiviert",
+    connect: "Verbinden",
+    reconnect: "Neu verbinden",
+    signIn: "Anmelden",
+    signingIn: "Anmeldung läuft…",
+    cancelSignIn: "Anmeldung abbrechen",
+    openSignIn: "Anmeldeseite öffnen",
+    signInTabBlocked: (server: string) =>
+      `Die Anmeldung konnte keinen Tab öffnen. Nutze den Anmeldelink für ${server}.`,
+    signInFailed: "Die Anmeldung wurde nicht abgeschlossen. Versuche es erneut.",
+    refresh: "Aktualisieren",
+    sourceSettings: "Einstellungen",
+    sourceFile: "mcp.json",
+    checked: "MCP-Server geprüft",
+    checking: "MCP-Server werden geprüft",
+    searched: "MCP-Werkzeuge durchsucht",
+    searching: "MCP-Werkzeuge werden durchsucht",
+    described: "MCP-Werkzeug beschrieben",
+    describing: "MCP-Werkzeug wird beschrieben",
+    describeTool: "MCP-Werkzeug beschreiben",
+    called: "MCP-Werkzeug aufgerufen",
+    calling: "MCP-Werkzeug wird aufgerufen",
+    callTool: "MCP-Werkzeug aufrufen",
+    checkServers: "MCP-Server prüfen",
+    searchTools: "MCP-Werkzeuge suchen",
+    readResult: "MCP-Ergebnis gelesen",
+    readingResult: "MCP-Ergebnis wird gelesen",
+    listedResources: "MCP-Ressourcen aufgelistet",
+    listingResources: "MCP-Ressourcen werden aufgelistet",
+    listResources: "MCP-Ressourcen auflisten",
+    listedTemplates: "MCP-Ressourcenvorlagen aufgelistet",
+    listingTemplates: "MCP-Ressourcenvorlagen werden aufgelistet",
+    listTemplates: "MCP-Ressourcenvorlagen auflisten",
+    readResource: "MCP-Ressource gelesen",
+    readingResource: "MCP-Ressource wird gelesen",
+    listedPrompts: "MCP-Prompts aufgelistet",
+    listingPrompts: "MCP-Prompts werden aufgelistet",
+    listPrompts: "MCP-Prompts auflisten",
+    gotPrompt: "MCP-Prompt gelesen",
+    gettingPrompt: "MCP-Prompt wird gelesen",
+    connectedServer: "MCP-Server verbunden",
+    connectingServer: "MCP-Server wird verbunden",
+    connectServer: "MCP-Server verbinden",
+    startedSignIn: "MCP-Anmeldung gestartet",
+    signedIn: "Bei MCP-Server angemeldet",
+    signingInServer: "Anmeldung bei MCP-Server läuft",
+    startSignIn: "MCP-Anmeldung starten",
+    signInServer: "Bei MCP-Server anmelden",
+    callFailed: "MCP-Anfrage fehlgeschlagen",
+    readFailed: "MCP-Ressource konnte nicht gelesen werden",
+    searchFailed: "MCP-Werkzeuge konnten nicht durchsucht werden",
+    cancelled: "Abgebrochen",
+    interrupted: "Unterbrochen",
+    calls: (count: number, place: Place) =>
+      `${place === "first" ? "Hat" : "hat"} ${count} ${count === 1 ? "MCP-Anfrage" : "MCP-Anfragen"} ausgeführt`,
+    resourceLists: (count: number, place: Place) =>
+      `${place === "first" ? "Hat" : "hat"} MCP-Ressourcen${count === 1 ? "" : ` ${count}-mal`} aufgelistet`,
+    templateLists: (count: number, place: Place) =>
+      `${place === "first" ? "Hat" : "hat"} MCP-Ressourcenvorlagen${count === 1 ? "" : ` ${count}-mal`} aufgelistet`,
+    resourcesRead: (count: number, place: Place) =>
+      `${place === "first" ? "Hat" : "hat"} ${count} ${count === 1 ? "MCP-Ressource" : "MCP-Ressourcen"} gelesen`,
+
+    // Settings kind & ticks
+    kindTitle: "Fitch MCP Adapter",
+    tickRead: "Lesen",
+    tickEdit: "Bearbeiten",
+    settingsHelp:
+      "Nicht gesetzte Felder behalten den Wert aus mcp.json oder die Adapter-Vorgabe. Hier hinzugefügte Server werden über mcp.json-Server gelegt und bleiben stets unter Verwaltung von Fitch MCP Adapter, auch wenn das integrierte MCP-Plugin (pi.mcp) aktiv ist.",
+    makeServersHint:
+      "Erstelle zuerst diese Einstellungsüberschreibung und füge anschließend MCP-Server auf der Einstellungsseite hinzu oder bearbeite sie dort.",
+
+    // Settings groups
+    groupServers: "Konfigurierte MCP-Server",
+    groupServersNote:
+      "Hier hinzugefügte Server werden in den Roam-Einstellungen gespeichert; Bearer-Tokens sowie geheime Header oder Umgebungsvariablen werden verschlüsselt in Pi Secrets abgelegt. Vorhandene mcp.json-Server werden weiterhin automatisch erkannt.",
+    groupDiscovery: "Erkennung und Koexistenz",
+    groupExposure: "Werkzeugfreigabe und Sicherheit",
+    groupLimits: "Grenzen und Zeitlimits",
+
+    // Tri-state & enum labels
+    optionDefault: "Standard",
+    optionOn: "Ein",
+    optionOff: "Aus",
+    prefixServer: "Server",
+    prefixNone: "Keines",
+    prefixShort: "Kurz",
+    prefixMcp: "MCP",
+
+    // Adapter-wide setting labels & descriptions
+    includeNativePi: "Native Pi-Konfigurationen einbeziehen",
+    includeNativePiDescription:
+      "Native mcp.json-Dateien von Pi zusätzlich zu Adapter-Konfigurationen lesen (Standard: Ein).",
+    hostConfigDiscovery: "Host-Konfigurationserkennung",
+    hostConfigDiscoveryDescription:
+      "MCP-Konfigurationen anderer installierter Editoren wie Cursor oder Claude Code erkennen (Standard: Aus).",
+    toolPrefix: "Werkzeugnamen-Präfix",
+    toolPrefixDescription:
+      "Präfix für registrierte MCP-Werkzeugnamen, sofern pro Server nicht überschrieben.",
+    disableProxyTool: "mcp-Gateway-Werkzeug deaktivieren",
+    disableProxyToolDescription:
+      "Das zentrale mcp-Gateway-Werkzeug ausblenden, sodass nur direkte Werkzeuge oder Ressourcenwerkzeuge verfügbar sind.",
+    directTools: "Werkzeuge direkt registrieren",
+    directToolsDescription:
+      "MCP-Server-Werkzeuge standardmäßig direkt statt verzögert in der Modell-Werkzeugliste bereitstellen.",
+    freezeDirectTools: "Direkte Werkzeuge einfrieren",
+    freezeDirectToolsDescription:
+      "Direkte Werkzeugregistrierungen nach dem Start unverändert lassen, damit Metadaten-Updates den Prompt-Cache erhalten.",
+    exposeResources: "MCP-Ressourcen bereitstellen",
+    exposeResourcesDescription:
+      "Werkzeuge zum Auflisten und Lesen von Ressourcen für Server mit Ressourcen registrieren (Standard: Ein).",
+    exposeSkills: "MCP-Skills bereitstellen",
+    exposeSkillsDescription:
+      "Verifizierte MCP-Skills vertrauenswürdiger Server in der Pi-Ressourcenerkennung anzeigen (Standard: Ein).",
+    autoAuth: "Automatisch anmelden",
+    autoAuthDescription:
+      "Interaktives OAuth automatisch starten, wenn ein Server eine Anmeldung erfordert.",
+    traceEnabled: "Protokoll-Tracing",
+    traceEnabledDescription:
+      "Metadatenbasierte JSONL-Trace-Ereignisse ohne Nutzdaten, Tokens oder URLs protokollieren.",
+    idleTimeout: "Leerlauf-Zeitlimit (Minuten)",
+    idleTimeoutDescription:
+      "Inaktive Server nach dieser Minutenzahl trennen. 0 hält Verbindungen offen; leer nutzt mcp.json bzw. 10 Min.",
+    idleTimeoutPlaceholder: "Standard (10)",
+    requestTimeoutMs: "Anfrage-Zeitlimit (ms)",
+    requestTimeoutMsDescription:
+      "Maximale Wartezeit in Millisekunden für eine MCP-Anfrage. Leer nutzt mcp.json bzw. SDK-Standard.",
+    requestTimeoutPlaceholder: "Standard",
+    saveTimeouts: "Limits speichern",
+    resetTimeouts: "Zurücksetzen",
+    invalidIdleTimeout:
+      "Das Leerlauf-Zeitlimit muss eine ganze Zahl in Minuten sein (0 oder größer).",
+    invalidRequestTimeout:
+      "Das Anfrage-Zeitlimit muss eine positive ganze Zahl in Millisekunden sein.",
+
+    // Server CRUD
+    noConfiguredServers:
+      "Noch keine Server in den Einstellungen konfiguriert. Server aus mcp.json funktionieren unverändert weiter.",
+    addServer: "MCP-Server hinzufügen",
+    editServerTitle: (name: string) => name,
+    newServerTitle: "Neuer MCP-Server",
+    serverName: "Servername",
+    serverNamePlaceholder: "github",
+    serverTransport: "Transport",
+    transportHttp: "HTTP / URL",
+    transportStdio: "Stdio-Befehl",
+    transportChangeSecretsWarning:
+      "Beim Wechseln des Transports werden die gespeicherten Zugangsdaten dieses Servers beim Speichern entfernt.",
+    serverUrl: "Server-URL",
+    serverUrlPlaceholder: "https://mcp.example.com/mcp",
+    serverAuth: "Authentifizierung",
+    authAuto: "Automatisch",
+    authOAuth: "OAuth",
+    authBearer: "Bearer-Token",
+    authNone: "Keine",
+    bearerToken: "Bearer-Token",
+    bearerTokenPlaceholder: "Bearer-Token eingeben",
+    bearerTokenStoredPlaceholder: "In Secrets gespeichert (neues Token zum Ersetzen eingeben)",
+    bearerTokenStored: "Bearer-Token gespeichert",
+    clearBearerToken: "Gespeichertes Bearer-Token entfernen",
+    keepBearerToken: "Gespeichertes Bearer-Token behalten",
+    customHeaders: "Benutzerdefinierte Header",
+    customHeadersNote: "Nicht geheime HTTP-Header, die bei jeder Anfrage gesendet werden.",
+    secretHeaders: "Geheime Header",
+    secretHeadersNote:
+      "Auf dem Server verschlüsselt in Pi Secrets gespeichert. Werte sind nur schreibbar und werden nie erneut angezeigt.",
+    addHeader: "Header hinzufügen",
+    addSecretHeader: "Geheimen Header hinzufügen",
+    headerNamePlaceholder: "Header-Name",
+    headerValuePlaceholder: "Header-Wert",
+    secretHeaderValuePlaceholder: "Geheimer Header-Wert",
+    serverCommand: "Befehl",
+    serverCommandPlaceholder: "npx",
+    serverArgs: "Argumente",
+    serverArgsPlaceholder: "-y @modelcontextprotocol/server-everything",
+    serverCwd: "Arbeitsverzeichnis",
+    serverCwdPlaceholder: "Sitzungsordner (Standard)",
+    envVars: "Umgebungsvariablen",
+    envVarsNote: "Nicht geheime Umgebungsvariablen für den Stdio-Prozess.",
+    secretEnvVars: "Geheime Umgebungsvariablen",
+    secretEnvVarsNote:
+      "Auf dem Server verschlüsselt in Pi Secrets gespeichert. Werte sind nur schreibbar und werden nie erneut angezeigt.",
+    addEnvVar: "Variable hinzufügen",
+    addSecretEnvVar: "Geheime Variable hinzufügen",
+    envNamePlaceholder: "VAR_NAME",
+    envValuePlaceholder: "Wert",
+    secretEnvValuePlaceholder: "Geheimer Wert",
+    storedInSecrets: "In Secrets gespeichert",
+    removeEntry: "Entfernen",
+    serverOptions: "Serveroptionen",
+    serverDescription: "Beschreibung",
+    serverDescriptionPlaceholder: "Optionale Kurzbeschreibung für Werkzeugbeschreibungen",
+    serverLifecycle: "Lebenszyklus",
+    lifecycleLazy: "Verzögert",
+    lifecycleLazyKeepAlive: "Verzögert, aktiv halten",
+    lifecycleKeepAlive: "Aktiv halten",
+    lifecycleEager: "Sofort starten",
+    serverProtocol: "Protokollversion",
+    protocolAuto: "Automatisch",
+    protocolLegacy: "Legacy",
+    serverDisabled: "Deaktiviert",
+    saveServer: "Server speichern",
+    saving: "Wird gespeichert…",
+    removeServer: "Server entfernen",
+    removeServerTitle: (name: string) => `${name} entfernen?`,
+    removeServerBody:
+      "Entfernt diesen in den Einstellungen konfigurierten Server und löscht alle zugehörigen Zugangsdaten in Pi Secrets. Server in mcp.json bleiben unberührt.",
+    invalidServerName: "Gib einen gültigen Servernamen ein.",
+    invalidServerUrl: "Gib eine http://- oder https://-URL ein.",
+    invalidServerCommand: "Gib einen auszuführenden Befehl ein.",
+    invalidServerArgs:
+      "Prüfe Anführungszeichen oder einen abschließenden Backslash in den Argumenten.",
+    invalidHeaderName: "Gib für jeden benutzerdefinierten Header einen Namen ein.",
+    invalidSecretEntry: "Gib für jeden neuen geheimen Eintrag sowohl Name als auch Wert ein.",
+    secretCount: (count: number) => (count === 1 ? "1 Geheimnis" : `${count} Geheimnisse`),
   },
 });

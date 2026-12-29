@@ -47,7 +47,6 @@ import type {
   ServerProvenance,
 } from "./types.ts";
 import {
-  bindServerWorkingDirectories,
   computeServerHash,
   getServerDefaultCwd,
   isServerCacheUsable,
@@ -62,6 +61,7 @@ import {
   serializeTools,
 } from "./metadata-cache-format.ts";
 import { McpLifecycleManager } from "./lifecycle.ts";
+import { applyPostFilterOverlay, applyPreFilterOverlay } from "./durable-overlay.ts";
 import { DurableMcpRuntime } from "./durable-runtime.ts";
 import {
   durableTextResult,
@@ -78,6 +78,7 @@ import type {
   DurableExecutionEnv,
   DurableMcpAdapter,
   DurableMcpAdapterOptions,
+  DurableMcpSettingsOverlay,
   DurableOAuthCallbackHandler,
   DurableToolExecutionResult,
   DurableTransportHooks,
@@ -102,6 +103,7 @@ export type {
   DurableMcpAdapter,
   DurableMcpAdapterOptions,
   DurableMcpPhase,
+  DurableMcpSettingsOverlay,
   DurableOAuthCallbackHandler,
   DurableOAuthReturnRegistration,
   DurableOAuthReturnResult,
@@ -325,6 +327,57 @@ function resolveTrusted(
   return projectTrusted ?? true;
 }
 
+function buildLocalLoadOptions(
+  trusted: boolean,
+  includeNativePi: boolean,
+  overlay: DurableMcpSettingsOverlay | undefined,
+) {
+  return {
+    includeProject: trusted,
+    includeNativePi,
+    includeNativePiProject: trusted && includeNativePi,
+    ...(overlay?.hostConfigDiscovery !== undefined
+      ? { hostConfigDiscoveryOverride: overlay.hostConfigDiscovery }
+      : {}),
+  };
+}
+
+function collectLocalProvenance(input: {
+  readonly loaded: McpConfig;
+  readonly rawProvenance: ReadonlyMap<string, ServerProvenance>;
+  readonly roamGlobal: ReturnType<typeof readLocalRoamMachineConfig>;
+  readonly cwd: string;
+}): Map<string, string> {
+  const provenance = new Map<string, string>();
+  for (const name of Object.keys(input.loaded.mcpServers)) {
+    const entry = input.rawProvenance.get(name);
+    if (entry !== undefined) {
+      provenance.set(name, resolve(input.cwd, entry.path));
+    } else if (
+      input.roamGlobal !== null &&
+      Object.hasOwn(input.roamGlobal.config.mcpServers, name)
+    ) {
+      const machineSource = input.roamGlobal.provenance.get(name);
+      if (machineSource !== undefined) {
+        provenance.set(name, machineSource.path);
+      }
+    }
+  }
+  return provenance;
+}
+
+function finalizeLoadedBundle(input: {
+  readonly bundle: DurableLoadedConfigBundle;
+  readonly overlay: DurableMcpSettingsOverlay | undefined;
+  readonly shouldManageServer: DurableMcpAdapterOptions["shouldManageServer"];
+  readonly scope: DurableConfigScope;
+  readonly cwd: string;
+}): DurableLoadedConfigBundle {
+  const overlaid = applyPreFilterOverlay(input.bundle, input.overlay);
+  const filtered = filterManagedConfig(overlaid, input.shouldManageServer, input.scope);
+  return applyPostFilterOverlay(filtered, input.overlay, input.cwd);
+}
+
 function loadLocal(
   options: DurableMcpAdapterOptions,
   cwd: string,
@@ -332,20 +385,18 @@ function loadLocal(
   envId = options.env?.id,
 ): DurableLoadedConfigBundle {
   const scope: DurableConfigScope = envId === undefined ? { cwd } : { envId, cwd };
+  const overlay = options.resolveOverlay?.();
   if (options.config !== undefined) {
-    const cloned = bindServerWorkingDirectories(cloneMcpConfig(options.config), cwd);
-    return filterManagedConfig(
-      { config: cloned, provenance: new Map() },
-      options.shouldManageServer,
+    return finalizeLoadedBundle({
+      bundle: { config: cloneMcpConfig(options.config), provenance: new Map() },
+      overlay,
+      shouldManageServer: options.shouldManageServer,
       scope,
-    );
+      cwd,
+    });
   }
-  const includeNativePi = options.includeNativePi ?? true;
-  const loadOpts = {
-    includeProject: trusted,
-    includeNativePi,
-    includeNativePiProject: trusted && includeNativePi,
-  };
+  const includeNativePi = overlay?.includeNativePi ?? options.includeNativePi ?? true;
+  const loadOpts = buildLocalLoadOptions(trusted, includeNativePi, overlay);
   const roamGlobal =
     options.configPath === undefined && includeNativePi ? readLocalRoamMachineConfig() : null;
   const loaded = roamGlobal
@@ -353,24 +404,38 @@ function loadLocal(
         baseConfigProvenance: roamGlobal.provenance,
       })
     : loadMcpConfig(options.configPath, cwd, loadOpts);
-  const rawProvenance = getServerProvenance(options.configPath, cwd, loadOpts);
-  const provenance = new Map<string, string>();
-  for (const name of Object.keys(loaded.mcpServers)) {
-    const entry = rawProvenance.get(name);
-    if (entry !== undefined) {
-      provenance.set(name, resolve(cwd, entry.path));
-    } else if (roamGlobal !== null && Object.hasOwn(roamGlobal.config.mcpServers, name)) {
-      const machineSource = roamGlobal.provenance.get(name);
-      if (machineSource !== undefined) {
-        provenance.set(name, machineSource.path);
-      }
-    }
-  }
-  return filterManagedConfig(
-    { config: bindServerWorkingDirectories(loaded, cwd), provenance },
-    options.shouldManageServer,
+  const provenance = collectLocalProvenance({
+    loaded,
+    rawProvenance: getServerProvenance(options.configPath, cwd, loadOpts),
+    roamGlobal,
+    cwd,
+  });
+  return finalizeLoadedBundle({
+    bundle: { config: loaded, provenance },
+    overlay,
+    shouldManageServer: options.shouldManageServer,
     scope,
-  );
+    cwd,
+  });
+}
+
+function reconcileSyncedRemoteDefinitions(input: {
+  readonly adapterLayer: { readonly config: McpConfig };
+  readonly worker: ReturnType<typeof mergeConfigLayers>;
+  readonly cwd: string;
+  readonly useSyncedDefinitions: (adapter: McpConfig, workerGlobals: McpConfig) => void;
+}): void {
+  const path = getPiGlobalConfigPath();
+  const { config } = input.worker.cache.readValidated(path, `MCP config from ${path}`);
+  if (config) {
+    const expanded = expandImports(config, input.cwd, false, (kind) =>
+      input.worker.cache.readImport(kind),
+    );
+    input.useSyncedDefinitions(
+      input.adapterLayer.config,
+      mergeConfigs(input.worker.config, expanded),
+    );
+  }
 }
 
 async function loadRemote(input: {
@@ -384,7 +449,8 @@ async function loadRemote(input: {
   if (options.config !== undefined) {
     return loadLocal(options, cwd, trusted, env.id);
   }
-  const includeNativePi = options.includeNativePi ?? true;
+  const overlay = options.resolveOverlay?.();
+  const includeNativePi = overlay?.includeNativePi ?? options.includeNativePi ?? true;
   const provenance = new Map<string, string>();
   const remoteSources = new Map<string, RemoteServerSourceLayer[]>();
   let merged: McpConfig = { mcpServers: {} };
@@ -447,7 +513,7 @@ async function loadRemote(input: {
   const worker = mergeConfigLayers({
     overridePath: options.configPath,
     cwd,
-    loadOptions: { includeProject: false, includeNativePi, includeNativePiProject: false },
+    loadOptions: buildLocalLoadOptions(false, includeNativePi, overlay),
     sourceFilter: (source) => !adapterLayer || source.id !== "pi-global",
     collectProvenance: true,
   });
@@ -474,20 +540,15 @@ async function loadRemote(input: {
     merged = pruneOrphanOverrideEntries(merged);
   }
   if (adapterLayer) {
-    const path = getPiGlobalConfigPath();
-    const { config } = worker.cache.readValidated(path, `MCP config from ${path}`);
-    if (config) {
-      const expanded = expandImports(config, cwd, false, (kind) => worker.cache.readImport(kind));
-      useSyncedDefinitions(adapterLayer.config, mergeConfigs(worker.config, expanded));
-    }
+    reconcileSyncedRemoteDefinitions({ adapterLayer, worker, cwd, useSyncedDefinitions });
   }
-  const filtered = filterManagedConfig(
-    { config: bindServerWorkingDirectories(merged, cwd), provenance },
-    options.shouldManageServer,
-    { envId: env.id, cwd },
-  );
+  const overlaid = applyPreFilterOverlay({ config: merged, provenance }, overlay);
+  const filtered = filterManagedConfig(overlaid, options.shouldManageServer, {
+    envId: env.id,
+    cwd,
+  });
   assertNoRemoteDynamicSecrets(filtered.config.mcpServers, remoteSources, worker.config.mcpServers);
-  return filtered;
+  return applyPostFilterOverlay(filtered, overlay, cwd);
 }
 
 function bridgeOAuthCallback(handler: DurableOAuthCallbackHandler): OAuthExternalCallbackHandler {
@@ -842,6 +903,7 @@ function applyManagerConfigSettings(
 ): void {
   manager.setDefaultRequestTimeoutMs(config.settings?.requestTimeoutMs);
   manager.setTraceConfig(config.settings?.trace);
+  manager.setExposeSkills(config.settings?.exposeSkills !== false);
   lifecycle.setGlobalIdleTimeout(config.settings?.idleTimeout ?? 10);
   for (const [name, definition] of Object.entries(config.mcpServers)) {
     if (isServerDisabled(definition)) {
@@ -924,5 +986,23 @@ const DEFAULT_CONFIG_DISCOVERY = {
 };
 
 export function createDurableMcpAdapter(options?: DurableMcpAdapterOptions): DurableMcpAdapter {
-  return new DurableMcpRuntime(options ?? {}, DEFAULT_CONFIG_DISCOVERY);
+  const resolveOverlay = options?.resolveOverlay;
+  const runtimeOptions: DurableMcpAdapterOptions =
+    options === undefined || resolveOverlay === undefined
+      ? (options ?? {})
+      : {
+          ...options,
+          get includeGatewayTool(): boolean {
+            return (
+              resolveOverlay()?.settings?.disableProxyTool !== true &&
+              options.includeGatewayTool !== false
+            );
+          },
+          get includeResourceTools(): boolean {
+            return (
+              resolveOverlay()?.exposeResources !== false && options.includeResourceTools !== false
+            );
+          },
+        };
+  return new DurableMcpRuntime(runtimeOptions, DEFAULT_CONFIG_DISCOVERY);
 }

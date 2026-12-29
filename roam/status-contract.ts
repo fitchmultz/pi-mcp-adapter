@@ -35,6 +35,7 @@ const server = obj({
   supportsAuth: bool(),
   signingIn: opt(bool()),
   managedBy: lit("adapter"),
+  source: opt(union([lit("settings"), lit("file")])),
 });
 
 export const StatusSnapshot = obj({

@@ -461,7 +461,8 @@ function readConfigLayers(options: MergeConfigLayersOptions): MergeConfigLayersR
   const hostConfigDiscovery =
     options.includeHostDiscovery === false
       ? "off"
-      : resolveHostConfigDiscovery(filteredSources, cache);
+      : (loadOptions.hostConfigDiscoveryOverride ??
+        resolveHostConfigDiscovery(filteredSources, cache));
   const acc = createLayerAccumulation({ options, cwd, includeProject, cache });
   acc.config = applyDiscoveredHostLayerIfEnabled(hostConfigDiscovery, acc);
   for (const source of filteredSources) {

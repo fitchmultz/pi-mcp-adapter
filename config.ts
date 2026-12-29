@@ -113,7 +113,7 @@ export function getServerProvenance(
   cwd = process.cwd(),
   options?: Pick<
     LoadMcpConfigOptions,
-    "includeNativePi" | "includeNativePiProject" | "includeProject"
+    "includeNativePi" | "includeNativePiProject" | "includeProject" | "hostConfigDiscoveryOverride"
   >,
 ): Map<string, ServerProvenance> {
   return mergeConfigLayers({
