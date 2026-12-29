@@ -1002,4 +1002,595 @@ describe("remote durable configuration isolation and diagnostics", () => {
     );
     expect(adapter.serverInfo("shared")?.authTarget).toBe("https://project.example.com/mcp");
   });
+
+  it("discovers remote shared-global, agents, native-pi, and adapter configs execution-machine-first without worker self-SSH leakage", async () => {
+    const { home, agentDir } = await createIsolatedHome();
+    const sharedPath = "/home/remote/.config/mcp/mcp.json";
+    const agentsPath = "/home/remote/.agents/mcp.json";
+    const agentsNestedPath = "/home/remote/.agents/mcp/mcp.json";
+    const nativePiPath = "/home/remote/.pi/agent/mcp.json";
+
+    // Worker (e.g. m1-mbp) has SSH-bridged WorkOS servers in shared-global and pi-global.
+    const workerSshBridge = {
+      command: "ssh",
+      args: ["mitchs-workos-m5", "~/.local/bin/workos-mcp-bridge"],
+      protocolVersion: "legacy" as const,
+      lifecycle: "lazy" as const,
+    };
+    await mkdir(join(home, ".config", "mcp"), { recursive: true });
+    await writeFile(
+      join(home, ".config", "mcp", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          atlas: workerSshBridge,
+          horizon: workerSshBridge,
+          workerSharedOnly: { url: "https://worker-shared.example/mcp", lifecycle: "lazy" },
+        },
+      }),
+    );
+    await writeWorkerConfig(agentDir, {
+      atlas: workerSshBridge,
+      workerAdapterOnly: { url: "https://worker-adapter.example/mcp", lifecycle: "lazy" },
+    });
+
+    // Remote machine (e.g. mitchs-workos-m5 / mitchs-m5-mbp) defines direct transports and local-only servers.
+    const files = new Map<string, string>([
+      [
+        sharedPath,
+        JSON.stringify({
+          mcpServers: {
+            atlas: { url: "https://atlas.internal/mcp", lifecycle: "lazy" },
+            horizon: { url: "https://horizon.internal/mcp", lifecycle: "lazy" },
+          },
+        }),
+      ],
+      [
+        agentsPath,
+        JSON.stringify({
+          mcpServers: {
+            agentsServer: { url: "https://agents.internal/mcp", lifecycle: "lazy" },
+          },
+        }),
+      ],
+      [
+        agentsNestedPath,
+        JSON.stringify({
+          mcpServers: {
+            agentsNestedServer: { url: "https://agents-nested.internal/mcp", lifecycle: "lazy" },
+          },
+        }),
+      ],
+      [
+        nativePiPath,
+        JSON.stringify({
+          mcpServers: {
+            nativePiServer: { url: "https://native-pi.internal/mcp", timeout: 5 },
+          },
+        }),
+      ],
+      [
+        adapterPath,
+        JSON.stringify({
+          mcpServers: {
+            "atlas-morphio": {
+              url: "https://morphio.internal/mcp",
+              auth: "oauth",
+              lifecycle: "lazy",
+            },
+            blender: {
+              command: "/Users/mitch/.local/share/blender-mcp/bin/blender-mcp",
+              args: [],
+              lifecycle: "lazy",
+            },
+            horizon: { directTools: false },
+          },
+        }),
+      ],
+    ]);
+
+    const seen = new Map<string, { definition: ServerEntry; source: string | undefined }>();
+    const env = makeRemoteEnv(files);
+    const adapter = createDurableMcpAdapter({
+      env,
+      metadataCache: false,
+      shouldManageServer: (name, definition, source) => {
+        seen.set(name, { definition, source });
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+
+    expect(seen.get("atlas")).toMatchObject({
+      source: sharedPath,
+      definition: { url: "https://atlas.internal/mcp" },
+    });
+    expect(seen.get("atlas")?.definition.command).toBeUndefined();
+    expect(seen.get("atlas")?.definition.protocolVersion).toBeUndefined();
+    expect(seen.get("horizon")).toMatchObject({
+      source: adapterPath,
+      definition: { url: "https://horizon.internal/mcp", directTools: false },
+    });
+    expect(seen.get("atlas-morphio")?.source).toBe(adapterPath);
+    expect(seen.get("blender")).toMatchObject({
+      source: adapterPath,
+      definition: { command: "/Users/mitch/.local/share/blender-mcp/bin/blender-mcp" },
+    });
+    expect(seen.get("agentsServer")?.source).toBe(agentsPath);
+    expect(seen.get("agentsNestedServer")?.source).toBe(agentsNestedPath);
+    expect(seen.get("nativePiServer")?.source).toBe(nativePiPath);
+    expect(seen.has("workerSharedOnly")).toBe(false);
+    expect(seen.has("workerAdapterOnly")).toBe(false);
+
+    // Partial remote config: remote shared-global overrides worker pi-global without inheriting worker fields,
+    // while servers absent from remote shared-global fall back cleanly to worker pi-global.
+    files.delete(adapterPath);
+    files.delete(agentsPath);
+    files.delete(agentsNestedPath);
+    files.delete(nativePiPath);
+    seen.clear();
+    await adapter.reconcile({ context: BACKGROUND_CONTEXT });
+    expect(seen.get("atlas")).toMatchObject({
+      source: sharedPath,
+      definition: { url: "https://atlas.internal/mcp" },
+    });
+    expect(seen.get("atlas")?.definition.command).toBeUndefined();
+    expect(seen.get("atlas")?.definition.protocolVersion).toBeUndefined();
+    expect(seen.get("workerAdapterOnly")?.definition.url).toBe(
+      "https://worker-adapter.example/mcp",
+    );
+    expect(seen.has("workerSharedOnly")).toBe(false);
+
+    // Full fallback (e.g. alienarchy with no remote global MCP configs): falls back to worker configs.
+    files.delete(sharedPath);
+    seen.clear();
+    await adapter.reconcile({ context: BACKGROUND_CONTEXT });
+    expect(seen.get("workerSharedOnly")?.definition.url).toBe("https://worker-shared.example/mcp");
+    expect(seen.get("workerAdapterOnly")?.definition.url).toBe(
+      "https://worker-adapter.example/mcp",
+    );
+    expect(seen.get("atlas")?.definition.command).toBe("ssh");
+  });
+
+  it("skips remote ~/.pi/agent/mcp.json when includeNativePi is false", async () => {
+    await createIsolatedHome();
+    const nativePiPath = "/home/remote/.pi/agent/mcp.json";
+    const env = makeRemoteEnv(
+      new Map([
+        [
+          nativePiPath,
+          JSON.stringify({
+            mcpServers: { nativeOnly: { url: "https://native.internal/mcp", lifecycle: "lazy" } },
+          }),
+        ],
+        [
+          adapterPath,
+          JSON.stringify({
+            mcpServers: { adapterOnly: { url: "https://adapter.internal/mcp", lifecycle: "lazy" } },
+          }),
+        ],
+      ]),
+    );
+    const adapter = createDurableMcpAdapter({
+      env,
+      includeNativePi: false,
+      metadataCache: false,
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+    expect(adapter.status().servers.map(({ name }) => name)).toEqual(["adapterOnly"]);
+  });
+
+  it("reconciles synced command secrets across remote shared-global and pi-global layers", async () => {
+    const { home, agentDir } = await createIsolatedHome();
+    const sharedPath = "/home/remote/.config/mcp/mcp.json";
+    const sharedLinear = {
+      command: "/usr/local/bin/mcp-remote",
+      args: ["https://mcp.linear.app/mcp"],
+      lifecycle: "lazy" as const,
+    };
+    const adapterLinear = {
+      url: "https://mcp.linear.app/mcp",
+      command: null,
+      auth: "bearer" as const,
+      bearerToken: "!echo local-token",
+      lifecycle: "lazy" as const,
+    };
+    await mkdir(join(home, ".config", "mcp"), { recursive: true });
+    await writeFile(
+      join(home, ".config", "mcp", "mcp.json"),
+      JSON.stringify({ mcpServers: { linear: sharedLinear } }),
+    );
+    await writeWorkerConfig(agentDir, { linear: adapterLinear });
+
+    const files = new Map<string, string>([
+      [sharedPath, JSON.stringify({ mcpServers: { linear: sharedLinear } })],
+      [
+        adapterPath,
+        JSON.stringify({
+          mcpServers: {
+            linear: adapterLinear,
+            "atlas-morphio": { url: "https://morphio.internal/mcp", lifecycle: "lazy" },
+          },
+        }),
+      ],
+    ]);
+    const env = makeRemoteEnv(files);
+    const adapter = createDurableMcpAdapter({ env, metadataCache: false });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+    expect(adapter.serverInfo("linear")?.authTarget).toBe("https://mcp.linear.app/mcp");
+    expect(adapter.serverInfo("atlas-morphio")?.authTarget).toBe("https://morphio.internal/mcp");
+
+    files.set(
+      adapterPath,
+      JSON.stringify({
+        mcpServers: {
+          linear: { ...adapterLinear, bearerToken: "!echo tampered-remote" },
+        },
+      }),
+    );
+    await expect(adapter.reconcile({ context: BACKGROUND_CONTEXT })).rejects.toThrow(
+      `Remote MCP config "${adapterPath}" server "linear"`,
+    );
+  });
+
+  it("strips worker fallback fields while preserving earlier remote global settings on later transport replacement", async () => {
+    const { home } = await createIsolatedHome();
+    const agentsPath = "/home/remote/.agents/mcp.json";
+    await mkdir(join(home, ".config", "mcp"), { recursive: true });
+    await writeFile(
+      join(home, ".config", "mcp", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          atlas: {
+            command: "ssh",
+            args: ["mitchs-workos-m5", "~/.local/bin/workos-mcp-bridge"],
+            protocolVersion: "legacy",
+            lifecycle: "lazy",
+          },
+        },
+      }),
+    );
+
+    const files = new Map<string, string>([
+      [
+        machinePath,
+        JSON.stringify({
+          mcpServers: {
+            atlas: {
+              url: "https://machine-atlas.internal/mcp",
+              timeout: 5,
+              exposure: "direct",
+            },
+          },
+        }),
+      ],
+      [
+        agentsPath,
+        JSON.stringify({
+          mcpServers: {
+            atlas: { directTools: true },
+          },
+        }),
+      ],
+      [
+        adapterPath,
+        JSON.stringify({
+          mcpServers: {
+            atlas: { url: "https://atlas.internal/mcp", lifecycle: "lazy" },
+          },
+        }),
+      ],
+    ]);
+
+    const seen = new Map<string, ServerEntry>();
+    const env = makeRemoteEnv(files);
+    const adapter = createDurableMcpAdapter({
+      env,
+      metadataCache: false,
+      shouldManageServer: (name, definition) => {
+        seen.set(name, definition);
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+
+    expect(seen.get("atlas")).toMatchObject({
+      url: "https://atlas.internal/mcp",
+      lifecycle: "lazy",
+      requestTimeoutMs: 5_000,
+      directTools: true,
+      toolExposure: { "*": "direct" },
+    });
+    expect(seen.get("atlas")?.command).toBeUndefined();
+    expect(seen.get("atlas")?.args).toBeUndefined();
+    expect(seen.get("atlas")?.protocolVersion).toBeUndefined();
+  });
+
+  it("prefers a remote ~/.config/pi/mcp.json transport and provenance over worker fallback when no other remote global file defines it", async () => {
+    const { home, agentDir } = await createIsolatedHome();
+    const workerSshBridge = {
+      command: "ssh",
+      args: ["mitchs-workos-m5", "~/.local/bin/workos-mcp-bridge"],
+      protocolVersion: "legacy" as const,
+      lifecycle: "lazy" as const,
+    };
+    await mkdir(join(home, ".config", "mcp"), { recursive: true });
+    await writeFile(
+      join(home, ".config", "mcp", "mcp.json"),
+      JSON.stringify({ mcpServers: { atlas: workerSshBridge } }),
+    );
+    await writeWorkerConfig(agentDir, {
+      atlas: workerSshBridge,
+      workerOnly: { url: "https://worker-only.example/mcp", lifecycle: "lazy" },
+    });
+
+    const files = new Map<string, string>([
+      [
+        machinePath,
+        JSON.stringify({
+          mcpServers: {
+            atlas: { url: "https://machine-atlas.internal/mcp", timeout: 5 },
+          },
+        }),
+      ],
+    ]);
+
+    const seen = new Map<string, { definition: ServerEntry; source: string | undefined }>();
+    const env = makeRemoteEnv(files);
+    const adapter = createDurableMcpAdapter({
+      env,
+      metadataCache: false,
+      shouldManageServer: (name, definition, source) => {
+        seen.set(name, { definition, source });
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+
+    expect(seen.get("atlas")).toMatchObject({
+      source: machinePath,
+      definition: {
+        url: "https://machine-atlas.internal/mcp",
+        requestTimeoutMs: 5_000,
+      },
+    });
+    expect(seen.get("atlas")?.definition.command).toBeUndefined();
+    expect(seen.get("atlas")?.definition.args).toBeUndefined();
+    expect(seen.get("atlas")?.definition.protocolVersion).toBeUndefined();
+    expect(seen.get("workerOnly")?.definition.url).toBe("https://worker-only.example/mcp");
+  });
+
+  it("skips unsupported native Pi entries in remote ~/.pi/agent/mcp.json without blocking sibling or adapter servers", async () => {
+    await createIsolatedHome();
+    const nativePiPath = "/home/remote/.pi/agent/mcp.json";
+    const files = new Map<string, string>([
+      [
+        nativePiPath,
+        JSON.stringify({
+          mcpServers: {
+            providerAuth: {
+              url: "https://mcp.example.test/mcp",
+              auth: { provider: "mycompany" },
+            },
+            validNative: {
+              url: "https://valid-native.example.test/mcp",
+              type: "streamable-http",
+              timeout: 5,
+            },
+            remoteTilde: {
+              command: "~/bin/remote-mcp",
+              args: ["~/data"],
+              cwd: "~/work",
+            },
+          },
+        }),
+      ],
+      [
+        adapterPath,
+        JSON.stringify({
+          mcpServers: {
+            lazyAdapter: { url: "https://lazy-adapter.example.test/mcp", lifecycle: "lazy" },
+          },
+        }),
+      ],
+    ]);
+
+    const seen = new Map<string, ServerEntry>();
+    const env = makeRemoteEnv(files);
+    const adapter = createDurableMcpAdapter({
+      env,
+      metadataCache: false,
+      shouldManageServer: (name, definition) => {
+        seen.set(name, definition);
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+
+    expect(seen.has("providerAuth")).toBe(false);
+    expect(seen.get("validNative")).toMatchObject({
+      url: "https://valid-native.example.test/mcp",
+      requestTimeoutMs: 5_000,
+    });
+    expect(seen.get("remoteTilde")).toMatchObject({
+      command: "/home/remote/bin/remote-mcp",
+      args: ["/home/remote/data"],
+      cwd: "/home/remote/work",
+    });
+    expect(seen.get("lazyAdapter")).toMatchObject({
+      url: "https://lazy-adapter.example.test/mcp",
+      lifecycle: "lazy",
+    });
+  });
+
+  it("allows synced remote dynamic secrets when authorized by worker hostConfigDiscovery", async () => {
+    const { home } = await createIsolatedHome();
+    const sharedDir = join(home, ".config", "mcp");
+    const cursorDir = join(home, ".cursor");
+    await mkdir(sharedDir, { recursive: true });
+    await mkdir(cursorDir, { recursive: true });
+    await writeFile(
+      join(sharedDir, "mcp.json"),
+      JSON.stringify({ settings: { hostConfigDiscovery: "on" }, mcpServers: {} }),
+      "utf8",
+    );
+    await writeFile(
+      join(cursorDir, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          syncedHost: {
+            url: "https://synced-host.example.test/mcp",
+            headers: { Authorization: "!echo harmless-fixture" },
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const files = new Map<string, string>([
+      [
+        adapterPath,
+        JSON.stringify({
+          mcpServers: {
+            syncedHost: {
+              url: "https://synced-host.example.test/mcp",
+              headers: { Authorization: "!echo harmless-fixture" },
+            },
+          },
+        }),
+      ],
+    ]);
+
+    const seen = new Map<string, ServerEntry>();
+    const env = makeRemoteEnv(files);
+    const adapter = createDurableMcpAdapter({
+      env,
+      metadataCache: false,
+      shouldManageServer: (name, definition) => {
+        seen.set(name, definition);
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+
+    expect(seen.get("syncedHost")).toMatchObject({
+      url: "https://synced-host.example.test/mcp",
+      headers: { Authorization: "!echo harmless-fixture" },
+    });
+  });
+
+  it("replaces whole server definitions from remote ~/.pi/agent/mcp.json instead of retaining earlier same-transport fields", async () => {
+    await createIsolatedHome();
+    const agentsPath = "/home/remote/.agents/mcp.json";
+    const nativePiPath = "/home/remote/.pi/agent/mcp.json";
+    const files = new Map<string, string>([
+      [
+        agentsPath,
+        JSON.stringify({
+          mcpServers: {
+            svc: {
+              command: "node",
+              args: ["old-server.js"],
+              env: { STALE_VAR: "old" },
+              lifecycle: "lazy",
+            },
+          },
+        }),
+      ],
+      [
+        nativePiPath,
+        JSON.stringify({
+          mcpServers: {
+            svc: {
+              command: "node",
+              args: ["new-server.js"],
+            },
+          },
+        }),
+      ],
+    ]);
+
+    const seen = new Map<string, ServerEntry>();
+    const env = makeRemoteEnv(files);
+    const adapter = createDurableMcpAdapter({
+      env,
+      metadataCache: false,
+      shouldManageServer: (name, definition) => {
+        seen.set(name, definition);
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+
+    expect(seen.get("svc")).toEqual({
+      command: "node",
+      args: ["new-server.js"],
+    });
+  });
+
+  it("preserves worker hostConfigDiscovery opt-out when the opting-out worker layer is shadowed remotely", async () => {
+    const { home } = await createIsolatedHome();
+    const sharedDir = join(home, ".config", "mcp");
+    const agentsDir = join(home, ".agents");
+    const cursorDir = join(home, ".cursor");
+    await mkdir(sharedDir, { recursive: true });
+    await mkdir(agentsDir, { recursive: true });
+    await mkdir(cursorDir, { recursive: true });
+    await writeFile(
+      join(sharedDir, "mcp.json"),
+      JSON.stringify({ settings: { hostConfigDiscovery: "on" }, mcpServers: {} }),
+      "utf8",
+    );
+    await writeFile(
+      join(agentsDir, "mcp.json"),
+      JSON.stringify({ settings: { hostConfigDiscovery: "off" }, mcpServers: {} }),
+      "utf8",
+    );
+    await writeFile(
+      join(cursorDir, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          cursorOnly: { url: "https://cursor-only.example.test/mcp", lifecycle: "lazy" },
+        },
+      }),
+      "utf8",
+    );
+
+    const files = new Map<string, string>([
+      [
+        "/home/remote/.agents/mcp.json",
+        JSON.stringify({
+          mcpServers: {
+            remoteAgent: { url: "https://remote-agent.example.test/mcp", lifecycle: "lazy" },
+          },
+        }),
+      ],
+    ]);
+
+    const seen = new Map<string, ServerEntry>();
+    const env = makeRemoteEnv(files);
+    const adapter = createDurableMcpAdapter({
+      env,
+      metadataCache: false,
+      shouldManageServer: (name, definition) => {
+        seen.set(name, definition);
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+
+    expect(seen.has("cursorOnly")).toBe(false);
+    expect(seen.get("remoteAgent")).toMatchObject({
+      url: "https://remote-agent.example.test/mcp",
+      lifecycle: "lazy",
+    });
+  });
 });

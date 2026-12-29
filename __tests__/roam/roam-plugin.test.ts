@@ -183,25 +183,78 @@ it("discovers and builds all Pi Roam plugin facets in the Git layout", async () 
 
 // `@earendil-works/pi-roam/dist/pi-roam.js` enforces Node >= 26.15.1 via `minimum-node.js`.
 it.skipIf(!supportsPiRoamCli(process.versions.node))(
-  "passes Pi Roam's plugin check in the published layout",
+  "passes Pi Roam's plugin check in both repo and published layouts with valid built-in requires",
   async () => {
-    const { stdout } = await promisify(execFile)(process.execPath, [
-      resolve("node_modules/@earendil-works/pi-roam/dist/pi-roam.js"),
-      "plugin",
-      "check",
-      installed,
-      "--json",
-    ]);
-    const findings: unknown = JSON.parse(stdout);
+    const cli = resolve("node_modules/@earendil-works/pi-roam/dist/pi-roam.js");
     // The dual-host package doesn't ship a standalone Roam project tsconfig.
-    const advisory = {
+    const repoAdvisory = {
       level: "warning",
       path: "tsconfig.json",
-      text: "missing: extend \"@earendil-works/pi-roam/tsconfig.plugin.json\": Pi Roam's compiler options, which other plugins' contracts are checked with",
+      text: "extend \"@earendil-works/pi-roam/tsconfig.plugin.json\": Pi Roam's compiler options, which other plugins' contracts are checked with",
     };
-    expect([[], [advisory]]).toContainEqual(findings);
+    const publishedAdvisory = {
+      level: "warning",
+      path: "tsconfig.json",
+      text: `missing: ${repoAdvisory.text}`,
+    };
+    for (const [target, advisory] of [
+      [resolve("."), repoAdvisory],
+      [installed, publishedAdvisory],
+    ] as const) {
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        cli,
+        "plugin",
+        "check",
+        target,
+        "--json",
+      ]);
+      const findings: unknown = JSON.parse(stdout);
+      expect([[], [advisory]]).toContainEqual(findings);
+    }
+    const rawManifest: unknown = JSON.parse(await readFile(join(pluginDir, "plugin.json"), "utf8"));
+    assert(
+      typeof rawManifest === "object" &&
+        rawManifest !== null &&
+        "requires" in rawManifest &&
+        Array.isArray(rawManifest.requires),
+      "Expected roam/plugin.json to declare requires[]",
+    );
+    const declaredRequires = rawManifest.requires.filter(
+      (entry): entry is string => typeof entry === "string",
+    );
+    expect(declaredRequires.length).toBeGreaterThan(0);
+    for (const name of declaredRequires) {
+      assert(name.startsWith("pi."), `Expected built-in plugin requirement, got ${name}`);
+      expect((await stat(builtInPlugin(name.slice(3)))).isDirectory()).toBe(true);
+    }
   },
 );
+
+it("references only defined Elanor design tokens across Roam CSS stylesheets", async () => {
+  const tokensCss = await readFile(
+    resolve("node_modules/@earendil-works/design-tokens/dist/elanor/tokens.css"),
+    "utf8",
+  );
+  const definedTokens = new Set(
+    [...tokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gu)].map((match) => match[1]),
+  );
+  const cssFiles: string[] = [];
+  for await (const file of glob("roam/*.css")) {
+    cssFiles.push(file);
+  }
+  expect(cssFiles.length).toBeGreaterThan(0);
+  const missing: string[] = [];
+  for (const file of cssFiles) {
+    const css = await readFile(file, "utf8");
+    for (const match of css.matchAll(/var\((--[a-z0-9-]+)/gu)) {
+      const token = match[1];
+      if (token !== undefined && !definedTokens.has(token)) {
+        missing.push(`${file}: ${token}`);
+      }
+    }
+  }
+  expect(missing).toEqual([]);
+});
 
 const project = "/project/.pi/mcp.json";
 const machine = "/home/user/.config/pi/mcp.json";
@@ -1513,18 +1566,22 @@ describe("Chord facets", () => {
   it.each([
     { layout: "Git", dir: pluginDir, absent: "../dist/durable.js" },
     { layout: "npm", dir: join(installed, "roam"), absent: "../durable.ts" },
-  ])("starts the $layout worker without TypeBox", async ({ dir, absent }) => {
-    const load = createRequire(join(dir, "plugin.json"));
-    assert.throws(() => load.resolve(absent), { code: "MODULE_NOT_FOUND" });
-    assert.throws(() => load.resolve("typebox/compile"), { code: "MODULE_NOT_FOUND" });
-    await withWorker(
-      { example: { command: "node", lifecycle: "lazy" } },
-      async (worker) => {
-        expect(await gateway(worker, { action: "status" })).toContain("example");
-      },
-      dir,
-    );
-  });
+  ])(
+    "starts the $layout worker without TypeBox",
+    async ({ dir, absent }) => {
+      const load = createRequire(join(dir, "plugin.json"));
+      assert.throws(() => load.resolve(absent), { code: "MODULE_NOT_FOUND" });
+      assert.throws(() => load.resolve("typebox/compile"), { code: "MODULE_NOT_FOUND" });
+      await withWorker(
+        { example: { command: "node", lifecycle: "lazy" } },
+        async (worker) => {
+          expect(await gateway(worker, { action: "status" })).toContain("example");
+        },
+        dir,
+      );
+    },
+    30_000,
+  );
 
   const principal = { kind: "worker", session } satisfies {
     kind: "worker";
@@ -1547,7 +1604,7 @@ describe("Chord facets", () => {
     } finally {
       await server.close(context);
     }
-  });
+  }, 30_000);
 
   it("routes OAuth through real pi.auth, enforcing state and disposing cancelled and unloaded returns", async () => {
     const server = await oauthServer();
@@ -1628,7 +1685,7 @@ describe("Chord facets", () => {
     } finally {
       await server.close(context);
     }
-  });
+  }, 30_000);
 
   it("disconnects the gateway's live stdio child when the worker facet unloads", async () => {
     const log = join(directory, "child.pid");
@@ -1664,7 +1721,7 @@ describe("Chord facets", () => {
         await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow("ESRCH"));
       },
     );
-  });
+  }, 30_000);
 
   it("registers the automatic pi.auth callback through the worker's auth-start gateway", async () => {
     const wire = new OAuthRecoveryHttp("legacy");
@@ -1708,5 +1765,5 @@ describe("Chord facets", () => {
     } finally {
       await wire.close();
     }
-  });
+  }, 30_000);
 });

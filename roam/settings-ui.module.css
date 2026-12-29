@@ -53,7 +53,7 @@
     var(--semantic-dimension-space-padding-x-small);
   border: 1px solid var(--semantic-color-border-primary);
   border-radius: var(--semantic-dimension-radius-small);
-  background: var(--semantic-color-background-primary);
+  background: var(--semantic-color-background-fill-secondary);
   color: var(--semantic-color-text-primary);
   font: inherit;
 }

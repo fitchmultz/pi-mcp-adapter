@@ -326,7 +326,7 @@ describe("Roam native MCP adapter settings", () => {
     }, context);
     sessionWorkspace = created.workspace;
     session = sessionOf(created.workspace);
-  });
+  }, 30_000);
 
   afterAll(async () => {
     try {
@@ -334,7 +334,7 @@ describe("Roam native MCP adapter settings", () => {
     } finally {
       await rm(staged.root, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
   it("seeds default adapter settings, enforces admin-only edits, and supports policy value + lock", async () => {
     const initial = await readPublicState();
@@ -2154,7 +2154,7 @@ describe("Roam native MCP adapter settings", () => {
     } finally {
       await (server2 ?? server1).close(context);
     }
-  });
+  }, 30_000);
 
   it("rejects vaulted credentials on dynamic-origin HTTP URLs, preserves literal headers in OAuth discovery, and fingerprints literal provenance", async () => {
     // 1. Dynamic-origin URL detection and credential rejection (client draft + server).

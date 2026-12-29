@@ -1,10 +1,15 @@
 import { posix, win32 } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { throwIfAborted } from "./abort.ts";
+import type { ConfigSourceSpec, LoadMcpConfigOptions } from "./config-contracts.ts";
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
 import { type ImportedConfig, parseImportedConfig, parseJsonConfig } from "./config-imports.ts";
-import { expandImports, mergeConfigs } from "./config-merge.ts";
+import { expandImports, hasConfiguredTransport, mergeConfigs } from "./config-merge.ts";
+import { parseNativePiGlobalConfigText } from "./config-native-pi.ts";
 import { mergeOpenCodeConfigs } from "./config-opencode.ts";
 import { importPaths } from "./config-paths.ts";
+import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
+import { mergeConfigLayers, type MergeConfigLayersResult } from "./config-snapshot.ts";
 import type { ImportKind, McpConfig, NativeToolExposure, ServerEntry } from "./config-types.ts";
 import { configuredTransportFields, isConfigObject } from "./config-validation.ts";
 import type {
@@ -28,6 +33,251 @@ export interface RemoteServerSourceLayer {
   readonly definition: ServerEntry;
   /** The layer was applied before worker-local configuration and may be overridden by it. */
   readonly beforeWorkerLocal?: boolean;
+}
+
+export interface RemoteGlobalSourceSpec {
+  readonly id: ConfigSourceSpec["id"];
+  readonly path: string;
+  readonly requiresNativePi?: boolean;
+  readonly nativePi?: boolean;
+  readonly expandImports?: boolean;
+}
+
+export const REMOTE_GLOBAL_SOURCES: readonly RemoteGlobalSourceSpec[] = [
+  { id: "shared-global", path: "~/.config/mcp/mcp.json", expandImports: true },
+  { id: "agents-global", path: "~/.agents/mcp.json", expandImports: true },
+  { id: "agents-nested-global", path: "~/.agents/mcp/mcp.json", expandImports: true },
+  {
+    id: "native-pi-global",
+    path: "~/.pi/agent/mcp.json",
+    requiresNativePi: true,
+    nativePi: true,
+  },
+  { id: "pi-global", path: "~/.pi/agent/fitch-mcp-adapter/mcp.json", expandImports: true },
+];
+
+export interface RawRemoteGlobalLayer {
+  readonly spec: RemoteGlobalSourceSpec;
+  readonly filePath: string;
+  readonly text: string;
+}
+
+export function loadWorkerFallbackConfig(input: {
+  readonly overridePath: string | undefined;
+  readonly cwd: string;
+  readonly loadOptions: LoadMcpConfigOptions;
+  readonly replacedWorkerSources: ReadonlySet<ConfigSourceSpec["id"]>;
+}): { readonly worker: MergeConfigLayersResult; readonly unfilteredConfig: McpConfig } {
+  const { overridePath, cwd, loadOptions, replacedWorkerSources } = input;
+  if (replacedWorkerSources.size === 0) {
+    const worker = mergeConfigLayers({
+      overridePath,
+      cwd,
+      loadOptions,
+      collectProvenance: true,
+    });
+    return { worker, unfilteredConfig: worker.config };
+  }
+  const unfiltered = mergeConfigLayers({ overridePath, cwd, loadOptions });
+  const worker = mergeConfigLayers({
+    overridePath,
+    cwd,
+    loadOptions:
+      unfiltered.hostConfigDiscovery === "off"
+        ? { ...loadOptions, hostConfigDiscoveryOverride: "off" }
+        : loadOptions,
+    sourceFilter: (source) => !replacedWorkerSources.has(source.id),
+    collectProvenance: true,
+  });
+  return { worker, unfilteredConfig: unfiltered.config };
+}
+
+export async function readRemoteGlobalLayers(input: {
+  readonly includeNativePi: boolean;
+  readonly readFile: (path: string) => Promise<{ filePath: string; text: string | undefined }>;
+}): Promise<RawRemoteGlobalLayer[]> {
+  const layers: RawRemoteGlobalLayer[] = [];
+  for (const spec of REMOTE_GLOBAL_SOURCES) {
+    if (spec.requiresNativePi === true && !input.includeNativePi) {
+      continue;
+    }
+    const { filePath, text } = await input.readFile(spec.path);
+    if (text !== undefined) {
+      layers.push({ spec, filePath, text });
+    }
+  }
+  return layers;
+}
+
+function replaceWorkerFallbackTransports(input: {
+  readonly remoteTransportServers: ReadonlySet<string>;
+  readonly remoteOnly: McpConfig;
+  readonly remoteProvenance: ReadonlyMap<string, string>;
+  readonly merged: McpConfig;
+  readonly provenance: Map<string, string>;
+  readonly remoteSources: Map<string, RemoteServerSourceLayer[]>;
+}): McpConfig {
+  if (input.remoteTransportServers.size === 0) {
+    return input.merged;
+  }
+  const mcpServers = { ...input.merged.mcpServers };
+  for (const name of input.remoteTransportServers) {
+    const remoteEntry = input.remoteOnly.mcpServers[name];
+    if (remoteEntry !== undefined) {
+      mcpServers[name] = setGlobalServerDefinition(remoteEntry, true);
+    }
+    const remotePath = input.remoteProvenance.get(name);
+    if (remotePath !== undefined) {
+      input.provenance.set(name, remotePath);
+    }
+    const sources = input.remoteSources.get(name);
+    if (sources !== undefined) {
+      input.remoteSources.set(
+        name,
+        sources.map((layer) =>
+          layer.beforeWorkerLocal === true
+            ? { filePath: layer.filePath, definition: layer.definition, beforeWorkerLocal: false }
+            : layer,
+        ),
+      );
+    }
+  }
+  return { ...input.merged, mcpServers };
+}
+
+function recordRemoteLayerServers(
+  filePath: string,
+  servers: Readonly<Record<string, ServerEntry>>,
+  remoteProvenance: Map<string, string>,
+  remoteTransportServers: Set<string>,
+): void {
+  for (const [name, definition] of Object.entries(servers)) {
+    remoteProvenance.set(name, filePath);
+    if (hasConfiguredTransport(definition)) {
+      remoteTransportServers.add(name);
+    }
+  }
+}
+
+export async function applyRemoteGlobalLayers(input: {
+  readonly remoteMachine: boolean;
+  readonly rawLayers: readonly RawRemoteGlobalLayer[];
+  readonly machineLayer: { readonly filePath: string; readonly config: McpConfig } | undefined;
+  readonly cwd: string;
+  readonly env: DurableExecutionEnv;
+  readonly context: DurableContext;
+  readonly getMerged: () => McpConfig;
+  readonly setMerged: (config: McpConfig) => void;
+  readonly provenance: Map<string, string>;
+  readonly remoteSources: Map<string, RemoteServerSourceLayer[]>;
+  readonly readFile: (path: string) => Promise<{ filePath: string; text: string | undefined }>;
+  readonly mergeGlobalLayer: (layer: {
+    readonly filePath: string;
+    readonly config: McpConfig;
+    readonly beforeWorkerLocal: boolean;
+    readonly replaceServers?: ReadonlySet<string>;
+  }) => void;
+}): Promise<McpConfig[]> {
+  let remoteOnly: McpConfig = input.machineLayer?.config ?? { mcpServers: {} };
+  const remoteProvenance = new Map<string, string>();
+  const remoteTransportServers = new Set<string>();
+  if (input.remoteMachine && input.machineLayer !== undefined) {
+    recordRemoteLayerServers(
+      input.machineLayer.filePath,
+      input.machineLayer.config.mcpServers,
+      remoteProvenance,
+      remoteTransportServers,
+    );
+  }
+  const mergedConfigs: McpConfig[] = [];
+  for (const raw of input.rawLayers) {
+    let config: McpConfig;
+    let replaceServers: ReadonlySet<string> | undefined;
+    if (raw.spec.nativePi === true) {
+      const nativeParsed = parseNativePiGlobalConfigText(raw.text, raw.filePath, input.cwd, {
+        expandLocalPaths: false,
+      });
+      config = await resolveRemoteNativePaths(
+        nativeParsed?.config ?? { mcpServers: {} },
+        input.env,
+        input.cwd,
+        input.context,
+      );
+      replaceServers = nativeParsed?.replacedServers;
+    } else {
+      const parsed = parseConfigTextStrict(raw.text, raw.filePath, undefined);
+      config =
+        raw.spec.expandImports === true
+          ? await expandRemoteImports(parsed, input.cwd, input.readFile)
+          : parsed;
+    }
+    recordRemoteLayerServers(
+      raw.filePath,
+      config.mcpServers,
+      remoteProvenance,
+      remoteTransportServers,
+    );
+    const mergeOptions =
+      replaceServers !== undefined && replaceServers.size > 0 ? { replaceServers } : undefined;
+    input.mergeGlobalLayer({
+      filePath: raw.filePath,
+      config,
+      beforeWorkerLocal: false,
+      ...mergeOptions,
+    });
+    remoteOnly = mergeConfigs(remoteOnly, config, mergeOptions);
+    mergedConfigs.push(config);
+  }
+  input.setMerged(
+    replaceWorkerFallbackTransports({
+      remoteTransportServers,
+      remoteOnly,
+      remoteProvenance,
+      merged: input.getMerged(),
+      provenance: input.provenance,
+      remoteSources: input.remoteSources,
+    }),
+  );
+  return mergedConfigs;
+}
+
+export function reconcileSyncedRemoteGlobalLayers(input: {
+  readonly remoteGlobalLayers: readonly McpConfig[];
+  readonly loadWorkerGlobals: () => McpConfig;
+  readonly merged: McpConfig;
+  readonly remoteSources: Map<string, RemoteServerSourceLayer[]>;
+}): void {
+  const remoteGlobalDefs = new Map<string, Set<ServerEntry>>();
+  for (const layer of input.remoteGlobalLayers) {
+    for (const [name, definition] of Object.entries(layer.mcpServers)) {
+      let defs = remoteGlobalDefs.get(name);
+      if (!defs) {
+        defs = new Set();
+        remoteGlobalDefs.set(name, defs);
+      }
+      defs.add(definition);
+    }
+  }
+  if (remoteGlobalDefs.size === 0) {
+    return;
+  }
+  const workerGlobals = input.loadWorkerGlobals();
+  for (const [name, defs] of remoteGlobalDefs) {
+    const local = workerGlobals.mcpServers[name];
+    const final = input.merged.mcpServers[name];
+    const layers = input.remoteSources.get(name);
+    if (local && final && layers && isDeepStrictEqual(local, final)) {
+      input.merged.mcpServers[name] = setGlobalServerDefinition(
+        local,
+        isGlobalServerDefinition(final),
+      );
+      // Only synced remote global entries are worker-owned. Still check machine and project files.
+      input.remoteSources.set(
+        name,
+        layers.filter((layer) => !defs.has(layer.definition)),
+      );
+    }
+  }
 }
 
 export async function expandRemoteImports(
@@ -357,6 +607,62 @@ function isRemoteHomePath(value: string): boolean {
 // DurableExecutionEnv has no target platform field, so recognize both path flavors.
 function isRemoteAbsolutePath(value: string): boolean {
   return posix.isAbsolute(value) || win32.isAbsolute(value);
+}
+
+async function expandRemoteHomeArg(
+  env: DurableExecutionEnv,
+  value: string,
+  context: DurableContext,
+): Promise<string> {
+  if (!isRemoteHomePath(value)) {
+    return value;
+  }
+  const homePath = value.startsWith("~\\") ? `~/${value.slice(2)}` : value;
+  return resolveRemotePath(env, homePath, context);
+}
+
+async function resolveRemoteNativePaths(
+  config: McpConfig,
+  env: DurableExecutionEnv,
+  projectRoot: string,
+  context: DurableContext,
+): Promise<McpConfig> {
+  let changed = false;
+  const mcpServers: Record<string, ServerEntry> = {};
+  for (const [name, entry] of Object.entries(config.mcpServers)) {
+    let next = entry;
+    if (typeof next.command === "string") {
+      const command = await expandRemoteHomeArg(env, next.command, context);
+      if (command !== next.command) {
+        next = { ...next, command };
+        changed = true;
+      }
+    }
+    if (Array.isArray(next.args)) {
+      let argsChanged = false;
+      const args: string[] = [];
+      for (const arg of next.args) {
+        const resolved = await expandRemoteHomeArg(env, arg, context);
+        if (resolved !== arg) {
+          argsChanged = true;
+        }
+        args.push(resolved);
+      }
+      if (argsChanged) {
+        next = { ...next, args };
+        changed = true;
+      }
+    }
+    if (typeof next.cwd === "string" && next.cwd !== "") {
+      const cwd = await resolveRemoteProjectCwd(env, next.cwd, projectRoot, context);
+      if (cwd !== next.cwd) {
+        next = { ...next, cwd };
+        changed = true;
+      }
+    }
+    mcpServers[name] = next;
+  }
+  return changed ? { ...config, mcpServers } : config;
 }
 
 /** Match local project cwd resolution using target-side path primitives. */
