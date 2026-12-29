@@ -543,6 +543,7 @@ function localProjectFile(path: string): NativeFile {
 
 function protectedSource(path: string): boolean {
   return (
+    path === "roam-settings" ||
     path.endsWith("/fitch-mcp-adapter/mcp.json") ||
     path.endsWith("/.pi/agent/mcp.json") ||
     path.endsWith("/.mcp.json")

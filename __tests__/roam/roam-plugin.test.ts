@@ -128,6 +128,7 @@ it("discovers and builds all Pi Roam plugin facets in the Git layout", async () 
         "@earendil-works/pi-roam/v1",
         "@earendil-works/pi-roam/v1/server",
         "@earendil-works/pi-roam/v1/server/auth",
+        "@earendil-works/pi-roam/v1/server/secrets",
       ],
     },
     context,

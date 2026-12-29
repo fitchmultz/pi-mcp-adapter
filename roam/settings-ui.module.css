@@ -1,0 +1,83 @@
+.settings {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.serverSummary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+.serverMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.actionsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--semantic-dimension-space-gap-x-small);
+  padding-block-start: var(--semantic-dimension-space-padding-xx-small);
+}
+
+.kvList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.kvRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto;
+  gap: var(--semantic-dimension-space-gap-x-small);
+  align-items: center;
+}
+
+.kvInput {
+  min-inline-size: 0;
+  inline-size: 100%;
+  box-sizing: border-box;
+  padding: var(--semantic-dimension-space-padding-xx-small)
+    var(--semantic-dimension-space-padding-x-small);
+  border: 1px solid var(--semantic-color-border-primary);
+  border-radius: var(--semantic-dimension-radius-small);
+  background: var(--semantic-color-background-primary);
+  color: var(--semantic-color-text-primary);
+  font: inherit;
+}
+
+.storedSecretRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+@media (width < 48rem) {
+  .settings :global([data-mcp-setting]) {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+
+  .kvRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (pointer: coarse) {
+  .settings button,
+  .kvInput {
+    min-block-size: var(--semantic-dimension-size-x-large);
+  }
+}

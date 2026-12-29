@@ -15,6 +15,7 @@ import {
   serverStage,
 } from "./server-status.ts";
 import { isServerDisabled, type McpConfigValidationError, type ServerEntry } from "./types.ts";
+import { isLiteralBearerToken, isLiteralRecordKey } from "./literal-secrets.ts";
 import {
   getMissingEnvVars,
   hasServerUrl,
@@ -116,11 +117,18 @@ type AuthorizationHeaderStatus =
 function inspectAuthorizationHeader(
   headers: Record<string, string> | undefined,
 ): AuthorizationHeaderStatus {
-  const authorization = Object.entries(headers ?? {}).find(
+  const entry = Object.entries(headers ?? {}).find(
     ([key]) => key.toLowerCase() === "authorization",
-  )?.[1];
-  if (authorization === undefined) {
+  );
+  if (entry === undefined) {
     return { kind: "absent" };
+  }
+  const [key, authorization] = entry;
+  if (isLiteralRecordKey(headers, key)) {
+    const trimmed = authorization.trim();
+    return trimmed.length === 0 || trimmed.toLowerCase() === "bearer"
+      ? { kind: "absent" }
+      : { kind: "configured" };
   }
   if (!isCommandSecret(authorization)) {
     const missingEnvVars = getMissingEnvVars(authorization);
@@ -135,7 +143,11 @@ function inspectAuthorizationHeader(
 }
 
 function formatBearerCredentialStatus(displayName: string, entry: ServerEntry): string {
-  if (entry.bearerToken !== undefined && isCommandSecret(entry.bearerToken)) {
+  if (
+    entry.bearerToken !== undefined &&
+    !isLiteralBearerToken(entry) &&
+    isCommandSecret(entry.bearerToken)
+  ) {
     return `  • ${displayName}: bearer token auth (command secret configured)`;
   }
   const token = resolveBearerToken(entry);

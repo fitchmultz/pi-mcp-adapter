@@ -36,14 +36,23 @@ const chips = {
 
 function Status({ server }: { readonly server: Server }): ReactElement {
   const { t } = useMessages(messages);
-  const { status, toolCount } = server;
+  const { status, toolCount, source } = server;
+  const sourceChip =
+    source === undefined ? null : (
+      <Chip.Root density="compact" variant="soft" semantic="neutral">
+        <Chip.Label>{source === "settings" ? t("sourceSettings") : t("sourceFile")}</Chip.Label>
+      </Chip.Root>
+    );
   if (status === "connected" || status === "connecting") {
     return (
-      <Text render={<span />}>
-        <span aria-hidden="true" className={styles.dot} data-status={status} />
-        {t(status)}
-        {status === "connected" ? ` · ${t("tools", toolCount)}` : null}
-      </Text>
+      <span className={styles.status}>
+        <Text render={<span />}>
+          <span aria-hidden="true" className={styles.dot} data-status={status} />
+          {t(status)}
+          {status === "connected" ? ` · ${t("tools", toolCount)}` : null}
+        </Text>
+        {sourceChip}
+      </span>
     );
   }
   const { semantic, label } = chips[status];
@@ -52,6 +61,7 @@ function Status({ server }: { readonly server: Server }): ReactElement {
       <Chip.Root density="compact" variant="soft" semantic={semantic}>
         <Chip.Label>{server.signingIn === true ? t("signingIn") : t(label)}</Chip.Label>
       </Chip.Root>
+      {sourceChip}
       {toolCount > 0 ? t("tools", toolCount) : null}
     </span>
   );

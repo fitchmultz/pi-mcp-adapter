@@ -10,6 +10,7 @@ import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 import { recordOAuthDiscovery, supportsOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type * as OAuthRefresh from "./mcp-oauth-refresh.ts";
 import { isAbortError } from "./runtime-owner.ts";
+import { getLiteralRecordKeys, isLiteralBearerToken } from "./literal-secrets.ts";
 import { isServerDisabled, isNonInteractiveOAuth, type ServerDefinition } from "./types.ts";
 import {
   isCommandSecret,
@@ -55,10 +56,14 @@ async function resolveHttpRequestInit({
   secrets,
   signal,
 }: HttpConnectionOptions): Promise<Pick<RequestInit, "headers"> | undefined> {
-  const hasCommandHeader = Object.values(definition.headers ?? {}).some(isCommandSecret);
-  const commandBearer = isCommandSecret(definition.bearerToken)
-    ? definition.bearerToken
-    : undefined;
+  const literalHeaders = getLiteralRecordKeys(definition.headers);
+  const hasCommandHeader = Object.entries(definition.headers ?? {}).some(
+    ([key, value]) => literalHeaders?.has(key) !== true && isCommandSecret(value),
+  );
+  const commandBearer =
+    !isLiteralBearerToken(definition) && isCommandSecret(definition.bearerToken)
+      ? definition.bearerToken
+      : undefined;
   const headersPromise = resolveCommandSecretsRecord(
     definition.headers,
     (key) => `MCP server "${serverName}" HTTP header "${key}"`,

@@ -97,6 +97,8 @@ export interface LoadMcpConfigOptions {
   includeNativePi?: boolean;
   /** Whether to read Pi's native `<project>/.pi/mcp.json`. Defaults to true; set false when `builtin:mcp` is active. */
   includeNativePiProject?: boolean;
+  /** Explicit host config discovery override (e.g., from Roam Global Settings). */
+  hostConfigDiscoveryOverride?: HostConfigDiscovery;
 }
 
 export interface ServerDisabledOverrideResult {

@@ -19,10 +19,11 @@ import {
   type OAuthConfig,
   type ServerEntry,
 } from "./types.ts";
+import { getLiteralRecordKeys } from "./literal-secrets.ts";
 import {
   ADAPTER_VERSION,
-  interpolateEnvRecord,
   interpolateEnvVars,
+  interpolateSecretExpression,
   normalizeRequestTimeoutMs,
 } from "./utils.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
@@ -157,15 +158,25 @@ export function extractOAuthConfig(definition: ServerEntry): McpOAuthConfig {
 }
 
 function discoveryHeaders(definition?: ServerEntry): Headers {
-  // Discovery must not execute config commands or send their source text.
-  const headers = definition?.headers
-    ? Object.fromEntries(
-        Object.entries(definition.headers).filter(
-          ([, value]) => !value.startsWith("!") || value.startsWith("!!"),
-        ),
-      )
-    : undefined;
-  return new Headers(interpolateEnvRecord(headers));
+  // Discovery must not execute config commands or send their source text, while preserving
+  // literal vaulted secrets verbatim without env interpolation.
+  const headers = definition?.headers;
+  if (!headers) {
+    return new Headers();
+  }
+  const literalKeys = getLiteralRecordKeys(headers);
+  const resolved: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (literalKeys?.has(key) === true) {
+      resolved[key] = value;
+      continue;
+    }
+    if (value.startsWith("!") && !value.startsWith("!!")) {
+      continue;
+    }
+    resolved[key] = interpolateSecretExpression(value);
+  }
+  return new Headers(resolved);
 }
 
 function discoveryCapabilities(definition?: ServerEntry): ConstructorParameters<typeof Client>[1] {

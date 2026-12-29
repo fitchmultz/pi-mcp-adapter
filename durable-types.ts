@@ -1,5 +1,6 @@
 import type { Transport } from "@modelcontextprotocol/client";
-import type { McpConfig, ServerEntry } from "./config-types.ts";
+import type { HostConfigDiscovery, McpConfig, McpSettings, ServerEntry } from "./config-types.ts";
+import type { LiteralSecretFields } from "./literal-secrets.ts";
 import type { McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { McpServerManager } from "./server-manager.ts";
 import type { McpStatusSnapshot } from "./types.ts";
@@ -175,6 +176,15 @@ export interface DurableTransportHooks {
   ) => Promise<Transport> | Transport;
 }
 
+export interface DurableMcpSettingsOverlay {
+  readonly includeNativePi?: boolean;
+  readonly hostConfigDiscovery?: HostConfigDiscovery;
+  readonly settings?: Partial<McpSettings>;
+  readonly exposeResources?: boolean;
+  readonly servers?: Readonly<Record<string, ServerEntry>>;
+  readonly literalSecrets?: Readonly<Record<string, LiteralSecretFields>>;
+}
+
 export interface DurableMcpAdapterOptions {
   readonly extensionName?: string;
   readonly cwd?: string;
@@ -211,11 +221,12 @@ export interface DurableMcpAdapterOptions {
     readonly definition: ServerEntry;
   }) => Promise<DurableTransportHooks | undefined> | DurableTransportHooks | undefined;
   readonly oauthCallbackHandler?: DurableOAuthCallbackHandler;
-  readonly includeGatewayTool?: boolean;
+  readonly includeGatewayTool?: boolean | undefined;
   readonly includeResourceTools?: boolean;
   readonly markDirectForRoam?: boolean;
   readonly oauthRuntime?: McpOAuthRuntime;
   readonly metadataCache?: boolean;
+  readonly resolveOverlay?: () => DurableMcpSettingsOverlay | undefined;
 }
 
 export interface DurableServerInfo {

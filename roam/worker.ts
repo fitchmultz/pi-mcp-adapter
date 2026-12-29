@@ -15,6 +15,7 @@ import {
   untilAborted,
   withAbortSignal,
   withCancel,
+  withTicks,
 } from "@earendil-works/pi-roam/v1";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
 import {
@@ -38,11 +39,13 @@ import {
   type OpenHarness,
   SessionHarness,
   SessionSettings,
+  thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { ServerEntry } from "../config-types.ts";
 import type {
   DurableMcpAdapter,
   DurableMcpAdapterOptions,
+  DurableMcpSettingsOverlay,
   DurableOAuthCallbackHandler,
 } from "../durable-types.ts";
 import {
@@ -55,6 +58,15 @@ import {
 import { messages } from "./messages.ts";
 import { McpAdapterOAuthService } from "./oauth-contract.ts";
 import { mcpAdapterPlugin } from "./plugin.ts";
+import {
+  McpAdapterServerSecrets,
+  type McpAdapterSettingsId,
+  McpAdapterSettingsKind,
+  mergeSettingsLayers,
+  SETTINGS_READ,
+  type SettingsLayerRead,
+  settingsToOverlay,
+} from "./settings-contract.ts";
 import { StatusWorker } from "./status-worker.ts";
 import { sanitizeTerminalText } from "./terminal-text.ts";
 import {
@@ -178,9 +190,75 @@ interface Bridges {
     starter: NativeWatchable<MachineProcessStarter>;
     fetcher: NativeWatchable<MachineFetcher>;
   };
+  adapterSettings?: readonly McpAdapterSettingsId[] | undefined;
   ownership: Ownership;
   sawHarness: boolean;
   changed?: () => void;
+}
+
+async function readAdapterSettingsLayers(
+  runtime: WorkerRuntime,
+  things: readonly McpAdapterSettingsId[],
+  pass: Context,
+): Promise<SettingsLayerRead[]> {
+  const service = runtime.host.hold(McpAdapterServerSecrets, { session: runtime.session }, pass);
+  try {
+    const state = await until(service.state, (value) => value.kind !== "loading", pass);
+    if (state.kind !== "live") {
+      throw new Error("MCP server secrets service is unavailable.");
+    }
+    const layers: SettingsLayerRead[] = [];
+    for (const thing of things) {
+      const { snapshot, secrets, unavailable } = await service.read({ thing }, pass);
+      layers.push({ snapshot, secrets, unavailable });
+    }
+    return layers;
+  } finally {
+    service.release();
+  }
+}
+
+async function resolveOverlayForPass(
+  runtime: WorkerRuntime,
+  activeSettings: readonly McpAdapterSettingsId[] | undefined,
+  pass: Context,
+): Promise<{
+  readonly overlay: DurableMcpSettingsOverlay | undefined;
+  readonly settingsServerNames: ReadonlySet<string> | undefined;
+  readonly blockedUnavailable: ReadonlySet<string>;
+  readonly unavailableErrors: ReadonlyMap<string, string>;
+}> {
+  if (activeSettings === undefined || activeSettings.length === 0) {
+    return {
+      overlay: undefined,
+      settingsServerNames: undefined,
+      blockedUnavailable: new Set(),
+      unavailableErrors: new Map(),
+    };
+  }
+  const layers = await readAdapterSettingsLayers(runtime, activeSettings, pass);
+  const merged = mergeSettingsLayers(layers);
+  if (merged === undefined) {
+    return {
+      overlay: undefined,
+      settingsServerNames: undefined,
+      blockedUnavailable: new Set(),
+      unavailableErrors: new Map(),
+    };
+  }
+  const unavailableErrors = new Map<string, string>();
+  for (const name of merged.unavailable) {
+    unavailableErrors.set(
+      name,
+      "Stored credentials in Pi Secrets are unavailable on this Pi. Re-enter credentials in Settings.",
+    );
+  }
+  return {
+    overlay: settingsToOverlay(merged.snapshot, merged.secrets, merged.unavailable),
+    settingsServerNames: new Set(Object.keys(merged.snapshot.servers)),
+    blockedUnavailable: merged.unavailable,
+    unavailableErrors,
+  };
 }
 
 function mainLocation(bridges: Bridges, open: OpenHarness | undefined): Location | undefined {
@@ -375,6 +453,36 @@ export default defineFacet((host) => {
       ),
     );
   });
+  contribute(host, mcpAdapterPlugin.id("adapter-settings"), (part) => {
+    thingHarness(part, McpAdapterSettingsKind, (held) => {
+      // `held` is ordered outermost (Global) -> nearest (workspace). Watch every readable
+      // layer so ancestor servers stay inherited when a nearer workspace overrides options.
+      const readable: McpAdapterSettingsId[] = [];
+      const watchables: NativeWatchable<unknown>[] = [];
+      for (const entry of held) {
+        if (!entry.granted.has("read")) {
+          continue;
+        }
+        const read = withTicks(entry.ref, "read");
+        if (read !== undefined) {
+          readable.push(entry.thing);
+          for (const key of SETTINGS_READ) {
+            watchables.push(read[key]);
+          }
+        }
+      }
+      if (readable.length === 0) {
+        bridges.adapterSettings = undefined;
+        bridges.changed?.();
+        return {};
+      }
+      bridges.adapterSettings = readable;
+      bridges.changed?.();
+      return {
+        again: againWhen<unknown, unknown>(watchables, (value) => value),
+      };
+    });
+  });
   contribute(host, mcpAdapterPlugin.id("worker"), (self) => {
     const worker = self.registry(WorkerRuntime);
     const extensions = self.writable<readonly Extension[]>([]);
@@ -409,11 +517,16 @@ export default defineFacet((host) => {
           busy.set([...busyByController.values()].reduce((sum, value) => sum + value, 0));
         }
       }
+      let activeOverlay: DurableMcpSettingsOverlay | undefined;
+      let blockedUnavailableServers: ReadonlySet<string> = new Set();
       const options: DurableMcpAdapterOptions = {
         outputDirectory,
         includeNativePi: true,
         markDirectForRoam: true,
-        shouldManageServer: ownership.shouldManageServer,
+        resolveOverlay: () => activeOverlay,
+        shouldManageServer: (serverName, definition, sourcePath, allDefinitions, scope) =>
+          !blockedUnavailableServers.has(serverName) &&
+          ownership.shouldManageServer(serverName, definition, sourcePath, allDefinitions, scope),
         resolveServerNamespace: ownership.resolveServerNamespace,
         resolveTransportHooks: machineHooks(bridges, framing, context),
         readEnvTextFile: async ({ env, path, signal }) => {
@@ -533,6 +646,15 @@ export default defineFacet((host) => {
         await work;
       });
       let pending = false;
+      function recordReconcileFailure(error: unknown): void {
+        if (liveController()) {
+          status.setReady();
+          reconcileError = new Error(reconcileFailureMessage(error));
+        } else {
+          reconcileError = new Error(status.setFailed());
+        }
+        reportError("MCP adapter reconciliation", error);
+      }
       async function reconcile(): Promise<void> {
         pending = false;
         const myRevision = revision;
@@ -562,6 +684,20 @@ export default defineFacet((host) => {
           if (!current(myRevision)) {
             return;
           }
+          const resolvedOverlay = await resolveOverlayForPass(
+            runtime,
+            bridges.adapterSettings,
+            pass,
+          );
+          if (!current(myRevision)) {
+            return;
+          }
+          blockedUnavailableServers = resolvedOverlay.blockedUnavailable;
+          activeOverlay = resolvedOverlay.overlay;
+          status.setSettingsServers(
+            resolvedOverlay.settingsServerNames,
+            resolvedOverlay.unavailableErrors,
+          );
           publishingRevision = myRevision;
           const active = await applyTarget(target, pass, myRevision);
           // A lazy startup may have no catalog changes to trigger onExtensionChange.
@@ -575,13 +711,7 @@ export default defineFacet((host) => {
           }
         } catch (error) {
           if (current(myRevision)) {
-            if (liveController()) {
-              status.setReady();
-              reconcileError = new Error(reconcileFailureMessage(error));
-            } else {
-              reconcileError = new Error(status.setFailed());
-            }
-            reportError("MCP adapter reconciliation", error);
+            recordReconcileFailure(error);
           }
         } finally {
           passAbort = undefined;

@@ -29,6 +29,7 @@ import {
 } from "@earendil-works/pi-roam/v1/server/auth";
 import { McpAdapterOAuthService } from "./oauth-contract.ts";
 import { mcpAdapterPlugin } from "./plugin.ts";
+import { serveAdapterSettings } from "./settings-server.ts";
 import {
   McpAdapterActions,
   McpAdapterReport,
@@ -81,6 +82,7 @@ interface PendingReturn {
 }
 
 export default defineFacet((host) => {
+  serveAdapterSettings(host);
   host.serve(board, ({ session }, self) => {
     const last = self.writable<Static<typeof reported> | null>(null);
     const live = self.derive([last, host.references(McpAdapterReport)], ([value, references]) =>
