@@ -13,7 +13,9 @@ See [AGENTS.md](../AGENTS.md) for test ownership rules and [.github/workflows/ci
 
 ## Local checks
 
-Use Node `>=26.13.1`, the `packageManager` npm version declared in `package.json`, `shellcheck` (`0.12.0`), and `actionlint` (`1.7.12`) on `PATH`:
+Node.js 26.13.1+ is tested and supported. The package's `engines.node` range does not block installing on Node 24, but Node 24 has no support guarantee and is not tested in CI.
+
+For local checks, use Node 26.13.1+, the `packageManager` npm version declared in `package.json`, `shellcheck` (`0.12.0`), and `actionlint` (`1.7.12`) on `PATH`:
 
 ```bash
 npm ci --ignore-scripts --no-audit --no-fund
