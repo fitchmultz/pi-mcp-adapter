@@ -76,9 +76,10 @@ export function buildLimitsPatch(input: {
 
 /**
  * Compute the updated `syncedSeq` after a user keystroke.
- * When no save is in flight and the trimmed input matches the current saved server value,
- * clear the dirty marker so subsequent external/policy updates are not masked; while a save
- * is pending, keep the sequence guard intact so mid-flight edits back to the old value survive.
+ * When no save is in flight and the trimmed input matches the effective clean baseline
+ * (`acknowledgedText` while waiting for the watch to catch up to a just-acknowledged save,
+ * otherwise `serverText`), clear the dirty marker so subsequent external/policy updates are
+ * not masked; while a save is pending, keep the sequence guard intact.
  */
 export function nextSyncedSeqOnEdit(input: {
   readonly nextEditSeq: number;
@@ -86,8 +87,10 @@ export function nextSyncedSeqOnEdit(input: {
   readonly pending: boolean;
   readonly nextValue: string;
   readonly serverText: string;
+  readonly acknowledgedText?: string | undefined;
 }): number {
-  if (!input.pending && input.nextValue.trim() === input.serverText) {
+  const baseline = input.acknowledgedText ?? input.serverText;
+  if (!input.pending && input.nextValue.trim() === baseline) {
     return input.nextEditSeq;
   }
   return input.syncedSeq;
@@ -539,10 +542,18 @@ function useLimitField(
     synced: number;
     submitted: number | undefined;
     submittedText: string | undefined;
-  }>({ edit: 0, synced: 0, submitted: undefined, submittedText: undefined });
+    acknowledgedText: string | undefined;
+  }>({
+    edit: 0,
+    synced: 0,
+    submitted: undefined,
+    submittedText: undefined,
+    acknowledgedText: undefined,
+  });
 
   useEffect(() => {
     const state = seqRef.current;
+    state.acknowledgedText = undefined;
     if (
       shouldSyncLimitFromServer({
         editSeq: state.edit,
@@ -574,6 +585,7 @@ function useLimitField(
         pending,
         nextValue: value,
         serverText,
+        acknowledgedText: seqRef.current.acknowledgedText,
       });
       textRef.current = value;
       onClearError();
@@ -592,6 +604,9 @@ function useLimitField(
     ) => {
       const state = seqRef.current;
       const latestServer = serverTextRef.current;
+      if (ok && canonicalText !== undefined && canonicalText !== latestServer) {
+        state.acknowledgedText = canonicalText;
+      }
       if (
         ok &&
         submittedSeq !== undefined &&
@@ -602,6 +617,7 @@ function useLimitField(
         state.synced = submittedSeq;
         state.submitted = undefined;
         state.submittedText = undefined;
+        state.acknowledgedText = undefined;
         textRef.current = canonicalText;
         setText(canonicalText);
         return;
@@ -629,6 +645,7 @@ function useLimitField(
       seqRef.current.synced = seqRef.current.edit;
       seqRef.current.submitted = undefined;
       seqRef.current.submittedText = undefined;
+      seqRef.current.acknowledgedText = undefined;
       textRef.current = serverText;
       setText(serverText);
     },

@@ -1167,6 +1167,27 @@ describe("Roam native MCP adapter settings", () => {
       }),
     ).toBe(false);
 
+    // During the settle-to-watch window (save of "15" acknowledged, watch still at "10"),
+    // typing "10" back compares against acknowledgedText ("15") and stays dirty!
+    const keptDirtyAfterAck = nextSyncedSeqOnEdit({
+      nextEditSeq: 2,
+      syncedSeq: 1,
+      pending: false,
+      nextValue: "10",
+      serverText: "10",
+      acknowledgedText: "15",
+    });
+    expect(keptDirtyAfterAck).toBe(1);
+    expect(
+      shouldSyncLimitFromServer({
+        editSeq: 2,
+        syncedSeq: keptDirtyAfterAck,
+        submittedSeq: 1,
+        submittedText: "15",
+        nextServerText: "15",
+      }),
+    ).toBe(false);
+
     // Save limits builds a minimal patch containing only changed fields.
     expect(
       buildLimitsPatch({
