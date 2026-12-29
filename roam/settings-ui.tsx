@@ -140,6 +140,36 @@ export function shouldSyncLimitFromServer(input: {
   );
 }
 
+/**
+ * Reconcile a watched `serverText` arrival against a limits field's edit sequence state.
+ * - Syncs when clean (`editSeq === syncedSeq`) or when the submitted save matches.
+ * - When idle (`!pending`) and an incoming remote update converges with the user's trimmed
+ *   draft, advances `syncedSeq = editSeq` so subsequent remote edits are not masked.
+ */
+export function reconcileLimitOnWatch(input: {
+  readonly editSeq: number;
+  readonly syncedSeq: number;
+  readonly submittedSeq: number | undefined;
+  readonly submittedText: string | undefined;
+  readonly currentText: string;
+  readonly nextServerText: string;
+  readonly pending: boolean;
+}): {
+  readonly syncText: boolean;
+  readonly nextSyncedSeq: number;
+  readonly clearSubmitted: boolean;
+} {
+  if (shouldSyncLimitFromServer(input)) {
+    return { syncText: true, nextSyncedSeq: input.editSeq, clearSubmitted: true };
+  }
+  if (!input.pending && input.currentText.trim() === input.nextServerText) {
+    return { syncText: true, nextSyncedSeq: input.editSeq, clearSubmitted: true };
+  }
+  const clearSubmitted =
+    input.submittedSeq !== undefined && input.submittedText === input.nextServerText;
+  return { syncText: false, nextSyncedSeq: input.syncedSeq, clearSubmitted };
+}
+
 function parseNullableInt(
   raw: string,
   min: number,
@@ -191,6 +221,8 @@ function extractValues(data: {
 function LimitsSection({
   idleText,
   requestText,
+  idleBaseline,
+  requestBaseline,
   values,
   editable,
   pending,
@@ -203,6 +235,8 @@ function LimitsSection({
 }: {
   readonly idleText: string;
   readonly requestText: string;
+  readonly idleBaseline?: string | undefined;
+  readonly requestBaseline?: string | undefined;
   readonly values: McpAdapterSettingsValues;
   readonly editable: boolean;
   readonly pending: boolean;
@@ -214,9 +248,8 @@ function LimitsSection({
   readonly onReset?: (() => void) | undefined;
 }): ReactElement {
   const { t } = useMessages(messages);
-  const currentIdleText = values.idleTimeout === null ? "" : String(values.idleTimeout);
-  const currentRequestText =
-    values.requestTimeoutMs === null ? "" : String(values.requestTimeoutMs);
+  const currentIdleText = idleBaseline ?? formatNullableInt(values.idleTimeout);
+  const currentRequestText = requestBaseline ?? formatNullableInt(values.requestTimeoutMs);
   const dirty = idleText.trim() !== currentIdleText || requestText.trim() !== currentRequestText;
 
   return (
@@ -446,6 +479,8 @@ function AdapterSettingsFields({
   values,
   idleText,
   requestText,
+  idleBaseline,
+  requestBaseline,
   mode,
   error,
   errorGroup,
@@ -460,6 +495,8 @@ function AdapterSettingsFields({
   readonly values: McpAdapterSettingsValues;
   readonly idleText: string;
   readonly requestText: string;
+  readonly idleBaseline?: string | undefined;
+  readonly requestBaseline?: string | undefined;
   readonly mode: "live" | "make";
   readonly error?: string | undefined;
   readonly errorGroup?: SettingsGroup | undefined;
@@ -500,6 +537,7 @@ function AdapterSettingsFields({
       <LimitsSection
         editable={onChange !== undefined}
         error={limitsError ?? (errorGroup === "limits" ? error : undefined)}
+        idleBaseline={idleBaseline}
         idleText={idleText}
         mode={mode}
         onIdleChange={onIdleChange}
@@ -507,6 +545,7 @@ function AdapterSettingsFields({
         onReset={onResetLimits}
         onSave={onSaveLimits}
         pending={pending}
+        requestBaseline={requestBaseline}
         requestText={requestText}
         values={values}
       />
@@ -516,26 +555,35 @@ function AdapterSettingsFields({
 
 interface LimitFieldController {
   readonly text: string;
+  readonly baselineText: string;
+  readonly baselineValue: number | null;
   readonly onChange: (value: string) => void;
   readonly markSubmitted: (canonicalText: string) => number;
   readonly finishSubmitted: (
     submittedSeq: number | undefined,
     canonicalText: string | undefined,
+    submittedValue: number | null | undefined,
     ok: boolean,
   ) => void;
   readonly reset: () => void;
 }
 
 function useLimitField(
-  serverText: string,
+  serverValue: number | null,
   pending: boolean,
   onClearError: () => void,
 ): LimitFieldController {
+  const serverText = formatNullableInt(serverValue);
   const [text, setText] = useState<string>(() => serverText);
+  const [acknowledged, setAcknowledged] = useState<
+    { readonly text: string; readonly value: number | null } | undefined
+  >(undefined);
   const textRef = useRef<string>(text);
   const serverTextRef = useRef<string>(serverText);
+  const pendingRef = useRef<boolean>(pending);
   textRef.current = text;
   serverTextRef.current = serverText;
+  pendingRef.current = pending;
 
   const seqRef = useRef<{
     edit: number;
@@ -554,28 +602,34 @@ function useLimitField(
   useEffect(() => {
     const state = seqRef.current;
     state.acknowledgedText = undefined;
-    if (
-      shouldSyncLimitFromServer({
-        editSeq: state.edit,
-        syncedSeq: state.synced,
-        submittedSeq: state.submitted,
-        submittedText: state.submittedText,
-        nextServerText: serverText,
-      })
-    ) {
-      state.synced = state.edit;
-      state.submitted = undefined;
-      state.submittedText = undefined;
-      textRef.current = serverText;
-      setText(serverText);
-    } else if (state.submitted !== undefined && state.submittedText === serverText) {
+    setAcknowledged(undefined);
+    const outcome = reconcileLimitOnWatch({
+      editSeq: state.edit,
+      syncedSeq: state.synced,
+      submittedSeq: state.submitted,
+      submittedText: state.submittedText,
+      currentText: textRef.current,
+      nextServerText: serverText,
+      pending: pendingRef.current,
+    });
+    state.synced = outcome.nextSyncedSeq;
+    if (outcome.clearSubmitted) {
       state.submitted = undefined;
       state.submittedText = undefined;
     }
+    if (outcome.syncText) {
+      textRef.current = serverText;
+      setText(serverText);
+    }
   }, [serverText]);
+
+  const baselineText = acknowledged?.text ?? serverText;
+  const baselineValue = acknowledged !== undefined ? acknowledged.value : serverValue;
 
   return {
     text,
+    baselineText,
+    baselineValue,
     onChange: (value: string) => {
       const nextEditSeq = seqRef.current.edit + 1;
       seqRef.current.edit = nextEditSeq;
@@ -600,41 +654,29 @@ function useLimitField(
     finishSubmitted: (
       submittedSeq: number | undefined,
       canonicalText: string | undefined,
+      submittedValue: number | null | undefined,
       ok: boolean,
     ) => {
       const state = seqRef.current;
       const latestServer = serverTextRef.current;
-      if (ok && canonicalText !== undefined && canonicalText !== latestServer) {
+      const hasSubmitted = ok && submittedSeq !== undefined && canonicalText !== undefined;
+      if (hasSubmitted && submittedValue !== undefined && canonicalText !== latestServer) {
         state.acknowledgedText = canonicalText;
+        setAcknowledged({ text: canonicalText, value: submittedValue });
       }
-      if (
-        ok &&
-        submittedSeq !== undefined &&
-        canonicalText !== undefined &&
-        state.edit === submittedSeq &&
-        latestServer === canonicalText
-      ) {
-        state.synced = submittedSeq;
-        state.submitted = undefined;
-        state.submittedText = undefined;
-        state.acknowledgedText = undefined;
-        textRef.current = canonicalText;
-        setText(canonicalText);
-        return;
-      }
-      if (!ok || submittedSeq === undefined) {
+      if (!hasSubmitted || latestServer === canonicalText) {
         state.submitted = undefined;
         state.submittedText = undefined;
       }
+      const settledTarget = hasSubmitted ? canonicalText : (state.acknowledgedText ?? latestServer);
       const settledSynced = nextSyncedSeqOnSettle({
         editSeq: state.edit,
         syncedSeq: state.synced,
         currentText: textRef.current,
-        serverText: latestServer,
+        serverText: state.acknowledgedText ?? latestServer,
         submittedText: canonicalText,
         ok,
       });
-      const settledTarget = ok && canonicalText !== undefined ? canonicalText : latestServer;
       state.synced = settledSynced;
       if (settledSynced === state.edit && textRef.current !== settledTarget) {
         textRef.current = settledTarget;
@@ -642,12 +684,12 @@ function useLimitField(
       }
     },
     reset: () => {
+      const target = seqRef.current.acknowledgedText ?? serverTextRef.current;
       seqRef.current.synced = seqRef.current.edit;
       seqRef.current.submitted = undefined;
       seqRef.current.submittedText = undefined;
-      seqRef.current.acknowledgedText = undefined;
-      textRef.current = serverText;
-      setText(serverText);
+      textRef.current = target;
+      setText(target);
     },
   };
 }
@@ -670,16 +712,8 @@ export function McpAdapterSettings({
   const serverEntries = Object.entries(servers).sort(([a], [b]) => a.localeCompare(b));
 
   const clearLimitsError = (): void => setLimitsError(undefined);
-  const idleField = useLimitField(
-    formatNullableInt(values.idleTimeout),
-    action.pending,
-    clearLimitsError,
-  );
-  const requestField = useLimitField(
-    formatNullableInt(values.requestTimeoutMs),
-    action.pending,
-    clearLimitsError,
-  );
+  const idleField = useLimitField(values.idleTimeout, action.pending, clearLimitsError);
+  const requestField = useLimitField(values.requestTimeoutMs, action.pending, clearLimitsError);
 
   const handleSaveLimits = (): void => {
     if (edit === undefined || action.pending) {
@@ -698,8 +732,8 @@ export function McpAdapterSettings({
     const patch = buildLimitsPatch({
       idleValue: parsedIdle.value,
       requestValue: parsedRequest.value,
-      currentIdle: values.idleTimeout,
-      currentRequest: values.requestTimeoutMs,
+      currentIdle: idleField.baselineValue,
+      currentRequest: requestField.baselineValue,
     });
     if (Object.keys(patch).length === 0) {
       setLimitsError(undefined);
@@ -725,12 +759,32 @@ export function McpAdapterSettings({
       .run((ctx) => edit.configure(patch, ctx))
       .then((result) => {
         const ok = result.kind === "done";
-        idleField.finishSubmitted(idleSubmittedSeq, submittedIdleText, ok);
-        requestField.finishSubmitted(requestSubmittedSeq, submittedRequestText, ok);
+        idleField.finishSubmitted(
+          idleSubmittedSeq,
+          submittedIdleText,
+          idleChanged ? parsedIdle.value : undefined,
+          ok,
+        );
+        requestField.finishSubmitted(
+          requestSubmittedSeq,
+          submittedRequestText,
+          requestChanged ? parsedRequest.value : undefined,
+          ok,
+        );
       })
       .catch((error: unknown) => {
-        idleField.finishSubmitted(idleSubmittedSeq, submittedIdleText, false);
-        requestField.finishSubmitted(requestSubmittedSeq, submittedRequestText, false);
+        idleField.finishSubmitted(
+          idleSubmittedSeq,
+          submittedIdleText,
+          idleChanged ? parsedIdle.value : undefined,
+          false,
+        );
+        requestField.finishSubmitted(
+          requestSubmittedSeq,
+          submittedRequestText,
+          requestChanged ? parsedRequest.value : undefined,
+          false,
+        );
         reportError("MCP adapter settings", error);
       });
   };
@@ -785,6 +839,7 @@ export function McpAdapterSettings({
       <AdapterSettingsFields
         error={action.error}
         errorGroup={errorGroup}
+        idleBaseline={idleField.baselineText}
         idleText={idleField.text}
         limitsError={limitsError}
         mode="live"
@@ -803,6 +858,7 @@ export function McpAdapterSettings({
         onResetLimits={handleResetLimits}
         onSaveLimits={handleSaveLimits}
         pending={action.pending}
+        requestBaseline={requestField.baselineText}
         requestText={requestField.text}
         values={values}
       />

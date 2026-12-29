@@ -47,6 +47,7 @@ import {
   buildLimitsPatch,
   nextSyncedSeqOnEdit,
   nextSyncedSeqOnSettle,
+  reconcileLimitOnWatch,
   shouldSyncLimitFromServer,
 } from "../../roam/settings-ui.tsx";
 
@@ -1241,6 +1242,39 @@ describe("Roam native MCP adapter settings", () => {
         ok: true,
       }),
     ).toBe(2);
+
+    // When idle (!pending), a remote save converging with an existing local draft marks
+    // the field clean so a subsequent remote edit is NOT masked.
+    const converged = reconcileLimitOnWatch({
+      editSeq: 3,
+      syncedSeq: 0,
+      submittedSeq: undefined,
+      submittedText: undefined,
+      currentText: " 25 ",
+      nextServerText: "25",
+      pending: false,
+    });
+    expect(converged).toEqual({ syncText: true, nextSyncedSeq: 3, clearSubmitted: true });
+    expect(
+      shouldSyncLimitFromServer({
+        editSeq: 3,
+        syncedSeq: converged.nextSyncedSeq,
+        submittedSeq: undefined,
+        submittedText: undefined,
+        nextServerText: "30",
+      }),
+    ).toBe(true);
+
+    // Effective baseline ("15" from acknowledgedText) keeps typing "10" back visibly dirty
+    // and builds `{ idleTimeout: 10 }` even before watch updates from "10" -> "15".
+    expect(
+      buildLimitsPatch({
+        idleValue: 10,
+        requestValue: 30000,
+        currentIdle: 15,
+        currentRequest: 30000,
+      }),
+    ).toEqual({ idleTimeout: 10 });
   });
 
   it("preserves per-server timeouts and validates RFC 7230 header names in editor drafts", () => {
