@@ -17,7 +17,6 @@ import { resolveServerUrl } from "./utils.ts";
 import {
   applyRemoteGlobalLayers,
   assertNoRemoteDynamicSecrets,
-  collectWorkerSuppliedServers,
   isRemoteEnv,
   mergeRemoteProjectLayers,
   parseConfigTextStrict,
@@ -427,15 +426,14 @@ async function loadRemoteMachineLayer(
     readonly config: McpConfig;
     readonly beforeWorkerLocal: boolean;
   }) => void,
-): Promise<void> {
+): Promise<McpConfig | undefined> {
   const { filePath, text } = await readFile("~/.config/pi/mcp.json");
-  if (text !== undefined) {
-    mergeGlobalLayer({
-      filePath,
-      config: parseConfigTextStrict(text, filePath, {}),
-      beforeWorkerLocal: true,
-    });
+  if (text === undefined) {
+    return undefined;
   }
+  const config = parseConfigTextStrict(text, filePath, {});
+  mergeGlobalLayer({ filePath, config, beforeWorkerLocal: true });
+  return config;
 }
 
 async function loadRemote(input: {
@@ -461,14 +459,11 @@ async function loadRemote(input: {
     return { filePath, text };
   }
 
-  function mergeGlobalLayer(
-    layer: {
-      readonly filePath: string;
-      readonly config: McpConfig;
-      readonly beforeWorkerLocal: boolean;
-    },
-    replaceServers?: ReadonlySet<string>,
-  ): void {
+  function mergeGlobalLayer(layer: {
+    readonly filePath: string;
+    readonly config: McpConfig;
+    readonly beforeWorkerLocal: boolean;
+  }): void {
     const { config, filePath, beforeWorkerLocal } = layer;
     for (const [name, definition] of Object.entries(config.mcpServers)) {
       setGlobalServerDefinition(definition, true);
@@ -477,12 +472,13 @@ async function loadRemote(input: {
       list.push({ filePath, definition, beforeWorkerLocal });
       remoteSources.set(name, list);
     }
-    merged = mergeConfigs(merged, config, replaceServers ? { replaceServers } : undefined);
+    merged = mergeConfigs(merged, config);
   }
 
-  if (options.configPath === undefined && includeNativePi) {
-    await loadRemoteMachineLayer(readFile, mergeGlobalLayer);
-  }
+  const machineLayer =
+    options.configPath === undefined && includeNativePi
+      ? await loadRemoteMachineLayer(readFile, mergeGlobalLayer)
+      : undefined;
   // Roam supplies a machine reader even for the worker's own NodeExecutionEnv.
   const remoteMachine =
     options.configPath === undefined && !["node:local", "local"].includes(env.id);
@@ -497,16 +493,19 @@ async function loadRemote(input: {
     sourceFilter: (source) => !replacedWorkerSources.has(source.id),
     collectProvenance: true,
   });
-  const workerSupplied = collectWorkerSuppliedServers(merged.mcpServers, worker.config.mcpServers);
   merged = mergeConfigs(merged, worker.config);
   for (const [name, entry] of worker.provenance) {
     provenance.set(name, resolve(cwd, entry.path));
   }
   const mergedRemoteGlobals = await applyRemoteGlobalLayers({
     rawLayers: rawRemoteGlobals,
+    machineLayer,
     cwd,
-    workerSupplied,
-    getMergedServers: () => merged.mcpServers,
+    getMerged: () => merged,
+    setMerged: (next) => {
+      merged = next;
+    },
+    remoteSources,
     readFile,
     mergeGlobalLayer,
   });

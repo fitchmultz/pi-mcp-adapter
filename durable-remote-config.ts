@@ -77,102 +77,80 @@ export async function readRemoteGlobalLayers(input: {
   return layers;
 }
 
-export function collectWorkerSuppliedServers(
-  existing: Readonly<Record<string, ServerEntry>>,
-  workerServers: Readonly<Record<string, ServerEntry>>,
-): Set<string> {
-  const supplied = new Set<string>();
-  for (const [name, definition] of Object.entries(workerServers)) {
-    if (!Object.hasOwn(existing, name) || hasConfiguredTransport(definition)) {
-      supplied.add(name);
+function replaceWorkerFallbackTransports(input: {
+  readonly remoteTransportServers: ReadonlySet<string>;
+  readonly remoteOnly: McpConfig;
+  readonly merged: McpConfig;
+  readonly remoteSources: Map<string, RemoteServerSourceLayer[]>;
+}): McpConfig {
+  if (input.remoteTransportServers.size === 0) {
+    return input.merged;
+  }
+  const mcpServers = { ...input.merged.mcpServers };
+  for (const name of input.remoteTransportServers) {
+    const remoteEntry = input.remoteOnly.mcpServers[name];
+    if (remoteEntry !== undefined) {
+      mcpServers[name] = setGlobalServerDefinition(remoteEntry, true);
+    }
+    const sources = input.remoteSources.get(name);
+    if (sources !== undefined) {
+      input.remoteSources.set(
+        name,
+        sources.map((layer) =>
+          layer.beforeWorkerLocal === true
+            ? { filePath: layer.filePath, definition: layer.definition, beforeWorkerLocal: false }
+            : layer,
+        ),
+      );
     }
   }
-  return supplied;
-}
-
-function mergePendingRemoteOverrides(
-  name: string,
-  definition: ServerEntry,
-  overrides: readonly ServerEntry[],
-): ServerEntry {
-  let rebuilt: McpConfig = { mcpServers: {} };
-  for (const override of overrides) {
-    rebuilt = mergeConfigs(rebuilt, { mcpServers: { [name]: override } });
-  }
-  rebuilt = mergeConfigs(rebuilt, { mcpServers: { [name]: definition } });
-  return rebuilt.mcpServers[name] ?? definition;
-}
-
-function prepareRemoteGlobalLayer(
-  config: McpConfig,
-  workerSupplied: Set<string>,
-  pendingRemoteOverrides: Map<string, ServerEntry[]>,
-): { readonly config: McpConfig; readonly replaceServers: Set<string> } {
-  const replaceServers = new Set<string>();
-  let updatedServers: Record<string, ServerEntry> | undefined;
-  for (const [name, definition] of Object.entries(config.mcpServers)) {
-    if (!workerSupplied.has(name)) {
-      continue;
-    }
-    if (!hasConfiguredTransport(definition)) {
-      const list = pendingRemoteOverrides.get(name) ?? [];
-      list.push(definition);
-      pendingRemoteOverrides.set(name, list);
-      continue;
-    }
-    replaceServers.add(name);
-    workerSupplied.delete(name);
-    const overrides = pendingRemoteOverrides.get(name);
-    if (overrides !== undefined) {
-      pendingRemoteOverrides.delete(name);
-      updatedServers ??= { ...config.mcpServers };
-      updatedServers[name] = mergePendingRemoteOverrides(name, definition, overrides);
-    }
-  }
-  return {
-    config: updatedServers ? { ...config, mcpServers: updatedServers } : config,
-    replaceServers,
-  };
+  return { ...input.merged, mcpServers };
 }
 
 export async function applyRemoteGlobalLayers(input: {
   readonly rawLayers: readonly RawRemoteGlobalLayer[];
+  readonly machineLayer: McpConfig | undefined;
   readonly cwd: string;
-  readonly workerSupplied: Set<string>;
-  readonly getMergedServers: () => Readonly<Record<string, ServerEntry>>;
+  readonly getMerged: () => McpConfig;
+  readonly setMerged: (config: McpConfig) => void;
+  readonly remoteSources: Map<string, RemoteServerSourceLayer[]>;
   readonly readFile: (path: string) => Promise<{ filePath: string; text: string | undefined }>;
-  readonly mergeGlobalLayer: (
-    layer: {
-      readonly filePath: string;
-      readonly config: McpConfig;
-      readonly beforeWorkerLocal: boolean;
-    },
-    replaceServers?: ReadonlySet<string>,
-  ) => void;
+  readonly mergeGlobalLayer: (layer: {
+    readonly filePath: string;
+    readonly config: McpConfig;
+    readonly beforeWorkerLocal: boolean;
+  }) => void;
 }): Promise<McpConfig[]> {
+  let remoteOnly: McpConfig = input.machineLayer ?? { mcpServers: {} };
+  const remoteTransportServers = new Set<string>();
   const mergedConfigs: McpConfig[] = [];
-  const pendingRemoteOverrides = new Map<string, ServerEntry[]>();
   for (const raw of input.rawLayers) {
     const parsed = parseConfigTextStrict(
       raw.text,
       raw.filePath,
-      raw.spec.nativePi === true ? input.getMergedServers() : undefined,
+      raw.spec.nativePi === true ? input.getMerged().mcpServers : undefined,
     );
-    const expanded =
+    const config =
       raw.spec.expandImports === true
         ? await expandRemoteImports(parsed, input.cwd, input.readFile)
         : parsed;
-    const { config, replaceServers } = prepareRemoteGlobalLayer(
-      expanded,
-      input.workerSupplied,
-      pendingRemoteOverrides,
-    );
-    input.mergeGlobalLayer(
-      { filePath: raw.filePath, config, beforeWorkerLocal: false },
-      replaceServers.size > 0 ? replaceServers : undefined,
-    );
+    for (const [name, definition] of Object.entries(config.mcpServers)) {
+      if (hasConfiguredTransport(definition)) {
+        remoteTransportServers.add(name);
+      }
+    }
+    input.mergeGlobalLayer({ filePath: raw.filePath, config, beforeWorkerLocal: false });
+    remoteOnly = mergeConfigs(remoteOnly, config);
     mergedConfigs.push(config);
   }
+  input.setMerged(
+    replaceWorkerFallbackTransports({
+      remoteTransportServers,
+      remoteOnly,
+      merged: input.getMerged(),
+      remoteSources: input.remoteSources,
+    }),
+  );
   return mergedConfigs;
 }
 

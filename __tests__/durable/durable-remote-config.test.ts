@@ -1256,6 +1256,17 @@ describe("remote durable configuration isolation and diagnostics", () => {
 
     const files = new Map<string, string>([
       [
+        machinePath,
+        JSON.stringify({
+          mcpServers: {
+            atlas: {
+              url: "https://machine-atlas.internal/mcp",
+              timeout: 5,
+            },
+          },
+        }),
+      ],
+      [
         agentsPath,
         JSON.stringify({
           mcpServers: {
@@ -1297,6 +1308,7 @@ describe("remote durable configuration isolation and diagnostics", () => {
     expect(seen.get("atlas")).toMatchObject({
       url: "https://atlas.internal/mcp",
       lifecycle: "lazy",
+      requestTimeoutMs: 5_000,
       directTools: true,
       toolExposure: { "*": "direct" },
     });
