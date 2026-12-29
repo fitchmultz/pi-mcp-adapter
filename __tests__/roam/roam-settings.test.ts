@@ -626,6 +626,76 @@ describe("Roam native MCP adapter settings", () => {
     await removeAsAdmin("acme-http", "local-stdio");
   });
 
+  it("rejects stale server edits via expectedRevision so concurrent token rotation never pairs with an old URL", async () => {
+    await upsertAsAdmin({
+      name: "concurrent-srv",
+      server: {
+        kind: "http",
+        url: "https://v1.concurrent.example/mcp",
+        auth: "bearer",
+        bearerToken: "tok-v1",
+      },
+    });
+
+    // Tab A opens the server editor at revision R1 (URL = v1).
+    const tabAState = await readPublicState();
+    const tabAServer = tabAState.servers["concurrent-srv"];
+    assert(tabAServer !== undefined);
+    let seed = 0;
+    const tabADraft = initialServerDraft("concurrent-srv", tabAServer, () => ++seed);
+
+    // Tab B concurrently rotates both URL (v2) and bearer token (tok-v2).
+    await upsertAsAdmin({
+      name: "concurrent-srv",
+      previousName: "concurrent-srv",
+      expectedRevision: tabAState.revision,
+      server: {
+        kind: "http",
+        url: "https://v2.concurrent.example/mcp",
+        auth: "bearer",
+        bearerToken: "tok-v2",
+      },
+    });
+
+    // Tab A submits a description edit with its stale `expectedRevision` -> MUST be rejected!
+    const staleSubmit = buildServerUpsertInput(
+      { ...tabADraft, description: "Stale tab description" },
+      "concurrent-srv",
+      tabAState.revision,
+    );
+    assert(staleSubmit.ok);
+    expect(staleSubmit.input.expectedRevision).toBe(tabAState.revision);
+    await expect(upsertAsAdmin(staleSubmit.input)).rejects.toThrow(
+      /modified while you were editing/i,
+    );
+
+    // Stored server still has v2 URL paired with tok-v2 (never reverted URL to v1!).
+    const afterReject = await readAsWorker();
+    expect(afterReject.snapshot.servers["concurrent-srv"]).toMatchObject({
+      url: "https://v2.concurrent.example/mcp",
+    });
+    expect(afterReject.secrets["concurrent-srv"]).toEqual({ bearerToken: "tok-v2" });
+
+    // Re-opening at the latest revision allows the edit cleanly.
+    const freshState = await readPublicState();
+    const freshServer = freshState.servers["concurrent-srv"];
+    assert(freshServer !== undefined);
+    const freshDraft = initialServerDraft("concurrent-srv", freshServer, () => ++seed);
+    const freshSubmit = buildServerUpsertInput(
+      { ...freshDraft, description: "Fresh description" },
+      "concurrent-srv",
+      freshState.revision,
+    );
+    assert(freshSubmit.ok);
+    await upsertAsAdmin(freshSubmit.input);
+    expect((await readPublicState()).servers["concurrent-srv"]).toMatchObject({
+      url: "https://v2.concurrent.example/mcp",
+      description: "Fresh description",
+    });
+
+    await removeAsAdmin("concurrent-srv");
+  });
+
   it("preserves explicit Auto auth mode without forcing stored bearer token back on", async () => {
     await upsertAsAdmin({
       name: "switch-auth",
@@ -1316,6 +1386,18 @@ describe("Roam native MCP adapter settings", () => {
         committedRevision: 2,
       }),
     ).toBe(1);
+
+    // Editing a timeout back to the saved server value while a dropdown save is in flight
+    // (`limitsPending === false`) still clears the dirty marker normally!
+    expect(
+      nextSyncedSeqOnEdit({
+        nextEditSeq: 3,
+        syncedSeq: 0,
+        pending: false,
+        nextValue: "10",
+        serverText: "10",
+      }),
+    ).toBe(3);
 
     // Coalesced remote advance (rev 1 -> save "15" commits rev 2 -> watch is already at "20" rev 3):
     // with no post-submit edits, settlement marks clean so input reconciles immediately to "20"!

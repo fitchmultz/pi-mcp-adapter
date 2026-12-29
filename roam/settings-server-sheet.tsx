@@ -599,16 +599,19 @@ export function ServerSummaryDescription({
 export function ServerEditorSheet({
   existingName,
   existing,
+  openedRevision,
   edit,
   onClose,
 }: {
   readonly existingName: string | undefined;
   readonly existing: PublicMcpServer | undefined;
+  readonly openedRevision: number;
   readonly edit: EditAccess | undefined;
   readonly onClose: () => void;
 }): ReactElement {
   const { t } = useMessages(messages);
   const [counter, setCounter] = useState(1);
+  const [capturedRevision] = useState<number>(() => openedRevision);
   const [draft, setDraft] = useState<ServerDraft>(() => {
     let seed = 1;
     return initialServerDraft(existingName, existing, () => {
@@ -708,7 +711,7 @@ export function ServerEditorSheet({
             return existing === undefined ? null : <ReadOnlyServerView server={existing} />;
           }
           const handleSave = (): void => {
-            const built = buildServerUpsertInput(draft, existingName);
+            const built = buildServerUpsertInput(draft, existingName, capturedRevision);
             if (!built.ok) {
               setValidationError(t(built.errorKey));
               return;

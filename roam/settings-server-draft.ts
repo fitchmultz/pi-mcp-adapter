@@ -320,6 +320,7 @@ function buildStdioUpsert(
 export function buildServerUpsertInput(
   draft: ServerDraft,
   existingName: string | undefined,
+  expectedRevision?: number,
 ):
   | { readonly ok: true; readonly input: UpsertServerInput }
   | { readonly ok: false; readonly errorKey: ValidationErrorKey } {
@@ -336,6 +337,7 @@ export function buildServerUpsertInput(
     input: {
       name,
       ...(existingName !== undefined ? { previousName: existingName } : {}),
+      ...(existingName !== undefined && expectedRevision !== undefined ? { expectedRevision } : {}),
       server: built.server,
     },
   };

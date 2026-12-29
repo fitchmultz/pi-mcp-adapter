@@ -172,6 +172,7 @@ export type UpsertMcpServer = Static<typeof UpsertMcpServer>;
 export const UpsertServerInput = obj({
   name: str({ min: 1 }),
   previousName: opt(str({ min: 1 })),
+  expectedRevision: opt(int({ min: 0 })),
   server: UpsertMcpServer,
 });
 export type UpsertServerInput = Static<typeof UpsertServerInput>;

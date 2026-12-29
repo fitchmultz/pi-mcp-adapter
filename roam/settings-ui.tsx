@@ -763,6 +763,7 @@ export function McpAdapterSettings({
   const action = useAction(held);
   const [errorGroup, setErrorGroup] = useState<SettingsGroup | undefined>(undefined);
   const [limitsError, setLimitsError] = useState<string | undefined>(undefined);
+  const [limitsPending, setLimitsPending] = useState(false);
   const [editorTarget, setEditorTarget] = useState<
     { readonly mode: "new" } | { readonly mode: "edit"; readonly name: string } | undefined
   >(undefined);
@@ -776,13 +777,13 @@ export function McpAdapterSettings({
   const idleField = useLimitField(
     values.idleTimeout,
     watchedRevision,
-    action.pending,
+    limitsPending,
     clearLimitsError,
   );
   const requestField = useLimitField(
     values.requestTimeoutMs,
     watchedRevision,
-    action.pending,
+    limitsPending,
     clearLimitsError,
   );
 
@@ -826,9 +827,11 @@ export function McpAdapterSettings({
         : undefined;
     setLimitsError(undefined);
     setErrorGroup("limits");
+    setLimitsPending(true);
     void action
       .run((ctx) => edit.configure(patch, ctx))
       .then((result) => {
+        setLimitsPending(false);
         const committedRevision = result.kind === "done" ? result.value.revision : undefined;
         idleField.finishSubmitted(
           idleSubmittedSeq,
@@ -844,6 +847,7 @@ export function McpAdapterSettings({
         );
       })
       .catch((error: unknown) => {
+        setLimitsPending(false);
         idleField.finishSubmitted(
           idleSubmittedSeq,
           submittedIdleText,
@@ -941,6 +945,7 @@ export function McpAdapterSettings({
           existingName={editorTarget.mode === "edit" ? editorTarget.name : undefined}
           key={editorTarget.mode === "edit" ? `edit:${editorTarget.name}` : "new"}
           onClose={() => setEditorTarget(undefined)}
+          openedRevision={watchedRevision}
         />
       ) : null}
     </Stack>

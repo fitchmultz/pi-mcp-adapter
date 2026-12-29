@@ -390,6 +390,18 @@ async function resolveWorkerSecrets(input: {
   return { secrets, unavailable };
 }
 
+function assertExpectedRevision(
+  currentRevision: number,
+  expectedRevision: number | undefined,
+): void {
+  if (expectedRevision !== undefined && currentRevision !== expectedRevision) {
+    throw invalid(
+      "args",
+      "This MCP server was modified while you were editing it. Close and reopen it to load the latest version before saving.",
+    );
+  }
+}
+
 export function serveAdapterSettings(host: RoamServerHost): void {
   host.serve(SettingsStore, (_params, self) => {
     const configurations = self.document(Configurations);
@@ -421,6 +433,7 @@ export function serveAdapterSettings(host: RoamServerHost): void {
           const previousName =
             input.previousName !== undefined ? validateServerName(input.previousName) : undefined;
           const currentConfig = await configurations.get(thing, ctx);
+          assertExpectedRevision(currentConfig?.revision ?? 0, input.expectedRevision);
           const existingServers = currentConfig?.servers ?? {};
           assertServerTargetName(existingServers, name, previousName);
 
@@ -450,6 +463,7 @@ export function serveAdapterSettings(host: RoamServerHost): void {
             await self.tx(async (tx) => {
               const configDraft = await tx.draft(configurations, thing);
               const refDraft = await tx.draft(secretRefs, thing);
+              assertExpectedRevision(configDraft.revision, input.expectedRevision);
               assertServerTargetName(configDraft.servers, name, previousName);
               const fromServers = clonePublicServers(configDraft.servers);
               const nextServers: Record<string, PublicMcpServer> = { ...fromServers };
@@ -467,6 +481,7 @@ export function serveAdapterSettings(host: RoamServerHost): void {
                 ),
               );
               configDraft.servers = nextServers;
+              configDraft.revision += 1;
               applySecretTokenTransition({
                 refDraft,
                 configDraft,
@@ -510,6 +525,7 @@ export function serveAdapterSettings(host: RoamServerHost): void {
               ),
             );
             configDraft.servers = nextServers;
+            configDraft.revision += 1;
             const oldToken = refDraft.tokens[name];
             if (oldToken !== undefined) {
               refDraft.retired.push(oldToken);
