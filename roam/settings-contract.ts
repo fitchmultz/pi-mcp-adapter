@@ -551,6 +551,13 @@ function stepUnquotedChar(line: string, char: string, state: ArgParserState): bo
   return true;
 }
 
+/** RFC 7230 HTTP header field-name token syntax (rejects colons, whitespace, and control chars). */
+const HTTP_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
+
+export function isValidHttpHeaderName(name: string): boolean {
+  return HTTP_HEADER_NAME_PATTERN.test(name);
+}
+
 /** Parse shell-like argument words (single/double quotes and backslash escapes); undefined on syntax error. */
 export function parseCommandArgs(line: string): string[] | undefined {
   const state: ArgParserState = { words: [], word: undefined, quote: undefined, at: 0 };

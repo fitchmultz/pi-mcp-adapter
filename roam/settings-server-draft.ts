@@ -1,5 +1,6 @@
 import {
   formatCommandArgs,
+  isValidHttpHeaderName,
   parseCommandArgs,
   type PROTOCOL_VERSIONS,
   type PublicMcpServer,
@@ -46,6 +47,8 @@ export interface ServerDraft {
   readonly exposeResources: TriChoice;
   readonly exposeSkills: TriChoice;
   readonly toolPrefix: PrefixChoice;
+  readonly idleTimeout?: number | undefined;
+  readonly requestTimeoutMs?: number | undefined;
   readonly disabled: boolean;
 }
 
@@ -167,12 +170,15 @@ export function initialServerDraft(
     exposeResources: toTriChoice(existing.exposeResources),
     exposeSkills: toTriChoice(existing.exposeSkills),
     toolPrefix: existing.toolPrefix ?? "default",
+    idleTimeout: existing.idleTimeout,
+    requestTimeoutMs: existing.requestTimeoutMs,
     disabled: existing.disabled === true,
   };
 }
 
 function collectPlainEntries(
   rows: readonly KeyValueDraft[],
+  validateKey?: (key: string) => boolean,
 ): { readonly ok: true; readonly values: Record<string, string> } | { readonly ok: false } {
   const values: Record<string, string> = {};
   for (const row of rows) {
@@ -180,7 +186,7 @@ function collectPlainEntries(
     if (key === "" && row.value === "") {
       continue;
     }
-    if (key === "") {
+    if (key === "" || (validateKey !== undefined && !validateKey(key))) {
       return { ok: false };
     }
     values[key] = row.value;
@@ -190,6 +196,7 @@ function collectPlainEntries(
 
 function collectSecretEntries(
   rows: readonly KeyValueDraft[],
+  validateKey?: (key: string) => boolean,
 ): { readonly ok: true; readonly values: Record<string, string> } | { readonly ok: false } {
   const values: Record<string, string> = {};
   for (const row of rows) {
@@ -197,7 +204,7 @@ function collectSecretEntries(
     if (key === "" && row.value === "") {
       continue;
     }
-    if (key === "" || row.value === "") {
+    if (key === "" || row.value === "" || (validateKey !== undefined && !validateKey(key))) {
       return { ok: false };
     }
     values[key] = row.value;
@@ -218,6 +225,8 @@ function buildCommonOptions(draft: ServerDraft) {
     ...(exposeResources !== undefined ? { exposeResources } : {}),
     ...(exposeSkills !== undefined ? { exposeSkills } : {}),
     ...(draft.toolPrefix !== "default" ? { toolPrefix: draft.toolPrefix } : {}),
+    ...(draft.idleTimeout !== undefined ? { idleTimeout: draft.idleTimeout } : {}),
+    ...(draft.requestTimeoutMs !== undefined ? { requestTimeoutMs: draft.requestTimeoutMs } : {}),
     ...(draft.disabled ? { disabled: true } : {}),
   };
 }
@@ -237,11 +246,11 @@ function buildHttpUpsert(
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { ok: false, errorKey: "invalidServerUrl" };
   }
-  const headers = collectPlainEntries(draft.headers);
+  const headers = collectPlainEntries(draft.headers, isValidHttpHeaderName);
   if (!headers.ok) {
     return { ok: false, errorKey: "invalidHeaderName" };
   }
-  const secretHeaders = collectSecretEntries(draft.newSecretHeaders);
+  const secretHeaders = collectSecretEntries(draft.newSecretHeaders, isValidHttpHeaderName);
   if (!secretHeaders.ok) {
     return { ok: false, errorKey: "invalidSecretEntry" };
   }

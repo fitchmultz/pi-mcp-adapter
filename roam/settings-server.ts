@@ -33,6 +33,7 @@ import {
   AdapterSettingsSnapshot,
   DEFAULT_SETTINGS_VALUES,
   DecryptedServerSecrets,
+  isValidHttpHeaderName,
   McpAdapterServerSecrets,
   McpAdapterSettingsId,
   McpAdapterSettingsKind,
@@ -205,7 +206,7 @@ function sanitizeKeyValueMap(
   raw: Readonly<Record<string, string>> | undefined,
   label: string,
   excludeKeys?: ReadonlySet<string>,
-  disallowCredentialHeaders = false,
+  isHttpHeaders = false,
 ): Record<string, string> | undefined {
   if (raw === undefined) {
     return undefined;
@@ -213,10 +214,10 @@ function sanitizeKeyValueMap(
   const result: Record<string, string> = {};
   for (const [rawKey, value] of Object.entries(raw)) {
     const key = rawKey.trim();
-    if (key === "" || CONTROL_CHARS.test(key)) {
-      throw invalid("args", `Invalid ${label} name.`);
+    if (key === "" || CONTROL_CHARS.test(key) || (isHttpHeaders && !isValidHttpHeaderName(key))) {
+      throw invalid("args", `Invalid ${label} name "${key}".`);
     }
-    if (disallowCredentialHeaders && SENSITIVE_PLAIN_HEADER_NAMES.has(key.toLowerCase())) {
+    if (isHttpHeaders && SENSITIVE_PLAIN_HEADER_NAMES.has(key.toLowerCase())) {
       throw invalid(
         "args",
         `Do not put "${key}" in plain custom headers. Use the Bearer token or Secret headers fields instead.`,
@@ -428,7 +429,8 @@ function mergeSecretRecord(input: {
   if (input.updates !== undefined) {
     for (const [rawKey, value] of Object.entries(input.updates)) {
       const key = rawKey.trim();
-      if (key === "" || CONTROL_CHARS.test(key)) {
+      const invalidHeader = input.label === "header" && !isValidHttpHeaderName(key);
+      if (key === "" || CONTROL_CHARS.test(key) || invalidHeader) {
         throw invalid("args", `Invalid secret ${input.label} name.`);
       }
       if (value === "") {

@@ -57,6 +57,25 @@ function formatNullableInt(value: number | null): string {
 }
 
 /**
+ * Compute the updated `syncedSeq` after a user keystroke.
+ * When no save is in flight and the trimmed input matches the current saved server value,
+ * clear the dirty marker so subsequent external/policy updates are not masked; while a save
+ * is pending, keep the sequence guard intact so mid-flight edits back to the old value survive.
+ */
+export function nextSyncedSeqOnEdit(input: {
+  readonly nextEditSeq: number;
+  readonly syncedSeq: number;
+  readonly pending: boolean;
+  readonly nextValue: string;
+  readonly serverText: string;
+}): number {
+  if (!input.pending && input.nextValue.trim() === input.serverText) {
+    return input.nextEditSeq;
+  }
+  return input.syncedSeq;
+}
+
+/**
  * Decide whether a server limit value should sync into the live text field.
  * Uses explicit per-field edit sequence counters so saving "15" then typing "10" back
  * mid-flight never gets clobbered by the in-flight response for "15".
@@ -460,7 +479,11 @@ interface LimitFieldController {
   readonly reset: () => void;
 }
 
-function useLimitField(serverText: string, onClearError: () => void): LimitFieldController {
+function useLimitField(
+  serverText: string,
+  pending: boolean,
+  onClearError: () => void,
+): LimitFieldController {
   const [text, setText] = useState<string>(() => serverText);
   const seqRef = useRef<{
     edit: number;
@@ -493,7 +516,15 @@ function useLimitField(serverText: string, onClearError: () => void): LimitField
   return {
     text,
     onChange: (value: string) => {
-      seqRef.current.edit += 1;
+      const nextEditSeq = seqRef.current.edit + 1;
+      seqRef.current.edit = nextEditSeq;
+      seqRef.current.synced = nextSyncedSeqOnEdit({
+        nextEditSeq,
+        syncedSeq: seqRef.current.synced,
+        pending,
+        nextValue: value,
+        serverText,
+      });
       onClearError();
       setText(value);
     },
@@ -541,8 +572,16 @@ export function McpAdapterSettings({
   const serverEntries = Object.entries(servers).sort(([a], [b]) => a.localeCompare(b));
 
   const clearLimitsError = (): void => setLimitsError(undefined);
-  const idleField = useLimitField(formatNullableInt(values.idleTimeout), clearLimitsError);
-  const requestField = useLimitField(formatNullableInt(values.requestTimeoutMs), clearLimitsError);
+  const idleField = useLimitField(
+    formatNullableInt(values.idleTimeout),
+    action.pending,
+    clearLimitsError,
+  );
+  const requestField = useLimitField(
+    formatNullableInt(values.requestTimeoutMs),
+    action.pending,
+    clearLimitsError,
+  );
 
   const handleSaveLimits = (): void => {
     if (edit === undefined || action.pending) {

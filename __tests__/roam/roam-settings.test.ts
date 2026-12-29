@@ -43,7 +43,7 @@ import {
   type UpsertServerInput,
 } from "../../roam/settings-contract.ts";
 import { buildServerUpsertInput, initialServerDraft } from "../../roam/settings-server-draft.ts";
-import { shouldSyncLimitFromServer } from "../../roam/settings-ui.tsx";
+import { nextSyncedSeqOnEdit, shouldSyncLimitFromServer } from "../../roam/settings-ui.tsx";
 
 async function stageRoamPlugin(): Promise<{ readonly root: string; readonly pluginDir: string }> {
   const root = await mkdtemp(join(tmpdir(), "mcp-roam-settings-"));
@@ -408,6 +408,31 @@ describe("Roam native MCP adapter settings", () => {
         server: { kind: "http", url: "https://user:pass@example.com/mcp" },
       }),
     ).rejects.toThrow(/credentials in the server URL/i);
+
+    // Rejects RFC 7230 invalid HTTP header names (including trailing colons like "Authorization:")
+    // in both plain headers and secret headers.
+    for (const invalidHeader of ["Authorization:", "X Bad", "X-Test\nEvil"]) {
+      await expect(
+        upsertAsAdmin({
+          name: "bad-rfc-header",
+          server: {
+            kind: "http",
+            url: "https://api.example.com/mcp",
+            headers: { [invalidHeader]: "val" },
+          },
+        }),
+      ).rejects.toThrow(/Invalid header name/i);
+      await expect(
+        upsertAsAdmin({
+          name: "bad-rfc-secret-header",
+          server: {
+            kind: "http",
+            url: "https://api.example.com/mcp",
+            secretHeaders: { [invalidHeader]: "val" },
+          },
+        }),
+      ).rejects.toThrow(/Invalid secret header name/i);
+    }
 
     for (const forbiddenHeader of ["Authorization", "proxy-authorization", "Cookie"]) {
       await expect(
@@ -1033,6 +1058,79 @@ describe("Roam native MCP adapter settings", () => {
         nextServerText: "20",
       }),
     ).toBe(false);
+
+    // When idle (!pending), editing back to the saved server value clears the dirty marker
+    // so subsequent updates from another tab or policy are NOT masked.
+    const clearedSynced = nextSyncedSeqOnEdit({
+      nextEditSeq: 2,
+      syncedSeq: 0,
+      pending: false,
+      nextValue: " 10 ",
+      serverText: "10",
+    });
+    expect(clearedSynced).toBe(2);
+    expect(
+      shouldSyncLimitFromServer({
+        editSeq: 2,
+        syncedSeq: clearedSynced,
+        submittedSeq: undefined,
+        submittedText: undefined,
+        nextServerText: "25",
+      }),
+    ).toBe(true);
+
+    // While pending is true, typing back to the previous server value keeps the dirty guard intact!
+    const keptDirty = nextSyncedSeqOnEdit({
+      nextEditSeq: 2,
+      syncedSeq: 0,
+      pending: true,
+      nextValue: "10",
+      serverText: "10",
+    });
+    expect(keptDirty).toBe(0);
+    expect(
+      shouldSyncLimitFromServer({
+        editSeq: 2,
+        syncedSeq: keptDirty,
+        submittedSeq: 1,
+        submittedText: "15",
+        nextServerText: "15",
+      }),
+    ).toBe(false);
+  });
+
+  it("preserves per-server timeouts and validates RFC 7230 header names in editor drafts", () => {
+    let seed = 0;
+    const draft = initialServerDraft(
+      "timed-srv",
+      {
+        kind: "http",
+        url: "https://api.example.com/mcp",
+        auth: "auto",
+        hasBearerToken: false,
+        secretHeaderNames: [],
+        idleTimeout: 12,
+        requestTimeoutMs: 45000,
+      },
+      () => ++seed,
+    );
+    const updated = buildServerUpsertInput({ ...draft, description: "Updated desc" }, "timed-srv");
+    assert(updated.ok);
+    expect(updated.input.server.idleTimeout).toBe(12);
+    expect(updated.input.server.requestTimeoutMs).toBe(45000);
+    expect(updated.input.server.description).toBe("Updated desc");
+
+    const badPlainHeader = buildServerUpsertInput(
+      { ...draft, headers: [{ id: 1, key: "Authorization:", value: "Bearer x" }] },
+      "timed-srv",
+    );
+    expect(badPlainHeader).toEqual({ ok: false, errorKey: "invalidHeaderName" });
+
+    const badSecretHeader = buildServerUpsertInput(
+      { ...draft, newSecretHeaders: [{ id: 2, key: "X-Key:", value: "secret" }] },
+      "timed-srv",
+    );
+    expect(badSecretHeader).toEqual({ ok: false, errorKey: "invalidSecretEntry" });
   });
 
   it("reports field-specific validation errors for missing HTTP header and stdio env names", () => {
