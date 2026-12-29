@@ -43,7 +43,12 @@ import {
   type UpsertServerInput,
 } from "../../roam/settings-contract.ts";
 import { buildServerUpsertInput, initialServerDraft } from "../../roam/settings-server-draft.ts";
-import { nextSyncedSeqOnEdit, shouldSyncLimitFromServer } from "../../roam/settings-ui.tsx";
+import {
+  buildLimitsPatch,
+  nextSyncedSeqOnEdit,
+  nextSyncedSeqOnSettle,
+  shouldSyncLimitFromServer,
+} from "../../roam/settings-ui.tsx";
 
 async function stageRoamPlugin(): Promise<{ readonly root: string; readonly pluginDir: string }> {
   const root = await mkdtemp(join(tmpdir(), "mcp-roam-settings-"));
@@ -546,6 +551,70 @@ describe("Roam native MCP adapter settings", () => {
     expect(v2Atomic.secrets["acme-http"]).toEqual({
       bearerToken: "super-secret-bearer-v2",
       headers: { "X-Api-Key": "secret-key-v1" },
+    });
+
+    // Rotating a secret HTTP header with different casing (`x-api-key`) replaces `X-Api-Key`
+    // cleanly instead of keeping both, and demoting/removing works case-insensitively too.
+    await upsertAsAdmin({
+      name: "acme-http",
+      previousName: "acme-http",
+      server: {
+        kind: "http",
+        url: "https://v2.acme.example/mcp",
+        auth: "bearer",
+        headers: { "X-Tenant": "acme", "x-tenant": "acme-updated", "X-API-KEY": "plain-shadowed" },
+        secretHeaders: { "x-api-key": "secret-key-v2" },
+      },
+    });
+    const rotatedHttp = await readAsWorker();
+    expect(rotatedHttp.snapshot.servers["acme-http"]).toMatchObject({
+      headers: { "x-tenant": "acme-updated" },
+      secretHeaderNames: ["x-api-key"],
+    });
+    expect(rotatedHttp.secrets["acme-http"]).toEqual({
+      bearerToken: "super-secret-bearer-v2",
+      headers: { "x-api-key": "secret-key-v2" },
+    });
+
+    // Removing the secret header via different casing (`X-API-KEY`) removes `x-api-key`.
+    await upsertAsAdmin({
+      name: "acme-http",
+      previousName: "acme-http",
+      server: {
+        kind: "http",
+        url: "https://v2.acme.example/mcp",
+        auth: "bearer",
+        headers: { "x-tenant": "acme-updated" },
+        removeSecretHeaders: ["X-API-KEY"],
+      },
+    });
+    const removedSecretHeader = await readAsWorker();
+    expect(removedSecretHeader.snapshot.servers["acme-http"]).toMatchObject({
+      secretHeaderNames: [],
+    });
+    expect(removedSecretHeader.secrets["acme-http"]).toEqual({
+      bearerToken: "super-secret-bearer-v2",
+    });
+
+    // Stdio env names remain case-sensitive (`api_token` does not overwrite `API_TOKEN`).
+    await upsertAsAdmin({
+      name: "local-stdio",
+      previousName: "local-stdio",
+      server: {
+        kind: "stdio",
+        command: "npx",
+        args: ["-y", "@example/mcp"],
+        cwd: "/tmp",
+        env: { LOG_LEVEL: "info" },
+        secretEnv: { api_token: "lowercase-env-token" },
+      },
+    });
+    const caseSensitiveEnv = await readAsWorker();
+    expect(caseSensitiveEnv.snapshot.servers["local-stdio"]).toMatchObject({
+      secretEnvNames: ["api_token", "API_TOKEN"],
+    });
+    expect(caseSensitiveEnv.secrets["local-stdio"]).toEqual({
+      env: { API_TOKEN: "stdio-secret-token", api_token: "lowercase-env-token" },
     });
 
     await removeAsAdmin("acme-http", "local-stdio");
@@ -1097,6 +1166,43 @@ describe("Roam native MCP adapter settings", () => {
         nextServerText: "15",
       }),
     ).toBe(false);
+
+    // Save limits builds a minimal patch containing only changed fields.
+    expect(
+      buildLimitsPatch({
+        idleValue: 15,
+        requestValue: 30000,
+        currentIdle: 10,
+        currentRequest: 30000,
+      }),
+    ).toEqual({ idleTimeout: 15 });
+    expect(
+      buildLimitsPatch({
+        idleValue: 10,
+        requestValue: 30000,
+        currentIdle: 10,
+        currentRequest: 30000,
+      }),
+    ).toEqual({});
+
+    // On settle, clear dirty marker if trimmed draft matches saved server value,
+    // while preserving newer unsaved edits!
+    expect(
+      nextSyncedSeqOnSettle({
+        editSeq: 2,
+        syncedSeq: 0,
+        currentText: " 10 ",
+        serverText: "10",
+      }),
+    ).toBe(2);
+    expect(
+      nextSyncedSeqOnSettle({
+        editSeq: 2,
+        syncedSeq: 0,
+        currentText: "10",
+        serverText: "15",
+      }),
+    ).toBe(0);
   });
 
   it("preserves per-server timeouts and validates RFC 7230 header names in editor drafts", () => {

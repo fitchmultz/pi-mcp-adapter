@@ -188,7 +188,10 @@ function validateCommand(raw: string): string {
   return command;
 }
 
-function trimmedKeys(raw: Readonly<Record<string, string>> | undefined): Set<string> {
+function trimmedKeys(
+  raw: Readonly<Record<string, string>> | undefined,
+  caseInsensitive = false,
+): Set<string> {
   const keys = new Set<string>();
   if (raw === undefined) {
     return keys;
@@ -196,10 +199,27 @@ function trimmedKeys(raw: Readonly<Record<string, string>> | undefined): Set<str
   for (const key of Object.keys(raw)) {
     const trimmed = key.trim();
     if (trimmed !== "") {
-      keys.add(trimmed);
+      keys.add(caseInsensitive ? trimmed.toLowerCase() : trimmed);
     }
   }
   return keys;
+}
+
+function deleteMatchingKey(
+  record: Record<string, string>,
+  target: string,
+  caseInsensitive: boolean,
+): void {
+  if (!caseInsensitive) {
+    delete record[target];
+    return;
+  }
+  const needle = target.toLowerCase();
+  for (const existingKey of Object.keys(record)) {
+    if (existingKey.toLowerCase() === needle) {
+      delete record[existingKey];
+    }
+  }
 }
 
 function sanitizeKeyValueMap(
@@ -217,14 +237,18 @@ function sanitizeKeyValueMap(
     if (key === "" || CONTROL_CHARS.test(key) || (isHttpHeaders && !isValidHttpHeaderName(key))) {
       throw invalid("args", `Invalid ${label} name "${key}".`);
     }
-    if (isHttpHeaders && SENSITIVE_PLAIN_HEADER_NAMES.has(key.toLowerCase())) {
+    const normalized = isHttpHeaders ? key.toLowerCase() : key;
+    if (isHttpHeaders && SENSITIVE_PLAIN_HEADER_NAMES.has(normalized)) {
       throw invalid(
         "args",
         `Do not put "${key}" in plain custom headers. Use the Bearer token or Secret headers fields instead.`,
       );
     }
-    if (excludeKeys?.has(key) === true) {
+    if (excludeKeys?.has(normalized) === true) {
       continue;
+    }
+    if (isHttpHeaders) {
+      deleteMatchingKey(result, key, true);
     }
     result[key] = value;
   }
@@ -293,8 +317,8 @@ function hasHttpSecretMutation(
     return existing.secretEnvNames.length > 0;
   }
   if (existing?.kind === "http" && existing.secretHeaderNames.length > 0) {
-    const plainKeys = trimmedKeys(server.headers);
-    return existing.secretHeaderNames.some((key) => plainKeys.has(key));
+    const plainKeys = trimmedKeys(server.headers, true);
+    return existing.secretHeaderNames.some((key) => plainKeys.has(key.toLowerCase()));
   }
   return false;
 }
@@ -338,12 +362,15 @@ function preservesAnyExistingSecret(
       existing.hasBearerToken &&
       server.clearBearerToken !== true &&
       (server.bearerToken === undefined || server.bearerToken === "");
-    const removed = new Set((server.removeSecretHeaders ?? []).map((key) => key.trim()));
-    const replaced = trimmedKeys(server.secretHeaders);
-    const demoted = trimmedKeys(server.headers);
-    const keepsHeader = existing.secretHeaderNames.some(
-      (key) => !removed.has(key) && !replaced.has(key) && !demoted.has(key),
+    const removed = new Set(
+      (server.removeSecretHeaders ?? []).map((key) => key.trim().toLowerCase()),
     );
+    const replaced = trimmedKeys(server.secretHeaders, true);
+    const demoted = trimmedKeys(server.headers, true);
+    const keepsHeader = existing.secretHeaderNames.some((key) => {
+      const lower = key.toLowerCase();
+      return !removed.has(lower) && !replaced.has(lower) && !demoted.has(lower);
+    });
     return keepsBearer || keepsHeader;
   }
   if (server.kind === "stdio" && existing.kind === "stdio") {
@@ -418,13 +445,14 @@ function mergeSecretRecord(input: {
   readonly removals: readonly string[] | undefined;
   readonly plainKeys: ReadonlySet<string>;
   readonly label: string;
+  readonly caseInsensitive: boolean;
 }): Record<string, string> | undefined {
   const next: Record<string, string> = { ...input.existing };
   for (const rawName of input.removals ?? []) {
-    delete next[rawName.trim()];
+    deleteMatchingKey(next, rawName.trim(), input.caseInsensitive);
   }
   for (const plainKey of input.plainKeys) {
-    delete next[plainKey];
+    deleteMatchingKey(next, plainKey, input.caseInsensitive);
   }
   if (input.updates !== undefined) {
     for (const [rawKey, value] of Object.entries(input.updates)) {
@@ -436,6 +464,7 @@ function mergeSecretRecord(input: {
       if (value === "") {
         throw invalid("args", `Enter a value for secret ${input.label} "${key}".`);
       }
+      deleteMatchingKey(next, key, input.caseInsensitive);
       next[key] = value;
     }
   }
@@ -452,8 +481,8 @@ function mergeHttpSecrets(
   } else if (server.bearerToken !== undefined && server.bearerToken !== "") {
     bearerToken = server.bearerToken;
   }
-  const plainKeys = trimmedKeys(server.headers);
-  for (const key of trimmedKeys(server.secretHeaders)) {
+  const plainKeys = trimmedKeys(server.headers, true);
+  for (const key of trimmedKeys(server.secretHeaders, true)) {
     plainKeys.delete(key);
   }
   const headers = mergeSecretRecord({
@@ -462,6 +491,7 @@ function mergeHttpSecrets(
     removals: server.removeSecretHeaders,
     plainKeys,
     label: "header",
+    caseInsensitive: true,
   });
   return {
     ...(bearerToken !== undefined && bearerToken !== "" ? { bearerToken } : {}),
@@ -483,6 +513,7 @@ function mergeStdioSecrets(
     removals: server.removeSecretEnv,
     plainKeys,
     label: "environment variable",
+    caseInsensitive: false,
   });
   return env !== undefined ? { env } : {};
 }
@@ -550,7 +581,7 @@ function buildPublicServer(server: UpsertMcpServer, metadata: SecretMetadata): P
     const headers = sanitizeKeyValueMap(
       server.headers,
       "header",
-      new Set(metadata.secretHeaderNames),
+      new Set(metadata.secretHeaderNames.map((name) => name.toLowerCase())),
       true,
     );
     return {

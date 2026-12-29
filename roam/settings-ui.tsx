@@ -57,6 +57,24 @@ function formatNullableInt(value: number | null): string {
 }
 
 /**
+ * Build a minimal limits patch containing only the field(s) that differ from the current
+ * saved server values so saving one timeout never overwrites a concurrent edit to the other.
+ */
+export function buildLimitsPatch(input: {
+  readonly idleValue: number | null;
+  readonly requestValue: number | null;
+  readonly currentIdle: number | null;
+  readonly currentRequest: number | null;
+}): McpAdapterSettingsPatch {
+  return {
+    ...(input.idleValue !== input.currentIdle ? { idleTimeout: input.idleValue } : {}),
+    ...(input.requestValue !== input.currentRequest
+      ? { requestTimeoutMs: input.requestValue }
+      : {}),
+  };
+}
+
+/**
  * Compute the updated `syncedSeq` after a user keystroke.
  * When no save is in flight and the trimmed input matches the current saved server value,
  * clear the dirty marker so subsequent external/policy updates are not masked; while a save
@@ -71,6 +89,23 @@ export function nextSyncedSeqOnEdit(input: {
 }): number {
   if (!input.pending && input.nextValue.trim() === input.serverText) {
     return input.nextEditSeq;
+  }
+  return input.syncedSeq;
+}
+
+/**
+ * Compute the updated `syncedSeq` once an in-flight save settles.
+ * Clears the dirty marker whenever the trimmed live draft matches the current saved server
+ * value while preserving newer unsaved edits.
+ */
+export function nextSyncedSeqOnSettle(input: {
+  readonly editSeq: number;
+  readonly syncedSeq: number;
+  readonly currentText: string;
+  readonly serverText: string;
+}): number {
+  if (input.currentText.trim() === input.serverText) {
+    return input.editSeq;
   }
   return input.syncedSeq;
 }
@@ -475,7 +510,11 @@ interface LimitFieldController {
   readonly text: string;
   readonly onChange: (value: string) => void;
   readonly markSubmitted: (canonicalText: string) => number;
-  readonly finishSubmitted: (submittedSeq: number, canonicalText: string, ok: boolean) => void;
+  readonly finishSubmitted: (
+    submittedSeq: number | undefined,
+    canonicalText: string | undefined,
+    ok: boolean,
+  ) => void;
   readonly reset: () => void;
 }
 
@@ -485,6 +524,11 @@ function useLimitField(
   onClearError: () => void,
 ): LimitFieldController {
   const [text, setText] = useState<string>(() => serverText);
+  const textRef = useRef<string>(text);
+  const serverTextRef = useRef<string>(serverText);
+  textRef.current = text;
+  serverTextRef.current = serverText;
+
   const seqRef = useRef<{
     edit: number;
     synced: number;
@@ -506,6 +550,7 @@ function useLimitField(
       state.synced = state.edit;
       state.submitted = undefined;
       state.submittedText = undefined;
+      textRef.current = serverText;
       setText(serverText);
     } else if (state.submitted !== undefined && state.submittedText === serverText) {
       state.submitted = undefined;
@@ -525,6 +570,7 @@ function useLimitField(
         nextValue: value,
         serverText,
       });
+      textRef.current = value;
       onClearError();
       setText(value);
     },
@@ -534,21 +580,48 @@ function useLimitField(
       seqRef.current.submittedText = canonicalText;
       return submittedSeq;
     },
-    finishSubmitted: (submittedSeq: number, canonicalText: string, ok: boolean) => {
-      if (ok && seqRef.current.edit === submittedSeq && serverText === canonicalText) {
-        seqRef.current.synced = submittedSeq;
-        seqRef.current.submitted = undefined;
-        seqRef.current.submittedText = undefined;
+    finishSubmitted: (
+      submittedSeq: number | undefined,
+      canonicalText: string | undefined,
+      ok: boolean,
+    ) => {
+      const state = seqRef.current;
+      const latestServer = serverTextRef.current;
+      if (
+        ok &&
+        submittedSeq !== undefined &&
+        canonicalText !== undefined &&
+        state.edit === submittedSeq &&
+        latestServer === canonicalText
+      ) {
+        state.synced = submittedSeq;
+        state.submitted = undefined;
+        state.submittedText = undefined;
+        textRef.current = canonicalText;
         setText(canonicalText);
-      } else if (!ok) {
-        seqRef.current.submitted = undefined;
-        seqRef.current.submittedText = undefined;
+        return;
+      }
+      if (!ok || submittedSeq === undefined) {
+        state.submitted = undefined;
+        state.submittedText = undefined;
+      }
+      const settledSynced = nextSyncedSeqOnSettle({
+        editSeq: state.edit,
+        syncedSeq: state.synced,
+        currentText: textRef.current,
+        serverText: latestServer,
+      });
+      state.synced = settledSynced;
+      if (settledSynced === state.edit && textRef.current !== latestServer) {
+        textRef.current = latestServer;
+        setText(latestServer);
       }
     },
     reset: () => {
       seqRef.current.synced = seqRef.current.edit;
       seqRef.current.submitted = undefined;
       seqRef.current.submittedText = undefined;
+      textRef.current = serverText;
       setText(serverText);
     },
   };
@@ -597,19 +670,34 @@ export function McpAdapterSettings({
       setLimitsError(t("invalidRequestTimeout"));
       return;
     }
-    const submittedIdleText = formatNullableInt(parsedIdle.value);
-    const submittedRequestText = formatNullableInt(parsedRequest.value);
-    const idleSubmittedSeq = idleField.markSubmitted(submittedIdleText);
-    const requestSubmittedSeq = requestField.markSubmitted(submittedRequestText);
+    const patch = buildLimitsPatch({
+      idleValue: parsedIdle.value,
+      requestValue: parsedRequest.value,
+      currentIdle: values.idleTimeout,
+      currentRequest: values.requestTimeoutMs,
+    });
+    if (Object.keys(patch).length === 0) {
+      setLimitsError(undefined);
+      idleField.reset();
+      requestField.reset();
+      return;
+    }
+    const idleChanged = Object.hasOwn(patch, "idleTimeout");
+    const requestChanged = Object.hasOwn(patch, "requestTimeoutMs");
+    const submittedIdleText = idleChanged ? formatNullableInt(parsedIdle.value) : undefined;
+    const submittedRequestText = requestChanged
+      ? formatNullableInt(parsedRequest.value)
+      : undefined;
+    const idleSubmittedSeq =
+      submittedIdleText !== undefined ? idleField.markSubmitted(submittedIdleText) : undefined;
+    const requestSubmittedSeq =
+      submittedRequestText !== undefined
+        ? requestField.markSubmitted(submittedRequestText)
+        : undefined;
     setLimitsError(undefined);
     setErrorGroup("limits");
     void action
-      .run((ctx) =>
-        edit.configure(
-          { idleTimeout: parsedIdle.value, requestTimeoutMs: parsedRequest.value },
-          ctx,
-        ),
-      )
+      .run((ctx) => edit.configure(patch, ctx))
       .then((result) => {
         const ok = result.kind === "done";
         idleField.finishSubmitted(idleSubmittedSeq, submittedIdleText, ok);
