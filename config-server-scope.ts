@@ -1,10 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import { copyNativeOAuthCallbackUrl, getNativeOAuthCallbackUrl } from "./config-native-pi-oauth.ts";
 import type { McpConfig, ServerEntry } from "./config-types.ts";
-import { copyLiteralSecretFields } from "./literal-secrets.ts";
+import { copyLiteralSecretFields, getLiteralSecretFingerprint } from "./literal-secrets.ts";
 
 export function authBindingFingerprint(definition: ServerEntry): Record<string, unknown> {
   const nativeCallbackUrl = getNativeOAuthCallbackUrl(definition.oauth);
+  const literal = getLiteralSecretFingerprint(definition);
+  const literalAuth =
+    literal !== undefined && (literal.bearerToken || literal.headers.length > 0)
+      ? { bearerToken: literal.bearerToken, headers: literal.headers }
+      : undefined;
   return {
     url: definition.url,
     headers: definition.headers,
@@ -13,6 +18,7 @@ export function authBindingFingerprint(definition: ServerEntry): Record<string, 
     bearerTokenEnv: definition.bearerTokenEnv,
     oauth: definition.oauth,
     ...(nativeCallbackUrl !== undefined ? { nativeCallbackUrl } : {}),
+    ...(literalAuth !== undefined ? { literalAuth } : {}),
   };
 }
 
@@ -25,7 +31,8 @@ export function serverDefinitionsEqual(
   }
   return (
     isDeepStrictEqual(left, right) &&
-    getNativeOAuthCallbackUrl(left.oauth) === getNativeOAuthCallbackUrl(right.oauth)
+    getNativeOAuthCallbackUrl(left.oauth) === getNativeOAuthCallbackUrl(right.oauth) &&
+    isDeepStrictEqual(getLiteralSecretFingerprint(left), getLiteralSecretFingerprint(right))
   );
 }
 
@@ -40,6 +47,8 @@ export function serverToolExposureOrderEqual(
 }
 
 export function connectionFingerprint(definition: ServerEntry): Record<string, unknown> {
+  const literal = getLiteralSecretFingerprint(definition);
+  const literalEnv = literal !== undefined && literal.env.length > 0 ? literal.env : undefined;
   return {
     command: definition.command,
     args: definition.args,
@@ -49,6 +58,7 @@ export function connectionFingerprint(definition: ServerEntry): Record<string, u
     protocolVersion: definition.protocolVersion,
     retryOnTransportFailure: definition.retryOnTransportFailure,
     ...authBindingFingerprint(definition),
+    ...(literalEnv !== undefined ? { literalEnv } : {}),
     debug: definition.debug,
     trace: definition.trace,
     requestTimeoutMs: definition.requestTimeoutMs,

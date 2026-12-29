@@ -277,10 +277,21 @@ export const McpAdapterServerSecrets = mcpAdapterPlugin.remote("server-secrets",
   },
 });
 
-/** Return the canonical `origin` for an `http://` or `https://` URL, or `undefined` if invalid. */
+const DYNAMIC_ENV_SYNTAX_RE = /\$\{[^}]*\}|\$env:\w+|\{env:[^}]*\}/u;
+
+function rawUrlAuthority(trimmed: string): string | undefined {
+  const match = /^(https?):\/\/([^/?#]+)/i.exec(trimmed);
+  return match?.[2];
+}
+
+/** Return the canonical `origin` for a static `http://` or `https://` URL, or `undefined` if invalid or dynamic. */
 export function httpUrlOrigin(raw: string): string | undefined {
   const trimmed = raw.trim();
   if (trimmed === "") {
+    return undefined;
+  }
+  const authority = rawUrlAuthority(trimmed);
+  if (authority === undefined || DYNAMIC_ENV_SYNTAX_RE.test(authority)) {
     return undefined;
   }
   try {

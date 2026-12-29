@@ -68,6 +68,29 @@ export function getLiteralRecordKeys(
   return record === undefined ? undefined : literalRecordKeys.get(record);
 }
 
+export interface LiteralSecretFingerprint {
+  readonly bearerToken: boolean;
+  readonly headers: readonly string[];
+  readonly env: readonly string[];
+}
+
+export function getLiteralSecretFingerprint(
+  entry: ServerEntry | undefined,
+): LiteralSecretFingerprint | undefined {
+  if (entry === undefined) {
+    return undefined;
+  }
+  const stored = literalSecretFields.get(entry);
+  if (stored === undefined) {
+    return undefined;
+  }
+  return {
+    bearerToken: stored.bearerToken,
+    headers: stored.headers !== undefined ? [...stored.headers].sort() : [],
+    env: stored.env !== undefined ? [...stored.env].sort() : [],
+  };
+}
+
 export function isLiteralRecordKey(
   record: Readonly<Record<string, string>> | undefined,
   key: string,

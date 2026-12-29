@@ -406,11 +406,40 @@ export function serveAdapterSettings(host: RoamServerHost): void {
     const secrets = self.get(Secrets, {});
     const policy = policySnapshot(self);
     const queue = new PerThingQueue();
-    let startupSweep: Promise<void> | undefined;
+    const sweptThings = new Set<McpAdapterSettingsId>();
+    let startupSweep: Promise<boolean> | undefined;
 
-    const runStartupSweep = (ctx: Context): Promise<void> => {
+    const sweepThingLocked = async (
+      thing: McpAdapterSettingsId,
+      ctx: Context,
+    ): Promise<boolean> => {
+      if (sweptThings.has(thing)) {
+        return true;
+      }
+      try {
+        const stored = await secretRefs.get(thing, ctx);
+        const activeTokens = Object.values(stored?.tokens ?? {});
+        await secrets.keepOnly({ thing, tokens: activeTokens }, ctx);
+        if (stored !== undefined && stored.retired.length > 0) {
+          await secretRefs.change(
+            thing,
+            (draft) => {
+              draft.retired = [];
+            },
+            ctx,
+          );
+        }
+        sweptThings.add(thing);
+        return true;
+      } catch (error) {
+        reportError("MCP adapter secret startup sweep", error, ctx);
+        return false;
+      }
+    };
+
+    const runStartupSweep = (ctx: Context): Promise<boolean> => {
       startupSweep ??= (async () => {
-        let failed = false;
+        let ok = true;
         try {
           const things = new Set<McpAdapterSettingsId>();
           for await (const key of secretRefs.keys(ctx)) {
@@ -424,35 +453,31 @@ export function serveAdapterSettings(host: RoamServerHost): void {
             }
           }
           for (const thing of things) {
-            await queue.run(thing, async () => {
-              try {
-                const stored = await secretRefs.get(thing, ctx);
-                const activeTokens = Object.values(stored?.tokens ?? {});
-                await secrets.keepOnly({ thing, tokens: activeTokens }, ctx);
-                if (stored !== undefined && stored.retired.length > 0) {
-                  await secretRefs.change(
-                    thing,
-                    (draft) => {
-                      draft.retired = [];
-                    },
-                    ctx,
-                  );
-                }
-              } catch (error) {
-                failed = true;
-                reportError("MCP adapter secret startup sweep", error, ctx);
-              }
-            });
+            const swept = await queue.run(thing, () => sweepThingLocked(thing, ctx));
+            if (!swept) {
+              ok = false;
+            }
           }
         } catch (error) {
-          failed = true;
+          ok = false;
           reportError("MCP adapter secret startup sweep", error, ctx);
         }
-        if (failed) {
+        if (!ok) {
           startupSweep = undefined;
         }
+        return ok;
       })();
       return startupSweep;
+    };
+
+    const ensureSweptForWrite = async (thing: McpAdapterSettingsId): Promise<void> => {
+      const globalOk = await runStartupSweep(BACKGROUND_CONTEXT);
+      if (!globalOk) {
+        await runStartupSweep(BACKGROUND_CONTEXT);
+      }
+      if (!sweptThings.has(thing)) {
+        await queue.run(thing, () => sweepThingLocked(thing, BACKGROUND_CONTEXT));
+      }
     };
 
     self.open(
@@ -481,7 +506,7 @@ export function serveAdapterSettings(host: RoamServerHost): void {
         }, ctx),
 
       upsertServer: async ({ thing, input }, ctx) => {
-        await runStartupSweep(BACKGROUND_CONTEXT);
+        await ensureSweptForWrite(thing);
         return queue.run(thing, async () => {
           const name = validateServerName(input.name);
           const previousName =
@@ -562,7 +587,7 @@ export function serveAdapterSettings(host: RoamServerHost): void {
       },
 
       removeServer: async ({ thing, input }, ctx) => {
-        await runStartupSweep(BACKGROUND_CONTEXT);
+        await ensureSweptForWrite(thing);
         return queue.run(thing, async () => {
           const name = validateServerName(input.name);
           await self.tx(async (tx) => {
@@ -624,11 +649,13 @@ export function serveAdapterSettings(host: RoamServerHost): void {
           return { snapshot: atomic.snapshot, secrets: resolvedSecrets, unavailable };
         }),
 
-      clear: async ({ thing }, ctx) => {
-        await configurations.retire(thing, ctx);
-        await secretRefs.retire(thing, ctx);
-        return null;
-      },
+      clear: ({ thing }, ctx) =>
+        queue.run(thing, async () => {
+          await configurations.retire(thing, ctx);
+          await secretRefs.retire(thing, ctx);
+          sweptThings.delete(thing);
+          return null;
+        }),
     };
   });
 

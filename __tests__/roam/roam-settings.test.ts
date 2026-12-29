@@ -28,9 +28,16 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  authBindingFingerprint,
+  connectionFingerprint,
+  serverDefinitionsEqual,
+} from "../../config-server-scope.ts";
 import { createDurableMcpAdapter } from "../../durable.ts";
 import { applyPreFilterOverlay } from "../../durable-overlay.ts";
 import type { DurableMcpSettingsOverlay } from "../../durable-types.ts";
+import { setLiteralSecretFields } from "../../literal-secrets.ts";
+import { probeAuthDiscovery } from "../../mcp-oauth-discovery.ts";
 import {
   interpolateEnvRecord,
   resolveBearerToken,
@@ -41,6 +48,7 @@ import { messages } from "../../roam/messages.ts";
 import {
   DEFAULT_SETTINGS_VALUES,
   formatCommandArgs,
+  httpUrlOrigin,
   McpAdapterServerSecrets,
   type McpAdapterSettingsId,
   McpAdapterSettingsKind,
@@ -2068,8 +2076,210 @@ describe("Roam native MCP adapter settings", () => {
         { principal: { kind: "worker" as const, session: sweepSession } },
       );
       expect(readAfterRestart.secrets["sweep-srv"]).toEqual({ bearerToken: "token-v2" });
+
+      // Fresh thing created AFTER boot in a new child workspace (no persisted doc at startup)
+      // still sweeps any pre-existing orphan token on its first write before putting a new secret!
+      const fresh = await server2.host.root(async (ctx) => {
+        const things = await ctx.get(Things, {});
+        const childWs = await makeWorkspace(
+          things,
+          SessionWorkspace,
+          {
+            workspace: sweepSeeded.workspace,
+            name: "Fresh Post-Boot Workspace",
+            by: { kind: "person", person: sweepAdmin.person },
+            input: { model: null, location: null },
+          },
+          ctx,
+        );
+        const created = await makeThing(
+          things,
+          McpAdapterSettingsKind,
+          {
+            workspace: childWs.workspace,
+            name: "Fresh Post-Boot Settings",
+            by: { kind: "person", person: sweepAdmin.person },
+            input: {},
+          },
+          ctx,
+        );
+        return { workspace: childWs.workspace, thing: created.thing };
+      }, context);
+      const freshOrphan = await server2.host.root(async (ctx) => {
+        const secrets = await ctx.get(Secrets, {});
+        return secrets.put(
+          {
+            thing: fresh.thing,
+            value: new TextEncoder().encode(JSON.stringify({ bearerToken: "fresh-orphan" })),
+          },
+          ctx,
+        );
+      }, context);
+      await server2.host.root(
+        async (ctx) => {
+          const ref = await ctx.get(McpAdapterSettingsKind.contract, {
+            workspace: fresh.workspace,
+            thing: fresh.thing,
+          });
+          const edit = withTicks(ref, "edit");
+          assert(edit !== undefined);
+          await edit.upsertServer(
+            {
+              name: "fresh-srv",
+              server: {
+                kind: "http",
+                url: "https://fresh.example.test/mcp",
+                auth: "bearer",
+                bearerToken: "fresh-active",
+              },
+            },
+            ctx,
+          );
+        },
+        context,
+        { principal: sweepAdmin },
+      );
+      const freshOrphanErr = await server2.host.root(async (ctx) => {
+        const secrets = await ctx.get(Secrets, {});
+        try {
+          await secrets.get({ thing: fresh.thing, token: freshOrphan }, ctx);
+          return;
+        } catch (error) {
+          return error;
+        }
+      }, context);
+      assert(freshOrphanErr instanceof PluginError);
+      expect(freshOrphanErr.code).toBe("pi.secrets.access-denied");
+      expect(listStoredTokens(server2.dataDir, fresh.thing)).not.toContain(freshOrphan);
     } finally {
       await (server2 ?? server1).close(context);
     }
+  });
+
+  it("rejects vaulted credentials on dynamic-origin HTTP URLs, preserves literal headers in OAuth discovery, and fingerprints literal provenance", async () => {
+    // 1. Dynamic-origin URL detection and credential rejection (client draft + server).
+    expect(httpUrlOrigin("https://${HOST}/mcp")).toBeUndefined();
+    expect(httpUrlOrigin("https://$env:HOST/mcp")).toBeUndefined();
+    expect(httpUrlOrigin("https://{env:HOST}/mcp")).toBeUndefined();
+    expect(httpUrlOrigin("https://api.example.test:${PORT}/mcp")).toBeUndefined();
+    expect(httpUrlOrigin("https://api.example.test/v1/${TENANT}")).toBe("https://api.example.test");
+
+    const dynamicBearerDraft = {
+      ...initialServerDraft(undefined, undefined, () => 1),
+      name: "dyn-srv",
+      kind: "http" as const,
+      url: "https://${MCP_HOST}/mcp",
+      auth: "bearer" as const,
+      bearerToken: "secret-tok",
+    };
+    expect(buildServerUpsertInput(dynamicBearerDraft, undefined)).toEqual({
+      ok: false,
+      errorKey: "invalidDynamicOriginWithSecrets",
+    });
+
+    await expect(
+      upsertAsAdmin({
+        name: "dyn-srv",
+        server: {
+          kind: "http",
+          url: "https://${MCP_HOST}/mcp",
+          auth: "bearer",
+          bearerToken: "secret-tok",
+        },
+      }),
+    ).rejects.toThrow(/fixed http:\/\/ or https:\/\/ host/);
+
+    await expect(
+      upsertAsAdmin({
+        name: "dyn-hdr-srv",
+        server: {
+          kind: "http",
+          url: "https://${MCP_HOST}/mcp",
+          auth: "auto",
+          secretHeaders: { "X-Api-Key": "secret-val" },
+        },
+      }),
+    ).rejects.toThrow(/fixed http:\/\/ or https:\/\/ host/);
+
+    await expect(
+      upsertAsAdmin({
+        name: "dyn-env-srv",
+        server: {
+          kind: "http",
+          url: "https://$env:MCP_HOST/mcp",
+          auth: "auto",
+          secretHeaders: { "X-Api-Key": "secret-val" },
+        },
+      }),
+    ).rejects.toThrow(
+      /valid http:\/\/ or https:\/\/ MCP server URL|fixed http:\/\/ or https:\/\/ host/,
+    );
+
+    // 2. probeAuthDiscovery preserves literal vaulted headers verbatim (including `!` and `${VAR}`).
+    vi.stubEnv("ROAM_DISCOVERY_CANARY", "DO_NOT_EXPAND_DISCOVERY_ENV");
+    const receivedHeaders: Array<IncomingMessage["headers"]> = [];
+    const discoveryServer = createServer((req: IncomingMessage, res: ServerResponse) => {
+      receivedHeaders.push(req.headers);
+      res.writeHead(401, { "WWW-Authenticate": 'Bearer realm="mcp"' });
+      res.end();
+    });
+    try {
+      await new Promise<void>((resolveListen) => {
+        discoveryServer.listen(0, "127.0.0.1", () => resolveListen());
+      });
+      const address = discoveryServer.address();
+      assert(address !== null && typeof address === "object");
+      const discoveryUrl = `http://127.0.0.1:${address.port}/mcp`;
+
+      const literalBang = "!bang-discovery-secret";
+      const literalEnv = "hdr-${ROAM_DISCOVERY_CANARY}-{env:ROAM_UNSET_DISCOVERY_999}";
+      const discoveryEntry = setLiteralSecretFields(
+        {
+          url: discoveryUrl,
+          headers: {
+            "X-Literal-Bang": literalBang,
+            "X-Literal-Env": literalEnv,
+          },
+        },
+        { headers: ["X-Literal-Bang", "X-Literal-Env"] },
+      );
+      await probeAuthDiscovery(discoveryUrl, discoveryEntry);
+      expect(receivedHeaders.length).toBeGreaterThan(0);
+      expect(receivedHeaders[0]?.["x-literal-bang"]).toBe(literalBang);
+      expect(receivedHeaders[0]?.["x-literal-env"]).toBe(literalEnv);
+    } finally {
+      await new Promise<void>((resolveClose) => {
+        discoveryServer.close(() => resolveClose());
+      });
+      vi.unstubAllEnvs();
+    }
+
+    // 3. Literal-secret provenance affects authBindingFingerprint, connectionFingerprint, and serverDefinitionsEqual.
+    const plainHttp = {
+      url: "https://fp.example.test/mcp",
+      auth: "bearer" as const,
+      bearerToken: "${SHARED_TOKEN}",
+      headers: { "X-Key": "${SHARED_KEY}" },
+    };
+    const literalHttp = setLiteralSecretFields(
+      {
+        url: "https://fp.example.test/mcp",
+        auth: "bearer" as const,
+        bearerToken: "${SHARED_TOKEN}",
+        headers: { "X-Key": "${SHARED_KEY}" },
+      },
+      { bearerToken: true, headers: ["X-Key"] },
+    );
+    expect(serverDefinitionsEqual(plainHttp, literalHttp)).toBe(false);
+    expect(authBindingFingerprint(plainHttp)).not.toEqual(authBindingFingerprint(literalHttp));
+    expect(connectionFingerprint(plainHttp)).not.toEqual(connectionFingerprint(literalHttp));
+
+    const plainStdio = { command: "echo", env: { API_KEY: "${SHARED_ENV}" } };
+    const literalStdio = setLiteralSecretFields(
+      { command: "echo", env: { API_KEY: "${SHARED_ENV}" } },
+      { env: ["API_KEY"] },
+    );
+    expect(serverDefinitionsEqual(plainStdio, literalStdio)).toBe(false);
+    expect(connectionFingerprint(plainStdio)).not.toEqual(connectionFingerprint(literalStdio));
   });
 });

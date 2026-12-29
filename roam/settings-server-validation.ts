@@ -404,44 +404,59 @@ function commonFieldsOf(
   };
 }
 
+function buildPublicHttpServer(
+  server: UpsertHttpServer,
+  metadata: SecretMetadata,
+  common: ReturnType<typeof commonFieldsOf>,
+): PublicMcpServer {
+  if (
+    server.bearerToken !== undefined &&
+    server.bearerToken !== "" &&
+    server.bearerToken.trim() === ""
+  ) {
+    throw invalid(
+      "args",
+      "Enter a non-empty bearer token or leave the field blank to keep the existing token.",
+    );
+  }
+  if (server.auth === "bearer" && !metadata.hasBearerToken) {
+    throw invalid(
+      "args",
+      "Bearer authentication requires a bearer token. Enter a bearer token or choose another authentication mode.",
+    );
+  }
+  const url = validateHttpUrl(server.url);
+  const hasVaultedCredentials = metadata.hasBearerToken || metadata.secretHeaderNames.length > 0;
+  if (hasVaultedCredentials && httpUrlOrigin(url) === undefined) {
+    throw invalid(
+      "args",
+      "MCP servers with a stored bearer token or secret headers must use a fixed http:// or https:// host without environment-variable placeholders.",
+    );
+  }
+  const headers = sanitizeKeyValueMap(
+    server.headers,
+    "header",
+    new Set(metadata.secretHeaderNames.map((name) => name.toLowerCase())),
+    true,
+  );
+  return {
+    kind: "http",
+    url,
+    ...(server.auth !== undefined ? { auth: server.auth } : {}),
+    ...(headers !== undefined ? { headers } : {}),
+    hasBearerToken: metadata.hasBearerToken,
+    secretHeaderNames: [...metadata.secretHeaderNames],
+    ...common,
+  };
+}
+
 export function buildPublicServer(
   server: UpsertMcpServer,
   metadata: SecretMetadata,
 ): PublicMcpServer {
   const common = commonFieldsOf(server);
   if (server.kind === "http") {
-    if (
-      server.bearerToken !== undefined &&
-      server.bearerToken !== "" &&
-      server.bearerToken.trim() === ""
-    ) {
-      throw invalid(
-        "args",
-        "Enter a non-empty bearer token or leave the field blank to keep the existing token.",
-      );
-    }
-    if (server.auth === "bearer" && !metadata.hasBearerToken) {
-      throw invalid(
-        "args",
-        "Bearer authentication requires a bearer token. Enter a bearer token or choose another authentication mode.",
-      );
-    }
-    const url = validateHttpUrl(server.url);
-    const headers = sanitizeKeyValueMap(
-      server.headers,
-      "header",
-      new Set(metadata.secretHeaderNames.map((name) => name.toLowerCase())),
-      true,
-    );
-    return {
-      kind: "http",
-      url,
-      ...(server.auth !== undefined ? { auth: server.auth } : {}),
-      ...(headers !== undefined ? { headers } : {}),
-      hasBearerToken: metadata.hasBearerToken,
-      secretHeaderNames: [...metadata.secretHeaderNames],
-      ...common,
-    };
+    return buildPublicHttpServer(server, metadata, common);
   }
   const command = validateCommand(server.command);
   const cwd = server.cwd?.trim();

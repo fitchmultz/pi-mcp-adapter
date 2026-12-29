@@ -58,6 +58,7 @@ export interface ServerDraft {
 export type ValidationErrorKey =
   | "invalidServerName"
   | "invalidServerUrl"
+  | "invalidDynamicOriginWithSecrets"
   | "invalidBearerToken"
   | "invalidServerCommand"
   | "invalidServerArgs"
@@ -274,6 +275,17 @@ function buildBearerFields(draft: ServerDraft):
   return { ok: true, fields: {} };
 }
 
+function willStoreHttpSecrets(
+  draft: ServerDraft,
+  bearerFields: Pick<UpsertHttpServer, "bearerToken" | "clearBearerToken">,
+  secretHeaders: Readonly<Record<string, string>>,
+): boolean {
+  if (bearerFields.bearerToken !== undefined || Object.keys(secretHeaders).length > 0) {
+    return true;
+  }
+  return !isOriginChanged(draft) && draft.hasStoredBearerToken && !draft.clearBearerToken;
+}
+
 function buildHttpUpsert(
   draft: ServerDraft,
 ):
@@ -300,6 +312,12 @@ function buildHttpUpsert(
   const bearer = buildBearerFields(draft);
   if (!bearer.ok) {
     return bearer;
+  }
+  if (
+    willStoreHttpSecrets(draft, bearer.fields, secretHeaders.values) &&
+    httpUrlOrigin(url) === undefined
+  ) {
+    return { ok: false, errorKey: "invalidDynamicOriginWithSecrets" };
   }
   return {
     ok: true,
