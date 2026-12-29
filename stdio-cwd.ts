@@ -1,6 +1,7 @@
 import { basename, isAbsolute } from "node:path";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import type { ServerEntry } from "./types.ts";
+import { isLiteralRecordKey } from "./literal-secrets.ts";
 import { interpolateSecretExpression, isCommandSecret, resolveConfigPath } from "./utils.ts";
 
 const SSH_LOCAL_PATH_FLAGS = new Set(["-E", "-F", "-I", "-S", "-i"]);
@@ -117,12 +118,27 @@ interface SshOptions {
   readonly seen: Set<string>;
 }
 
+function findEnvOverride(
+  name: string,
+  env: ServerEntry["env"],
+): readonly [string, string] | undefined {
+  if (env === undefined) {
+    return undefined;
+  }
+  if (process.platform === "win32") {
+    const match = Object.entries(env).findLast(([key]) => key.toUpperCase() === name.toUpperCase());
+    return match !== undefined && typeof match[1] === "string" ? match : undefined;
+  }
+  const value = Object.hasOwn(env, name) ? env[name] : undefined;
+  return typeof value === "string" ? [name, value] : undefined;
+}
+
 function sshEnv(name: string, env: ServerEntry["env"]): string | undefined {
-  const override =
-    process.platform === "win32" && env
-      ? Object.entries(env).findLast(([key]) => key.toUpperCase() === name.toUpperCase())?.[1]
-      : env?.[name];
-  return typeof override === "string" ? interpolateSecretExpression(override) : process.env[name];
+  const match = findEnvOverride(name, env);
+  if (match === undefined) {
+    return process.env[name];
+  }
+  return isLiteralRecordKey(env, match[0]) ? match[1] : interpolateSecretExpression(match[1]);
 }
 
 function isCwdSafeDefaultAgent({ env }: SshOptions): boolean {

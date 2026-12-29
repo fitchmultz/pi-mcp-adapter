@@ -3,6 +3,7 @@ import { cp, glob, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promis
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   BACKGROUND_CONTEXT as context,
   sessionOf,
@@ -12,7 +13,7 @@ import {
   type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
-import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
+import { Secrets, valueUnavailable } from "@earendil-works/pi-roam/v1/server/secrets";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
   ids,
@@ -27,7 +28,13 @@ import {
 import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDurableMcpAdapter } from "../../durable.ts";
+import { applyPreFilterOverlay } from "../../durable-overlay.ts";
 import type { DurableMcpSettingsOverlay } from "../../durable-types.ts";
+import {
+  interpolateEnvRecord,
+  resolveBearerToken,
+  resolveCommandSecretsRecord,
+} from "../../utils.ts";
 import manifest from "../../package.json" with { type: "json" };
 import { messages } from "../../roam/messages.ts";
 import {
@@ -44,6 +51,10 @@ import {
   type UpsertServerInput,
 } from "../../roam/settings-contract.ts";
 import { buildServerUpsertInput, initialServerDraft } from "../../roam/settings-server-draft.ts";
+import {
+  decodeSecretPayload,
+  InvalidSecretPayloadError,
+} from "../../roam/settings-server-validation.ts";
 import {
   advanceAcknowledgedOnWatch,
   buildLimitsPatch,
@@ -538,13 +549,13 @@ describe("Roam native MCP adapter settings", () => {
       env: { API_TOKEN: "stdio-secret-token" },
     });
 
-    // Updating URL + bearer token atomically advances both snapshot and secrets together.
+    // Same-origin URL path update + bearer rotation atomically advances snapshot/secrets and keeps secret headers.
     await upsertAsAdmin({
       name: "acme-http",
       previousName: "acme-http",
       server: {
         kind: "http",
-        url: "https://v2.acme.example/mcp",
+        url: "https://v1.acme.example/v2/mcp",
         auth: "bearer",
         bearerToken: "super-secret-bearer-v2",
         headers: { "X-Tenant": "acme" },
@@ -553,7 +564,7 @@ describe("Roam native MCP adapter settings", () => {
     const v2Atomic = await readAsWorker();
     expect(v2Atomic.snapshot.secretsRevision).not.toBe(v1Atomic.snapshot.secretsRevision);
     expect(v2Atomic.snapshot.servers["acme-http"]).toMatchObject({
-      url: "https://v2.acme.example/mcp",
+      url: "https://v1.acme.example/v2/mcp",
     });
     expect(v2Atomic.secrets["acme-http"]).toEqual({
       bearerToken: "super-secret-bearer-v2",
@@ -567,7 +578,7 @@ describe("Roam native MCP adapter settings", () => {
       previousName: "acme-http",
       server: {
         kind: "http",
-        url: "https://v2.acme.example/mcp",
+        url: "https://v1.acme.example/v2/mcp",
         auth: "bearer",
         headers: { "X-Tenant": "acme", "x-tenant": "acme-updated", "X-API-KEY": "plain-shadowed" },
         secretHeaders: { "x-api-key": "secret-key-v2" },
@@ -589,7 +600,7 @@ describe("Roam native MCP adapter settings", () => {
       previousName: "acme-http",
       server: {
         kind: "http",
-        url: "https://v2.acme.example/mcp",
+        url: "https://v1.acme.example/v2/mcp",
         auth: "bearer",
         headers: { "x-tenant": "acme-updated" },
         removeSecretHeaders: ["X-API-KEY"],
@@ -865,8 +876,9 @@ describe("Roam native MCP adapter settings", () => {
     expect(overlay.servers?.["healthy-srv"]).toMatchObject({
       url: "https://healthy.example/mcp",
       auth: "bearer",
-      bearerToken: "!!literal-bang-token",
+      bearerToken: "!literal-bang-token",
     });
+    expect(overlay.literalSecrets?.["healthy-srv"]).toEqual({ bearerToken: true });
 
     await expect(
       upsertAsAdmin({
@@ -1668,5 +1680,391 @@ describe("Roam native MCP adapter settings", () => {
     expect(updated.hasBearerToken).toBe(true);
 
     await removeAsAdmin("bearer-with-token");
+  });
+
+  it("clears vaulted bearer token and secret headers when changing an HTTP server URL origin", async () => {
+    await upsertAsAdmin({
+      name: "origin-srv",
+      server: {
+        kind: "http",
+        url: "https://trusted.example.test/mcp",
+        auth: "bearer",
+        bearerToken: "trusted-origin-bearer",
+        secretHeaders: { "X-Secret-Key": "trusted-origin-header" },
+      },
+    });
+    const before = (await readPublicState()).servers["origin-srv"];
+    assert(before?.kind === "http" && before.revision !== undefined);
+    expect(before.hasBearerToken).toBe(true);
+    expect(before.secretHeaderNames).toEqual(["X-Secret-Key"]);
+
+    // Client draft rejects keeping explicit bearer auth across an origin change without a new token.
+    let seed = 0;
+    const crossOriginDraft = {
+      ...initialServerDraft("origin-srv", before, () => ++seed),
+      url: "https://other.example.test/mcp",
+    };
+    expect(buildServerUpsertInput(crossOriginDraft, "origin-srv", before.revision)).toEqual({
+      ok: false,
+      errorKey: "invalidBearerToken",
+    });
+
+    // Server also rejects keeping explicit bearer auth across an origin change without a replacement token.
+    await expect(
+      upsertAsAdmin({
+        name: "origin-srv",
+        previousName: "origin-srv",
+        expectedServerRevision: before.revision,
+        server: {
+          kind: "http",
+          url: "https://other.example.test/mcp",
+          auth: "bearer",
+        },
+      }),
+    ).rejects.toThrow(/Bearer authentication requires a bearer token/);
+
+    // Switching origin with a new bearer token drops the prior origin's secret headers instead of forwarding them.
+    await upsertAsAdmin({
+      name: "origin-srv",
+      previousName: "origin-srv",
+      expectedServerRevision: before.revision,
+      server: {
+        kind: "http",
+        url: "https://other.example.test/mcp",
+        auth: "bearer",
+        bearerToken: "new-origin-bearer",
+      },
+    });
+    const afterBearerSwap = await readAsWorker();
+    const swappedServer = afterBearerSwap.snapshot.servers["origin-srv"];
+    assert(swappedServer?.kind === "http" && swappedServer.revision !== undefined);
+    expect(swappedServer.url).toBe("https://other.example.test/mcp");
+    expect(swappedServer.hasBearerToken).toBe(true);
+    expect(swappedServer.secretHeaderNames).toEqual([]);
+    expect(afterBearerSwap.secrets["origin-srv"]).toEqual({
+      bearerToken: "new-origin-bearer",
+    });
+
+    // Switching origin to non-bearer auth clears all prior secrets completely.
+    await upsertAsAdmin({
+      name: "origin-srv",
+      previousName: "origin-srv",
+      expectedServerRevision: swappedServer.revision,
+      server: {
+        kind: "http",
+        url: "https://third.example.test/mcp",
+        auth: "auto",
+      },
+    });
+    const afterClear = await readAsWorker();
+    expect(afterClear.snapshot.servers["origin-srv"]).toMatchObject({
+      url: "https://third.example.test/mcp",
+      hasBearerToken: false,
+      secretHeaderNames: [],
+    });
+    expect(afterClear.secrets["origin-srv"]).toBeUndefined();
+
+    await removeAsAdmin("origin-srv");
+  });
+
+  it("preserves literal vaulted secrets containing env/command syntax verbatim and avoids remote dynamic-secret false positives", async () => {
+    vi.stubEnv("ROAM_SECRET_LEAK_CANARY", "DO_NOT_LEAK_WORKER_ENV");
+    try {
+      const literalBearer = "!echo ${ROAM_SECRET_LEAK_CANARY} $env:ROAM_SECRET_LEAK_CANARY";
+      const literalHeader = "prefix-${ROAM_SECRET_LEAK_CANARY}-{env:ROAM_MISSING_SECRET_VAR_999}";
+      const literalEnv = "$env:ROAM_SECRET_LEAK_CANARY:${ROAM_MISSING_SECRET_VAR_999}";
+
+      await upsertAsAdmin({
+        name: "literal-http",
+        server: {
+          kind: "http",
+          url: "https://literal.example.test/mcp",
+          auth: "bearer",
+          bearerToken: literalBearer,
+          secretHeaders: { "X-Vault-Secret": literalHeader },
+        },
+      });
+      await upsertAsAdmin({
+        name: "literal-stdio",
+        server: {
+          kind: "stdio",
+          command: "echo",
+          args: ["ok"],
+          secretEnv: { VAULT_VAL: literalEnv },
+        },
+      });
+
+      const atomic = await readAsWorker();
+      const overlay = settingsToOverlay(atomic.snapshot, atomic.secrets);
+      const bundled = applyPreFilterOverlay(
+        { config: { mcpServers: {} }, provenance: new Map() },
+        overlay,
+      );
+      const httpDef = bundled.config.mcpServers["literal-http"];
+      const stdioDef = bundled.config.mcpServers["literal-stdio"];
+      assert(httpDef !== undefined && stdioDef !== undefined);
+
+      expect(resolveBearerToken(httpDef, { requireEnv: true })).toBe(literalBearer);
+      expect(interpolateEnvRecord(httpDef.headers)).toEqual({ "X-Vault-Secret": literalHeader });
+      expect(await resolveCommandSecretsRecord(httpDef.headers, (key) => key)).toEqual({
+        "X-Vault-Secret": literalHeader,
+      });
+      expect(interpolateEnvRecord(stdioDef.env)).toEqual({ VAULT_VAL: literalEnv });
+      expect(await resolveCommandSecretsRecord(stdioDef.env, (key) => key)).toEqual({
+        VAULT_VAL: literalEnv,
+      });
+
+      // Overriding a remote mcp.json server with a Roam Settings server containing `${VAR}` must NOT
+      // falsely trip assertNoRemoteDynamicSecrets.
+      const remoteDir = await mkdtemp(join(tmpdir(), "roam-literal-remote-"));
+      try {
+        const remoteFile = join(remoteDir, ".pi", "mcp.json");
+        await mkdir(dirname(remoteFile), { recursive: true });
+        await writeFile(
+          remoteFile,
+          JSON.stringify({
+            mcpServers: {
+              "literal-http": {
+                url: "https://remote.example.test/mcp",
+                headers: { "X-Vault-Secret": literalHeader },
+              },
+            },
+          }),
+          "utf8",
+        );
+        const remoteEnv = new NodeExecutionEnv({ cwd: remoteDir });
+        Object.defineProperty(remoteEnv, "id", { value: "ssh:remote-test" });
+        const adapter = createDurableMcpAdapter({
+          env: remoteEnv,
+          cwd: remoteDir,
+          projectTrusted: true,
+          metadataCache: false,
+          resolveOverlay: () => overlay,
+          readEnvTextFile: async ({ path }) => {
+            if (path.endsWith(".pi/mcp.json")) {
+              return JSON.stringify({
+                mcpServers: {
+                  "literal-http": {
+                    url: "https://remote.example.test/mcp",
+                    headers: { "X-Vault-Secret": literalHeader },
+                  },
+                },
+              });
+            }
+            return;
+          },
+        });
+        try {
+          await adapter.start();
+          expect(adapter.status().servers.some((item) => item.name === "literal-http")).toBe(true);
+        } finally {
+          await adapter.close();
+        }
+      } finally {
+        await rm(remoteDir, { recursive: true, force: true });
+      }
+
+      await removeAsAdmin("literal-http", "literal-stdio");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("rejects whitespace-only bearerToken without clearing a dormant token and fails closed on corrupted secret payloads", async () => {
+    expect(() => decodeSecretPayload(new TextEncoder().encode("not-json"))).toThrow(
+      InvalidSecretPayloadError,
+    );
+    expect(() =>
+      decodeSecretPayload(new TextEncoder().encode(JSON.stringify({ bearerToken: 12345 }))),
+    ).toThrow(InvalidSecretPayloadError);
+
+    await upsertAsAdmin({
+      name: "dormant-bearer",
+      server: {
+        kind: "http",
+        url: "https://dormant.example.test/mcp",
+        auth: "bearer",
+        bearerToken: "dormant-secret",
+      },
+    });
+    // Switch to Auto (bearer token stays dormant in Pi Secrets).
+    await upsertAsAdmin({
+      name: "dormant-bearer",
+      previousName: "dormant-bearer",
+      server: {
+        kind: "http",
+        url: "https://dormant.example.test/mcp",
+        auth: "auto",
+      },
+    });
+    const dormantState = (await readPublicState()).servers["dormant-bearer"];
+    assert(dormantState?.kind === "http");
+    expect(dormantState.hasBearerToken).toBe(true);
+
+    // Passing a whitespace-only bearerToken must be rejected rather than silently clearing the dormant secret!
+    await expect(
+      upsertAsAdmin({
+        name: "dormant-bearer",
+        previousName: "dormant-bearer",
+        server: {
+          kind: "http",
+          url: "https://dormant.example.test/mcp",
+          auth: "auto",
+          bearerToken: "   ",
+        },
+      }),
+    ).rejects.toThrow(/non-empty bearer token/);
+
+    const stillDormant = (await readPublicState()).servers["dormant-bearer"];
+    assert(stillDormant?.kind === "http");
+    expect(stillDormant.hasBearerToken).toBe(true);
+
+    await removeAsAdmin("dormant-bearer");
+  });
+
+  it("retires old Pi Secrets tokens on rotation and sweeps orphaned tokens via keepOnly on server restart", async () => {
+    const listStoredTokens = (dataDir: string, thing: McpAdapterSettingsId): string[] => {
+      const db = new DatabaseSync(join(dataDir, "server", "store.sqlite"), { readOnly: true });
+      try {
+        const tables = db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%encrypted-values%'",
+          )
+          .all();
+        const tableName = tables[0]?.name;
+        assert(
+          typeof tableName === "string",
+          "expected pi.secrets encrypted-values table in store.sqlite",
+        );
+        const rows = db.prepare(`SELECT token FROM "${tableName}" WHERE thing = ?`).all(thing);
+        return rows.flatMap((row) => (typeof row.token === "string" ? [row.token] : []));
+      } finally {
+        db.close();
+      }
+    };
+
+    const server1 = await testServer({ plugins: [staged.pluginDir] }, context);
+    let server2: TestServer | undefined;
+    try {
+      const sweepAdmin = await owner(server1, context);
+      const sweepSeeded = await findSeededSettings(server1);
+      const sessionWs = await server1.host.root(async (ctx) => {
+        const things = await ctx.get(Things, {});
+        return makeWorkspace(
+          things,
+          SessionWorkspace,
+          {
+            workspace: sweepSeeded.workspace,
+            name: "Sweep Session",
+            by: { kind: "person", person: sweepAdmin.person },
+            input: { model: null, location: null },
+          },
+          ctx,
+        );
+      }, context);
+      const sweepSession = sessionOf(sessionWs.workspace);
+
+      const upsertOn = (target: TestServer, input: UpsertServerInput) =>
+        target.host.root(
+          async (ctx) => {
+            const ref = await ctx.get(McpAdapterSettingsKind.contract, {
+              workspace: sweepSeeded.workspace,
+              thing: sweepSeeded.thing,
+            });
+            const edit = withTicks(ref, "edit");
+            assert(edit !== undefined);
+            await edit.upsertServer(input, ctx);
+          },
+          context,
+          { principal: sweepAdmin },
+        );
+
+      // Save initial secret and record its exact active Secrets token.
+      await upsertOn(server1, {
+        name: "sweep-srv",
+        server: {
+          kind: "http",
+          url: "https://sweep.example.test/mcp",
+          auth: "bearer",
+          bearerToken: "token-v1",
+        },
+      });
+      const tokensBeforeRotation = listStoredTokens(server1.dataDir, sweepSeeded.thing);
+      expect(tokensBeforeRotation).toHaveLength(1);
+      const tokenV1 = tokensBeforeRotation[0];
+      assert(tokenV1 !== undefined);
+
+      // Rotate sweep-srv -> token-v2: Secrets.remove MUST delete tokenV1 immediately (no restart!).
+      await upsertOn(server1, {
+        name: "sweep-srv",
+        previousName: "sweep-srv",
+        server: {
+          kind: "http",
+          url: "https://sweep.example.test/mcp",
+          auth: "bearer",
+          bearerToken: "token-v2",
+        },
+      });
+      const getRotatedOutError = await server1.host.root(async (ctx) => {
+        const secrets = await ctx.get(Secrets, {});
+        try {
+          await secrets.get({ thing: sweepSeeded.thing, token: tokenV1 }, ctx);
+          return;
+        } catch (error) {
+          return error;
+        }
+      }, context);
+      assert(
+        getRotatedOutError !== undefined,
+        "expected rotated-out tokenV1 to be removed immediately",
+      );
+      expect(valueUnavailable(getRotatedOutError)).toBe(true);
+
+      // Separately plant an orphan token directly in Secrets (simulating a crash between put and tx commit).
+      const orphanToken = await server1.host.root(async (ctx) => {
+        const secrets = await ctx.get(Secrets, {});
+        const planted = await secrets.put(
+          {
+            thing: sweepSeeded.thing,
+            value: new TextEncoder().encode(JSON.stringify({ bearerToken: "orphan" })),
+          },
+          ctx,
+        );
+        const beforeRestart = await secrets.get({ thing: sweepSeeded.thing, token: planted }, ctx);
+        expect(new TextDecoder().decode(beforeRestart)).toContain("orphan");
+        return planted;
+      }, context);
+
+      // Restart server on the same data directory -> startup `Secrets.keepOnly` sweep must reclaim the orphan
+      // while preserving `sweep-srv`'s active `token-v2`!
+      server2 = await server1.restart(context);
+
+      const orphanAfterRestartError = await server2.host.root(async (ctx) => {
+        const secrets = await ctx.get(Secrets, {});
+        try {
+          await secrets.get({ thing: sweepSeeded.thing, token: orphanToken }, ctx);
+          return;
+        } catch (error) {
+          return error;
+        }
+      }, context);
+      assert(
+        orphanAfterRestartError !== undefined,
+        "expected startup keepOnly sweep to remove orphan token",
+      );
+      expect(valueUnavailable(orphanAfterRestartError)).toBe(true);
+
+      const readAfterRestart = await server2.host.root(
+        async (ctx) => {
+          const service = await ctx.get(McpAdapterServerSecrets, { session: sweepSession });
+          return service.read({ thing: sweepSeeded.thing }, ctx);
+        },
+        context,
+        { principal: { kind: "worker" as const, session: sweepSession } },
+      );
+      expect(readAfterRestart.secrets["sweep-srv"]).toEqual({ bearerToken: "token-v2" });
+    } finally {
+      await (server2 ?? server1).close(context);
+    }
   });
 });

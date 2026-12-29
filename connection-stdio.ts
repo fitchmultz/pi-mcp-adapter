@@ -6,6 +6,7 @@ import { homedir, platform } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { Stream } from "node:stream";
 import type { Transport } from "@modelcontextprotocol/client";
+import { isLiteralRecordKey } from "./literal-secrets.ts";
 import type { McpTransportFactoryHooks } from "./connection-contracts.ts";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ConnectionSecrets } from "./connection-secrets.ts";
@@ -325,14 +326,17 @@ export function enableMcpRemoteAuthPrompt(command: string, args: string[]): stri
 
 function mcpRemoteConfigDir(env: ServerDefinition["env"]): string | undefined {
   const override = env?.MCP_REMOTE_CONFIG_DIR;
-  if (isCommandSecret(override)) {
+  const isLiteral = isLiteralRecordKey(env, "MCP_REMOTE_CONFIG_DIR");
+  if (!isLiteral && isCommandSecret(override)) {
     // A command secret is resolved by the transport, not executed twice to check the gate.
     return undefined;
   }
-  const dir =
-    override === undefined
-      ? process.env.MCP_REMOTE_CONFIG_DIR
-      : interpolateSecretExpression(override);
+  let dir: string | undefined;
+  if (override === undefined) {
+    dir = process.env.MCP_REMOTE_CONFIG_DIR;
+  } else {
+    dir = isLiteral ? override : interpolateSecretExpression(override);
+  }
   if (dir !== undefined && dir !== "") {
     return dir;
   }

@@ -239,24 +239,19 @@ function extractValues(data: {
   readonly toolPrefix: "server" | "none" | "short" | "mcp" | null;
   readonly disableProxyTool: boolean | null;
   readonly directTools: boolean | null;
-  readonly freezeDirectTools: boolean | null;
   readonly exposeResources: boolean | null;
-  readonly exposeSkills: boolean | null;
-  readonly autoAuth: boolean | null;
   readonly traceEnabled: boolean | null;
   readonly idleTimeout: number | null;
   readonly requestTimeoutMs: number | null;
 }): McpAdapterSettingsValues {
   return {
+    ...DEFAULT_SETTINGS_VALUES,
     includeNativePi: data.includeNativePi,
     hostConfigDiscovery: data.hostConfigDiscovery,
     toolPrefix: data.toolPrefix,
     disableProxyTool: data.disableProxyTool,
     directTools: data.directTools,
-    freezeDirectTools: data.freezeDirectTools,
     exposeResources: data.exposeResources,
-    exposeSkills: data.exposeSkills,
-    autoAuth: data.autoAuth,
     traceEnabled: data.traceEnabled,
     idleTimeout: data.idleTimeout,
     requestTimeoutMs: data.requestTimeoutMs,
@@ -377,17 +372,10 @@ const EXPOSURE_BOOL_ROWS = [
   },
   { field: "directTools", label: "directTools", description: "directToolsDescription" },
   {
-    field: "freezeDirectTools",
-    label: "freezeDirectTools",
-    description: "freezeDirectToolsDescription",
-  },
-  {
     field: "exposeResources",
     label: "exposeResources",
     description: "exposeResourcesDescription",
   },
-  { field: "exposeSkills", label: "exposeSkills", description: "exposeSkillsDescription" },
-  { field: "autoAuth", label: "autoAuth", description: "autoAuthDescription" },
   { field: "traceEnabled", label: "traceEnabled", description: "traceEnabledDescription" },
 ] as const;
 
@@ -982,21 +970,23 @@ function MakeForm({
   }
 
   useMakeState(onState, () => {
-    if (!parsedIdle.ok) {
+    const idle = parseNullableInt(idleText, 0);
+    if (!idle.ok) {
       return { kind: "missing", line: t("invalidIdleTimeout") };
     }
-    if (!parsedRequest.ok) {
+    const request = parseNullableInt(requestText, 1);
+    if (!request.ok) {
       return { kind: "missing", line: t("invalidRequestTimeout") };
     }
     return {
       kind: "ready",
       input: {
         ...values,
-        idleTimeout: parsedIdle.value,
-        requestTimeoutMs: parsedRequest.value,
+        idleTimeout: idle.value,
+        requestTimeoutMs: request.value,
       },
     };
-  }, [values, parsedIdle, parsedRequest, t]);
+  }, [values, idleText, requestText, t]);
 
   return (
     <Stack

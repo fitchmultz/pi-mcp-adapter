@@ -2,6 +2,11 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join, win32 } from "node:path";
+import {
+  getLiteralRecordKeys,
+  isLiteralBearerToken,
+  isLiteralRecordKey,
+} from "./literal-secrets.ts";
 import type { McpConfig, ServerEntry } from "./types.ts";
 import { snapshotSchema } from "./metadata-freeze.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
@@ -120,6 +125,17 @@ export function interpolateSecretExpression(value: string): string {
     : interpolateEnvVars(value.startsWith("!!") ? value.slice(1) : value);
 }
 
+export function resolveSecretRecordValue(
+  values: Readonly<Record<string, string>> | undefined,
+  key: string,
+): string | undefined {
+  const raw = values?.[key];
+  if (raw === undefined) {
+    return undefined;
+  }
+  return isLiteralRecordKey(values, key) ? raw : interpolateSecretExpression(raw);
+}
+
 export function interpolateEnvRecord(
   values: Record<string, string> | undefined,
 ): Record<string, string> | undefined {
@@ -127,8 +143,12 @@ export function interpolateEnvRecord(
     return undefined;
   }
 
+  const literalKeys = getLiteralRecordKeys(values);
   return Object.fromEntries(
-    Object.entries(values).map(([key, value]) => [key, interpolateSecretExpression(value)]),
+    Object.entries(values).map(([key, value]) => [
+      key,
+      literalKeys?.has(key) === true ? value : interpolateSecretExpression(value),
+    ]),
   );
 }
 
@@ -364,12 +384,15 @@ export async function resolveCommandSecretsRecord(
   if (!values) {
     return undefined;
   }
+  const literalKeys = getLiteralRecordKeys(values);
   const controller = new AbortController();
   const effectiveSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   try {
     const entries = await Promise.all(
-      Object.entries(values).map(
-        async ([key, value]) => [key, await resolve(value, context(key), effectiveSignal)] as const,
+      Object.entries(values).map(async ([key, value]) =>
+        literalKeys?.has(key) === true
+          ? ([key, value] as const)
+          : ([key, await resolve(value, context(key), effectiveSignal)] as const),
       ),
     );
     return Object.fromEntries(entries);
@@ -467,6 +490,9 @@ export function resolveBearerToken(
   options?: { readonly requireEnv?: boolean },
 ): string | undefined {
   if (definition.bearerToken !== undefined) {
+    if (isLiteralBearerToken(definition)) {
+      return definition.bearerToken;
+    }
     if (!isCommandSecret(definition.bearerToken)) {
       const expression = definition.bearerToken.startsWith("!!")
         ? definition.bearerToken.slice(1)

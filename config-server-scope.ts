@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
-import type { McpConfig, ServerEntry } from "./config-types.ts";
 import { copyNativeOAuthCallbackUrl, getNativeOAuthCallbackUrl } from "./config-native-pi-oauth.ts";
+import type { McpConfig, ServerEntry } from "./config-types.ts";
+import { copyLiteralSecretFields } from "./literal-secrets.ts";
 
 export function authBindingFingerprint(definition: ServerEntry): Record<string, unknown> {
   const nativeCallbackUrl = getNativeOAuthCallbackUrl(definition.oauth);
@@ -72,6 +73,7 @@ export function setGlobalServerDefinition(entry: ServerEntry, global: boolean): 
 
 export function copyServerDefinitionScope(target: ServerEntry, source: ServerEntry): ServerEntry {
   copyNativeOAuthCallbackUrl(target.oauth, source.oauth);
+  copyLiteralSecretFields(target, source);
   return setGlobalServerDefinition(target, isGlobalServerDefinition(source));
 }
 

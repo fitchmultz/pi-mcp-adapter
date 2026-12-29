@@ -1,6 +1,7 @@
 import { checkValue, invalid } from "@earendil-works/pi-roam/v1";
 import {
   DecryptedServerSecrets,
+  httpUrlOrigin,
   isValidHttpHeaderName,
   type PublicMcpServer,
   type UpsertHttpServer,
@@ -132,10 +133,28 @@ function isDecryptedServerSecrets(value: unknown): value is DecryptedServerSecre
   return checkValue(DecryptedServerSecrets, value) === undefined;
 }
 
+export class InvalidSecretPayloadError extends Error {
+  constructor() {
+    super("Stored MCP server secret payload is invalid or corrupted.");
+    this.name = "InvalidSecretPayloadError";
+  }
+}
+
+export function httpOriginChanged(existingUrl: string, nextUrl: string): boolean {
+  const previousOrigin = httpUrlOrigin(existingUrl);
+  const nextOrigin = httpUrlOrigin(nextUrl);
+  return previousOrigin === undefined || nextOrigin === undefined || previousOrigin !== nextOrigin;
+}
+
 export function decodeSecretPayload(bytes: Uint8Array): DecryptedServerSecrets {
-  const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new InvalidSecretPayloadError();
+  }
   if (!isDecryptedServerSecrets(parsed)) {
-    return {};
+    throw new InvalidSecretPayloadError();
   }
   return parsed;
 }
@@ -166,6 +185,27 @@ export function metadataOfPayload(payload: DecryptedServerSecrets): SecretMetada
   };
 }
 
+function hasExistingHttpSecretChange(
+  existing: PublicMcpServer | undefined,
+  server: UpsertHttpServer,
+): boolean {
+  if (existing === undefined) {
+    return false;
+  }
+  if (existing.kind !== "http") {
+    return existing.secretEnvNames.length > 0;
+  }
+  const existingHasSecrets = existing.hasBearerToken || existing.secretHeaderNames.length > 0;
+  if (existingHasSecrets && httpOriginChanged(existing.url, server.url)) {
+    return true;
+  }
+  if (existing.secretHeaderNames.length === 0) {
+    return false;
+  }
+  const plainKeys = trimmedKeys(server.headers, true);
+  return existing.secretHeaderNames.some((key) => plainKeys.has(key.toLowerCase()));
+}
+
 function hasHttpSecretMutation(
   existing: PublicMcpServer | undefined,
   server: UpsertHttpServer,
@@ -178,14 +218,7 @@ function hasHttpSecretMutation(
   ) {
     return true;
   }
-  if (existing !== undefined && existing.kind !== "http") {
-    return existing.secretEnvNames.length > 0;
-  }
-  if (existing?.kind === "http" && existing.secretHeaderNames.length > 0) {
-    const plainKeys = trimmedKeys(server.headers, true);
-    return existing.secretHeaderNames.some((key) => plainKeys.has(key.toLowerCase()));
-  }
-  return false;
+  return hasExistingHttpSecretChange(existing, server);
 }
 
 function hasStdioSecretMutation(
@@ -223,6 +256,9 @@ export function preservesAnyExistingSecret(
     return false;
   }
   if (server.kind === "http" && existing.kind === "http") {
+    if (httpOriginChanged(existing.url, server.url)) {
+      return false;
+    }
     const keepsBearer =
       existing.hasBearerToken &&
       server.clearBearerToken !== true &&
@@ -285,10 +321,20 @@ export function mergeHttpSecrets(
   existing: DecryptedServerSecrets,
   server: UpsertHttpServer,
 ): DecryptedServerSecrets {
+  if (
+    server.bearerToken !== undefined &&
+    server.bearerToken !== "" &&
+    server.bearerToken.trim() === ""
+  ) {
+    throw invalid(
+      "args",
+      "Enter a non-empty bearer token or leave the field blank to keep the existing token.",
+    );
+  }
   let bearerToken = existing.bearerToken;
   if (server.clearBearerToken === true) {
     bearerToken = undefined;
-  } else if (server.bearerToken !== undefined && server.bearerToken.trim() !== "") {
+  } else if (server.bearerToken !== undefined && server.bearerToken !== "") {
     bearerToken = server.bearerToken;
   }
   const plainKeys = trimmedKeys(server.headers, true);
@@ -364,6 +410,16 @@ export function buildPublicServer(
 ): PublicMcpServer {
   const common = commonFieldsOf(server);
   if (server.kind === "http") {
+    if (
+      server.bearerToken !== undefined &&
+      server.bearerToken !== "" &&
+      server.bearerToken.trim() === ""
+    ) {
+      throw invalid(
+        "args",
+        "Enter a non-empty bearer token or leave the field blank to keep the existing token.",
+      );
+    }
     if (server.auth === "bearer" && !metadata.hasBearerToken) {
       throw invalid(
         "args",

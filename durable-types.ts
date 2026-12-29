@@ -1,5 +1,6 @@
 import type { Transport } from "@modelcontextprotocol/client";
 import type { HostConfigDiscovery, McpConfig, McpSettings, ServerEntry } from "./config-types.ts";
+import type { LiteralSecretFields } from "./literal-secrets.ts";
 import type { McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type { McpServerManager } from "./server-manager.ts";
 import type { McpStatusSnapshot } from "./types.ts";
@@ -181,6 +182,7 @@ export interface DurableMcpSettingsOverlay {
   readonly settings?: Partial<McpSettings>;
   readonly exposeResources?: boolean;
   readonly servers?: Readonly<Record<string, ServerEntry>>;
+  readonly literalSecrets?: Readonly<Record<string, LiteralSecretFields>>;
 }
 
 export interface DurableMcpAdapterOptions {

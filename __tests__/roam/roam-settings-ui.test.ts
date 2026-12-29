@@ -23,10 +23,10 @@ import {
   ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { JSDOM } from "jsdom";
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { McpAdapterSettingsKind, SETTINGS_UI_READ } from "../../roam/settings-contract.ts";
-import { McpAdapterSettings } from "../../roam/settings-ui.tsx";
+import { McpAdapterSettings, McpAdapterSettingsMake } from "../../roam/settings-ui.tsx";
 
 describe("Roam native MCP adapter settings UI", () => {
   it("clears limits dirty state when editing a timeout during an in-flight dropdown save", async () => {
@@ -321,6 +321,156 @@ describe("Roam native MCP adapter settings UI", () => {
         expect(idleInput.value).toBe("15");
       });
       expect(requestInput.value).toBe("60000");
+
+      // Non-consumed Roam toggles must NOT be exposed in the Roam Global Settings UI.
+      expect(container.querySelector('[data-mcp-setting="freezeDirectTools"]')).toBeNull();
+      expect(container.querySelector('[data-mcp-setting="autoAuth"]')).toBeNull();
+      expect(container.querySelector('[data-mcp-setting="exposeSkills"]')).toBeNull();
+      expect(errors).toEqual([]);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      await host.close(context);
+      await setImmediate();
+      vi.unstubAllGlobals();
+      dom.window.close();
+    }
+  });
+
+  it("mounts McpAdapterSettingsMake without infinite re-renders and validates timeouts cleanly", async () => {
+    const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
+    for (const key of [
+      "window",
+      "document",
+      "HTMLElement",
+      "HTMLInputElement",
+      "HTMLSelectElement",
+      "Element",
+      "Node",
+      "Event",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+    ] as const) {
+      vi.stubGlobal(key, dom.window[key]);
+    }
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+    const { createRoot } = await import("react-dom/client");
+    const workspace = ids.workspace("ws-settings-make");
+    const errors: unknown[] = [];
+    const host = createHost({
+      address: Server(),
+      principal: { kind: "server" },
+      onError: (error) => errors.push(error),
+    });
+    const page = chordFacet((app, self) => {
+      app.serve(Components, {
+        compose: (table, ctx) =>
+          keyedEntries(
+            table,
+            (entries) => Object.fromEntries(entries.map((entry) => [entry.token.name, entry])),
+            (issue) => ctx.report(issue),
+          ),
+      });
+      self.contribute(Components, [
+        componentOf(RowHeading, ({ children }) => createElement("h3", null, children)),
+        componentOf(RowNote, ({ children, data }) => createElement("p", data, children)),
+        componentOf(RowList, ({ children, data }) => createElement("ul", data, children)),
+        componentOf(ErrorLine, ({ text }) => createElement("div", { role: "alert" }, text)),
+        componentOf(ValueRow, ({ label, data }) => createElement("li", data, label)),
+        componentOf(PickRow, ({ data, value, options, onPick, pending }) =>
+          createElement(
+            "select",
+            {
+              ...data,
+              disabled: pending,
+              value,
+              onChange: (event: { readonly currentTarget: { readonly value: string } }) =>
+                onPick?.(event.currentTarget.value),
+            },
+            options.map((opt) =>
+              createElement("option", { key: opt.value, value: opt.value }, opt.label),
+            ),
+          ),
+        ),
+        componentOf(InputRow, ({ data, value, onChange }) =>
+          createElement("input", {
+            ...data,
+            type: "text",
+            value,
+            onChange: (event: { readonly currentTarget: { readonly value: string } }) =>
+              onChange(event.currentTarget.value),
+          }),
+        ),
+      ]);
+    });
+    const loaded = await host.load(
+      [
+        { name: "translations", facet: translationsFacet() },
+        { name: "settings-make-ui", facet: page },
+      ],
+      context,
+    );
+    expect(loaded.failed).toEqual([]);
+
+    let renderCount = 0;
+    const states: Array<{ readonly kind: string }> = [];
+
+    function MakeHarness() {
+      renderCount += 1;
+      const [, setMakeState] = useState<unknown>(undefined);
+      return createElement(McpAdapterSettingsMake, {
+        workspace,
+        blocked: false,
+        onState: (next) => {
+          states.push(next);
+          setMakeState(next);
+        },
+      });
+    }
+
+    const container = document.querySelector("main");
+    assert(container !== null);
+    const root = createRoot(container);
+
+    const typeIntoInput = (input: HTMLInputElement, next: string): void => {
+      input.focus();
+      const descriptor = Object.getOwnPropertyDescriptor(
+        dom.window.HTMLInputElement.prototype,
+        "value",
+      );
+      descriptor?.set?.call(input, next);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    };
+
+    try {
+      await act(async () => {
+        root.render(createElement(HostProvider, { host }, createElement(MakeHarness)));
+      });
+
+      // Bounded render count proves MakeForm does NOT trigger an infinite render loop via useMakeState!
+      expect(renderCount).toBeLessThan(10);
+      expect(states.at(-1)?.kind).toBe("ready");
+      expect(container.querySelector('[data-mcp-setting="freezeDirectTools"]')).toBeNull();
+      expect(container.querySelector('[data-mcp-setting="autoAuth"]')).toBeNull();
+      expect(container.querySelector('[data-mcp-setting="exposeSkills"]')).toBeNull();
+
+      const idleInput = container.querySelector<HTMLInputElement>(
+        'input[data-mcp-setting="idleTimeout"]',
+      );
+      assert(idleInput !== null);
+
+      await act(async () => {
+        typeIntoInput(idleInput, "-5");
+      });
+      expect(states.at(-1)?.kind).toBe("missing");
+
+      await act(async () => {
+        typeIntoInput(idleInput, "15");
+      });
+      expect(states.at(-1)?.kind).toBe("ready");
+      expect(renderCount).toBeLessThan(20);
       expect(errors).toEqual([]);
     } finally {
       await act(async () => {

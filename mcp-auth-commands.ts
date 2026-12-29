@@ -3,6 +3,7 @@ import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled, type McpConfig, type McpAuthResult, type ServerEntry } from "./types.ts";
 import { supportsOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import { updateStatusBar } from "./init-catalog.ts";
+import { isLiteralRecordKey } from "./literal-secrets.ts";
 import {
   interpolateSecretExpression,
   resolveBearerToken,
@@ -50,7 +51,12 @@ function hasConfiguredBearer(definition: ServerEntry): boolean {
     Object.entries(definition.headers ?? {}).some(
       ([key, value]) =>
         key.toLowerCase() === "authorization" &&
-        /^Bearer\s+\S/i.test(interpolateSecretExpression(value).trim()),
+        /^Bearer\s+\S/i.test(
+          (isLiteralRecordKey(definition.headers, key)
+            ? value
+            : interpolateSecretExpression(value)
+          ).trim(),
+        ),
     )
   );
 }

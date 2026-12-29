@@ -7,6 +7,7 @@ import { cloneMcpConfig } from "./config.ts";
 import { copyServerDefinitionScope, setGlobalServerDefinition } from "./config-server-scope.ts";
 import type { McpConfig, McpSettings, ServerEntry } from "./config-types.ts";
 import type { DurableMcpSettingsOverlay } from "./durable-types.ts";
+import { setLiteralSecretFields } from "./literal-secrets.ts";
 import { bindServerWorkingDirectories } from "./metadata-cache.ts";
 
 export interface OverlayConfigBundle {
@@ -42,6 +43,10 @@ export function applyPreFilterOverlay(
       const cloned = cloneMcpConfig({ mcpServers: { [name]: entry } }).mcpServers[name];
       if (cloned !== undefined) {
         setGlobalServerDefinition(cloned, true);
+        const literal = overlay.literalSecrets?.[name];
+        if (literal !== undefined) {
+          setLiteralSecretFields(cloned, literal);
+        }
         mcpServers[name] = cloned;
         provenance.set(name, "roam-settings");
       }

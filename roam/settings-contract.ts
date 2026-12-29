@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import type { McpSettings, ServerEntry } from "../config-types.ts";
 import type { DurableMcpSettingsOverlay } from "../durable-types.ts";
+import type { LiteralSecretFields } from "../literal-secrets.ts";
 import { messages } from "./messages.ts";
 import { mcpAdapterPlugin } from "./plugin.ts";
 
@@ -185,9 +186,26 @@ export const RemoveServerInput = obj({
 });
 export type RemoveServerInput = Static<typeof RemoveServerInput>;
 
-export const SETTINGS_UI_READ = [...SETTING_FIELD_NAMES, "servers", "revision"] as const;
+export const UI_SETTING_FIELD_NAMES = [
+  "includeNativePi",
+  "hostConfigDiscovery",
+  "toolPrefix",
+  "disableProxyTool",
+  "directTools",
+  "exposeResources",
+  "traceEnabled",
+  "idleTimeout",
+  "requestTimeoutMs",
+] as const;
 
-export const SETTINGS_READ = [...SETTINGS_UI_READ, "secretsRevision"] as const;
+export const SETTINGS_UI_READ = [...UI_SETTING_FIELD_NAMES, "servers", "revision"] as const;
+
+export const SETTINGS_READ = [
+  ...SETTING_FIELD_NAMES,
+  "servers",
+  "revision",
+  "secretsRevision",
+] as const;
 
 export const ConfigureResult = obj({ revision: int({ min: 0 }) });
 
@@ -259,22 +277,18 @@ export const McpAdapterServerSecrets = mcpAdapterPlugin.remote("server-secrets",
   },
 });
 
-/** Escape a literal secret so pi-mcp-adapter never interprets a leading `!` as a shell command. */
-function escapeLiteralSecret(value: string): string {
-  return value.startsWith("!") ? `!${value}` : value;
-}
-
-function escapeSecretRecord(
-  values: Readonly<Record<string, string>> | undefined,
-): Record<string, string> {
-  if (values === undefined) {
-    return {};
+/** Return the canonical `origin` for an `http://` or `https://` URL, or `undefined` if invalid. */
+export function httpUrlOrigin(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return undefined;
   }
-  const result: Record<string, string> = {};
-  for (const [key, value] of Object.entries(values)) {
-    result[key] = escapeLiteralSecret(value);
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : undefined;
+  } catch {
+    return undefined;
   }
-  return result;
 }
 
 function assignCommonServerFields(target: ServerEntry, server: PublicMcpServer): void {
@@ -323,39 +337,56 @@ export function serverNeedsActiveSecrets(server: PublicMcpServer): boolean {
   return serverUsesBearerToken(server) || server.secretHeaderNames.length > 0;
 }
 
+function buildLiteralHttpSecrets(
+  hasBearer: boolean,
+  secretHeaders: Readonly<Record<string, string>> | undefined,
+): LiteralSecretFields | undefined {
+  const headers = secretHeaders !== undefined ? Object.keys(secretHeaders) : [];
+  if (!hasBearer && headers.length === 0) {
+    return undefined;
+  }
+  return {
+    ...(hasBearer ? { bearerToken: true } : {}),
+    ...(headers.length > 0 ? { headers } : {}),
+  };
+}
+
 function toHttpServerEntry(
   server: PublicHttpServer,
   secrets: DecryptedServerSecrets | undefined,
-): ServerEntry {
+): { readonly entry: ServerEntry; readonly literal?: LiteralSecretFields | undefined } {
   const entry: ServerEntry = { url: server.url };
   assignCommonServerFields(entry, server);
   if (server.auth !== undefined && server.auth !== "auto") {
     entry.auth = server.auth;
   }
+  const secretHeaders = secrets?.headers;
   const headers: Record<string, string> = {
     ...server.headers,
-    ...escapeSecretRecord(secrets?.headers),
+    ...secretHeaders,
   };
   if (Object.keys(headers).length > 0) {
     entry.headers = headers;
   }
-  if (
+  const bearerToken =
     serverUsesBearerToken(server) &&
     secrets?.bearerToken !== undefined &&
     secrets.bearerToken !== ""
-  ) {
-    entry.bearerToken = escapeLiteralSecret(secrets.bearerToken);
+      ? secrets.bearerToken
+      : undefined;
+  if (bearerToken !== undefined) {
+    entry.bearerToken = bearerToken;
     if (entry.auth === undefined) {
       entry.auth = "bearer";
     }
   }
-  return entry;
+  return { entry, literal: buildLiteralHttpSecrets(bearerToken !== undefined, secretHeaders) };
 }
 
 function toStdioServerEntry(
   server: PublicStdioServer,
   secrets: DecryptedServerSecrets | undefined,
-): ServerEntry {
+): { readonly entry: ServerEntry; readonly literal?: LiteralSecretFields | undefined } {
   const entry: ServerEntry = { command: server.command };
   assignCommonServerFields(entry, server);
   if (server.args.length > 0) {
@@ -364,20 +395,24 @@ function toStdioServerEntry(
   if (server.cwd !== undefined && server.cwd !== "") {
     entry.cwd = server.cwd;
   }
+  const secretEnv = secrets?.env;
   const env: Record<string, string> = {
     ...server.env,
-    ...escapeSecretRecord(secrets?.env),
+    ...secretEnv,
   };
   if (Object.keys(env).length > 0) {
     entry.env = env;
   }
-  return entry;
+  const literalEnvKeys = secretEnv !== undefined ? Object.keys(secretEnv) : [];
+  const literal: LiteralSecretFields | undefined =
+    literalEnvKeys.length > 0 ? { env: literalEnvKeys } : undefined;
+  return { entry, literal };
 }
 
 function toServerEntry(
   server: PublicMcpServer,
   secrets: DecryptedServerSecrets | undefined,
-): ServerEntry {
+): { readonly entry: ServerEntry; readonly literal?: LiteralSecretFields | undefined } {
   return server.kind === "http"
     ? toHttpServerEntry(server, secrets)
     : toStdioServerEntry(server, secrets);
@@ -490,11 +525,16 @@ export function settingsToOverlay(
 ): DurableMcpSettingsOverlay {
   const settings = buildOverlayMcpSettings(snapshot.values);
   const servers: Record<string, ServerEntry> = {};
+  const literalSecrets: Record<string, LiteralSecretFields> = {};
   for (const [name, server] of Object.entries(snapshot.servers)) {
     if (unavailableServers.has(name)) {
       continue;
     }
-    servers[name] = toServerEntry(server, decryptedSecrets[name]);
+    const built = toServerEntry(server, decryptedSecrets[name]);
+    servers[name] = built.entry;
+    if (built.literal !== undefined) {
+      literalSecrets[name] = built.literal;
+    }
   }
   return {
     ...(snapshot.values.includeNativePi !== null
@@ -508,6 +548,7 @@ export function settingsToOverlay(
       : {}),
     ...(Object.keys(settings).length > 0 ? { settings } : {}),
     ...(Object.keys(servers).length > 0 ? { servers } : {}),
+    ...(Object.keys(literalSecrets).length > 0 ? { literalSecrets } : {}),
   };
 }
 

@@ -547,8 +547,25 @@ async function loadRemote(input: {
     envId: env.id,
     cwd,
   });
-  assertNoRemoteDynamicSecrets(filtered.config.mcpServers, remoteSources, worker.config.mcpServers);
+  assertNoRemoteDynamicSecrets(
+    serversWithoutOverlayOverrides(filtered.config.mcpServers, overlay),
+    remoteSources,
+    worker.config.mcpServers,
+  );
   return applyPostFilterOverlay(filtered, overlay, cwd);
+}
+
+function serversWithoutOverlayOverrides(
+  servers: Readonly<Record<string, ServerEntry>>,
+  overlay: DurableMcpSettingsOverlay | undefined,
+): Readonly<Record<string, ServerEntry>> {
+  const overlayServers = overlay?.servers;
+  if (overlayServers === undefined) {
+    return servers;
+  }
+  return Object.fromEntries(
+    Object.entries(servers).filter(([name]) => !Object.hasOwn(overlayServers, name)),
+  );
 }
 
 function bridgeOAuthCallback(handler: DurableOAuthCallbackHandler): OAuthExternalCallbackHandler {

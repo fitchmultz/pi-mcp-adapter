@@ -1,5 +1,6 @@
 import {
   formatCommandArgs,
+  httpUrlOrigin,
   isValidHttpHeaderName,
   parseCommandArgs,
   type PROTOCOL_VERSIONS,
@@ -28,6 +29,7 @@ export interface ServerDraft {
   readonly name: string;
   readonly kind: "http" | "stdio";
   readonly url: string;
+  readonly existingOrigin?: string | undefined;
   readonly auth: AuthChoice;
   readonly hasStoredBearerToken: boolean;
   readonly bearerToken: string;
@@ -152,6 +154,7 @@ export function initialServerDraft(
       ? {
           kind: "http" as const,
           url: existing.url,
+          existingOrigin: httpUrlOrigin(existing.url),
           auth: initialAuthChoice(existing),
           hasStoredBearerToken: existing.hasBearerToken,
           headers: recordToDrafts(existing.headers, nextId),
@@ -235,24 +238,37 @@ function buildCommonOptions(draft: ServerDraft) {
   };
 }
 
+export function isOriginChanged(draft: ServerDraft): boolean {
+  if (draft.kind !== "http" || draft.existingOrigin === undefined) {
+    return false;
+  }
+  return httpUrlOrigin(draft.url) !== draft.existingOrigin;
+}
+
 function buildBearerFields(draft: ServerDraft):
   | {
       readonly ok: true;
       readonly fields: Pick<UpsertHttpServer, "bearerToken" | "clearBearerToken">;
     }
   | { readonly ok: false; readonly errorKey: ValidationErrorKey } {
+  const originChanged = isOriginChanged(draft);
   if (draft.auth !== "bearer") {
     return {
       ok: true,
       fields:
-        draft.hasStoredBearerToken && draft.clearBearerToken ? { clearBearerToken: true } : {},
+        !originChanged && draft.hasStoredBearerToken && draft.clearBearerToken
+          ? { clearBearerToken: true }
+          : {},
     };
+  }
+  if (draft.bearerToken !== "" && draft.bearerToken.trim() === "") {
+    return { ok: false, errorKey: "invalidBearerToken" };
   }
   const hasNewBearerToken = draft.bearerToken.trim() !== "";
   if (hasNewBearerToken) {
     return { ok: true, fields: { bearerToken: draft.bearerToken } };
   }
-  if (!draft.hasStoredBearerToken || draft.clearBearerToken) {
+  if (originChanged || !draft.hasStoredBearerToken || draft.clearBearerToken) {
     return { ok: false, errorKey: "invalidBearerToken" };
   }
   return { ok: true, fields: {} };

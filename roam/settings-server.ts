@@ -56,6 +56,7 @@ import {
   decodeSecretPayload,
   hasAnySecret,
   hasSecretMutation,
+  InvalidSecretPayloadError,
   mergeHttpSecrets,
   mergeStdioSecrets,
   metadataOfPayload,
@@ -66,12 +67,6 @@ import {
 } from "./settings-server-validation.ts";
 
 type RoamServerHost = Parameters<Parameters<typeof defineFacet>[0]>[0];
-type SecretsGetter = {
-  readonly get: (
-    contract: typeof Secrets,
-    params: Record<string, never>,
-  ) => Promise<Reference<typeof Secrets>>;
-};
 
 const StoredConfiguration = obj({
   value: SettingsValues,
@@ -169,7 +164,7 @@ async function readSecretForMerge(
   try {
     return await withSecret(secrets, { thing, token }, decodeSecretPayload, ctx);
   } catch (error) {
-    if (valueUnavailable(error)) {
+    if (valueUnavailable(error) || error instanceof InvalidSecretPayloadError) {
       throw new Error(
         "Existing server secrets could not be decrypted from Pi Secrets. Clear or re-enter all stored credentials for this server before saving.",
         { cause: error },
@@ -194,7 +189,7 @@ async function readSecretForWorker(
       payload: await withSecret(secrets, { thing, token }, decodeSecretPayload, ctx),
     };
   } catch (error) {
-    if (valueUnavailable(error)) {
+    if (valueUnavailable(error) || error instanceof InvalidSecretPayloadError) {
       return { ok: false, unavailable: true };
     }
     throw error;
@@ -216,20 +211,20 @@ async function putSecretPayload(
 }
 
 async function planServerSecrets(input: {
-  readonly ctx: Context & SecretsGetter;
+  readonly ctx: Context;
+  readonly secrets: Reference<typeof Secrets>;
   readonly thing: McpAdapterSettingsId;
   readonly existingServer: PublicMcpServer | undefined;
   readonly existingToken: string | undefined;
   readonly server: UpsertMcpServer;
 }): Promise<SecretPlan> {
-  const { ctx, thing, existingServer, existingToken, server } = input;
+  const { ctx, secrets, thing, existingServer, existingToken, server } = input;
   if (!hasSecretMutation(existingServer, server)) {
     return { metadata: metadataOfServer(existingServer), action: "keep" };
   }
   let existingPayload: DecryptedServerSecrets = {};
   if (existingToken !== undefined && preservesAnyExistingSecret(existingServer, server)) {
-    const secretStore = await ctx.get(Secrets, {});
-    existingPayload = await readSecretForMerge(secretStore, thing, existingToken, ctx);
+    existingPayload = await readSecretForMerge(secrets, thing, existingToken, ctx);
   }
   const nextPayload =
     server.kind === "http"
@@ -279,7 +274,7 @@ function applySecretTokenTransition(input: {
 }
 
 async function cleanupRetiredSecrets(
-  ctx: SecretsGetter,
+  secrets: Reference<typeof Secrets>,
   secretRefs: {
     readonly get: (
       key: string,
@@ -295,12 +290,6 @@ async function cleanupRetiredSecrets(
 ): Promise<void> {
   const stored = await secretRefs.get(thing, BACKGROUND_CONTEXT);
   if (stored === undefined || stored.retired.length === 0) {
-    return;
-  }
-  let secrets: Reference<typeof Secrets>;
-  try {
-    secrets = await ctx.get(Secrets, {});
-  } catch {
     return;
   }
   const removed: string[] = [];
@@ -328,13 +317,14 @@ async function cleanupRetiredSecrets(
 }
 
 async function removeUncommittedToken(
-  ctx: SecretsGetter,
+  secrets: Reference<typeof Secrets>,
   thing: McpAdapterSettingsId,
   token: string,
 ): Promise<void> {
-  const secretStore = await ctx.get(Secrets, {}).catch(() => undefined);
-  await secretStore?.remove({ thing, token }, BACKGROUND_CONTEXT).catch(() => {
-    // Best-effort cleanup of an uncommitted secret token.
+  await secrets.remove({ thing, token }, BACKGROUND_CONTEXT).catch((error: unknown) => {
+    if (!valueUnavailable(error)) {
+      reportError("MCP adapter uncommitted secret cleanup", error, BACKGROUND_CONTEXT);
+    }
   });
 }
 
@@ -354,7 +344,8 @@ function filterActiveServerSecrets(
 }
 
 async function resolveWorkerSecrets(input: {
-  readonly ctx: Context & SecretsGetter;
+  readonly ctx: Context;
+  readonly secrets: Reference<typeof Secrets>;
   readonly thing: McpAdapterSettingsId;
   readonly servers: Readonly<Record<string, PublicMcpServer>>;
   readonly tokens: Readonly<Record<string, string>>;
@@ -368,7 +359,6 @@ async function resolveWorkerSecrets(input: {
   if (activeEntries.length === 0) {
     return { secrets: {}, unavailable: [] };
   }
-  const secretStore = await input.ctx.get(Secrets, {});
   const secrets: Record<string, DecryptedServerSecrets> = {};
   const unavailable: string[] = [];
   for (const [serverName, server] of activeEntries) {
@@ -377,7 +367,7 @@ async function resolveWorkerSecrets(input: {
       unavailable.push(serverName);
       continue;
     }
-    const outcome = await readSecretForWorker(secretStore, input.thing, token, input.ctx);
+    const outcome = await readSecretForWorker(input.secrets, input.thing, token, input.ctx);
     if (!outcome.ok) {
       unavailable.push(serverName);
       continue;
@@ -405,12 +395,72 @@ function assertExpectedServerRevision(
   }
 }
 
+function isSettingsId(value: string): value is McpAdapterSettingsId {
+  return checkValue(McpAdapterSettingsId, value) === undefined;
+}
+
 export function serveAdapterSettings(host: RoamServerHost): void {
   host.serve(SettingsStore, (_params, self) => {
     const configurations = self.document(Configurations);
     const secretRefs = self.document(SecretRefs);
+    const secrets = self.get(Secrets, {});
     const policy = policySnapshot(self);
     const queue = new PerThingQueue();
+    let startupSweep: Promise<void> | undefined;
+
+    const runStartupSweep = (ctx: Context): Promise<void> => {
+      startupSweep ??= (async () => {
+        let failed = false;
+        try {
+          const things = new Set<McpAdapterSettingsId>();
+          for await (const key of secretRefs.keys(ctx)) {
+            if (isSettingsId(key)) {
+              things.add(key);
+            }
+          }
+          for await (const key of configurations.keys(ctx)) {
+            if (isSettingsId(key)) {
+              things.add(key);
+            }
+          }
+          for (const thing of things) {
+            await queue.run(thing, async () => {
+              try {
+                const stored = await secretRefs.get(thing, ctx);
+                const activeTokens = Object.values(stored?.tokens ?? {});
+                await secrets.keepOnly({ thing, tokens: activeTokens }, ctx);
+                if (stored !== undefined && stored.retired.length > 0) {
+                  await secretRefs.change(
+                    thing,
+                    (draft) => {
+                      draft.retired = [];
+                    },
+                    ctx,
+                  );
+                }
+              } catch (error) {
+                failed = true;
+                reportError("MCP adapter secret startup sweep", error, ctx);
+              }
+            });
+          }
+        } catch (error) {
+          failed = true;
+          reportError("MCP adapter secret startup sweep", error, ctx);
+        }
+        if (failed) {
+          startupSweep = undefined;
+        }
+      })();
+      return startupSweep;
+    };
+
+    self.open(
+      async (ctx) => {
+        await runStartupSweep(ctx);
+      },
+      () => undefined,
+    );
 
     return {
       configurations,
@@ -430,8 +480,9 @@ export function serveAdapterSettings(host: RoamServerHost): void {
           return { revision: nextRevision };
         }, ctx),
 
-      upsertServer: ({ thing, input }, ctx) =>
-        queue.run(thing, async () => {
+      upsertServer: async ({ thing, input }, ctx) => {
+        await runStartupSweep(BACKGROUND_CONTEXT);
+        return queue.run(thing, async () => {
           const name = validateServerName(input.name);
           const previousName =
             input.previousName !== undefined ? validateServerName(input.previousName) : undefined;
@@ -449,6 +500,7 @@ export function serveAdapterSettings(host: RoamServerHost): void {
 
           const plan = await planServerSecrets({
             ctx,
+            secrets,
             thing,
             existingServer,
             existingToken,
@@ -458,8 +510,7 @@ export function serveAdapterSettings(host: RoamServerHost): void {
 
           let newToken: string | undefined;
           if (plan.action === "replace" && plan.payload !== undefined) {
-            const secretStore = await ctx.get(Secrets, {});
-            newToken = await putSecretPayload(secretStore, thing, plan.payload, ctx);
+            newToken = await putSecretPayload(secrets, thing, plan.payload, ctx);
           }
 
           try {
@@ -500,17 +551,19 @@ export function serveAdapterSettings(host: RoamServerHost): void {
             }, ctx);
           } catch (error) {
             if (newToken !== undefined) {
-              await removeUncommittedToken(ctx, thing, newToken);
+              await removeUncommittedToken(secrets, thing, newToken);
             }
             throw error;
           }
 
-          await cleanupRetiredSecrets(ctx, secretRefs, thing);
+          await cleanupRetiredSecrets(secrets, secretRefs, thing);
           return null;
-        }),
+        });
+      },
 
-      removeServer: ({ thing, input }, ctx) =>
-        queue.run(thing, async () => {
+      removeServer: async ({ thing, input }, ctx) => {
+        await runStartupSweep(BACKGROUND_CONTEXT);
+        return queue.run(thing, async () => {
           const name = validateServerName(input.name);
           await self.tx(async (tx) => {
             const configDraft = await tx.draft(configurations, thing);
@@ -541,32 +594,35 @@ export function serveAdapterSettings(host: RoamServerHost): void {
             }
             return null;
           }, ctx);
-          await cleanupRetiredSecrets(ctx, secretRefs, thing);
+          await cleanupRetiredSecrets(secrets, secretRefs, thing);
           return null;
-        }),
-
-      readSecrets: async ({ thing }, ctx) => {
-        const atomic = await self.tx(async (tx) => {
-          const configDraft = await tx.draft(configurations, thing);
-          const refDraft = await tx.draft(secretRefs, thing);
-          return {
-            snapshot: {
-              values: { ...configDraft.value },
-              servers: clonePublicServers(configDraft.servers),
-              secretsRevision: configDraft.secretsRevision,
-              revision: configDraft.revision,
-            },
-            tokens: { ...refDraft.tokens },
-          };
-        }, ctx);
-        const { secrets, unavailable } = await resolveWorkerSecrets({
-          ctx,
-          thing,
-          servers: atomic.snapshot.servers,
-          tokens: atomic.tokens,
         });
-        return { snapshot: atomic.snapshot, secrets, unavailable };
       },
+
+      readSecrets: ({ thing }, ctx) =>
+        queue.run(thing, async () => {
+          const atomic = await self.tx(async (tx) => {
+            const configDraft = await tx.draft(configurations, thing);
+            const refDraft = await tx.draft(secretRefs, thing);
+            return {
+              snapshot: {
+                values: { ...configDraft.value },
+                servers: clonePublicServers(configDraft.servers),
+                secretsRevision: configDraft.secretsRevision,
+                revision: configDraft.revision,
+              },
+              tokens: { ...refDraft.tokens },
+            };
+          }, ctx);
+          const { secrets: resolvedSecrets, unavailable } = await resolveWorkerSecrets({
+            ctx,
+            secrets,
+            thing,
+            servers: atomic.snapshot.servers,
+            tokens: atomic.tokens,
+          });
+          return { snapshot: atomic.snapshot, secrets: resolvedSecrets, unavailable };
+        }),
 
       clear: async ({ thing }, ctx) => {
         await configurations.retire(thing, ctx);

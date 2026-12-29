@@ -213,7 +213,10 @@ export const messages = mcpAdapterPlugin.messages({
     envValuePlaceholder: "Value",
     secretEnvValuePlaceholder: "Secret value",
     storedInSecrets: "Stored in Secrets",
+    keepEntry: "Keep",
     removeEntry: "Remove",
+    originChangeClearsSecrets:
+      "Changing the server URL origin clears any stored bearer token and secret headers. Re-enter credentials for the new origin if needed.",
     serverOptions: "Server options",
     serverDescription: "Description",
     serverDescriptionPlaceholder: "Optional summary shown in tool descriptions",
@@ -237,7 +240,7 @@ export const messages = mcpAdapterPlugin.messages({
     invalidBearerToken: "Enter a bearer token or choose another authentication mode.",
     invalidServerCommand: "Enter a command to run.",
     invalidServerArgs: "Check quotes or trailing backslash in arguments.",
-    invalidHeaderName: "Enter a name for every custom header.",
+    invalidHeaderName: "Enter a valid HTTP header name (no spaces, colons, or control characters).",
     invalidEnvName: "Enter a name for every environment variable.",
     invalidSecretEntry: "Enter both a name and a value for every new secret entry.",
     secretCount: (count: number) => (count === 1 ? "1 secret" : `${count} secrets`),
@@ -447,7 +450,10 @@ export const messages = mcpAdapterPlugin.messages({
     envValuePlaceholder: "Wert",
     secretEnvValuePlaceholder: "Geheimer Wert",
     storedInSecrets: "In Secrets gespeichert",
+    keepEntry: "Behalten",
     removeEntry: "Entfernen",
+    originChangeClearsSecrets:
+      "Das Ändern des Server-URL-Origins löscht gespeicherte Bearer-Tokens und geheime Header. Gib bei Bedarf Zugangsdaten für den neuen Origin erneut ein.",
     serverOptions: "Serveroptionen",
     serverDescription: "Beschreibung",
     serverDescriptionPlaceholder: "Optionale Kurzbeschreibung für Werkzeugbeschreibungen",
@@ -473,7 +479,8 @@ export const messages = mcpAdapterPlugin.messages({
     invalidServerCommand: "Gib einen auszuführenden Befehl ein.",
     invalidServerArgs:
       "Prüfe Anführungszeichen oder einen abschließenden Backslash in den Argumenten.",
-    invalidHeaderName: "Gib für jeden benutzerdefinierten Header einen Namen ein.",
+    invalidHeaderName:
+      "Gib einen gültigen HTTP-Header-Namen ein (ohne Leerzeichen, Doppelpunkte oder Steuerzeichen).",
     invalidEnvName: "Gib für jede Umgebungsvariable einen Namen ein.",
     invalidSecretEntry: "Gib für jeden neuen geheimen Eintrag sowohl Name als auch Wert ein.",
     secretCount: (count: number) => (count === 1 ? "1 Geheimnis" : `${count} Geheimnisse`),

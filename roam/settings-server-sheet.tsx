@@ -31,6 +31,7 @@ import {
   type AuthChoice,
   buildServerUpsertInput,
   initialServerDraft,
+  isOriginChanged,
   type KeyValueDraft,
   type LifecycleChoice,
   type PrefixChoice,
@@ -157,7 +158,7 @@ function StoredSecretNamesList({
                 onClick={() => onToggleRemove(name)}
                 type="button"
               >
-                {marked ? t("resetTimeouts") : t("removeEntry")}
+                {marked ? t("keepEntry") : t("removeEntry")}
               </Button>
             }
             data={{ [`data-mcp-stored-${dataPrefix}`]: name }}
@@ -304,8 +305,14 @@ function HttpTransportFields({
     ],
     [t],
   );
-  const hasStoredBearer = existing?.kind === "http" && existing.hasBearerToken;
-  const storedSecretHeaders = existing?.kind === "http" ? existing.secretHeaderNames : [];
+  const originChanged = isOriginChanged(draft);
+  const existingHasHttpSecrets =
+    existing?.kind === "http" && (existing.hasBearerToken || existing.secretHeaderNames.length > 0);
+  const originWillDropSecrets = originChanged && existingHasHttpSecrets;
+  const hasStoredBearer =
+    existing?.kind === "http" && existing.hasBearerToken && !originWillDropSecrets;
+  const storedSecretHeaders =
+    existing?.kind === "http" && !originWillDropSecrets ? existing.secretHeaderNames : [];
   return (
     <>
       <RowList>
@@ -332,6 +339,11 @@ function HttpTransportFields({
           onChange={onChange}
         />
       </RowList>
+      {originWillDropSecrets ? (
+        <RowNote data={{ "data-mcp-origin-secret-warning": "" }}>
+          {t("originChangeClearsSecrets")}
+        </RowNote>
+      ) : null}
       <RowHeading>{t("customHeaders")}</RowHeading>
       <RowNote>{t("customHeadersNote")}</RowNote>
       <KeyValueEditor
@@ -562,15 +574,6 @@ function ServerOptionsFields({
           pending={disabled}
           presentation="dropdown"
           value={draft.exposeResources}
-        />
-        <PickRow<TriChoice>
-          data={{ "data-mcp-server-skills": "" }}
-          label={t("exposeSkills")}
-          onPick={(exposeSkills) => onChange({ exposeSkills })}
-          options={triOptions}
-          pending={disabled}
-          presentation="dropdown"
-          value={draft.exposeSkills}
         />
         <SwitchRow
           checked={draft.disabled}
