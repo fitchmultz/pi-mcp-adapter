@@ -2163,6 +2163,9 @@ describe("Roam native MCP adapter settings", () => {
     expect(httpUrlOrigin("https://{env:HOST}/mcp")).toBeUndefined();
     expect(httpUrlOrigin("https://api.example.test:${PORT}/mcp")).toBeUndefined();
     expect(httpUrlOrigin("https://api.example.test/v1/${TENANT}")).toBe("https://api.example.test");
+    expect(httpUrlOrigin("https://\\/${MCP_HOST}/mcp")).toBeUndefined();
+    expect(httpUrlOrigin("https:///api.example.test/mcp")).toBeUndefined();
+    expect(httpUrlOrigin("https://\t/${MCP_HOST}/mcp")).toBeUndefined();
 
     const dynamicBearerDraft = {
       ...initialServerDraft(undefined, undefined, () => 1),

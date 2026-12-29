@@ -278,9 +278,14 @@ export const McpAdapterServerSecrets = mcpAdapterPlugin.remote("server-secrets",
 });
 
 const DYNAMIC_ENV_SYNTAX_RE = /\$\{[^}]*\}|\$env:\w+|\{env:[^}]*\}/u;
+// Control characters (including ASCII tabs/newlines stripped by WHATWG URL) are disallowed in authority.
+const AUTHORITY_CONTROL_RE = /[\u0000-\u001f\u007f]/u;
 
 function rawUrlAuthority(trimmed: string): string | undefined {
-  const match = /^(https?):\/\/([^/?#]+)/i.exec(trimmed);
+  if (AUTHORITY_CONTROL_RE.test(trimmed)) {
+    return undefined;
+  }
+  const match = /^(https?):\/\/([^/?#\\]+)(?:[/?#]|$)/i.exec(trimmed);
   return match?.[2];
 }
 
