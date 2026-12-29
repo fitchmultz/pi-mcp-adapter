@@ -1302,6 +1302,21 @@ describe("Roam native MCP adapter settings", () => {
       }),
     ).toBe(true);
 
+    // No post-submit edits after saving "015" -> immediately marks clean so display normalizes to "15".
+    expect(
+      nextSyncedSeqOnSettle({
+        editSeq: 1,
+        syncedSeq: 0,
+        submittedSeq: 1,
+        currentText: "015",
+        serverText: "10",
+        submittedText: "15",
+        ok: true,
+        watchedRevision: 1,
+        committedRevision: 2,
+      }),
+    ).toBe(1);
+
     // Coalesced remote advance (rev 1 -> save "15" commits rev 2 -> watch is already at "20" rev 3):
     // with no post-submit edits, settlement marks clean so input reconciles immediately to "20"!
     expect(

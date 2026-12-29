@@ -116,23 +116,23 @@ export function nextSyncedSeqOnSettle(input: {
   readonly watchedRevision?: number | undefined;
   readonly committedRevision?: number | undefined;
 }): number {
+  if (
+    input.ok === true &&
+    input.submittedSeq !== undefined &&
+    input.editSeq === input.submittedSeq
+  ) {
+    return input.editSeq;
+  }
   const supersededByRemote =
     input.ok === true &&
     input.committedRevision !== undefined &&
     input.watchedRevision !== undefined &&
     input.watchedRevision > input.committedRevision;
-  if (supersededByRemote) {
-    if (input.submittedSeq !== undefined && input.editSeq === input.submittedSeq) {
-      return input.editSeq;
-    }
-    return input.currentText.trim() === input.serverText ? input.editSeq : input.syncedSeq;
-  }
   const settledTarget =
-    input.ok === true && input.submittedText !== undefined ? input.submittedText : input.serverText;
-  if (input.currentText.trim() === settledTarget) {
-    return input.editSeq;
-  }
-  return input.syncedSeq;
+    input.ok === true && input.submittedText !== undefined && !supersededByRemote
+      ? input.submittedText
+      : input.serverText;
+  return input.currentText.trim() === settledTarget ? input.editSeq : input.syncedSeq;
 }
 
 /**
