@@ -95,16 +95,21 @@ export function nextSyncedSeqOnEdit(input: {
 
 /**
  * Compute the updated `syncedSeq` once an in-flight save settles.
- * Clears the dirty marker whenever the trimmed live draft matches the current saved server
- * value while preserving newer unsaved edits.
+ * For a field whose save succeeded, compare against `submittedText` rather than a potentially
+ * stale pre-watch `serverText` so reverting to the old value mid-flight stays dirty until the
+ * watch catches up; for failed or unsubmitted fields, compare against `serverText`.
  */
 export function nextSyncedSeqOnSettle(input: {
   readonly editSeq: number;
   readonly syncedSeq: number;
   readonly currentText: string;
   readonly serverText: string;
+  readonly submittedText?: string | undefined;
+  readonly ok?: boolean | undefined;
 }): number {
-  if (input.currentText.trim() === input.serverText) {
+  const settledTarget =
+    input.ok === true && input.submittedText !== undefined ? input.submittedText : input.serverText;
+  if (input.currentText.trim() === settledTarget) {
     return input.editSeq;
   }
   return input.syncedSeq;
@@ -610,11 +615,14 @@ function useLimitField(
         syncedSeq: state.synced,
         currentText: textRef.current,
         serverText: latestServer,
+        submittedText: canonicalText,
+        ok,
       });
+      const settledTarget = ok && canonicalText !== undefined ? canonicalText : latestServer;
       state.synced = settledSynced;
-      if (settledSynced === state.edit && textRef.current !== latestServer) {
-        textRef.current = latestServer;
-        setText(latestServer);
+      if (settledSynced === state.edit && textRef.current !== settledTarget) {
+        textRef.current = settledTarget;
+        setText(settledTarget);
       }
     },
     reset: () => {

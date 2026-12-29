@@ -1186,23 +1186,40 @@ describe("Roam native MCP adapter settings", () => {
     ).toEqual({});
 
     // On settle, clear dirty marker if trimmed draft matches saved server value,
-    // while preserving newer unsaved edits!
+    // while preserving newer unsaved edits (including settlement before watch catches up)!
     expect(
       nextSyncedSeqOnSettle({
         editSeq: 2,
         syncedSeq: 0,
         currentText: " 10 ",
         serverText: "10",
+        submittedText: "15",
+        ok: false,
       }),
     ).toBe(2);
+    // Save of "15" succeeded before watch delivered "15" (serverText is still "10"):
+    // typing "10" back mid-flight MUST stay dirty (0) so incoming watch "15" does not clobber it!
     expect(
       nextSyncedSeqOnSettle({
         editSeq: 2,
         syncedSeq: 0,
         currentText: "10",
-        serverText: "15",
+        serverText: "10",
+        submittedText: "15",
+        ok: true,
       }),
     ).toBe(0);
+    // Unsubmitted field settles cleanly against current serverText.
+    expect(
+      nextSyncedSeqOnSettle({
+        editSeq: 2,
+        syncedSeq: 0,
+        currentText: "10",
+        serverText: "10",
+        submittedText: undefined,
+        ok: true,
+      }),
+    ).toBe(2);
   });
 
   it("preserves per-server timeouts and validates RFC 7230 header names in editor drafts", () => {
