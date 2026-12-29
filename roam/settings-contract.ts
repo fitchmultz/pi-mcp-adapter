@@ -412,6 +412,65 @@ export function snapshotHasSecrets(snapshot: McpAdapterSettingsSnapshot): boolea
   return Object.values(snapshot.servers).some(serverNeedsActiveSecrets);
 }
 
+export interface SettingsLayerRead {
+  readonly snapshot: McpAdapterSettingsSnapshot;
+  readonly secrets: Readonly<Record<string, DecryptedServerSecrets>>;
+  readonly unavailable: readonly string[];
+}
+
+/**
+ * Merge readable settings layers from outermost (Global) to nearest (workspace):
+ * - Nearest layer wins for adapter-wide options and limits.
+ * - Servers merge outermost -> nearest, pairing each server strictly with secrets from its owning thing
+ *   so ancestor credentials never leak into a same-name workspace override.
+ */
+export function mergeSettingsLayers(layers: readonly SettingsLayerRead[]):
+  | {
+      readonly snapshot: McpAdapterSettingsSnapshot;
+      readonly secrets: Readonly<Record<string, DecryptedServerSecrets>>;
+      readonly unavailable: ReadonlySet<string>;
+    }
+  | undefined {
+  const nearest = layers.at(-1);
+  if (nearest === undefined) {
+    return undefined;
+  }
+  const servers: Record<string, PublicMcpServer> = {};
+  const secrets: Record<string, DecryptedServerSecrets> = {};
+  const unavailable = new Set<string>();
+  const revisions: string[] = [];
+
+  for (const layer of layers) {
+    revisions.push(layer.snapshot.secretsRevision);
+    const layerUnavailable = new Set(layer.unavailable);
+    for (const [name, server] of Object.entries(layer.snapshot.servers)) {
+      servers[name] = server;
+      if (layerUnavailable.has(name)) {
+        unavailable.add(name);
+        delete secrets[name];
+      } else {
+        unavailable.delete(name);
+        const ownedSecrets = layer.secrets[name];
+        if (ownedSecrets !== undefined) {
+          secrets[name] = ownedSecrets;
+        } else {
+          delete secrets[name];
+        }
+      }
+    }
+  }
+
+  return {
+    snapshot: {
+      values: nearest.snapshot.values,
+      servers,
+      secretsRevision: revisions.join("|"),
+    },
+    secrets,
+    unavailable,
+  };
+}
+
 /** Convert a live Roam settings snapshot + worker-only decrypted secrets into a Durable overlay. */
 export function settingsToOverlay(
   snapshot: McpAdapterSettingsSnapshot,

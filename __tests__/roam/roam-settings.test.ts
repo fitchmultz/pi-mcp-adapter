@@ -8,9 +8,10 @@ import {
   sessionOf,
   until,
   withTicks,
+  Workspace,
   type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
+import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -36,12 +37,13 @@ import {
   type McpAdapterSettingsId,
   McpAdapterSettingsKind,
   type McpAdapterSettingsPatch,
+  mergeSettingsLayers,
   parseCommandArgs,
   settingsToOverlay,
   type UpsertServerInput,
 } from "../../roam/settings-contract.ts";
 import { buildServerUpsertInput, initialServerDraft } from "../../roam/settings-server-draft.ts";
-import { reconcileLimitDraft } from "../../roam/settings-ui.tsx";
+import { shouldSyncLimitFromServer } from "../../roam/settings-ui.tsx";
 
 async function stageRoamPlugin(): Promise<{ readonly root: string; readonly pluginDir: string }> {
   const root = await mkdtemp(join(tmpdir(), "mcp-roam-settings-"));
@@ -198,6 +200,7 @@ describe("Roam native MCP adapter settings", () => {
   let server: TestServer;
   let adminPrincipal: Awaited<ReturnType<typeof owner>>;
   let seeded: { readonly workspace: WorkspaceId; readonly thing: McpAdapterSettingsId };
+  let sessionWorkspace: WorkspaceId;
   let session: ReturnType<typeof sessionOf>;
 
   const configureAsAdmin = (patch: McpAdapterSettingsPatch) =>
@@ -292,6 +295,7 @@ describe("Roam native MCP adapter settings", () => {
         ctx,
       );
     }, context);
+    sessionWorkspace = created.workspace;
     session = sessionOf(created.workspace);
   });
 
@@ -818,31 +822,162 @@ describe("Roam native MCP adapter settings", () => {
     }
   });
 
-  it("reconciles limits inputs without clobbering newer keystrokes typed while a save is in flight", () => {
+  it("inherits Global Settings servers and vaulted secrets when a workspace overrides timeouts or same-name servers", async () => {
+    // Configure a Global server with a vaulted bearer token AND a shared server name.
+    await upsertAsAdmin({
+      name: "global-only",
+      server: {
+        kind: "http",
+        url: "https://global-only.example/mcp",
+        auth: "bearer",
+        bearerToken: "global-vault-secret",
+      },
+    });
+    await upsertAsAdmin({
+      name: "shared-api",
+      server: {
+        kind: "http",
+        url: "https://global-shared.example/mcp",
+        auth: "bearer",
+        bearerToken: "global-shared-secret",
+      },
+    });
+
+    // Create a workspace-level override thing on the child session workspace with a timeout override
+    // plus a same-name `shared-api` override that has NO secrets.
+    const overrideThing = await server.host.root(async (ctx) => {
+      const things = await ctx.get(Things, {});
+      const made = await makeThing(
+        things,
+        McpAdapterSettingsKind,
+        {
+          workspace: sessionWorkspace,
+          name: "Workspace MCP Override",
+          input: { idleTimeout: 7 },
+          by: { kind: "person", person: adminPrincipal.person },
+        },
+        ctx,
+      );
+      return made.thing;
+    }, context);
+
+    await server.host.root(
+      async (ctx) => {
+        const edit = withTicks(
+          await ctx.get(McpAdapterSettingsKind.contract, {
+            workspace: sessionWorkspace,
+            thing: overrideThing,
+          }),
+          "edit",
+        );
+        assert(edit !== undefined);
+        await edit.upsertServer(
+          {
+            name: "shared-api",
+            server: {
+              kind: "http",
+              url: "https://workspace-shared.example/mcp",
+              auth: false,
+            },
+          },
+          ctx,
+        );
+      },
+      context,
+      { principal: adminPrincipal },
+    );
+
+    // Worker reads BOTH layers (outermost Global -> nearest Workspace) from their owning things.
+    const [globalLayer, workspaceLayer] = await server.host.root(
+      async (ctx) => {
+        const service = await ctx.get(McpAdapterServerSecrets, { session });
+        return Promise.all([
+          service.read({ thing: seeded.thing }, ctx),
+          service.read({ thing: overrideThing }, ctx),
+        ]);
+      },
+      context,
+      { principal: { kind: "worker" as const, session } },
+    );
+
+    const merged = mergeSettingsLayers([globalLayer, workspaceLayer]);
+    assert(merged !== undefined);
+    const overlay = settingsToOverlay(merged.snapshot, merged.secrets, merged.unavailable);
+
+    // Nearest workspace wins for adapter options/limits.
+    expect(overlay.settings?.idleTimeout).toBe(7);
+    // Global server AND its vaulted bearer token stay inherited and active!
+    expect(overlay.servers?.["global-only"]).toMatchObject({
+      url: "https://global-only.example/mcp",
+      auth: "bearer",
+      bearerToken: "global-vault-secret",
+    });
+    // Closer workspace server overrides same-name Global server WITHOUT inheriting Global's secret!
+    expect(overlay.servers?.["shared-api"]).toMatchObject({
+      url: "https://workspace-shared.example/mcp",
+      auth: false,
+    });
+    expect(overlay.servers?.["shared-api"]?.bearerToken).toBeUndefined();
+
+    // Clean up override thing & global servers.
+    await server.host.root(
+      async (ctx) => {
+        const place = await ctx.get(Workspace, { workspace: sessionWorkspace });
+        const move = withTicks(place, "move");
+        assert(move !== undefined);
+        await move.removeThing({ thing: overrideThing }, ctx);
+      },
+      context,
+      { principal: adminPrincipal },
+    );
+    await removeAsAdmin("global-only", "shared-api");
+  });
+
+  it("tracks edit sequence so saving 15 then typing 10 back mid-flight preserves 10", () => {
+    // Clean external/policy update when the field has no local edits.
     expect(
-      reconcileLimitDraft({
-        currentText: " 15 ",
-        nextServerText: "15",
-        previousServerText: "10",
-        submittedText: "15",
-      }),
-    ).toBe("15");
-    expect(
-      reconcileLimitDraft({
-        currentText: "150",
-        nextServerText: "15",
-        previousServerText: "10",
-        submittedText: "15",
-      }),
-    ).toBe("150");
-    expect(
-      reconcileLimitDraft({
-        currentText: "10",
-        nextServerText: "20",
-        previousServerText: "10",
+      shouldSyncLimitFromServer({
+        editSeq: 0,
+        syncedSeq: 0,
+        submittedSeq: undefined,
         submittedText: undefined,
+        nextServerText: "20",
       }),
-    ).toBe("20");
+    ).toBe(true);
+
+    // Normal save (user typed " 15 " -> seq 1, saved "15" -> server echoes "15") syncs cleanly.
+    expect(
+      shouldSyncLimitFromServer({
+        editSeq: 1,
+        syncedSeq: 0,
+        submittedSeq: 1,
+        submittedText: "15",
+        nextServerText: "15",
+      }),
+    ).toBe(true);
+
+    // User typed "15" (seq 1), clicked Save, then typed "10" back mid-flight (seq 2):
+    // when server responds "15", MUST NOT clobber "10" back to "15"!
+    expect(
+      shouldSyncLimitFromServer({
+        editSeq: 2,
+        syncedSeq: 0,
+        submittedSeq: 1,
+        submittedText: "15",
+        nextServerText: "15",
+      }),
+    ).toBe(false);
+
+    // Unrelated external push ("20") while save for "15" (seq 1) is still in flight does not clobber.
+    expect(
+      shouldSyncLimitFromServer({
+        editSeq: 1,
+        syncedSeq: 0,
+        submittedSeq: 1,
+        submittedText: "15",
+        nextServerText: "20",
+      }),
+    ).toBe(false);
   });
 
   it("round-trips stdio command arguments and maintains full EN/DE message parity", () => {

@@ -59,12 +59,13 @@ import { messages } from "./messages.ts";
 import { McpAdapterOAuthService } from "./oauth-contract.ts";
 import { mcpAdapterPlugin } from "./plugin.ts";
 import {
-  type DecryptedServerSecrets,
   McpAdapterServerSecrets,
   type McpAdapterSettingsId,
   McpAdapterSettingsKind,
   type McpAdapterSettingsSnapshot,
+  mergeSettingsLayers,
   SETTINGS_READ,
+  type SettingsLayerRead,
   settingsToOverlay,
 } from "./settings-contract.ts";
 import { StatusWorker } from "./status-worker.ts";
@@ -195,7 +196,7 @@ interface Bridges {
     starter: NativeWatchable<MachineProcessStarter>;
     fetcher: NativeWatchable<MachineFetcher>;
   };
-  adapterSettings?: ActiveAdapterSettings | undefined;
+  adapterSettings?: readonly ActiveAdapterSettings[] | undefined;
   ownership: Ownership;
   sawHarness: boolean;
   changed?: () => void;
@@ -239,23 +240,23 @@ function readSettingsSnapshot(read: ReadableAdapterSettings): McpAdapterSettings
   };
 }
 
-async function readAdapterSecrets(
+async function readAdapterSettingsLayers(
   runtime: WorkerRuntime,
-  thing: McpAdapterSettingsId,
+  things: readonly McpAdapterSettingsId[],
   pass: Context,
-): Promise<{
-  readonly snapshot: McpAdapterSettingsSnapshot;
-  readonly secrets: Readonly<Record<string, DecryptedServerSecrets>>;
-  readonly unavailable: readonly string[];
-}> {
+): Promise<SettingsLayerRead[]> {
   const service = runtime.host.hold(McpAdapterServerSecrets, { session: runtime.session }, pass);
   try {
     const state = await until(service.state, (value) => value.kind !== "loading", pass);
     if (state.kind !== "live") {
       throw new Error("MCP server secrets service is unavailable.");
     }
-    const { snapshot, secrets, unavailable } = await service.read({ thing }, pass);
-    return { snapshot, secrets, unavailable };
+    const layers: SettingsLayerRead[] = [];
+    for (const thing of things) {
+      const { snapshot, secrets, unavailable } = await service.read({ thing }, pass);
+      layers.push({ snapshot, secrets, unavailable });
+    }
+    return layers;
   } finally {
     service.release();
   }
@@ -263,7 +264,7 @@ async function readAdapterSecrets(
 
 async function resolveOverlayForPass(
   runtime: WorkerRuntime,
-  activeSettings: ActiveAdapterSettings | undefined,
+  activeSettings: readonly ActiveAdapterSettings[] | undefined,
   pass: Context,
 ): Promise<{
   readonly overlay: DurableMcpSettingsOverlay | undefined;
@@ -271,7 +272,7 @@ async function resolveOverlayForPass(
   readonly blockedUnavailable: ReadonlySet<string>;
   readonly unavailableErrors: ReadonlyMap<string, string>;
 }> {
-  if (activeSettings === undefined) {
+  if (activeSettings === undefined || activeSettings.length === 0) {
     return {
       overlay: undefined,
       settingsServerNames: undefined,
@@ -279,19 +280,31 @@ async function resolveOverlayForPass(
       unavailableErrors: new Map(),
     };
   }
-  const atomic = await readAdapterSecrets(runtime, activeSettings.thing, pass);
-  const blockedUnavailable = new Set(atomic.unavailable);
+  const layers = await readAdapterSettingsLayers(
+    runtime,
+    activeSettings.map((entry) => entry.thing),
+    pass,
+  );
+  const merged = mergeSettingsLayers(layers);
+  if (merged === undefined) {
+    return {
+      overlay: undefined,
+      settingsServerNames: undefined,
+      blockedUnavailable: new Set(),
+      unavailableErrors: new Map(),
+    };
+  }
   const unavailableErrors = new Map<string, string>();
-  for (const name of blockedUnavailable) {
+  for (const name of merged.unavailable) {
     unavailableErrors.set(
       name,
       "Stored credentials in Pi Secrets are unavailable on this Pi. Re-enter credentials in Settings.",
     );
   }
   return {
-    overlay: settingsToOverlay(atomic.snapshot, atomic.secrets, blockedUnavailable),
-    settingsServerNames: new Set(Object.keys(atomic.snapshot.servers)),
-    blockedUnavailable,
+    overlay: settingsToOverlay(merged.snapshot, merged.secrets, merged.unavailable),
+    settingsServerNames: new Set(Object.keys(merged.snapshot.servers)),
+    blockedUnavailable: merged.unavailable,
     unavailableErrors,
   };
 }
@@ -490,21 +503,34 @@ export default defineFacet((host) => {
   });
   contribute(host, mcpAdapterPlugin.id("adapter-settings"), (part) => {
     thingHarness(part, McpAdapterSettingsKind, (held) => {
-      const thing = held.findLast(({ granted }) => granted.has("read"));
-      const read = thing && withTicks(thing.ref, "read");
-      if (thing === undefined || read === undefined) {
+      // `held` is ordered outermost (Global) -> nearest (workspace). Watch every readable
+      // layer so ancestor servers stay inherited when a nearer workspace overrides options.
+      const readable: Array<{
+        readonly thing: McpAdapterSettingsId;
+        readonly read: ReadableAdapterSettings;
+      }> = [];
+      for (const entry of held) {
+        if (!entry.granted.has("read")) {
+          continue;
+        }
+        const read = withTicks(entry.ref, "read");
+        if (read !== undefined) {
+          readable.push({ thing: entry.thing, read });
+        }
+      }
+      if (readable.length === 0) {
         bridges.adapterSettings = undefined;
         bridges.changed?.();
         return {};
       }
-      bridges.adapterSettings = {
-        thing: thing.thing,
+      bridges.adapterSettings = readable.map(({ thing, read }) => ({
+        thing,
         snapshot: readSettingsSnapshot(read),
-      };
+      }));
       bridges.changed?.();
       return {
         again: againWhen<unknown, unknown>(
-          SETTINGS_READ.map((key) => read[key]),
+          readable.flatMap(({ read }) => SETTINGS_READ.map((key) => read[key])),
           (value) => value,
         ),
       };
