@@ -569,19 +569,18 @@ export class StdioDiagnostics {
       .split(/\r?\n/)
       .map((line) => sanitizeTerminalText(line))
       .filter((line) => line.length > 0);
-    if (lines.length === 0) {
-      return error;
-    }
     const base = error instanceof Error ? error.message : String(error);
     const detail = lines.slice(-MAX_CAPTURED_STDERR_LINES).join(" — ");
     const combined = `${base} ${detail}`;
+    const port = this.callbackPort;
     const portHint =
-      this.callbackPort !== undefined && /EADDRINUSE|address already in use/i.test(combined)
-        ? `; OAuth callback port ${this.callbackPort} is already in use — finish or stop the other OAuth/mcp-remote process sharing port ${this.callbackPort}, or configure a distinct callback port`
+      port !== undefined &&
+      (/EADDRINUSE|address already in use/i.test(combined) ||
+        combined.toLowerCase().includes(`callback port ${port} is already in use`))
+        ? `OAuth callback port ${port} is already in use. Finish the other sign-in or free the port, then reconnect. Use a distinct callback port if the OAuth registration allows it.`
         : "";
-    return new Error(`${base} (${detail}${portHint})`, {
-      cause: error,
-    });
+    const diagnostics = [detail, portHint].filter(Boolean).join("; ");
+    return diagnostics.length > 0 ? new Error(`${base} (${diagnostics})`, { cause: error }) : error;
   }
 }
 

@@ -531,13 +531,17 @@ describe("Pi host parity reconcile (MCP-212)", () => {
       expect(beforeA.systemPromptOptions.sections.mcp_servers).toContain("proj-a");
       expect(beforeA.systemPromptOptions.sections.mcp_servers).not.toContain("proj-b");
 
+      const syncToolSurface = vi.spyOn(runtime, "syncToolSurface");
       const beforeB = await host.handlers.emitBeforeAgentStart({ cwd: projectB });
       await waitFor(() => host.api.getActiveTools().includes("mcp__proj_b__noop"));
       expect(host.api.getActiveTools()).not.toContain("mcp__proj_a__noop");
       expect(beforeB.systemPromptOptions.sections.mcp_servers).toContain("proj-b");
       expect(beforeB.systemPromptOptions.sections.mcp_servers).not.toContain("proj-a");
+      expect(syncToolSurface).toHaveBeenCalled();
+      syncToolSurface.mockClear();
       const beforeNested = await host.handlers.emitBeforeAgentStart({ cwd: nestedB });
       expect(runtime.state?.cwd).toBe(nestedB);
+      expect(syncToolSurface).not.toHaveBeenCalled();
       expect(host.api.getActiveTools()).toContain("mcp__proj_b__noop");
       expect(beforeNested.systemPromptOptions.sections.mcp_servers).toBe(
         beforeB.systemPromptOptions.sections.mcp_servers,

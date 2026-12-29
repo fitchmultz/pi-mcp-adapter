@@ -411,6 +411,8 @@ Dynamic browser OAuth uses a lazy OS-assigned port on the default loopback host 
 
 For pre-registered OAuth clients (`oauth.clientId`), the callback redirect URI must match the registered port. Native OAuth sign-ins can share a loopback host, port, and path because the adapter routes callbacks by `state`. The adapter queues `mcp-remote <url> <port>` startup handshakes that may need to sign in. A server with a usable stored access token for the default `mcp-remote` OAuth identity can connect without waiting.
 
+The queue covers the `mcp-remote` startup handshake only, so slow catalog discovery does not delay other handshakes. If a later request such as `tools/list` returns a 401 and needs a new browser sign-in, `mcp-remote` must bind the port again. A sign-in for a different OAuth identity can already hold that explicit port. Finish the other sign-in and reconnect, or use distinct ports in the `mcp-remote` commands if the OAuth registrations allow it.
+
 If another process holds the port, use `/mcp doctor` to check for shared ports. Finish or stop the process holding the port. If the OAuth client allows a different port, set `oauth.redirectUri` to a different localhost URI, such as `http://localhost:8788/callback`, or set `MCP_OAUTH_CALLBACK_PORT` if no redirect URI is configured. If loopback callbacks remain unreachable, use `auth-start` and paste the full redirect URL with `auth-complete` as described in [Remote/headless authentication](#remoteheadless-authentication).
 
 ### Browser doesn't open
