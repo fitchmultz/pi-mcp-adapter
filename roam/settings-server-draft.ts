@@ -29,6 +29,7 @@ export interface ServerDraft {
   readonly kind: "http" | "stdio";
   readonly url: string;
   readonly auth: AuthChoice;
+  readonly hasStoredBearerToken: boolean;
   readonly bearerToken: string;
   readonly clearBearerToken: boolean;
   readonly headers: readonly KeyValueDraft[];
@@ -55,6 +56,7 @@ export interface ServerDraft {
 export type ValidationErrorKey =
   | "invalidServerName"
   | "invalidServerUrl"
+  | "invalidBearerToken"
   | "invalidServerCommand"
   | "invalidServerArgs"
   | "invalidHeaderName"
@@ -113,6 +115,7 @@ function emptyDraft(): ServerDraft {
     kind: "http",
     url: "",
     auth: "auto",
+    hasStoredBearerToken: false,
     bearerToken: "",
     clearBearerToken: false,
     headers: [],
@@ -150,6 +153,7 @@ export function initialServerDraft(
           kind: "http" as const,
           url: existing.url,
           auth: initialAuthChoice(existing),
+          hasStoredBearerToken: existing.hasBearerToken,
           headers: recordToDrafts(existing.headers, nextId),
         }
       : {
@@ -231,6 +235,25 @@ function buildCommonOptions(draft: ServerDraft) {
   };
 }
 
+function buildBearerFields(draft: ServerDraft):
+  | {
+      readonly ok: true;
+      readonly fields: Pick<UpsertHttpServer, "bearerToken" | "clearBearerToken">;
+    }
+  | { readonly ok: false; readonly errorKey: ValidationErrorKey } {
+  if (draft.auth !== "bearer") {
+    return { ok: true, fields: {} };
+  }
+  const hasNewBearerToken = draft.bearerToken.trim() !== "";
+  if (hasNewBearerToken) {
+    return { ok: true, fields: { bearerToken: draft.bearerToken } };
+  }
+  if (!draft.hasStoredBearerToken || draft.clearBearerToken) {
+    return { ok: false, errorKey: "invalidBearerToken" };
+  }
+  return { ok: true, fields: {} };
+}
+
 function buildHttpUpsert(
   draft: ServerDraft,
 ):
@@ -254,19 +277,18 @@ function buildHttpUpsert(
   if (!secretHeaders.ok) {
     return { ok: false, errorKey: "invalidSecretEntry" };
   }
-  const auth = fromAuthChoice(draft.auth);
-  const includeBearerMutation = draft.auth === "bearer";
+  const bearer = buildBearerFields(draft);
+  if (!bearer.ok) {
+    return bearer;
+  }
   return {
     ok: true,
     server: {
       kind: "http",
       url,
-      auth,
+      auth: fromAuthChoice(draft.auth),
       ...(Object.keys(headers.values).length > 0 ? { headers: headers.values } : {}),
-      ...(includeBearerMutation && draft.bearerToken !== ""
-        ? { bearerToken: draft.bearerToken }
-        : {}),
-      ...(includeBearerMutation && draft.clearBearerToken ? { clearBearerToken: true } : {}),
+      ...bearer.fields,
       ...(Object.keys(secretHeaders.values).length > 0
         ? { secretHeaders: secretHeaders.values }
         : {}),

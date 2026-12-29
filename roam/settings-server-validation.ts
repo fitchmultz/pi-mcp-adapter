@@ -288,7 +288,7 @@ export function mergeHttpSecrets(
   let bearerToken = existing.bearerToken;
   if (server.clearBearerToken === true) {
     bearerToken = undefined;
-  } else if (server.bearerToken !== undefined && server.bearerToken !== "") {
+  } else if (server.bearerToken !== undefined && server.bearerToken.trim() !== "") {
     bearerToken = server.bearerToken;
   }
   const plainKeys = trimmedKeys(server.headers, true);
@@ -364,6 +364,12 @@ export function buildPublicServer(
 ): PublicMcpServer {
   const common = commonFieldsOf(server);
   if (server.kind === "http") {
+    if (server.auth === "bearer" && !metadata.hasBearerToken) {
+      throw invalid(
+        "args",
+        "Bearer authentication requires a bearer token. Enter a bearer token or choose another authentication mode.",
+      );
+    }
     const url = validateHttpUrl(server.url);
     const headers = sanitizeKeyValueMap(
       server.headers,

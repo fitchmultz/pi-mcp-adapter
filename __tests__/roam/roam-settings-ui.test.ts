@@ -64,7 +64,13 @@ describe("Roam native MCP adapter settings UI", () => {
       onError: (error) => errors.push(error),
     });
 
-    let pushServerState: ((idleTimeout: number | null, revision: number) => void) | undefined;
+    let pushServerState:
+      | ((next: {
+          readonly idleTimeout: number | null;
+          readonly requestTimeoutMs: number | null;
+          readonly revision: number;
+        }) => void)
+      | undefined;
     const page = chordFacet((app, self) => {
       app.serve(Components, {
         compose: (table, ctx) =>
@@ -112,10 +118,12 @@ describe("Roam native MCP adapter settings UI", () => {
         McpAdapterSettingsKind.contract,
         (_params, _principal, _admission, object) => {
           const idleTimeout = object.writable<number | null>(10);
+          const requestTimeoutMs = object.writable<number | null>(30000);
           const revision = object.writable<number>(1);
-          pushServerState = (nextIdle, nextRev) => {
-            idleTimeout.set(nextIdle);
-            revision.set(nextRev);
+          pushServerState = (next) => {
+            idleTimeout.set(next.idleTimeout);
+            requestTimeoutMs.set(next.requestTimeoutMs);
+            revision.set(next.revision);
           };
           return {
             name: constant("Fitch MCP Adapter"),
@@ -130,7 +138,7 @@ describe("Roam native MCP adapter settings UI", () => {
             autoAuth: () => constant(null),
             traceEnabled: () => constant(null),
             idleTimeout: () => object.derive([idleTimeout], ([value]) => value),
-            requestTimeoutMs: () => constant(null),
+            requestTimeoutMs: () => object.derive([requestTimeoutMs], ([value]) => value),
             servers: () => constant({}),
             secretsRevision: () => constant(""),
             revision: () => object.derive([revision], ([value]) => value),
@@ -250,13 +258,59 @@ describe("Roam native MCP adapter settings UI", () => {
         await Promise.resolve();
       });
       await act(async () => {
-        pushServerState?.(25, 2);
+        pushServerState?.({ idleTimeout: 25, requestTimeoutMs: 30000, revision: 2 });
       });
 
       // Incoming remote update "25" applies cleanly (NOT masked by a stale dirty marker!).
       await vi.waitFor(() => {
         expect(idleInput.value).toBe("25");
       });
+
+      // Second scenario: save ONLY idleTimeout (`25 -> 15`) while editing the OTHER limit (`requestTimeoutMs: 30000 -> 45000 -> 30000`).
+      // Because pending state is tracked per submitted field, reverting requestTimeoutMs clears its dirty marker cleanly!
+      const idleOnlySave = Promise.withResolvers<{ readonly revision: number }>();
+      configureMock.mockImplementationOnce(() => idleOnlySave.promise);
+
+      const requestInput = container.querySelector<HTMLInputElement>(
+        'input[data-mcp-setting="requestTimeoutMs"]',
+      );
+      assert(requestInput !== null);
+      expect(requestInput.value).toBe("30000");
+
+      await act(async () => {
+        typeIntoInput(idleInput, "15");
+      });
+      const saveLimitsButton = container.querySelector<HTMLButtonElement>("[data-mcp-save-limits]");
+      assert(saveLimitsButton !== null);
+      await act(async () => {
+        saveLimitsButton.click();
+      });
+      expect(configureMock).toHaveBeenCalledTimes(2);
+
+      // While idleTimeout save is in flight, edit requestTimeoutMs to "45000" and revert back to "30000".
+      await act(async () => {
+        typeIntoInput(requestInput, "45000");
+      });
+      expect(requestInput.value).toBe("45000");
+      await act(async () => {
+        typeIntoInput(requestInput, "30000");
+      });
+      expect(requestInput.value).toBe("30000");
+
+      // Resolve idleTimeout save and push remote update changing requestTimeoutMs to 60000.
+      await act(async () => {
+        idleOnlySave.resolve({ revision: 3 });
+        await Promise.resolve();
+      });
+      await act(async () => {
+        pushServerState?.({ idleTimeout: 15, requestTimeoutMs: 60000, revision: 3 });
+      });
+
+      // Unsubmitted requestTimeoutMs accepts the remote update "60000" (NOT frozen by idleTimeout's pending save!).
+      await vi.waitFor(() => {
+        expect(requestInput.value).toBe("60000");
+      });
+      expect(idleInput.value).toBe("15");
       expect(errors).toEqual([]);
     } finally {
       await act(async () => {

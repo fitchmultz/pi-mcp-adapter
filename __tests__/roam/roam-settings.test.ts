@@ -39,6 +39,7 @@ import {
   type McpAdapterSettingsPatch,
   mergeSettingsLayers,
   parseCommandArgs,
+  type PublicMcpServer,
   settingsToOverlay,
   type UpsertServerInput,
 } from "../../roam/settings-contract.ts";
@@ -1548,5 +1549,103 @@ describe("Roam native MCP adapter settings", () => {
     const de = translations.find((item) => item.locale === "de");
     assert(en !== undefined && de !== undefined);
     expect(Object.keys(de.messages).sort()).toEqual(Object.keys(en.messages).sort());
+  });
+
+  it("requires a new or retained bearer token for explicit bearer auth mode on client and server", async () => {
+    const newBearerDraft = {
+      ...initialServerDraft(undefined, undefined, () => 1),
+      name: "bearer-check",
+      kind: "http" as const,
+      url: "https://bearer.example.test/mcp",
+      auth: "bearer" as const,
+      bearerToken: "   ",
+    };
+    expect(buildServerUpsertInput(newBearerDraft, undefined)).toEqual({
+      ok: false,
+      errorKey: "invalidBearerToken",
+    });
+
+    const existingBearer: PublicMcpServer = {
+      kind: "http",
+      url: "https://bearer.example.test/mcp",
+      auth: "bearer",
+      hasBearerToken: true,
+      secretHeaderNames: [],
+      revision: 3,
+    };
+    const retainedDraft = initialServerDraft("bearer-check", existingBearer, () => 1);
+    expect(buildServerUpsertInput(retainedDraft, "bearer-check", 3)).toMatchObject({
+      ok: true,
+      input: {
+        name: "bearer-check",
+        previousName: "bearer-check",
+        expectedServerRevision: 3,
+        server: { kind: "http", auth: "bearer" },
+      },
+    });
+    expect(
+      buildServerUpsertInput({ ...retainedDraft, clearBearerToken: true }, "bearer-check", 3),
+    ).toEqual({
+      ok: false,
+      errorKey: "invalidBearerToken",
+    });
+
+    await expect(
+      upsertAsAdmin({
+        name: "bearer-no-token",
+        server: {
+          kind: "http",
+          url: "https://bearer.example.test/mcp",
+          auth: "bearer",
+        },
+      }),
+    ).rejects.toThrow(/Bearer authentication requires a bearer token/);
+
+    await upsertAsAdmin({
+      name: "bearer-with-token",
+      server: {
+        kind: "http",
+        url: "https://bearer.example.test/mcp",
+        auth: "bearer",
+        bearerToken: "initial-secret-token",
+      },
+    });
+    const created = (await readPublicState()).servers["bearer-with-token"];
+    assert(created?.kind === "http" && created.revision !== undefined);
+    expect(created.hasBearerToken).toBe(true);
+
+    // Clearing the stored token while keeping explicit bearer auth must fail and preserve the existing server.
+    await expect(
+      upsertAsAdmin({
+        name: "bearer-with-token",
+        previousName: "bearer-with-token",
+        expectedServerRevision: created.revision,
+        server: {
+          kind: "http",
+          url: "https://bearer.example.test/mcp",
+          auth: "bearer",
+          clearBearerToken: true,
+        },
+      }),
+    ).rejects.toThrow(/Bearer authentication requires a bearer token/);
+
+    // Retaining the existing bearer token on edit succeeds cleanly.
+    await upsertAsAdmin({
+      name: "bearer-with-token",
+      previousName: "bearer-with-token",
+      expectedServerRevision: created.revision,
+      server: {
+        kind: "http",
+        url: "https://bearer.example.test/mcp",
+        auth: "bearer",
+        description: "Retained token",
+      },
+    });
+    const updated = (await readPublicState()).servers["bearer-with-token"];
+    assert(updated?.kind === "http");
+    expect(updated.description).toBe("Retained token");
+    expect(updated.hasBearerToken).toBe(true);
+
+    await removeAsAdmin("bearer-with-token");
   });
 });

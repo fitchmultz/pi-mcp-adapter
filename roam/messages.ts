@@ -234,6 +234,7 @@ export const messages = mcpAdapterPlugin.messages({
       "Removes this Settings-configured server and deletes any credentials stored for it in Pi Secrets. Servers defined in mcp.json are unaffected.",
     invalidServerName: "Enter a valid server name.",
     invalidServerUrl: "Enter an http:// or https:// URL.",
+    invalidBearerToken: "Enter a bearer token or choose another authentication mode.",
     invalidServerCommand: "Enter a command to run.",
     invalidServerArgs: "Check quotes or trailing backslash in arguments.",
     invalidHeaderName: "Enter a name for every custom header.",
@@ -467,6 +468,8 @@ export const messages = mcpAdapterPlugin.messages({
       "Entfernt diesen in den Einstellungen konfigurierten Server und löscht alle zugehörigen Zugangsdaten in Pi Secrets. Server in mcp.json bleiben unberührt.",
     invalidServerName: "Gib einen gültigen Servernamen ein.",
     invalidServerUrl: "Gib eine http://- oder https://-URL ein.",
+    invalidBearerToken:
+      "Gib ein Bearer-Token ein oder wähle einen anderen Authentifizierungsmodus.",
     invalidServerCommand: "Gib einen auszuführenden Befehl ein.",
     invalidServerArgs:
       "Prüfe Anführungszeichen oder einen abschließenden Backslash in den Argumenten.",
