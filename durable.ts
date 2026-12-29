@@ -426,14 +426,14 @@ async function loadRemoteMachineLayer(
     readonly config: McpConfig;
     readonly beforeWorkerLocal: boolean;
   }) => void,
-): Promise<McpConfig | undefined> {
+): Promise<{ readonly filePath: string; readonly config: McpConfig } | undefined> {
   const { filePath, text } = await readFile("~/.config/pi/mcp.json");
   if (text === undefined) {
     return undefined;
   }
   const config = parseConfigTextStrict(text, filePath, {});
   mergeGlobalLayer({ filePath, config, beforeWorkerLocal: true });
-  return config;
+  return { filePath, config };
 }
 
 async function loadRemote(input: {
@@ -498,6 +498,7 @@ async function loadRemote(input: {
     provenance.set(name, resolve(cwd, entry.path));
   }
   const mergedRemoteGlobals = await applyRemoteGlobalLayers({
+    remoteMachine,
     rawLayers: rawRemoteGlobals,
     machineLayer,
     cwd,
@@ -505,6 +506,7 @@ async function loadRemote(input: {
     setMerged: (next) => {
       merged = next;
     },
+    provenance,
     remoteSources,
     readFile,
     mergeGlobalLayer,

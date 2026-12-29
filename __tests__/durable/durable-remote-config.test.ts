@@ -1316,4 +1316,59 @@ describe("remote durable configuration isolation and diagnostics", () => {
     expect(seen.get("atlas")?.args).toBeUndefined();
     expect(seen.get("atlas")?.protocolVersion).toBeUndefined();
   });
+
+  it("prefers a remote ~/.config/pi/mcp.json transport and provenance over worker fallback when no other remote global file defines it", async () => {
+    const { home, agentDir } = await createIsolatedHome();
+    const workerSshBridge = {
+      command: "ssh",
+      args: ["mitchs-workos-m5", "~/.local/bin/workos-mcp-bridge"],
+      protocolVersion: "legacy" as const,
+      lifecycle: "lazy" as const,
+    };
+    await mkdir(join(home, ".config", "mcp"), { recursive: true });
+    await writeFile(
+      join(home, ".config", "mcp", "mcp.json"),
+      JSON.stringify({ mcpServers: { atlas: workerSshBridge } }),
+    );
+    await writeWorkerConfig(agentDir, {
+      atlas: workerSshBridge,
+      workerOnly: { url: "https://worker-only.example/mcp", lifecycle: "lazy" },
+    });
+
+    const files = new Map<string, string>([
+      [
+        machinePath,
+        JSON.stringify({
+          mcpServers: {
+            atlas: { url: "https://machine-atlas.internal/mcp", timeout: 5 },
+          },
+        }),
+      ],
+    ]);
+
+    const seen = new Map<string, { definition: ServerEntry; source: string | undefined }>();
+    const env = makeRemoteEnv(files);
+    const adapter = createDurableMcpAdapter({
+      env,
+      metadataCache: false,
+      shouldManageServer: (name, definition, source) => {
+        seen.set(name, { definition, source });
+        return true;
+      },
+    });
+    activeAdapters.push(adapter);
+    await adapter.start(BACKGROUND_CONTEXT);
+
+    expect(seen.get("atlas")).toMatchObject({
+      source: machinePath,
+      definition: {
+        url: "https://machine-atlas.internal/mcp",
+        requestTimeoutMs: 5_000,
+      },
+    });
+    expect(seen.get("atlas")?.definition.command).toBeUndefined();
+    expect(seen.get("atlas")?.definition.args).toBeUndefined();
+    expect(seen.get("atlas")?.definition.protocolVersion).toBeUndefined();
+    expect(seen.get("workerOnly")?.definition.url).toBe("https://worker-only.example/mcp");
+  });
 });

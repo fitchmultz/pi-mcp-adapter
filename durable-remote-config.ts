@@ -80,7 +80,9 @@ export async function readRemoteGlobalLayers(input: {
 function replaceWorkerFallbackTransports(input: {
   readonly remoteTransportServers: ReadonlySet<string>;
   readonly remoteOnly: McpConfig;
+  readonly remoteProvenance: ReadonlyMap<string, string>;
   readonly merged: McpConfig;
+  readonly provenance: Map<string, string>;
   readonly remoteSources: Map<string, RemoteServerSourceLayer[]>;
 }): McpConfig {
   if (input.remoteTransportServers.size === 0) {
@@ -91,6 +93,10 @@ function replaceWorkerFallbackTransports(input: {
     const remoteEntry = input.remoteOnly.mcpServers[name];
     if (remoteEntry !== undefined) {
       mcpServers[name] = setGlobalServerDefinition(remoteEntry, true);
+    }
+    const remotePath = input.remoteProvenance.get(name);
+    if (remotePath !== undefined) {
+      input.provenance.set(name, remotePath);
     }
     const sources = input.remoteSources.get(name);
     if (sources !== undefined) {
@@ -107,12 +113,28 @@ function replaceWorkerFallbackTransports(input: {
   return { ...input.merged, mcpServers };
 }
 
+function recordRemoteLayerServers(
+  filePath: string,
+  servers: Readonly<Record<string, ServerEntry>>,
+  remoteProvenance: Map<string, string>,
+  remoteTransportServers: Set<string>,
+): void {
+  for (const [name, definition] of Object.entries(servers)) {
+    remoteProvenance.set(name, filePath);
+    if (hasConfiguredTransport(definition)) {
+      remoteTransportServers.add(name);
+    }
+  }
+}
+
 export async function applyRemoteGlobalLayers(input: {
+  readonly remoteMachine: boolean;
   readonly rawLayers: readonly RawRemoteGlobalLayer[];
-  readonly machineLayer: McpConfig | undefined;
+  readonly machineLayer: { readonly filePath: string; readonly config: McpConfig } | undefined;
   readonly cwd: string;
   readonly getMerged: () => McpConfig;
   readonly setMerged: (config: McpConfig) => void;
+  readonly provenance: Map<string, string>;
   readonly remoteSources: Map<string, RemoteServerSourceLayer[]>;
   readonly readFile: (path: string) => Promise<{ filePath: string; text: string | undefined }>;
   readonly mergeGlobalLayer: (layer: {
@@ -121,8 +143,17 @@ export async function applyRemoteGlobalLayers(input: {
     readonly beforeWorkerLocal: boolean;
   }) => void;
 }): Promise<McpConfig[]> {
-  let remoteOnly: McpConfig = input.machineLayer ?? { mcpServers: {} };
+  let remoteOnly: McpConfig = input.machineLayer?.config ?? { mcpServers: {} };
+  const remoteProvenance = new Map<string, string>();
   const remoteTransportServers = new Set<string>();
+  if (input.remoteMachine && input.machineLayer !== undefined) {
+    recordRemoteLayerServers(
+      input.machineLayer.filePath,
+      input.machineLayer.config.mcpServers,
+      remoteProvenance,
+      remoteTransportServers,
+    );
+  }
   const mergedConfigs: McpConfig[] = [];
   for (const raw of input.rawLayers) {
     const parsed = parseConfigTextStrict(
@@ -134,11 +165,12 @@ export async function applyRemoteGlobalLayers(input: {
       raw.spec.expandImports === true
         ? await expandRemoteImports(parsed, input.cwd, input.readFile)
         : parsed;
-    for (const [name, definition] of Object.entries(config.mcpServers)) {
-      if (hasConfiguredTransport(definition)) {
-        remoteTransportServers.add(name);
-      }
-    }
+    recordRemoteLayerServers(
+      raw.filePath,
+      config.mcpServers,
+      remoteProvenance,
+      remoteTransportServers,
+    );
     input.mergeGlobalLayer({ filePath: raw.filePath, config, beforeWorkerLocal: false });
     remoteOnly = mergeConfigs(remoteOnly, config);
     mergedConfigs.push(config);
@@ -147,7 +179,9 @@ export async function applyRemoteGlobalLayers(input: {
     replaceWorkerFallbackTransports({
       remoteTransportServers,
       remoteOnly,
+      remoteProvenance,
       merged: input.getMerged(),
+      provenance: input.provenance,
       remoteSources: input.remoteSources,
     }),
   );

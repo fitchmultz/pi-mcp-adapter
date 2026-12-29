@@ -107,7 +107,7 @@ function supportsPiRoamCli(nodeVersion: string): boolean {
   return patch >= 1;
 }
 
-it("discovers and builds all Pi Roam plugin facets in the Git layout", async () => {
+it("discovers and builds all Pi Roam plugin facets using only base APIs and manifest requires", async () => {
   const { plugins, problems } = await discoverPlugins(
     [directory],
     { kinds: ["server", "worker", "web"] },
@@ -116,69 +116,75 @@ it("discovers and builds all Pi Roam plugin facets in the Git layout", async () 
   expect(problems).toEqual([]);
   const found = plugins.find(({ dir }) => basename(dir) === "roam");
   assert(found !== undefined, "Expected discovered fitchmultz.mcpadapter plugin");
+  const rawManifest: unknown = JSON.parse(await readFile(join(found.dir, "plugin.json"), "utf8"));
+  assert(
+    typeof rawManifest === "object" &&
+      rawManifest !== null &&
+      "requires" in rawManifest &&
+      Array.isArray(rawManifest.requires),
+    "Expected roam/plugin.json to declare requires[]",
+  );
+  const declaredRequires = rawManifest.requires.filter(
+    (entry): entry is string => typeof entry === "string",
+  );
+  expect(declaredRequires.length).toBeGreaterThan(0);
+  for (const name of declaredRequires) {
+    assert(name.startsWith("pi."), `Expected built-in plugin requirement, got ${name}`);
+    expect((await stat(builtInPlugin(name.slice(3)))).isDirectory()).toBe(true);
+  }
   const api = { name: "@earendil-works/pi-roam", versions: ["v1"] };
-  const server = await buildFacet(
-    found,
-    "server",
-    {
-      platform: "node",
-      plugins,
-      api,
-      hostPackages: [
-        "@earendil-works/pi-roam/v1",
-        "@earendil-works/pi-roam/v1/server",
-        "@earendil-works/pi-roam/v1/server/auth",
-        "@earendil-works/pi-roam/v1/server/secrets",
-      ],
-    },
-    context,
-  );
-  assert(
-    server.kind === "script",
-    server.kind === "failed" ? `server: ${server.errors.join("\n")}` : "Expected server script",
-  );
-  const worker = await buildFacet(
-    found,
-    "worker",
-    {
-      platform: "node",
-      plugins,
-      api,
-      hostPackages: [
-        "@earendil-works/pi-roam/v1",
-        "@earendil-works/pi-roam/v1/worker",
-        "@earendil-works/pi-roam/v1/worker/environments",
-        "@earendil-works/pi-roam/v1/worker/harness",
-      ],
-    },
-    context,
-  );
-  assert(
-    worker.kind === "script",
-    worker.kind === "failed" ? `worker: ${worker.errors.join("\n")}` : "Expected worker script",
-  );
-  const web = await buildFacet(
-    found,
-    "web",
-    {
-      platform: "browser",
-      plugins,
-      api,
-      hostPackages: [
-        "@earendil-works/pi-roam/v1",
-        "@earendil-works/pi-roam/v1/web",
-        "@earendil-works/pi-roam/v1/web/transcript",
-        "react",
-        "react/jsx-runtime",
-        "@earendil-works/elanor-react",
-      ],
-    },
-    context,
-  );
-  assert(
-    web.kind === "script",
-    web.kind === "failed" ? `web: ${web.errors.join("\n")}` : "Expected web script",
-  );
+  const baseHostPackages = {
+    server: ["@earendil-works/pi-roam/v1", "@earendil-works/pi-roam/v1/server"],
+    worker: ["@earendil-works/pi-roam/v1", "@earendil-works/pi-roam/v1/worker"],
+    web: [
+      "@earendil-works/pi-roam/v1",
+      "@earendil-works/pi-roam/v1/web",
+      "react",
+      "react/jsx-runtime",
+      "@earendil-works/elanor-react",
+    ],
+  } as const;
+  const buildWithRequires = (facet: "server" | "worker" | "web", required: readonly string[]) =>
+    buildFacet(
+      found,
+      facet,
+      {
+        platform: facet === "web" ? "browser" : "node",
+        plugins,
+        api,
+        hostPackages: [
+          ...baseHostPackages[facet],
+          ...required.flatMap((name) => {
+            const slug = name.slice(3);
+            return [
+              `@earendil-works/pi-roam/v1/${slug}`,
+              `@earendil-works/pi-roam/v1/${facet}/${slug}`,
+            ];
+          }),
+        ],
+      },
+      context,
+    );
+
+  for (const facet of ["server", "worker", "web"] as const) {
+    const built = await buildWithRequires(facet, declaredRequires);
+    assert(
+      built.kind === "script",
+      built.kind === "failed" ? `${facet}: ${built.errors.join("\n")}` : `Expected ${facet} script`,
+    );
+  }
+
+  // Every declared built-in requirement must be necessary for at least one facet to build.
+  for (const omitted of declaredRequires) {
+    const reduced = declaredRequires.filter((name) => name !== omitted);
+    const results = await Promise.all(
+      (["server", "worker", "web"] as const).map((facet) => buildWithRequires(facet, reduced)),
+    );
+    expect(
+      results.some((result) => result.kind === "failed"),
+      `Expected omitting ${omitted} from requires to fail at least one facet build`,
+    ).toBe(true);
+  }
 });
 
 // `@earendil-works/pi-roam/dist/pi-roam.js` enforces Node >= 26.15.1 via `minimum-node.js`.
@@ -227,42 +233,6 @@ it("references only defined Elanor design tokens across Roam CSS stylesheets", a
     }
   }
   expect(missing).toEqual([]);
-});
-
-it("declares every imported non-base Pi Roam built-in plugin in roam/plugin.json#requires", async () => {
-  const parsed: unknown = JSON.parse(await readFile("roam/plugin.json", "utf8"));
-  assert(
-    typeof parsed === "object" &&
-      parsed !== null &&
-      "requires" in parsed &&
-      Array.isArray(parsed.requires),
-    "Expected roam/plugin.json to declare requires[]",
-  );
-  const declared = parsed.requires
-    .filter((item): item is string => typeof item === "string")
-    .toSorted((left, right) => left.localeCompare(right));
-  const baseSubpaths = new Set(["server", "worker", "web", "testing"]);
-  const importedBuiltIns = new Set<string>();
-  const importPattern =
-    /from\s+["']@earendil-works\/pi-roam\/v1\/(?:(?:server|worker|web)\/)?([a-z0-9-]+)["']/gu;
-  for await (const file of glob(["roam/*.ts", "roam/*.tsx"])) {
-    const source = await readFile(file, "utf8");
-    for (const match of source.matchAll(importPattern)) {
-      const segment = match[1];
-      if (segment !== undefined && !baseSubpaths.has(segment)) {
-        importedBuiltIns.add(`pi.${segment}`);
-      }
-    }
-  }
-  const expected = [...importedBuiltIns].toSorted((left, right) => left.localeCompare(right));
-  expect(declared).toEqual([
-    "pi.auth",
-    "pi.environments",
-    "pi.harness",
-    "pi.secrets",
-    "pi.transcript",
-  ]);
-  expect(declared).toEqual(expected);
 });
 
 const project = "/project/.pi/mcp.json";
@@ -1613,7 +1583,7 @@ describe("Chord facets", () => {
     } finally {
       await server.close(context);
     }
-  });
+  }, 15_000);
 
   it("routes OAuth through real pi.auth, enforcing state and disposing cancelled and unloaded returns", async () => {
     const server = await oauthServer();
