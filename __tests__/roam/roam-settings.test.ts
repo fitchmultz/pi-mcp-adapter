@@ -44,6 +44,8 @@ import {
 } from "../../roam/settings-contract.ts";
 import { buildServerUpsertInput, initialServerDraft } from "../../roam/settings-server-draft.ts";
 import {
+  advanceAckQueueOnSettle,
+  advanceAckQueueOnWatch,
   buildLimitsPatch,
   nextSyncedSeqOnEdit,
   nextSyncedSeqOnSettle,
@@ -1265,16 +1267,57 @@ describe("Roam native MCP adapter settings", () => {
       }),
     ).toBe(true);
 
-    // Effective baseline ("15" from acknowledgedText) keeps typing "10" back visibly dirty
-    // and builds `{ idleTimeout: 10 }` even before watch updates from "10" -> "15".
+    // Rapid 10 -> 15 -> 10 settle-before-watch race:
+    // Save #1 ("15") settles before watch updates from "10", then Save #2 ("10") also settles
+    // before watch delivers "15". Delayed watch "15" is ignored and "10" catches up cleanly!
+    const afterSave15 = advanceAckQueueOnSettle({
+      queue: [],
+      canonicalText: "15",
+      value: 15,
+      latestServerText: "10",
+    });
+    expect(afterSave15).toEqual([{ text: "15", value: 15 }]);
+
+    const afterSave10 = advanceAckQueueOnSettle({
+      queue: afterSave15,
+      canonicalText: "10",
+      value: 10,
+      latestServerText: "10",
+    });
+    expect(afterSave10).toEqual([
+      { text: "15", value: 15 },
+      { text: "10", value: 10 },
+    ]);
+    expect(afterSave10.at(-1)).toEqual({ text: "10", value: 10 });
+
+    const onDelayed15 = advanceAckQueueOnWatch({
+      queue: afterSave10,
+      nextServerText: "15",
+    });
+    expect(onDelayed15).toEqual({
+      queue: [{ text: "10", value: 10 }],
+      ignoreWatch: true,
+    });
+
+    const onFinal10 = advanceAckQueueOnWatch({
+      queue: onDelayed15.queue,
+      nextServerText: "10",
+    });
+    expect(onFinal10).toEqual({
+      queue: [],
+      ignoreWatch: false,
+    });
+
+    // External value jumping past our queue clears stale acknowledgements and reconciles.
     expect(
-      buildLimitsPatch({
-        idleValue: 10,
-        requestValue: 30000,
-        currentIdle: 15,
-        currentRequest: 30000,
+      advanceAckQueueOnWatch({
+        queue: afterSave10,
+        nextServerText: "25",
       }),
-    ).toEqual({ idleTimeout: 10 });
+    ).toEqual({
+      queue: [],
+      ignoreWatch: false,
+    });
   });
 
   it("preserves per-server timeouts and validates RFC 7230 header names in editor drafts", () => {
