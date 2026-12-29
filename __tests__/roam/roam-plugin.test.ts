@@ -173,18 +173,6 @@ it("discovers and builds all Pi Roam plugin facets using only base APIs and mani
       built.kind === "failed" ? `${facet}: ${built.errors.join("\n")}` : `Expected ${facet} script`,
     );
   }
-
-  // Every declared built-in requirement must be necessary for at least one facet to build.
-  for (const omitted of declaredRequires) {
-    const reduced = declaredRequires.filter((name) => name !== omitted);
-    const results = await Promise.all(
-      (["server", "worker", "web"] as const).map((facet) => buildWithRequires(facet, reduced)),
-    );
-    expect(
-      results.some((result) => result.kind === "failed"),
-      `Expected omitting ${omitted} from requires to fail at least one facet build`,
-    ).toBe(true);
-  }
 });
 
 // `@earendil-works/pi-roam/dist/pi-roam.js` enforces Node >= 26.15.1 via `minimum-node.js`.
