@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -185,7 +185,7 @@ describe("R16 panels, setup, dialog, approval, inspection, and doctor hardening"
     }
   });
 
-  it("R16-03: SetupPanel ignores screen-switching back while busy, guards post-await continuations, and openMcpSetup awaits active writes", async () => {
+  it("R16-03: SetupPanel ignores back while busy and suppresses continuations after close", async () => {
     const discovery = createDiscovery({
       imports: [{ kind: "cursor", path: "/tmp/cursor.json", serverCount: 1 }],
     });
@@ -263,8 +263,9 @@ describe("R16 panels, setup, dialog, approval, inspection, and doctor hardening"
     openDeferred.reject(new Error("boom after close"));
     await flushMicrotasks();
     expect(pathRender).not.toHaveBeenCalled();
+  });
 
-    // Verify openMcpSetup in commands.ts waits for in-flight mutating write before resolving done({ configChanged })
+  it("R16-03: openMcpSetup reports a synchronous scaffold write on immediate quit", async () => {
     const home = makeTempDir("pi-mcp-r1603-home-");
     const project = makeTempDir("pi-mcp-r1603-proj-");
     vi.stubEnv("HOME", home);
@@ -280,14 +281,12 @@ describe("R16 panels, setup, dialog, approval, inspection, and doctor hardening"
       await vi.waitFor(() => {
         expect(host.component()).toBeDefined();
       });
-      const comp = host.component();
-      assert.ok(comp);
       // Trigger "Scaffold project `.mcp.json`" (index 1 when no imports) and immediately quit
-      comp.handleInput?.("\x1b[B");
-      comp.handleInput?.("\r");
-      comp.handleInput?.("\x03");
-      const flowResult = await setupPromise;
-      expect(flowResult).toEqual({ configChanged: true });
+      host.input("\x1b[B");
+      host.input("\r");
+      expect(existsSync(join(project, ".mcp.json"))).toBe(true);
+      host.input("\x03");
+      await expect(setupPromise).resolves.toEqual({ configChanged: true });
     } finally {
       await host.dispose();
     }

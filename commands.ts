@@ -62,9 +62,8 @@ function buildSetupCallbacks(input: {
   ctx: ExtensionContext;
   configOverridePath: string | undefined;
   onConfigChanged: () => void;
-  trackWrite: <T>(write: () => Promise<T>) => Promise<T>;
 }): SetupPanelCallbacks {
-  const { pi, ctx, configOverridePath, onConfigChanged, trackWrite } = input;
+  const { pi, ctx, configOverridePath, onConfigChanged } = input;
   const discoveryOptions = nativePiConfigOptions(pi);
   const getRepoPrompt = () =>
     getMcpDiscoverySummary(configOverridePath, ctx.cwd, discoveryOptions).repoPrompt;
@@ -91,46 +90,42 @@ function buildSetupCallbacks(input: {
     },
     previewKnownServer: (preset: KnownServerPreset) =>
       previewSharedServerEntry(getProjectConfigPath(ctx.cwd), preset.id, preset.entry),
-    adoptImports: (imports: ImportKind[]) =>
-      trackWrite(async () => {
-        const result = ensureCompatibilityImports(imports, configOverridePath, ctx.cwd);
-        if (result.added.length > 0) {
-          onConfigChanged();
-        }
-        return result;
-      }),
-    scaffoldProjectConfig: () =>
-      trackWrite(async () => {
-        const path = writeStarterProjectConfig(ctx.cwd);
+    adoptImports: async (imports: ImportKind[]) => {
+      const result = ensureCompatibilityImports(imports, configOverridePath, ctx.cwd);
+      if (result.added.length > 0) {
         onConfigChanged();
-        return { path };
-      }),
-    addRepoPrompt: () =>
-      trackWrite(async () => {
-        const repoPrompt = getRepoPrompt();
-        if (
-          !repoPrompt.entry ||
-          repoPrompt.targetPath === undefined ||
-          repoPrompt.targetPath.length === 0 ||
-          repoPrompt.serverName === undefined ||
-          repoPrompt.serverName.length === 0
-        ) {
-          throw new Error("RepoPrompt is not available to add from this setup screen.");
-        }
-        const path = writeSharedServerEntry(
-          repoPrompt.targetPath,
-          repoPrompt.serverName,
-          repoPrompt.entry,
-        );
-        onConfigChanged();
-        return { path, serverName: repoPrompt.serverName };
-      }),
-    addKnownServer: (preset: KnownServerPreset) =>
-      trackWrite(async () => {
-        const path = writeSharedServerEntry(getProjectConfigPath(ctx.cwd), preset.id, preset.entry);
-        onConfigChanged();
-        return { path, serverName: preset.name };
-      }),
+      }
+      return result;
+    },
+    scaffoldProjectConfig: async () => {
+      const path = writeStarterProjectConfig(ctx.cwd);
+      onConfigChanged();
+      return { path };
+    },
+    addRepoPrompt: async () => {
+      const repoPrompt = getRepoPrompt();
+      if (
+        !repoPrompt.entry ||
+        repoPrompt.targetPath === undefined ||
+        repoPrompt.targetPath.length === 0 ||
+        repoPrompt.serverName === undefined ||
+        repoPrompt.serverName.length === 0
+      ) {
+        throw new Error("RepoPrompt is not available to add from this setup screen.");
+      }
+      const path = writeSharedServerEntry(
+        repoPrompt.targetPath,
+        repoPrompt.serverName,
+        repoPrompt.entry,
+      );
+      onConfigChanged();
+      return { path, serverName: repoPrompt.serverName };
+    },
+    addKnownServer: async (preset: KnownServerPreset) => {
+      const path = writeSharedServerEntry(getProjectConfigPath(ctx.cwd), preset.id, preset.entry);
+      onConfigChanged();
+      return { path, serverName: preset.name };
+    },
     openPath: async (targetPath: string) => {
       await openPath(pi, targetPath);
     },
@@ -178,14 +173,6 @@ export async function openMcpSetup(input: {
   const configErrors = state.configErrors ?? snapshot.errors;
   const onboardingState = loadOnboardingState();
   let configChanged = false;
-  const pendingWrites = new Set<Promise<unknown>>();
-  const trackWrite = <T>(write: () => Promise<T>): Promise<T> => {
-    const pending = write();
-    pendingWrites.add(pending);
-    return pending.finally(() => {
-      pendingWrites.delete(pending);
-    });
-  };
 
   const callbacks = buildSetupCallbacks({
     pi,
@@ -194,7 +181,6 @@ export async function openMcpSetup(input: {
     onConfigChanged: () => {
       configChanged = true;
     },
-    trackWrite,
   });
 
   const { createMcpSetupPanel } = await import("./mcp-setup-panel.ts");
@@ -202,16 +188,8 @@ export async function openMcpSetup(input: {
     return { configChanged: false };
   }
   return ctx.ui.custom<PanelFlowResult>(
-    (tui, theme, keybindings, done) => {
-      let finished = false;
-      const finish = (): void => {
-        if (finished) {
-          return;
-        }
-        finished = true;
-        done({ configChanged });
-      };
-      return createMcpSetupPanel({
+    (tui, theme, keybindings, done) =>
+      createMcpSetupPanel({
         discovery,
         callbacks,
         options: {
@@ -221,25 +199,8 @@ export async function openMcpSetup(input: {
           configErrors,
         },
         tui,
-        done: () => {
-          if (pendingWrites.size === 0) {
-            finish();
-            return;
-          }
-          (async () => {
-            try {
-              while (pendingWrites.size > 0) {
-                await Promise.allSettled(pendingWrites);
-              }
-            } finally {
-              finish();
-            }
-          })().catch((error: unknown) => {
-            logger.error("MCP setup completion failed", undefined, { error });
-          });
-        },
-      });
-    },
+        done: () => done({ configChanged }),
+      }),
     { overlay: true, overlayOptions: { anchor: "center", width: 92 } },
   );
 }

@@ -605,10 +605,18 @@ describe("skills, cache, and startup hardening", () => {
     expect(existsSync(join(live, "beta"))).toBe(false);
   });
 
-  it("R18-16: either ordering of a case-insensitive file/directory collision refuses only that skill", async () => {
+  it.each([1, 2_000])("R18-16: rejects file/directory collisions at depth %i", async (depth) => {
+    const parent = "d/".repeat(depth - 1);
+    // The SDK sorts resource URIs, so use casing to exercise both orders.
     const files: ReadonlyArray<readonly [string, Record<string, string>]> = [
-      ["file-first", { References: "file", "references/guide.md": "nested" }],
-      ["dir-first", { "references/guide.md": "nested", References: "file" }],
+      [
+        "file-first",
+        { [`${parent}References`]: "file", [`${parent}references/guide.md`]: "nested" },
+      ],
+      [
+        "dir-first",
+        { [`${parent}References/guide.md`]: "nested", [`${parent}references`]: "file" },
+      ],
       ["main-is-file", { "skill.md/nested": "nested" }],
       ["good", { "refs/one.md": "one", "refs/two.md": "two" }],
     ];
