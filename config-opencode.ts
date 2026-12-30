@@ -6,21 +6,7 @@ import {
   setOwnRecordValue,
 } from "./config-validation.ts";
 import type { ServerEntry } from "./config-types.ts";
-
-function toSafeStringRecord(value: unknown): Record<string, string> | undefined {
-  if (!isConfigObject(value)) {
-    return undefined;
-  }
-  const result: Record<string, string> = {};
-  let hasEntry = false;
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === "string") {
-      setOwnRecordValue(result, key, entry);
-      hasEntry = true;
-    }
-  }
-  return hasEntry ? result : undefined;
-}
+import { toStringRecord } from "./utils.ts";
 
 function safeOpenCodeBase(
   base: Record<string, unknown>,
@@ -101,7 +87,7 @@ function openCodeRedirectUri(oauth: Record<string, unknown>): string | undefined
 }
 
 function mapRemoteEntry(raw: Record<string, unknown>, url: string): ServerEntry {
-  const headers = toSafeStringRecord(raw.headers);
+  const headers = toStringRecord(raw.headers);
   const mapped: ServerEntry = { url, ...(headers ? { headers } : {}) };
   if (raw.oauth === false) {
     mapped.oauth = false;
@@ -133,7 +119,7 @@ export function mapOpenCodeEntry(raw: unknown): ServerEntry | undefined {
   if (command === undefined) {
     return undefined;
   }
-  const env = toSafeStringRecord(raw.environment);
+  const env = toStringRecord(raw.environment);
   return {
     command,
     args: raw.command.slice(1),

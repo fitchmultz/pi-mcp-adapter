@@ -249,6 +249,18 @@ describe("synchronous storage locking", () => {
         expect(chmod).toHaveBeenCalledExactlyOnceWith(path, 0o600);
         expect(statSync(path).ino).toBe(inode);
         expect(statSync(path).mode & 0o777).toBe(0o600);
+
+        const restrictivePath = join(root, "restrictive-umask.sqlite");
+        const previousUmask = process.umask(0o222);
+        chmod.mockClear();
+        try {
+          withStorageLock(restrictivePath, () =>
+            expect(statSync(restrictivePath).mode & 0o777).toBe(0o600),
+          );
+          expect(chmod).toHaveBeenCalledExactlyOnceWith(restrictivePath, 0o600);
+        } finally {
+          process.umask(previousUmask);
+        }
       } finally {
         open.mockRestore();
         chmod.mockRestore();

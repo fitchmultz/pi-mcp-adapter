@@ -19,7 +19,6 @@ function ensurePrivateLockFile(lockPath: string): void {
       closeSync(
         openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600),
       );
-      return;
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
         throw error;
