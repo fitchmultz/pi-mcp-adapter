@@ -92,7 +92,7 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
     sessionConfig: input.sessionConfig,
     runtimeCwd: current.runtimeCwd,
     cwdChanged: input.cwdChanged,
-    directToolsFrozen: current.directToolsFrozen,
+    directToolsFrozen: current.directToolsFrozen && resolvedAgentDir === state.agentDir,
     previous: {
       config: current.config,
       configPath: current.configPath,
