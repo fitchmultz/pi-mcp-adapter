@@ -41,7 +41,7 @@ For most MCP servers, you only need the URL:
 }
 ```
 
-OAuth is automatically enabled for HTTP servers. The SDK will:
+OAuth is automatically enabled for HTTP servers when `auth` and custom `headers` are unset (unless disabled with `auth: false` or `oauth: false`), or whenever `auth: "oauth"` is set explicitly. The SDK will:
 
 - Auto-detect if the server requires OAuth
 - Discover OAuth endpoints from the server
@@ -84,7 +84,8 @@ You can optionally provide a pre-registered client:
 - `oauth.redirectUri` - Exact browser callback URI to advertise and bind, such as `http://localhost:3118/callback` (optional)
 - `oauth.clientName` - Client display name used for dynamic registration (optional, defaults to `Pi Coding Agent`)
 - `oauth.clientUri` - Client homepage URI used for dynamic registration (defaults to `https://github.com/fitchmultz/pi-mcp-adapter`)
-- `oauth.clientMetadataUrl` - Custom HTTPS Client ID Metadata Document URL, or `false` to opt out for new registrations. Supports `${VAR}` and `$env:VAR` interpolation. URLs require a non-root path and must not contain userinfo, fragments or dot segments.
+- `oauth.clientMetadataUrl` - Custom HTTPS Client ID Metadata Document URL, or `false` to opt out for new registrations. Supports `${VAR}`, `$env:VAR`, and `{env:VAR}` interpolation. URLs require a non-root path and must not contain userinfo, fragments or dot segments.
+- `oauth.clientRegistration` - Browser client registration policy: `"auto"` (default: prefer CIMD when advertised, else DCR), `"dcr"` (disable automatic CIMD and use DCR), or `"cimd"` (require Client ID Metadata Document support and fail without falling back to DCR).
 - `oauth.skipIssuerMetadataValidation` - Skip only the SDK's metadata issuer-echo check for a known incompatible authorization server (default: `false`). This weakens metadata validation; prefer correcting the provider's metadata.
 
 Dynamic clients normally omit `oauth.redirectUri`; the adapter starts the callback server lazily on the default loopback host (`localhost`) and asks the OS for an available local port when auth begins. Use `oauth.redirectUri` when the provider requires a pre-registered callback, such as Slack MCP's Claude-compatible `http://localhost:3118/callback`. The URI must use `http://` with `localhost`, `127.0.0.1`, or `[::1]`, include an explicit port, and its host/path become the bound callback endpoint.
@@ -330,7 +331,7 @@ Persistent reads, updates, and logout use async SQLite locks under `<OS home>/.f
 
 Scoped credential reads and status inspection use shared locks, so concurrent readers can proceed together. Updates and logout use exclusive locks through the complete read, modification, chunk write, and cleanup. Shared readers and exclusive writers exclude each other, so another process cannot remove chunks while they are being read.
 
-Contended credential locks wait up to 2.5 seconds via Node SQLite's `busy_timeout` before failing closed with "OAuth credential storage is busy in another process. Retry after its operation finishes."
+Contended credential locks wait up to 2.5 seconds using non-blocking async polling with exponential backoff and jitter on the SQLite lock before failing closed with "OAuth credential storage is busy in another process. Retry after its operation finishes."
 
 Active connections cache valid tokens in memory and proactively refresh tokens within 60 seconds of expiry when a refresh token is stored. Concurrent refreshes for the same server and URL coalesce in-process and serialize across processes through a dedicated SQLite lock database (`refresh-<digest>.sqlite`) under `<OS home>/.fitch-mcp-adapter/locks/`. Before calling the token endpoint, each waiter re-reads stored tokens and adopts any fresh token written by another request or process without replaying a stale refresh token. Same-issuer refresh responses that omit `refresh_token` or `scope` preserve the previously stored values, and `invalid_grant` token invalidation clears storage only if it still holds the failing token snapshot. Lock databases contain no credentials and remain on disk. Do not remove or replace them while an adapter process may use them. See the [Node SQLite and filesystem requirements](docs/reference.md#requirements).
 

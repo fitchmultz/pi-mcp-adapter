@@ -277,11 +277,20 @@ describe("manager operation inventory", { timeout: 30_000 }, () => {
         source.slice(operation + entry.operation.length),
       entries,
     );
-    for (const result of [copied, missing, duplicate, misplaced, replacement]) {
+    const expectedReplacementDiagnostic =
+      entry.scope.type === "ExportNamedDeclaration" && entry.scope.source !== undefined
+        ? "Exception scope is missing or ambiguous"
+        : `Authorized operation changed for ${entry.id} forward.ts ${entry.rule}`;
+    const cases: readonly (readonly [typeof copied, string])[] = [
+      [copied, "lint directive is not authorized for this operation"],
+      [missing, `unused exception site ${entry.id} ${entry.rule}`],
+      [duplicate, "lint directive is not authorized for this operation"],
+      [misplaced, "lint directive is not authorized for this operation"],
+      [replacement, expectedReplacementDiagnostic],
+    ];
+    for (const [result, expectedDiagnostic] of cases) {
       expect(result.status, result.stderr).toBe(1);
-      expect(result.stderr).toMatch(
-        /not authorized|unused exception site|operation changed|scope is missing/u,
-      );
+      expect(result.stderr).toContain(expectedDiagnostic);
     }
     const unused = checkSource(
       "forward.ts",
@@ -864,38 +873,53 @@ describe("operation-bound exceptions", () => {
   );
 
   it.each([
-    ["another file", "copied.ts", forward],
-    ["another function", "forward.ts", forward.replace("function forward", "function unrelated")],
+    ["another file", "copied.ts", forward, "lint directive is not authorized for this operation"],
+    [
+      "another function",
+      "forward.ts",
+      forward.replace("function forward", "function unrelated"),
+      "Exception scope is missing or ambiguous",
+    ],
     [
       "another operation with the same directive count",
       "forward.ts",
       forward.replace("throw error;", "throw 42;"),
+      "Authorized operation changed for QX-009 forward.ts typescript/only-throw-error",
     ],
     [
       "another rule",
       "forward.ts",
       forward.replace("typescript/only-throw-error", "eslint/no-console"),
+      "lint directive is not authorized for this operation",
     ],
-    ["another decision", "forward.ts", forward.replace("QX-009:", "QX-099:")],
+    [
+      "another decision",
+      "forward.ts",
+      forward.replace("QX-009:", "QX-099:"),
+      "lint directive is not authorized for this operation",
+    ],
     [
       "a range disable",
       "forward.ts",
       forward.replace("oxlint-disable-next-line", "oxlint-disable"),
+      "lint directive is not authorized for this operation",
     ],
     [
       "a blank line before the operation",
       "forward.ts",
       forward.replace("throw error;", "\nthrow error;"),
+      "lint directive is not authorized for this operation",
     ],
     [
       "a duplicate operation",
       "forward.ts",
       forward.replace("throw error;", `throw error;\n${directive}\nthrow error;`),
+      "lint directive is not authorized for this operation",
     ],
-  ])("rejects %s", (_name, file, source) => {
+  ])("rejects %s", (_name, file, source, expectedDiagnostic) => {
     const result = checkSource(file, source, [site]);
     expect(result.status).toBe(1);
-    expect(result.stderr).toMatch(/not authorized|scope is missing|operation changed/u);
+    expect(result.stderr).toContain(expectedDiagnostic);
   });
 
   it.each(functionCases)("rejects copied, replaced and duplicate $name operations", (entry) => {
@@ -975,7 +999,9 @@ describe("operation-bound exceptions", () => {
     expect(copied.status, copied.stderr).toBe(1);
     expect(copied.stderr).toContain("lint directive is not authorized");
     expect(replaced.status, replaced.stderr).toBe(1);
-    expect(replaced.stderr).toMatch(/Authorized operation changed|scope is missing/u);
+    expect(replaced.stderr).toContain(
+      `Authorized operation changed for ${entry.authorized.id} forward.ts ${entry.authorized.rule}`,
+    );
     expect(duplicate.status, duplicate.stderr).toBe(1);
     expect(duplicate.stderr).toContain("lint directive is not authorized");
     expect(stale.status, stale.stderr).toBe(1);

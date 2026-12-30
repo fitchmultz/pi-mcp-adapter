@@ -48,11 +48,16 @@ export function extractContent(data: Record<string, unknown>): Visualization | u
   return parsedChart.success ? { type: "chart", chart: parsedChart.data } : undefined;
 }
 
+function parseCommaLabels(raw: string): string[] {
+  const labels = raw.split(",").map((label) => label.trim());
+  while (labels.length > 0 && labels.at(-1) === "") {
+    labels.pop();
+  }
+  return labels;
+}
+
 export function parseChartSpecInput(args: Record<string, unknown>): ChartSpec {
-  const labels =
-    typeof args.labels === "string"
-      ? args.labels.split(",").map((label) => label.trim())
-      : args.labels;
+  const labels = typeof args.labels === "string" ? parseCommaLabels(args.labels) : args.labels;
   const datasets: unknown =
     typeof args.datasets === "string"
       ? JSON.parse(args.datasets.length === 0 ? "[]" : args.datasets)

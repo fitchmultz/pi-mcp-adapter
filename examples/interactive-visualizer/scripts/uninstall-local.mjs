@@ -22,8 +22,10 @@ async function uninstall() {
       console.log(`No MCP config found at ${lockedPath}`);
       return;
     }
-    const entry = config.servers?.[serverName];
-    const hasEntry = Boolean(entry);
+    const servers = config.servers;
+    const hasEntry =
+      servers !== undefined && servers !== null && Object.hasOwn(servers, serverName);
+    const entry = hasEntry ? servers[serverName] : undefined;
     if (!hasEntry) {
       console.log(`${serverName} is not installed in ${lockedPath}`);
     } else if (!isInstalledExample(entry)) {

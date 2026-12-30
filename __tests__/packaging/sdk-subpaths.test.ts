@@ -9,7 +9,7 @@ import {
   getMcpDiscoverySummary,
   getServerProvenance,
   loadMcpConfig,
-} from "../../public-runtime.ts";
+} from "../../dist/public-runtime.js";
 
 describe("SDK subpath packaging guarantees", () => {
   const tempRoots: string[] = [];
@@ -62,18 +62,21 @@ describe("SDK subpath packaging guarantees", () => {
     ).toBe(false);
   });
 
-  it("keeps OAuth and oversized structured results intact on first use after a dist swap", () => {
-    const root = mkdtempSync(join(tmpdir(), "pi-mcp-upgrade-"));
-    tempRoots.push(root);
-    symlinkSync(resolve("node_modules"), join(root, "node_modules"), "junction");
-    const dist = join(root, "dist");
-    mkdirSync(dist);
-    // Load unbundled owners at the URLs a running gateway already has cached.
-    for (const name of ["mcp-oauth-runtime", "mcp-script-output"]) {
-      const source = pathToFileURL(resolve(`${name}.ts`)).href;
-      writeFileSync(join(dist, `${name}.js`), `export * from ${JSON.stringify(source)};`);
-    }
-    const probe = `
+  it(
+    "keeps OAuth and oversized structured results intact on first use after a dist swap",
+    { timeout: 20_000 },
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "pi-mcp-upgrade-"));
+      tempRoots.push(root);
+      symlinkSync(resolve("node_modules"), join(root, "node_modules"), "junction");
+      const dist = join(root, "dist");
+      mkdirSync(dist);
+      // Load unbundled owners at the URLs a running gateway already has cached.
+      for (const name of ["mcp-oauth-runtime", "mcp-script-output"]) {
+        const source = pathToFileURL(resolve(`${name}.ts`)).href;
+        writeFileSync(join(dist, `${name}.js`), `export * from ${JSON.stringify(source)};`);
+      }
+      const probe = `
       import assert from "node:assert/strict";
       import { cpSync, rmSync } from "node:fs";
       import { resolve } from "node:path";
@@ -111,21 +114,25 @@ describe("SDK subpath packaging guarantees", () => {
         await state.owner.stop("complete");
       }
     `;
-    const result = spawnSync(process.execPath, ["--input-type=module", "-e", probe], {
-      env: { ...process.env, HOME: root, PI_CODING_AGENT_DIR: root },
-      encoding: "utf8",
-    });
-    expect(result.status, result.stderr).toBe(0);
-  });
+      const result = spawnSync(process.execPath, ["--input-type=module", "-e", probe], {
+        env: { ...process.env, HOME: root, PI_CODING_AGENT_DIR: root },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
 
-  it("imports built @fitchmultz/pi-mcp-adapter/runtime in a cold Node process without optional host peers", () => {
-    const distRuntimeUrl = pathToFileURL(resolve("dist/public-runtime.js")).href;
-    const distHandlerUrl = pathToFileURL(resolve("dist/elicitation-handler.js")).href;
-    const root = mkdtempSync(join(tmpdir(), "pi-mcp-sdk-standalone-runtime-"));
-    const fixture = resolve("__tests__/runtime/fixtures/elicitation-server.mjs");
-    const message = `e\u0301\t${"界".repeat(128)}`;
-    tempRoots.push(root);
-    const loaderScript = `
+  it(
+    "imports built @fitchmultz/pi-mcp-adapter/runtime in a cold Node process without optional host peers",
+    { timeout: 20_000 },
+    () => {
+      const distRuntimeUrl = pathToFileURL(resolve("dist/public-runtime.js")).href;
+      const distHandlerUrl = pathToFileURL(resolve("dist/elicitation-handler.js")).href;
+      const root = mkdtempSync(join(tmpdir(), "pi-mcp-sdk-standalone-runtime-"));
+      const fixture = resolve("__tests__/runtime/fixtures/elicitation-server.mjs");
+      const message = `e\u0301\t${"界".repeat(128)}`;
+      tempRoots.push(root);
+      const loaderScript = `
       import { registerHooks } from "node:module";
       const forbidden = [
         "@modelcontextprotocol/client",
@@ -212,34 +219,35 @@ describe("SDK subpath packaging guarantees", () => {
         fallbackOptionalPeers: loaded.slice(coldLoaded.length).filter(isOptionalPeer),
       }));
     `;
-    const result = spawnSync(process.execPath, ["--input-type=module", "-e", loaderScript], {
-      env: { ...process.env, COLUMNS: "132", LINES: "18" },
-      encoding: "utf8",
-    });
-    expect(result.status, result.stderr).toBe(0);
-    const parsed = z
-      .object({
-        exports: z.array(z.string()),
-        titles: z.array(z.string()),
-        directTitles: z.array(z.string()),
-        directResult: z.object({
-          action: z.string(),
-          content: z.record(z.string(), z.unknown()).optional(),
-        }),
-        coldOptionalPeers: z.array(z.string()),
-        fallbackOptionalPeers: z.array(z.string()),
-      })
-      .parse(JSON.parse(result.stdout));
-    expect(parsed.exports).toContain("McpServerManager");
-    expect(parsed.exports).toContain("createOAuthRuntime");
-    const consentTitle = parsed.titles.find((title) => title.includes("界"));
-    expect(consentTitle).toBe(`MCP Input Request\nServer: real\n\n${message}`);
-    const directConsentTitle = parsed.directTitles.find((title) => title.includes("界"));
-    expect(directConsentTitle).toBe(`MCP Input Request\nServer: standalone\n\n${message}`);
-    expect(parsed.directResult).toEqual({ action: "accept", content: {} });
-    expect(parsed.coldOptionalPeers).toEqual([]);
-    expect(parsed.fallbackOptionalPeers).toEqual([]);
-  });
+      const result = spawnSync(process.execPath, ["--input-type=module", "-e", loaderScript], {
+        env: { ...process.env, COLUMNS: "132", LINES: "18" },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const parsed = z
+        .object({
+          exports: z.array(z.string()),
+          titles: z.array(z.string()),
+          directTitles: z.array(z.string()),
+          directResult: z.object({
+            action: z.string(),
+            content: z.record(z.string(), z.unknown()).optional(),
+          }),
+          coldOptionalPeers: z.array(z.string()),
+          fallbackOptionalPeers: z.array(z.string()),
+        })
+        .parse(JSON.parse(result.stdout));
+      expect(parsed.exports).toContain("McpServerManager");
+      expect(parsed.exports).toContain("createOAuthRuntime");
+      const consentTitle = parsed.titles.find((title) => title.includes("界"));
+      expect(consentTitle).toBe(`MCP Input Request\nServer: real\n\n${message}`);
+      const directConsentTitle = parsed.directTitles.find((title) => title.includes("界"));
+      expect(directConsentTitle).toBe(`MCP Input Request\nServer: standalone\n\n${message}`);
+      expect(parsed.directResult).toEqual({ action: "accept", content: {} });
+      expect(parsed.coldOptionalPeers).toEqual([]);
+      expect(parsed.fallbackOptionalPeers).toEqual([]);
+    },
+  );
 
   it("imports built @fitchmultz/pi-mcp-adapter/durable in a cold Node process without optional host peers", () => {
     const distDurableUrl = pathToFileURL(resolve("dist/durable.js")).href;

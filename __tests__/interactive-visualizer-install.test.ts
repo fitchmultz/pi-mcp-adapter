@@ -232,7 +232,11 @@ describe("standalone interactive visualizer installation", () => {
   it.each([
     { command: process.execPath, args: ["/another/server.js"] },
     { command: process.execPath, args: ["--flag", server] },
-  ])("leaves a foreign entry untouched: $command $args", (entry) => {
+    null,
+    false,
+    "",
+    0,
+  ])("leaves a foreign entry untouched: %j", (entry) => {
     const f = fixture("agent");
     const path = join(f.cwd, "agent", "fitch-mcp-adapter", "mcp.json");
     writeConfig(path, { ...initial, mcpServers: { ...initial.mcpServers, [serverName]: entry } });

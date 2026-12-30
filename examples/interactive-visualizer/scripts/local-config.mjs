@@ -9,7 +9,17 @@ import {
   parseTree,
   printParseErrorCode,
 } from "jsonc-parser";
-import { chmodSync, lstatSync, mkdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -73,6 +83,27 @@ export function configFileExists(targetPath = getConfigPath()) {
   }
 }
 
+/** @param {string} lockPath */
+function ensurePrivateLockFile(lockPath) {
+  let stats = statSync(lockPath, { throwIfNoEntry: false });
+  if (stats === undefined) {
+    // Closing a descriptor on an existing inode can release this process's SQLite locks.
+    try {
+      closeSync(
+        openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600),
+      );
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+        throw error;
+      }
+    }
+    stats = statSync(lockPath);
+  }
+  if (process.platform === "win32" || (stats.mode & 0o777) !== 0o600) {
+    chmodSync(lockPath, 0o600);
+  }
+}
+
 /**
  * The example is independently runnable, so it uses native SQLite rather than importing
  * the adapter. Its sidecar matches the adapter's persistent config-writer lock.
@@ -82,10 +113,10 @@ export async function mutateConfig(operation) {
   const targetPath = getConfigPath();
   mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
   const lockPath = `${targetPath}.lock.sqlite`;
+  ensurePrivateLockFile(lockPath);
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
   const database = new DatabaseSync(lockPath);
   try {
-    chmodSync(lockPath, 0o600);
     database.exec("BEGIN EXCLUSIVE");
     await operation(targetPath);
   } finally {
