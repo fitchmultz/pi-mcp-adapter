@@ -1,7 +1,12 @@
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { causeChainContains } from "./credential-store-errors.ts";
+import {
+  causeChainContains,
+  InvalidOAuthCredentialRecordError,
+  OAuthCredentialStoreError,
+} from "./credential-store-errors.ts";
 import type { AuthSecretStore } from "./keyring-store.ts";
+import { terminateChildProcess } from "./utils.ts";
 
 const KEYRING_RECOVERY_DISABLED_ENV = "PI_MCP_ADAPTER_DISABLE_KEYRING_RECOVERY";
 const KEYRING_RECOVERY_KEYCTL_ENV = "PI_MCP_ADAPTER_KEYRING_RECOVERY_KEYCTL";
@@ -19,7 +24,12 @@ export function shouldAttemptLinuxKeyringRecovery(error: unknown): boolean {
   }
   const enabled =
     process.platform === "linux" || process.env[TEST_LINUX_KEYRING_RECOVERY_ENV] === "1";
-  return enabled && causeChainContains(error, /key\s*(?:has been\s*)?revoked|keyrevoked/i);
+  const cause: unknown = error instanceof OAuthCredentialStoreError ? error.cause : error;
+  return (
+    enabled &&
+    !(cause instanceof InvalidOAuthCredentialRecordError) &&
+    causeChainContains(cause, /key\s*(?:has been\s*)?revoked|keyrevoked/i)
+  );
 }
 
 function configuredCommand(name: string, fallback: string): string {
@@ -27,14 +37,19 @@ function configuredCommand(name: string, fallback: string): string {
   return value !== undefined && value !== "" ? value : fallback;
 }
 
-function formatExecRecoveryError(error: Error & { code?: unknown; killed?: boolean }): Error {
+function formatExecRecoveryError(error: Error & { code?: unknown; signal?: unknown }): Error {
+  if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+    return new Error("Linux keyring recovery helper output exceeded 1 MiB", { cause: error });
+  }
+  if (typeof error.signal === "string") {
+    return new Error(`Linux keyring recovery helper was terminated by ${error.signal}`, {
+      cause: error,
+    });
+  }
   if (typeof error.code === "number") {
     return new Error(`Linux keyring recovery helper failed with exit code ${error.code}`, {
       cause: error,
     });
-  }
-  if (error.killed === true) {
-    return new Error(`Linux keyring recovery helper timed out: ${error.message}`, { cause: error });
   }
   return new Error(`Linux keyring recovery helper could not start: ${error.message}`, {
     cause: error,
@@ -44,23 +59,39 @@ function formatExecRecoveryError(error: Error & { code?: unknown; killed?: boole
 function execRecoveryHelper(command: string, args: string[], input: string): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     try {
+      let timedOut = false;
       const child = execFile(
         command,
         args,
         {
-          encoding: "utf8",
+          encoding: "buffer",
+          killSignal: "SIGKILL",
           maxBuffer: 1024 * 1024,
-          timeout: KEYRING_RECOVERY_TIMEOUT_MS,
           windowsHide: true,
         },
         (error, stdout) => {
-          if (error) {
+          clearTimeout(timer);
+          if (timedOut) {
+            reject(
+              new Error("Linux keyring recovery helper timed out", { cause: error ?? undefined }),
+            );
+          } else if (error) {
             reject(formatExecRecoveryError(error));
-            return;
+          } else {
+            try {
+              resolve(new TextDecoder("utf-8", { fatal: true }).decode(stdout));
+            } catch (cause) {
+              reject(new Error("Linux keyring recovery helper returned invalid UTF-8", { cause }));
+            }
           }
-          resolve(stdout);
         },
       );
+      const timer = setTimeout(() => {
+        timedOut = true;
+        terminateChildProcess(child);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, KEYRING_RECOVERY_TIMEOUT_MS);
       child.stdin?.on("error", () => {
         // Ignore EPIPE when the helper exits before consuming stdin.
       });
@@ -112,14 +143,20 @@ function readRecoveryResponse(
   }
   if (!response.ok) {
     const error = "error" in response ? response.error : undefined;
-    const hasMessage = Boolean(error);
-    throw new Error(hasMessage ? String(error) : "Linux keyring recovery helper failed");
+    throw new Error(
+      typeof error === "string" && error.trim() !== ""
+        ? error
+        : "Linux keyring recovery helper failed",
+    );
   }
   return operation === "read" ? readRecoveredPassword(response) : undefined;
 }
 
 function readRecoveredPassword(response: object): string | undefined {
-  if (!("found" in response) || response.found !== true) {
+  if (!("found" in response) || typeof response.found !== "boolean") {
+    throw new Error("Linux keyring recovery helper returned an invalid read response");
+  }
+  if (!response.found) {
     return undefined;
   }
   if (!("value" in response) || typeof response.value !== "string") {

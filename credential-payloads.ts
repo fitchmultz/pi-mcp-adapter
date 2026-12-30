@@ -6,7 +6,6 @@ import {
 } from "./credential-store-errors.ts";
 import type { AuthSecretStore } from "./keyring-store.ts";
 
-const AUTH_SECRET_CHUNK_SIZE = 1800;
 const AUTH_SECRET_MAX_CHUNKS = 1024;
 const AUTH_STALE_MAX_TOTAL_CHUNKS = 4096;
 const AUTH_CHUNK_MANIFEST_KEY = "__piMcpAdapterOAuthChunked";
@@ -24,6 +23,11 @@ interface AuthEntryChunkManifest extends AuthEntryChunkRef {
 interface CredentialPayload {
   payload: string;
   source: string;
+}
+
+export function authSecretChunkSize(platform = process.platform): number {
+  // Windows Credential Manager limits records to 2,560 bytes of UTF-16.
+  return platform === "win32" ? 1200 : 1800;
 }
 
 export function getAuthEntryAccount(identity: AuthIdentity): string {
@@ -186,8 +190,24 @@ async function removeChunkPayloads(
   account: string,
   ref: AuthEntryChunkRef,
 ): Promise<void> {
+  const errors: unknown[] = [];
   for (let index = 0; index < ref.chunkCount; index++) {
-    await store.remove(getChunkAccount(account, ref, index));
+    try {
+      await store.remove(getChunkAccount(account, ref, index));
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) {
+    const [error] = errors;
+    throw error instanceof Error
+      ? error
+      : new Error("Failed to remove OAuth credential chunk", { cause: error });
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "Failed to remove OAuth credential chunks", {
+      cause: errors[0],
+    });
   }
 }
 
@@ -214,11 +234,11 @@ function isLowSurrogate(codeUnit: number): boolean {
   return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
 }
 
-function splitPayloadChunks(payload: string, maxSize = AUTH_SECRET_CHUNK_SIZE): string[] {
+function splitPayloadChunks(payload: string, maxChunkSize: number): string[] {
   const chunks: string[] = [];
   let offset = 0;
   while (offset < payload.length) {
-    let end = Math.min(offset + maxSize, payload.length);
+    let end = Math.min(offset + maxChunkSize, payload.length);
     if (
       end < payload.length &&
       end > offset + 1 &&
@@ -233,8 +253,7 @@ function splitPayloadChunks(payload: string, maxSize = AUTH_SECRET_CHUNK_SIZE): 
   return chunks;
 }
 
-function createChunkRef(payload: string): AuthEntryChunkRef {
-  const chunkCount = splitPayloadChunks(payload, AUTH_SECRET_CHUNK_SIZE).length;
+function createChunkRef(payload: string, chunkCount: number): AuthEntryChunkRef {
   if (chunkCount > AUTH_SECRET_MAX_CHUNKS) {
     throw new Error(
       `OAuth credential payload exceeds maximum supported chunk count (${AUTH_SECRET_MAX_CHUNKS})`,
@@ -330,15 +349,11 @@ async function readPreviousAuthState(
 async function writeChunkedPayload(
   store: AuthSecretStore,
   account: string,
-  payload: string,
+  chunks: readonly string[],
   ref: AuthEntryChunkRef,
 ): Promise<void> {
-  const chunks = splitPayloadChunks(payload, AUTH_SECRET_CHUNK_SIZE);
-  for (let index = 0; index < chunks.length; index++) {
-    const chunk = chunks[index];
-    if (chunk !== undefined) {
-      await store.write(getChunkAccount(account, ref, index), chunk);
-    }
+  for (const [index, chunk] of chunks.entries()) {
+    await store.write(getChunkAccount(account, ref, index), chunk);
   }
 }
 
@@ -381,11 +396,10 @@ async function commitAuthPayload(
   store: AuthSecretStore,
   account: string,
   payload: string,
-  chunked: boolean,
   currentRef: AuthEntryChunkRef | undefined,
   previousManifest: AuthEntryChunkManifest | undefined,
 ): Promise<void> {
-  if (!chunked || currentRef === undefined) {
+  if (currentRef === undefined) {
     // Compact: multiline secrets corrupt gnome-keyring plaintext (GKeyFile) collections.
     await store.write(account, payload);
     return;
@@ -400,8 +414,9 @@ async function cleanupStaleAfterCommit(
   account: string,
   staleAccount: string,
   refs: readonly AuthEntryChunkRef[],
+  hadStaleRecord: boolean,
 ): Promise<void> {
-  if (refs.length === 0 || !(await cleanupChunkRefs(store, account, refs))) {
+  if (refs.length === 0 ? !hadStaleRecord : !(await cleanupChunkRefs(store, account, refs))) {
     return;
   }
   try {
@@ -417,6 +432,7 @@ export async function writeSecureAuthEntryToStore(
   account: string,
   entry: AuthEntry,
 ): Promise<void> {
+  const maxChunkSize = authSecretChunkSize();
   const payload = JSON.stringify(entry);
   if (store.singleRecord === true) {
     try {
@@ -440,9 +456,9 @@ export async function writeSecureAuthEntryToStore(
   try {
     const previous = await readPreviousAuthState(store, serverName, account, staleAccount);
     previousStaleRaw = previous.staleRaw;
-    const payloadRef = createChunkRef(payload);
-    const chunked = payload.length > AUTH_SECRET_CHUNK_SIZE;
-    const currentRef = chunked ? payloadRef : undefined;
+    const chunks =
+      payload.length > maxChunkSize ? splitPayloadChunks(payload, maxChunkSize) : undefined;
+    const currentRef = chunks === undefined ? undefined : createChunkRef(payload, chunks.length);
     currentChunkRef = currentRef;
     const pendingStale = await drainStaleRefsToBudget(
       store,
@@ -452,11 +468,11 @@ export async function writeSecureAuthEntryToStore(
       collectStaleChunkRefs(previous.manifest, previous.stale, currentRef),
     );
 
-    if (chunked && currentRef !== undefined) {
+    if (chunks !== undefined && currentRef !== undefined) {
       // A matching manifest may still have missing chunks after interrupted cleanup/removal.
       // Rewrite them, but only roll back chunks that did not already belong to the committed set.
       wroteChunks = previous.manifest?.chunkDigest !== currentRef.chunkDigest;
-      await writeChunkedPayload(store, account, payload, currentRef);
+      await writeChunkedPayload(store, account, chunks, currentRef);
     }
     staleRecordChanged = await writeStaleBookkeeping(
       store,
@@ -464,9 +480,15 @@ export async function writeSecureAuthEntryToStore(
       pendingStale,
       previousStaleRaw,
     );
-    await commitAuthPayload(store, account, payload, chunked, currentRef, previous.manifest);
+    await commitAuthPayload(store, account, payload, currentRef, previous.manifest);
     committed = true;
-    await cleanupStaleAfterCommit(store, account, staleAccount, pendingStale);
+    await cleanupStaleAfterCommit(
+      store,
+      account,
+      staleAccount,
+      pendingStale,
+      previousStaleRaw !== undefined,
+    );
   } catch (error) {
     if (!committed && wroteChunks) {
       await tryRemoveChunkPayloads(store, account, currentChunkRef);
@@ -557,7 +579,7 @@ export async function removeAuthEntryFromStore(
       }
     }
     for (const staleChunk of staleChunks) {
-      if (manifest && sameChunkRef(staleChunk, manifest)) {
+      if (manifest && staleChunk.chunkDigest === manifest.chunkDigest) {
         continue;
       }
       await removeChunkPayloads(store, account, staleChunk);

@@ -7,11 +7,12 @@ import {
   randomBytes,
   randomUUID,
 } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { AndroidKeystoreRecordError } from "./credential-store-errors.ts";
 import type { AuthSecretStore } from "./keyring-store.ts";
+import { terminateChildProcess } from "./utils.ts";
 
 const CHALLENGE_BYTES = 32;
 const IV_BYTES = 12;
@@ -46,19 +47,31 @@ function location(service: string, account: string): RecordLocation {
 
 function keystore(command: string, args: string[], input?: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
+    let timedOut = false;
     const child = execFile(
       command,
       args,
-      { encoding: "buffer", timeout: KEYSTORE_TIMEOUT_MS },
+      { encoding: "buffer", killSignal: "SIGKILL" },
       (error, stdout) => {
+        clearTimeout(timer);
         // Termux:API can return an error on stdout with exit status zero.
-        if (error || ((args[0] === "generate" || args[0] === "delete") && stdout.length !== 0)) {
+        if (
+          timedOut ||
+          error ||
+          ((args[0] === "generate" || args[0] === "delete") && stdout.length !== 0)
+        ) {
           reject(new AndroidKeystoreError());
         } else {
           resolve(stdout);
         }
       },
     );
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminateChildProcess(child);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }, KEYSTORE_TIMEOUT_MS);
     child.stdin?.on("error", () => {
       reject(new AndroidKeystoreError());
     });
@@ -134,38 +147,88 @@ async function unseal(command: string, record: RecordLocation): Promise<string |
     }
     throw new AndroidKeystoreRecordError();
   });
-  const decipher = createDecipheriv(
-    "aes-256-gcm",
-    key,
-    data.subarray(CHALLENGE_BYTES, TAG_OFFSET),
-    { authTagLength: TAG_BYTES },
-  );
-  decipher.setAuthTag(data.subarray(TAG_OFFSET, DATA_OFFSET));
-  const plaintext = decipher.update(data.subarray(DATA_OFFSET));
   try {
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      key,
+      data.subarray(CHALLENGE_BYTES, TAG_OFFSET),
+      { authTagLength: TAG_BYTES },
+    );
+    decipher.setAuthTag(data.subarray(TAG_OFFSET, DATA_OFFSET));
+    const plaintext = decipher.update(data.subarray(DATA_OFFSET));
     return Buffer.concat([plaintext, decipher.final()]).toString();
   } catch {
     throw new AndroidKeystoreRecordError();
+  } finally {
+    key.fill(0);
+  }
+}
+
+async function ensureRecordDirectory(directory: string, onlyIfOwned = false): Promise<void> {
+  await mkdir(directory, { mode: 0o700, recursive: true });
+  const stats = await lstat(directory);
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new AndroidKeystoreError();
+  }
+  if ((!onlyIfOwned || stats.uid === process.getuid?.()) && (stats.mode & 0o7777) !== 0o700) {
+    await chmod(directory, 0o700);
+  }
+}
+
+async function syncRecordDirectory(directory: string): Promise<void> {
+  try {
+    const handle = await open(directory, "r");
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (!(
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "EINVAL" || error.code === "ENOTSUP" || error.code === "EOPNOTSUPP")
+    )) {
+      throw error;
+    }
   }
 }
 
 async function seal(command: string, record: RecordLocation, payload: string): Promise<void> {
+  const directory = dirname(record.path);
+  await ensureRecordDirectory(dirname(directory), true);
+  await ensureRecordDirectory(directory);
   await ensureKey(command, record);
   const challenge = randomBytes(CHALLENGE_BYTES);
   const iv = randomBytes(IV_BYTES);
   const key = await deriveKey(command, record, challenge);
-  const cipher = createCipheriv("aes-256-gcm", key, iv, { authTagLength: TAG_BYTES });
-  const ciphertext = Buffer.concat([cipher.update(payload, "utf8"), cipher.final()]);
-  const data = Buffer.concat([challenge, iv, cipher.getAuthTag(), ciphertext]);
-  const directory = dirname(record.path);
-  await mkdir(directory, { mode: 0o700, recursive: true });
-  await chmod(directory, 0o700);
-  const temporary = `${record.path}.${randomUUID()}`;
+  let data: Buffer;
   try {
-    await writeFile(temporary, data, { flag: "wx", mode: 0o600 });
-    await rename(temporary, record.path);
+    const cipher = createCipheriv("aes-256-gcm", key, iv, { authTagLength: TAG_BYTES });
+    const ciphertext = Buffer.concat([cipher.update(payload, "utf8"), cipher.final()]);
+    data = Buffer.concat([challenge, iv, cipher.getAuthTag(), ciphertext]);
   } finally {
-    await rm(temporary, { force: true });
+    key.fill(0);
+  }
+  const temporary = `${record.path}.${randomUUID()}`;
+  const handle = await open(temporary, "wx", 0o600);
+  let renamed = false;
+  try {
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(temporary, record.path);
+    renamed = true;
+    await syncRecordDirectory(directory);
+  } finally {
+    if (!renamed) {
+      await rm(temporary, { force: true }).catch(() => {
+        // Preserve the primary record write failure.
+      });
+    }
   }
 }
 
@@ -188,8 +251,8 @@ export function androidKeystoreStore(service: string, command: string): AuthSecr
     },
     async remove(account) {
       const { path, alias } = location(service, account);
-      await rm(path, { force: true }).catch(storageFailure);
       await keystore(command, ["delete", alias]).catch(storageFailure);
+      await rm(path, { force: true }).catch(storageFailure);
     },
   };
 }

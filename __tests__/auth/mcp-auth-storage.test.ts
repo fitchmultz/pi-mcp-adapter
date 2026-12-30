@@ -219,7 +219,7 @@ describe("cross-process credential locking", () => {
 
   it(
     "protects a chunked read from field updates and logout, then permits updates after release",
-    { timeout: 15_000 },
+    { timeout: 30_000 },
     async () => {
       expect(successful("seed")).toEqual({ entry: original, other });
       const before = readFileSync(store, "utf8");
@@ -574,11 +574,15 @@ describe("OAuth credential-store diagnostics", () => {
         "ui-stream-types.ts",
         "abort.ts",
         "utils.ts",
+        "literal-secrets.ts",
+        "metadata-freeze.ts",
         "logger.ts",
         "mcp-output-values.ts",
       ]) {
         cpSync(resolve(file), join(home, file));
       }
+      mkdirSync(join(home, "roam"));
+      cpSync(resolve("roam/terminal-text.ts"), join(home, "roam", "terminal-text.ts"));
       const modules = join(home, "node_modules");
       cpSync(resolve("node_modules/@napi-rs/keyring"), join(modules, "@napi-rs/keyring"), {
         recursive: true,

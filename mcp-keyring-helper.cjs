@@ -65,20 +65,60 @@ function getNativeBindingSuffixes(platform, arch) {
 /** @returns {Promise<string>} */
 function readStdin() {
   return new Promise((resolve, reject) => {
-    let input = "";
-    process.stdin.setEncoding("utf8");
-    process.stdin.on(
-      "data",
-      /** @param {string} chunk */ (chunk) => {
-        input += chunk;
-        if (input.length > 1024 * 1024) {
-          reject(new Error("request too large"));
-          process.stdin.destroy();
+    const stdin = process.stdin;
+    /** @type {Buffer[]} */
+    const chunks = [];
+    let byteLength = 0;
+    let settled = false;
+
+    function cleanup() {
+      settled = true;
+      stdin.off("data", onData);
+      stdin.off("error", onError);
+      stdin.off("end", onEnd);
+    }
+
+    /** @param {Buffer} chunk */
+    function onData(chunk) {
+      if (settled) {
+        return;
+      }
+      byteLength += chunk.byteLength;
+      if (byteLength > 1024 * 1024) {
+        onError(new Error("request too large"));
+        stdin.destroy();
+      } else {
+        chunks.push(chunk);
+      }
+    }
+
+    /** @param {Error} error */
+    function onError(error) {
+      if (!settled) {
+        cleanup();
+        chunks.length = 0;
+        reject(error);
+      }
+    }
+
+    function onEnd() {
+      if (!settled) {
+        cleanup();
+        try {
+          resolve(
+            new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, byteLength)),
+          );
+        } catch (error) {
+          reject(error);
+        } finally {
+          chunks.length = 0;
         }
-      },
-    );
-    process.stdin.on("error", reject);
-    process.stdin.on("end", () => resolve(input));
+      }
+    }
+
+    stdin.on("error", onError);
+    stdin.on("end", onEnd);
+    stdin.on("data", onData);
   });
 }
 
