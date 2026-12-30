@@ -7,179 +7,57 @@ import {
   getOwnRecordValue,
   isConfigObject,
 } from "./config-validation.ts";
-import type { DurableContext } from "./durable-types.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { nativeTimeoutProtocol } from "./roam/native-config.ts";
-import { combineAbortSignals } from "./runtime-owner.ts";
 import { isCommandSecret } from "./utils.ts";
 
-// The standalone adapter cannot load Chord or Pi telemetry at runtime.
-export interface DurableChordContextKey<T = unknown> {
-  readonly token: symbol;
-  readonly _type?: T;
+const BARE_SERVER_KEYS = new Set(["url", "command", "args", "description"]);
+const NON_EMPTY_OBJECT_KEYS = new Set(["headers", "env", "toolExposure"]);
+const NON_EMPTY_ARRAY_KEYS = new Set(["includeTools", "excludeTools"]);
+const NON_EMPTY_STRING_KEYS = new Set(["socket", "cwd", "bearerToken", "bearerTokenEnv"]);
+const TRUE_ONLY_FLAG_KEYS = new Set(["disabled", "debug", "retryOnTransportFailure"]);
+
+function isInterpolatedUrl(url: unknown): boolean {
+  return (
+    typeof url === "string" &&
+    (url.includes("${") ||
+      url.includes("$env:") ||
+      url.includes("{env:") ||
+      url.trim().startsWith("!"))
+  );
 }
 
-interface DurableChordMetricCounter {
-  add: (...args: readonly unknown[]) => void;
-}
-
-interface DurableChordMetricHistogram {
-  record: (...args: readonly unknown[]) => void;
-}
-
-interface DurableChordTelemetry {
-  readonly metrics: {
-    readonly counter: (...args: readonly unknown[]) => DurableChordMetricCounter;
-    readonly upDownCounter: (...args: readonly unknown[]) => DurableChordMetricCounter;
-    readonly histogram: (...args: readonly unknown[]) => DurableChordMetricHistogram;
-  };
-  readonly propagation: {
-    readonly inject: (...args: readonly unknown[]) => void;
-    readonly extract: (...args: readonly unknown[]) => DurableChordTelemetry;
-  };
-  readonly startSpan: <T>(
-    options: unknown,
-    callback: (span: DurableChordTelemetry) => T | Promise<T>,
-  ) => Promise<T>;
-  readonly addLink: (...args: readonly unknown[]) => void;
-  readonly addEvent: (...args: readonly unknown[]) => void;
-  readonly setAttributes: (...args: readonly unknown[]) => void;
-  readonly setStatus: (...args: readonly unknown[]) => void;
-}
-
-export interface DurableChordContext extends DurableContext {
-  readonly telemetry: unknown;
-  readonly value: <T>(key: DurableChordContextKey<T>) => T | undefined;
-  readonly toString: () => string;
-}
-
-const noop = () => undefined;
-const counter: DurableChordMetricCounter = Object.freeze({ add: noop });
-const histogram: DurableChordMetricHistogram = Object.freeze({ record: noop });
-const NOOP_TELEMETRY_SPAN: DurableChordTelemetry = Object.freeze<DurableChordTelemetry>({
-  metrics: Object.freeze({
-    counter: () => counter,
-    upDownCounter: () => counter,
-    histogram: () => histogram,
-  }),
-  propagation: Object.freeze({ inject: noop, extract: () => NOOP_TELEMETRY_SPAN }),
-  startSpan: async (_options, callback) => callback(NOOP_TELEMETRY_SPAN),
-  addLink: noop,
-  addEvent: noop,
-  setAttributes: noop,
-  setStatus: noop,
-});
-
-export interface ChordContextModule<TContext extends DurableChordContext = DurableChordContext> {
-  readonly isContext: (context: DurableContext | undefined) => context is TContext;
-  readonly BACKGROUND_CONTEXT: TContext;
-  readonly withAbortSignal: (signal: AbortSignal, context: TContext) => TContext;
-  readonly withoutAbortSignal: (context: TContext) => TContext;
-}
-
-export function isChordContext(
-  context: DurableContext | undefined,
-): context is DurableChordContext {
-  return typeof asObjectRecord(context)?.value === "function";
-}
-
-function fallbackMissingChordContext(abortSignal: AbortSignal | undefined): DurableChordContext {
-  // Chord children inherit these through value(), not the parent's properties. The
-  // private keys aren't exported, and the standalone adapter has no Chord runtime.
-  function value<T>(key: DurableChordContextKey<T>): T | undefined;
-  function value(key: Pick<DurableChordContextKey, "token">): unknown {
-    const description = typeof key.token === "symbol" ? key.token.description : undefined;
-    if (description === "chord.abortSignal") {
-      return abortSignal;
-    }
-    return description === "chord.telemetry" ? NOOP_TELEMETRY_SPAN : undefined;
+function isAdapterSpecificField(key: string, value: unknown): boolean {
+  if (BARE_SERVER_KEYS.has(key) || value === undefined) {
+    return false;
   }
-  return Object.freeze({
-    abortSignal,
-    telemetry: NOOP_TELEMETRY_SPAN,
-    value,
-    toString: () => "[Context DurableFallback]",
-  });
+  if (NON_EMPTY_OBJECT_KEYS.has(key)) {
+    const rec = asObjectRecord(value);
+    return rec !== undefined && Object.keys(rec).length > 0;
+  }
+  if (NON_EMPTY_ARRAY_KEYS.has(key)) {
+    return Array.isArray(value) && value.length > 0;
+  }
+  if (NON_EMPTY_STRING_KEYS.has(key)) {
+    return typeof value === "string" && value.trim() !== "";
+  }
+  if (TRUE_ONLY_FLAG_KEYS.has(key)) {
+    return value === true;
+  }
+  return value !== null;
 }
 
-function forwardMissingChordContext(
-  parent: DurableChordContext,
-  signal: AbortSignal | undefined,
-  replaceAbortSignal = false,
-): DurableChordContext {
-  let abortSignal: AbortSignal | undefined;
-  if (replaceAbortSignal) {
-    abortSignal = signal;
-  } else if (signal === undefined || signal === parent.abortSignal) {
-    abortSignal = parent.abortSignal;
-  } else {
-    abortSignal = combineAbortSignals(parent.abortSignal, signal);
+/** True whenever a server entry uses any adapter-specific feature beyond bare `{ url }` or `{ command, args }`. */
+export function hasAdapterSpecificServerConfig(definition: ServerEntry): boolean {
+  if (isInterpolatedUrl(definition.url)) {
+    return true;
   }
-  function value<T>(key: DurableChordContextKey<T>): T | undefined;
-  function value(key: DurableChordContextKey): unknown {
-    if (typeof key.token === "symbol" && key.token.description === "chord.abortSignal") {
-      return abortSignal;
-    }
-    return parent.value(key);
-  }
-  return {
-    get abortSignal() {
-      return abortSignal;
-    },
-    get telemetry() {
-      return parent.telemetry;
-    },
-    value,
-    toString() {
-      return parent.toString();
-    },
-  };
-}
-
-function resolveChordEnvAbortSignal(
-  context: DurableContext | undefined,
-  signal: AbortSignal | undefined,
-  ignoreContextAbort: boolean,
-): AbortSignal | undefined {
-  if (ignoreContextAbort) {
-    return signal;
-  }
-  if (context?.abortSignal === signal) {
-    return signal;
-  }
-  return combineAbortSignals(context?.abortSignal, signal);
-}
-
-export function buildChordEnvContext<TContext extends DurableChordContext = DurableChordContext>(
-  chord: ChordContextModule<TContext> | undefined,
-  context: DurableContext | undefined,
-  signal: AbortSignal | undefined,
-  ignoreContextAbort = false,
-): DurableContext {
-  const parent = isChordContext(context) ? context : undefined;
-  if (parent) {
-    const canReuseParent = ignoreContextAbort
-      ? parent.abortSignal === undefined && signal === undefined
-      : signal === undefined || signal === parent.abortSignal;
-    if (canReuseParent) {
-      return parent;
+  for (const [key, value] of Object.entries(definition)) {
+    if (isAdapterSpecificField(key, value)) {
+      return true;
     }
   }
-  const abortSignal = resolveChordEnvAbortSignal(context, signal, ignoreContextAbort);
-  if (!chord) {
-    if (parent) {
-      return forwardMissingChordContext(parent, signal, ignoreContextAbort);
-    }
-    return fallbackMissingChordContext(abortSignal);
-  }
-  const typedParent = chord.isContext(context) ? context : undefined;
-  let base: TContext;
-  if (typedParent) {
-    base = ignoreContextAbort ? chord.withoutAbortSignal(typedParent) : typedParent;
-  } else {
-    base = chord.BACKGROUND_CONTEXT;
-  }
-  return abortSignal === undefined ? base : chord.withAbortSignal(abortSignal, base);
+  return false;
 }
 
 export interface RemoteServerSourceLayer {

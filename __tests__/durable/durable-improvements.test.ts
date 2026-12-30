@@ -6,8 +6,13 @@ import http from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, win32 } from "node:path";
-import * as chordContext from "@earendil-works/chord/context";
-import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/chord/context";
+import {
+  BACKGROUND_CONTEXT,
+  type Context,
+  createContextKey,
+  withAbortSignal,
+  withContextValue,
+} from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { getMetadataCachePath } from "../../agent-dir.ts";
@@ -34,7 +39,6 @@ import {
   reconcileSyncedRemoteGlobalLayers,
   type RemoteServerSourceLayer,
 } from "../../durable-remote-config.ts";
-import { buildChordEnvContext, isChordContext } from "../../durable-remote-native.ts";
 import { setLiteralSecretFields } from "../../literal-secrets.ts";
 import { asObjectRecord } from "../../mcp-output-values.ts";
 import { computeServerHash } from "../../metadata-cache.ts";
@@ -475,44 +479,83 @@ describe("WS-12 durable runtime improvements", () => {
     expect(result.status, result.stderr).toBe(0);
   });
 
-  it("WS12-06 combines context.abortSignal and independent signal without dropping parent abort", () => {
-    const isTestChordContext = (
-      context: { readonly abortSignal?: AbortSignal | undefined } | undefined,
-    ): context is typeof BACKGROUND_CONTEXT => isChordContext(context);
-    const chordAdapter = { ...chordContext, isContext: isTestChordContext };
-    // Fast path preserves parent identity when signal is omitted or identical.
-    const sameController = new AbortController();
-    const chordParent = withAbortSignal(sameController.signal, BACKGROUND_CONTEXT);
-    expect(buildChordEnvContext(chordAdapter, chordParent, undefined)).toBe(chordParent);
-    expect(buildChordEnvContext(chordAdapter, chordParent, sameController.signal)).toBe(
-      chordParent,
+  it("WS12-06 combines context.abortSignal and independent adapter signal without dropping parent abort", async () => {
+    await isolateHome();
+    const tagKey = createContextKey<string>("ws12-06.tag");
+
+    const observeStartContext = async (context: Parameters<DurableMcpAdapter["start"]>[0]) => {
+      const observed: Context[] = [];
+      const env = makeRemoteEnv(new Map(), {
+        observeRead: (_path, ctx) => {
+          observed.push(ctx);
+        },
+      });
+      const adapter = trackAdapter({ env, metadataCache: false });
+      await adapter.start(context);
+      const envCtx = observed[0];
+      assert(envCtx !== undefined);
+      assert(envCtx.abortSignal !== undefined);
+      return { adapter, envCtx, abortSignal: envCtx.abortSignal };
+    };
+
+    // Real Chord parentCtx + adapter owner signal: parent abort cancels env context with reason
+    // and preserves parent context values.
+    const parentCtrl = new AbortController();
+    const parentStart = await observeStartContext(
+      withAbortSignal(
+        parentCtrl.signal,
+        withContextValue(tagKey, "parent-tag", BACKGROUND_CONTEXT),
+      ),
     );
+    expect(parentStart.envCtx.value(tagKey)).toBe("parent-tag");
+    expect(parentStart.abortSignal.aborted).toBe(false);
+    const parentReason = new Error("chord parent aborted");
+    parentCtrl.abort(parentReason);
+    expect(parentStart.abortSignal.aborted).toBe(true);
+    expect(parentStart.abortSignal.reason).toBe(parentReason);
 
-    // Independent explicit signal must NOT overwrite parent.abortSignal (both Chord-loaded and fallback).
-    for (const chordMod of [chordAdapter, undefined] as const) {
-      const parentCtrl = new AbortController();
-      const explicitCtrl = new AbortController();
-      const parentCtx = withAbortSignal(parentCtrl.signal, BACKGROUND_CONTEXT);
-      const combined = buildChordEnvContext(chordMod, parentCtx, explicitCtrl.signal);
-      expect(combined.abortSignal?.aborted).toBe(false);
-      const parentReason = new Error("chord parent aborted");
-      parentCtrl.abort(parentReason);
-      expect(combined.abortSignal?.aborted).toBe(true);
-      expect(combined.abortSignal?.reason).toBe(parentReason);
+    // Real Chord parentCtx + adapter.close(): owner abort cancels env context while parent stays live.
+    const closeParentCtrl = new AbortController();
+    const closeStart = await observeStartContext(
+      withAbortSignal(closeParentCtrl.signal, BACKGROUND_CONTEXT),
+    );
+    expect(closeStart.abortSignal.aborted).toBe(false);
+    await closeStart.adapter.close();
+    expect(closeStart.abortSignal.aborted).toBe(true);
+    expect(closeParentCtrl.signal.aborted).toBe(false);
 
-      const plainParentCtrl = new AbortController();
-      const plainExplicitCtrl = new AbortController();
-      const plainCombined = buildChordEnvContext(
-        chordMod,
-        { abortSignal: plainParentCtrl.signal },
-        plainExplicitCtrl.signal,
-      );
-      expect(plainCombined.abortSignal?.aborted).toBe(false);
-      const plainReason = new Error("plain parent aborted");
-      plainParentCtrl.abort(plainReason);
-      expect(plainCombined.abortSignal?.aborted).toBe(true);
-      expect(plainCombined.abortSignal?.reason).toBe(plainReason);
-    }
+    // Real Chord parentCtx + independent reconcile signal: explicit signal cancels env context.
+    const reconcileObserved: Context[] = [];
+    const reconcileEnv = makeRemoteEnv(new Map(), {
+      observeRead: (_path, ctx) => {
+        reconcileObserved.push(ctx);
+      },
+    });
+    const reconcileAdapter = trackAdapter({ env: reconcileEnv, metadataCache: false });
+    const reconcileParentCtrl = new AbortController();
+    const explicitCtrl = new AbortController();
+    await reconcileAdapter.reconcile({
+      env: reconcileEnv,
+      context: withAbortSignal(reconcileParentCtrl.signal, BACKGROUND_CONTEXT),
+      signal: explicitCtrl.signal,
+    });
+    const reconcileSignal = reconcileObserved[0]?.abortSignal;
+    assert(reconcileSignal !== undefined);
+    expect(reconcileSignal.aborted).toBe(false);
+    const explicitReason = new Error("explicit reconcile signal aborted");
+    explicitCtrl.abort(explicitReason);
+    expect(reconcileSignal.aborted).toBe(true);
+    expect(reconcileSignal.reason).toBe(explicitReason);
+    expect(reconcileParentCtrl.signal.aborted).toBe(false);
+
+    // Plain non-Chord context ({ abortSignal }) + adapter owner signal: parent abort cancels env context.
+    const plainParentCtrl = new AbortController();
+    const plainStart = await observeStartContext({ abortSignal: plainParentCtrl.signal });
+    expect(plainStart.abortSignal.aborted).toBe(false);
+    const plainReason = new Error("plain parent aborted");
+    plainParentCtrl.abort(plainReason);
+    expect(plainStart.abortSignal.aborted).toBe(true);
+    expect(plainStart.abortSignal.reason).toBe(plainReason);
   });
 
   it("WS12-07 preserves toolExposure key order and WeakMap metadata in reconcileSyncedRemoteGlobalLayers", () => {

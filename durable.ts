@@ -1,14 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Context as ChordContext } from "@earendil-works/chord/context";
+import type { Context, ContextKey } from "@earendil-works/chord/context";
 import { cloneMcpConfig, mergeConfigLayers } from "./config-snapshot.ts";
 import { mergeConfigs, pruneOrphanOverrideEntries } from "./config-merge.ts";
 import type { NativeServerPolicy } from "./config-native-pi-exposure.ts";
 import { setOwnRecordValue } from "./config-validation.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
-import { isAbortError } from "./runtime-owner.ts";
+import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import { resolveServerUrl } from "./utils.ts";
 import {
   applyRemoteGlobalLayers,
@@ -23,7 +23,6 @@ import {
   resolveRemotePath,
   type RemoteServerSourceLayer,
 } from "./durable-remote-config.ts";
-import { buildChordEnvContext, isChordContext } from "./durable-remote-native.ts";
 import { hasCwdSafeSshArgs, isAbsoluteLocalPath, isSshBinary } from "./stdio-cwd.ts";
 import {
   createOAuthRuntime,
@@ -91,54 +90,7 @@ export type DurableConfigDiscovery = typeof DEFAULT_CONFIG_DISCOVERY;
 
 export type * from "./durable-types.ts";
 
-const BARE_SERVER_KEYS = new Set(["url", "command", "args", "description"]);
-const NON_EMPTY_OBJECT_KEYS = new Set(["headers", "env", "toolExposure"]);
-const NON_EMPTY_ARRAY_KEYS = new Set(["includeTools", "excludeTools"]);
-const NON_EMPTY_STRING_KEYS = new Set(["socket", "cwd", "bearerToken", "bearerTokenEnv"]);
-const TRUE_ONLY_FLAG_KEYS = new Set(["disabled", "debug", "retryOnTransportFailure"]);
-
-function isInterpolatedUrl(url: unknown): boolean {
-  return (
-    typeof url === "string" &&
-    (url.includes("${") ||
-      url.includes("$env:") ||
-      url.includes("{env:") ||
-      url.trim().startsWith("!"))
-  );
-}
-
-function isAdapterSpecificField(key: string, value: unknown): boolean {
-  if (BARE_SERVER_KEYS.has(key) || value === undefined) {
-    return false;
-  }
-  if (NON_EMPTY_OBJECT_KEYS.has(key)) {
-    const rec = asObjectRecord(value);
-    return rec !== undefined && Object.keys(rec).length > 0;
-  }
-  if (NON_EMPTY_ARRAY_KEYS.has(key)) {
-    return Array.isArray(value) && value.length > 0;
-  }
-  if (NON_EMPTY_STRING_KEYS.has(key)) {
-    return typeof value === "string" && value.trim() !== "";
-  }
-  if (TRUE_ONLY_FLAG_KEYS.has(key)) {
-    return value === true;
-  }
-  return value !== null;
-}
-
-/** True whenever a server entry uses any adapter-specific feature beyond bare `{ url }` or `{ command, args }`. */
-export function hasAdapterSpecificServerConfig(definition: ServerEntry): boolean {
-  if (isInterpolatedUrl(definition.url)) {
-    return true;
-  }
-  for (const [key, value] of Object.entries(definition)) {
-    if (isAdapterSpecificField(key, value)) {
-      return true;
-    }
-  }
-  return false;
-}
+export { hasAdapterSpecificServerConfig } from "./durable-remote-native.ts";
 
 function readLocalRoamMachineConfig(): {
   readonly config: McpConfig;
@@ -177,8 +129,84 @@ function readLocalRoamMachineConfig(): {
   }
 }
 
-function isRealChordContext(context: DurableContext | undefined): context is ChordContext {
-  return isChordContext(context);
+// The standalone adapter cannot load Chord or Pi telemetry at runtime.
+const noop = () => undefined;
+const counter = Object.freeze({ add: noop });
+const histogram = Object.freeze({ record: noop });
+const NOOP_TELEMETRY_SPAN: Context["telemetry"] = Object.freeze<Context["telemetry"]>({
+  metrics: Object.freeze({
+    counter: () => counter,
+    upDownCounter: () => counter,
+    histogram: () => histogram,
+  }),
+  propagation: Object.freeze({ inject: noop, extract: () => NOOP_TELEMETRY_SPAN }),
+  startSpan: async (_options, callback) => callback(NOOP_TELEMETRY_SPAN),
+  addLink: noop,
+  addEvent: noop,
+  setAttributes: noop,
+  setStatus: noop,
+});
+
+function isChordContext(context: DurableContext | undefined): context is Context {
+  return typeof asObjectRecord(context)?.value === "function";
+}
+
+function fallbackMissingChordContext(abortSignal: AbortSignal | undefined): Context {
+  // Chord children inherit these through value(), not the parent's properties. The
+  // private keys aren't exported, and the standalone adapter has no Chord runtime.
+  function value<T>(key: ContextKey<T>): T | undefined;
+  function value(key: Pick<ContextKey<unknown>, "token">): unknown {
+    const description = typeof key.token === "symbol" ? key.token.description : undefined;
+    if (description === "chord.abortSignal") {
+      return abortSignal;
+    }
+    return description === "chord.telemetry" ? NOOP_TELEMETRY_SPAN : undefined;
+  }
+  return Object.freeze({
+    abortSignal,
+    telemetry: NOOP_TELEMETRY_SPAN,
+    value,
+    toString: () => "[Context DurableFallback]",
+  });
+}
+
+function forwardMissingChordContext(
+  parent: Context,
+  abortSignal: AbortSignal | undefined,
+): Context {
+  function value<T>(key: ContextKey<T>): T | undefined;
+  function value(key: ContextKey<unknown>): unknown {
+    if (typeof key.token === "symbol" && key.token.description === "chord.abortSignal") {
+      return abortSignal;
+    }
+    return parent.value(key);
+  }
+  return {
+    get abortSignal() {
+      return abortSignal;
+    },
+    get telemetry() {
+      return parent.telemetry;
+    },
+    value,
+    toString() {
+      return parent.toString();
+    },
+  };
+}
+
+function resolveChordEnvAbortSignal(
+  context: DurableContext | undefined,
+  signal: AbortSignal | undefined,
+  ignoreContextAbort: boolean,
+): AbortSignal | undefined {
+  if (ignoreContextAbort) {
+    return signal;
+  }
+  if (context?.abortSignal === signal) {
+    return signal;
+  }
+  return combineAbortSignals(context?.abortSignal, signal);
 }
 
 async function toChordEnvContext(
@@ -195,17 +223,24 @@ async function toChordEnvContext(
       return parent;
     }
   }
+  const abortSignal = resolveChordEnvAbortSignal(context, signal, ignoreContextAbort);
   const chord = await import("@earendil-works/chord/context").catch((error: unknown) => {
     if (asObjectRecord(error)?.code !== "ERR_MODULE_NOT_FOUND") {
       throw error;
     }
   });
-  return buildChordEnvContext(
-    chord ? { ...chord, isContext: isRealChordContext } : undefined,
-    context,
-    signal,
-    ignoreContextAbort,
-  );
+  if (!chord) {
+    return parent
+      ? forwardMissingChordContext(parent, abortSignal)
+      : fallbackMissingChordContext(abortSignal);
+  }
+  let base: Context;
+  if (parent) {
+    base = ignoreContextAbort ? chord.withoutAbortSignal(parent) : parent;
+  } else {
+    base = chord.BACKGROUND_CONTEXT;
+  }
+  return abortSignal === undefined ? base : chord.withAbortSignal(abortSignal, base);
 }
 
 function filterManagedConfig(
