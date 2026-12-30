@@ -614,6 +614,16 @@ describe("quality policy", () => {
       "must pin external action to a 40-character commit SHA: actions/checkout@v7",
     ],
     [
+      "unpinned action in a flow-style step",
+      (root: string) =>
+        write(
+          root,
+          ".github/workflows/probe.yml",
+          'name: Probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps: [{name: Checkout, "uses": "actions/checkout@v7"}]\n',
+        ),
+      "Workflow .github/workflows/probe.yml:6 must pin external action to a 40-character commit SHA: actions/checkout@v7",
+    ],
+    [
       "uncovered secret-bearing first-party main ref",
       (root: string) =>
         updateJson(root, ".fitchhub/standards-record.json", (config) => ({
@@ -644,6 +654,44 @@ describe("quality policy", () => {
           'name: Probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    services:\n      db:\n        "image" : postgres:18\n    steps:\n      - run: true\n',
         ),
       "must pin container image to a SHA-256 digest: postgres:18",
+    ],
+    [
+      "container image without a digest in a flow mapping",
+      (root: string) =>
+        write(
+          root,
+          ".github/workflows/probe.yml",
+          "name: Probe\non: push\njobs:\n  probe: {runs-on: ubuntu-latest, container: {image: 'node:26'}, steps: [{run: true}]}\n",
+        ),
+      "Workflow .github/workflows/probe.yml:4 must pin container image to a SHA-256 digest: node:26",
+    ],
+    [
+      "service image without a digest in a flow mapping",
+      (root: string) =>
+        write(
+          root,
+          ".github/workflows/probe.yml",
+          "name: Probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    services: {db: {image: 'postgres:18'}}\n    steps: [{run: true}]\n",
+        ),
+      "Workflow .github/workflows/probe.yml:6 must pin container image to a SHA-256 digest: postgres:18",
+    ],
+    [
+      "unwaived OIDC permissions in a flow mapping",
+      (root: string) => {
+        write(
+          root,
+          ".github/workflows/probe.yml",
+          "name: Probe\non: push\njobs:\n  probe:\n    permissions: {id-token: write}\n    uses: fitchmultz/.github/.github/workflows/resolve-hosts.yml@main\n",
+        );
+        updateJson(root, ".fitchhub/standards-record.json", (config) => ({
+          ...config,
+          waivers: z
+            .array(recordSchema)
+            .parse(config["waivers"])
+            .filter((waiver) => waiver["id"] !== "fitchhub-workflow-main-ref"),
+        }));
+      },
+      "Workflow .github/workflows/probe.yml:6 uses unpinned first-party ref without a standing waiver",
     ],
     [
       "root skipLibCheck without its standing waiver",
@@ -694,6 +742,42 @@ describe("quality policy", () => {
       "Inline shell heredoc in scripts/probe.sh:1 has 16 lines (limit 15)",
     ],
     [
+      "oversized quoted heredoc in a continued shell command inside a workflow",
+      (root: string) =>
+        write(
+          root,
+          ".github/workflows/probe.yml",
+          [
+            "name: Probe",
+            "on: push",
+            "jobs:",
+            "  probe:",
+            "    runs-on: ubuntu-latest",
+            "    steps:",
+            "      - run: |",
+            '          output="$(cat \\',
+            "            <<'END'-DOC",
+            ...Array.from({ length: 16 }, (_, index) => `          line-${index + 1}`),
+            "          END-DOC",
+            '          )"',
+            "",
+          ].join("\n"),
+        ),
+      "Inline shell heredoc in .github/workflows/probe.yml:9 has 16 lines (limit 15)",
+    ],
+    [
+      "oversized heredoc in a quoted run scalar",
+      (root: string) => {
+        const script = ["cat <<'EOF'", ...Array<string>(16).fill("text"), "EOF", ""].join("\n");
+        write(
+          root,
+          ".github/workflows/probe.yml",
+          `name: Probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps: [{run: ${JSON.stringify(script)}}]\n`,
+        );
+      },
+      "Inline shell heredoc in .github/workflows/probe.yml:6 has 16 lines (limit 15)",
+    ],
+    [
       "missing lockfile registry check in CI",
       (root: string) => {
         const file = join(root, ".github/workflows/ci.yml");
@@ -715,8 +799,35 @@ describe("quality policy", () => {
     expect(result.stderr).toContain(diagnostic);
   });
 
+  it.each([
+    ["^1.100.0+build.1", true],
+    ["~1.100.0", true],
+    ["1.100.0-rc.1", false],
+    ["1.100.1-rc.1", true],
+    ["01.100.0", false],
+    ["1.100.0-01", false],
+    ["1.100.x", false],
+  ])(
+    "checks toolchain minimum for SemVer %s",
+    { timeout: SUBPROCESS_TEST_TIMEOUT_MS },
+    async (oxlint, accepted) => {
+      const root = repository();
+      updateJson(root, "package.json", (config) => {
+        const devDependencies = recordSchema.parse(config["devDependencies"]);
+        return { ...config, devDependencies: { ...devDependencies, oxlint } };
+      });
+      const result = await check(root);
+      expect(result.status, result.stderr).toBe(accepted ? 0 : 1);
+      expect(result.stderr).toBe(
+        accepted
+          ? ""
+          : `toolchain backend: Oxlint devDependency version ${oxlint} is below required minimum 1.100.0\n`,
+      );
+    },
+  );
+
   it(
-    "accepts image digest pins and ignores shell shifts, herestrings, quotes, and comments",
+    "accepts image digest pins and ignores heredoc data in workflows and non-heredoc shell syntax",
     { timeout: SUBPROCESS_TEST_TIMEOUT_MS },
     async () => {
       const root = repository();
@@ -724,7 +835,23 @@ describe("quality policy", () => {
       write(
         root,
         ".github/workflows/probe.yml",
-        `name: Probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    container:\n      image: "node@sha256:${digest}"\n    services:\n      db:\n        image: postgres@sha256:${digest}\n    steps:\n      - 'uses' : "docker://alpine@sha256:${digest}"\n`,
+        [
+          "name: Probe",
+          "on: push",
+          "jobs:",
+          "  probe:",
+          "    runs-on: ubuntu-latest",
+          `    container: "node@sha256:${digest}"`,
+          `    services: {db: {image: 'postgres@sha256:${digest}'}}`,
+          "    steps:",
+          `      - {'uses': "docker://alpine@sha256:${digest}"}`,
+          "      - run: |",
+          "          cat <<'EXAMPLE'",
+          "          uses: actions/checkout@v7",
+          ...Array<string>(14).fill("          # example"),
+          "          EXAMPLE",
+          "",
+        ].join("\n"),
       );
       write(
         root,
