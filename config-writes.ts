@@ -15,7 +15,12 @@ import {
   type RawConfigEdit,
   type RawConfigSource,
 } from "./config-file.ts";
-import { isConfigObject, isUnknownArray } from "./config-validation.ts";
+import {
+  getOwnRecordValue,
+  isConfigObject,
+  isUnknownArray,
+  setOwnRecordValue,
+} from "./config-validation.ts";
 
 function readImportsList(raw: Record<string, unknown>): string[] {
   return isUnknownArray(raw.imports)
@@ -71,8 +76,10 @@ function sharedServerUpdate(
 } {
   const raw = source.raw;
   const servers = getServersObject(raw, filePath);
+  const nextServers: Record<string, unknown> = { ...servers };
+  setOwnRecordValue(nextServers, serverName, entry);
   return {
-    nextRaw: withServersObject(raw, { ...servers, [serverName]: entry }),
+    nextRaw: withServersObject(raw, nextServers),
     edits: [{ path: ["mcpServers", serverName], value: entry }],
   };
 }
@@ -200,11 +207,11 @@ function updateDirectTools(
   const edits: RawConfigEdit[] = [];
   for (const { name, value } of entries) {
     // Keep inherited connection details in their source file.
-    const existing = servers[name];
+    const existing = getOwnRecordValue(servers, name);
     if (existing !== undefined && !isConfigObject(existing)) {
       throw new Error(`Invalid MCP config at ${filePath}: server "${name}" must be an object`);
     }
-    nextServers[name] = { ...existing, directTools: value };
+    setOwnRecordValue(nextServers, name, { ...existing, directTools: value });
     edits.push({ path: ["mcpServers", name, "directTools"], value });
   }
   const nextRaw = withServersObject(raw, nextServers);

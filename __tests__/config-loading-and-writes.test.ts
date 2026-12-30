@@ -17,7 +17,17 @@ import { tmpdir } from "node:os";
 import type { ServerCacheEntry } from "../types.ts";
 import { validateConfigWithDiagnostics } from "../config-diagnostics.ts";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
-import { writeRawConfigText } from "../config-file.ts";
+import {
+  buildConfigWritePreview,
+  createRawConfigObject,
+  readRawConfigObject,
+  readRawConfigSource,
+  writeRawConfigText,
+} from "../config-file.ts";
+import { extractServers } from "../config-imports.ts";
+import { expandImports, mergeConfigs, pruneOrphanOverrideEntries } from "../config-merge.ts";
+import { mapOpenCodeEntry, mergeOpenCodeConfigs } from "../config-opencode.ts";
+import { getOwnRecordValue, isConfigObject, setOwnRecordValue } from "../config-validation.ts";
 import {
   bindServerWorkingDirectories,
   computeServerHash,
@@ -34,6 +44,7 @@ import {
   loadMcpConfig,
   previewCompatibilityImports,
   previewSharedServerEntry,
+  writeDirectToolsConfig,
   writeProjectServerDisabledOverride,
   writeSharedServerEntry,
 } from "../config.ts";
@@ -722,4 +733,216 @@ describe("config loading, discovery, diagnostics, and writes", () => {
     expect(result.errors.some((error) => error.serverName === "dynamicMetadata")).toBe(false);
     expect(result.config.mcpServers.dynamicMetadata).toBeDefined();
   });
+
+  it("preserves own __proto__, toString, and constructor keys without prototype mutation across validation, merge, imports, and writes", () => {
+    const record: Record<string, string> = {};
+    setOwnRecordValue(record, "__proto__", "proto-val");
+    setOwnRecordValue(record, "toString", "str-val");
+    expect(Object.getPrototypeOf(record)).toBe(Object.prototype);
+    expect(getOwnRecordValue(record, "__proto__")).toBe("proto-val");
+    expect(getOwnRecordValue(record, "toString")).toBe("str-val");
+    expect(getOwnRecordValue(record, "constructor")).toBeUndefined();
+
+    const parsedRaw: unknown = JSON.parse(`{
+      "mcpServers": {
+        "__proto__": { "command": "proto-bin" },
+        "toString": { "url": "https://tostring.example/mcp" },
+        "constructor": { "directTools": true }
+      }
+    }`);
+    const validated = validateConfigWithDiagnostics(parsedRaw, "/tmp/proto-servers.json");
+    expect(Object.getPrototypeOf(validated.config.mcpServers)).toBe(Object.prototype);
+    expect(Object.hasOwn(validated.config.mcpServers, "__proto__")).toBe(true);
+    expect(getOwnRecordValue(validated.config.mcpServers, "__proto__")).toEqual({
+      command: "proto-bin",
+    });
+    expect(getOwnRecordValue(validated.config.mcpServers, "toString")).toEqual({
+      url: "https://tostring.example/mcp",
+    });
+
+    const pruned = pruneOrphanOverrideEntries(validated.config);
+    expect(Object.getPrototypeOf(pruned.mcpServers)).toBe(Object.prototype);
+    expect(Object.hasOwn(pruned.mcpServers, "__proto__")).toBe(true);
+    expect(Object.hasOwn(pruned.mcpServers, "constructor")).toBe(false);
+
+    const overrideServers: Record<string, { directTools?: boolean; url?: string }> = {};
+    setOwnRecordValue(overrideServers, "__proto__", { directTools: true });
+    setOwnRecordValue(overrideServers, "constructor", { url: "https://ctor.example/mcp" });
+    const merged = mergeConfigs(pruned, { mcpServers: overrideServers });
+    expect(Object.getPrototypeOf(merged.mcpServers)).toBe(Object.prototype);
+    expect(getOwnRecordValue(merged.mcpServers, "__proto__")).toEqual({
+      command: "proto-bin",
+      directTools: true,
+    });
+    expect(getOwnRecordValue(merged.mcpServers, "constructor")).toEqual({
+      url: "https://ctor.example/mcp",
+    });
+
+    const importedRaw: unknown = JSON.parse(`{
+      "mcpServers": {
+        "__proto__": { "url": "https://imp-proto.example/mcp" },
+        "toString": { "url": "https://imp-tostring.example/mcp" }
+      }
+    }`);
+    const expanded = expandImports({ mcpServers: {}, imports: ["cursor"] }, project, true, () => ({
+      path: join(home, ".cursor", "mcp.json"),
+      value: importedRaw,
+    }));
+    expect(Object.getPrototypeOf(expanded.mcpServers)).toBe(Object.prototype);
+    expect(getOwnRecordValue(expanded.mcpServers, "__proto__")).toEqual({
+      url: "https://imp-proto.example/mcp",
+    });
+    expect(getOwnRecordValue(expanded.mcpServers, "toString")).toEqual({
+      url: "https://imp-tostring.example/mcp",
+    });
+
+    const codexRaw: unknown = JSON.parse(`{
+      "mcp_servers": {
+        "__proto__": {
+          "url": "https://codex.example/mcp",
+          "env_http_headers": { "__proto__": "PROTO_ENV", "toString": "STR_ENV" }
+        }
+      }
+    }`);
+    const codexServers = extractServers(codexRaw, "codex");
+    const codexEntry = getOwnRecordValue(codexServers, "__proto__");
+    expect(codexEntry?.headers).toBeDefined();
+    expect(Object.getPrototypeOf(codexEntry?.headers)).toBe(Object.prototype);
+    expect(getOwnRecordValue(codexEntry?.headers ?? {}, "__proto__")).toBe("$env:PROTO_ENV");
+    expect(getOwnRecordValue(codexEntry?.headers ?? {}, "toString")).toBe("$env:STR_ENV");
+
+    const openCodeBase: unknown = JSON.parse(`{
+      "mcp": {
+        "__proto__": {
+          "type": "local",
+          "command": ["node", "a.js"],
+          "environment": { "__proto__": "ENV_A" }
+        }
+      }
+    }`);
+    const openCodeNext: unknown = JSON.parse(`{
+      "mcp": {
+        "toString": {
+          "type": "remote",
+          "url": "https://oc.example/mcp",
+          "headers": { "__proto__": "HDR_A" }
+        }
+      }
+    }`);
+    if (!isConfigObject(openCodeBase) || !isConfigObject(openCodeNext)) {
+      throw new Error("Expected OpenCode config objects");
+    }
+    const mergedOpenCode = mergeOpenCodeConfigs(openCodeBase, openCodeNext);
+    if (!isConfigObject(mergedOpenCode.mcp)) {
+      throw new Error("Expected merged OpenCode mcp object");
+    }
+    expect(Object.getPrototypeOf(mergedOpenCode.mcp)).toBe(Object.prototype);
+    const ocProto = mapOpenCodeEntry(getOwnRecordValue(mergedOpenCode.mcp, "__proto__"));
+    const ocToString = mapOpenCodeEntry(getOwnRecordValue(mergedOpenCode.mcp, "toString"));
+    expect(getOwnRecordValue(ocProto?.env ?? {}, "__proto__")).toBe("ENV_A");
+    expect(getOwnRecordValue(ocToString?.headers ?? {}, "__proto__")).toBe("HDR_A");
+
+    const targetFile = join(project, ".pi", "fitch-mcp-adapter", "mcp.json");
+    writeSharedServerEntry(targetFile, "toString", { command: "str-bin" });
+    writeSharedServerEntry(targetFile, "__proto__", { command: "proto-bin" });
+    writeDirectToolsConfig(
+      new Map([
+        ["toString", true],
+        ["__proto__", true],
+      ]),
+      new Map([
+        ["toString", { path: targetFile, kind: "project" }],
+        ["__proto__", { path: targetFile, kind: "project" }],
+      ]),
+    );
+    expect(writeProjectServerDisabledOverride(undefined, project, "toString", true)).toEqual({
+      path: targetFile,
+      changed: true,
+    });
+    expect(writeProjectServerDisabledOverride(undefined, project, "__proto__", true)).toEqual({
+      path: targetFile,
+      changed: true,
+    });
+    const onDisk: unknown = JSON.parse(readFileSync(targetFile, "utf-8"));
+    if (!isConfigObject(onDisk) || !isConfigObject(onDisk.mcpServers)) {
+      throw new Error("Expected persisted mcpServers object");
+    }
+    expect(getOwnRecordValue(onDisk.mcpServers, "toString")).toEqual({
+      command: "str-bin",
+      directTools: true,
+      disabled: true,
+    });
+    expect(getOwnRecordValue(onDisk.mcpServers, "__proto__")).toEqual({
+      command: "proto-bin",
+      directTools: true,
+      disabled: true,
+    });
+  });
+
+  it("reads config snapshots once, parses rawText without disk checks, and wraps EISDIR errors with file path and cause", () => {
+    const missingPath = join(project, "does-not-exist.json");
+    expect(readRawConfigObject(missingPath, '{"mcpServers":{"a":{"command":"node"}}}')).toEqual({
+      mcpServers: { a: { command: "node" } },
+    });
+    expect(readRawConfigSource(missingPath)).toEqual({ existed: false, text: "", raw: {} });
+
+    const dirTarget = join(project, "config-as-dir");
+    mkdirSync(dirTarget, { recursive: true });
+    let sourceError: unknown;
+    try {
+      readRawConfigSource(dirTarget);
+    } catch (error) {
+      sourceError = error;
+    }
+    if (!(sourceError instanceof Error)) {
+      throw new Error("Expected readRawConfigSource to throw an Error");
+    }
+    expect(sourceError.message).toContain(`Cannot read MCP config at ${dirTarget}:`);
+    expect(sourceError.cause).toMatchObject({ code: "EISDIR" });
+
+    let previewError: unknown;
+    try {
+      buildConfigWritePreview(dirTarget, { mcpServers: {} });
+    } catch (error) {
+      previewError = error;
+    }
+    if (!(previewError instanceof Error)) {
+      throw new Error("Expected buildConfigWritePreview to throw an Error");
+    }
+    expect(previewError.message).toContain(`Cannot read MCP config at ${dirTarget}:`);
+    expect(previewError.cause).toMatchObject({ code: "EISDIR" });
+
+    const existingFile = join(project, "single-read.json");
+    const rawContent = `{\n  // single snapshot\n  "mcpServers": {}\n}\n`;
+    writeFileSync(existingFile, rawContent);
+    const unchanged = buildConfigWritePreview(existingFile, { mcpServers: {} });
+    expect(unchanged.existed).toBe(true);
+    expect(unchanged.changed).toBe(false);
+    expect(unchanged.beforeText).toBe(rawContent);
+    expect(unchanged.afterText).toBe(rawContent);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "enforces 0600 permissions under restrictive umask while preserving existing file modes",
+    () => {
+      const originalUmask = process.umask(0o277);
+      try {
+        const createdPath = join(project, "created-umask.json");
+        createRawConfigObject(createdPath, { mcpServers: {} });
+        expect(statSync(createdPath).mode & 0o777).toBe(0o600);
+
+        const newWrittenPath = join(project, "written-umask.json");
+        writeRawConfigText(newWrittenPath, '{"mcpServers":{}}\n');
+        expect(statSync(newWrittenPath).mode & 0o777).toBe(0o600);
+
+        const sharedModePath = join(project, "shared-mode.json");
+        writeFileSync(sharedModePath, '{"mcpServers":{}}\n');
+        chmodSync(sharedModePath, 0o644);
+        writeRawConfigText(sharedModePath, '{"mcpServers":{"a":{"command":"node"}}}\n');
+        expect(statSync(sharedModePath).mode & 0o777).toBe(0o644);
+      } finally {
+        process.umask(originalUmask);
+      }
+    },
+  );
 });

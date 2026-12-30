@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import type * as Toml from "smol-toml";
 import stripJsonComments from "strip-json-comments";
@@ -13,11 +13,12 @@ import {
 import {
   canonicalPath,
   configPathExists,
+  findProjectRoot,
   getProjectPiConfigPath,
   importPaths,
   isPathInsideProject,
 } from "./config-paths.ts";
-import { setGlobalServerDefinition } from "./config-server-scope.ts";
+import { copyServerDefinitionScope, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { validateConfigWithDiagnostics } from "./config-diagnostics.ts";
 import type {
   McpConfig,
@@ -26,7 +27,13 @@ import type {
   ImportKind,
 } from "./config-types.ts";
 import type { ServerProvenance } from "./types.ts";
-import { isConfigObject, isImportKind, isServerEntry } from "./config-validation.ts";
+import {
+  getOwnRecordValue,
+  isConfigObject,
+  isImportKind,
+  isServerEntry,
+  setOwnRecordValue,
+} from "./config-validation.ts";
 import { mergeOpenCodeConfigs, mapOpenCodeEntry } from "./config-opencode.ts";
 import { writeTerminalWarn } from "./logger.ts";
 
@@ -34,6 +41,7 @@ export interface ImportedConfig {
   readonly path: string;
   readonly value: unknown;
   readonly projectServers?: ReadonlySet<string> | "all";
+  readonly projectRoot?: string;
 }
 
 function openCodeProjectConfigPaths(cwd: string): string[] {
@@ -150,6 +158,17 @@ function isProjectImport(kind: ImportKind, path: string, cwd: string): boolean {
   return !importPaths()[kind].includes(path) || isPathInsideProject(path, cwd);
 }
 
+function importedProjectRoot(kind: ImportKind, path: string, cwd: string): string {
+  if (kind === "opencode" && !importPaths().opencode.includes(path)) {
+    const parent = dirname(path);
+    return basename(parent) === ".opencode" ? dirname(parent) : parent;
+  }
+  if (kind === "vscode" && basename(dirname(path)) === ".vscode") {
+    return dirname(dirname(path));
+  }
+  return findProjectRoot(cwd) ?? resolve(cwd);
+}
+
 function loadOpenCodeConfig(
   paths: string[],
   cwd: string,
@@ -157,6 +176,7 @@ function loadOpenCodeConfig(
 ): ImportedConfig | null {
   let merged: Record<string, unknown> = {};
   let highestPrecedencePath: string | undefined;
+  let projectRoot: string | undefined;
   const projectServers = new Set<string>();
   for (const path of paths) {
     if (!configPathExists(path)) {
@@ -165,11 +185,19 @@ function loadOpenCodeConfig(
     try {
       const value = readImportedConfig(path);
       if (!isConfigObject(value)) {
+        writeTerminalWarn(
+          warningPrefix,
+          new Error(`Invalid MCP config at ${path}: expected an object`),
+        );
         continue;
       }
       merged = mergeOpenCodeConfigs(merged, value);
       highestPrecedencePath = path;
-      if (!isProjectImport("opencode", path, cwd) || !isConfigObject(value.mcp)) {
+      if (!isProjectImport("opencode", path, cwd)) {
+        continue;
+      }
+      projectRoot = importedProjectRoot("opencode", path, cwd);
+      if (!isConfigObject(value.mcp)) {
         continue;
       }
       for (const name of Object.keys(value.mcp)) {
@@ -180,7 +208,12 @@ function loadOpenCodeConfig(
     }
   }
   return highestPrecedencePath !== undefined
-    ? { path: highestPrecedencePath, value: merged, projectServers }
+    ? {
+        path: highestPrecedencePath,
+        value: merged,
+        projectServers,
+        ...(projectRoot !== undefined ? { projectRoot } : {}),
+      }
     : null;
 }
 
@@ -200,10 +233,19 @@ export function loadImportedConfig(
     }
     try {
       const value = readImportedConfig(path);
+      if (!isConfigObject(value)) {
+        writeTerminalWarn(
+          warningPrefix,
+          new Error(`Invalid MCP config at ${path}: expected an object`),
+        );
+        continue;
+      }
       return {
         path,
         value,
-        ...(isProjectImport(importKind, path, cwd) && { projectServers: "all" }),
+        ...(isProjectImport(importKind, path, cwd)
+          ? { projectServers: "all", projectRoot: importedProjectRoot(importKind, path, cwd) }
+          : {}),
       };
     } catch (error) {
       writeTerminalWarn(warningPrefix, error);
@@ -251,7 +293,7 @@ export interface ReadConfigSourceResult {
   readonly errors: readonly McpConfigValidationError[];
 }
 
-function projectConfigRoot(source: ConfigSourceSpec): string | undefined {
+export function projectConfigRoot(source: ConfigSourceSpec): string | undefined {
   if (source.id === "shared-project") {
     return dirname(source.readPath);
   }
@@ -261,19 +303,21 @@ function projectConfigRoot(source: ConfigSourceSpec): string | undefined {
   return undefined;
 }
 
-function resolveProjectConfigCwds(config: McpConfig, projectRoot: string): McpConfig {
+export function resolveProjectConfigCwds(config: McpConfig, projectRoot: string): McpConfig {
   let changed = false;
   const mcpServers: Record<string, ServerEntry> = {};
   for (const [name, entry] of Object.entries(config.mcpServers)) {
     if (typeof entry.cwd === "string" && entry.cwd !== "") {
       const resolved = resolveNativeCwd(entry.cwd, projectRoot);
       if (resolved !== entry.cwd) {
-        mcpServers[name] = { ...entry, cwd: resolved };
+        const nextEntry = { ...entry, cwd: resolved };
+        copyServerDefinitionScope(nextEntry, entry);
+        setOwnRecordValue(mcpServers, name, nextEntry);
         changed = true;
         continue;
       }
     }
-    mcpServers[name] = entry;
+    setOwnRecordValue(mcpServers, name, entry);
   }
   return changed ? { ...config, mcpServers } : config;
 }
@@ -347,8 +391,8 @@ function mapCodexEntry(entry: Record<string, unknown>): Record<string, unknown> 
   if (isConfigObject(mapped.env_http_headers)) {
     const headers = { ...(isConfigObject(mapped.headers) ? mapped.headers : {}) };
     for (const [header, envVar] of Object.entries(mapped.env_http_headers)) {
-      if (typeof envVar === "string" && headers[header] === undefined) {
-        headers[header] = `$env:${envVar}`;
+      if (typeof envVar === "string" && getOwnRecordValue(headers, header) === undefined) {
+        setOwnRecordValue(headers, header, `$env:${envVar}`);
       }
     }
     mapped.headers = headers;
@@ -384,7 +428,7 @@ function collectExtractedServer(input: {
   }
   const entry = kind === "opencode" ? mapOpenCodeEntry(raw) : mapImportedEntry(raw, kind);
   if (entry !== undefined) {
-    mapped[name] = entry;
+    setOwnRecordValue(mapped, name, entry);
     return;
   }
   errors?.push({
@@ -422,12 +466,23 @@ export function extractImportedServers(
   errors: McpConfigValidationError[],
 ): Record<string, ServerEntry> {
   const servers = extractServers(imported.value, kind, imported.path, errors);
-  const { projectServers } = imported;
+  const { projectRoot } = imported;
   for (const [name, definition] of Object.entries(servers)) {
-    setGlobalServerDefinition(
-      definition,
-      projectServers !== "all" && projectServers?.has(name) !== true,
-    );
+    const projectScoped = isProjectImportedServer(imported, name);
+    let effective = definition;
+    if (
+      projectScoped &&
+      projectRoot !== undefined &&
+      typeof definition.cwd === "string" &&
+      definition.cwd !== ""
+    ) {
+      const resolved = resolveNativeCwd(definition.cwd, projectRoot);
+      if (resolved !== definition.cwd) {
+        effective = { ...definition, cwd: resolved };
+        setOwnRecordValue(servers, name, effective);
+      }
+    }
+    setGlobalServerDefinition(effective, !projectScoped);
   }
   return servers;
 }
@@ -498,20 +553,23 @@ export function addInheritedProvenance(
 ): void {
   const { userPath, cwd, readImport, source } = target;
   const projectPath = getProjectPiConfigPath(cwd);
+  const seenThisCall = new Set<string>();
   for (const imported of importedServerSources(importKinds, cwd, readImport)) {
     for (const name of imported.names) {
-      if (!provenance.has(name)) {
-        const project =
-          source?.kind === "project" ||
-          imported.projectServers === "all" ||
-          imported.projectServers?.has(name) === true;
-        provenance.set(
-          name,
-          project
-            ? { path: projectPath, kind: "project", importKind: imported.importKind }
-            : { path: userPath, kind: "import", importKind: imported.importKind },
-        );
+      if (seenThisCall.has(name)) {
+        continue;
       }
+      seenThisCall.add(name);
+      const project =
+        source?.kind === "project" ||
+        imported.projectServers === "all" ||
+        imported.projectServers?.has(name) === true;
+      provenance.set(
+        name,
+        project
+          ? { path: projectPath, kind: "project", importKind: imported.importKind }
+          : { path: userPath, kind: "import", importKind: imported.importKind },
+      );
     }
   }
 }
