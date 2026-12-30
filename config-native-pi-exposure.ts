@@ -10,6 +10,15 @@ export interface NativeServerPolicy extends NativeExposureInput {
   readonly enabled?: boolean;
 }
 
+export function setOwnEntry<T>(target: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 export function pickNativeServerPolicy(
   base: NativeExposureInput & { readonly enabled?: boolean },
 ): NativeServerPolicy {
@@ -131,7 +140,7 @@ export function buildNativePolicyOverrideEntry(input: {
 export function mapNativeExposureFields(base: NativeExposureInput): Partial<ServerEntry> {
   const toolExposure: Record<string, NativeToolExposure> = {};
   for (const [tool, exposure] of Object.entries(base.toolExposure ?? {})) {
-    toolExposure[tool] = exposure;
+    setOwnEntry(toolExposure, tool, exposure);
   }
   const hasExplicitToolExposure = base.toolExposure !== undefined;
   if (hasExplicitToolExposure || base.exposure === "hidden") {
