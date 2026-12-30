@@ -401,28 +401,33 @@ jobs:
         id: lockfiles
         if: ${{ !cancelled() && steps.gate.outcome == 'success' && needs.changes.outputs.code == 'true' }}
         run: node scripts/check-lockfile-registry.mjs
-      - name: Install checksum-verified actionlint
+      - name: Install checksum-verified shellcheck and actionlint
         id: actionlint
         if: ${{ !cancelled() && steps.gate.outcome == 'success' && needs.changes.outputs.code == 'true' }}
         run: |
           set -euo pipefail
-          command -v shellcheck >/dev/null
           case "$(uname -m)" in
             x86_64)
               arch="amd64"
               sha256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+              sc_arch="x86_64"
+              sc_sha256="28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
               ;;
             aarch64|arm64)
               arch="arm64"
               sha256="325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"
+              sc_arch="aarch64"
+              sc_sha256="ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491"
               ;;
             *)
-              echo "Unsupported architecture for actionlint: $(uname -m)" >&2
+              echo "Unsupported architecture for shellcheck/actionlint: $(uname -m)" >&2
               exit 1
               ;;
           esac
           version="1.7.12"
           archive="actionlint_${version}_linux_${arch}.tar.gz"
+          sc_version="0.12.0"
+          sc_archive="shellcheck-v${sc_version}.linux.${sc_arch}.tar.xz"
           tmp_dir=""
           cleanup() {
             [ -z "${tmp_dir:-}" ] || rm -rf -- "$tmp_dir"
@@ -431,16 +436,24 @@ jobs:
           trap cleanup EXIT
           trap 'cleanup; exit 130' INT
           trap 'cleanup; exit 143' TERM
-          tmp_dir="$(mktemp -d "${RUNNER_TEMP}/actionlint.XXXXXX")"
+          tmp_dir="$(mktemp -d "${RUNNER_TEMP}/ci-linters.XXXXXX")"
           curl --fail --silent --show-error --location \
             --retry 3 --retry-delay 2 --retry-all-errors \
             --output "$tmp_dir/$archive" \
             "https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}"
-          printf '%s  %s\n' "$sha256" "$tmp_dir/$archive" | sha256sum --check -
-          install_dir="${RUNNER_TEMP}/actionlint-bin"
+          curl --fail --silent --show-error --location \
+            --retry 3 --retry-delay 2 --retry-all-errors \
+            --output "$tmp_dir/$sc_archive" \
+            "https://github.com/koalaman/shellcheck/releases/download/v${sc_version}/${sc_archive}"
+          printf '%s  %s\n%s  %s\n' \
+            "$sha256" "$tmp_dir/$archive" \
+            "$sc_sha256" "$tmp_dir/$sc_archive" | sha256sum --check -
+          install_dir="${RUNNER_TEMP}/ci-linters-bin"
           mkdir -p "$install_dir"
           tar -xzf "$tmp_dir/$archive" -C "$install_dir" actionlint
-          chmod 0755 "$install_dir/actionlint"
+          tar -xJf "$tmp_dir/$sc_archive" -C "$tmp_dir" "shellcheck-v${sc_version}/shellcheck"
+          mv "$tmp_dir/shellcheck-v${sc_version}/shellcheck" "$install_dir/shellcheck"
+          chmod 0755 "$install_dir/actionlint" "$install_dir/shellcheck"
           echo "$install_dir" >> "$GITHUB_PATH"
       - name: Install extension
         id: install
