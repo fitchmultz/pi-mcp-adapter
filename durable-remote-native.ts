@@ -1,5 +1,4 @@
 import { posix } from "node:path";
-import type { Context, ContextKey } from "@earendil-works/chord/context";
 import { parseNativePiProjectConfigText } from "./config-native-pi.ts";
 import type { NativeServerPolicy } from "./config-native-pi-exposure.ts";
 import type { McpConfig, NativeToolExposure, ServerEntry } from "./config-types.ts";
@@ -15,10 +14,49 @@ import { combineAbortSignals } from "./runtime-owner.ts";
 import { isCommandSecret } from "./utils.ts";
 
 // The standalone adapter cannot load Chord or Pi telemetry at runtime.
+export interface DurableChordContextKey<T = unknown> {
+  readonly token: symbol;
+  readonly _type?: T;
+}
+
+interface DurableChordMetricCounter {
+  add: (...args: readonly unknown[]) => void;
+}
+
+interface DurableChordMetricHistogram {
+  record: (...args: readonly unknown[]) => void;
+}
+
+interface DurableChordTelemetry {
+  readonly metrics: {
+    readonly counter: (...args: readonly unknown[]) => DurableChordMetricCounter;
+    readonly upDownCounter: (...args: readonly unknown[]) => DurableChordMetricCounter;
+    readonly histogram: (...args: readonly unknown[]) => DurableChordMetricHistogram;
+  };
+  readonly propagation: {
+    readonly inject: (...args: readonly unknown[]) => void;
+    readonly extract: (...args: readonly unknown[]) => DurableChordTelemetry;
+  };
+  readonly startSpan: <T>(
+    options: unknown,
+    callback: (span: DurableChordTelemetry) => T | Promise<T>,
+  ) => Promise<T>;
+  readonly addLink: (...args: readonly unknown[]) => void;
+  readonly addEvent: (...args: readonly unknown[]) => void;
+  readonly setAttributes: (...args: readonly unknown[]) => void;
+  readonly setStatus: (...args: readonly unknown[]) => void;
+}
+
+export interface DurableChordContext extends DurableContext {
+  readonly telemetry: unknown;
+  readonly value: <T>(key: DurableChordContextKey<T>) => T | undefined;
+  readonly toString: () => string;
+}
+
 const noop = () => undefined;
-const counter = Object.freeze({ add: noop });
-const histogram = Object.freeze({ record: noop });
-const NOOP_TELEMETRY_SPAN: Context["telemetry"] = Object.freeze<Context["telemetry"]>({
+const counter: DurableChordMetricCounter = Object.freeze({ add: noop });
+const histogram: DurableChordMetricHistogram = Object.freeze({ record: noop });
+const NOOP_TELEMETRY_SPAN: DurableChordTelemetry = Object.freeze<DurableChordTelemetry>({
   metrics: Object.freeze({
     counter: () => counter,
     upDownCounter: () => counter,
@@ -32,21 +70,24 @@ const NOOP_TELEMETRY_SPAN: Context["telemetry"] = Object.freeze<Context["telemet
   setStatus: noop,
 });
 
-export interface ChordContextModule {
-  readonly BACKGROUND_CONTEXT: Context;
-  readonly withAbortSignal: (signal: AbortSignal, context: Context) => Context;
-  readonly withoutAbortSignal: (context: Context) => Context;
+export interface ChordContextModule<TContext extends DurableChordContext = DurableChordContext> {
+  readonly isContext: (context: DurableContext | undefined) => context is TContext;
+  readonly BACKGROUND_CONTEXT: TContext;
+  readonly withAbortSignal: (signal: AbortSignal, context: TContext) => TContext;
+  readonly withoutAbortSignal: (context: TContext) => TContext;
 }
 
-export function isChordContext(context: DurableContext | undefined): context is Context {
+export function isChordContext(
+  context: DurableContext | undefined,
+): context is DurableChordContext {
   return typeof asObjectRecord(context)?.value === "function";
 }
 
-function fallbackMissingChordContext(abortSignal: AbortSignal | undefined): Context {
+function fallbackMissingChordContext(abortSignal: AbortSignal | undefined): DurableChordContext {
   // Chord children inherit these through value(), not the parent's properties. The
   // private keys aren't exported, and the standalone adapter has no Chord runtime.
-  function value<T>(key: ContextKey<T>): T | undefined;
-  function value(key: Pick<ContextKey<unknown>, "token">): unknown {
+  function value<T>(key: DurableChordContextKey<T>): T | undefined;
+  function value(key: Pick<DurableChordContextKey, "token">): unknown {
     const description = typeof key.token === "symbol" ? key.token.description : undefined;
     if (description === "chord.abortSignal") {
       return abortSignal;
@@ -62,10 +103,10 @@ function fallbackMissingChordContext(abortSignal: AbortSignal | undefined): Cont
 }
 
 function forwardMissingChordContext(
-  parent: Context,
+  parent: DurableChordContext,
   signal: AbortSignal | undefined,
   replaceAbortSignal = false,
-): Context {
+): DurableChordContext {
   let abortSignal: AbortSignal | undefined;
   if (replaceAbortSignal) {
     abortSignal = signal;
@@ -74,8 +115,8 @@ function forwardMissingChordContext(
   } else {
     abortSignal = combineAbortSignals(parent.abortSignal, signal);
   }
-  function value<T>(key: ContextKey<T>): T | undefined;
-  function value(key: ContextKey<unknown>): unknown {
+  function value<T>(key: DurableChordContextKey<T>): T | undefined;
+  function value(key: DurableChordContextKey): unknown {
     if (typeof key.token === "symbol" && key.token.description === "chord.abortSignal") {
       return abortSignal;
     }
@@ -109,8 +150,8 @@ function resolveChordEnvAbortSignal(
   return combineAbortSignals(context?.abortSignal, signal);
 }
 
-export function buildChordEnvContext(
-  chord: ChordContextModule | undefined,
+export function buildChordEnvContext<TContext extends DurableChordContext = DurableChordContext>(
+  chord: ChordContextModule<TContext> | undefined,
   context: DurableContext | undefined,
   signal: AbortSignal | undefined,
   ignoreContextAbort = false,
@@ -131,9 +172,10 @@ export function buildChordEnvContext(
     }
     return fallbackMissingChordContext(abortSignal);
   }
-  let base: Context;
-  if (parent) {
-    base = ignoreContextAbort ? chord.withoutAbortSignal(parent) : parent;
+  const typedParent = chord.isContext(context) ? context : undefined;
+  let base: TContext;
+  if (typedParent) {
+    base = ignoreContextAbort ? chord.withoutAbortSignal(typedParent) : typedParent;
   } else {
     base = chord.BACKGROUND_CONTEXT;
   }

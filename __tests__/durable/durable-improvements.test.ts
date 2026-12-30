@@ -34,7 +34,7 @@ import {
   reconcileSyncedRemoteGlobalLayers,
   type RemoteServerSourceLayer,
 } from "../../durable-remote-config.ts";
-import { buildChordEnvContext } from "../../durable-remote-native.ts";
+import { buildChordEnvContext, isChordContext } from "../../durable-remote-native.ts";
 import { setLiteralSecretFields } from "../../literal-secrets.ts";
 import { asObjectRecord } from "../../mcp-output-values.ts";
 import { computeServerHash } from "../../metadata-cache.ts";
@@ -476,16 +476,20 @@ describe("WS-12 durable runtime improvements", () => {
   });
 
   it("WS12-06 combines context.abortSignal and independent signal without dropping parent abort", () => {
+    const isTestChordContext = (
+      context: { readonly abortSignal?: AbortSignal | undefined } | undefined,
+    ): context is typeof BACKGROUND_CONTEXT => isChordContext(context);
+    const chordAdapter = { ...chordContext, isContext: isTestChordContext };
     // Fast path preserves parent identity when signal is omitted or identical.
     const sameController = new AbortController();
     const chordParent = withAbortSignal(sameController.signal, BACKGROUND_CONTEXT);
-    expect(buildChordEnvContext(chordContext, chordParent, undefined)).toBe(chordParent);
-    expect(buildChordEnvContext(chordContext, chordParent, sameController.signal)).toBe(
+    expect(buildChordEnvContext(chordAdapter, chordParent, undefined)).toBe(chordParent);
+    expect(buildChordEnvContext(chordAdapter, chordParent, sameController.signal)).toBe(
       chordParent,
     );
 
     // Independent explicit signal must NOT overwrite parent.abortSignal (both Chord-loaded and fallback).
-    for (const chordMod of [chordContext, undefined] as const) {
+    for (const chordMod of [chordAdapter, undefined] as const) {
       const parentCtrl = new AbortController();
       const explicitCtrl = new AbortController();
       const parentCtx = withAbortSignal(parentCtrl.signal, BACKGROUND_CONTEXT);

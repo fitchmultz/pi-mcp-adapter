@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import type { Context as ChordContext } from "@earendil-works/chord/context";
 import { cloneMcpConfig, mergeConfigLayers } from "./config-snapshot.ts";
 import { mergeConfigs, pruneOrphanOverrideEntries } from "./config-merge.ts";
 import type { NativeServerPolicy } from "./config-native-pi-exposure.ts";
@@ -176,6 +177,10 @@ function readLocalRoamMachineConfig(): {
   }
 }
 
+function isRealChordContext(context: DurableContext | undefined): context is ChordContext {
+  return isChordContext(context);
+}
+
 async function toChordEnvContext(
   context: DurableContext | undefined,
   signal: AbortSignal | undefined,
@@ -195,7 +200,12 @@ async function toChordEnvContext(
       throw error;
     }
   });
-  return buildChordEnvContext(chord ?? undefined, context, signal, ignoreContextAbort);
+  return buildChordEnvContext(
+    chord ? { ...chord, isContext: isRealChordContext } : undefined,
+    context,
+    signal,
+    ignoreContextAbort,
+  );
 }
 
 function filterManagedConfig(
