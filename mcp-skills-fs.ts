@@ -1,9 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "./agent-dir.ts";
-import { syncDirectorySync, writeFileAtomicSync } from "./atomic-file-write.ts";
+import { syncDirectorySync } from "./atomic-file-write.ts";
 import { logger } from "./logger.ts";
 import type { VerifiedSkillBundle } from "./mcp-skills.ts";
 import type { SkillMetadata } from "./types.ts";
@@ -149,16 +157,17 @@ function materializeSingleSkill(
 ): SkillMetadata | null {
   const skillDir = assertWithinParent(serverStageDir, join(serverStageDir, bundle.dirName));
   ensurePrivateDir(skillDir);
-  const ancestorDirs = new Set<string>();
+  const dirsToSync = new Set<string>([skillDir]);
   for (const file of bundle.files) {
     const filePath = assertWithinParent(skillDir, join(skillDir, ...file.relativeSegments));
     const parent = dirname(filePath);
     mkdirSync(parent, { recursive: true, mode: DIR_MODE });
-    writeFileAtomicSync(filePath, file.content, { mode: FILE_MODE, exclusive: true });
-    // File publication synced its own parent. Flush nested directory entries before the swap.
-    for (let dir = parent; dir !== skillDir;) {
-      dir = dirname(dir);
-      ancestorDirs.add(dir);
+    writeFileSync(filePath, file.content, { flag: "wx", mode: FILE_MODE, flush: true });
+    if (process.platform !== "win32") {
+      chmodSync(filePath, FILE_MODE);
+    }
+    for (let dir = parent; dir !== skillDir; dir = dirname(dir)) {
+      dirsToSync.add(dir);
     }
   }
   const loaded = loadSkillsFromDir({ dir: skillDir, source: "mcp" });
@@ -169,7 +178,7 @@ function materializeSingleSkill(
     );
     return null;
   }
-  for (const dir of ancestorDirs) {
+  for (const dir of [...dirsToSync].sort((a, b) => b.length - a.length)) {
     syncDirectorySync(dir);
   }
   const { description, disableModelInvocation } = loaded.skills[0];
