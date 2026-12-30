@@ -239,6 +239,111 @@ describe("mcp-panel auth actions", () => {
     panel.dispose();
   });
 
+  it.each(["declined", "rejected"])(
+    "refreshes the connection failure detail when auth is %s",
+    async (outcome) => {
+      const callbacks = createCallbacks("needs-auth");
+      const auth = Promise.withResolvers<Awaited<ReturnType<McpPanelCallbacks["authenticate"]>>>();
+      callbacks.authenticate = () => auth.promise;
+      const panel = createMcpPanel({
+        config: { mcpServers: { github: { url: "https://example.test/mcp", auth: "oauth" } } },
+        cache: null,
+        provenance: new Map(),
+        callbacks,
+        tui: { requestRender: noop },
+        done: noop,
+      });
+      try {
+        panel.handleInput("\r");
+        callbacks.getConnectionStatus = () => "failed";
+        callbacks.getFailureMessage = () => "Connection refused after revocation";
+        if (outcome === "declined") {
+          auth.resolve({ ok: false, message: "OAuth was declined" });
+        } else {
+          auth.reject(new Error("OAuth transport failed"));
+        }
+        await auth.promise.catch(noop);
+        expect(stripAnsi(panel.render(100).join("\n"))).toContain(
+          "Connection refused after revocation",
+        );
+        expect(callbacks.reconnect).not.toHaveBeenCalled();
+      } finally {
+        panel.dispose();
+      }
+    },
+  );
+
+  it.each(["success", "rejection"])(
+    "ignores late auth %s after closing the panel",
+    async (outcome) => {
+      const callbacks = createCallbacks("needs-auth");
+      const auth = Promise.withResolvers<Awaited<ReturnType<McpPanelCallbacks["authenticate"]>>>();
+      callbacks.authenticate = () => auth.promise;
+      const requestRender = vi.fn<() => void>();
+      const done = vi.fn<() => void>();
+      const panel = createMcpPanel({
+        config: { mcpServers: { github: { url: "https://example.test/mcp", auth: "oauth" } } },
+        cache: null,
+        provenance: new Map(),
+        callbacks,
+        tui: { requestRender },
+        done,
+      });
+      try {
+        panel.handleInput("\r");
+        expect(stripAnsi(panel.render(100).join("\n"))).toContain("Authenticating github");
+        panel.handleInput("\x1b");
+        expect(done).toHaveBeenCalledOnce();
+        const closedRows = panel.render(100);
+        requestRender.mockClear();
+        callbacks.getConnectionStatus = () => "idle";
+        if (outcome === "success") {
+          auth.resolve({ ok: true });
+        } else {
+          auth.reject(new Error("late auth error"));
+        }
+        await auth.promise.catch(noop);
+        expect(callbacks.reconnect).not.toHaveBeenCalled();
+        expect(requestRender).not.toHaveBeenCalled();
+        expect(panel.render(100)).toEqual(closedRows);
+      } finally {
+        panel.dispose();
+      }
+    },
+  );
+
+  it.each(["success", "rejection"])("ignores late reconnect %s after disposal", async (outcome) => {
+    const callbacks = createCallbacks("idle");
+    const reconnect = Promise.withResolvers<boolean>();
+    callbacks.reconnect = () => reconnect.promise;
+    const refresh = vi.fn<McpPanelCallbacks["refreshCacheAfterReconnect"]>(() => null);
+    callbacks.refreshCacheAfterReconnect = refresh;
+    const requestRender = vi.fn<() => void>();
+    const panel = createMcpPanel({
+      config: { mcpServers: { github: { command: "server" } } },
+      cache: null,
+      provenance: new Map(),
+      callbacks,
+      tui: { requestRender },
+      done: noop,
+    });
+    panel.handleInput("\x12");
+    const pendingRows = panel.render(100);
+    expect(stripAnsi(pendingRows.join("\n"))).toContain("connecting");
+    panel.dispose();
+    requestRender.mockClear();
+    callbacks.getConnectionStatus = () => "connected";
+    if (outcome === "success") {
+      reconnect.resolve(true);
+    } else {
+      reconnect.reject(new Error("late reconnect error"));
+    }
+    await reconnect.promise.catch(noop);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(requestRender).not.toHaveBeenCalled();
+    expect(panel.render(100)).toEqual(pendingRows);
+  });
+
   it("sanitizes OSC sequences in auth notice server names and messages", async () => {
     const serverName = "git\x9d8;;https://example.invalid/server\x1b\\hub\x9d8;;\x1b\\";
     const config: McpConfig = {

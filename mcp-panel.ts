@@ -153,6 +153,7 @@ class McpPanel implements Component, Focusable {
   }
 
   private cleanup(): void {
+    this.connections.dispose();
     if (this.inactivityTimeout) {
       clearTimeout(this.inactivityTimeout);
       this.inactivityTimeout = null;

@@ -869,6 +869,64 @@ describe("custom dialog prompt", () => {
     await expect(pending).resolves.toBeUndefined();
   });
 
+  it("settles a custom dialog when the signal aborts before the host invokes its factory", async () => {
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const controller = new AbortController();
+    const factoryCalled = Promise.withResolvers<undefined>();
+    const completed = vi.fn<(result: unknown) => void>();
+    const custom: StateUi["custom"] = (factory, options) =>
+      panel.context.ui.custom((tui, theme, keybindings, done) => {
+        controller.abort();
+        const component = factory(tui, theme, keybindings, (result) => {
+          completed(result);
+          done(result);
+        });
+        factoryCalled.resolve(undefined);
+        return component;
+      }, options);
+    const pending = promptDialogSelect(
+      { ...panel.context.ui, custom },
+      {
+        title: "Pick",
+        actions: ["yes", "no"],
+        signal: controller.signal,
+      },
+    );
+    await factoryCalled.promise;
+    expect(completed).toHaveBeenCalledExactlyOnceWith(undefined);
+    await expect(pending).resolves.toBeUndefined();
+  });
+
+  it("fits 1 to 4 columns and skips hidden body ranges and scrolling", async () => {
+    const restore = setTerminalSize({ columns: 60, rows: 4 });
+    onTestFinished(restore);
+    const panel = await createPanelHost();
+    onTestFinished(panel.dispose);
+    const pending = promptDialogSelect(panel.context.ui, {
+      title: "Pick",
+      body: "body-first\nbody-second\nbody-third\nbody-fourth\nbody-fifth",
+      actions: ["yes"],
+    });
+    await waitPanelComponent(panel);
+    for (const width of [1, 2, 3, 4]) {
+      expectFits(renderPanel(panel, width), width, 4);
+    }
+    const short = renderPanel(panel, 60);
+    expect(short.join("\n")).toContain("> yes");
+    expect(short.join("\n")).not.toMatch(/\d+-\d+\/\d+|body-first/);
+    panel.input("]");
+    panel.input("]");
+    const restoreTaller = setTerminalSize({ columns: 60, rows: 7 });
+    onTestFinished(restoreTaller);
+    const taller = renderPanel(panel, 60);
+    expect(taller[0]).toMatch(/ 1-\d+\/5 /);
+    expect(taller.join("\n")).toContain("body-first");
+    panel.input("\r");
+    await expect(pending).resolves.toBe("yes");
+    restoreTaller();
+  });
+
   it("renders all short options from index 0 in a 24-row viewport", async () => {
     const restore = setTerminalSize({ columns: 80, rows: 24 });
     onTestFinished(restore);
@@ -896,6 +954,25 @@ describe("custom dialog prompt", () => {
       promptDialogSelect({ select }, { title: "Pick", actions: ["yes", "no"], initialIndex: 1 }),
     ).resolves.toBe("no");
     expect(select).toHaveBeenCalledWith("Pick", ["no", "yes"]);
+  });
+
+  it.each([
+    ["Same", "Same"],
+    ["Same…", " \x1b[31mSame\x1b[0m "],
+    ["Same again", "Same\nagain"],
+  ])("maps the fallback label %s back to its original action", async (chosen, original) => {
+    const select = vi.fn<DialogUI["select"]>(async () => chosen);
+    await expect(
+      promptDialogSelect(
+        { select },
+        {
+          title: "Pick",
+          actions: [" \x1b[31mSame\x1b[0m ", "Same", "Same\nagain"],
+          initialIndex: 1,
+        },
+      ),
+    ).resolves.toBe(original);
+    expect(select).toHaveBeenCalledExactlyOnceWith("Pick", ["Same", "Same…", "Same again"]);
   });
 
   it("sanitizes terminal control sequences before the plain ui.select fallback", async () => {

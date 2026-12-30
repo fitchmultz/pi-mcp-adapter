@@ -3,9 +3,17 @@ import { initTheme } from "@earendil-works/pi-coding-agent";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { reconnectServer, showStatus, showTools } from "../../commands.ts";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import {
+  reconnectServer,
+  reconnectServers,
+  showPrompts,
+  showStatus,
+  showTools,
+} from "../../commands.ts";
 import { clearFailure } from "../../init-status.ts";
 import { showDoctor } from "../../mcp-doctor.ts";
+import type { ServerConnection } from "../../server-manager.ts";
 import { createPanelHost } from "../fixtures/panel-host.ts";
 import { requireValue } from "../fixtures/extension-lifecycle.ts";
 import { createTestState } from "../test-state.ts";
@@ -136,6 +144,176 @@ describe("MCP status failure reasons", () => {
     );
   });
 
+  it("sanitizes server names in all reconnect notifications", async () => {
+    const rawName = "demo\x1b[2J\x1b]52;c;c2VjcmV0\x07\nsrv";
+    const disabledName = "off\x1b[2J\x1b]52;c;c2VjcmV0\x07\nsrv";
+    const missingName = "missing\x1b[2J\x1b]52;c;c2VjcmV0\x07\nsrv";
+    const definition = { command: "node" };
+    const state = createTestState({
+      programmaticConfig: true,
+      config: {
+        settings: {},
+        mcpServers: {
+          [rawName]: definition,
+          [disabledName]: { command: "node", disabled: true },
+        },
+      },
+    });
+    states.push(state);
+    const ctx = host.context;
+    const makeConnection = (
+      status: ServerConnection["status"],
+      tools: ServerConnection["tools"] = [],
+    ): ServerConnection => ({
+      client: new Client({ name: "test", version: "1.0.0" }),
+      transport: InMemoryTransport.createLinkedPair()[0],
+      definition,
+      tools,
+      resources: [],
+      prompts: [],
+      lastUsedAt: 0,
+      status,
+    });
+
+    const connect = vi.spyOn(state.manager, "connect");
+    vi.spyOn(state.manager, "close").mockResolvedValue();
+
+    // Missing target in both reconnectServer and reconnectServers
+    await reconnectServer(state, ctx, missingName);
+    await reconnectServers(state, ctx, missingName);
+    // Disabled target
+    await reconnectServer(state, ctx, disabledName);
+    // Failure notification
+    connect.mockRejectedValueOnce(new Error("connect failed"));
+    await reconnectServer(state, ctx, rawName);
+    // Needs-auth notifications (before and after auth)
+    connect.mockResolvedValueOnce(makeConnection("needs-auth"));
+    await reconnectServer(state, ctx, rawName, false);
+    connect.mockResolvedValueOnce(makeConnection("needs-auth"));
+    await reconnectServer(state, ctx, rawName, true);
+    // Connected single server with skipped tool warning
+    const connected = makeConnection("connected", [
+      { name: "ping", description: "Ping", inputSchema: { type: "object" } },
+      { name: "", description: "Unnamed", inputSchema: { type: "object" } },
+    ]);
+    connect.mockResolvedValueOnce(connected);
+    await reconnectServer(state, ctx, rawName);
+    // Multi-server summary notification
+    connect.mockResolvedValueOnce(connected);
+    await reconnectServers(state, ctx);
+
+    const messages = ctx.ui.notify.mock.calls.map(([message]) => message);
+    expect(messages).toEqual([
+      'Server "missing srv" not found in config',
+      'Server "missing srv" not found in config',
+      "MCP: off srv is disabled. Run /mcp enable off srv.",
+      "MCP: Failed to reconnect to demo srv: connect failed",
+      "MCP: demo srv requires OAuth. Run /mcp-auth demo srv first.",
+      "MCP: demo srv still requires OAuth after authentication. The server rejected the newly exchanged credentials; check the server's OAuth or account access.",
+      "MCP: Reconnected to demo srv (2 tools, 0 resources)",
+      "MCP: demo srv - 1 tools skipped",
+      "MCP: Reconnected 1 server: demo srv (2 tools, 0 resources, 1 tools skipped)",
+    ]);
+    for (const message of messages) {
+      expect(message).not.toMatch(/[\x1b\x07\r\n]|c2VjcmV0/);
+    }
+  });
+
+  it("treats an inherited property as unknown in targeted doctor, tools, and reconnect commands", async () => {
+    const state = createTestState({
+      config: { mcpServers: {} },
+      programmaticConfig: true,
+    });
+    states.push(state);
+    const ctx = host.context;
+    for (const run of [
+      () => showDoctor(state, ctx, {}, "toString"),
+      () => showTools(state, ctx, "toString"),
+      () => reconnectServer(state, ctx, "toString"),
+      () => reconnectServers(state, ctx, "toString"),
+    ]) {
+      ctx.ui.notify.mockClear();
+      await run();
+      expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(
+        'Server "toString" not found in config',
+        "error",
+      );
+    }
+  });
+
+  it("only includes servers whose stderr still has content after sanitization", async () => {
+    const controls = "\x1b[2J\x1b]0;hidden title\x07\r\n\x07";
+    const recentStderr = new Map([
+      ["empty", controls],
+      ["warning", `${controls}\n accepted \x1b[31mwarning\x1b[0m \n${controls}`],
+    ]);
+    const state = createTestState({
+      config: { mcpServers: { empty: { command: "node" }, warning: { command: "node" } } },
+      programmaticConfig: true,
+      recentStderr,
+    });
+    states.push(state);
+    const ctx = host.context;
+    await showDoctor(state, ctx);
+    expect(ctx.ui.notify.mock.calls.at(-1)?.[0].split("Recent Stderr:").at(-1)).toBe(
+      "\n  • warning:\n    accepted warning",
+    );
+
+    recentStderr.set("warning", controls);
+    await showDoctor(state, ctx);
+    expect(ctx.ui.notify.mock.calls.at(-1)?.[0]).toMatch(/Recent Stderr: none$/);
+  });
+
+  it("sanitizes names and remote prompt metadata without changing printable spacing", async () => {
+    const name = "docs\x1b[2J\nserver";
+    const state = createTestState({
+      config: { mcpServers: { [name]: { command: "node" } } },
+      programmaticConfig: true,
+      toolMetadata: new Map([
+        [name, [{ name: "query\x07\nresults", originalName: "query", description: "Query" }]],
+      ]),
+      promptMetadata: new Map([
+        [
+          name,
+          [
+            {
+              serverName: name,
+              originalName: "guide",
+              commandName: "guide\x1b[2J",
+              description: "See  the guide",
+              arguments: [{ name: "topic\nname", required: true }],
+            },
+          ],
+        ],
+      ]),
+      configErrors: [
+        {
+          severity: "warning",
+          kind: "invalid_server",
+          filePath: "/tmp/mcp.json",
+          message: "config\x1b]0;hidden title\x07\nissue",
+        },
+      ],
+    });
+    states.push(state);
+    const ctx = host.context;
+    await showStatus(state, ctx);
+    await showDoctor(state, ctx);
+    await showTools(state, ctx, name);
+    await showPrompts(state, ctx);
+
+    const messages = ctx.ui.notify.mock.calls.map(([message]) => message);
+    expect(messages).toHaveLength(4);
+    for (const message of messages) {
+      expect(message).toContain("docs server");
+      expect(message).not.toMatch(/[\x1b\x07]|^server|hidden title/m);
+    }
+    expect(messages[0]).toContain("[warning] config issue");
+    expect(messages[1]).toContain("docs server: cached");
+    expect(messages[2]).toContain("  query results (");
+    expect(messages[3]).toContain("  /guide <topic name>\n      See  the guide");
+  });
+
   it("reports targeted doctor validation rejections directly", async () => {
     const state = createTestState({
       programmaticConfig: true,
@@ -145,7 +323,7 @@ describe("MCP status failure reasons", () => {
           severity: "error",
           kind: "invalid_server",
           filePath: "/tmp/mcp.json",
-          serverName: "broken",
+          serverName: "broken\x1b[2J\nserver",
           field: "command",
           message: "command must be a string",
         },
@@ -153,10 +331,10 @@ describe("MCP status failure reasons", () => {
     });
     states.push(state);
 
-    await showDoctor(state, host.context, {}, "broken");
+    await showDoctor(state, host.context, {}, "broken\x1b[2J\nserver");
 
     expect(host.context.ui.notify).toHaveBeenCalledWith(
-      'Server "broken" was rejected by config validation: command must be a string',
+      'Server "broken server" was rejected by config validation: command must be a string',
       "error",
     );
   });
@@ -166,7 +344,9 @@ describe("MCP status failure reasons", () => {
     try {
       writeFileSync(
         join(project, ".mcp.json"),
-        JSON.stringify({ mcpServers: { blockedSrv: { command: "node" } } }),
+        JSON.stringify({
+          mcpServers: { blockedSrv: { command: "node" }, constructor: { command: "node" } },
+        }),
         "utf-8",
       );
       const state = createTestState({
@@ -183,6 +363,16 @@ describe("MCP status failure reasons", () => {
       expect(call?.[0]).toContain('Server "blockedSrv" is blocked in');
       expect(call?.[0]).toContain("Project is not trusted");
       expect(call?.[1]).toBe("warning");
+      await showDoctor(state, ctx);
+      expect(host.context.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("⊘ constructor: blocked"),
+        "info",
+      );
+      await showStatus(state, ctx);
+      expect(host.context.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("⊘ constructor: blocked"),
+        "info",
+      );
     } finally {
       rmSync(project, { recursive: true, force: true });
     }
@@ -222,6 +412,26 @@ describe("MCP status failure reasons", () => {
         includeNativePi: false,
       });
       states.push(disabled);
+      await showStatus(disabled, ctx);
+      expect(host.context.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("⊘ blockedSrv: blocked"),
+        "info",
+      );
+      await showDoctor(disabled, ctx, {}, "blockedSrv");
+      expect(host.context.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining('Server "blockedSrv" is blocked in'),
+        "warning",
+      );
+      await showDoctor(
+        disabled,
+        ctx,
+        { discoveryOptions: { includeNativePi: true } },
+        "blockedSrv",
+      );
+      expect(host.context.ui.notify).toHaveBeenLastCalledWith(
+        'Server "blockedSrv" not found in config',
+        "error",
+      );
       await showTools(disabled, ctx, "blockedSrv");
       expect(host.context.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining('Server "blockedSrv" is blocked in'),

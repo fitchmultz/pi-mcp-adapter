@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { noop } from "./helpers.ts";
+import { mouseEvent, noop } from "./helpers.ts";
 import { createMcpPanel } from "../../mcp-panel.ts";
 import { getSetupActions } from "../../mcp-setup-actions.ts";
 import {
@@ -12,6 +12,7 @@ import {
   type SetupPanelCallbacks,
   type SetupPanelOptions,
 } from "../../mcp-setup-panel.ts";
+import { SetupPreview } from "../../mcp-setup-preview.ts";
 import type { McpDiscoverySummary } from "../../config.ts";
 import { computeServerHash } from "../../metadata-cache.ts";
 import type { PanelThemeInput } from "../../mcp-panel-text.ts";
@@ -622,6 +623,130 @@ describe("setup preview controls and references", () => {
 });
 
 describe("setup action refresh and import selection", () => {
+  it.each(["close", "dispose"])(
+    "ignores stale keyboard, click, and wheel input after %s",
+    (ending) => {
+      const scaffold = vi.fn<SetupPanelCallbacks["scaffoldProjectConfig"]>(async () => ({
+        path: "/tmp/x/.mcp.json",
+      }));
+      const requestRender = vi.fn<() => void>();
+      const done = vi.fn<() => void>();
+      const panel = createMcpSetupPanel({
+        discovery: createDiscovery(),
+        callbacks: setupCallbacks({
+          scaffoldProjectConfig: scaffold,
+          previewStarterProject: longWritePreview,
+        }),
+        options: {
+          onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
+        },
+        tui: { requestRender, terminal: { rows: 10, columns: 64 } },
+        done,
+      });
+      try {
+        panel.handleInput("\x1b[B");
+        const rows = panel.render(64);
+        const previewRow = rows.findIndex((line) => strip(line).includes("- old"));
+        const actionRow = rows.findIndex((line) => strip(line).includes("Scaffold project"));
+        expect(previewRow).toBeGreaterThanOrEqual(0);
+        expect(actionRow).toBeGreaterThanOrEqual(0);
+        if (ending === "close") {
+          panel.handleInput("\x03");
+        } else {
+          panel.dispose();
+        }
+        requestRender.mockClear();
+        panel.handleInput("\r");
+        expect(
+          panel.handleMouse(mouseEvent({ type: "click", y: actionRow, button: "left" })),
+        ).toBeUndefined();
+        expect(
+          panel.handleMouse(mouseEvent({ type: "wheel", y: actionRow, wheelDelta: 1 })),
+        ).toBeUndefined();
+        expect(
+          panel.handleMouse(mouseEvent({ type: "wheel", y: previewRow, wheelDelta: 1 })),
+        ).toBeUndefined();
+        expect(scaffold).not.toHaveBeenCalled();
+        expect(requestRender).not.toHaveBeenCalled();
+        expect(panel.render(64)).toEqual(rows);
+        expect(done).toHaveBeenCalledTimes(ending === "close" ? 1 : 0);
+      } finally {
+        panel.dispose();
+      }
+    },
+  );
+
+  it("keeps the first path selectable when the detected list empties and refills", () => {
+    const entry = { kind: "cursor" as const, path: "/tmp/cursor.json", serverCount: 1 };
+    const discovery = createDiscovery({ imports: [entry] });
+    const openPath = vi.fn<SetupPanelCallbacks["openPath"]>(async () => {});
+    const panel = setupPanel({ rows: 24, columns: 80, discovery, callbacks: { openPath } });
+    try {
+      const pathsIndex = getSetupActions(discovery).findIndex(
+        (action) => action.id === "open-paths",
+      );
+      for (let index = 0; index < pathsIndex; index++) {
+        panel.handleInput("\x1b[B");
+      }
+      panel.handleInput("\r");
+      expect(strip(panel.render(80).join("\n"))).toContain(entry.path);
+      discovery.imports.length = 0;
+      panel.handleInput("\x1b[B");
+      expect(strip(panel.render(80).join("\n"))).not.toContain(entry.path);
+      discovery.imports.push(entry);
+      panel.handleInput("\r");
+      expect(openPath).toHaveBeenCalledExactlyOnceWith(entry.path);
+    } finally {
+      panel.dispose();
+    }
+  });
+
+  it("renders detected paths without executing terminal controls and preserves styling", () => {
+    const discovery = createDiscovery({
+      imports: [
+        {
+          kind: "cursor",
+          path: "/tmp/\x1b]0;forged title\x07\x1b[2J\x1bPpayload\x1b\\\x1b[31mconfig\x1b[0m\npath.json",
+          serverCount: 1,
+        },
+      ],
+    });
+    const panel = setupPanel({ rows: 24, columns: 80, discovery });
+    try {
+      const pathsIndex = getSetupActions(discovery).findIndex(
+        (action) => action.id === "open-paths",
+      );
+      for (let index = 0; index < pathsIndex; index++) {
+        panel.handleInput("\x1b[B");
+      }
+      panel.handleInput("\r");
+      const lines = panel.render(80);
+      expect(lines.join("\n")).toContain("\x1b[31mconfig\x1b[0m path.json");
+      expect(lines.join("\n")).not.toMatch(/forged title|payload|\x1b\[2J/);
+      expect(strip(lines.join("\n"))).toContain("/tmp/config path.json");
+      expect(lines.every((line) => visibleWidth(line) <= 80)).toBe(true);
+    } finally {
+      panel.dispose();
+    }
+  });
+
+  it("wraps a decorated diff like plain JSON without losing indentation", () => {
+    const preview = new SetupPreview({
+      discovery: createDiscovery(),
+      callbacks: setupCallbacks(),
+      selectedImports: new Set(),
+    });
+    const clean = '+     "name":  "long value across lines"';
+    const decorated =
+      '+  \t\x1b]0;hidden title\x07"name":  "\x1b[2Jlong value\x1b[31m across lines\x1b[0m"';
+    const format = (diffText: string) =>
+      preview.formatWritePreview("Write preview", { ...longWritePreview(), diffText }, [], 22);
+    const lines = format(decorated);
+    expect(lines).toEqual(format(clean));
+    expect(lines).toContain('+     "name":  "long');
+    expect(lines.every((line) => visibleWidth(line) <= 22)).toBe(true);
+  });
+
   it("refreshes scaffold and preset actions after writes without overwriting existing servers", async () => {
     const directory = tempDir("pi-mcp-setup-");
     const configPath = join(directory, ".mcp.json");

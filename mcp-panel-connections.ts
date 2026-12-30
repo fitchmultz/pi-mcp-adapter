@@ -14,6 +14,7 @@ interface PanelConnectionsInput {
 export class PanelConnections {
   notice: string | null = null;
   inFlight: string | null = null;
+  private disposed = false;
   private readonly reconnectInFlight = new Set<string>();
   private readonly input: PanelConnectionsInput;
   constructor(input: PanelConnectionsInput) {
@@ -24,8 +25,12 @@ export class PanelConnections {
     return (this.inFlight ?? "").length > 0 || this.reconnectInFlight.size > 0;
   }
 
+  dispose(): void {
+    this.disposed = true;
+  }
+
   authenticate(server: PanelServer): void {
-    if ((this.inFlight ?? "").length > 0) {
+    if (this.disposed || (this.inFlight ?? "").length > 0) {
       return;
     }
     if (
@@ -48,8 +53,11 @@ export class PanelConnections {
     this.input.callbacks
       .authenticate(server.data.name)
       .then((result) => {
-        server.setConnectionStatus(this.input.callbacks.getConnectionStatus(server.data.name));
+        if (this.disposed) {
+          return;
+        }
         if (result.ok) {
+          server.setConnectionStatus(this.input.callbacks.getConnectionStatus(server.data.name));
           this.notice = `OAuth finished for ${serverName}. Reconnecting...`;
           this.inFlight = null;
           this.input.onBusyChange?.();
@@ -58,6 +66,7 @@ export class PanelConnections {
           return;
         }
 
+        server.refreshConnection(this.input.callbacks);
         const message = sanitizeDisplayText(result.message);
         this.notice = `OAuth failed for ${serverName}${message.length > 0 ? `: ${message}` : ". Check the notification for details."}`;
         this.inFlight = null;
@@ -65,8 +74,11 @@ export class PanelConnections {
         this.input.tui.requestRender();
       })
       .catch((error: unknown) => {
+        if (this.disposed) {
+          return;
+        }
         const message = sanitizeDisplayText(error instanceof Error ? error.message : String(error));
-        server.setConnectionStatus(this.input.callbacks.getConnectionStatus(server.data.name));
+        server.refreshConnection(this.input.callbacks);
         this.notice = `OAuth failed for ${serverName}: ${message}`;
         this.inFlight = null;
         this.input.onBusyChange?.();
@@ -75,7 +87,7 @@ export class PanelConnections {
   }
 
   reconnect(server: PanelServer, options: { afterAuth?: boolean } = {}): void {
-    if (this.inFlight === server.data.name) {
+    if (this.disposed || this.inFlight === server.data.name) {
       return;
     }
     if (
@@ -93,6 +105,9 @@ export class PanelConnections {
     this.input.callbacks
       .reconnect(server.data.name, options.afterAuth)
       .then((connected) => {
+        if (this.disposed) {
+          return;
+        }
         this.reconnectInFlight.delete(server.data.name);
         server.refreshConnection(this.input.callbacks);
         if (server.data.connectionStatus === "connected") {
@@ -111,6 +126,9 @@ export class PanelConnections {
         this.input.tui.requestRender();
       })
       .catch((error: unknown) => {
+        if (this.disposed) {
+          return;
+        }
         this.reconnectInFlight.delete(server.data.name);
         server.setConnectionStatus("failed");
         const message = sanitizeDisplayText(error instanceof Error ? error.message : String(error));
@@ -122,6 +140,7 @@ export class PanelConnections {
 
   copyError(server: PanelServer): void {
     if (
+      this.disposed ||
       server.data.connectionStatus !== "failed" ||
       (server.data.failureMessage ?? "").length === 0
     ) {
@@ -130,12 +149,23 @@ export class PanelConnections {
     const serverName = sanitizeDisplayText(server.data.name);
     const failureMessage = sanitizeDisplayText(server.data.failureMessage);
     import("@earendil-works/pi-coding-agent")
-      .then(({ copyToClipboard }) => copyToClipboard(failureMessage))
+      .then(({ copyToClipboard }) => {
+        if (this.disposed) {
+          return;
+        }
+        return copyToClipboard(failureMessage);
+      })
       .then(() => {
+        if (this.disposed) {
+          return;
+        }
         this.notice = `Copied error for ${serverName} to clipboard`;
         this.input.tui.requestRender();
       })
       .catch((error: unknown) => {
+        if (this.disposed) {
+          return;
+        }
         const message = sanitizeDisplayText(error instanceof Error ? error.message : String(error));
         this.notice = `Failed to copy error for ${serverName}: ${message}`;
         this.input.tui.requestRender();

@@ -3,6 +3,8 @@ import type { ConfigWritePreview, McpDiscoverySummary } from "./config.ts";
 import type { ImportKind } from "./types.ts";
 import type { Action, SetupPanelCallbacks } from "./mcp-setup-contract.ts";
 import { getDetectedPaths } from "./mcp-setup-actions.ts";
+import { sanitizeRowContent } from "./mcp-panel-text.ts";
+import { stripTerminalEscapeSequences } from "./utils.ts";
 
 function wrapAtWidth(text: string, width: number): string[] {
   if (width <= 1) {
@@ -19,9 +21,10 @@ export function wrapSetupText(text: string, width: number): string[] {
   return normalized.length > 0 ? wrapTextWithAnsi(normalized, width) : [""];
 }
 
-/** Diff lines describe JSON bytes, so only wrap them; never collapse indentation or spacing. */
+/** Strip terminal controls before measuring without collapsing JSON indentation or spacing. */
 function wrapDiffLine(line: string, width: number): string[] {
-  return wrapAtWidth(line, Math.max(1, width));
+  const display = sanitizeRowContent(stripTerminalEscapeSequences(line).replaceAll("\t", "   "));
+  return wrapAtWidth(display, Math.max(1, width));
 }
 
 export function firstChangedPreviewLine(lines: readonly string[]): number {

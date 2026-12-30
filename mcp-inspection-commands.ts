@@ -38,6 +38,11 @@ export interface UnavailableServerTarget {
   readonly message: string;
 }
 
+/** Keep printable command text as supplied while preventing it from introducing terminal controls or rows. */
+export function sanitizeCommandText(text: string): string {
+  return /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) ? sanitizeTerminalText(text) : text;
+}
+
 /**
  * Explain why a configured server name is absent from effective config: blocked project config
  * or a rejected config entry should never be reported as a plain typo or unknown name.
@@ -62,7 +67,7 @@ export function findUnavailableServerTarget(input: {
     return {
       kind: "blocked",
       level: "warning",
-      message: `Server "${targetServer}" is blocked in ${sanitizeTerminalText(blocked.sourcePath)}: ${sanitizeTerminalText(blocked.reason)}`,
+      message: `Server "${sanitizeCommandText(targetServer)}" is blocked in ${sanitizeTerminalText(blocked.sourcePath)}: ${sanitizeTerminalText(blocked.reason)}`,
     };
   }
   const invalid = [...(snapshot?.errors ?? []), ...(state.configErrors ?? [])].find(
@@ -72,7 +77,7 @@ export function findUnavailableServerTarget(input: {
     return {
       kind: "invalid",
       level: "error",
-      message: `Server "${targetServer}" was rejected by config validation: ${sanitizeTerminalText(invalid.message)}`,
+      message: `Server "${sanitizeCommandText(targetServer)}" was rejected by config validation: ${sanitizeTerminalText(invalid.message)}`,
     };
   }
   return undefined;
@@ -88,7 +93,7 @@ function formatSharedConfigNotice(
   const sharedSources = discovery.sources.filter(
     (source) => source.kind === "shared" && source.serverCount > 0,
   );
-  const sourceList = sharedSources.map((source) => source.path).join(", ");
+  const sourceList = sharedSources.map((source) => sanitizeCommandText(source.path)).join(", ");
   return [
     `Using standard MCP config from ${sourceList}.`,
     "Pi only writes compatibility imports and adapter-specific overrides into Pi-owned files when needed.",
@@ -226,7 +231,8 @@ function serverStatusLine(state: McpExtensionState, name: string): string {
   const resourceCount = metadata?.filter((tool) => tool.resourceUri !== undefined).length ?? 0;
   const skillCount = state.skillMetadata?.get(name)?.length ?? 0;
   const { status, statusIcon, failed } = statusLabel(state, name);
-  const authHint = status === "needs auth" ? ` (run /mcp-auth ${name})` : "";
+  const displayName = sanitizeCommandText(name);
+  const authHint = status === "needs auth" ? ` (run /mcp-auth ${displayName})` : "";
   const toolSuffix =
     failed || status === "needs auth"
       ? ""
@@ -237,15 +243,17 @@ function serverStatusLine(state: McpExtensionState, name: string): string {
           skillCount,
           status,
         });
-  return `${statusIcon} ${name}: ${status}${authHint}${toolSuffix}${schemaDemotionSuffix(state, name)}`;
+  return `${statusIcon} ${displayName}: ${status}${authHint}${toolSuffix}${schemaDemotionSuffix(state, name)}`;
 }
 
 function blockedStatusEntries(state: McpExtensionState, ctx: ExtensionContext) {
   if (state.programmaticConfig === true || ctx.isProjectTrusted()) {
     return [];
   }
-  return inspectMcpConfigSnapshot(state.configPath, ctx.cwd, { includeProject: false })
-    .blockedServers;
+  return inspectMcpConfigSnapshot(state.configPath, ctx.cwd, {
+    includeProject: false,
+    ...(state.includeNativePi === false ? { includeNativePi: false } : {}),
+  }).blockedServers;
 }
 
 export async function showStatus(state: McpExtensionState, ctx: ExtensionContext): Promise<void> {
@@ -255,15 +263,16 @@ export async function showStatus(state: McpExtensionState, ctx: ExtensionContext
 
   const lines: string[] = ["MCP Server Status:", ""];
   for (const [name, definition] of Object.entries(state.config.mcpServers)) {
+    const displayName = sanitizeCommandText(name);
     lines.push(
       isServerDisabled(definition)
-        ? `⊘ ${name}: disabled (run /mcp enable ${name})`
+        ? `⊘ ${displayName}: disabled (run /mcp enable ${displayName})`
         : serverStatusLine(state, name),
     );
   }
 
   const blocked = blockedStatusEntries(state, ctx).filter(
-    (entry) => !(entry.name in state.config.mcpServers),
+    (entry) => !Object.hasOwn(state.config.mcpServers, entry.name),
   );
   for (const entry of blocked) {
     lines.push(
@@ -287,7 +296,7 @@ export async function showStatus(state: McpExtensionState, ctx: ExtensionContext
     lines.push("");
     lines.push(`Config validation issues (${configErrors.length} — run /mcp doctor for details):`);
     for (const err of configErrors.slice(0, 3)) {
-      lines.push(`  • [${err.severity}] ${err.message}`);
+      lines.push(`  • [${err.severity}] ${sanitizeCommandText(err.message)}`);
     }
   }
 
@@ -305,16 +314,20 @@ function groupPromptLines(allPrompts: PromptMetadata[]): string[] {
   for (const [serverName, prompts] of [...grouped.entries()].sort(([a], [b]) =>
     a.localeCompare(b),
   )) {
-    lines.push(`${serverName}:`);
+    lines.push(`${sanitizeCommandText(serverName)}:`);
     for (const prompt of prompts.sort((a, b) => a.commandName.localeCompare(b.commandName))) {
       const args = prompt.arguments
-        .map((argument) =>
-          argument.required === true ? `<${argument.name}>` : `[${argument.name}]`,
-        )
+        .map((argument) => {
+          const name = sanitizeCommandText(argument.name);
+          return argument.required === true ? `<${name}>` : `[${name}]`;
+        })
         .join(" ");
-      lines.push(`  /${prompt.commandName}${args.length > 0 ? ` ${args}` : ""}`);
-      if (prompt.description.length > 0) {
-        lines.push(`      ${prompt.description}`);
+      lines.push(
+        `  /${sanitizeCommandText(prompt.commandName)}${args.length > 0 ? ` ${args}` : ""}`,
+      );
+      const description = sanitizeCommandText(prompt.description);
+      if (description.length > 0) {
+        lines.push(`      ${description}`);
       }
     }
     lines.push("");
@@ -334,7 +347,8 @@ export async function showPrompts(state: McpExtensionState, ctx: ExtensionContex
         connection.status === "connected" && connection.promptDiscoveryFailed === true,
     )
     .map(([serverName]) => serverName)
-    .sort();
+    .sort()
+    .map(sanitizeCommandText);
   if (allPrompts.length === 0) {
     const failureNote =
       failedPromptServers.length > 0
@@ -365,19 +379,22 @@ function validateToolsServerTarget(
   if (targetServer === undefined || targetServer.length === 0) {
     return true;
   }
-  const entry = state.config.mcpServers[targetServer];
+  const displayName = sanitizeCommandText(targetServer);
+  const entry = Object.hasOwn(state.config.mcpServers, targetServer)
+    ? state.config.mcpServers[targetServer]
+    : undefined;
   if (!entry) {
     const unavailable = findUnavailableServerTarget({ state, ctx, targetServer });
     if (unavailable !== undefined) {
       ctx.ui.notify(unavailable.message, unavailable.level);
       return false;
     }
-    ctx.ui.notify(`Server "${targetServer}" not found in config`, "error");
+    ctx.ui.notify(`Server "${displayName}" not found in config`, "error");
     return false;
   }
   if (isServerDisabled(entry)) {
     ctx.ui.notify(
-      `Server "${targetServer}" is disabled. Run /mcp enable ${targetServer}.`,
+      `Server "${displayName}" is disabled. Run /mcp enable ${displayName}.`,
       "warning",
     );
     return false;
@@ -434,10 +451,10 @@ export async function showTools(
   const lines = ["Discovered MCP Tools:", ""];
   for (const entry of serverEntries) {
     lines.push(
-      `${entry.serverName} (${entry.tools.length} tool${entry.tools.length === 1 ? "" : "s"}, ~${formatTokenCount(entry.serverTokens)} tokens):`,
+      `${sanitizeCommandText(entry.serverName)} (${entry.tools.length} tool${entry.tools.length === 1 ? "" : "s"}, ~${formatTokenCount(entry.serverTokens)} tokens):`,
     );
     for (const tool of entry.tools) {
-      lines.push(`  ${tool.name} (~${formatTokenCount(tool.tokens)} tokens)`);
+      lines.push(`  ${sanitizeCommandText(tool.name)} (~${formatTokenCount(tool.tokens)} tokens)`);
     }
   }
   lines.push("");
@@ -454,19 +471,20 @@ function notifyEmptyTools(
   targetServer: string | undefined,
 ): void {
   if (targetServer !== undefined && targetServer.length > 0) {
+    const displayName = sanitizeCommandText(targetServer);
     if (state.manager.getConnection(targetServer)?.status === "needs-auth") {
       ctx.ui.notify(
-        `Server "${targetServer}" requires authentication. Run /mcp-auth ${targetServer}.`,
+        `Server "${displayName}" requires authentication. Run /mcp-auth ${displayName}.`,
         "warning",
       );
       return;
     }
     if (state.toolMetadata.has(targetServer)) {
-      ctx.ui.notify(`Server "${targetServer}" has a discovered catalog with 0 MCP tools.`, "info");
+      ctx.ui.notify(`Server "${displayName}" has a discovered catalog with 0 MCP tools.`, "info");
       return;
     }
     ctx.ui.notify(
-      `No MCP tools discovered for "${targetServer}". Run /mcp reconnect ${targetServer} to connect and discover tools.`,
+      `No MCP tools discovered for "${displayName}". Run /mcp reconnect ${displayName} to connect and discover tools.`,
       "info",
     );
     return;

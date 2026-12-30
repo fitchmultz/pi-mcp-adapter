@@ -9,10 +9,9 @@ import {
   resolveBearerToken,
   hasServerUrl,
   resolveServerUrl,
-  sanitizeTerminalText,
 } from "./utils.ts";
 import { isAbortError } from "./runtime-owner.ts";
-import { findUnavailableServerTarget } from "./mcp-inspection-commands.ts";
+import { findUnavailableServerTarget, sanitizeCommandText } from "./mcp-inspection-commands.ts";
 
 export function authEligibility(definition: ServerEntry): "eligible" | "disabled" | "unsupported" {
   if (isServerDisabled(definition)) {
@@ -62,21 +61,21 @@ function hasConfiguredBearer(definition: ServerEntry): boolean {
 }
 
 function authPreconditionFailure(
-  serverName: string,
+  displayName: string,
   definition: ServerEntry,
   ui: ExtensionContext["ui"],
 ): McpAuthResult | undefined {
   const eligibility = authEligibility(definition);
   if (eligibility === "disabled") {
     const message = supportsOAuth(definition)
-      ? `Server "${serverName}" is disabled. Run /mcp enable ${serverName} to enable it before authenticating.`
-      : `Server "${serverName}" is disabled and cannot use OAuth authentication. ${unsupportedOAuthReason(definition)}`;
+      ? `Server "${displayName}" is disabled. Run /mcp enable ${displayName} to enable it before authenticating.`
+      : `Server "${displayName}" is disabled and cannot use OAuth authentication. ${unsupportedOAuthReason(definition)}`;
     ui.notify(message, "warning");
     return { ok: false, message };
   }
 
   if (eligibility === "unsupported") {
-    const message = `Server "${serverName}" cannot use OAuth authentication. ${unsupportedOAuthReason(definition)}`;
+    const message = `Server "${displayName}" cannot use OAuth authentication. ${unsupportedOAuthReason(definition)}`;
     ui.notify(message, "error");
     return { ok: false, message };
   }
@@ -94,11 +93,12 @@ async function runAuthentication(input: {
 }): Promise<McpAuthResult> {
   const { serverName, serverUrl, definition, ctx, signal, runtime } = input;
   const ui = ctx.ui;
+  const displayName = sanitizeCommandText(serverName);
   const { authenticate } = await import("./mcp-auth-flow.ts");
   await authenticate(serverName, serverUrl, definition, {
     onAuthorizationUrl: (authorizationUrl) => {
       ui.notify(
-        `Open this URL to authenticate ${serverName}:\n\n${authorizationUrl}\n\n` +
+        `Open this URL to authenticate ${displayName}:\n\n${sanitizeCommandText(authorizationUrl)}\n\n` +
           "After approving, return to Pi; the local callback will complete automatically. " +
           "If the browser cannot reach localhost on this Pi session, use auth-start and auth-complete with the full redirected URL.",
         "info",
@@ -111,7 +111,7 @@ async function runAuthentication(input: {
     signal.throwIfAborted();
   }
 
-  const message = `OAuth authentication successful for "${serverName}".`;
+  const message = `OAuth authentication successful for "${displayName}".`;
   ui.notify(message, "info");
   return { ok: true, message };
 }
@@ -121,15 +121,16 @@ async function authenticationAttempt(
 ): Promise<McpAuthResult> {
   const { serverName, definition, ctx, signal: authSignal, runtime } = input;
   const ui = ctx.ui;
+  const displayName = sanitizeCommandText(serverName);
   try {
     const serverUrl = resolveServerUrl(definition);
     if (serverUrl === undefined || serverUrl.length === 0) {
-      const message = `Server "${serverName}" has no URL configured (OAuth requires HTTP transport)`;
+      const message = `Server "${displayName}" has no URL configured (OAuth requires HTTP transport)`;
       ui.notify(message, "error");
       return { ok: false, message };
     }
 
-    ui.setStatus("mcp-auth", `Authenticating ${serverName}...`);
+    ui.setStatus("mcp-auth", `Authenticating ${displayName}...`);
     return await runAuthentication({
       serverName,
       serverUrl,
@@ -143,7 +144,7 @@ async function authenticationAttempt(
       throw error;
     }
     const message = error instanceof Error ? error.message : String(error);
-    ui.notify(`Failed to authenticate "${serverName}": ${message}`, "error");
+    ui.notify(`Failed to authenticate "${displayName}": ${sanitizeCommandText(message)}`, "error");
     return { ok: false, message };
   } finally {
     if (authSignal?.aborted !== true) {
@@ -167,16 +168,19 @@ export async function authenticateServer(input: {
     return { ok: false, message: "OAuth authentication requires an interactive session." };
   }
 
-  const definition = config.mcpServers[serverName];
+  const displayName = sanitizeCommandText(serverName);
+  const definition = Object.hasOwn(config.mcpServers, serverName)
+    ? config.mcpServers[serverName]
+    : undefined;
   if (!definition) {
     const unavailable = state
       ? findUnavailableServerTarget({ state, ctx, targetServer: serverName })
       : undefined;
-    const message = unavailable?.message ?? `Server "${serverName}" not found in config`;
+    const message = unavailable?.message ?? `Server "${displayName}" not found in config`;
     ui.notify(message, unavailable?.level ?? "error");
     return { ok: false, message };
   }
-  const failure = authPreconditionFailure(serverName, definition, ui);
+  const failure = authPreconditionFailure(displayName, definition, ui);
   if (failure) {
     return failure;
   }
@@ -198,7 +202,9 @@ async function removeCredentials(
   const signal = state.owner.signal;
   try {
     const { removeAuth } = await import("./mcp-auth-flow.ts");
-    const definition = state.config.mcpServers[serverName];
+    const definition = Object.hasOwn(state.config.mcpServers, serverName)
+      ? state.config.mcpServers[serverName]
+      : undefined;
     const serverUrl = definition ? resolveServerUrl(definition) : undefined;
     if (serverUrl === undefined) {
       throw new Error("Cannot clear OAuth credentials without a configured MCP server URL");
@@ -217,7 +223,7 @@ async function removeCredentials(
     const message = error instanceof Error ? error.message : String(error);
     if (ui) {
       ui.notify(
-        `Failed to clear OAuth credentials for "${serverName}": ${sanitizeTerminalText(message)}`,
+        `Failed to clear OAuth credentials for "${sanitizeCommandText(serverName)}": ${sanitizeCommandText(message)}`,
         "error",
       );
     }
@@ -227,10 +233,10 @@ async function removeCredentials(
   return;
 }
 
-function logoutMessage(serverName: string, definition: ServerEntry): string {
-  const message = `OAuth credentials cleared for "${serverName}".`;
+function logoutMessage(displayName: string, definition: ServerEntry): string {
+  const message = `OAuth credentials cleared for "${displayName}".`;
   if (authEligibility(definition) === "eligible") {
-    return message + ` Run /mcp-auth ${serverName} to authenticate again.`;
+    return message + ` Run /mcp-auth ${displayName} to authenticate again.`;
   }
   if (hasConfiguredBearer(definition)) {
     return message + " Configured bearer credentials remain active.";
@@ -246,11 +252,14 @@ export async function logoutServer(
   state: McpExtensionState,
   ctx: ExtensionContext,
 ): Promise<{ ok: boolean; message: string }> {
-  const definition = state.config.mcpServers[serverName];
+  const displayName = sanitizeCommandText(serverName);
+  const definition = Object.hasOwn(state.config.mcpServers, serverName)
+    ? state.config.mcpServers[serverName]
+    : undefined;
   const ui = ctx.hasUI ? ctx.ui : undefined;
   if (!definition) {
     const unavailable = findUnavailableServerTarget({ state, ctx, targetServer: serverName });
-    const message = unavailable?.message ?? `Server "${serverName}" not found in config`;
+    const message = unavailable?.message ?? `Server "${displayName}" not found in config`;
     ui?.notify(message, unavailable?.level ?? "error");
     return { ok: false, message };
   }
@@ -272,7 +281,7 @@ export async function logoutServer(
     const message = error instanceof Error ? error.message : String(error);
     if (ui) {
       ui.notify(
-        `OAuth credentials were cleared for "${serverName}", but its connection could not be closed: ${sanitizeTerminalText(message)}`,
+        `OAuth credentials were cleared for "${displayName}", but its connection could not be closed: ${sanitizeCommandText(message)}`,
         "error",
       );
     }
@@ -282,7 +291,7 @@ export async function logoutServer(
   state.owner.throwIfInactive();
   updateStatusBar(state);
 
-  const message = logoutMessage(serverName, definition);
+  const message = logoutMessage(displayName, definition);
   ui?.notify(message, "info");
   return { ok: true, message };
 }

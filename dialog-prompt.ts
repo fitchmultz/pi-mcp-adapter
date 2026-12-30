@@ -342,6 +342,9 @@ class DialogPromptComponent implements DialogComponent {
     const initial = "initialIndex" in input ? (input.initialIndex ?? 0) : 0;
     this.pos.cursor = clampMax(initial, Math.max(0, this.options.length - 1));
     input.signal?.addEventListener("abort", this.onAbort, { once: true });
+    if (input.signal?.aborted === true) {
+      queueMicrotask(this.onAbort);
+    }
   }
   private get ranges(): readonly Range[] {
     return this.wrapped?.ranges ?? [];
@@ -483,10 +486,19 @@ class DialogPromptComponent implements DialogComponent {
     this.pos.body = clampMax(this.pos.body, bodyLen - bodyView);
     this.pos.opt = alignOpt(ranges[this.pos.cursor], this.pos.opt, optView, optLen - optView);
     const bodyEnd = Math.min(bodyLen, this.pos.body + bodyView);
-    const box = (line: string): string =>
-      `│${api.truncateToWidth(` ${line} `, inner + 2, "…", true)}│`;
+    const box = (line: string): string => {
+      if (w <= 2) {
+        return api.truncateToWidth(line, w, "", true);
+      }
+      const content = w < 5 ? line : ` ${line} `;
+      return `│${api.truncateToWidth(content, w - 2, "…", true)}│`;
+    };
     return [
-      topBorder(api, w, bodyLen > bodyView ? ` ${this.pos.body + 1}-${bodyEnd}/${bodyLen} ` : ""),
+      topBorder(
+        api,
+        w,
+        bodyView > 0 && bodyLen > bodyView ? ` ${this.pos.body + 1}-${bodyEnd}/${bodyLen} ` : "",
+      ),
       ...fullTitle.slice(0, titleRows).map(box),
       ...bodyLines.slice(this.pos.body, bodyEnd).map(box),
       ...lines
@@ -500,7 +512,7 @@ class DialogPromptComponent implements DialogComponent {
         })
         .map(box),
       ...footer.map(box),
-      `└${dash(w - 2)}┘`,
+      w === 1 ? "└" : `└${dash(w - 2)}┘`,
     ].slice(0, maxRows);
   }
   invalidate(): void {
@@ -523,7 +535,7 @@ class DialogPromptComponent implements DialogComponent {
     }
     const optionLines = this.ranges.at(-1)?.end ?? 0;
     const { bodyLines, bodyViewport, optView } = this.view;
-    const bodyOverflows = bodyLines > bodyViewport;
+    const bodyOverflows = bodyViewport > 0 && bodyLines > bodyViewport;
     const optOverflows = optionLines > optView;
     if (bodyOverflows && (line !== 0 || page === 0 || !optOverflows)) {
       const step = page !== 0 ? page * max1(bodyViewport - 1) : line;
@@ -645,11 +657,13 @@ export async function promptDialogSelect(
     return await onFallback();
   }
   const initial = options.initialIndex ?? 0;
-  const fallbackActions = options.actions.map((value) => sanitizeTerminalText(value));
-  if (initial > 0 && initial < fallbackActions.length) {
-    fallbackActions.unshift(...fallbackActions.splice(initial, 1));
+  const orderedOriginals = [...options.actions];
+  if (initial > 0 && initial < orderedOriginals.length) {
+    orderedOriginals.unshift(...orderedOriginals.splice(initial, 1));
   }
-  return await pick(ui, dialogText(options), fallbackActions, options.signal);
+  const labels = uniqueLabels(orderedOriginals.map(sanitizeTerminalText));
+  const decision = await pick(ui, dialogText(options), labels, options.signal);
+  return decision === undefined ? undefined : orderedOriginals[labels.indexOf(decision)];
 }
 export async function promptDialogMultiSelect(
   ui: DialogUI,

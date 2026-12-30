@@ -40,12 +40,13 @@ function notifyReconnected(
   if (!ui) {
     return;
   }
+  const displayName = sanitizeTerminalText(name);
   ui.notify(
-    `MCP: Reconnected to ${name} (${connection.tools.length} tools, ${connection.resources.length} resources)`,
+    `MCP: Reconnected to ${displayName} (${connection.tools.length} tools, ${connection.resources.length} resources)`,
     "info",
   );
   if (skippedCount > 0) {
-    ui.notify(`MCP: ${name} - ${skippedCount} tools skipped`, "warning");
+    ui.notify(`MCP: ${displayName} - ${skippedCount} tools skipped`, "warning");
   }
 }
 
@@ -58,7 +59,10 @@ function handleReconnectFailure(
   const message = error instanceof Error ? error.message : String(error);
   recordFailure(state, name, message);
   if (ctx.hasUI) {
-    ctx.ui.notify(`MCP: Failed to reconnect to ${name}: ${sanitizeTerminalText(message)}`, "error");
+    ctx.ui.notify(
+      `MCP: Failed to reconnect to ${sanitizeTerminalText(name)}: ${sanitizeTerminalText(message)}`,
+      "error",
+    );
   }
   updateStatusBar(state);
   return false;
@@ -71,10 +75,11 @@ function notifyAuthenticationRequired(
   afterAuth: boolean,
 ): false {
   if (ui) {
+    const displayName = sanitizeTerminalText(name);
     ui.notify(
       afterAuth
-        ? `MCP: ${name} still requires OAuth after authentication. The server rejected the newly exchanged credentials; check the server's OAuth or account access.`
-        : `MCP: ${name} requires OAuth. Run /mcp-auth ${name} first.`,
+        ? `MCP: ${displayName} still requires OAuth after authentication. The server rejected the newly exchanged credentials; check the server's OAuth or account access.`
+        : `MCP: ${displayName} requires OAuth. Run /mcp-auth ${displayName} first.`,
       "warning",
     );
   }
@@ -94,7 +99,9 @@ async function reconnectServerCore(
   afterAuth: boolean,
 ): Promise<ReconnectSuccess | false> {
   state.owner.throwIfInactive();
-  const definition = state.config.mcpServers[name];
+  const definition = Object.hasOwn(state.config.mcpServers, name)
+    ? state.config.mcpServers[name]
+    : undefined;
   const ui = ctx.hasUI ? ctx.ui : undefined;
   const signal = state.owner.signal;
   if (!definition) {
@@ -103,14 +110,15 @@ async function reconnectServerCore(
       if (unavailable !== undefined) {
         ui.notify(unavailable.message, unavailable.level);
       } else {
-        ui.notify(`Server "${name}" not found in config`, "error");
+        ui.notify(`Server "${sanitizeTerminalText(name)}" not found in config`, "error");
       }
     }
     return false;
   }
   if (isServerDisabled(definition)) {
     if (ui) {
-      ui.notify(`MCP: ${name} is disabled. Run /mcp enable ${name}.`, "warning");
+      const displayName = sanitizeTerminalText(name);
+      ui.notify(`MCP: ${displayName} is disabled. Run /mcp enable ${displayName}.`, "warning");
     }
     return false;
   }
@@ -161,14 +169,17 @@ export async function reconnectServers(
   if (
     targetServer !== undefined &&
     targetServer.length > 0 &&
-    !state.config.mcpServers[targetServer]
+    !Object.hasOwn(state.config.mcpServers, targetServer)
   ) {
     if (ctx.hasUI) {
       const unavailable = findUnavailableServerTarget({ state, ctx, targetServer });
       if (unavailable !== undefined) {
         ctx.ui.notify(unavailable.message, unavailable.level);
       } else {
-        ctx.ui.notify(`Server "${targetServer}" not found in config`, "error");
+        ctx.ui.notify(
+          `Server "${sanitizeTerminalText(targetServer)}" not found in config`,
+          "error",
+        );
       }
     }
     return;
@@ -206,7 +217,7 @@ export async function reconnectServers(
       if (outcome === false) {
         return [];
       }
-      const name = names[index] ?? "";
+      const name = sanitizeTerminalText(names[index] ?? "");
       const skipped = outcome.skippedCount > 0 ? `, ${outcome.skippedCount} tools skipped` : "";
       return [
         `${name} (${outcome.connection.tools.length} tools, ${outcome.connection.resources.length} resources${skipped})`,

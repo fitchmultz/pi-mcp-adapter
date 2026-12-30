@@ -86,4 +86,51 @@ describe("mcp-panel failure copy", () => {
     expect(mocks.copyToClipboard).not.toHaveBeenCalled();
     panel.dispose();
   });
+
+  it.each(["before clipboard write", "while clipboard write is pending"])(
+    "does not publish a copy result if disposed %s",
+    async (when) => {
+      const { createMcpPanel } = await import("../../mcp-panel.ts");
+      const started = Promise.withResolvers<undefined>();
+      const clipboard = Promise.withResolvers<undefined>();
+      mocks.copyToClipboard.mockImplementationOnce(() => {
+        started.resolve(undefined);
+        return clipboard.promise;
+      });
+      const requestRender = vi.fn<() => void>();
+      const panel = createMcpPanel({
+        config: { mcpServers: { demo: { command: "node" } } },
+        cache: null,
+        provenance: new Map(),
+        callbacks: {
+          reconnect: async () => false,
+          canAuthenticate: () => false,
+          authenticate: async () => ({ ok: false }),
+          getConnectionStatus: () => "failed",
+          getFailureMessage: () => "server exited",
+          refreshCacheAfterReconnect: () => null,
+        },
+        tui: { requestRender },
+        done: noop,
+      });
+      try {
+        panel.handleInput("\x19");
+        const copyStarted = when === "while clipboard write is pending";
+        if (copyStarted) {
+          await started.promise;
+        }
+        panel.dispose();
+        const disposedRows = panel.render(80);
+        requestRender.mockClear();
+        clipboard.resolve(undefined);
+        await vi.dynamicImportSettled();
+        expect(mocks.copyToClipboard).toHaveBeenCalledTimes(copyStarted ? 1 : 0);
+        expect(requestRender).not.toHaveBeenCalled();
+        expect(panel.render(80)).toEqual(disposedRows);
+      } finally {
+        panel.dispose();
+        mocks.copyToClipboard.mockReset().mockResolvedValue();
+      }
+    },
+  );
 });
