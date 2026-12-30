@@ -1,7 +1,7 @@
 import type { ConnectOptions, Transport } from "@modelcontextprotocol/client";
 import type * as ConnectionRuntime from "./connection-runtime.ts";
 import type { ManagedClient } from "./connection-runtime.ts";
-import { abortable, throwIfAborted } from "./abort.ts";
+import { abortable, getAbortError, throwIfAborted } from "./abort.ts";
 import { drainClientCallbacks } from "./client-operations.ts";
 import { cleanupFailures } from "./connection-disposal.ts";
 import { withStdioProcessGroup } from "./connection-stdio.ts";
@@ -36,9 +36,13 @@ export async function closeFailedConnectionSetup(
   const abortCleanup = ConnectionHandshake.cleanup(transport);
   const abortCleanupFailed =
     failure instanceof AggregateError && failure.message === "MCP connection abort cleanup failed";
-  const results = abortCleanupFailed
-    ? []
-    : await Promise.allSettled([abortCleanup ?? Promise.resolve().then(() => client.close())]);
+  const results: PromiseSettledResult<void>[] = [];
+  if (!abortCleanupFailed) {
+    if (abortCleanup) {
+      results.push(...(await Promise.allSettled([abortCleanup])));
+    }
+    results.push(...(await Promise.allSettled([Promise.resolve().then(() => client.close())])));
+  }
   await drainClientCallbacks(client);
   releaseWhenSettled(client);
   return cleanupFailures(results);
@@ -67,6 +71,16 @@ export class ConnectionHandshake {
     return this.cleanups.get(transport);
   }
 
+  private async awaitAbortCleanup(cleanup: Promise<void>, failure: unknown): Promise<void> {
+    try {
+      await cleanup;
+    } catch (cleanupError) {
+      throw new AggregateError([failure, cleanupError], "MCP connection abort cleanup failed", {
+        cause: cleanupError,
+      });
+    }
+  }
+
   async run(): Promise<void> {
     const { signal, client, connectOptions } = this;
     throwIfAborted(signal);
@@ -85,20 +99,17 @@ export class ConnectionHandshake {
         withStdioProcessGroup(this.transport, () => client.connect(this.transport, connectOptions)),
         signal,
       );
-      await abortCleanup;
     } catch (error) {
       if (abortCleanup) {
-        try {
-          await abortCleanup;
-        } catch (cleanupError) {
-          throw new AggregateError([error, cleanupError], "MCP connection abort cleanup failed", {
-            cause: cleanupError,
-          });
-        }
+        await this.awaitAbortCleanup(abortCleanup, error);
       }
       throw error;
     } finally {
       signal?.removeEventListener("abort", closeTransport);
     }
+    if (signal?.aborted === true && abortCleanup) {
+      await this.awaitAbortCleanup(abortCleanup, getAbortError(signal));
+    }
+    throwIfAborted(signal);
   }
 }

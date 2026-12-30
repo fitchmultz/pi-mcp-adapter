@@ -111,13 +111,18 @@ export class ConnectionDisposal {
       const results = await Promise.allSettled([
         // The SDK client owns its transport.
         Promise.resolve().then(() => connection.client.close()),
-        this.flushTrace() ?? Promise.resolve(),
+        Promise.resolve().then(() => this.flushTrace()),
       ]);
       const failures = cleanupFailures(results);
       // Keep ordinary per-server cancellation prompt, but retain native send/auth tails for
       // readiness and final shutdown. Inbound handler promises still drain before disposal.
-      await drainClientCallbacks(connection.client);
-      detachStdioDiagnostics(connection);
+      try {
+        await drainClientCallbacks(connection.client);
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        detachStdioDiagnostics(connection);
+      }
       if (failures.length > 0) {
         throw new AggregateError(failures, "MCP connection cleanup failed");
       }
@@ -125,12 +130,8 @@ export class ConnectionDisposal {
     })();
     this.disposePromises.set(connection, closing);
     closing.catch(() => {
-      // Native close retains its transport until onclose. Retry only on an
-      // explicit later close, retaining the connection/operations veto meanwhile.
-      if (
-        connection.client.transport === connection.transport &&
-        this.disposePromises.get(connection) === closing
-      ) {
+      // Retain ownership, but let an explicit later close retry failed cleanup.
+      if (this.disposePromises.get(connection) === closing) {
         this.disposePromises.delete(connection);
       }
     });
@@ -138,8 +139,21 @@ export class ConnectionDisposal {
   }
 
   async drain(): Promise<void> {
-    await Promise.all(
-      [...this.ownedClients].map((client) => drainClientOperations(client, "shutdown")),
+    const clients = [...this.ownedClients];
+    const results = await Promise.allSettled(
+      clients.map((client) => drainClientOperations(client, "shutdown")),
     );
+    for (const [index, client] of clients.entries()) {
+      if (results[index]?.status === "fulfilled") {
+        this.ownedClients.delete(client);
+      }
+    }
+    const failures = cleanupFailures(results);
+    if (failures.length === 1) {
+      return Promise.reject(failures[0]);
+    }
+    if (failures.length > 1) {
+      throw new AggregateError(failures, "MCP client shutdown drain failed");
+    }
   }
 }

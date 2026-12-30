@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   AuthProvider,
   FetchLike,
@@ -9,7 +10,7 @@ import type { ManagedClient } from "./connection-runtime.ts";
 import type { McpOAuthProvider } from "./mcp-oauth-provider.ts";
 import { recordOAuthDiscovery, supportsOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import type * as OAuthRefresh from "./mcp-oauth-refresh.ts";
-import { isAbortError } from "./runtime-owner.ts";
+import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import { getLiteralRecordKeys, isLiteralBearerToken } from "./literal-secrets.ts";
 import { isServerDisabled, isNonInteractiveOAuth, type ServerDefinition } from "./types.ts";
 import {
@@ -61,24 +62,37 @@ async function resolveHttpRequestInit({
     ([key, value]) => literalHeaders?.has(key) !== true && isCommandSecret(value),
   );
   const commandBearer =
-    !isLiteralBearerToken(definition) && isCommandSecret(definition.bearerToken)
+    definition.auth === "bearer" &&
+    !isLiteralBearerToken(definition) &&
+    isCommandSecret(definition.bearerToken)
       ? definition.bearerToken
       : undefined;
-  const headersPromise = resolveCommandSecretsRecord(
-    definition.headers,
-    (key) => `MCP server "${serverName}" HTTP header "${key}"`,
-    signal,
-    secrets?.resolve,
-  );
+  const resolveHeaders = (resolutionSignal: AbortSignal | undefined) =>
+    resolveCommandSecretsRecord(
+      definition.headers,
+      (key) => `MCP server "${serverName}" HTTP header "${key}"`,
+      resolutionSignal,
+      secrets?.resolve,
+    );
   let headers: Record<string, string>;
   let authorization: string | undefined;
   if (commandBearer !== undefined) {
-    [headers, authorization] = await Promise.all([
-      headersPromise.then((resolved) => resolved ?? {}),
-      resolveHttpAuthorization({ definition, serverName, secrets, signal }, commandBearer),
-    ]);
+    const siblingAbort = new AbortController();
+    const resolutionSignal = combineAbortSignals(signal, siblingAbort.signal);
+    try {
+      [headers, authorization] = await Promise.all([
+        resolveHeaders(resolutionSignal).then((resolved) => resolved ?? {}),
+        resolveHttpAuthorization(
+          { definition, serverName, secrets, signal: resolutionSignal },
+          commandBearer,
+        ),
+      ]);
+    } catch (error) {
+      siblingAbort.abort(error);
+      throw error;
+    }
   } else {
-    headers = (await headersPromise) ?? {};
+    headers = (await resolveHeaders(signal)) ?? {};
     authorization = await resolveHttpAuthorization(
       { definition, serverName, secrets, signal },
       undefined,
@@ -104,15 +118,19 @@ function applyAuthorizationHeader(
   headers: Record<string, string>,
   authorization: string | undefined,
 ): void {
-  if (authorization === undefined) {
-    return;
-  }
-  for (const key of Object.keys(headers)) {
-    if (key.toLowerCase() === "authorization") {
+  const matching = Object.keys(headers).filter((key) => key.toLowerCase() === "authorization");
+  const keep =
+    authorization === undefined
+      ? (matching.findLast((key) => (headers[key] ?? "").trim() !== "") ?? matching.at(-1))
+      : undefined;
+  for (const key of matching) {
+    if (key !== keep) {
       delete headers[key];
     }
   }
-  headers.Authorization = authorization;
+  if (authorization !== undefined) {
+    headers.Authorization = authorization;
+  }
 }
 
 function validateHeaders(
@@ -187,6 +205,9 @@ class HttpConnection {
   private issuer: string | undefined;
   private lastResourceMetadataUrl: URL | undefined;
   private readonly responseTokens = new WeakMap<Response, string>();
+  private readonly authRetry = new AsyncLocalStorage<{
+    recordScopeChallenge?: (() => void) | undefined;
+  }>();
   private transportClosed = false;
   private readonly transport: Transport;
   private readonly provider: McpOAuthProvider | undefined;
@@ -212,7 +233,7 @@ class HttpConnection {
       ...(transportAuth !== undefined ? { authProvider: transportAuth } : {}),
       skipIssuerMetadataValidation:
         definition.oauth !== false && definition.oauth?.skipIssuerMetadataValidation === true,
-      fetch: this.createFetch(provider),
+      fetch: this.createFetch(provider, true),
     };
     const url = new URL(this.serverUrl);
     if (legacySse) {
@@ -224,7 +245,11 @@ class HttpConnection {
         reconnectionScheduler: (reconnect, delay) => {
           const timer = setTimeout(() => {
             if (!this.transportClosed) {
-              reconnect();
+              if (provider) {
+                this.authRetry.run({}, reconnect);
+              } else {
+                reconnect();
+              }
             }
           }, delay);
           timer.unref();
@@ -261,7 +286,8 @@ class HttpConnection {
           // startAuth captures the URL; connection setup must not prompt or log it.
         },
         onDiscoveryState: (state) => {
-          this.issuer = state.authorizationServerMetadata?.issuer ?? state.authorizationServerUrl;
+          const issuer = state.authorizationServerMetadata?.issuer ?? state.authorizationServerUrl;
+          this.issuer = issuer === "" ? undefined : issuer;
           if (state.resourceMetadataUrl !== undefined && state.resourceMetadataUrl !== "") {
             try {
               this.lastResourceMetadataUrl = new URL(state.resourceMetadataUrl);
@@ -271,7 +297,12 @@ class HttpConnection {
           }
           // Without an OAuth runtime this connection keeps no OAuth bookkeeping;
           // hosts that enable OAuth always attach one before connecting.
-          if (this.active() && this.options.oauthRuntime !== undefined) {
+          if (
+            this.active() &&
+            this.options.oauthRuntime !== undefined &&
+            this.issuer !== undefined &&
+            this.issuer.length > 0
+          ) {
             runtime.bindOAuthRequestIssuer(
               {
                 serverName,
@@ -289,7 +320,23 @@ class HttpConnection {
     return { provider, transportAuth: this.transportAuth(provider, oauth.refresh) };
   }
 
-  private createFetch(provider: McpOAuthProvider | undefined): FetchLike {
+  private finishAuthRetry(response: Response): void {
+    const retry = this.authRetry.getStore();
+    const record = retry?.recordScopeChallenge;
+    if (!retry || !record) {
+      return;
+    }
+    // The SDK may follow an in-origin redirect before seeing the retry's final response.
+    if (response.status >= 300 && response.status < 400 && response.headers.has("location")) {
+      return;
+    }
+    retry.recordScopeChallenge = undefined;
+    if (response.status === 401) {
+      record();
+    }
+  }
+
+  private createFetch(provider: McpOAuthProvider | undefined, observeAuthRetry = false): FetchLike {
     const { client, runtime } = this.options;
     return (input, init) =>
       client.ownNative(async () => {
@@ -312,6 +359,9 @@ class HttpConnection {
         this.options.secrets?.observeResponse(response);
         if (bearerToken !== undefined) {
           this.responseTokens.set(response, bearerToken);
+        }
+        if (observeAuthRetry) {
+          this.finishAuthRetry(response);
         }
         // Fetch resolves at headers. Keep actual auth/discovery body reads owned,
         // without treating the idle SSE stream as a perpetual request.
@@ -424,16 +474,16 @@ class HttpConnection {
           const { resourceMetadataUrl, scope } = runtime.extractWWWAuthenticateParams(
             context.response,
           );
+          const hasScope = scope !== undefined && scope !== "";
           if (resourceMetadataUrl) {
             this.lastResourceMetadataUrl = resourceMetadataUrl;
           }
-          if (this.active() && oauthRuntime !== undefined) {
-            const binding = {
-              serverName,
-              serverUrl: this.serverUrl,
-              runtime: oauthRuntime,
-            };
-            if (scope !== undefined && scope !== "") {
+          const binding =
+            oauthRuntime === undefined
+              ? undefined
+              : { serverName, serverUrl: this.serverUrl, runtime: oauthRuntime };
+          const recordScopeChallenge = () => {
+            if (binding && this.active() && hasScope) {
               runtime.recordOAuthChallenge(
                 binding,
                 new runtime.InsufficientScopeError({
@@ -442,35 +492,50 @@ class HttpConnection {
                 }),
               );
             }
+          };
+          if (binding && this.active()) {
             recordOAuthDiscovery(binding, {
               ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
-              ...(scope !== undefined && scope !== "" ? { scope } : {}),
+              ...(hasScope ? { scope } : {}),
             });
           }
           const rejectedAccessToken = this.responseTokens.get(context.response);
           provider.invalidateTokenCache();
-          const result = await refresh.coordinateOAuthRefresh({
-            identity,
-            provider,
-            rejectedAccessToken,
-            signal: provider.signal,
-            runtimeSignal: oauthRuntime?.signal ?? this.options.lifecycle.runtimeSignal,
-            isUnauthorizedError: (error) => error instanceof runtime.UnauthorizedError,
-            runRefresh: (refreshSignal) =>
-              this.runAuthRefresh(
-                provider,
-                owned,
-                {
-                  serverUrl: context.serverUrl,
-                  fetchFn: context.fetchFn,
-                  resourceMetadataUrl,
-                  scope,
-                },
-                refreshSignal,
-              ),
-          });
+          let result: Awaited<ReturnType<typeof refresh.coordinateOAuthRefresh>>;
+          try {
+            result = await refresh.coordinateOAuthRefresh({
+              identity,
+              provider,
+              rejectedAccessToken,
+              signal: provider.signal,
+              runtimeSignal: oauthRuntime?.signal ?? this.options.lifecycle.runtimeSignal,
+              isUnauthorizedError: (error) => error instanceof runtime.UnauthorizedError,
+              runRefresh: (refreshSignal) =>
+                this.runAuthRefresh(
+                  provider,
+                  owned,
+                  {
+                    serverUrl: context.serverUrl,
+                    fetchFn: this.createFetch(provider),
+                    resourceMetadataUrl,
+                    scope,
+                  },
+                  refreshSignal,
+                ),
+            });
+          } catch (error) {
+            if (!isAbortError(error, provider.signal)) {
+              recordScopeChallenge();
+            }
+            throw error;
+          }
           if (result !== "AUTHORIZED") {
+            recordScopeChallenge();
             throw new runtime.UnauthorizedError();
+          }
+          const retry = this.authRetry.getStore();
+          if (retry && hasScope) {
+            retry.recordScopeChallenge = recordScopeChallenge;
           }
         }),
     };
@@ -523,6 +588,10 @@ class HttpConnection {
     // First layer of transport-callback patching; the fixed order is http (here) →
     // tool-transport → mcp-trace → connection-handshake. Every wrapper must call the
     // previous handler, and none are ever restored; the SDK chains what it finds at connect.
+    if (provider && this.options.legacySse) {
+      const start = transport.start.bind(transport);
+      transport.start = () => this.authRetry.run({}, start);
+    }
     const send = transport.send.bind(transport);
     transport.send = (message, sendOptions) => {
       let operationSignal: AbortSignal | undefined;
@@ -533,9 +602,17 @@ class HttpConnection {
         operationSignal === undefined
           ? sendOptions
           : { ...sendOptions, requestSignal: operationSignal };
-      return provider
-        ? provider.runWithSignal(sendOptions?.requestSignal, () => send(message, options))
-        : send(message, options);
+      if (!provider) {
+        return send(message, options);
+      }
+      try {
+        // Keep a scope challenge tied to this send, never to a concurrent request.
+        return this.authRetry.run({}, () =>
+          provider.runWithSignal(sendOptions?.requestSignal, () => send(message, options)),
+        );
+      } catch (error) {
+        return Promise.reject(error);
+      }
     };
     const close = transport.close.bind(transport);
     transport.close = () => {

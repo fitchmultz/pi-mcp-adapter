@@ -23,27 +23,55 @@ export class ConnectionCatalogs extends InMemoryResponseCacheStore {
   startupPromptsInvalidated = false;
   invalidateTools?: () => void;
   authContext?: () => string | undefined;
-  private toolSnapshot: ToolSnapshotStamp | undefined;
+  private toolSnapshot: { key: CacheKey; stamp: ToolSnapshotStamp } | undefined;
 
   override delete(key: CacheKey): void {
     super.delete(key);
+    const tracked = this.keys.get(key.method);
+    if (tracked && this.get(tracked)) {
+      // The SDK also deletes from the other cache partition after an accepted write.
+      return;
+    }
+    this.keys.delete(key.method);
     if (key.method === "tools/list") {
-      const tools = this.keys.get(key.method);
-      if (tools && !this.get(tools)) {
-        this.keys.delete(key.method);
-      }
-      if (this.invalidateTools) {
-        this.invalidateTools();
-      } else {
-        this.startupToolsInvalidated = true;
+      this.recordToolsEviction(key);
+    } else if (!this.invalidateTools) {
+      if (key.method === "resources/list" || key.method === "resources/templates/list") {
+        this.startupResourcesInvalidated = true;
+      } else if (key.method === "prompts/list") {
+        this.startupPromptsInvalidated = true;
       }
     }
+  }
+
+  private recordToolsEviction(key: CacheKey): void {
+    // The last accepted key still identifies the partition whose next
+    // eviction must fence an in-flight refresh before its new write.
+    const previous = this.toolSnapshot?.key;
+    if (
+      previous &&
+      ((previous.partition ?? "") !== (key.partition ?? "") ||
+        (previous.params ?? "") !== (key.params ?? ""))
+    ) {
+      return;
+    }
+    if (this.invalidateTools) {
+      this.invalidateTools();
+    } else {
+      this.startupToolsInvalidated = true;
+    }
+  }
+
+  override clear(): void {
+    super.clear();
+    this.keys.clear();
+    this.toolSnapshot = undefined;
   }
 
   override set(...args: Parameters<InMemoryResponseCacheStore["set"]>): number {
     const stamp = super.set(...args);
     if (args[0].method === "tools/list") {
-      this.toolSnapshot = toolSnapshotStamp(this.authContext?.());
+      this.toolSnapshot = { key: args[0], stamp: toolSnapshotStamp(this.authContext?.()) };
     }
     if (
       ["tools/list", "resources/list", "resources/templates/list", "prompts/list"].includes(
@@ -73,7 +101,7 @@ export class ConnectionCatalogs extends InMemoryResponseCacheStore {
     const value = this.read("tools/list", discovered ? { tools: discovered } : undefined);
     return value === undefined || !this.toolSnapshot
       ? undefined
-      : { result: ListToolsResultSchema.parse(value), ...this.toolSnapshot };
+      : { result: ListToolsResultSchema.parse(value), ...this.toolSnapshot.stamp };
   }
 
   resources(

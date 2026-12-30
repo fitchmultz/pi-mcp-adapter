@@ -17,6 +17,7 @@ const SUBSCRIPTION_RELISTEN_MAX_ATTEMPTS = 3;
 
 interface SubscriptionWatcher {
   controller: AbortController;
+  subscription?: McpSubscription | undefined;
 }
 
 interface SubscriptionRelistenState {
@@ -37,6 +38,12 @@ function listChangedFilter(client: Client): SubscriptionFilter | undefined {
     ...(capabilities.resources?.listChanged === true ? { resourcesListChanged: true } : {}),
   };
   return Object.keys(filter).length > 0 ? filter : undefined;
+}
+
+function closeSubscription(subscription: McpSubscription | undefined): void {
+  subscription?.close().catch(() => {
+    // Teardown is best effort once the watcher no longer owns the connection.
+  });
 }
 
 interface PreparedSubscription {
@@ -88,6 +95,7 @@ export class ConnectionSubscriptions {
     }
     this.watchers.delete(serverName);
     watcher.controller.abort(new Error(`MCP subscription watcher stopped for ${serverName}`));
+    closeSubscription(watcher.subscription);
   }
 
   async prepare(
@@ -110,6 +118,10 @@ export class ConnectionSubscriptions {
   activate(serverName: string, connection: ServerConnection): void {
     const entry = this.prepared.get(connection);
     this.prepared.delete(connection);
+    if (!this.canWatch(connection)) {
+      closeSubscription(entry?.subscription);
+      return;
+    }
     if (!entry?.subscription) {
       const filter =
         connection.client.getProtocolEra() === "modern"
@@ -158,17 +170,41 @@ export class ConnectionSubscriptions {
     if (!filter) {
       return undefined;
     }
+    const signal = combineAbortSignals(options.requestOptions?.signal, options.signal);
+    const ackAbort = new AbortController();
+    const abortOpening = () => ackAbort.abort(signal?.reason);
+    if (signal?.aborted === true) {
+      abortOpening();
+    } else {
+      signal?.addEventListener("abort", abortOpening, { once: true });
+    }
     try {
-      return await client.listen(filter, options.requestOptions);
+      return await client.listen(filter, { ...options.requestOptions, signal: ackAbort.signal });
     } catch (error) {
-      if (options.signal?.aborted === true) {
+      if (signal?.aborted === true) {
         throw error;
       }
       logger.debug(
         `MCP: ${serverName} list_changed subscription open failed: ${error instanceof Error ? error.message : String(error)}`,
       );
       return undefined;
+    } finally {
+      signal?.removeEventListener("abort", abortOpening);
     }
+  }
+
+  private forgetWatcher(serverName: string, watcher: SubscriptionWatcher): void {
+    if (this.watchers.get(serverName) === watcher) {
+      this.watchers.delete(serverName);
+    }
+  }
+
+  private canWatch(connection: ServerConnection): boolean {
+    return (
+      !this.lifecycle.stopped &&
+      this.lifecycle.runtimeSignal?.aborted !== true &&
+      connection.status === "connected"
+    );
   }
 
   private isLiveOwner(
@@ -177,15 +213,13 @@ export class ConnectionSubscriptions {
     watcher: SubscriptionWatcher,
   ): boolean {
     if (
-      this.lifecycle.stopped ||
-      this.lifecycle.runtimeSignal?.aborted === true ||
+      !this.canWatch(connection) ||
       watcher.controller.signal.aborted ||
       this.watchers.get(serverName) !== watcher
     ) {
       return false;
     }
-    const current = this.lifecycle.getConnection(serverName);
-    return current === connection && connection.status === "connected";
+    return this.lifecycle.getConnection(serverName) === connection;
   }
 
   private watchClose(
@@ -194,12 +228,15 @@ export class ConnectionSubscriptions {
     subscription: McpSubscription,
     state: SubscriptionRelistenState,
   ): void {
+    state.watcher.subscription = subscription;
     Object.assign(connection, {
       toolsSubscriptionActive: subscription.honoredFilter.toolsListChanged === true,
     });
     subscription.closed
       .then((reason) => {
+        state.watcher.subscription = undefined;
         if (!this.isLiveOwner(serverName, connection, state.watcher)) {
+          this.forgetWatcher(serverName, state.watcher);
           return;
         }
         if (connection.toolsSubscriptionActive === true) {
@@ -207,10 +244,12 @@ export class ConnectionSubscriptions {
         }
         this.invalidateCatalogs(connection, subscription.honoredFilter);
         if (reason === "local") {
+          this.forgetWatcher(serverName, state.watcher);
           return;
         }
         logger.debug(`MCP: ${serverName} list_changed subscription closed (${reason})`);
         if (reason !== "remote") {
+          this.forgetWatcher(serverName, state.watcher);
           return;
         }
         const nextAttempt =
@@ -221,6 +260,7 @@ export class ConnectionSubscriptions {
         });
       })
       .catch((error: unknown) => {
+        this.forgetWatcher(serverName, state.watcher);
         const message = error instanceof Error ? error.message : String(error);
         logger.debug(`MCP: ${serverName} list_changed subscription observer error: ${message}`);
       });
@@ -233,12 +273,14 @@ export class ConnectionSubscriptions {
     state: SubscriptionRelistenState,
   ): void {
     if (Object.keys(filter).length === 0 || state.attempt >= SUBSCRIPTION_RELISTEN_MAX_ATTEMPTS) {
+      this.forgetWatcher(serverName, state.watcher);
       return;
     }
     const delayMs = SUBSCRIPTION_RELISTEN_BASE_DELAY_MS * 2 ** state.attempt;
     const timer = setTimeout(() => {
       this.timers.delete(serverName);
       if (!this.isLiveOwner(serverName, connection, state.watcher)) {
+        this.forgetWatcher(serverName, state.watcher);
         return;
       }
       this.relisten(serverName, connection, filter, state);
@@ -264,9 +306,8 @@ export class ConnectionSubscriptions {
       })
       .then((reopened) => {
         if (!this.isLiveOwner(serverName, connection, state.watcher)) {
-          reopened.close().catch(() => {
-            // Ignore best-effort close when the connection retired during re-listen.
-          });
+          this.forgetWatcher(serverName, state.watcher);
+          closeSubscription(reopened);
           return;
         }
         logger.debug(`MCP: ${serverName} re-established list_changed subscription`);
@@ -279,6 +320,7 @@ export class ConnectionSubscriptions {
       })
       .catch((error: unknown) => {
         if (!this.isLiveOwner(serverName, connection, state.watcher)) {
+          this.forgetWatcher(serverName, state.watcher);
           return;
         }
         const message = error instanceof Error ? error.message : String(error);
