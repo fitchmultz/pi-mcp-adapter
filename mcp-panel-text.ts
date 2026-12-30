@@ -146,6 +146,11 @@ export function sanitizeDisplayText(text: string | null | undefined): string {
   return sanitizeTerminalText(text ?? "");
 }
 
+/** Strip terminal escapes and control characters while preserving printable spacing in paths/labels. */
+export function sanitizePathText(text: string | null | undefined): string {
+  return sanitizeRowContent(stripTerminalEscapeSequences(text ?? ""));
+}
+
 const ALLOWED_ROW_ESCAPE = /^(?:\x1b_pi:(?:c|\/?fc)\x07|\x1b\[[0-9;]*m)/;
 
 function consumeRowEscape(
@@ -162,15 +167,51 @@ function consumeRowEscape(
   return undefined;
 }
 
-export function sanitizeBracketedPaste(data: string): string {
-  if (!data.includes("\x1b[200~")) {
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+
+export interface BracketedPasteState {
+  inPaste: boolean;
+}
+
+function sanitizePastePayload(payload: string): string {
+  return replaceControlCharacters(stripTerminalEscapeSequences(payload));
+}
+
+export function sanitizeBracketedPaste(data: string, state?: BracketedPasteState): string {
+  let inPaste = state?.inPaste ?? false;
+  if (!inPaste && !data.includes(PASTE_START)) {
     return data;
   }
-  return data.replace(
-    /\x1b\[200~([\s\S]*?)\x1b\[201~/g,
-    (_match, payload: string) =>
-      `\x1b[200~${replaceControlCharacters(stripTerminalEscapeSequences(payload))}\x1b[201~`,
-  );
+  let result = "";
+  let cursor = 0;
+  while (cursor < data.length) {
+    if (inPaste) {
+      const endIndex = data.indexOf(PASTE_END, cursor);
+      if (endIndex === -1) {
+        result += sanitizePastePayload(data.slice(cursor));
+        cursor = data.length;
+      } else {
+        result += sanitizePastePayload(data.slice(cursor, endIndex)) + PASTE_END;
+        cursor = endIndex + PASTE_END.length;
+        inPaste = false;
+      }
+    } else {
+      const startIndex = data.indexOf(PASTE_START, cursor);
+      if (startIndex === -1) {
+        result += data.slice(cursor);
+        cursor = data.length;
+      } else {
+        result += data.slice(cursor, startIndex) + PASTE_START;
+        cursor = startIndex + PASTE_START.length;
+        inPaste = true;
+      }
+    }
+  }
+  if (state) {
+    state.inPaste = inPaste;
+  }
+  return result;
 }
 
 export function sanitizeRowContent(content: string): string {

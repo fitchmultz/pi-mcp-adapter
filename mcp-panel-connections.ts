@@ -131,7 +131,13 @@ export class PanelConnections {
         }
         this.reconnectInFlight.delete(server.data.name);
         server.setConnectionStatus("failed");
-        const message = sanitizeDisplayText(error instanceof Error ? error.message : String(error));
+        const rawError = error instanceof Error ? error.message : String(error);
+        const callbackFailure = this.input.callbacks.getFailureMessage?.(server.data.name);
+        server.data.failureMessage =
+          callbackFailure !== undefined && callbackFailure !== null && callbackFailure.length > 0
+            ? callbackFailure
+            : rawError;
+        const message = sanitizeDisplayText(rawError);
         this.notice = `Reconnect failed for ${serverName}: ${message}`;
         this.input.onBusyChange?.();
         this.input.tui.requestRender();

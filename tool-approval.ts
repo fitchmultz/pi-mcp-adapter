@@ -94,14 +94,29 @@ function approvalPreviewArgs(
   toolMeta: Pick<ToolMetadata, "resourceUri">,
   args: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
-  if (
-    toolMeta.resourceUri !== undefined &&
-    toolMeta.resourceUri !== "" &&
-    Object.keys(args ?? {}).length === 0
-  ) {
-    return { uri: toolMeta.resourceUri };
+  if (toolMeta.resourceUri !== undefined && toolMeta.resourceUri !== "") {
+    if (args === undefined || Object.keys(args).length === 0) {
+      return { uri: toolMeta.resourceUri };
+    }
+    const rest = Object.fromEntries(Object.entries(args).filter(([key]) => key !== "uri"));
+    return { uri: toolMeta.resourceUri, ...rest };
   }
   return args ?? {};
+}
+
+function truncateUtf16Safe(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) {
+    return text;
+  }
+  let end = maxUnits;
+  if (end > 0) {
+    const last = text.charCodeAt(end - 1);
+    const next = text.charCodeAt(end);
+    if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return text.slice(0, end);
 }
 
 function conciseApprovalArgs(json: string): string {
@@ -111,7 +126,7 @@ function conciseApprovalArgs(json: string): string {
   }
   let preview = lines.slice(0, 6).join("\n");
   if (preview.length > 400) {
-    preview = preview.slice(0, 400);
+    preview = truncateUtf16Safe(preview, 400);
   }
   return `${preview}…`;
 }

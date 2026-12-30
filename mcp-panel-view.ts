@@ -33,14 +33,21 @@ export interface PanelViewState {
 }
 
 class PanelLayout {
+  readonly panelW: number;
   readonly innerW: number;
+  private readonly bordered: boolean;
   private readonly s: PanelStyler;
   constructor(width: number, styler: PanelStyler) {
-    this.innerW = Math.max(2, Math.floor(width) - 2);
+    this.panelW = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+    this.bordered = this.panelW >= 4;
+    this.innerW = this.bordered ? this.panelW - 2 : this.panelW;
     this.s = styler;
   }
   row(content: string): string {
     const sanitized = sanitizeRowContent(content);
+    if (!this.bordered) {
+      return truncateToWidth(sanitized, this.panelW, this.panelW > 1 ? "…" : "", true);
+    }
     return (
       this.s.border("│") +
       truncateToWidth(" " + sanitized, this.innerW, "…", true) +
@@ -48,13 +55,25 @@ class PanelLayout {
     );
   }
   emptyRow(): string {
+    if (!this.bordered) {
+      return " ".repeat(this.panelW);
+    }
     return this.s.border("│") + " ".repeat(this.innerW) + this.s.border("│");
   }
   divider(): string {
+    if (!this.bordered) {
+      return this.s.border("─".repeat(this.panelW));
+    }
     return this.s.border("├" + "─".repeat(this.innerW) + "┤");
   }
   title(text: string): string {
-    const fitted = truncateToWidth(text, this.innerW, "…");
+    const sanitized = sanitizeRowContent(text);
+    if (!this.bordered) {
+      return this.s.title(
+        truncateToWidth(sanitized, this.panelW, this.panelW > 1 ? "…" : "", true),
+      );
+    }
+    const fitted = truncateToWidth(sanitized, this.innerW, "…");
     const borderLen = Math.max(0, this.innerW - visibleWidth(fitted));
     const left = Math.floor(borderLen / 2);
     const right = borderLen - left;
@@ -65,6 +84,9 @@ class PanelLayout {
     );
   }
   bottom(): string {
+    if (!this.bordered) {
+      return this.s.border("─".repeat(this.panelW));
+    }
     return this.s.border("╰" + "─".repeat(this.innerW) + "╯");
   }
 }

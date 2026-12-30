@@ -515,15 +515,15 @@ describe("setup preview controls and references", () => {
       const lines = panel.render(64);
       const initial = strip(lines.join("\n"));
       expect(lines.length).toBeLessThanOrEqual(6);
-      expect(initial).toContain("- old");
       expect(initial).toContain("4 config errors");
-      expect(initial).not.toContain("issue-0");
-      let errorsVisible = false;
-      for (let attempt = 0; attempt < 20 && !errorsVisible; attempt++) {
-        panel.handleInput("\x15");
-        errorsVisible = renderText(panel, 64).includes("issue-0");
+      expect(initial).toContain("issue-0");
+      expect(initial).not.toContain("- old");
+      let diffVisible = false;
+      for (let attempt = 0; attempt < 20 && !diffVisible; attempt++) {
+        panel.handleInput("\x04");
+        diffVisible = renderText(panel, 64).includes("- old");
       }
-      expect(errorsVisible).toBe(true);
+      expect(diffVisible).toBe(true);
     } finally {
       panel.dispose();
     }
@@ -721,7 +721,8 @@ describe("setup action refresh and import selection", () => {
       }
       panel.handleInput("\r");
       const lines = panel.render(80);
-      expect(lines.join("\n")).toContain("\x1b[31mconfig\x1b[0m path.json");
+      expect(lines.join("\n")).not.toContain("\x1b[31m");
+      expect(lines.join("\n")).toContain("\x1b[36m›\x1b[0m /tmp/config path.json");
       expect(lines.join("\n")).not.toMatch(/forged title|payload|\x1b\[2J/);
       expect(strip(lines.join("\n"))).toContain("/tmp/config path.json");
       expect(lines.every((line) => visibleWidth(line) <= 80)).toBe(true);

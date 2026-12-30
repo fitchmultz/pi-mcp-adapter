@@ -3,7 +3,7 @@ import type { ConfigWritePreview, McpDiscoverySummary } from "./config.ts";
 import type { ImportKind } from "./types.ts";
 import type { Action, SetupPanelCallbacks } from "./mcp-setup-contract.ts";
 import { getDetectedPaths } from "./mcp-setup-actions.ts";
-import { sanitizeRowContent } from "./mcp-panel-text.ts";
+import { sanitizeDisplayText, sanitizeRowContent } from "./mcp-panel-text.ts";
 import { stripTerminalEscapeSequences } from "./utils.ts";
 
 function wrapAtWidth(text: string, width: number): string[] {
@@ -14,10 +14,11 @@ function wrapAtWidth(text: string, width: number): string[] {
 }
 
 export function wrapSetupText(text: string, width: number): string[] {
+  const sanitized = sanitizeDisplayText(text);
   if (width <= 8) {
-    return [text];
+    return [sanitized];
   }
-  const normalized = text.trim().replace(/\s+/g, " ");
+  const normalized = sanitized.trim().replace(/\s+/g, " ");
   return normalized.length > 0 ? wrapTextWithAnsi(normalized, width) : [""];
 }
 

@@ -18,8 +18,10 @@ import {
   type VisibleItem,
 } from "./mcp-panel-model.ts";
 import {
+  type BracketedPasteState,
   createPanelStyler,
   sanitizeBracketedPaste,
+  sanitizeDisplayText,
   type PanelThemeInput,
 } from "./mcp-panel-text.ts";
 import { PANEL_PAGE_SIZE, PanelView } from "./mcp-panel-view.ts";
@@ -55,6 +57,7 @@ class McpPanel implements Component, Focusable {
   private readonly servers: PanelServer[];
   private readonly nameInput: Input;
   private readonly descInput: Input;
+  private readonly inputPasteState = new WeakMap<Input, BracketedPasteState>();
   private cursorIndex = 0;
   private mode: PanelInputMode = { kind: "browse" };
   private _focused = false;
@@ -171,19 +174,26 @@ class McpPanel implements Component, Focusable {
   }
 
   private updateDirty(): void {
-    this.dirty = this.servers.some((s) => s.data.tools.some((t) => t.isDirect !== t.wasDirect));
+    this.dirty = this.servers.some((s) =>
+      s.data.tools.some((t) => !t.exposureLocked && t.isDirect !== t.wasDirect),
+    );
     this.resetInactivityTimeout();
   }
 
   private buildResult(): McpPanelResult {
     const changes = new Map<string, true | string[] | false>();
     for (const server of this.servers) {
-      const changed = server.data.tools.some((t) => t.isDirect !== t.wasDirect);
+      const unlocked = server.data.tools.filter((t) => !t.exposureLocked);
+      const changed = unlocked.some((t) => t.isDirect !== t.wasDirect);
       if (!changed) {
         continue;
       }
-      const directTools = server.data.tools.filter((t) => t.isDirect);
-      if (directTools.length === server.data.tools.length && server.data.tools.length > 0) {
+      const directTools = unlocked.filter((t) => t.isDirect);
+      if (
+        unlocked.length === server.data.tools.length &&
+        directTools.length === server.data.tools.length &&
+        server.data.tools.length > 0
+      ) {
         changes.set(server.data.name, true);
       } else if (directTools.length === 0) {
         changes.set(server.data.name, false);
@@ -203,7 +213,7 @@ class McpPanel implements Component, Focusable {
     }
     this.resetInactivityTimeout();
     this.importNotice = null;
-    if ((this.connections.inFlight ?? "").length === 0) {
+    if (!this.connections.hasInFlight()) {
       this.connections.notice = null;
     }
     if (this.keys.quit(data)) {
@@ -238,7 +248,7 @@ class McpPanel implements Component, Focusable {
       return undefined;
     }
     const index = this.itemRows?.get(event.y);
-    if (index === undefined) {
+    if (index === undefined || index < 0 || index >= this.visibleItems.length) {
       return undefined;
     }
     this.resetInactivityTimeout();
@@ -279,6 +289,7 @@ class McpPanel implements Component, Focusable {
   }
   private refreshSelection(): void {
     this.rebuildVisibleItems();
+    this.itemRows = undefined;
     this.cursorIndex = Math.min(this.cursorIndex, Math.max(0, this.visibleItems.length - 1));
   }
   private handleNavigation(data: string): boolean {
@@ -304,7 +315,12 @@ class McpPanel implements Component, Focusable {
   }
   private forwardInput(input: Input, data: string): void {
     const previous = input.getValue();
-    input.handleInput(sanitizeBracketedPaste(data));
+    let pasteState = this.inputPasteState.get(input);
+    if (!pasteState) {
+      pasteState = { inPaste: false };
+      this.inputPasteState.set(input, pasteState);
+    }
+    input.handleInput(sanitizeBracketedPaste(data, pasteState));
     if (input.getValue() !== previous) {
       this.refreshSelection();
     }
@@ -446,6 +462,10 @@ class McpPanel implements Component, Focusable {
     if (!tool) {
       return;
     }
+    if (tool.exposureLocked) {
+      this.importNotice = `${sanitizeDisplayText(tool.name)} exposure is locked by toolExposure config.`;
+      return;
+    }
     tool.isDirect = !tool.isDirect;
     if (tool.isDirect && server.data.source === "import") {
       this.importNotice = "Only tool selections save to Pi config.";
@@ -461,11 +481,18 @@ class McpPanel implements Component, Focusable {
       return;
     }
     if (item.type === "server") {
-      const newState = !server.data.tools.every((t) => t.isDirect);
+      const unlocked = server.data.tools.filter((t) => !t.exposureLocked);
+      if (unlocked.length === 0) {
+        if (server.data.tools.length > 0) {
+          this.importNotice = `All tools on ${sanitizeDisplayText(server.data.name)} are locked by toolExposure config.`;
+        }
+        return;
+      }
+      const newState = !unlocked.every((t) => t.isDirect);
       if (server.data.source === "import" && newState) {
         this.importNotice = "Only tool selections save to Pi config.";
       }
-      for (const t of server.data.tools) {
+      for (const t of unlocked) {
         t.isDirect = newState;
       }
     } else if (item.toolIndex !== undefined) {
@@ -524,6 +551,7 @@ class McpPanel implements Component, Focusable {
         : undefined;
     server.rebuildTools(entry);
     this.rebuildVisibleItems();
+    this.itemRows = undefined;
     this.restoreSelectionAfterRebuild(previous, previousToolName);
     this.updateDirty();
   }
@@ -560,7 +588,7 @@ class McpPanel implements Component, Focusable {
   }
 
   render(width: number): string[] {
-    const searchWidth = Math.max(1, width - 4);
+    const searchWidth = Number.isFinite(width) ? Math.max(1, Math.floor(width) - 4) : 1;
     const searchLines: string[] = [];
     if (this.mode.kind === "description-search") {
       if (this.nameInput.getValue().length > 0) {
