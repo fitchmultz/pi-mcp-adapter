@@ -7,7 +7,7 @@ import {
   randomBytes,
   randomUUID,
 } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { AndroidKeystoreRecordError } from "./credential-store-errors.ts";
@@ -92,8 +92,8 @@ async function hasKey(command: string, alias: string): Promise<boolean> {
   return aliases.includes(alias);
 }
 
-async function ensureKey(command: string, { path, alias }: RecordLocation): Promise<void> {
-  if (!(await stat(path).catch(missing)) && !(await hasKey(command, alias))) {
+async function ensureKey(command: string, { alias }: RecordLocation): Promise<void> {
+  if (!(await hasKey(command, alias))) {
     await keystore(command, ["generate", alias, "-a", "RSA", "-s", "2048"]);
   }
 }

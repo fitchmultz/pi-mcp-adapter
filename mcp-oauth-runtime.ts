@@ -141,6 +141,7 @@ export type RuntimeState = {
   pendingAuthentications: Map<string, Promise<AuthStatus>>;
   pendingStarts: Map<string, PendingAuthStart>;
   requests: Map<string, OAuthRequest>;
+  shutdownPromise?: Promise<void> | undefined;
 };
 
 export type PendingAuthStart = {
@@ -336,22 +337,11 @@ export async function clearPendingAuth(
   if (state === undefined) {
     return;
   }
-  const { getOAuthState, clearOAuthState } = await import("./mcp-auth.ts");
-  const stored = await getOAuthState(identity);
-  if (stored === state) {
-    await clearOAuthState(identity);
-  }
+  const { clearOAuthStateIfMatching } = await import("./mcp-auth.ts");
+  await clearOAuthStateIfMatching(identity, state);
 }
 
-/**
- * Shutdown one OAuth runtime. The callback server remains process-shared while
- * another runtime has pending/reserved callback state or is still active.
- */
-export async function shutdownOAuth(runtime: McpOAuthRuntime): Promise<void> {
-  const state = getRuntimeState(runtime);
-  if (state.controller.signal.aborted) {
-    return;
-  }
+async function runShutdownOAuth(runtime: McpOAuthRuntime, state: RuntimeState): Promise<void> {
   state.generation += 1;
   state.controller.abort(new Error("OAuth runtime stopped"));
   // A start owns its reservation before it can publish a pending browser flow.
@@ -388,4 +378,25 @@ export async function shutdownOAuth(runtime: McpOAuthRuntime): Promise<void> {
   if (failures.length > 0) {
     throw new AggregateError(failures, "MCP OAuth cleanup failed");
   }
+}
+
+/**
+ * Shutdown one OAuth runtime. The callback server remains process-shared while
+ * another runtime has pending/reserved callback state or is still active.
+ */
+export function shutdownOAuth(runtime: McpOAuthRuntime): Promise<void> {
+  const state = getRuntimeState(runtime);
+  if (state.shutdownPromise) {
+    return state.shutdownPromise;
+  }
+  if (state.controller.signal.aborted) {
+    return Promise.resolve();
+  }
+  const operation = runShutdownOAuth(runtime, state).finally(() => {
+    if (state.shutdownPromise === operation) {
+      state.shutdownPromise = undefined;
+    }
+  });
+  state.shutdownPromise = operation;
+  return operation;
 }

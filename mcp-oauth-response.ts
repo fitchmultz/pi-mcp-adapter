@@ -28,6 +28,8 @@ export function validateCallbackIssuer(
   }
 }
 
+const SINGLE_VALUE_OAUTH_PARAMS = ["state", "code", "error", "error_description", "iss"] as const;
+
 function mergeFragmentParams(url: URL): URLSearchParams {
   const params = new URLSearchParams(url.search);
   if (url.hash === "") {
@@ -35,11 +37,17 @@ function mergeFragmentParams(url: URL): URLSearchParams {
   }
   const hash = url.hash.startsWith("#") ? url.hash.slice(1) : url.hash;
   for (const [key, value] of new URLSearchParams(hash)) {
-    if (!params.has(key)) {
-      params.set(key, value);
-    }
+    params.append(key, value);
   }
   return params;
+}
+
+function validateUniqueResponseParams(params: URLSearchParams): void {
+  for (const name of SINGLE_VALUE_OAUTH_PARAMS) {
+    if (params.getAll(name).length > 1) {
+      throw new Error(`Duplicate OAuth callback parameter: ${name}`);
+    }
+  }
 }
 
 function getSearchParamsFromInput(input: string): URLSearchParams | undefined {
@@ -105,6 +113,7 @@ export function parseAuthorizationRedirectInput(
 
   const params = getSearchParamsFromInput(trimmed);
   if (params) {
+    validateUniqueResponseParams(params);
     validateResponseState(params, expectedState);
     const response = parameterResponse(params);
     if (response) {

@@ -20,7 +20,13 @@ import {
   setOAuthCallbackPort,
   type McpOAuthConfig,
 } from "../../mcp-oauth-provider.ts";
-import { clearAllCredentials, getAuthForUrl, saveAuthEntry } from "../../mcp-auth.ts";
+import {
+  clearAllCredentials,
+  getAuthForUrl,
+  saveAuthEntry,
+  updateClientInfo,
+} from "../../mcp-auth.ts";
+import { catalogGrantId } from "../../auth-record-types.ts";
 import {
   UnauthorizedError,
   type OAuthClientInformationFull,
@@ -481,6 +487,53 @@ describe("McpOAuthProvider", () => {
       assert.strictEqual(stored.scope, undefined);
       assert.strictEqual(stored.issuer, "https://auth-b.example.com");
     });
+
+    it("stamps issuer on legacy tokens while preserving legacy catalogGrantId", async () => {
+      await clearAllCredentials({ serverName, serverUrl });
+      const legacy = { accessToken: "legacy-access", refreshToken: "legacy-refresh" };
+      const expectedGrantId = catalogGrantId(legacy);
+      await saveAuthEntry({ serverName, serverUrl }, { tokens: legacy });
+
+      const provider = createProvider();
+      const loaded = await provider.tokens({ issuer: "https://auth.example.com" });
+
+      assert.strictEqual(loaded?.access_token, "legacy-access");
+      assert.strictEqual(loaded.issuer, "https://auth.example.com");
+      const persisted = (await getAuthForUrl({ serverName, serverUrl }))?.tokens;
+      assert.strictEqual(persisted?.issuer, "https://auth.example.com");
+      assert.strictEqual(persisted.catalogGrantId, expectedGrantId);
+    });
+
+    it("does not clobber a replacement stored client when stamping an in-flight client's issuer", async () => {
+      const scopedName = "stamp-client-no-clobber";
+      await clearAllCredentials({ serverName: scopedName, serverUrl });
+      const provider = new McpOAuthProvider({
+        serverName: scopedName,
+        serverUrl,
+        config: {},
+        callbacks: {
+          onRedirect() {
+            throw new Error("Unexpected authorization redirect");
+          },
+        },
+      });
+      await provider.saveClientInformation({
+        client_id: "flow-client",
+        redirect_uris: ["http://localhost:19876/callback"],
+      });
+      // Another session replaces storage with a newer registration before issuer discovery stamps.
+      await updateClientInfo(
+        { serverName: scopedName, serverUrl },
+        { clientId: "other-session-client", redirectUris: ["http://localhost:19876/callback"] },
+      );
+
+      const info = await provider.clientInformation({ issuer: "https://auth.example.com" });
+      assert.strictEqual(info?.client_id, "flow-client");
+      assert.strictEqual(info.issuer, "https://auth.example.com");
+      const persisted = (await getAuthForUrl({ serverName: scopedName, serverUrl }))?.clientInfo;
+      assert.strictEqual(persisted?.clientId, "other-session-client");
+      assert.strictEqual(persisted.issuer, undefined);
+    });
   });
 
   describe("redirectToAuthorization", () => {
@@ -775,6 +828,16 @@ describe("McpOAuthProvider", () => {
       assert.strictEqual(stored?.accessToken, "fresh-access");
       assert.strictEqual(stored.refreshToken, "fresh-refresh");
       assert.strictEqual((await staleProvider.tokens())?.access_token, "fresh-access");
+    });
+
+    it("clears the in-memory PKCE code verifier when type is 'verifier'", async () => {
+      const provider = createProvider();
+      await provider.saveCodeVerifier("in-memory-verifier-123");
+      assert.strictEqual(await provider.codeVerifier(), "in-memory-verifier-123");
+
+      await provider.invalidateCredentials("verifier");
+
+      await assert.rejects(async () => provider.codeVerifier(), /No code verifier saved/);
     });
   });
 });

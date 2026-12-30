@@ -245,7 +245,24 @@ function parseCallbackUrl(req: IncomingMessage): URL | undefined {
   return URL.parse(req.url ?? "/", `http://${host}`) ?? undefined;
 }
 
+const SINGLE_VALUE_CALLBACK_PARAMS = [
+  "state",
+  "code",
+  "error",
+  "error_description",
+  "iss",
+] as const;
+
+function hasDuplicateCallbackParam(params: URLSearchParams): boolean {
+  return SINGLE_VALUE_CALLBACK_PARAMS.some((name) => params.getAll(name).length > 1);
+}
+
 function handleRequest(req: IncomingMessage, res: ServerResponse): void {
+  if (req.method !== "GET") {
+    res.writeHead(405, { Allow: "GET", "Content-Type": "text/plain" });
+    res.end("Method not allowed");
+    return;
+  }
   const url = parseCallbackUrl(req);
   if (!url) {
     sendHtml(res, 400, HTML_ERROR("Invalid callback request"));
@@ -254,6 +271,10 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
   if (url.pathname !== getOAuthCallbackPath()) {
     res.writeHead(404, { "Content-Type": "text/plain" });
     res.end("Not found");
+    return;
+  }
+  if (hasDuplicateCallbackParam(url.searchParams)) {
+    sendHtml(res, 400, HTML_ERROR("Duplicate OAuth callback parameter"));
     return;
   }
   const state = url.searchParams.get("state");
@@ -398,6 +419,7 @@ function reuseCallbackServer(endpoint: CallbackEndpoint): boolean {
 function closeServer(listener: Server): Promise<void> {
   return new Promise((resolve) => {
     listener.close(() => resolve());
+    listener.closeIdleConnections();
   });
 }
 

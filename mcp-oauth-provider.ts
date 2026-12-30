@@ -21,6 +21,8 @@ import {
   getAuthForUrl,
   updateTokens,
   updateClientInfo,
+  stampTokenIssuerIfMatching,
+  stampClientIssuerIfMatching,
   clearAllCredentials,
   clearClientInfo,
   clearCodeVerifier,
@@ -277,9 +279,11 @@ export class McpOAuthProvider implements OAuthClientProvider {
     const clientInfo = this.flowClientInfo ?? stored?.clientInfo;
     if (clientInfo && canUseStoredClient(clientInfo, this.config, issuer)) {
       if (issuer !== undefined && issuer !== "" && clientInfo.issuer === undefined) {
-        clientInfo.issuer = issuer;
-        this.flowClientInfo = clientInfo;
-        await updateClientInfo(this.identity, clientInfo);
+        await stampClientIssuerIfMatching(this.identity, clientInfo.clientId, issuer);
+        this.throwIfInactive();
+        const stamped: StoredClientInfo = { ...clientInfo, issuer };
+        this.flowClientInfo = stamped;
+        return storedClientInformation(stamped);
       }
       return storedClientInformation(clientInfo);
     }
@@ -419,8 +423,23 @@ export class McpOAuthProvider implements OAuthClientProvider {
     this.assertStoredIssuerBindings(entry, issuer);
     const saved =
       issuer !== undefined && issuer !== "" && entry.tokens.issuer === undefined
-        ? await updateTokens(this.identity, { ...entry.tokens, issuer })
+        ? await stampTokenIssuerIfMatching(
+            this.identity,
+            {
+              accessToken: entry.tokens.accessToken,
+              refreshToken: entry.tokens.refreshToken,
+            },
+            issuer,
+          )
         : entry.tokens;
+    this.lifetimeSignal.throwIfAborted();
+    if (!saved) {
+      this.tokenCache.clearAll();
+      return undefined;
+    }
+    if (saved !== entry.tokens) {
+      this.assertStoredIssuerBindings({ tokens: saved }, issuer);
+    }
     this.tokenCache.record(this.identity, saved, { pin: context !== undefined });
     return storedTokenInformation(saved);
   }
@@ -594,6 +613,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
         break;
       }
       case "verifier":
+        this.flowCodeVerifier = undefined;
         await clearCodeVerifier(this.identity);
         break;
       case "discovery":

@@ -206,8 +206,35 @@ async function tryRemoveChunkPayloads(
   }
 }
 
+function isHighSurrogate(codeUnit: number): boolean {
+  return codeUnit >= 0xd800 && codeUnit <= 0xdbff;
+}
+
+function isLowSurrogate(codeUnit: number): boolean {
+  return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
+}
+
+function splitPayloadChunks(payload: string, maxSize = AUTH_SECRET_CHUNK_SIZE): string[] {
+  const chunks: string[] = [];
+  let offset = 0;
+  while (offset < payload.length) {
+    let end = Math.min(offset + maxSize, payload.length);
+    if (
+      end < payload.length &&
+      end > offset + 1 &&
+      isHighSurrogate(payload.charCodeAt(end - 1)) &&
+      isLowSurrogate(payload.charCodeAt(end))
+    ) {
+      end -= 1;
+    }
+    chunks.push(payload.slice(offset, end));
+    offset = end;
+  }
+  return chunks;
+}
+
 function createChunkRef(payload: string): AuthEntryChunkRef {
-  const chunkCount = Math.ceil(payload.length / AUTH_SECRET_CHUNK_SIZE);
+  const chunkCount = splitPayloadChunks(payload, AUTH_SECRET_CHUNK_SIZE).length;
   if (chunkCount > AUTH_SECRET_MAX_CHUNKS) {
     throw new Error(
       `OAuth credential payload exceeds maximum supported chunk count (${AUTH_SECRET_MAX_CHUNKS})`,
@@ -242,7 +269,15 @@ async function readChunkedAuthPayload(
       );
     }
   }
-  return chunks.join("");
+  const payload = chunks.join("");
+  if (hash("sha256", payload, "hex").slice(0, 16) !== manifest.chunkDigest) {
+    throw new OAuthCredentialStoreError(
+      `Failed to read OAuth credentials for ${serverName} from the OS secure credential store`,
+      "read",
+      new Error(`OAuth credential chunk digest mismatch for ${serverName}`),
+    );
+  }
+  return payload;
 }
 
 interface PreviousAuthState {
@@ -298,12 +333,12 @@ async function writeChunkedPayload(
   payload: string,
   ref: AuthEntryChunkRef,
 ): Promise<void> {
-  for (let index = 0; index < ref.chunkCount; index++) {
-    const chunk = payload.slice(
-      index * AUTH_SECRET_CHUNK_SIZE,
-      (index + 1) * AUTH_SECRET_CHUNK_SIZE,
-    );
-    await store.write(getChunkAccount(account, ref, index), chunk);
+  const chunks = splitPayloadChunks(payload, AUTH_SECRET_CHUNK_SIZE);
+  for (let index = 0; index < chunks.length; index++) {
+    const chunk = chunks[index];
+    if (chunk !== undefined) {
+      await store.write(getChunkAccount(account, ref, index), chunk);
+    }
   }
 }
 

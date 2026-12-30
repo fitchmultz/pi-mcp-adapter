@@ -115,7 +115,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     const primary = new Error("client credentials unavailable");
     const cleanup = new Error("state cleanup unavailable");
     vi.spyOn(McpOAuthProvider.prototype, "clientInformation").mockRejectedValueOnce(primary);
-    vi.spyOn(authStorage, "getOAuthState").mockRejectedValueOnce(cleanup);
+    vi.spyOn(authStorage, "clearOAuthStateIfMatching").mockRejectedValueOnce(cleanup);
 
     const outcome = await settled(f.start());
     assert(outcome.status === "rejected" && outcome.reason instanceof AggregateError);
@@ -137,7 +137,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     const primary = new Error("token persistence unavailable");
     const cleanup = new Error("state cleanup unavailable");
     vi.spyOn(McpOAuthProvider.prototype, "saveTokens").mockRejectedValueOnce(primary);
-    vi.spyOn(authStorage, "getOAuthState").mockRejectedValueOnce(cleanup);
+    vi.spyOn(authStorage, "clearOAuthStateIfMatching").mockRejectedValueOnce(cleanup);
 
     const outcome = await settled(completeAuthFromInput(f.name, callback, { runtime: f.runtime }));
     assert(outcome.status === "rejected" && outcome.reason instanceof AggregateError);
@@ -163,7 +163,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
         runtime: f.runtime,
         signal: controller.signal,
         onAuthorizationUrl: () => {
-          vi.spyOn(authStorage, "getOAuthState").mockRejectedValueOnce(cleanup);
+          vi.spyOn(authStorage, "clearOAuthStateIfMatching").mockRejectedValueOnce(cleanup);
           controller.abort(primary);
         },
       }),

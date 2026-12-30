@@ -8,6 +8,7 @@ type MockServer = {
   once: Mock<(event: string, handler: ErrorHandler) => MockServer>;
   listen: Mock<(port: number, host: string, onListen: () => void) => void>;
   close: Mock<(cb?: () => void) => void>;
+  closeIdleConnections: Mock<() => void>;
   unref: Mock<() => void>;
   address: Mock<() => { address: string; family: string; port: number }>;
   handlers: Map<string, ErrorHandler>;
@@ -49,6 +50,7 @@ const mocks = vi.hoisted(() => {
         },
       ),
       close: vi.fn<(cb?: () => void) => void>((cb) => cb?.()),
+      closeIdleConnections: vi.fn<() => void>(),
       unref: vi.fn<() => void>(),
       address: vi.fn<() => { address: string; family: string; port: number }>(() => ({
         address: "127.0.0.1",
