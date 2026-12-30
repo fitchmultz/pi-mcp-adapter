@@ -45,6 +45,9 @@ export function ownOAuthProvider(
     invalidateCredentials: (...args) => own(() => provider.invalidateCredentials(...args)),
     addClientAuthentication: (...args) => own(() => provider.addClientAuthentication(...args)),
     prepareTokenRequest: (...args) => own(() => provider.prepareTokenRequest(...args)),
+    get skipOfflineAccessConsentPrompt() {
+      return provider.skipOfflineAccessConsentPrompt;
+    },
     sdkLogger: {
       warn(message: unknown) {
         // The SDK treats any non-OAuth refresh exception as a reason to

@@ -4,9 +4,8 @@ import type { ServerEntry } from "./types.ts";
 import { isLiteralRecordKey } from "./literal-secrets.ts";
 import { interpolateSecretExpression, isCommandSecret, resolveConfigPath } from "./utils.ts";
 
-const SSH_LOCAL_PATH_FLAGS = new Set(["-E", "-F", "-I", "-S", "-i"]);
+const SSH_LOCAL_PATH_FLAGS = new Set(["-E", "-I", "-S", "-i"]);
 const SSH_FORWARD_FLAGS = new Set(["-D", "-L", "-R"]);
-const SSH_NONE_ALLOWED_FLAGS = new Set(["-F", "-S"]);
 const SSH_FLAGS_WITH_VALUE = new Set([
   ...SSH_FORWARD_FLAGS,
   "-B",
@@ -53,7 +52,6 @@ const SSH_NONE_OPTIONS = new Set([
 const SSH_LOCAL_PATH_OPTIONS = new Set([
   ...SSH_TILDE_OPTIONS,
   ...SSH_NONE_OPTIONS,
-  "include",
   "knownhostsfile",
   "xauthlocation",
 ]);
@@ -171,6 +169,10 @@ function isCwdSafeSshOption(option: string, options: SshOptions): boolean {
   const keyword = (match[1] ?? "").toLowerCase();
   const key = SSH_PATH_ALIASES.get(keyword) ?? keyword;
   const value = (match[2] ?? "").trim();
+  if (key === "include") {
+    // An absolute config path can still load cwd-relative settings.
+    return false;
+  }
   if (SSH_COMMAND_OPTIONS.has(key)) {
     // Even an absolute executable can use the local shell's working directory.
     return value.toLowerCase() === "none";
@@ -199,6 +201,9 @@ function isCwdSafeSshOption(option: string, options: SshOptions): boolean {
 }
 
 function isCwdSafeSshFlagValue(flag: string, value: string, options: SshOptions): boolean {
+  if (flag === "-F") {
+    return value.toLowerCase() === "none";
+  }
   if (SSH_FORWARD_FLAGS.has(flag)) {
     return isCwdSafeForward(value, flag !== "-R", options);
   }
@@ -209,7 +214,7 @@ function isCwdSafeSshFlagValue(flag: string, value: string, options: SshOptions)
     return true;
   }
   return (
-    (SSH_NONE_ALLOWED_FLAGS.has(flag) && value.toLowerCase() === "none") ||
+    (flag === "-S" && value.toLowerCase() === "none") ||
     isAbsolute(value) ||
     ((flag === "-i" || flag === "-S") && value.startsWith("~/"))
   );

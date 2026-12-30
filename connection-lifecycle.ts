@@ -12,6 +12,11 @@ import {
 class ConnectionAttempt {
   readonly controller = new AbortController();
   private waiters = 0;
+  private settled = false;
+
+  settle(): void {
+    this.settled = true;
+  }
 
   // A shared attempt is cancelled only when its last waiter has given up, so one caller's
   // abort never tears down an attempt another caller is still waiting on.
@@ -23,7 +28,7 @@ class ConnectionAttempt {
     this.waiters++;
     return abortable(promise, signal).finally(() => {
       this.waiters--;
-      if (this.waiters === 0 && signal?.aborted === true) {
+      if (!this.settled && this.waiters === 0 && signal?.aborted === true) {
         this.controller.abort(signal.reason);
       }
     });
@@ -152,6 +157,7 @@ export class ConnectionLifecycle {
       requestSignal: ownedSignal ? attemptSignal : undefined,
       generation,
     }).finally(() => {
+      attempt.settle();
       if (this.pendingConnections.get(name)?.promise === promise) {
         this.pendingConnections.delete(name);
       }
@@ -179,6 +185,8 @@ export class ConnectionLifecycle {
     if (
       connection.status === "closed" ||
       attempt.controller.signal.aborted ||
+      options.signal?.aborted === true ||
+      this.stopped ||
       (this.closeGenerations.get(name) ?? 0) !== options.generation
     ) {
       await this.disposal.dispose(connection);
@@ -233,6 +241,7 @@ export class ConnectionLifecycle {
     const attemptSignal = combineAbortSignals(this.runtimeSignal, attempt.controller.signal);
     const promise = this.doReconnect(name, definition, staleConnection, attemptSignal).finally(
       () => {
+        attempt.settle();
         if (this.pendingReconnects.get(name)?.promise === promise) {
           this.pendingReconnects.delete(name);
         }
@@ -320,7 +329,7 @@ export class ConnectionLifecycle {
     const pendingClose = this.closePromises.get(name);
     if (pendingClose) {
       // A definitive disconnect can share teardown without keeping replacement metadata.
-      if (pendingClose.reason === "reconnect" && reason === "disconnect") {
+      if (pendingClose.reason !== "disconnect" && reason === "disconnect") {
         pendingClose.reason = reason;
         this.callbacks.close(name, reason);
       }

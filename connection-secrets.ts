@@ -7,6 +7,7 @@ interface CommandEntry {
   readonly controller: AbortController;
   readonly result: Promise<string>;
   waiters: number;
+  settled: boolean;
 }
 
 /** One credential context. Discarding the scope also discards late completions. */
@@ -40,20 +41,32 @@ export class ConnectionSecrets {
     if (!entry) {
       const controller = new AbortController();
       const result = resolveCommandSecret(value, context, controller.signal);
-      entry = { controller, result, waiters: 0 };
+      entry = { controller, result, waiters: 0, settled: false };
       this.commands.set(value, entry);
-      void result.catch(() => {
-        if (this.commands.get(value) === entry) {
-          this.commands.delete(value);
-        }
-      });
+      const pending = entry;
+      void result.then(
+        () => {
+          pending.settled = true;
+        },
+        () => {
+          pending.settled = true;
+          if (this.commands.get(value) === pending) {
+            this.commands.delete(value);
+          }
+        },
+      );
     }
     entry.waiters++;
     try {
       return await abortable(entry.result, signal);
     } finally {
       entry.waiters--;
-      if (entry.waiters === 0 && signal?.aborted === true && this.commands.get(value) === entry) {
+      if (
+        !entry.settled &&
+        entry.waiters === 0 &&
+        signal?.aborted === true &&
+        this.commands.get(value) === entry
+      ) {
         this.commands.delete(value);
         entry.controller.abort(signal.reason);
       }

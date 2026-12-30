@@ -1,9 +1,9 @@
-import { ChildProcess } from "node:child_process";
+import { ChildProcess, execFileSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { readFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve, win32 } from "node:path";
 import type { Stream } from "node:stream";
 import type { Transport } from "@modelcontextprotocol/client";
 import { isLiteralRecordKey } from "./literal-secrets.ts";
@@ -50,14 +50,39 @@ function killStdioTree(child: ChildProcess): void {
   if (pid === undefined) {
     return;
   }
-  try {
-    if (process.platform === "win32") {
-      child.kill();
-    } else {
-      process.kill(-pid, "SIGKILL");
+  if (platform() === "win32") {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return;
     }
+    const systemRoot = process.env.SystemRoot;
+    if (systemRoot !== undefined && /^[A-Za-z]:[\\/]/.test(systemRoot)) {
+      try {
+        // This also runs during the host's synchronous exit event.
+        execFileSync(
+          win32.join(systemRoot, "System32", "taskkill.exe"),
+          ["/PID", String(pid), "/T", "/F"],
+          { stdio: "ignore", windowsHide: true },
+        );
+        return;
+      } catch {
+        // Fall back to the direct child if taskkill cannot terminate the tree.
+      }
+    }
+  } else {
+    try {
+      process.kill(-pid, "SIGKILL");
+      return;
+    } catch {
+      // There may be no process group even though the direct child still exists.
+    }
+  }
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  try {
+    child.kill("SIGKILL");
   } catch {
-    // The group normally exits when the SDK closes stdin.
+    // The child may have exited before the fallback signal.
   }
 }
 
@@ -130,19 +155,32 @@ export function withStdioProcessGroup<T>(transport: object, start: () => T): T {
   }
 }
 
+function utf8TailStart(bytes: Buffer, maxBytes: number): number {
+  if (bytes.length <= maxBytes) {
+    return 0;
+  }
+  let start = bytes.length - maxBytes;
+  while (((bytes[start] ?? 0) & 0xc0) === 0x80) {
+    start++;
+  }
+  return start;
+}
+
 function boundedStderrChunk(chunk: Buffer | string): Buffer {
   if (Buffer.isBuffer(chunk)) {
-    const start = Math.max(0, chunk.byteLength - MAX_CAPTURED_STDERR_BYTES);
-    return Buffer.from(chunk.subarray(start));
+    return Buffer.from(chunk.subarray(utf8TailStart(chunk, MAX_CAPTURED_STDERR_BYTES)));
   }
 
   // Limit string conversion before encoding; Buffer.from(largeString) would
   // otherwise allocate the entire stderr event before applying the cap.
-  const suffix =
-    chunk.length > MAX_CAPTURED_STDERR_BYTES ? chunk.slice(-MAX_CAPTURED_STDERR_BYTES) : chunk;
-  const bytes = Buffer.from(suffix, "utf8");
+  let start = Math.max(0, chunk.length - MAX_CAPTURED_STDERR_BYTES);
+  const unit = chunk.charCodeAt(start);
+  if (start > 0 && unit >= 0xdc00 && unit <= 0xdfff) {
+    start++;
+  }
+  const bytes = Buffer.from(chunk.slice(start), "utf8");
   return bytes.byteLength > MAX_CAPTURED_STDERR_BYTES
-    ? Buffer.from(bytes.subarray(bytes.byteLength - MAX_CAPTURED_STDERR_BYTES))
+    ? Buffer.from(bytes.subarray(utf8TailStart(bytes, MAX_CAPTURED_STDERR_BYTES)))
     : bytes;
 }
 
@@ -156,7 +194,7 @@ function appendStderrTail(tail: Buffer, chunk: Buffer | string): Buffer {
   }
   const combined = Buffer.concat([tail, bytes]);
   return combined.length > MAX_CAPTURED_STDERR_BYTES
-    ? Buffer.from(combined.subarray(combined.length - MAX_CAPTURED_STDERR_BYTES))
+    ? Buffer.from(combined.subarray(utf8TailStart(combined, MAX_CAPTURED_STDERR_BYTES)))
     : combined;
 }
 
@@ -165,15 +203,7 @@ function utf8Tail(text: string, maxBytes: number): string {
   if (bytes.byteLength <= maxBytes) {
     return text;
   }
-  let start = bytes.byteLength - maxBytes;
-  while (start < bytes.byteLength) {
-    const byte = bytes[start];
-    if (byte === undefined || (byte & 0xc0) !== 0x80) {
-      break;
-    }
-    start++;
-  }
-  return bytes.subarray(start).toString("utf8");
+  return bytes.subarray(utf8TailStart(bytes, maxBytes)).toString("utf8");
 }
 
 function boundStderrLines(lines: readonly string[], maxBytes: number): string {
@@ -331,9 +361,20 @@ export function enableMcpRemoteAuthPrompt(command: string, args: string[]): stri
   return result;
 }
 
+function stdioEnvKey(env: ServerDefinition["env"], name: string): string | undefined {
+  if (env === undefined) {
+    return undefined;
+  }
+  if (platform() === "win32") {
+    return Object.keys(env).findLast((key) => key.toUpperCase() === name);
+  }
+  return Object.hasOwn(env, name) ? name : undefined;
+}
+
 function mcpRemoteConfigDir(env: ServerDefinition["env"]): string | undefined {
-  const override = env?.MCP_REMOTE_CONFIG_DIR;
-  const isLiteral = isLiteralRecordKey(env, "MCP_REMOTE_CONFIG_DIR");
+  const key = stdioEnvKey(env, "MCP_REMOTE_CONFIG_DIR");
+  const override = key === undefined ? undefined : env?.[key];
+  const isLiteral = key !== undefined && isLiteralRecordKey(env, key);
   if (!isLiteral && isCommandSecret(override)) {
     // A command secret is resolved by the transport, not executed twice to check the gate.
     return undefined;
@@ -347,7 +388,7 @@ function mcpRemoteConfigDir(env: ServerDefinition["env"]): string | undefined {
   if (dir !== undefined && dir !== "") {
     return dir;
   }
-  return env?.HOME === undefined && env?.USERPROFILE === undefined
+  return stdioEnvKey(env, "HOME") === undefined && stdioEnvKey(env, "USERPROFILE") === undefined
     ? join(homedir(), ".mcp-auth")
     : undefined;
 }
@@ -611,6 +652,12 @@ export function detachStdioDiagnostics(connection: ServerConnection): void {
   connectionDiagnostics.get(connection)?.detach();
 }
 
+function isStdioStreamError(error: Error): boolean {
+  return (
+    "code" in error && typeof error.code === "string" && NODE_STREAM_ERROR_CODES.has(error.code)
+  );
+}
+
 export function isConnectionTransportError(error: unknown): boolean {
   const pending: unknown[] = [error];
   const seen = new Set<unknown>();
@@ -620,15 +667,16 @@ export function isConnectionTransportError(error: unknown): boolean {
       continue;
     }
     seen.add(current);
-    if (checkSdkTransportError?.(current) === true) {
-      return true;
-    }
-    const code = "code" in current ? current.code : undefined;
-    if (typeof code === "string" && NODE_STREAM_ERROR_CODES.has(code)) {
+    if (checkSdkTransportError?.(current) === true || isStdioStreamError(current)) {
       return true;
     }
     if (current.cause !== undefined) {
       pending.push(current.cause);
+    }
+    if (current instanceof AggregateError) {
+      for (const child of current.errors as readonly unknown[]) {
+        pending.push(child);
+      }
     }
   }
   return false;
@@ -707,6 +755,13 @@ async function prepareStdioLaunch(definition: ServerDefinition, options: StdioCo
   };
 }
 
+async function loadStdioSdk(signal: AbortSignal | undefined) {
+  throwIfAborted(signal);
+  const sdk = await import("@modelcontextprotocol/client/stdio");
+  throwIfAborted(signal);
+  return sdk;
+}
+
 export async function createStdioConnection(
   runtime: typeof ConnectionRuntime,
   definition: ServerDefinition,
@@ -744,7 +799,8 @@ export async function createStdioConnection(
       throw error;
     });
   }
-  const sdk = await import("@modelcontextprotocol/client/stdio");
+  const sdk = await loadStdioSdk(options.signal);
+  throwIfAborted(options.signal);
   // The SDK probes stdio subclasses in place; its disposable sibling discards the OAuth prompt.
   const transport = new (
     options.watchBrowserOAuth ? class extends sdk.StdioClientTransport {} : sdk.StdioClientTransport
@@ -752,24 +808,31 @@ export async function createStdioConnection(
     ...params,
     stderr: definition.debug === true ? "inherit" : "pipe",
   });
-  diagnostics.attach(transport.stderr);
   const closed = new AbortController();
-  const onclose = transport.onclose;
+  const { onclose, onerror } = transport;
   // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: native Transport exposes a callback, not EventTarget.
   transport.onclose = () => {
     closed.abort(new Error("MCP stdio transport closed"));
     onclose?.();
   };
+  diagnostics.attach(transport.stderr);
   const start = transport.start.bind(transport);
-  stdioCommands.set(transport, params.command);
-  transport.start = () => withStdioProcessGroup(transport, start);
   const send = transport.send.bind(transport);
-  transport.send = async (message) => {
-    closed.signal.throwIfAborted();
-    // The native writer can wait for drain after its pipe has closed. Actual
-    // onclose ends that stdio-only wait; other client operations still drain.
-    await abortable(send(message), closed.signal);
-  };
+  stdioCommands.set(transport, params.command);
+  Object.assign(transport, {
+    onerror(error: Error) {
+      if (isStdioStreamError(error)) {
+        closed.abort(error);
+      }
+      onerror?.(error);
+    },
+    start: () => withStdioProcessGroup(transport, start),
+    async send(message: Parameters<typeof send>[0]) {
+      closed.signal.throwIfAborted();
+      // The native writer can wait for drain even after a pipe failure.
+      await abortable(send(message), closed.signal);
+    },
+  });
   return transport;
 }
 

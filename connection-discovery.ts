@@ -4,6 +4,7 @@ import { toolSnapshotStamp, type ToolCatalogSnapshot } from "./catalog-snapshot.
 import type { ServerConnection } from "./server-connection.ts";
 import type { McpPrompt, McpResource, McpResourceTemplate } from "./types.ts";
 import { throwIfAborted } from "./abort.ts";
+import { combineAbortSignals } from "./runtime-owner.ts";
 import { logger } from "./logger.ts";
 import { isDeepStrictEqual } from "node:util";
 
@@ -91,6 +92,7 @@ export async function fetchAllTools(
 export async function fetchAllPrompts(
   client: Client,
   requestOptions?: RequestOptions,
+  isOAuthChallenge?: (error: unknown) => boolean,
 ): Promise<{ prompts: McpPrompt[]; failed: boolean }> {
   if (!client.getServerCapabilities()?.prompts) {
     return { prompts: [], failed: false };
@@ -105,6 +107,9 @@ export async function fetchAllPrompts(
     if (requestOptions?.signal?.aborted === true) {
       throwIfAborted(requestOptions.signal);
     }
+    if (isOAuthChallenge?.(error) === true) {
+      throw error;
+    }
     logger.debug(
       `MCP: prompts/list failed: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -115,6 +120,7 @@ export async function fetchAllPrompts(
 export async function fetchAllResources(
   client: Client,
   requestOptions?: RequestOptions,
+  isOAuthChallenge?: (error: unknown) => boolean,
 ): Promise<McpResource[]> {
   if (!client.getServerCapabilities()?.resources) {
     return [];
@@ -126,6 +132,9 @@ export async function fetchAllResources(
     if (requestOptions?.signal?.aborted === true) {
       throwIfAborted(requestOptions.signal);
     }
+    if (isOAuthChallenge?.(error) === true) {
+      throw error;
+    }
     logger.debug(
       `MCP: resources/list failed: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -136,6 +145,7 @@ export async function fetchAllResources(
 export async function fetchAllResourceTemplates(
   client: Client,
   requestOptions?: RequestOptions,
+  isOAuthChallenge?: (error: unknown) => boolean,
 ): Promise<McpResourceTemplate[]> {
   if (!client.getServerCapabilities()?.resources) {
     return [];
@@ -147,6 +157,9 @@ export async function fetchAllResourceTemplates(
   } catch (error) {
     if (requestOptions?.signal?.aborted === true) {
       throwIfAborted(requestOptions.signal);
+    }
+    if (isOAuthChallenge?.(error) === true) {
+      throw error;
     }
     logger.debug(
       `MCP: resources/templates/list failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -165,26 +178,36 @@ export async function populateConnectionCatalogs(input: {
   readonly authContext: () => string | undefined;
 }): Promise<void> {
   const { client, connection, requestOptions, signal, isOAuthChallenge, getAuthError } = input;
+  const siblingAbort = new AbortController();
+  const catalogOptions = {
+    ...requestOptions,
+    signal:
+      combineAbortSignals(signal, requestOptions?.signal, siblingAbort.signal) ??
+      siblingAbort.signal,
+  };
   const catalogs = [
-    fetchAllTools(client, requestOptions).then((result) => ({
+    fetchAllTools(client, catalogOptions).then((result) => ({
       result,
       ...toolSnapshotStamp(input.authContext()),
     })),
-    fetchAllResources(client, requestOptions),
-    fetchAllResourceTemplates(client, requestOptions),
-    fetchAllPrompts(client, requestOptions),
+    fetchAllResources(client, catalogOptions, isOAuthChallenge),
+    fetchAllResourceTemplates(client, catalogOptions, isOAuthChallenge),
+    fetchAllPrompts(client, catalogOptions, isOAuthChallenge),
   ] as const;
-  const [toolResult] = await Promise.allSettled(catalogs);
+  const [tools, resources, resourceTemplates, promptResult] = await Promise.all(catalogs).catch(
+    (error: unknown) => {
+      siblingAbort.abort(error);
+      throwIfAborted(signal);
+      throwIfAborted(requestOptions?.signal);
+      throw error;
+    },
+  );
   throwIfAborted(signal);
-  if (toolResult.status === "rejected" && !isOAuthChallenge(toolResult.reason)) {
-    const reason: unknown = toolResult.reason;
-    return Promise.reject(reason);
-  }
+  throwIfAborted(requestOptions?.signal);
   const authError = getAuthError();
   if (authError) {
     throw authError;
   }
-  const [tools, resources, resourceTemplates, promptResult] = await Promise.all(catalogs);
   acceptTools(connection, tools);
   connection.resources = resources;
   connection.resourceTemplates = resourceTemplates;
