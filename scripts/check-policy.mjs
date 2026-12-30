@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { gte, parse as parseVersion } from "semver";
 import { z } from "zod";
 import {
   readStandardsRecord,
@@ -474,50 +475,26 @@ function verifyAcceptanceWorkflow() {
   }
 }
 
-/**
- * @param {string} raw
- * @param {readonly [number, number, number]} minimum
- * @returns {boolean}
- */
-function isVersionAtLeast(raw, minimum) {
-  const match = /^[~^]?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$/u.exec(raw.trim());
-  if (match === null) {
-    return false;
-  }
-  const parts = [
-    Number.parseInt(match[1] ?? "", 10),
-    Number.parseInt(match[2] ?? "", 10),
-    Number.parseInt(match[3] ?? "", 10),
-  ];
-  for (let i = 0; i < 3; i += 1) {
-    const actual = parts[i] ?? 0;
-    const expected = minimum[i] ?? 0;
-    if (actual !== expected) {
-      return actual > expected;
-    }
-  }
-  return match[4] === undefined;
-}
-
 function verifyToolchainBackend() {
   const pkg = z
     .object({ devDependencies: z.record(z.string(), z.string()) })
     .parse(readJson("package.json"));
   const deps = pkg.devDependencies;
-  /** @type {ReadonlyArray<readonly [string, string, readonly [number, number, number]]>} */
+  /** @type {ReadonlyArray<readonly [string, string, string]>} */
   const required = [
-    ["typescript", "Canonical TypeScript compiler devDependency", [7, 1, 2]],
-    ["oxlint", "Oxlint devDependency", [1, 100, 0]],
-    ["oxfmt", "Oxfmt devDependency", [0, 85, 0]],
-    ["tsrs", "Type-aware lint backend devDependency tsrs", [7, 1, 0]],
+    ["typescript", "Canonical TypeScript compiler devDependency", "7.1.2"],
+    ["oxlint", "Oxlint devDependency", "1.100.0"],
+    ["oxfmt", "Oxfmt devDependency", "0.85.0"],
+    ["tsrs", "Type-aware lint backend devDependency tsrs", "7.1.0"],
   ];
   for (const [name, label, minimum] of required) {
     const version = deps[name];
     if (version === undefined || version === "") {
       throw new Error(`${label} is missing`);
     }
-    if (!isVersionAtLeast(version, minimum)) {
-      throw new Error(`${label} version ${version} is below required minimum ${minimum.join(".")}`);
+    const declaredVersion = parseVersion(version.trim().replace(/^[~^]/u, ""));
+    if (declaredVersion === null || !gte(declaredVersion, minimum)) {
+      throw new Error(`${label} version ${version} is below required minimum ${minimum}`);
     }
   }
   if (deps["oxlint-tsgolint"] !== undefined) {

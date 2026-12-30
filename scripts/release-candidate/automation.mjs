@@ -79,16 +79,22 @@ export function readIdentity(value) {
  * @param {string} automation
  */
 export async function loadAutomation(automation) {
-  const common = readObject(
-    await import(pathToFileURL(join(automation, "scripts/common.mjs")).href),
+  const workspace = readObject(
+    await import(pathToFileURL(join(automation, "scripts/workspace.mjs")).href),
+  );
+  const processHelpers = readObject(
+    await import(pathToFileURL(join(automation, "scripts/process.mjs")).href),
+  );
+  const json = readObject(
+    await import(pathToFileURL(join(automation, "scripts/json-io.mjs")).href),
   );
   const hosts = readObject(await import(pathToFileURL(join(automation, "scripts/hosts.mjs")).href));
   return {
-    isolatedEnvironment: readFunction(common["isolatedEnvironment"]),
-    readJson: readFunction(common["readJson"]),
-    run: readFunction(common["run"]),
-    sha256: readFunction(common["sha256"]),
-    writeJson: readFunction(common["writeJson"]),
+    isolatedEnvironment: readFunction(workspace["isolatedEnvironment"]),
+    readJson: readFunction(json["readJson"]),
+    run: readFunction(processHelpers["run"]),
+    sha256: readFunction(json["sha256"]),
+    writeJson: readFunction(json["writeJson"]),
     hostIdentity: readFunction(hosts["hostIdentity"]),
     prepareHost: readFunction(hosts["prepareHost"]),
     selectDevelopmentHost: readFunction(hosts["selectDevelopmentHost"]),

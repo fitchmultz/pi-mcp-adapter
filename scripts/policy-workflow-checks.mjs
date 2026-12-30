@@ -1,6 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
+import { forEachChild, parse as parseShell } from "unbash";
+import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, visit } from "yaml";
 import { z } from "zod";
+
+/** @import { SyntaxNode } from "unbash" */
+/** @import { Document, Scalar } from "yaml" */
 
 const MAX_HEREDOC_LINES = 15;
 const PINNED_STANDARDS = [
@@ -15,14 +20,10 @@ const PINNED_STANDARDS = [
     url: "https://fitchhub.com/standards/oxlint-oxfmt/v6.4.md",
   },
 ];
-// Look ahead for the delimiter so a candidate inside a quote cannot swallow quote tokens.
-const SHELL_TOKEN_RE =
-  /(?<!<)<<(?=(-)?\s*(?:'([^']+)'|"([^"]+)"|\\([A-Za-z_][A-Za-z0-9_.-]*)|([A-Za-z_][A-Za-z0-9_.-]*))(?=$|[\s;|&()<>]))|\\|['"]|(?<![^\s;|&()<>])#|\$?\(\(|[()]/gu;
 const SHA_PIN_RE = /@[0-9a-f]{40}$/u;
 const IMAGE_PIN_RE = /@sha256:[0-9a-f]{64}$/u;
 const FIRST_PARTY_MAIN_RE = /^fitchmultz\/\.github\/\.github\/workflows\/[^/\s]+\.ya?ml@main$/u;
-const WORKFLOW_ENTRY_RE = /^\s*(?:-\s*)?(["']?)(uses|container|services|image)\1\s*:\s*(.*)$/u;
-const WORKFLOW_RUN_BLOCK_RE = /^( *(?:-\s+)?)(?:run|'run'|"run")\s*:\s*[|>][-+1-9]*\s*(?:#.*)?$/u;
+const WORKFLOW_EXPRESSION_RE = /\$\{\{.*?\}\}/gsu;
 
 const standardsRecordSchema = z.object({
   standards: z.array(
@@ -90,150 +91,37 @@ function scopeCoversFile(scope, file) {
 }
 
 /**
- * @param {string} candidate
- * @param {string} delimiter
- * @param {boolean} isYaml
- * @param {boolean} stripTabs
- * @returns {boolean}
+ * @param {string} source
+ * @param {(position: number) => string} location
  */
-function isHeredocClosed(candidate, delimiter, isYaml, stripTabs) {
-  if (isYaml) {
-    return candidate.trim() === delimiter;
+function verifyHeredocLengths(source, location) {
+  const script = parseShell(source);
+  const failure = script.errors?.[0];
+  if (failure !== undefined) {
+    throw new Error(`Shell parse error in ${location(failure.pos)}: ${failure.message}`);
   }
-  if (stripTabs) {
-    return candidate.replace(/^\t+/u, "") === delimiter;
-  }
-  return candidate === delimiter;
-}
 
-/**
- * @typedef {{ quote: string | undefined, arithmeticDepth: number }} ShellContext
- */
-
-/** @param {ShellContext} context @param {string} token */
-function isQuotedToken(context, token) {
-  if (context.quote !== undefined) {
-    if (context.quote === token) {
-      context.quote = undefined;
-    }
-    return true;
-  }
-  if (token === "'" || token === '"') {
-    context.quote = token;
-    return true;
-  }
-  return false;
-}
-
-/** @param {ShellContext} context @param {string} token */
-function isArithmeticToken(context, token) {
-  if (token === "$((" || token === "((") {
-    context.arithmeticDepth += 2;
-    return true;
-  }
-  if (context.arithmeticDepth === 0) {
-    return false;
-  }
-  if (token === "(") {
-    context.arithmeticDepth += 1;
-  } else if (token === ")") {
-    context.arithmeticDepth -= 1;
-  }
-  return true;
-}
-
-/** @param {string} line @param {ShellContext} context */
-function* heredocOpeners(line, context) {
-  let skipUntil = 0;
-  for (const match of line.matchAll(SHELL_TOKEN_RE)) {
-    const [token, stripTabs, singleQuoted, doubleQuoted, escaped, bare] = match;
-    if (match.index < skipUntil) {
-      continue;
-    }
-    if (token === "\\" && context.quote !== "'") {
-      skipUntil = match.index + 2;
-      continue;
-    }
-    if (isQuotedToken(context, token) || isArithmeticToken(context, token)) {
-      continue;
-    }
-    if (token === "#") {
-      break;
-    }
-    const delimiter = singleQuoted ?? doubleQuoted ?? escaped ?? bare;
-    if (delimiter !== undefined) {
-      yield { delimiter, stripTabs: stripTabs === "-" };
-    }
-  }
-}
-
-/**
- * @param {string} file
- * @param {readonly string[]} lines
- * @param {number} lineOffset
- * @param {boolean} isYaml
- */
-function verifyHeredocLengths(file, lines, lineOffset, isYaml) {
-  /** @type {ShellContext} */
-  const context = { quote: undefined, arithmeticDepth: 0 };
-  for (let i = 0; i < lines.length; i += 1) {
-    let end = i;
-    for (const { delimiter, stripTabs } of heredocOpeners(lines[i] ?? "", context)) {
-      const start = end + 1;
-      end = start;
-      while (
-        end < lines.length &&
-        !isHeredocClosed(lines[end] ?? "", delimiter, isYaml, stripTabs)
-      ) {
-        end += 1;
-      }
-      const bodyLines = end - start;
-      if (bodyLines > MAX_HEREDOC_LINES) {
+  /** @param {SyntaxNode} node @param {(position: number) => string} locate */
+  function check(node, locate) {
+    if (node.type === "HereDoc") {
+      const lines = node.body.text.replace(/\n$/u, "").split("\n");
+      if (lines.length > MAX_HEREDOC_LINES) {
         throw new Error(
-          `Inline shell heredoc in ${file}:${String(lineOffset + i + 1)} has ${String(bodyLines)} lines (limit ${String(MAX_HEREDOC_LINES)})`,
+          `Inline shell heredoc in ${locate(node.pos)} has ${String(lines.length)} lines (limit ${String(MAX_HEREDOC_LINES)})`,
         );
       }
     }
-    i = end;
+    // Escaped backticks can give a nested script its own decoded source offsets.
+    const locateChild =
+      node.type === "Script" && node.source !== undefined ? () => locate(node.pos) : locate;
+    forEachChild(node, (child) => check(child, locateChild));
   }
+  check(script, location);
 }
 
-/** @param {string} line */
-function indentation(line) {
-  return line.length - line.trimStart().length;
-}
-
-/** @param {string} file @param {readonly string[]} lines */
-function verifyWorkflowHeredocs(file, lines) {
-  for (let i = 0; i < lines.length; i += 1) {
-    const block = WORKFLOW_RUN_BLOCK_RE.exec(lines[i] ?? "")?.[1];
-    if (block === undefined) {
-      continue;
-    }
-    let end = i + 1;
-    for (const line of lines.slice(end)) {
-      if (line.trim() !== "" && indentation(line) <= block.length) {
-        break;
-      }
-      end += 1;
-    }
-    verifyHeredocLengths(file, lines.slice(i + 1, end), i + 1, true);
-    i = end - 1;
-  }
-}
-
-/** @param {string} line */
-function isBlankOrComment(line) {
-  return /^\s*(?:#|$)/u.test(line);
-}
-
-/** @param {readonly string[]} lines @param {number} index @param {string} inline */
-function workflowTarget(lines, index, inline) {
-  const value = isBlankOrComment(inline)
-    ? (lines.slice(index + 1).find((line) => !isBlankOrComment(line)) ?? "").trimStart()
-    : inline;
-  const match = /^(?:'([^']*)'|"([^"]*)"|([^\s#]+))/u.exec(value);
-  return match?.[1] ?? match?.[2] ?? match?.[3] ?? "";
+/** @param {string} source @param {number} offset */
+function precedingLines(source, offset) {
+  return source.slice(0, offset).split("\n").length - 1;
 }
 
 /** @param {string} location @param {string} target */
@@ -269,13 +157,24 @@ function verifyActionPin(location, target, canUseMain) {
 /**
  * @param {string} file
  * @param {string} content
+ * @param {Document.Parsed} document
  * @param {readonly { id: string; scope: string }[]} waivers
  */
-function canUseFirstPartyMain(file, content, waivers) {
-  const hasSecretsOrOidc =
-    /^\s*(?:secrets|'secrets'|"secrets")\s*:/mu.test(content) ||
-    /^\s*(?:id-token|'id-token'|"id-token")\s*:\s*["']?write\b/mu.test(content) ||
-    /\$\{\{\s*secrets\./u.test(content);
+function canUseFirstPartyMain(file, content, document, waivers) {
+  let hasSecretsOrOidc = /\$\{\{\s*secrets\./u.test(content);
+  visit(document, {
+    Pair(_key, { key, value }) {
+      if (hasSecretsOrOidc || !isScalar(key)) {
+        return;
+      }
+      if (key.value === "secrets") {
+        hasSecretsOrOidc = true;
+      } else if (key.value === "id-token") {
+        const permission = isAlias(value) ? value.resolve(document) : value;
+        hasSecretsOrOidc ||= isStringScalar(permission) && permission.value === "write";
+      }
+    },
+  });
   return (
     !hasSecretsOrOidc ||
     waivers.some(
@@ -284,30 +183,103 @@ function canUseFirstPartyMain(file, content, waivers) {
   );
 }
 
-/** @param {string} file @param {readonly string[]} lines @param {boolean} canUseMain */
-function verifyWorkflowUsesPins(file, lines, canUseMain) {
-  let imageScopeIndent = -1;
-  for (const [index, line] of lines.entries()) {
-    if (isBlankOrComment(line)) {
-      continue;
+/** @param {unknown} node @returns {node is Scalar<string>} */
+function isStringScalar(node) {
+  return isScalar(node) && typeof node.value === "string";
+}
+
+/**
+ * @param {string} file
+ * @param {string} content
+ * @param {readonly { id: string; scope: string }[]} waivers
+ */
+function verifyWorkflow(file, content, waivers) {
+  const lineCounter = new LineCounter();
+  // Workflow command and image fields are text, including plain scalars such as `container: 123`.
+  const document = parseDocument(content, { schema: "failsafe", lineCounter, prettyErrors: false });
+  const error = document.errors[0];
+  if (error !== undefined) {
+    throw new Error(
+      `Workflow ${file}:${String(lineCounter.linePos(error.pos[0]).line)}: ${error.message}`,
+    );
+  }
+
+  /** @param {unknown} node */
+  const dereference = (node) => (isAlias(node) ? node.resolve(document) : node);
+  /** @param {unknown} node @param {string} key */
+  const get = (node, key) => (isMap(node) ? dereference(node.get(key, true)) : undefined);
+  /** @param {Scalar<string>} node */
+  const lineOf = (node) => lineCounter.linePos(node.range?.[0] ?? 0).line;
+
+  const canUseMain = canUseFirstPartyMain(file, content, document, waivers);
+  /** @param {unknown} node */
+  const verifyUses = (node) => {
+    const uses = get(node, "uses");
+    if (isStringScalar(uses)) {
+      verifyActionPin(`${file}:${String(lineOf(uses))}`, uses.value, canUseMain);
     }
-    const indent = indentation(line);
-    if (indent <= imageScopeIndent) {
-      imageScopeIndent = -1;
+  };
+  /** @param {unknown} node */
+  const verifyImage = (node) => {
+    if (isStringScalar(node)) {
+      verifyImagePin(`${file}:${String(lineOf(node))}`, node.value);
     }
-    const [, , key, inline = ""] = WORKFLOW_ENTRY_RE.exec(line) ?? [];
-    const location = `${file}:${String(index + 1)}`;
-    if (key === "uses") {
-      verifyActionPin(location, workflowTarget(lines, index, inline), canUseMain);
-    } else if (key === "image" && imageScopeIndent !== -1) {
-      verifyImagePin(location, workflowTarget(lines, index, inline));
-    } else if (key === "container" || key === "services") {
-      imageScopeIndent = indent;
-      if (key === "container" && !isBlankOrComment(inline)) {
-        verifyImagePin(location, workflowTarget(lines, index, inline));
+  };
+  /** @param {unknown} node */
+  const defaultShell = (node) => get(get(get(node, "defaults"), "run"), "shell");
+  const workflowShell = defaultShell(document.contents);
+
+  const jobs = get(document.contents, "jobs");
+  if (!isMap(jobs)) {
+    return;
+  }
+  for (const { value } of jobs.items) {
+    const job = dereference(value);
+    verifyUses(job);
+    const container = get(job, "container");
+    verifyImage(isMap(container) ? get(container, "image") : container);
+    const services = get(job, "services");
+    if (isMap(services)) {
+      for (const service of services.items) {
+        verifyImage(get(dereference(service.value), "image"));
       }
     }
+    const steps = get(job, "steps");
+    if (!isSeq(steps)) {
+      continue;
+    }
+    const jobShell = defaultShell(job) ?? workflowShell;
+    for (const item of steps.items) {
+      const step = dereference(item);
+      verifyUses(step);
+      const run = get(step, "run");
+      const shell = get(step, "shell") ?? jobShell;
+      if (!isStringScalar(run) || !isBashShell(shell)) {
+        continue;
+      }
+      // Actions expands expressions before invoking the shell. Keep source lines intact.
+      const source = run.value.replaceAll(WORKFLOW_EXPRESSION_RE, (match) =>
+        match.replaceAll(/[^\r\n]/gu, "_"),
+      );
+      const line = lineOf(run);
+      verifyHeredocLengths(
+        source,
+        (offset) =>
+          `${file}:${String(run.type === "BLOCK_LITERAL" ? line + 1 + precedingLines(source, offset) : line)}`,
+      );
+    }
   }
+}
+
+/** @param {unknown} shell */
+function isBashShell(shell) {
+  if (!isStringScalar(shell) || shell.value.includes("${{")) {
+    return true;
+  }
+  const [command = "", ...args] = shell.value.trim().split(/\s+/u);
+  /** @param {string} word */
+  const isBashCommand = (word) => ["bash", "sh"].includes(posix.basename(word));
+  return isBashCommand(command) || (posix.basename(command) === "env" && args.some(isBashCommand));
 }
 
 /**
@@ -319,11 +291,13 @@ export function verifyWorkflowPinsAndHeredocs(root, files) {
   for (const file of files) {
     if (/^\.github\/workflows\/[^/]+\.ya?ml$/u.test(file)) {
       const content = readFileSync(join(root, file), "utf8");
-      const lines = content.split(/\r?\n/u);
-      verifyWorkflowUsesPins(file, lines, canUseFirstPartyMain(file, content, waivers));
-      verifyWorkflowHeredocs(file, lines);
+      verifyWorkflow(file, content, waivers);
     } else if (file.endsWith(".sh")) {
-      verifyHeredocLengths(file, readFileSync(join(root, file), "utf8").split(/\r?\n/u), 0, false);
+      const source = readFileSync(join(root, file), "utf8").replaceAll("\r\n", "\n");
+      verifyHeredocLengths(
+        source,
+        (offset) => `${file}:${String(1 + precedingLines(source, offset))}`,
+      );
     }
   }
 }
