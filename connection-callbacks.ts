@@ -89,6 +89,7 @@ type PendingUrlElicitationBatch = {
   readonly token: string;
   readonly acceptedIds: Set<string>;
   readonly earlyCompletedIds: Set<string>;
+  pendingId: string | undefined;
 };
 type SamplingBinder = (
   register: (typeof ConnectionRuntime)["registerSamplingHandler"],
@@ -942,6 +943,7 @@ export class ConnectionCallbacks {
       token,
       acceptedIds: new Set(),
       earlyCompletedIds: new Set(),
+      pendingId: undefined,
     };
     const batches = this.pendingUrlElicitationBatches.get(serverName) ?? new Set();
     batches.add(batch);
@@ -955,7 +957,9 @@ export class ConnectionCallbacks {
         if (this.urlElicitationCancelled(serverName, token, configVersion, signal)) {
           return "cancel";
         }
+        batch.pendingId = params.elicitationId;
         const result = await handleUrlElicitation(handlerOptions, params);
+        batch.pendingId = undefined;
         if (result.action !== "accept") {
           return result.action;
         }
@@ -1015,7 +1019,7 @@ export class ConnectionCallbacks {
       return;
     }
     for (const batch of this.pendingUrlElicitationBatches.get(serverName) ?? []) {
-      if (batch.token === token && batch.acceptedIds.has(id)) {
+      if (batch.token === token && (batch.acceptedIds.has(id) || batch.pendingId === id)) {
         batch.earlyCompletedIds.add(id);
         return;
       }

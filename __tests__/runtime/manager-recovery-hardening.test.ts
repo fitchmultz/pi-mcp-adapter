@@ -603,6 +603,74 @@ describe("manager and session recovery hardening (R03-01..R03-17)", () => {
     ).toHaveLength(2);
   });
 
+  it.each(["accept", "decline", "cancel"] as const)(
+    "R03-08c: handles completion during browser launch when the batch ends in %s",
+    async (outcome) => {
+      const manager = createManager();
+      const peer = createInMemoryPeer();
+      cleanups.push(peer.close);
+      manager.setTransportHooks({ createStdioTransport: () => peer.clientTransport });
+
+      const firstUrl = {
+        mode: "url" as const,
+        message: "First",
+        elicitationId: "launch-1",
+        url: "https://example.test/1",
+      };
+      const elicitations = [firstUrl];
+      if (outcome === "decline") {
+        elicitations.push({
+          ...firstUrl,
+          message: "Second",
+          elicitationId: "launch-2",
+          url: "https://example.test/2",
+        });
+      }
+      const decisions = ["Open", outcome === "decline" ? "Decline" : "Cancel"];
+      const ui = createMockUi(async () => decisions.shift());
+      const completionCount = () =>
+        ui.notify.mock.calls.filter(([msg]) =>
+          msg.includes("MCP browser interaction for demo completed"),
+        ).length;
+      const completionHandled = Promise.withResolvers<undefined>();
+      const launch = Promise.withResolvers<undefined>();
+      const sendCompletion = async () => {
+        await peer.notify("notifications/elicitation/complete", {
+          elicitationId: firstUrl.elicitationId,
+        });
+        await requireValue(manager.getConnection("demo")).client.ping();
+      };
+      manager.setElicitationConfig({
+        allowUrl: true,
+        ui,
+        openBrowser: async () => {
+          await sendCompletion();
+          completionHandled.resolve(undefined);
+          await launch.promise;
+        },
+      });
+      await manager.connect("demo", stdioDef);
+      const flow = manager.handleUrlElicitationRequired(
+        "demo",
+        new UrlElicitationRequiredError(elicitations),
+      );
+
+      await completionHandled.promise;
+      const countBeforeCommit = completionCount();
+      if (outcome === "cancel") {
+        launch.reject(new Error("browser launch failed"));
+      } else {
+        launch.resolve(undefined);
+      }
+      await expect(flow).resolves.toBe(outcome);
+      expect(countBeforeCommit).toBe(0);
+      const expectedCount = outcome === "accept" ? 1 : 0;
+      expect(completionCount()).toBe(expectedCount);
+      await sendCompletion();
+      expect(completionCount()).toBe(expectedCount);
+    },
+  );
+
   it("R03-08: multi-URL elicitation commits accepted IDs only when every URL is accepted", async () => {
     const manager = createManager();
     const decisions = ["Open", "Decline"];
