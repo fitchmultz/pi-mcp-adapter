@@ -255,10 +255,12 @@ function canKeepFrozenPrompt(
   if (previous.frozenSnapshot === undefined || next.config.settings?.freezeDirectTools !== true) {
     return false;
   }
+  const nextAgentDir = sessionAgentDir(ctx.sessionManager);
   const cacheEligibilityChanged =
-    isMetadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted(), sessionAgentDir(ctx.sessionManager)) !==
+    isMetadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted(), nextAgentDir) !==
     isMetadataCacheEnabled(previous.cwd, previous.trusted, previous.agentDir);
   if (
+    nextAgentDir !== previous.agentDir ||
     cacheEligibilityChanged ||
     next.configPath !== previous.resolved.configPath ||
     !configsEqualForPrint(next.config, previous.resolved.config)

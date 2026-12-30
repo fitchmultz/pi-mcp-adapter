@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   SessionManager,
@@ -1640,13 +1640,16 @@ describe("host-runtime hardening R14-01..R14-20", () => {
     ]);
   });
 
-  it("Review-1: preserves custom session agentDir and metadataCacheEnabled after startup, across adoptDiskCatalog and reconcile", async () => {
+  it("Review-1: threads custom session agentDir and cache policy into createInitialState for eager discovery writes, adoptDiskCatalog, and reconcile", async () => {
     const dir = await makeTempDir("pi-mcp-r14-review1-");
+    const defaultAgentDir = join(dir, "default-agent");
     const projectDir = join(dir, "project");
     const inProjectAgentDir = join(projectDir, ".custom-agent");
     const externalAgentDir = join(dir, "external-agent");
+    await mkdir(defaultAgentDir, { recursive: true });
     await mkdir(inProjectAgentDir, { recursive: true });
     await mkdir(externalAgentDir, { recursive: true });
+    vi.stubEnv("PI_CODING_AGENT_DIR", defaultAgentDir);
 
     const encoded = projectDir.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-");
     const inProjectSessionDir = join(inProjectAgentDir, "sessions", `--${encoded}--`);
@@ -1654,18 +1657,22 @@ describe("host-runtime hardening R14-01..R14-20", () => {
     await mkdir(inProjectSessionDir, { recursive: true });
     await mkdir(externalSessionDir, { recursive: true });
 
-    const serverDef: ServerEntry = {
-      url: "https://custom-agent.example.test/mcp",
-      auth: false,
-      lifecycle: "lazy",
+    const fixtureServer = resolve("__tests__/fixtures/tools-only-server.mjs");
+    const eagerDef: ServerEntry = {
+      command: process.execPath,
+      args: [fixtureServer],
+      cwd: projectDir,
+      lifecycle: "eager",
+      directTools: true,
     };
 
-    // Part A: untrusted project with in-project custom agentDir must keep state.agentDir
-    // and state.metadataCacheEnabled === false after initialization completes.
+    // Part A: untrusted project with in-project custom agentDir and a cold eager server.
+    // Eager startup discovery must NOT write metadata cache to default PI_CODING_AGENT_DIR
+    // or the untrusted in-project agentDir.
     const hostA = await createTestExtensionContext("builtin");
     onTestFinished(() => hostA.dispose());
     const runtimeA = new McpHostRuntime(hostA.api, {
-      config: { mcpServers: { demo: serverDef } },
+      config: { mcpServers: { demo: eagerDef } },
     });
     runtimeA.install();
     const startA = requireValue(
@@ -1692,14 +1699,23 @@ describe("host-runtime hardening R14-01..R14-20", () => {
     const stateA = requireValue(runtimeA.state);
     expect(stateA.agentDir).toBe(inProjectAgentDir);
     expect(stateA.metadataCacheEnabled).toBe(false);
+    expect(stateA.toolMetadata.get("demo")?.map((t) => t.name)).toContain("mcp__demo__noop");
     await shutdownA({ type: "session_shutdown", reason: "quit" }, hostA.context);
+    expect(existsSync(getMetadataCachePath(defaultAgentDir))).toBe(false);
+    expect(existsSync(getMetadataCachePath(inProjectAgentDir))).toBe(false);
 
-    // Part B: trusted project with external custom agentDir keeps state.agentDir and
-    // adopts disk catalog + reconciles from externalAgentDir rather than default agentDir.
+    // Part B: trusted project with external custom agentDir and a cold eager server.
+    // Eager discovery must write the cache to externalAgentDir (NOT defaultAgentDir),
+    // and subsequent adoptDiskCatalog + reconcileSessionState must use externalAgentDir.
+    const lazyDef: ServerEntry = {
+      url: "https://custom-agent.example.test/mcp",
+      auth: false,
+      lifecycle: "lazy",
+    };
     const hostB = await createTestExtensionContext("builtin");
     onTestFinished(() => hostB.dispose());
     const runtimeB = new McpHostRuntime(hostB.api, {
-      config: { mcpServers: { demo: serverDef } },
+      config: { mcpServers: { demo: eagerDef, lazy: lazyDef } },
     });
     runtimeB.install();
     const startB = requireValue(
@@ -1726,15 +1742,19 @@ describe("host-runtime hardening R14-01..R14-20", () => {
     const stateB = requireValue(runtimeB.state);
     expect(stateB.agentDir).toBe(externalAgentDir);
     expect(stateB.metadataCacheEnabled).toBe(true);
+    await vi.waitFor(() => {
+      expect(existsSync(getMetadataCachePath(externalAgentDir))).toBe(true);
+    });
+    expect(existsSync(getMetadataCachePath(defaultAgentDir))).toBe(false);
 
-    // Write cache strictly in externalAgentDir after startup and verify adoptDiskCatalog
+    // Write an updated cache entry strictly in externalAgentDir and verify adoptDiskCatalog
     // and reconcileSessionState read it via explicit/state agentDir.
     saveMetadataCache(
       {
         version: 2,
         servers: {
-          demo: {
-            configHash: computeServerHash(serverDef),
+          lazy: {
+            configHash: computeServerHash(lazyDef),
             cachedAt: Date.now(),
             tools: [
               { name: "from_external_agent", inputSchema: { type: "object", properties: {} } },
@@ -1753,12 +1773,12 @@ describe("host-runtime hardening R14-01..R14-20", () => {
     session.begin(stateB.owner);
     session.ready(stateB);
     const adopted = await session.adoptDiskCatalog(
-      { mcpServers: { demo: serverDef } },
+      { mcpServers: { lazy: lazyDef } },
       externalAgentDir,
     );
     expect(adopted).toEqual({ changed: true, complete: true });
-    expect(stateB.toolMetadata.get("demo")?.map((t) => t.name)).toContain(
-      "mcp__demo__from_external_agent",
+    expect(stateB.toolMetadata.get("lazy")?.map((t) => t.name)).toContain(
+      "mcp__lazy__from_external_agent",
     );
 
     stateB.toolMetadata.clear();
@@ -1771,7 +1791,7 @@ describe("host-runtime hardening R14-01..R14-20", () => {
         isProjectTrusted: () => true,
       },
       previousConfig: { mcpServers: {} },
-      nextConfig: { mcpServers: { demo: serverDef } },
+      nextConfig: { mcpServers: { lazy: lazyDef } },
       cwd: projectDir,
       cacheEnabled: true,
       cwdChanged: false,
@@ -1781,11 +1801,12 @@ describe("host-runtime hardening R14-01..R14-20", () => {
       onSurfaceChanged: () => undefined,
     });
     expect(stateB.agentDir).toBe(externalAgentDir);
-    expect(stateB.toolMetadata.get("demo")?.map((t) => t.name)).toContain(
-      "mcp__demo__from_external_agent",
+    expect(stateB.toolMetadata.get("lazy")?.map((t) => t.name)).toContain(
+      "mcp__lazy__from_external_agent",
     );
 
     await shutdownB({ type: "session_shutdown", reason: "quit" }, hostB.context);
+    expect(existsSync(getMetadataCachePath(defaultAgentDir))).toBe(false);
   });
 
   it("Review-2: ensureServices does not resurrect services after shutdown, keeping next print session deferrable", async () => {
@@ -1851,51 +1872,59 @@ describe("host-runtime hardening R14-01..R14-20", () => {
     await shutdownHandler({ type: "session_shutdown", reason: "quit" }, printCtx);
   });
 
-  it("Review-3: PrintDeferredController invalidates stage reuse and frozen prompt when session agentDir changes with same cwd and trust", async () => {
+  it("Review-3: PrintDeferredController invalidates stage reuse and frozen prompt when session agentDir changes with same cwd and trust (both differing and equal cache eligibility)", async () => {
     const dir = await makeTempDir("pi-mcp-r14-review3-");
     const projectDir = join(dir, "project");
-    const outsideAgentDir = join(dir, "outside-agent");
+    const outsideAgentDirA = join(dir, "outside-agent-a");
+    const outsideAgentDirB = join(dir, "outside-agent-b");
     const insideAgentDir = join(projectDir, ".inside-agent");
-    await mkdir(outsideAgentDir, { recursive: true });
+    await mkdir(outsideAgentDirA, { recursive: true });
+    await mkdir(outsideAgentDirB, { recursive: true });
     await mkdir(insideAgentDir, { recursive: true });
 
     const encoded = projectDir.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-");
-    const outsideSessionDir = join(outsideAgentDir, "sessions", `--${encoded}--`);
+    const outsideSessionDirA = join(outsideAgentDirA, "sessions", `--${encoded}--`);
+    const outsideSessionDirB = join(outsideAgentDirB, "sessions", `--${encoded}--`);
     const insideSessionDir = join(insideAgentDir, "sessions", `--${encoded}--`);
-    await mkdir(outsideSessionDir, { recursive: true });
+    await mkdir(outsideSessionDirA, { recursive: true });
+    await mkdir(outsideSessionDirB, { recursive: true });
     await mkdir(insideSessionDir, { recursive: true });
 
     const host = await createTestExtensionContext("builtin");
     onTestFinished(() => host.dispose());
 
-    const applyDeferred = vi.fn<() => void>();
-    const promptState = new McpServersPromptState();
-    const freezeSpy = vi.spyOn(promptState, "freezeSection");
-    const controller = new PrintDeferredController({
-      pi: host.api,
-      options: {},
-      sessionConfig: {
-        mcpServers: {
-          demo: { url: "https://example.test/mcp", lifecycle: "lazy" },
-        },
-        settings: { freezeDirectTools: true },
+    const makeBeforeAgentEvent = () => ({
+      type: "before_agent_start" as const,
+      messageType: "user" as const,
+      prompt: "hi",
+      systemPrompt: "sys",
+      systemPromptOptions: {
+        cwd: projectDir,
+        selectedTools: [],
+        hiddenTools: [],
+        toolSnippets: {},
+        toolGuidelines: {},
+        promptGuidelines: [],
+        appendSystemPrompt: "",
+        sections: {},
+        contextFiles: [],
+        skills: [],
       },
-      envRaw: undefined,
-      envDirectToolOverride: undefined,
-      currentGeneration: () => 1,
-      isActiveHost: () => true,
-      transformPromptCommand: async () => undefined,
-      shutdown: async () => undefined,
-      applyDeferred,
-      hydrate: async () => promptState,
     });
 
-    const ctxOutside: ExtensionContext = {
+    const ctxOutsideA: ExtensionContext = {
       ...host.context,
       mode: "print",
       cwd: projectDir,
       isProjectTrusted: () => false,
-      sessionManager: SessionManager.create(projectDir, outsideSessionDir),
+      sessionManager: SessionManager.create(projectDir, outsideSessionDirA),
+    };
+    const ctxOutsideB: ExtensionContext = {
+      ...host.context,
+      mode: "print",
+      cwd: projectDir,
+      isProjectTrusted: () => false,
+      sessionManager: SessionManager.create(projectDir, outsideSessionDirB),
     };
     const ctxInside: ExtensionContext = {
       ...host.context,
@@ -1905,43 +1934,64 @@ describe("host-runtime hardening R14-01..R14-20", () => {
       sessionManager: SessionManager.create(projectDir, insideSessionDir),
     };
 
-    // Start deferred in untrusted project with outside agentDir (cache enabled = true).
-    const preResolved = await controller.tryStart(ctxOutside, 1);
-    expect(preResolved).toBeUndefined();
-    expect(applyDeferred).toHaveBeenCalledTimes(1);
-
-    // Capture frozenSnapshot during before_agent_start.
-    const handled = await controller.handleBeforeAgentStart(
-      {
-        type: "before_agent_start",
-        messageType: "user",
-        prompt: "hi",
-        systemPrompt: "sys",
-        systemPromptOptions: {
-          cwd: projectDir,
-          selectedTools: [],
-          hiddenTools: [],
-          toolSnippets: {},
-          toolGuidelines: {},
-          promptGuidelines: [],
-          appendSystemPrompt: "",
-          sections: {},
-          contextFiles: [],
-          skills: [],
+    const createController = () => {
+      const applyDeferred = vi.fn<() => void>();
+      const promptState = new McpServersPromptState();
+      const freezeSpy = vi.spyOn(promptState, "freezeSection");
+      const controller = new PrintDeferredController({
+        pi: host.api,
+        options: {},
+        sessionConfig: {
+          mcpServers: {
+            demo: { url: "https://example.test/mcp", lifecycle: "lazy" },
+          },
+          settings: { freezeDirectTools: true },
         },
-      },
-      ctxOutside,
-      false,
-    );
-    expect(handled).toBe(true);
+        envRaw: undefined,
+        envDirectToolOverride: undefined,
+        currentGeneration: () => 1,
+        isActiveHost: () => true,
+        transformPromptCommand: async () => undefined,
+        shutdown: async () => undefined,
+        applyDeferred,
+        hydrate: async () => promptState,
+      });
+      return { controller, applyDeferred, freezeSpy };
+    };
 
-    // Same cwd and trust, different session agentDir (inside untrusted project -> cache enabled = false).
-    expect(controller.needsRefresh(ctxInside)).toBe(true);
-    await controller.refresh(ctxInside);
-    expect(applyDeferred).toHaveBeenCalledTimes(2);
+    // Case 1: switch between two external agentDirs where BOTH allow caching
+    // (same cwd, trust, config, and cache eligibility). Frozen prompt must NOT carry over.
+    const sameEligibility = createController();
+    expect(await sameEligibility.controller.tryStart(ctxOutsideA, 1)).toBeUndefined();
+    expect(sameEligibility.applyDeferred).toHaveBeenCalledTimes(1);
+    expect(
+      await sameEligibility.controller.handleBeforeAgentStart(
+        makeBeforeAgentEvent(),
+        ctxOutsideA,
+        false,
+      ),
+    ).toBe(true);
+    expect(sameEligibility.controller.needsRefresh(ctxOutsideB)).toBe(true);
+    await sameEligibility.controller.refresh(ctxOutsideB);
+    expect(sameEligibility.applyDeferred).toHaveBeenCalledTimes(2);
+    await sameEligibility.controller.ensureHydrated(ctxOutsideB);
+    expect(sameEligibility.freezeSpy).not.toHaveBeenCalled();
 
-    // Hydrating with ctxInside must NOT preserve the stale frozenSnapshot.
-    await controller.ensureHydrated(ctxInside);
-    expect(freezeSpy).not.toHaveBeenCalled();
+    // Case 2: switch from external agentDir (cache enabled) to in-project agentDir (cache disabled).
+    const changedEligibility = createController();
+    expect(await changedEligibility.controller.tryStart(ctxOutsideA, 1)).toBeUndefined();
+    expect(changedEligibility.applyDeferred).toHaveBeenCalledTimes(1);
+    expect(
+      await changedEligibility.controller.handleBeforeAgentStart(
+        makeBeforeAgentEvent(),
+        ctxOutsideA,
+        false,
+      ),
+    ).toBe(true);
+    expect(changedEligibility.controller.needsRefresh(ctxInside)).toBe(true);
+    await changedEligibility.controller.refresh(ctxInside);
+    expect(changedEligibility.applyDeferred).toHaveBeenCalledTimes(2);
+    await changedEligibility.controller.ensureHydrated(ctxInside);
+    expect(changedEligibility.freezeSpy).not.toHaveBeenCalled();
   });
 });

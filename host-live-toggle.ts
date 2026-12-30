@@ -377,7 +377,15 @@ function launchHostInitialization(
     modules.skillsTracker ??= new init.HostSkillsTracker();
     oauthRuntime = init.createOAuthRuntime(owner.signal);
     input.applyPatch({ oauthRuntime });
+    const agentDir = sessionAgentDir(ctx.sessionManager);
+    const metadataCacheEnabled = modules.config.isMetadataCacheEnabled(
+      ctx.cwd,
+      ctx.isProjectTrusted(),
+      agentDir,
+    );
     return init.initializeMcp(input.pi, ctx, owner, {
+      agentDir,
+      metadataCacheEnabled,
       catalogPublished: input.deferred,
       catalogCache: input.startupCache,
       catalogCacheVerified: !input.deferred,
@@ -416,15 +424,6 @@ function launchHostInitialization(
     if (!session.owns(owner, generation)) {
       await init.stopStaleInitState(state, init.flushMetadataCache);
       throw new Error("MCP session replaced during initialization");
-    }
-    const explicitAgentDir = explicitSessionAgentDir(ctx.sessionManager);
-    if (explicitAgentDir !== undefined) {
-      Object.assign(state, { agentDir: explicitAgentDir });
-      state.metadataCacheEnabled = modules.config.isMetadataCacheEnabled(
-        state.cwd ?? ctx.cwd,
-        state.projectTrusted ?? ctx.isProjectTrusted(),
-        explicitAgentDir,
-      );
     }
     session.ready(state);
     try {
