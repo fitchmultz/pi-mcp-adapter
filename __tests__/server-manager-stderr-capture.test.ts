@@ -264,10 +264,10 @@ describe("McpServerManager stderr capture", () => {
 
     const text = result.content[0]?.type === "text" ? result.content[0].text : "";
     expect(result.isError).toBe(true);
-    expect(result.details.error).toBe("call_failed");
+    expect(result.details["error"]).toBe("call_failed");
     expect(text).toContain("Database not connected");
     expect(text).not.toContain("benign startup warning");
-    expect(result.details.stderr).toBeUndefined();
+    expect(result.details["stderr"]).toBeUndefined();
     expect(connection.getStderrTail?.()).toContain("benign startup warning");
     expect(instance.getConnection("crashy")?.status).toBe("connected");
   });

@@ -17,13 +17,15 @@ export function extractUiMeta(meta: Record<string, unknown> | undefined): UiReso
   if (!meta) {
     return {};
   }
-  const ui = isUiJsonObject(meta.ui) ? meta.ui : undefined;
+  const ui = isUiJsonObject(meta["ui"]) ? meta["ui"] : undefined;
   const csp = extractCsp(meta, ui);
   return {
     ...(csp !== undefined ? { csp } : {}),
-    ...(ui && isUiJsonObject(ui.permissions) ? { permissions: ui.permissions } : {}),
-    ...(ui && typeof ui.domain === "string" ? { domain: ui.domain } : {}),
-    ...(ui && typeof ui.prefersBorder === "boolean" ? { prefersBorder: ui.prefersBorder } : {}),
+    ...(ui && isUiJsonObject(ui["permissions"]) ? { permissions: ui["permissions"] } : {}),
+    ...(ui && typeof ui["domain"] === "string" ? { domain: ui["domain"] } : {}),
+    ...(ui && typeof ui["prefersBorder"] === "boolean"
+      ? { prefersBorder: ui["prefersBorder"] }
+      : {}),
   };
 }
 
@@ -35,7 +37,7 @@ function extractCsp(
     ? normalizeOpenAiWidgetCsp(meta["openai/widgetCSP"])
     : undefined;
   const hasStandardCsp = ui !== undefined && Object.hasOwn(ui, "csp");
-  const standardCspValue = hasStandardCsp ? ui.csp : undefined;
+  const standardCspValue = hasStandardCsp ? ui["csp"] : undefined;
   if (hasStandardCsp && !isUiJsonObject(standardCspValue)) {
     // A declared canonical container takes precedence even when malformed.
     return {};

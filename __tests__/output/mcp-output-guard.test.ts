@@ -470,7 +470,7 @@ describe("guardMcpOutput", () => {
       const summary = z.looseObject({ fullResultPath: z.string() }).parse(guarded.mcpResult);
       expect(summary).toMatchObject({ omitted: true, isError: false, contentBlocks: 1 });
       expect(summary.fullResultPath).toBe(guarded.resultRef);
-      expect(summary.structuredContentSummary).toMatchObject({ omitted: true });
+      expect(summary["structuredContentSummary"]).toMatchObject({ omitted: true });
       expect(summary).not.toHaveProperty("structuredContent");
       expect(JSON.stringify(summary)).not.toContain("line-19");
     } finally {
@@ -495,7 +495,7 @@ describe("guardMcpOutput", () => {
       rawMcpResult,
     });
     const summary = z.looseObject({ fullResultPath: z.string() }).parse(summarized.mcpResult);
-    expect(summary.omitted).toBe(true);
+    expect(summary["omitted"]).toBe(true);
     expect(summary.fullResultPath).toBeTruthy();
   });
 
@@ -513,7 +513,7 @@ describe("guardMcpOutput", () => {
     const summary = z
       .looseObject({ fullResultPath: z.string(), rawResultBytes: z.number() })
       .parse(guarded.mcpResult);
-    expect(summary.omitted).toBe(true);
+    expect(summary["omitted"]).toBe(true);
     expect(summary.fullResultPath).toBeTruthy();
 
     const compact = JSON.stringify(rawMcpResult);
@@ -673,17 +673,17 @@ describe("resolveMcpOutputGuardOptions", () => {
   });
 
   it("honors the MCP_OUTPUT_GUARD env kill switch", () => {
-    const previous = process.env.MCP_OUTPUT_GUARD;
+    const previous = process.env["MCP_OUTPUT_GUARD"];
     try {
-      process.env.MCP_OUTPUT_GUARD = "0";
+      process.env["MCP_OUTPUT_GUARD"] = "0";
       expect(resolveMcpOutputGuardOptions({ outputGuard: true }).enabled).toBe(false);
-      process.env.MCP_OUTPUT_GUARD = "1";
+      process.env["MCP_OUTPUT_GUARD"] = "1";
       expect(resolveMcpOutputGuardOptions({ outputGuard: false }).enabled).toBe(true);
     } finally {
       if (previous === undefined) {
-        delete process.env.MCP_OUTPUT_GUARD;
+        delete process.env["MCP_OUTPUT_GUARD"];
       } else {
-        process.env.MCP_OUTPUT_GUARD = previous;
+        process.env["MCP_OUTPUT_GUARD"] = previous;
       }
     }
   });
@@ -876,7 +876,7 @@ describe("output values, previews, summaries, and script normalization", () => {
 
   it("handles cycles without throwing while preserving shared DAG references in JSON round-trip checks", () => {
     const cyclicObj: Record<string, unknown> = { ok: true };
-    cyclicObj.self = cyclicObj;
+    cyclicObj["self"] = cyclicObj;
     const cyclicArr: unknown[] = [];
     cyclicArr.push(cyclicArr);
     const shared = { nested: [1, "two", true, null] };
@@ -946,7 +946,7 @@ describe("output values, previews, summaries, and script normalization", () => {
     });
 
     const cyclic: Record<string, unknown> = { ok: true };
-    cyclic.self = cyclic;
+    cyclic["self"] = cyclic;
     const cyclicBase = {
       content: [{ type: "text" as const, text: "cycle" }],
       details: {
@@ -1001,9 +1001,9 @@ describe("output values, previews, summaries, and script normalization", () => {
       textOmitted: true,
     });
     const imageSummary = summary.contentSummary[1];
-    assert.ok(imageSummary !== undefined && typeof imageSummary.mimeType === "string");
-    expect(imageSummary.mimeType).toBe(`image/${"x".repeat(112)}…`);
-    expect(imageSummary.mimeType.length).toBeLessThanOrEqual(120);
+    assert.ok(imageSummary !== undefined && typeof imageSummary["mimeType"] === "string");
+    expect(imageSummary["mimeType"]).toBe(`image/${"x".repeat(112)}…`);
+    expect(imageSummary["mimeType"].length).toBeLessThanOrEqual(120);
     expect(summary.contentSummary[2]).toMatchObject({ type: "image", mimeType: undefined });
     expect(summary.contentSummary[3]).toMatchObject({
       type: "resource",
@@ -1011,7 +1011,7 @@ describe("output values, previews, summaries, and script normalization", () => {
       lines: 3,
       textOmitted: true,
     });
-    const extraKey = summary.extraFields?.[0]?.key;
+    const extraKey = summary.extraFields?.[0]?.["key"];
     assert.ok(typeof extraKey === "string");
     expect(extraKey).toBe(`${"k".repeat(118)}…`);
 

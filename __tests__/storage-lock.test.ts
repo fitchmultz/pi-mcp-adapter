@@ -41,17 +41,17 @@ import { writeProjectServerDisabledOverride } from "../config-disabled.ts";
 import { loadOnboardingState, markSetupCompleted } from "../onboarding-state.ts";
 
 let root: string;
-const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+const oldAgentDir = process.env["PI_CODING_AGENT_DIR"];
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "storage-lock-")));
-  process.env.PI_CODING_AGENT_DIR = root;
+  process.env["PI_CODING_AGENT_DIR"] = root;
 });
 afterEach(() => {
   vi.restoreAllMocks();
   if (oldAgentDir === undefined) {
-    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env["PI_CODING_AGENT_DIR"];
   } else {
-    process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    process.env["PI_CODING_AGENT_DIR"] = oldAgentDir;
   }
   rmSync(root, { recursive: true, force: true });
 });
@@ -457,7 +457,7 @@ describe("cache read/merge/write exclusion", () => {
       rmSync(tempPath, { recursive: true });
       pending.save(state);
       expect(pending.entries.size).toBe(0);
-      expect(loadMetadataCache()?.servers.pending).toEqual(record);
+      expect(loadMetadataCache()?.servers["pending"]).toEqual(record);
     } finally {
       await state.owner.stop("test complete");
       await state.manager.closeAll();
@@ -554,7 +554,7 @@ describe("cache read/merge/write exclusion", () => {
       expect(await worker.exited, worker.stderr()).toEqual([0, null]);
       pending.save(state);
       expect(pending.entries.size).toBe(0);
-      expect(loadMetadataCache()?.servers.pending).toEqual(record);
+      expect(loadMetadataCache()?.servers["pending"]).toEqual(record);
     } finally {
       worker.child.kill("SIGKILL");
       await worker.exited;

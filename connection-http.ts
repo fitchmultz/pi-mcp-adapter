@@ -129,7 +129,7 @@ function applyAuthorizationHeader(
     }
   }
   if (authorization !== undefined) {
-    headers.Authorization = authorization;
+    headers["Authorization"] = authorization;
   }
 }
 
@@ -555,7 +555,6 @@ class HttpConnection {
       return;
     }
     const previous = this.transport.onerror;
-    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: native Transport exposes a callback, not EventTarget.
     this.transport.onerror = (error) => {
       previous?.(error);
       if (

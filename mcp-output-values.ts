@@ -21,7 +21,7 @@ export function roundTripsThroughJson(value: unknown, seen?: Set<object>): boole
   }
   if (
     !isObjectRecord(value) ||
-    typeof value.toJSON === "function" ||
+    typeof value["toJSON"] === "function" ||
     Object.getOwnPropertySymbols(value).length > 0
   ) {
     return false;

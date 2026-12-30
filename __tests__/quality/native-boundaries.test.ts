@@ -39,7 +39,7 @@ it("fails closed when the installed Oxlint cannot find its type-aware backend", 
     ...process.env,
     PATH: dirname(process.execPath),
   };
-  delete envWithoutBackend.OXLINT_TSGOLINT_PATH;
+  delete envWithoutBackend["OXLINT_TSGOLINT_PATH"];
   const missingBackend = spawnSync(
     process.execPath,
     [join(missingBackendRoot, "node_modules/oxlint/bin/oxlint"), "--deny-warnings", "."],

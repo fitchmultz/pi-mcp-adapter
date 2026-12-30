@@ -9,7 +9,7 @@ function stripAnsi(input: string): string {
 }
 
 function createCache(config: McpConfig): MetadataCache {
-  const github = config.mcpServers.github;
+  const github = config.mcpServers["github"];
   if (github === undefined) {
     throw new Error("Expected github server in panel test config");
   }

@@ -51,6 +51,7 @@ try {
       // Keep the repository's existing strict NodeNext compiler settings.
       extends: join(repo, "tsconfig.json"),
       compilerOptions: {
+        skipLibCheck: false,
         // Only host SDK aliases, as supplied by Pi. No adapter or typebox alias.
         paths: Object.fromEntries(
           ["pi-ai", "pi-coding-agent", "pi-tui"].map((name) => [

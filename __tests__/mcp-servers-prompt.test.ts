@@ -434,7 +434,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
       expect(await miss("+foo_ping")).toBeUndefined();
 
       // Exact server names still take precedence over normalized collisions.
-      state.config.mcpServers.foo_bar = { command: "exact" };
+      state.config.mcpServers["foo_bar"] = { command: "exact" };
       expect((await miss("+foo_bar"))?.content).toEqual([hint("foo_bar")]);
     } finally {
       await host.runner.emit({ type: "session_shutdown", reason: "quit" });
@@ -824,7 +824,7 @@ describe("<mcp_servers> system prompt section and lifecycle", () => {
     });
     const disk = await vi.importActual<typeof MetadataCacheModule>("../metadata-cache.ts");
     expect(disk.saveMetadataCache({ version: 2, servers: { docs: docsEntry } })).toBe("saved");
-    const entry = disk.loadMetadataCache(true, config)?.servers.docs;
+    const entry = disk.loadMetadataCache(true, config)?.servers["docs"];
     assert.ok(entry);
     const state = createTestState({ config });
     state.toolMetadata.set("docs", reconstructToolMetadata("docs", entry, undefined, docs));

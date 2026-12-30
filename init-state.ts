@@ -140,7 +140,7 @@ function createOpenBrowser(
 ): McpExtensionState["openBrowser"] {
   return async (url) => {
     owner.throwIfInactive();
-    await openUrl(pi, url, process.env.BROWSER, owner.signal);
+    await openUrl(pi, url, process.env["BROWSER"], owner.signal);
     owner.throwIfInactive();
   };
 }

@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { validateConfigWithDiagnostics } from "../config-diagnostics.ts";
 
 const tempDirs: string[] = [];
-const originalHome = process.env.HOME;
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const originalHome = process.env["HOME"];
+const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -25,14 +25,14 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   }
   if (originalHome === undefined) {
-    delete process.env.HOME;
+    delete process.env["HOME"];
   } else {
-    process.env.HOME = originalHome;
+    process.env["HOME"] = originalHome;
   }
   if (originalAgentDir === undefined) {
-    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env["PI_CODING_AGENT_DIR"];
   } else {
-    process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+    process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
   }
 });
 
@@ -40,8 +40,8 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
   it("isolates invalid server entries, settings, and imports while preserving valid siblings", async () => {
     const home = makeTempDir("pi-mcp-diag-home-");
     const project = makeTempDir("pi-mcp-diag-proj-");
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = join(home, ".pi", "agent");
 
     const projectConfig = join(project, ".mcp.json");
     writeJsonFile(projectConfig, {
@@ -139,7 +139,7 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
     );
 
     expect(Object.keys(bad.config.mcpServers)).toEqual(["s1", "s3"]);
-    expect(bad.config.mcpServers.s1).toEqual({
+    expect(bad.config.mcpServers["s1"]).toEqual({
       url: "https://example.test/mcp",
       requestTimeoutMs: 0,
     });
@@ -187,7 +187,7 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
       "/tmp/typo.json",
     );
 
-    expect(result.config.mcpServers.srv).toBeDefined();
+    expect(result.config.mcpServers["srv"]).toBeDefined();
     const topDirectTool = result.errors.find(
       (e) =>
         e.severity === "warning" &&
@@ -235,8 +235,8 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
   it("reads each config file at most once per snapshot and reports blocked untrusted project servers", async () => {
     const home = makeTempDir("pi-mcp-cache-home-");
     const project = makeTempDir("pi-mcp-cache-proj-");
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = join(home, ".pi", "agent");
 
     const globalShared = join(home, ".config", "mcp", "mcp.json");
     const projectShared = join(project, ".mcp.json");
@@ -291,8 +291,8 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
     const home = makeTempDir("pi-mcp-excl-home-");
     const project = makeTempDir("pi-mcp-excl-proj-");
     const agentDir = join(home, ".pi", "agent");
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
 
     const nativeUserPath = join(agentDir, "mcp.json");
     writeJsonFile(nativeUserPath, {
@@ -335,9 +335,9 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
       ]),
     );
     expect(snapshot.errors.filter((error) => error.serverName === "disabledSrv")).toEqual([]);
-    expect(snapshot.config.mcpServers.activeSrv).toBeDefined();
-    expect(snapshot.config.mcpServers.disabledSrv).toBeUndefined();
-    expect(snapshot.config.mcpServers.cursorSrv).toBeUndefined();
+    expect(snapshot.config.mcpServers["activeSrv"]).toBeDefined();
+    expect(snapshot.config.mcpServers["disabledSrv"]).toBeUndefined();
+    expect(snapshot.config.mcpServers["cursorSrv"]).toBeUndefined();
   });
 
   it("handles Object.prototype key names in settings and unknown-key hints without crashing or leaking native function source", () => {
@@ -423,8 +423,8 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
       "/tmp/nested-oauth-typos.json",
     );
 
-    expect(result.config.mcpServers.jwtSrv).toBeDefined();
-    expect(result.config.mcpServers.xaaSrv).toBeDefined();
+    expect(result.config.mcpServers["jwtSrv"]).toBeDefined();
+    expect(result.config.mcpServers["xaaSrv"]).toBeDefined();
     const jwtWarning = result.errors.find(
       (error) =>
         error.severity === "warning" &&
@@ -454,8 +454,8 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
   it("reports project scope for project-local imports and global scope for user-global imports in source reports", async () => {
     const home = makeTempDir("pi-mcp-import-scope-home-");
     const project = makeTempDir("pi-mcp-import-scope-proj-");
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = join(home, ".pi", "agent");
 
     const cursorPath = join(home, ".cursor", "mcp.json");
     const vscodePath = join(project, ".vscode", "mcp.json");

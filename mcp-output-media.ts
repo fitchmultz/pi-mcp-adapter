@@ -229,11 +229,11 @@ export function deriveBinaryExtension(mimeType: unknown, uri?: unknown): string 
 /** Classify a resource block's base64 blob into native image, decoded UTF-8 text, or binary file. */
 export function classifyResourceBlob(value: unknown): ResourceBlobClassification | undefined {
   const resource = asObjectRecord(value);
-  const blob = resource?.blob;
+  const blob = resource?.["blob"];
   if (typeof blob !== "string") {
     return undefined;
   }
-  const mimeType = resource?.mimeType;
+  const mimeType = resource?.["mimeType"];
   if (isImageMimeType(mimeType)) {
     return {
       kind: "image",
@@ -250,6 +250,6 @@ export function classifyResourceBlob(value: unknown): ResourceBlobClassification
   return {
     kind: "binary",
     bytes: Buffer.from(blob, "base64"),
-    extension: deriveBinaryExtension(mimeType, resource?.uri),
+    extension: deriveBinaryExtension(mimeType, resource?.["uri"]),
   };
 }

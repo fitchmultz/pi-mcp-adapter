@@ -3,11 +3,11 @@ import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 
-const rawToolsListDelayMs = Number(process.env.MCP_TOOLS_LIST_DELAY_MS);
+const rawToolsListDelayMs = Number(process.env["MCP_TOOLS_LIST_DELAY_MS"]);
 const toolsListDelayMs =
   Number.isFinite(rawToolsListDelayMs) && rawToolsListDelayMs >= 0 ? rawToolsListDelayMs : 100;
 
-const pidDirectory = process.env.MCP_RELOAD_PID_DIR;
+const pidDirectory = process.env["MCP_RELOAD_PID_DIR"];
 const pidPath =
   pidDirectory !== undefined && pidDirectory !== ""
     ? join(pidDirectory, `${process.pid}.json`)

@@ -23,7 +23,7 @@ function expandHome(input, home) {
 
 /** @param {string} home */
 function resolveAgentDir(home) {
-  const configuredAgentDir = process.env.PI_CODING_AGENT_DIR?.trim() ?? "";
+  const configuredAgentDir = process.env["PI_CODING_AGENT_DIR"]?.trim() ?? "";
   return configuredAgentDir !== ""
     ? expandHome(configuredAgentDir, home)
     : path.join(home, ".pi", "agent");
@@ -164,7 +164,7 @@ function isJsonObject(value) {
 
 /** @param {Record<string, unknown>} raw @param {string} filePath @returns {PiConfig} */
 function normalizePiConfig(raw, filePath) {
-  const rawSettings = raw.settings;
+  const rawSettings = raw["settings"];
   /** @type {Record<string, unknown> | null | undefined} */
   let settings;
   if (rawSettings === undefined || rawSettings === null) {
@@ -174,14 +174,14 @@ function normalizePiConfig(raw, filePath) {
   } else {
     throw new Error(`Invalid MCP config at ${filePath}: settings must be an object`);
   }
-  const selectedServers = raw.mcpServers !== undefined ? raw.mcpServers : raw["mcp-servers"];
+  const selectedServers = raw["mcpServers"] !== undefined ? raw["mcpServers"] : raw["mcp-servers"];
   const rawServers = selectedServers !== undefined ? selectedServers : {};
   if (!isJsonObject(rawServers)) {
     throw new Error(`Invalid MCP config at ${filePath}: mcpServers must be an object`);
   }
   const normalized = { ...raw };
   delete normalized["mcp-servers"];
-  const rawImports = raw.imports;
+  const rawImports = raw["imports"];
   /** @type {string[] | undefined} */
   let imports;
   if (Array.isArray(rawImports)) {
@@ -210,7 +210,7 @@ function buildPiConfigUpdate(raw, filePath, additions, setDiscovery) {
   const edits = [];
   let nextRaw = raw;
   if (setDiscovery) {
-    const settings = raw.settings;
+    const settings = raw["settings"];
     const settingsObject = isJsonObject(settings);
     nextRaw = {
       ...nextRaw,
@@ -225,7 +225,7 @@ function buildPiConfigUpdate(raw, filePath, additions, setDiscovery) {
     );
   }
   if (additions.length > 0) {
-    const rawImports = raw.imports;
+    const rawImports = raw["imports"];
     if (rawImports !== undefined && !Array.isArray(rawImports)) {
       throw new Error(
         `Cannot add host imports to MCP config at ${filePath}: existing imports is not an array`,
@@ -253,7 +253,7 @@ function verifyPiConfigEdit(text, edit) {
     throw new Error("Failed to update MCP config: edited config is not a JSON object");
   }
   if (edit.additions.length > 0) {
-    const imports = parsed.imports;
+    const imports = parsed["imports"];
     if (!Array.isArray(imports)) {
       throw new Error("Failed to update MCP config: imports were not updated");
     }
@@ -264,8 +264,8 @@ function verifyPiConfigEdit(text, edit) {
     }
   }
   if (edit.setDiscovery) {
-    const settings = parsed.settings;
-    if (!isJsonObject(settings) || settings.hostConfigDiscovery !== "on") {
+    const settings = parsed["settings"];
+    if (!isJsonObject(settings) || settings["hostConfigDiscovery"] !== "on") {
       throw new Error("Failed to update MCP config: host config discovery was not enabled");
     }
   }
@@ -321,7 +321,7 @@ async function runInit(argv, log = console.log) {
   printDiscovery(log, foundImports, paths);
 
   const discoverySettingChanged =
-    discoverHostConfigs && existingConfig.settings?.hostConfigDiscovery !== "on";
+    discoverHostConfigs && existingConfig.settings?.["hostConfigDiscovery"] !== "on";
   if (importsToAdd.length === 0 && !discoverySettingChanged) {
     log("\nNo Pi config changes needed.");
     log(
@@ -352,7 +352,7 @@ async function runInit(argv, log = console.log) {
     const additions = foundImports
       .map((entry) => entry.kind)
       .filter((kind) => !currentImports.has(kind));
-    const setDiscovery = discoverHostConfigs && current.settings?.hostConfigDiscovery !== "on";
+    const setDiscovery = discoverHostConfigs && current.settings?.["hostConfigDiscovery"] !== "on";
     if (additions.length === 0 && !setDiscovery) {
       return;
     }
@@ -365,7 +365,7 @@ async function runInit(argv, log = console.log) {
     verifyPiConfigEdit(preview.afterText, {
       additions,
       setDiscovery,
-      existingImportCount: Array.isArray(source.raw.imports) ? source.raw.imports.length : 0,
+      existingImportCount: Array.isArray(source.raw["imports"]) ? source.raw["imports"].length : 0,
     });
     writeRawConfigText(piConfigPath, preview.afterText);
     writeState.updated = true;
@@ -451,6 +451,6 @@ if (isEntrypoint) {
     })
     .catch((/** @type {unknown} */ err) => {
       console.error(`\nHelper failed: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      process.exitCode = 1;
     });
 }

@@ -93,8 +93,8 @@ describe("package.json files", () => {
     expect(
       readFileSync(join(repoRoot, "cli.js"), "utf-8").startsWith("#!/usr/bin/env node\n"),
     ).toBe(true);
-    expect(packageJson.engines?.node).toBeDefined();
-    expect(satisfiesNodeRange(packageJson.engines?.node ?? "", "24.0.0")).toBe(true);
+    expect(packageJson.engines?.["node"]).toBeDefined();
+    expect(satisfiesNodeRange(packageJson.engines?.["node"] ?? "", "24.0.0")).toBe(true);
     expect(packageJson.repository?.url).toBe(
       "git+https://github.com/fitchmultz/pi-mcp-adapter.git",
     );
@@ -212,7 +212,7 @@ describe("package.json dependency policy", () => {
     const baseline = lock.packages["node_modules/@earendil-works/pi-coding-agent"];
     assert.ok(baseline !== undefined);
     expect(baseline.version).toBe(packageJson.devDependencies?.["@earendil-works/pi-coding-agent"]);
-    expect(packageJson.devDependencies?.typebox).toBe(baseline.dependencies?.typebox);
+    expect(packageJson.devDependencies?.["typebox"]).toBe(baseline.dependencies?.["typebox"]);
   });
 
   it("uses stable split SDK v2 and Apps v2 without SDK v1", () => {
@@ -225,15 +225,15 @@ describe("package.json dependency policy", () => {
     expect(deps["@modelcontextprotocol/ext-apps"]).toMatch(/^2\./);
     expect(deps["@modelcontextprotocol/server"]).toBeUndefined();
     expect(packageJson.peerDependencies?.["@modelcontextprotocol/server"]).toBeUndefined();
-    expect(packageJson.peerDependencies?.zod).toBeUndefined();
-    expect(deps.ajv).toBeUndefined();
+    expect(packageJson.peerDependencies?.["zod"]).toBeUndefined();
+    expect(deps["ajv"]).toBeUndefined();
     expect(deps["ajv-formats"]).toBeUndefined();
   });
 
   it("builds the committed bridge with development-only esbuild", () => {
     expect(packageJson.scripts?.["build:bridge"]).toBe("node ./scripts/build-app-bridge.mjs");
-    expect(packageJson.devDependencies?.esbuild).toBeDefined();
-    expect(packageJson.dependencies?.esbuild).toBeUndefined();
+    expect(packageJson.devDependencies?.["esbuild"]).toBeDefined();
+    expect(packageJson.dependencies?.["esbuild"]).toBeUndefined();
   });
 
   it("uses the same Apps v2 graph in the interactive visualizer", () => {
@@ -254,7 +254,7 @@ describe("package.json dependency policy", () => {
     );
     expect(example.dependencies["@modelcontextprotocol/sdk"]).toBeUndefined();
     expect(example.dependencies["chart.js"]).toBe(packageJson.devDependencies?.["chart.js"]);
-    expect(example.dependencies.zod).toBe(packageJson.dependencies?.zod);
-    expect(example.devDependencies.esbuild).toBe(packageJson.devDependencies?.esbuild);
+    expect(example.dependencies["zod"]).toBe(packageJson.dependencies?.["zod"]);
+    expect(example.devDependencies["esbuild"]).toBe(packageJson.devDependencies?.["esbuild"]);
   });
 });

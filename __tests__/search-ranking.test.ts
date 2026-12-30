@@ -79,8 +79,8 @@ describe("search ranking", () => {
         lexical.filter((match) => match.tool.originalName !== "list_pull_requests"),
       );
     }
-    assert.ok(state.config.mcpServers.gh);
-    state.config.mcpServers.gh.excludeTools = ["list_pull_requests"];
+    assert.ok(state.config.mcpServers["gh"]);
+    state.config.mcpServers["gh"].excludeTools = ["list_pull_requests"];
     expect(
       rankToolMatches(state, "gh_list_pull_requests").some(
         (match) => match.tool.name === "gh_list_pull_requests",
@@ -156,7 +156,7 @@ describe("search ranking", () => {
     state.toolMetadata.set("demo", [tool("new_tool", "New guidance")]);
     expect(rankToolMatches(state, "old")).toEqual([]);
     expect(rankToolMatches(state, "new")[0]?.tool.name).toBe("new_tool");
-    state.config.mcpServers.other = {};
+    state.config.mcpServers["other"] = {};
     state.toolMetadata.set("other", [tool("other_tool", "Separate guidance")]);
     expect(rankToolMatches(state, "separate")[0]?.server).toBe("other");
     state.toolMetadata.delete("other");
@@ -167,23 +167,23 @@ describe("search ranking", () => {
 
   it("applies server scope and current config filters even to an already-built index", () => {
     const state = stateWithTools([tool("demo_search", "Search records", "search")]);
-    state.config.mcpServers.other = {};
+    state.config.mcpServers["other"] = {};
     state.toolMetadata.set("other", [tool("other_search", "Search records", "search")]);
     expect(rankToolMatches(state, "search")).toHaveLength(2);
     expect(rankToolMatches(state, "search", "demo").map((match) => match.server)).toEqual(["demo"]);
     expect(rankToolMatches(state, "search", "missing")).toEqual([]);
     expect(rankSuggestions(state, "other_serch", 5)).toEqual(["other_search"]);
 
-    state.config.mcpServers.other.disabled = true;
+    state.config.mcpServers["other"].disabled = true;
     expect(rankToolMatches(state, "search").map((match) => match.server)).toEqual(["demo"]);
     expect(rankSuggestions(state, "other_serch", 5)).toEqual([]);
-    assert.ok(state.config.mcpServers.demo);
-    state.config.mcpServers.demo.includeTools = ["demo_search"];
+    assert.ok(state.config.mcpServers["demo"]);
+    state.config.mcpServers["demo"].includeTools = ["demo_search"];
     expect(rankToolMatches(state, "search")).toHaveLength(1);
-    state.config.mcpServers.demo.excludeTools = ["search"];
+    state.config.mcpServers["demo"].excludeTools = ["search"];
     expect(rankToolMatches(state, "search")).toEqual([]);
-    state.config.mcpServers.demo.excludeTools = [];
-    state.config.mcpServers.demo.includeTools = ["unrelated"];
+    state.config.mcpServers["demo"].excludeTools = [];
+    state.config.mcpServers["demo"].includeTools = ["unrelated"];
     expect(rankToolMatches(state, "search")).toEqual([]);
   });
 

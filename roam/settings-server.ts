@@ -116,15 +116,15 @@ const Configurations = mcpAdapterPlugin.document("configuration", {
   migrate: (old) => {
     const migrated = {
       ...old,
-      value: isRecord(old.value) ? capLegacyTimeouts(old.value) : old.value,
-      servers: isRecord(old.servers)
+      value: isRecord(old["value"]) ? capLegacyTimeouts(old["value"]) : old["value"],
+      servers: isRecord(old["servers"])
         ? Object.fromEntries(
-            Object.entries(old.servers).map(([name, server]) => [
+            Object.entries(old["servers"]).map(([name, server]) => [
               name,
               isRecord(server) ? capLegacyTimeouts(server) : server,
             ]),
           )
-        : old.servers,
+        : old["servers"],
     };
     if (!isStoredConfiguration(migrated)) {
       throw new Error("Stored MCP adapter settings are invalid.");

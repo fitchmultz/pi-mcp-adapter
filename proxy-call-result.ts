@@ -102,8 +102,8 @@ interface CallResultRequest {
 }
 
 export function validationSchemaHint(detailsBase: Record<string, unknown>): string {
-  const tool = typeof detailsBase.tool === "string" ? detailsBase.tool : undefined;
-  const server = typeof detailsBase.server === "string" ? detailsBase.server : undefined;
+  const tool = typeof detailsBase["tool"] === "string" ? detailsBase["tool"] : undefined;
+  const server = typeof detailsBase["server"] === "string" ? detailsBase["server"] : undefined;
   if (tool === undefined) {
     return "";
   }
@@ -114,7 +114,7 @@ export async function toolCallResult(
   request: CallResultRequest,
 ): Promise<ProxyToolResult> {
   const record = result;
-  const isError = record.isError === true;
+  const isError = record["isError"] === true;
   const { uiSummary } = request;
   const details = {
     ...request.detailsBase,
@@ -139,7 +139,7 @@ async function renderedCallResult(
     uiSummary: UiSessionResultSummary | undefined;
   },
 ): Promise<ProxyToolResult> {
-  const isError = record.isError === true;
+  const isError = record["isError"] === true;
   const content = renderMcpResultContent(record, retained.payloadFiles);
   const guarded = await guardMcpOutput(content, {
     ...request.outputGuardOptions,
@@ -163,8 +163,8 @@ function textDiagnostics(blocks: unknown): string[] {
   const diagnostics: string[] = [];
   for (const block of blocks) {
     const record = asObjectRecord(block);
-    if (record?.type === "text" && typeof record.text === "string") {
-      diagnostics.push(record.text);
+    if (record?.["type"] === "text" && typeof record["text"] === "string") {
+      diagnostics.push(record["text"]);
     }
   }
   return diagnostics;
@@ -176,9 +176,9 @@ function resultAffixes(
   uiSummary: UiSessionResultSummary | undefined,
   content: ContentBlock[],
 ): McpOutputGuardOptions & { truncationHint?: string } {
-  if (result.isError === true) {
+  if (result["isError"] === true) {
     const hasValidationError = [
-      ...textDiagnostics(result.content),
+      ...textDiagnostics(result["content"]),
       ...textDiagnostics(content),
     ].some((diagnostic) => INPUT_VALIDATION.test(diagnostic.trimStart()));
     return {

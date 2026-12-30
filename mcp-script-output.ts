@@ -139,14 +139,14 @@ function advanceNestedScope(
   node: Record<string, unknown>,
   scope: RelocateScope,
 ): { readonly nextBase: string; readonly fragmentAnchor: string | undefined } {
-  if (scope.isRoot || typeof node.$id !== "string") {
+  if (scope.isRoot || typeof node["$id"] !== "string") {
     return { nextBase: scope.base, fragmentAnchor: scope.hoistedAnchor };
   }
-  if (node.$id.startsWith("#")) {
-    return { nextBase: scope.base, fragmentAnchor: decodeAnchorFragment(node.$id.slice(1)) };
+  if (node["$id"].startsWith("#")) {
+    return { nextBase: scope.base, fragmentAnchor: decodeAnchorFragment(node["$id"].slice(1)) };
   }
   return {
-    nextBase: documentOfUri(resolveSchemaUri(node.$id, scope.base)),
+    nextBase: documentOfUri(resolveSchemaUri(node["$id"], scope.base)),
     fragmentAnchor: undefined,
   };
 }
@@ -189,7 +189,7 @@ function relocateSchema(schema: unknown, scope: RelocateScope): unknown {
   const { nextBase, fragmentAnchor } = advanceNestedScope(node, scope);
   const childScope: RelocateScope = { base: nextBase, rootDoc: scope.rootDoc, isRoot: false };
   const entries: Array<[string, unknown]> = [];
-  if (fragmentAnchor !== undefined && typeof node.$anchor !== "string") {
+  if (fragmentAnchor !== undefined && typeof node["$anchor"] !== "string") {
     entries.push(["$anchor", fragmentAnchor]);
   }
   for (const [key, value] of Object.entries(node)) {
@@ -227,14 +227,14 @@ function relocateRootSchema(source: Record<string, unknown>): {
   let hoistedId: string | undefined;
   let rootDoc = DEFAULT_ROOT_BASE;
   let rootAnchor: string | undefined;
-  if (typeof schema.$id === "string") {
-    if (schema.$id.startsWith("#")) {
-      rootAnchor = decodeAnchorFragment(schema.$id.slice(1));
+  if (typeof schema["$id"] === "string") {
+    if (schema["$id"].startsWith("#")) {
+      rootAnchor = decodeAnchorFragment(schema["$id"].slice(1));
     } else {
-      const resolved = resolveSchemaUri(schema.$id, DEFAULT_ROOT_BASE);
+      const resolved = resolveSchemaUri(schema["$id"], DEFAULT_ROOT_BASE);
       rootDoc = documentOfUri(resolved);
-      const hash = schema.$id.indexOf("#");
-      hoistedId = hash < 0 ? schema.$id : schema.$id.slice(0, hash);
+      const hash = schema["$id"].indexOf("#");
+      hoistedId = hash < 0 ? schema["$id"] : schema["$id"].slice(0, hash);
       if (resolved.length > rootDoc.length + 1) {
         rootAnchor = decodeAnchorFragment(resolved.slice(rootDoc.length + 1));
       }
@@ -355,8 +355,8 @@ function asJsonValue(value: unknown): JsonValue | undefined {
 
 function receiptFields(details: Record<string, unknown>) {
   return {
-    ...(typeof details.resultRef === "string" ? { resultRef: details.resultRef } : {}),
-    ...(typeof details.error === "string" ? { error: details.error } : {}),
+    ...(typeof details["resultRef"] === "string" ? { resultRef: details["resultRef"] } : {}),
+    ...(typeof details["error"] === "string" ? { error: details["error"] } : {}),
   };
 }
 
@@ -366,8 +366,8 @@ function withoutBlockMetadata(value: unknown): unknown {
     return value;
   }
   const { _meta: _private, ...block } = raw;
-  const resource = asObjectRecord(block.resource);
-  if (block.type === "resource" && resource !== undefined) {
+  const resource = asObjectRecord(block["resource"]);
+  if (block["type"] === "resource" && resource !== undefined) {
     const { _meta: _resourceMetadata, ...contents } = resource;
     return { ...block, resource: contents };
   }
@@ -377,12 +377,15 @@ function withoutBlockMetadata(value: unknown): unknown {
 function toScriptCallToolResult(value: unknown): JsonValue | undefined {
   const raw = asObjectRecord(value);
   // The guard's compact summary has neither content nor structuredContent.
-  if (raw === undefined || (!Array.isArray(raw.content) && raw.structuredContent === undefined)) {
+  if (
+    raw === undefined ||
+    (!Array.isArray(raw["content"]) && raw["structuredContent"] === undefined)
+  ) {
     return undefined;
   }
   const { _meta: _private, ...payload } = raw;
-  payload.content = isUnknownArray(payload.content)
-    ? payload.content.map(withoutBlockMetadata)
+  payload["content"] = isUnknownArray(payload["content"])
+    ? payload["content"].map(withoutBlockMetadata)
     : [];
   return asJsonValue(payload);
 }
@@ -393,19 +396,19 @@ function inlinePayload(value: unknown): JsonValue | undefined {
   if (
     raw === undefined ||
     !(
-      Array.isArray(raw.content) ||
-      Array.isArray(raw.contents) ||
-      raw.structuredContent !== undefined
+      Array.isArray(raw["content"]) ||
+      Array.isArray(raw["contents"]) ||
+      raw["structuredContent"] !== undefined
     )
   ) {
     return undefined;
   }
   const { _meta: _private, ...payload } = raw;
-  if (isUnknownArray(payload.content)) {
-    payload.content = payload.content.map(withoutBlockMetadata);
+  if (isUnknownArray(payload["content"])) {
+    payload["content"] = payload["content"].map(withoutBlockMetadata);
   }
-  if (isUnknownArray(payload.contents)) {
-    payload.contents = payload.contents.map(withoutBlockMetadata);
+  if (isUnknownArray(payload["contents"])) {
+    payload["contents"] = payload["contents"].map(withoutBlockMetadata);
   }
   return asJsonValue(payload);
 }
@@ -416,7 +419,7 @@ function buildAdapterReceipt(
 ): Record<string, JsonValue> {
   const { details } = result;
   const receipt = receiptFields(details);
-  const outputPath = asObjectRecord(details.outputGuard)?.fullOutputPath;
+  const outputPath = asObjectRecord(details["outputGuard"])?.["fullOutputPath"];
   const diagnostic = result.content[0];
   const message =
     payload === undefined && receipt.error !== undefined && diagnostic?.type === "text"
@@ -431,7 +434,7 @@ function buildAdapterReceipt(
 }
 
 export function withMcpScriptOutput(result: ProxyToolResult): ProxyToolResult {
-  const payload = inlinePayload(rawMcpResults.get(result) ?? result.details.mcpResult);
+  const payload = inlinePayload(rawMcpResults.get(result) ?? result.details["mcpResult"]);
   const isError = result.isError === true || toolErrorOverride(result.details) !== undefined;
   return {
     ...result,
@@ -448,7 +451,7 @@ export function nativeMcpResult(
   detailsOverride?: Record<string, unknown>,
 ): AgentToolResult<Record<string, unknown>> {
   const details = detailsOverride ?? result.details;
-  const payload = toScriptCallToolResult(rawMcpResults.get(result) ?? details.mcpResult);
+  const payload = toScriptCallToolResult(rawMcpResults.get(result) ?? details["mcpResult"]);
   if (payload !== undefined) {
     return {
       ...result,

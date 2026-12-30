@@ -34,9 +34,9 @@ import { ProcessTerminal, TuiMainScreen } from "@earendil-works/pi-tui";
 import { computeServerHash } from "../metadata-cache.ts";
 
 const original = {
-  HOME: process.env.HOME,
-  PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
-  MCP_DIRECT_TOOLS: process.env.MCP_DIRECT_TOOLS,
+  HOME: process.env["HOME"],
+  PI_CODING_AGENT_DIR: process.env["PI_CODING_AGENT_DIR"],
+  MCP_DIRECT_TOOLS: process.env["MCP_DIRECT_TOOLS"],
 };
 const roots: string[] = [];
 afterEach(async () => {
@@ -50,7 +50,7 @@ afterEach(async () => {
   }
   for (const root of roots.splice(0)) {
     const entries = await readdir(root);
-    const evidenceDir = process.env.PI_COMPAT_EVIDENCE_DIR;
+    const evidenceDir = process.env["PI_COMPAT_EVIDENCE_DIR"];
     if (evidenceDir !== undefined && evidenceDir.length > 0 && entries.includes("sessions")) {
       const destination = join(evidenceDir, "session-cache-journals", basename(root));
       await cp(join(root, "sessions"), destination, { recursive: true });
@@ -94,9 +94,9 @@ async function harness(
   const agentDir = join(root, "agent");
   const adapterDir = join(agentDir, "fitch-mcp-adapter");
   await mkdir(adapterDir, { recursive: true });
-  process.env.HOME = root;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  delete process.env.MCP_DIRECT_TOOLS;
+  process.env["HOME"] = root;
+  process.env["PI_CODING_AGENT_DIR"] = agentDir;
+  delete process.env["MCP_DIRECT_TOOLS"];
   const definition = {
     command: "synthetic-never-started",
     lifecycle: "lazy" as const,
@@ -405,7 +405,7 @@ describe("cached tool surface through Pi SessionManager", () => {
       await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
       await Promise.try(() => h.session.dispose());
     }
-    expect((await readStoredCache(h.cachePath)).servers.demo?.tools?.[1]?.description).toBe(
+    expect((await readStoredCache(h.cachePath)).servers["demo"]?.tools?.[1]?.description).toBe(
       "updated",
     );
   });
@@ -456,9 +456,9 @@ describe("cached tool surface through Pi SessionManager", () => {
       assert(proxy !== undefined);
       await proxy.execute("connect-for-cache-save", { action: "connect", server: "demo" });
       const stored = await readStoredCache(h.cachePath);
-      expect(stored.servers.demo?.tools?.map((tool) => tool.name)).toEqual(["reload_identity"]);
-      expect(stored.servers.protected).toEqual(stale);
-      expect(stored.servers.unknown).toEqual(unknown);
+      expect(stored.servers["demo"]?.tools?.map((tool) => tool.name)).toEqual(["reload_identity"]);
+      expect(stored.servers["protected"]).toEqual(stale);
+      expect(stored.servers["unknown"]).toEqual(unknown);
       expect(stored.servers["other-project-only"]).toEqual(otherProject);
       expect(stored.servers["recovery-future"]).toBeUndefined();
       expect(h.errors).toEqual([]);
@@ -477,7 +477,7 @@ describe("cached tool surface through Pi SessionManager", () => {
     const syncRename = vi.spyOn(fs, "renameSync");
     fsPromises.rename = (from, to) => {
       const cachePath = join(
-        process.env.PI_CODING_AGENT_DIR ?? "",
+        process.env["PI_CODING_AGENT_DIR"] ?? "",
         "fitch-mcp-adapter",
         "mcp-cache.json",
       );
@@ -502,11 +502,11 @@ describe("cached tool surface through Pi SessionManager", () => {
         .toEqual(["reload_identity", "noop", "echo"]);
       track = false;
       const stored = await readStoredCache(h.cachePath);
-      expect(stored.servers.second?.prompts?.map((prompt) => prompt.name)).toEqual([
+      expect(stored.servers["second"]?.prompts?.map((prompt) => prompt.name)).toEqual([
         "brief",
         "haiku",
       ]);
-      expect(stored.servers.third?.resources).toMatchObject([
+      expect(stored.servers["third"]?.resources).toMatchObject([
         { name: "large", uri: "test://large" },
       ]);
       expect(h.errors).toEqual([]);
@@ -546,7 +546,7 @@ describe("cached tool surface through Pi SessionManager", () => {
       assert(proxy !== undefined);
       for (const name of names) {
         const result = await proxy.execute(`connect-${name}`, { action: "connect", server: name });
-        expect(z.record(z.string(), z.unknown()).parse(result.details).error).toBeUndefined();
+        expect(z.record(z.string(), z.unknown()).parse(result.details)["error"]).toBeUndefined();
       }
 
       const cache = await readStoredCache(h.cachePath);
@@ -555,11 +555,11 @@ describe("cached tool surface through Pi SessionManager", () => {
         assert(entry !== undefined);
         entry.tools = [{ name: "stale" }];
       }
-      assert(cache.servers.second !== undefined);
-      assert(cache.servers.third !== undefined);
-      cache.servers.second.prompts = [{ name: "stale" }];
-      cache.servers.third.resources = [{ name: "stale", uri: "test://stale" }];
-      cache.servers.external = { futureFormat: true };
+      assert(cache.servers["second"] !== undefined);
+      assert(cache.servers["third"] !== undefined);
+      cache.servers["second"].prompts = [{ name: "stale" }];
+      cache.servers["third"].resources = [{ name: "stale", uri: "test://stale" }];
+      cache.servers["external"] = { futureFormat: true };
       await writeFile(`${h.cachePath}.replacement`, JSON.stringify(cache));
       await rename(`${h.cachePath}.replacement`, h.cachePath);
 
@@ -584,14 +584,14 @@ describe("cached tool surface through Pi SessionManager", () => {
       for (const [name, expectedTool] of Object.entries(expectedTools)) {
         expect(stored.servers[name]?.tools?.map((tool) => tool.name)).toEqual([expectedTool]);
       }
-      expect(stored.servers.second?.prompts?.map((prompt) => prompt.name)).toEqual([
+      expect(stored.servers["second"]?.prompts?.map((prompt) => prompt.name)).toEqual([
         "brief",
         "haiku",
       ]);
-      expect(stored.servers.third?.resources).toMatchObject([
+      expect(stored.servers["third"]?.resources).toMatchObject([
         { name: "large", uri: "test://large" },
       ]);
-      expect(stored.servers.external).toEqual({ futureFormat: true });
+      expect(stored.servers["external"]).toEqual({ futureFormat: true });
       expect(h.errors).toEqual([]);
       expect(replacements).toBe(1);
     } finally {
@@ -701,13 +701,16 @@ describe("MCP tool cards through Pi's HTML export and terminal card", () => {
       const cards = await exportedCards(await h.session.exportToHtml(join(h.root, "export.html")));
 
       // An exported call has no expanded form, so it must hold every argument.
-      expect(htmlRows(cards.typed?.callHtml)).toEqual(["mcp__demo__pinned", ...cardArgumentRows]);
-      expect(htmlRows(cards.gateway?.callHtml)).toEqual([
+      expect(htmlRows(cards["typed"]?.callHtml)).toEqual([
+        "mcp__demo__pinned",
+        ...cardArgumentRows,
+      ]);
+      expect(htmlRows(cards["gateway"]?.callHtml)).toEqual([
         "mcp call pinned @ demo",
         ...cardArgumentRows,
       ]);
-      expect(htmlRows(cards.typed?.resultHtmlCollapsed).at(-1)).toContain("to expand");
-      expect(htmlRows(cards.typed?.resultHtmlExpanded).at(-1)).toBe("result line 8");
+      expect(htmlRows(cards["typed"]?.resultHtmlCollapsed).at(-1)).toContain("to expand");
+      expect(htmlRows(cards["typed"]?.resultHtmlExpanded).at(-1)).toBe("result line 8");
       expect(h.errors).toEqual([]);
     } finally {
       await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
@@ -809,7 +812,7 @@ describe("live catalog through Pi and MCP stdio", () => {
       ).toContain("resource 1");
 
       expect(
-        (await h.run("mcp", { action: "connect", server: "demo" })).details.error,
+        (await h.run("mcp", { action: "connect", server: "demo" })).details["error"],
       ).toBeUndefined();
       expect(matchedTools(await search("quartz"))).toEqual(["mcp__demo__probe"]);
       expect(resourceUris(await resources())).toEqual(["fixture://new"]);
@@ -827,7 +830,9 @@ describe("live catalog through Pi and MCP stdio", () => {
       expect(matchedTools(await search("indigo"))).toEqual([]);
       expect(matchedTools(await search("advance"))).toEqual([]);
       expect(resourceUris(await resources())).toEqual([]);
-      expect((await h.run("probe", { value: "denied" })).details.error).toBe("approval_required");
+      expect((await h.run("probe", { value: "denied" })).details["error"]).toBe(
+        "approval_required",
+      );
       expect(await readFile(h.callsPath, "utf8")).toBe(callsBeforeDenial);
     } finally {
       await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });

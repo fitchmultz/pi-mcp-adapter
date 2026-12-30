@@ -155,8 +155,8 @@ it.skipIf(process.platform === "win32")(
       );
       const parsed = asObjectRecord(JSON.parse(readFileSync(resultFile, "utf8")));
       assert(parsed !== undefined);
-      const elapsedMs = parsed.elapsedMs;
-      const closeFired = parsed.closeFired;
+      const elapsedMs = parsed["elapsedMs"];
+      const closeFired = parsed["closeFired"];
       assert.equal(typeof elapsedMs, "number");
       assert.equal(closeFired, false);
       expect(elapsedMs).toBeGreaterThanOrEqual(0);

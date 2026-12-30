@@ -20,7 +20,7 @@ server.server.setRequestHandler("tools/call", async () => ({
 }));
 
 server.server.setRequestHandler("prompts/list", async () => {
-  if (process.env.MCP_TEST_PROMPTS_LIST_FAILURE === "1") {
+  if (process.env["MCP_TEST_PROMPTS_LIST_FAILURE"] === "1") {
     throw new Error("Prompt discovery unavailable");
   }
   return {
@@ -45,19 +45,19 @@ server.server.setRequestHandler("prompts/list", async () => {
 server.server.setRequestHandler("prompts/get", async (request) => {
   const { name, arguments: args = {} } = request.params;
   if (name === "brief") {
-    const topic = typeof args.topic === "string" ? args.topic : "(missing)";
+    const topic = typeof args["topic"] === "string" ? args["topic"] : "(missing)";
     if (topic === "server-error") {
       throw new Error("Prompt backend unavailable");
     }
-    const holdMarker = process.env.MCP_TEST_PROMPTS_HOLD_MARKER;
-    const holdRelease = process.env.MCP_TEST_PROMPTS_HOLD_RELEASE;
+    const holdMarker = process.env["MCP_TEST_PROMPTS_HOLD_MARKER"];
+    const holdRelease = process.env["MCP_TEST_PROMPTS_HOLD_RELEASE"];
     if (topic === "wait" && holdMarker !== undefined && holdRelease !== undefined) {
       writeFileSync(holdMarker, "started");
       while (!existsSync(holdRelease)) {
         await delay(10);
       }
     }
-    const date = typeof args.date === "string" ? args.date : "today";
+    const date = typeof args["date"] === "string" ? args["date"] : "today";
     return {
       description: "Daily brief",
       messages: [

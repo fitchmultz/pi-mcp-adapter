@@ -45,15 +45,15 @@ function handler(
 }
 
 async function withAuthStore(value: string, run: () => Promise<void>): Promise<void> {
-  const previousStore = process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
-  process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = value;
+  const previousStore = process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
+  process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = value;
   try {
     await run();
   } finally {
     if (previousStore === undefined) {
-      delete process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
+      delete process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
     } else {
-      process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = previousStore;
+      process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = previousStore;
     }
   }
 }
@@ -155,7 +155,7 @@ describe("McpServerManager StreamableHTTP transport", () => {
           },
         }),
       );
-      const definition = loadMcpConfig(configPath, directory).mcpServers.unauthenticated;
+      const definition = loadMcpConfig(configPath, directory).mcpServers["unauthenticated"];
       expect(definition).toBeDefined();
       if (definition === undefined) {
         throw new Error("configured server not loaded");

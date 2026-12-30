@@ -1,7 +1,7 @@
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 
-const bundlePath = process.env.MCP_TEST_BRIDGE_BUNDLE;
+const bundlePath = process.env["MCP_TEST_BRIDGE_BUNDLE"];
 if (bundlePath === undefined) {
   throw new Error("Missing bridge bundle path");
 }

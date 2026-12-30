@@ -37,8 +37,8 @@ export function validateUnknownServerProtocolConfig(definition: unknown): void {
 function validateIssuerOption(oauth: unknown): void {
   if (
     isConfigObject(oauth) &&
-    oauth.skipIssuerMetadataValidation !== undefined &&
-    typeof oauth.skipIssuerMetadataValidation !== "boolean"
+    oauth["skipIssuerMetadataValidation"] !== undefined &&
+    typeof oauth["skipIssuerMetadataValidation"] !== "boolean"
   ) {
     throw new Error("oauth.skipIssuerMetadataValidation must be a boolean");
   }

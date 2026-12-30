@@ -16,9 +16,9 @@ import type * as childProcess from "node:child_process";
 import { PassThrough } from "node:stream";
 
 describe("npx-resolver", () => {
-  const originalHome = process.env.HOME;
-  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const originalNpmCache = process.env.NPM_CONFIG_CACHE;
+  const originalHome = process.env["HOME"];
+  const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
+  const originalNpmCache = process.env["NPM_CONFIG_CACHE"];
 
   beforeEach(() => {
     vi.resetModules();
@@ -31,16 +31,16 @@ describe("npx-resolver", () => {
     vi.doUnmock("node:fs");
     vi.doUnmock("node:child_process");
     vi.unstubAllEnvs();
-    process.env.HOME = originalHome;
+    process.env["HOME"] = originalHome;
     if (originalAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
     }
     if (originalNpmCache === undefined) {
-      delete process.env.NPM_CONFIG_CACHE;
+      delete process.env["NPM_CONFIG_CACHE"];
     } else {
-      process.env.NPM_CONFIG_CACHE = originalNpmCache;
+      process.env["NPM_CONFIG_CACHE"] = originalNpmCache;
     }
   });
 
@@ -49,9 +49,9 @@ describe("npx-resolver", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
     const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    process.env.NPM_CONFIG_CACHE = npmCache;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    process.env["NPM_CONFIG_CACHE"] = npmCache;
 
     writeCachedPackage(npmCache, "demo-pkg");
 
@@ -70,9 +70,9 @@ describe("npx-resolver", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
     const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.NPM_CONFIG_CACHE;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    delete process.env["NPM_CONFIG_CACHE"];
 
     const binPath = writeCachedPackage(npmCache, "demo-pkg");
     const spawn = vi.fn<() => ChildProcess>(() => fakeStdoutChild(`${npmCache}\n`));
@@ -103,8 +103,8 @@ describe("npx-resolver", () => {
     async ({ shebang, nodeArgs }) => {
       const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-windows-"));
       onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-      process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-      process.env.NPM_CONFIG_CACHE = root;
+      process.env["PI_CODING_AGENT_DIR"] = join(root, "agent");
+      process.env["NPM_CONFIG_CACHE"] = root;
 
       const entry = writeCachedPackage(root, "demo-pkg");
       writeFileSync(entry, "#!/usr/bin/env -S node --require ./register.cjs\nconsole.log('ok')\n");
@@ -141,8 +141,8 @@ describe("npx-resolver", () => {
     async (kind) => {
       const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-windows-"));
       onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-      process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-      process.env.NPM_CONFIG_CACHE = root;
+      process.env["PI_CODING_AGENT_DIR"] = join(root, "agent");
+      process.env["NPM_CONFIG_CACHE"] = root;
       const cli = writeCachedPackage(root, "demo-pkg");
       const packageDir = dirname(dirname(cli));
       const bin = kind === "native" ? "bin/demo.EXE" : "bin/demo";
@@ -185,9 +185,9 @@ describe("npx-resolver", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
     const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.NPM_CONFIG_CACHE;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    delete process.env["NPM_CONFIG_CACHE"];
 
     const spawn = vi.fn<(cmd: string, args: string[]) => ChildProcess>((_cmd, args) => {
       if (args[0] === "config") {
@@ -222,8 +222,8 @@ describe("npx-resolver", () => {
   it("delegates a Windows command shim whose ownership cannot be proved", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-windows-shim-"));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-    process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-    process.env.NPM_CONFIG_CACHE = root;
+    process.env["PI_CODING_AGENT_DIR"] = join(root, "agent");
+    process.env["NPM_CONFIG_CACHE"] = root;
     const cli = writeCachedPackage(root, "demo-pkg");
     const shimDir = join(dirname(dirname(dirname(cli))), ".bin");
     mkdirSync(shimDir);
@@ -299,8 +299,8 @@ describe("npx-resolver", () => {
     async (command, args) => {
       const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-multi-"));
       onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-      process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-      process.env.NPM_CONFIG_CACHE = root;
+      process.env["PI_CODING_AGENT_DIR"] = join(root, "agent");
+      process.env["NPM_CONFIG_CACHE"] = root;
       writeCachedPackage(root, "typescript");
 
       const spawn = vi.fn<() => void>();
@@ -319,8 +319,8 @@ describe("npx-resolver", () => {
   ])("delegates unmatched explicit binaries unchanged: %s %j", async (command, args) => {
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-bin-"));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-    process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-    process.env.NPM_CONFIG_CACHE = root;
+    process.env["PI_CODING_AGENT_DIR"] = join(root, "agent");
+    process.env["NPM_CONFIG_CACHE"] = root;
     const cli = writeCachedPackage(root, "typescript");
     const manifest = join(dirname(dirname(cli)), "package.json");
     const writeBinMap = (bin: Record<string, string>) => {
@@ -350,8 +350,8 @@ describe("npx-resolver", () => {
   it("matches libnpmexec bin rules and leaves ambiguous multi-bin packages to npx", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-multibin-"));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-    process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-    process.env.NPM_CONFIG_CACHE = root;
+    process.env["PI_CODING_AGENT_DIR"] = join(root, "agent");
+    process.env["NPM_CONFIG_CACHE"] = root;
 
     const cliA = writeCachedPackage(root, "@scope/tool");
     const packageDir = dirname(dirname(cliA));
@@ -416,8 +416,8 @@ describe("npx-resolver", () => {
       const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-io-"));
       onTestFinished(() => rmSync(root, { recursive: true, force: true }));
       const npmCache = realpathSync(root);
-      process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-      process.env.NPM_CONFIG_CACHE = npmCache;
+      process.env["PI_CODING_AGENT_DIR"] = join(root, "agent");
+      process.env["NPM_CONFIG_CACHE"] = npmCache;
       vi.doMock(import("node:fs"), async (original) => {
         const fs = await original();
         return {
@@ -442,13 +442,13 @@ describe("npx-resolver", () => {
   it("launches from npm's cache when the adapter cache parent is a regular file", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-file-"));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-    process.env.PI_CODING_AGENT_DIR = join(root, "not-a-directory");
-    process.env.NPM_CONFIG_CACHE = root;
-    writeFileSync(process.env.PI_CODING_AGENT_DIR, "leave intact");
+    process.env["PI_CODING_AGENT_DIR"] = join(root, "not-a-directory");
+    process.env["NPM_CONFIG_CACHE"] = root;
+    writeFileSync(process.env["PI_CODING_AGENT_DIR"], "leave intact");
     const binPath = writeCachedPackage(root, "demo-pkg");
     const { resolveNpxBinary } = await import("../npx-resolver.ts");
     await expect(resolveNpxBinary("npx", ["-y", "demo-pkg"])).resolves.toMatchObject({ binPath });
-    expect(readFileSync(process.env.PI_CODING_AGENT_DIR, "utf8")).toBe("leave intact");
+    expect(readFileSync(process.env["PI_CODING_AGENT_DIR"], "utf8")).toBe("leave intact");
   });
 
   it("preserves npx separators for wrapper package arguments", async () => {
@@ -456,9 +456,9 @@ describe("npx-resolver", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
     const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    process.env.NPM_CONFIG_CACHE = npmCache;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    process.env["NPM_CONFIG_CACHE"] = npmCache;
 
     writeCachedPackage(npmCache, "dotenv-cli");
 
@@ -480,9 +480,9 @@ describe("npx-resolver", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
     const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    process.env.NPM_CONFIG_CACHE = npmCache;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    process.env["NPM_CONFIG_CACHE"] = npmCache;
 
     writeCachedPackage(npmCache, "dotenv-cli");
 
@@ -502,9 +502,9 @@ describe("npx-resolver", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
     const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    process.env.NPM_CONFIG_CACHE = npmCache;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    process.env["NPM_CONFIG_CACHE"] = npmCache;
 
     const correctBin = writeCachedPackage(npmCache, "@scope/pkg", "2.0.0", "correct");
     writeCachedPackage(npmCache, "@scope/pkg", "1.0.0", "old");
@@ -522,9 +522,9 @@ describe("npx-resolver", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
     const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    process.env.NPM_CONFIG_CACHE = npmCache;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    process.env["NPM_CONFIG_CACHE"] = npmCache;
 
     const correctBin = writeCachedPackage(npmCache, "plainpkg", "2.0.0", "correct");
     writeCachedPackage(npmCache, "plainpkg", "1.0.0", "old");
@@ -544,9 +544,9 @@ describe("npx-resolver", () => {
       const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
       const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-      process.env.HOME = home;
-      process.env.PI_CODING_AGENT_DIR = agentDir;
-      process.env.NPM_CONFIG_CACHE = npmCache;
+      process.env["HOME"] = home;
+      process.env["PI_CODING_AGENT_DIR"] = agentDir;
+      process.env["NPM_CONFIG_CACHE"] = npmCache;
 
       const correctBin = writeCachedPackage(npmCache, "plainpkg", "2.0.0", "correct");
       writeCachedPackage(npmCache, "plainpkg", "1.0.0", "old");
@@ -571,8 +571,8 @@ describe("npx-resolver", () => {
       const root = mkdtempSync(join(tmpdir(), "pi-mcp-npx-range-"));
       const agentDir = join(root, "agent");
       const npmCache = join(root, "npm");
-      process.env.PI_CODING_AGENT_DIR = agentDir;
-      process.env.NPM_CONFIG_CACHE = npmCache;
+      process.env["PI_CODING_AGENT_DIR"] = agentDir;
+      process.env["NPM_CONFIG_CACHE"] = npmCache;
 
       try {
         const wrongBin = writeCachedPackage(npmCache, packageName, "1.0.0");
@@ -613,9 +613,9 @@ describe("npx-resolver", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
     const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    process.env.NPM_CONFIG_CACHE = npmCache;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    process.env["NPM_CONFIG_CACHE"] = npmCache;
 
     const correctBin = writeCachedPackage(npmCache, "plainpkg", "2.0.0", "correct");
     const wrongBin = writeCachedPackage(npmCache, "plainpkg", "1.0.0", "old");
@@ -664,9 +664,9 @@ describe("npx-resolver", () => {
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
     const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.NPM_CONFIG_CACHE;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    delete process.env["NPM_CONFIG_CACHE"];
 
     const binA = writeCachedPackage(npmCache, "pkg-alpha", "1.0.0", "alpha");
     const binB = writeCachedPackage(npmCache, "pkg-beta", "1.0.0", "beta");
@@ -712,9 +712,9 @@ describe("npx-resolver", () => {
         rmSync(dir, { recursive: true, force: true });
       }
     });
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.NPM_CONFIG_CACHE;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    delete process.env["NPM_CONFIG_CACHE"];
 
     writeCachedPackage(npmCache, "pkg-alpha", "1.0.0", "alpha");
     const binB = writeCachedPackage(npmCache, "pkg-beta", "1.0.0", "beta");
@@ -772,9 +772,9 @@ describe("npx-resolver", () => {
           rmSync(dir, { recursive: true, force: true });
         }
       });
-      process.env.HOME = home;
-      process.env.PI_CODING_AGENT_DIR = agentDir;
-      delete process.env.NPM_CONFIG_CACHE;
+      process.env["HOME"] = home;
+      process.env["PI_CODING_AGENT_DIR"] = agentDir;
+      delete process.env["NPM_CONFIG_CACHE"];
 
       let exited: Promise<void> | undefined;
       let closed: Promise<void> | undefined;
@@ -838,9 +838,9 @@ describe("npx-resolver", () => {
       const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
       const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-      process.env.HOME = home;
-      process.env.PI_CODING_AGENT_DIR = agentDir;
-      process.env.NPM_CONFIG_CACHE = npmCache;
+      process.env["HOME"] = home;
+      process.env["PI_CODING_AGENT_DIR"] = agentDir;
+      process.env["NPM_CONFIG_CACHE"] = npmCache;
 
       const binPath = writeCachedPackage(npmCache, "abs-pkg");
       const { resolveNpxBinary } = await import("../npx-resolver.ts");
@@ -857,9 +857,9 @@ describe("npx-resolver", () => {
       const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
       const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-      process.env.HOME = home;
-      process.env.PI_CODING_AGENT_DIR = agentDir;
-      process.env.NPM_CONFIG_CACHE = npmCache;
+      process.env["HOME"] = home;
+      process.env["PI_CODING_AGENT_DIR"] = agentDir;
+      process.env["NPM_CONFIG_CACHE"] = npmCache;
 
       writeCachedPackage(npmCache, "demo-pkg");
       const spawn = vi.fn<() => void>();
@@ -880,9 +880,9 @@ describe("npx-resolver", () => {
       const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
       const npmCache = mkdtempSync(join(tmpdir(), "pi-mcp-npx-cache-"));
 
-      process.env.HOME = home;
-      process.env.PI_CODING_AGENT_DIR = agentDir;
-      process.env.NPM_CONFIG_CACHE = npmCache;
+      process.env["HOME"] = home;
+      process.env["PI_CODING_AGENT_DIR"] = agentDir;
+      process.env["NPM_CONFIG_CACHE"] = npmCache;
 
       const proc = new ChildProcess();
       const signals: Array<NodeJS.Signals | number | undefined> = [];

@@ -50,26 +50,26 @@ function writeJson(path: string, value: unknown): void {
 }
 
 describe("cli init helper", () => {
-  const originalHome = process.env.HOME;
-  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const originalHome = process.env["HOME"];
+  const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
   const originalCwd = process.cwd();
 
   beforeEach(() => {
     // Cases that exercise an explicit agentDir set it after choosing their HOME.
-    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env["PI_CODING_AGENT_DIR"];
     vi.resetModules();
   });
 
   afterEach(() => {
     if (originalHome === undefined) {
-      delete process.env.HOME;
+      delete process.env["HOME"];
     } else {
-      process.env.HOME = originalHome;
+      process.env["HOME"] = originalHome;
     }
     if (originalAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
     }
     process.chdir(originalCwd);
     cleanupTempDirs();
@@ -78,7 +78,7 @@ describe("cli init helper", () => {
   it("adds detected host imports to the Pi config", async () => {
     const home = makeTemp("pi-mcp-cli-home-");
     const project = makeTemp("pi-mcp-cli-project-");
-    process.env.HOME = home;
+    process.env["HOME"] = home;
     process.chdir(project);
 
     writeJson(join(home, ".claude", "mcp.json"), {
@@ -111,7 +111,7 @@ describe("cli init helper", () => {
   it("detects TOML-only Codex config during dry-run", async () => {
     const home = makeTemp("pi-mcp-cli-codex-home-");
     const project = makeTemp("pi-mcp-cli-codex-project-");
-    process.env.HOME = home;
+    process.env["HOME"] = home;
     process.chdir(project);
 
     const codexConfigPath = join(home, ".codex", "config.toml");
@@ -141,7 +141,7 @@ describe("cli init helper", () => {
   it("re-reads the config at commit rather than overwriting changes made during discovery", async () => {
     const home = makeTemp("pi-mcp-cli-fresh-home-");
     const project = makeTemp("pi-mcp-cli-fresh-project-");
-    process.env.HOME = home;
+    process.env["HOME"] = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
     const configPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
@@ -175,7 +175,7 @@ describe("cli init helper", () => {
     "reports discovery enabled only if this commit enables it (concurrently on: %s)",
     async (concurrentlyOn) => {
       const home = makeTemp("pi-mcp-cli-discovery-race-");
-      process.env.HOME = home;
+      process.env["HOME"] = home;
       process.chdir(home);
       writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
       const configPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
@@ -210,7 +210,7 @@ describe("cli init helper", () => {
   it("loads existing Pi config as JSONC and lists .agents standard paths", async () => {
     const home = makeTemp("pi-mcp-cli-jsonc-home-");
     const project = makeTemp("pi-mcp-cli-jsonc-project-");
-    process.env.HOME = home;
+    process.env["HOME"] = home;
     process.chdir(project);
 
     mkdirSync(join(home, ".pi", "agent", "fitch-mcp-adapter"), { recursive: true });
@@ -248,7 +248,7 @@ describe("cli init helper", () => {
   it("explicitly enables host fallback discovery without changing external files", async () => {
     const home = makeTemp("pi-mcp-cli-discovery-home-");
     const project = makeTemp("pi-mcp-cli-discovery-project-");
-    process.env.HOME = home;
+    process.env["HOME"] = home;
     process.chdir(project);
 
     const hostPath = join(home, ".cursor", "mcp.json");
@@ -370,7 +370,7 @@ describe("cli init helper", () => {
     async ({ document, expected }) => {
       const home = makeTemp("pi-mcp-cli-order-home-");
       const project = makeTemp("pi-mcp-cli-order-project-");
-      process.env.HOME = home;
+      process.env["HOME"] = home;
       process.chdir(project);
       writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
       const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
@@ -441,7 +441,7 @@ describe("cli init helper", () => {
     async ({ document, argv, message, cannotRead }) => {
       const home = makeTemp("pi-mcp-cli-malformed-home-");
       const project = makeTemp("pi-mcp-cli-malformed-project-");
-      process.env.HOME = home;
+      process.env["HOME"] = home;
       process.chdir(project);
       writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
       const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
@@ -471,7 +471,7 @@ describe("cli init helper", () => {
   it("refuses to replace a non-array imports value when adding host imports", async () => {
     const home = makeTemp("pi-mcp-cli-imports-home-");
     const project = makeTemp("pi-mcp-cli-imports-project-");
-    process.env.HOME = home;
+    process.env["HOME"] = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
     const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
@@ -499,7 +499,7 @@ describe("cli init helper", () => {
     async (argument) => {
       const home = makeTemp("pi-mcp-cli-typo-home-");
       const project = makeTemp("pi-mcp-cli-typo-project-");
-      process.env.HOME = home;
+      process.env["HOME"] = home;
       process.chdir(project);
       writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
       const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
@@ -523,7 +523,7 @@ describe("cli init helper", () => {
   it("retains supported and unsupported existing imports entries when appending", async () => {
     const home = makeTemp("pi-mcp-cli-imports-home-");
     const project = makeTemp("pi-mcp-cli-imports-project-");
-    process.env.HOME = home;
+    process.env["HOME"] = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
     const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
@@ -548,7 +548,7 @@ describe("cli init helper", () => {
   it("preserves JSONC comments and trailing commas when updating existing Pi config", async () => {
     const home = makeTemp("pi-mcp-cli-jsonc-edit-home-");
     const project = makeTemp("pi-mcp-cli-jsonc-edit-project-");
-    process.env.HOME = home;
+    process.env["HOME"] = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
     const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
@@ -594,7 +594,7 @@ describe("cli init helper", () => {
   it("leaves an already current JSONC Pi config byte-for-byte untouched", async () => {
     const home = makeTemp("pi-mcp-cli-noop-home-");
     const project = makeTemp("pi-mcp-cli-noop-project-");
-    process.env.HOME = home;
+    process.env["HOME"] = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
     const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
@@ -626,7 +626,7 @@ describe("cli init helper", () => {
     const home = makeTemp("pi-mcp-cli-symlink-home-");
     const project = makeTemp("pi-mcp-cli-symlink-project-");
     const targetDir = makeTemp("pi-mcp-cli-symlink-target-");
-    process.env.HOME = home;
+    process.env["HOME"] = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
     const piConfigPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
@@ -661,8 +661,8 @@ describe("cli init helper", () => {
     const home = makeTemp("pi-mcp-cli-home-");
     const agentDir = makeTemp("pi-mcp-cli-agent-");
     const project = makeTemp("pi-mcp-cli-project-");
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
     process.chdir(project);
 
     writeJson(join(home, ".claude", "mcp.json"), {
@@ -699,16 +699,16 @@ describe("cli init helper", () => {
       const root = makeTemp("pi-mcp-cli-live-paths-");
       const oldHome = join(root, "old-home");
       const oldAgentDir = join(oldHome, "old-agent");
-      process.env.HOME = oldHome;
-      process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+      process.env["HOME"] = oldHome;
+      process.env["PI_CODING_AGENT_DIR"] = oldAgentDir;
       const main = await loadMain();
 
       const home = join(root, "new-home");
-      process.env.HOME = home;
+      process.env["HOME"] = home;
       if (configuredAgentDir === undefined) {
-        delete process.env.PI_CODING_AGENT_DIR;
+        delete process.env["PI_CODING_AGENT_DIR"];
       } else {
-        process.env.PI_CODING_AGENT_DIR = configuredAgentDir;
+        process.env["PI_CODING_AGENT_DIR"] = configuredAgentDir;
       }
       const agentDir = join(home, configuredAgentDir === undefined ? ".pi/agent" : "custom-agent");
       const piConfigPath = join(agentDir, "fitch-mcp-adapter", "mcp.json");

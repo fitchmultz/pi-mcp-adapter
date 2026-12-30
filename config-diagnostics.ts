@@ -350,8 +350,8 @@ function diagnoseServerFailure(
       continue;
     }
     reported = true;
-    if (field === "oauth" && isConfigObject(entry.oauth)) {
-      diagnoseNestedOAuthFailure(entry.oauth, filePath, serverName, errors);
+    if (field === "oauth" && isConfigObject(entry["oauth"])) {
+      diagnoseNestedOAuthFailure(entry["oauth"], filePath, serverName, errors);
       continue;
     }
     pushNumericOrFieldError(errors, { filePath, scope: "server", field, serverName }, entry[field]);
@@ -423,7 +423,7 @@ function validateSettingEntry(input: {
       errors,
     });
     if (section !== undefined) {
-      validated.outputGuard = section;
+      validated["outputGuard"] = section;
     }
     return;
   }
@@ -437,7 +437,7 @@ function validateSettingEntry(input: {
       errors,
     });
     if (section !== undefined) {
-      validated.trace = section;
+      validated["trace"] = section;
     }
     return;
   }
@@ -461,7 +461,7 @@ function validateSettingsObject(
     return undefined;
   }
   const normalized =
-    isConfigObject(rawSettings) && rawSettings.hostConfigDiscovery === "prompt"
+    isConfigObject(rawSettings) && rawSettings["hostConfigDiscovery"] === "prompt"
       ? { ...rawSettings, hostConfigDiscovery: "off" }
       : rawSettings;
   if (!isConfigObject(normalized)) {
@@ -551,11 +551,11 @@ function diagnoseOAuthSemantics(
     report(error);
   }
   if (
-    typeof entry.oauth.clientMetadataUrl === "string" &&
-    !hasDynamicConfigValue(entry.oauth.clientMetadataUrl)
+    typeof entry.oauth["clientMetadataUrl"] === "string" &&
+    !hasDynamicConfigValue(entry.oauth["clientMetadataUrl"])
   ) {
     try {
-      validateOAuthClientMetadataUrl(entry.oauth.clientMetadataUrl);
+      validateOAuthClientMetadataUrl(entry.oauth["clientMetadataUrl"]);
     } catch (error) {
       report(error);
     }
@@ -576,9 +576,9 @@ function collectOAuthUnknownKeys(
     errors,
     serverName,
   });
-  if (isConfigObject(oauth.privateKeyJwt)) {
+  if (isConfigObject(oauth["privateKeyJwt"])) {
     collectUnknownKeys({
-      raw: oauth.privateKeyJwt,
+      raw: oauth["privateKeyJwt"],
       allowed: PRIVATE_KEY_JWT_KEY_SET,
       scope: "oauth",
       filePath,
@@ -588,9 +588,9 @@ function collectOAuthUnknownKeys(
       targetLabel: `server "${serverName}" oauth.privateKeyJwt`,
     });
   }
-  if (isConfigObject(oauth.crossAppAccess)) {
+  if (isConfigObject(oauth["crossAppAccess"])) {
     collectUnknownKeys({
-      raw: oauth.crossAppAccess,
+      raw: oauth["crossAppAccess"],
       allowed: CROSS_APP_ACCESS_KEY_SET,
       scope: "oauth",
       filePath,
@@ -644,8 +644,8 @@ export function validateServerEntryWithDiagnostics(input: {
     errors,
     serverName: name,
   });
-  if (isConfigObject(entry.oauth)) {
-    collectOAuthUnknownKeys(entry.oauth, name, filePath, errors);
+  if (isConfigObject(entry["oauth"])) {
+    collectOAuthUnknownKeys(entry["oauth"], name, filePath, errors);
   }
   return entry;
 }
@@ -717,9 +717,9 @@ export function validateConfigWithDiagnostics(
     return { config: { mcpServers: {}, configErrors: errors }, errors };
   }
   collectUnknownKeys({ raw, allowed: TOP_LEVEL_KEYS, scope: "top", filePath, errors });
-  const mcpServers = extractValidatedServers(raw.mcpServers, filePath, errors);
-  const imports = validateImportsField(raw.imports, filePath, errors);
-  const settings = validateSettingsObject(raw.settings, filePath, errors);
+  const mcpServers = extractValidatedServers(raw["mcpServers"], filePath, errors);
+  const imports = validateImportsField(raw["imports"], filePath, errors);
+  const settings = validateSettingsObject(raw["settings"], filePath, errors);
   return {
     config: {
       mcpServers,

@@ -35,10 +35,10 @@ for (const [name, actual] of Object.entries(expectations)) {
 }
 
 if (
-  process.env.PI_COMPAT_EXPECTED_VERSION !== undefined &&
-  process.env.PI_COMPAT_EXPECTED_VERSION !== ""
+  process.env["PI_COMPAT_EXPECTED_VERSION"] !== undefined &&
+  process.env["PI_COMPAT_EXPECTED_VERSION"] !== ""
 ) {
-  assert.equal(manifest.version, process.env.PI_COMPAT_EXPECTED_VERSION);
+  assert.equal(manifest.version, process.env["PI_COMPAT_EXPECTED_VERSION"]);
 }
 assert.equal(
   realpathSync(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))),
@@ -48,7 +48,7 @@ assert.equal(
 const hash = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 console.log(
   JSON.stringify({
-    host: process.env.PI_COMPAT_HOST ?? "local",
+    host: process.env["PI_COMPAT_HOST"] ?? "local",
     version: manifest.version,
     node: process.version,
     hostRoot,

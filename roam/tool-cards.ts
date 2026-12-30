@@ -89,8 +89,8 @@ function completedWithoutBrowser(call: ToolCall): boolean {
   }
   const record: Record<string, unknown> = { ...details };
   return (
-    record.mode === "auth-start" &&
-    (record.authorizationUrl === "" || record.authenticated === true)
+    record["mode"] === "auth-start" &&
+    (record["authorizationUrl"] === "" || record["authenticated"] === true)
   );
 }
 
@@ -190,17 +190,17 @@ function description(call: ToolCall): MessageData | string | undefined {
   const details = call.details;
   if (typeof details === "object" && details !== null && !Array.isArray(details)) {
     if (
-      details.mode === "status" &&
-      typeof details.connectedCount === "number" &&
-      typeof details.totalTools === "number"
+      details["mode"] === "status" &&
+      typeof details["connectedCount"] === "number" &&
+      typeof details["totalTools"] === "number"
     ) {
-      return messages.message("summary", details.connectedCount, details.totalTools);
+      return messages.message("summary", details["connectedCount"], details["totalTools"]);
     }
-    if (details.mode === "search" && typeof details.count === "number") {
-      return messages.message("tools", details.count);
+    if (details["mode"] === "search" && typeof details["count"] === "number") {
+      return messages.message("tools", details["count"]);
     }
-    if (typeof details.toolCount === "number") {
-      return messages.message("tools", details.toolCount);
+    if (typeof details["toolCount"] === "number") {
+      return messages.message("tools", details["toolCount"]);
     }
   }
   const args = call.args.kind === "object" ? call.args.value : {};

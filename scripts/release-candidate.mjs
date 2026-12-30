@@ -70,40 +70,40 @@ const {
 } = await loadAutomation(automation);
 const release = readObject(readJson(join(artifact, "release.json")));
 assert.equal(
-  release.repository,
+  release["repository"],
   required(values, "repository"),
   "Candidate repository differs from the caller",
 );
-assert.equal(release.name, "@fitchmultz/pi-mcp-adapter");
+assert.equal(release["name"], "@fitchmultz/pi-mcp-adapter");
 assert.equal(
-  release.source,
+  release["source"],
   required(values, "source-ref"),
   "Candidate source differs from the plan",
 );
 assert.equal(
-  release.releaseSource,
+  release["releaseSource"],
   required(values, "release-source"),
   "Candidate queue source differs from the plan",
 );
 assert.equal(
   readText(run("git", ["rev-parse", "HEAD"], { cwd: source, quiet: true })).trim(),
-  release.source,
+  release["source"],
 );
 assert.equal(
   readText(run("git", ["status", "--porcelain"], { cwd: source, quiet: true })).trim(),
   "",
   "Qualification source must be clean",
 );
-assert.equal(readObject(readJson(join(source, "package.json"))).version, release.version);
-const hosts = readObject(release.hosts);
-const official = readObject(hosts.official);
-const fork = readObject(hosts.fork);
-assert.equal(official.version, required(values, "official-version"));
-assert.equal(readObject(fork.provenance).ref, required(values, "fork-ref"));
-const filename = readText(release.filename);
+assert.equal(readObject(readJson(join(source, "package.json")))["version"], release["version"]);
+const hosts = readObject(release["hosts"]);
+const official = readObject(hosts["official"]);
+const fork = readObject(hosts["fork"]);
+assert.equal(official["version"], required(values, "official-version"));
+assert.equal(readObject(fork["provenance"])["ref"], required(values, "fork-ref"));
+const filename = readText(release["filename"]);
 assert.equal(basename(filename), filename);
 const tarball = join(artifact, filename);
-assert.equal(sha256(tarball), release.sha256, "Candidate tarball differs from its receipt");
+assert.equal(sha256(tarball), release["sha256"], "Candidate tarball differs from its receipt");
 
 const env = readStringMap(isolatedEnvironment(join(output, "isolation")));
 const host = readIdentity(
@@ -126,23 +126,23 @@ for (const [key, actual] of Object.entries({
 })) {
   assert.equal(actual, expected[key], `${hostName} host ${key} differs from candidate preparation`);
 }
-assert.deepEqual(host.cohort, expected.cohort, `${hostName} host Pi cohort differs`);
-assert.deepEqual(host.companions, expected.companions, `${hostName} host companions differ`);
+assert.deepEqual(host.cohort, expected["cohort"], `${hostName} host Pi cohort differs`);
+assert.deepEqual(host.companions, expected["companions"], `${hostName} host companions differ`);
 const selected = readIdentity(selectDevelopmentHost(source, host.original, env));
 
 const consumer = join(output, "consumer");
 mkdirSync(consumer, { recursive: true });
 writeJson(join(consumer, "package.json"), {
   private: true,
-  dependencies: { [release.name]: `file:${tarball}` },
+  dependencies: { [release["name"]]: `file:${tarball}` },
 });
 run("npm", ["install", "--omit=dev", "--ignore-scripts", "--legacy-peer-deps"], {
   cwd: consumer,
   env,
 });
 verifyStandaloneRuntime(consumer, env);
-const installed = join(consumer, "node_modules", release.name);
-assert.equal(readObject(readJson(join(installed, "package.json"))).version, release.version);
+const installed = join(consumer, "node_modules", release["name"]);
+assert.equal(readObject(readJson(join(installed, "package.json")))["version"], release["version"]);
 const runtimeEnv = {
   ...env,
   PI_COMPAT_HOST: hostName,
@@ -174,7 +174,7 @@ run(process.execPath, ["scripts/compat-package-smoke.mjs", installed], {
   cwd: source,
   env: runtimeEnv,
 });
-assert.equal(sha256(tarball), release.sha256, "Candidate tarball changed during qualification");
+assert.equal(sha256(tarball), release["sha256"], "Candidate tarball changed during qualification");
 assert.equal(
   readIdentity(hostIdentity(host.directory, env)).runtimeGraphSha256,
   host.runtimeGraphSha256,
@@ -186,10 +186,10 @@ assert.equal(
   "Qualification modified source files",
 );
 writeJson(join(output, "report.json"), {
-  source: release.source,
-  releaseSource: release.releaseSource,
-  candidateSha256: release.sha256,
-  candidateVersion: release.version,
+  source: release["source"],
+  releaseSource: release["releaseSource"],
+  candidateSha256: release["sha256"],
+  candidateVersion: release["version"],
   host: hostName,
   hostVersion: host.version,
   indexSha256: host.indexSha256,

@@ -290,7 +290,7 @@ describe("MCP request timeouts and progress streaming (MCP-205)", () => {
       const elapsedMs = performance.now() - startedAt;
       // Cross the 350ms requestTimeoutMs boundary (~600ms total across 4 progress ticks).
       expect(elapsedMs).toBeGreaterThanOrEqual(500);
-      expect(output.details.error, String(output.details.message)).toBeUndefined();
+      expect(output.details["error"], String(output.details["message"])).toBeUndefined();
       const first = output.content[0];
       assert(first?.type === "text");
       expect(first.text).toBe("finished after progress");
@@ -369,7 +369,7 @@ describe("MCP request timeouts and progress streaming (MCP-205)", () => {
     });
 
     expect(performance.now() - startedAt).toBeGreaterThanOrEqual(400);
-    expect(output.details.error, String(output.details.message)).toBeUndefined();
+    expect(output.details["error"], String(output.details["message"])).toBeUndefined();
     const first = output.content[0];
     assert(first?.type === "text");
     expect(first.text).toContain("complete report body");
@@ -520,7 +520,7 @@ describe("MCP request timeouts and progress streaming (MCP-205)", () => {
     });
 
     expect(performance.now() - startedAt).toBeGreaterThanOrEqual(340);
-    expect(output.details.error, String(output.details.message)).toBeUndefined();
+    expect(output.details["error"], String(output.details["message"])).toBeUndefined();
     const first = output.content[0];
     assert(first?.type === "text");
     expect(first.text).toBe("authenticated ok");
@@ -621,7 +621,7 @@ describe("MCP request timeouts and progress streaming (MCP-205)", () => {
     });
 
     expect(performance.now() - startedAt).toBeGreaterThanOrEqual(340);
-    expect(output.details.error, String(output.details.message)).toBeUndefined();
+    expect(output.details["error"], String(output.details["message"])).toBeUndefined();
     const first = output.content[0];
     assert(first?.type === "text");
     expect(first.text).toBe("elicitation accepted");
@@ -730,7 +730,7 @@ describe("MCP request timeouts and progress streaming (MCP-205)", () => {
     });
 
     expect(output.isError).toBe(true);
-    expect(output.details.error).toBe("call_failed");
+    expect(output.details["error"]).toBe("call_failed");
     const first = output.content[0];
     assert(first?.type === "text");
     expect(first.text).toContain('"report://slow"');
@@ -828,7 +828,7 @@ describe("MCP request timeouts and progress streaming (MCP-205)", () => {
       onUpdate,
       ctx,
     ]);
-    expect(readRes.details.error, String(readRes.details.message)).toBeUndefined();
+    expect(readRes.details["error"], String(readRes.details["message"])).toBeUndefined();
 
     expect(updateTexts(updates)).toEqual([
       "Connecting to gw…",
@@ -876,7 +876,7 @@ describe("MCP request timeouts and progress streaming (MCP-205)", () => {
     });
 
     expect(performance.now() - startedAt).toBeGreaterThanOrEqual(260);
-    expect(output.details.error, String(output.details.message)).toBeUndefined();
+    expect(output.details["error"], String(output.details["message"])).toBeUndefined();
     const first = output.content[0];
     assert(first?.type === "text");
     expect(first.text).toBe("stdio progress ok");
@@ -961,7 +961,7 @@ describe("MCP request timeouts and progress streaming (MCP-205)", () => {
     });
 
     expect(attempts).toBe(2);
-    expect(output.details.error, String(output.details.message)).toBeUndefined();
+    expect(output.details["error"], String(output.details["message"])).toBeUndefined();
     const first = output.content[0];
     assert(first?.type === "text");
     expect(first.text).toBe("retried after progress");
@@ -1069,7 +1069,7 @@ describe("MCP request timeouts and progress streaming (MCP-205)", () => {
     });
 
     expect(calls).toBe(3);
-    expect(output.details.error, String(output.details.message)).toBeUndefined();
+    expect(output.details["error"], String(output.details["message"])).toBeUndefined();
     const first = output.content[0];
     assert(first?.type === "text");
     expect(first.text).toBe("replayed after elicitation");

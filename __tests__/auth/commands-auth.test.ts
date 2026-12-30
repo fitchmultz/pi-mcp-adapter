@@ -18,7 +18,7 @@ vi.mock(import("../../mcp-auth-flow.ts"), async (importOriginal) => ({
 }));
 
 let host: Awaited<ReturnType<typeof createPanelHost>>;
-const originalMcpAuthUrl = process.env.MCP_AUTH_URL;
+const originalMcpAuthUrl = process.env["MCP_AUTH_URL"];
 beforeAll(() => initTheme());
 beforeEach(async () => {
   host = await createPanelHost();
@@ -30,9 +30,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   if (originalMcpAuthUrl === undefined) {
-    delete process.env.MCP_AUTH_URL;
+    delete process.env["MCP_AUTH_URL"];
   } else {
-    process.env.MCP_AUTH_URL = originalMcpAuthUrl;
+    process.env["MCP_AUTH_URL"] = originalMcpAuthUrl;
   }
 });
 
@@ -125,7 +125,7 @@ describe("authenticateServer", () => {
   });
 
   it("fails OAuth authentication before requests when URL variables are missing", async () => {
-    delete process.env.MCP_AUTH_URL;
+    delete process.env["MCP_AUTH_URL"];
     const { ui } = host.context;
     const result = await authenticateServer({
       serverName: "sentry",

@@ -2,8 +2,8 @@ import { appendFile } from "node:fs/promises";
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 
-const eventsPath = process.env.MCP_STARTUP_FIXTURE_EVENTS;
-const name = process.env.MCP_STARTUP_FIXTURE_NAME;
+const eventsPath = process.env["MCP_STARTUP_FIXTURE_EVENTS"];
+const name = process.env["MCP_STARTUP_FIXTURE_NAME"];
 if (eventsPath === undefined || eventsPath === "" || name === undefined || name === "") {
   throw new Error("Missing lazy-startup fixture environment");
 }
@@ -25,7 +25,7 @@ server.server.setRequestHandler("tools/list", async () => ({
 server.server.setRequestHandler("resources/list", async () => ({ resources: [] }));
 server.server.setRequestHandler("prompts/list", async () => ({ prompts: [] }));
 server.server.setRequestHandler("tools/call", async (request) => {
-  const text = request.params.arguments?.text;
+  const text = request.params.arguments?.["text"];
   if (request.params.name !== "echo" || typeof text !== "string") {
     throw new Error("Invalid echo call");
   }

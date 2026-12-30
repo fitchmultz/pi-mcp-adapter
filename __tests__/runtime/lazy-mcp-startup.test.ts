@@ -125,7 +125,7 @@ describe.each(["index.ts", "dist/index.js"])("native Pi lazy startup: %s", (entr
       MCP_CHILD_ADAPTER_PATH: resolve(entry),
       MCP_STARTUP_FIXTURE_EVENTS: eventsPath,
     };
-    delete env.MCP_DIRECT_TOOLS;
+    delete env["MCP_DIRECT_TOOLS"];
     const { stdout, stderr } = await execFileAsync(
       process.execPath,
       [resolve("__tests__/runtime/fixtures/lazy-mcp-startup-child.ts")],

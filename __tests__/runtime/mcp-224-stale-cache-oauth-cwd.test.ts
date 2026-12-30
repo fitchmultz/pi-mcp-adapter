@@ -44,9 +44,9 @@ import { createTestExtensionContext } from "../test-extension-context.ts";
 import { createTestState } from "../test-state.ts";
 
 const originalEnv = {
-  HOME: process.env.HOME,
-  PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
-  MCP_DIRECT_TOOLS: process.env.MCP_DIRECT_TOOLS,
+  HOME: process.env["HOME"],
+  PI_CODING_AGENT_DIR: process.env["PI_CODING_AGENT_DIR"],
+  MCP_DIRECT_TOOLS: process.env["MCP_DIRECT_TOOLS"],
 };
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -540,9 +540,9 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     const agentDir = join(root, "agent");
     const adapterDir = join(agentDir, "fitch-mcp-adapter");
     await mkdir(adapterDir, { recursive: true });
-    process.env.HOME = root;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.MCP_DIRECT_TOOLS;
+    process.env["HOME"] = root;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    delete process.env["MCP_DIRECT_TOOLS"];
 
     const tarsServer = await startCountingMcpHttpServer("tars", [
       { name: "tars_query", description: "Query TARS knowledge" },
@@ -662,7 +662,7 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     const refreshedCache = storedCacheEnvelopeSchema.parse(
       JSON.parse(await readFile(cachePath, "utf8")),
     );
-    const refreshedTars = refreshedCache.servers.tars;
+    const refreshedTars = refreshedCache.servers["tars"];
     assert.ok(refreshedTars);
     expect(isServerCacheValid(refreshedTars, tarsDef)).toBe(true);
     expect(refreshedTars.tools.map((tool) => tool.name)).toEqual([
@@ -1025,9 +1025,9 @@ describe("MCP-224 stale cache discoverability, OAuth callback port 8787, and act
     await mkdir(launchDir, { recursive: true });
     await mkdir(projectA, { recursive: true });
     await mkdir(projectB, { recursive: true });
-    process.env.HOME = root;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.MCP_DIRECT_TOOLS;
+    process.env["HOME"] = root;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    delete process.env["MCP_DIRECT_TOOLS"];
     const sdkDir = join(root, "sdk-agent");
     await mkdir(sdkDir);
     const trust = new ProjectTrustStore(sdkDir);

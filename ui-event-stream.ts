@@ -29,7 +29,7 @@ interface ReplayPlan {
 
 function streamEnvelope(payload: unknown): ReturnType<typeof getVisualizationStreamEnvelope> {
   return getVisualizationStreamEnvelope(
-    isUiJsonObject(payload) ? payload.structuredContent : undefined,
+    isUiJsonObject(payload) ? payload["structuredContent"] : undefined,
   );
 }
 
@@ -376,7 +376,7 @@ export class UiEventStream {
   }
 
   private isTerminalSessionComplete(entry: UiEvent): boolean {
-    const payloadType = isUiJsonObject(entry.payload) ? entry.payload.type : undefined;
+    const payloadType = isUiJsonObject(entry.payload) ? entry.payload["type"] : undefined;
     return entry.name === "session-complete" || payloadType === "session-complete";
   }
 

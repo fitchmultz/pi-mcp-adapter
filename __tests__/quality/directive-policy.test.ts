@@ -1,5 +1,4 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import assert from "node:assert/strict";
 import {
   copyFileSync,
   mkdirSync,
@@ -210,15 +209,23 @@ describe("directive policy", () => {
   });
 });
 
-const managerFiles = [
-  "connection-factory.ts",
-  "connection-http.ts",
-  "connection-stdio.ts",
-  "connection-runtime.ts",
-  "connection-oauth-ownership.ts",
-  "tool-transport.ts",
-];
-const managerSites = loadExceptionSites().filter((entry) => managerFiles.includes(entry.file));
+const exceptionSites = loadExceptionSites();
+const managerSites = exceptionSites.filter((entry) => entry.id === "QX-024");
+const managerFiles = [...new Set(managerSites.map((entry) => entry.file))];
+
+it("records only the nine approved inline sites", () => {
+  expect(exceptionSites.map(({ id, file, scope }) => [id, file, scope.name])).toEqual([
+    ["QX-007", "__tests__/fixtures/oauth-cross-app-stdio.ts", "reportClientCapabilities"],
+    ["QX-007", "__tests__/runtime/fixtures/elicitation-server.mjs", "reportClientCapabilities"],
+    ["QX-016", "__tests__/runtime/callback-http-lifetime.test.ts", "originalTokens"],
+    ["QX-024", "connection-http.ts", "constructor"],
+    ["QX-024", "connection-runtime.ts", "setLoggingLevel"],
+    ["QX-024", "connection-runtime.ts", "SSEClientTransport"],
+    ["QX-024", "connection-oauth-ownership.ts", "ownOAuthProvider"],
+    ["QX-032", "host-contract.ts", "defineContextProperties"],
+    ["QX-7001", "__tests__/catalog-metadata.test.ts", "descriptor"],
+  ]);
+});
 
 // A case starts up to six checker processes and two linter processes: a hosted macOS runner has taken 5.3 seconds.
 describe("manager operation inventory", { timeout: 30_000 }, () => {
@@ -271,7 +278,7 @@ describe("manager operation inventory", { timeout: 30_000 }, () => {
       "forward.ts",
       source.slice(0, operation) +
         entry.operation.replace(
-          /onclose|onerror|onmessage|SSEClientTransport|setLoggingLevel|saveAuthorizationServerUrl|cleanupError/u,
+          /SSEClientTransport|setLoggingLevel|saveAuthorizationServerUrl/u,
           "unauthorized",
         ) +
         source.slice(operation + entry.operation.length),
@@ -329,93 +336,49 @@ describe("manager operation inventory", { timeout: 30_000 }, () => {
   });
 });
 
-const site = {
-  id: "QX-009",
+const contextDirective =
+  "// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-032: preserve the context's native descriptors.";
+const contextOperation =
+  "return Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(ctx), ...overrides }) as T;";
+const contextSource = [
+  'import type { ExtensionContext } from "@earendil-works/pi-coding-agent";',
+  "export function defineContextProperties<T extends ExtensionContext>(ctx: T, overrides: PropertyDescriptorMap): T {",
+  contextDirective,
+  contextOperation,
+  "}",
+  "",
+].join("\n");
+const contextSite = {
+  id: "QX-032",
   file: "forward.ts",
-  rule: "typescript/only-throw-error",
-  scope: { type: "FunctionDeclaration", name: "forward" },
+  rule: "typescript/no-unsafe-type-assertion",
+  scope: { type: "FunctionDeclaration", name: "defineContextProperties" },
   path: ["body", "body", 0],
-  nodeType: "ThrowStatement",
-  operation: "throw error;",
+  nodeType: "ReturnStatement",
+  operation: contextOperation,
   guards: [],
 };
-const directive =
-  "// oxlint-disable-next-line typescript/only-throw-error -- QX-009: preserve the captured failure.";
-const forward = `export function forward(error: unknown): never {\n${directive}\nthrow error;\n}\n`;
-const clientDirective =
-  "// oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: the SDK exposes a callback.";
-const clientSource = [
-  'import { Client } from "@modelcontextprotocol/client";',
-  "export const observe = function observeClientError(): { client: Client; errors: Error[] } {",
-  'const client = new Client({ name: "fixture", version: "1" });',
-  "const errors: Error[] = [];",
-  clientDirective,
-  "client.onerror = (error) => errors.push(error);",
-  "return { client, errors };",
-  "};",
-  "",
-].join("\n");
-const clientSite = {
-  ...site,
-  id: "QX-010",
-  rule: "unicorn/prefer-add-event-listener",
-  scope: { type: "FunctionExpression", name: "observeClientError" },
-  path: ["body", "body", 2, "expression", "left"],
-  nodeType: "MemberExpression",
-  operation: "client.onerror",
-};
-const messageSource = [
-  'import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";',
-  "export const observe = function observesTransportMessage(): StreamableHTTPClientTransport {",
-  'const transport = new StreamableHTTPClientTransport(new URL("http://127.0.0.1/mcp"));',
-  clientDirective,
-  "transport.onmessage = (message) => console.log(message);",
-  "return transport;",
-  "};",
-  "",
-].join("\n");
 const captureDirective =
   "// oxlint-disable-next-line typescript/unbound-method -- QX-016: retain the original for a receiver-preserving call.";
-const captures = [
-  {
-    name: "OAuth token reader",
-    import: 'import { McpOAuthProvider } from "./adapter/mcp-oauth-provider.ts";',
-    variable: "originalTokens",
-    operation: "McpOAuthProvider.prototype.tokens",
-    neighbor: "McpOAuthProvider.prototype.saveTokens",
-  },
-  {
-    name: "OAuth token persistence",
-    import: 'import { McpOAuthProvider } from "./adapter/mcp-oauth-provider.ts";',
-    variable: "originalSaveTokens",
-    operation: "McpOAuthProvider.prototype.saveTokens",
-    neighbor: "McpOAuthProvider.prototype.tokens",
-  },
-  {
-    name: "native Response body reader",
-    import: "",
-    variable: "originalJson",
-    operation: "Response.prototype.json",
-    neighbor: "Response.prototype.text",
-  },
-].map(({ name, import: importSource, variable, operation, neighbor }) => ({
-  name,
-  variable,
-  operation,
-  neighbor,
-  source: [importSource, `export const ${variable} =`, captureDirective, `${operation};`, ""].join(
-    "\n",
-  ),
-  authorized: {
-    ...site,
-    id: "QX-016",
-    rule: "typescript/unbound-method",
-    scope: { type: "VariableDeclarator", name: variable },
-    path: ["init"],
-    nodeType: "MemberExpression",
-    operation,
-  },
-}));
+const captureOperation = "McpOAuthProvider.prototype.tokens";
+const neighboringMethod = "McpOAuthProvider.prototype.saveTokens";
+const captureSource = [
+  'import { McpOAuthProvider } from "./adapter/mcp-oauth-provider.ts";',
+  "export const originalTokens =",
+  captureDirective,
+  `${captureOperation};`,
+  "",
+].join("\n");
+const captureSite = {
+  id: "QX-016",
+  file: "forward.ts",
+  rule: "typescript/unbound-method",
+  scope: { type: "VariableDeclarator", name: "originalTokens" },
+  path: ["init"],
+  nodeType: "MemberExpression",
+  operation: captureOperation,
+  guards: [],
+};
 const capabilitySource = [
   'import assert from "node:assert/strict";',
   'import { McpServer } from "@modelcontextprotocol/server";',
@@ -440,286 +403,6 @@ const capabilityFunctionSource = [
   'mcp.registerTool("caps", {}, reportClientCapabilities);',
   "",
 ].join("\n");
-
-const helperFile = "mcp-keyring-helper.cjs";
-const helperSource = readFileSync(new URL(`../../${helperFile}`, import.meta.url), "utf8");
-const helperSite = loadExceptionSites().find((entry) => entry.file === helperFile);
-assert(helperSite !== undefined);
-const helperDirective = helperSource
-  .split("\n")
-  .find((line) => line.trimStart().startsWith("// oxlint-disable-next-line"));
-assert(helperDirective !== undefined);
-
-describe("standalone native keyring declaration exception", () => {
-  it("qualifies the actual CommonJS load while rejecting neighboring and unused assertions", async () => {
-    const accepted = checkSource(helperFile, helperSource, [helperSite]);
-    const nativeAccepted = await nativeLint(accepted.cwd, helperFile);
-    expect(accepted.status, accepted.stderr).toBe(0);
-    expect(nativeAccepted.status, nativeAccepted.stdout + nativeAccepted.stderr).toBe(0);
-
-    const neighbor = checkSource(
-      helperFile,
-      `${helperSource}/** @param {unknown} value */\nfunction unrelated(value) {\nreturn /** @type {Pick<typeof import("@napi-rs/keyring"), "Entry">} */ (value);\n}\n`,
-      [helperSite],
-    );
-    expect(neighbor.status, neighbor.stderr).toBe(0);
-    const nativeNeighbor = await nativeLint(neighbor.cwd, helperFile);
-    expect(nativeNeighbor.status).toBe(1);
-    expect(nativeNeighbor.stdout + nativeNeighbor.stderr).toContain(
-      `${helperFile}:${helperSource.split("\n").length + 2}:`,
-    );
-    expect(nativeNeighbor.stdout + nativeNeighbor.stderr).toContain(
-      "[Error/typescript(no-unsafe-type-assertion)]",
-    );
-
-    const unused = checkSource(
-      helperFile,
-      helperSource.replace(helperSite.operation, 'require("@napi-rs/keyring")'),
-      [helperSite],
-    );
-    expect(unused.status).toBe(1);
-    expect(unused.stderr).toContain("Authorized operation changed");
-    const nativeUnused = await nativeLint(unused.cwd, helperFile);
-    expect(nativeUnused.status).toBe(1);
-    expect(nativeUnused.stdout + nativeUnused.stderr).toContain("Unused oxlint-disable directive");
-    expect(nativeUnused.stdout + nativeUnused.stderr).toContain(
-      `${helperFile}:${helperSource.split("\n").indexOf(helperDirective) + 1}:`,
-    );
-  });
-
-  it.each([
-    ["copied", "copied.cjs", helperSource, "lint directive is not authorized"],
-    [
-      "wrong-site",
-      helperFile,
-      helperSource.replace("function loadKeyringEntryClass()", "function unrelated()"),
-      "Exception scope is missing",
-    ],
-    [
-      "wrong-origin with the same directive count",
-      helperFile,
-      helperSource.replace(
-        "requireFromHere(path.join(path.dirname(packageJsonPath), `keyring.${suffix}.node`))",
-        'requireFromHere("node:fs")',
-      ),
-      "Authorized operation changed",
-    ],
-    [
-      "duplicate",
-      helperFile,
-      `${helperSource}function duplicate() {\nreturn /** @type {Pick<typeof import("@napi-rs/keyring"), "Entry">} */ (\n${helperDirective}\n${helperSite.operation}\n).Entry;\n}\n`,
-      "lint directive is not authorized",
-    ],
-    [
-      "stale",
-      helperFile,
-      helperSource.replace(`${helperDirective}\n`, ""),
-      "unused exception site QX-018",
-    ],
-  ])("rejects a %s helper directive", (_name, file, source, diagnostic) => {
-    const result = checkSource(file, source, [helperSite]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain(`${file}:`);
-    expect(result.stderr).toContain(diagnostic);
-  });
-});
-
-const keyringCases = [
-  {
-    name: "resolved native keyring binding",
-    source:
-      'import type * as keyring from "@napi-rs/keyring";\nimport { createRequire } from "node:module";\nimport { dirname, join } from "node:path";\nconst require = createRequire(import.meta.url);\ntype KeyringModule = Pick<typeof keyring, "AsyncEntry">;\nexport function loadKeyringNativeBindingFallback(): KeyringModule {\nconst target = { packageName: "@napi-rs/keyring-darwin-arm64", bindingFile: "keyring.darwin-arm64.node" };\nconst packageJsonPath = require.resolve(`${target.packageName}/package.json`);\n// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-018: load the native AsyncEntry declaration.\nreturn require(join(dirname(packageJsonPath), target.bindingFile)) as KeyringModule;\n}\n',
-    id: "QX-018",
-    rule: "typescript/no-unsafe-type-assertion",
-    scopeName: "loadKeyringNativeBindingFallback",
-    path: ["body", "body", 2],
-    nodeType: "ReturnStatement",
-    operation:
-      "return require(join(dirname(packageJsonPath), target.bindingFile)) as KeyringModule;",
-    replacement:
-      'return require(join(dirname(packageJsonPath), "unrelated.node")) as KeyringModule;',
-    neighborSuffix:
-      "export function untrusted(value: unknown): KeyringModule {\nreturn value as KeyringModule;\n}\n",
-    diagnostic: ["forward.ts:13:", "[Error/typescript(no-unsafe-type-assertion)]"],
-  },
-  {
-    name: "primary keyring loader cause",
-    source:
-      'function loadBinding(): never { throw new Error("binding"); }\nexport function loadKeyringEntryClass(): never {\ntry {\nthrow new Error("package");\n} catch (loaderError) {\ntry {\nloadBinding();\n} catch (fallbackError) {\n// oxlint-disable-next-line eslint/preserve-caught-error -- QX-013: retain the primary loader cause.\nthrow new Error(String(fallbackError), { cause: loaderError });\n}\n}\n}\n',
-    id: "QX-013",
-    rule: "eslint/preserve-caught-error",
-    scopeName: "loadKeyringEntryClass",
-    path: ["body", "body", 0, "handler", "body", "body", 0, "handler", "body", "body", 0],
-    nodeType: "ThrowStatement",
-    operation: "throw new Error(String(fallbackError), { cause: loaderError });",
-    replacement: "throw new Error(String(fallbackError), { cause: fallbackError });",
-    neighborSuffix:
-      'export function dropsCaughtError(): never {\ntry { throw new Error("original"); } catch (error) {\nthrow new Error(String(error));\n}\n}\n',
-    diagnostic: ["forward.ts:16:", "[Error/eslint(preserve-caught-error)]"],
-  },
-].map(
-  ({
-    id,
-    rule,
-    scopeName,
-    path,
-    nodeType,
-    operation,
-    name,
-    source,
-    replacement,
-    neighborSuffix,
-    diagnostic,
-  }) => ({
-    name,
-    source,
-    replacement,
-    neighbor: source + neighborSuffix,
-    diagnostic,
-    operation,
-    authorized: {
-      ...site,
-      id,
-      rule,
-      scope: { type: "FunctionDeclaration", name: scopeName },
-      path,
-      nodeType,
-      operation,
-    },
-  }),
-);
-
-const urlValidationSource =
-  'export function resolveServerUrl(resolved: string): string {\ntry {\n// oxlint-disable-next-line eslint/no-new -- QX-026: preserve native URL errors without canonicalizing the returned bytes.\nnew URL(resolved);\n} catch (error) {\nthrow new Error("Invalid URL", { cause: error });\n}\nreturn resolved;\n}\n';
-
-const residualCases = [
-  {
-    name: "standalone bridge request callback",
-    id: "QX-030",
-    rule: "unicorn/prefer-add-event-listener",
-    operation: "bridge.onmessage = callback;",
-    replacement: "bridge.onopenlink = callback;",
-    neighborSuffix:
-      'export function unrelated(): void {\nconst signal = new AbortController().signal;\nsignal.onabort = () => console.log("aborted");\n}\n',
-    diagnosticOffset: 2,
-    diagnosticRule: "[Error/unicorn(prefer-add-event-listener)]",
-  },
-  ...["oninitialized", "onsizechange"].flatMap((name) => [
-    {
-      name: `standalone bridge ${name} setter`,
-      id: "QX-030",
-      rule: "typescript/no-deprecated",
-      operation: `bridge.${name} = callback;`,
-      replacement: "bridge.onopenlink = callback;",
-      neighborSuffix:
-        'export const unrelated = new AppBridge(null, {name:"fixture",version:"1"}, {}).onsandboxready;\n',
-      diagnosticOffset: 0,
-      diagnosticRule: "[Error/typescript(no-deprecated)]",
-    },
-    {
-      name: `standalone bridge ${name} getter`,
-      id: "QX-030",
-      rule: "typescript/no-deprecated",
-      operation: `console.log(bridge.${name});`,
-      replacement: "console.log(bridge.onopenlink);",
-      neighborSuffix:
-        'export const unrelated = new AppBridge(null, {name:"fixture",version:"1"}, {}).onsandboxready;\n',
-      diagnosticOffset: 0,
-      diagnosticRule: "[Error/typescript(no-deprecated)]",
-    },
-  ]),
-].map(
-  ({
-    name,
-    id,
-    rule,
-    operation,
-    replacement,
-    neighborSuffix,
-    diagnosticOffset,
-    diagnosticRule,
-  }) => {
-    const needsCallback = operation.startsWith("bridge.");
-    const source = [
-      'import { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";',
-      "export function probeBridge(): void {",
-      'const bridge = new AppBridge(null, {name:"fixture",version:"1"}, {});',
-      ...(needsCallback
-        ? [
-            `const callback = ${rule === "unicorn/prefer-add-event-listener" ? "async " : ""}() => ({});`,
-          ]
-        : []),
-      `// oxlint-disable-next-line ${rule} -- ${id}: retain the original callback contract.`,
-      operation,
-      "}",
-      "",
-    ].join("\n");
-    return {
-      name,
-      source,
-      operation,
-      replacement,
-      neighbor: source + neighborSuffix,
-      diagnostic: [`forward.ts:${source.split("\n").length + diagnosticOffset}:`, diagnosticRule],
-      authorized: {
-        ...site,
-        id,
-        rule,
-        scope: { type: "FunctionDeclaration", name: "probeBridge" },
-        path: ["body", "body", needsCallback ? 2 : 1],
-        nodeType: "ExpressionStatement",
-        operation,
-      },
-    };
-  },
-);
-const echoSource = [
-  'import type { CallToolRequest } from "@modelcontextprotocol/server";',
-  "export function callTool(request: CallToolRequest): string {",
-  "// oxlint-disable-next-line typescript/no-base-to-string -- QX-031: preserve native echo coercion.",
-  'const echoText = String(request.params.arguments?.value ?? "");',
-  "return echoText;",
-  "}",
-  "",
-].join("\n");
-const functionCases = [
-  ...keyringCases,
-  {
-    name: "native URL validation",
-    source: urlValidationSource,
-    operation: "new URL(resolved);",
-    replacement: "new Date(resolved);",
-    neighbor: `${urlValidationSource}export function unrelated(): void {\nnew Date();\n}\n`,
-    diagnostic: ["forward.ts:11:", "[Error/eslint(no-new)]"],
-    authorized: {
-      ...site,
-      id: "QX-026",
-      rule: "eslint/no-new",
-      scope: { type: "FunctionDeclaration", name: "resolveServerUrl" },
-      path: ["body", "body", 0, "block", "body", 0],
-      nodeType: "ExpressionStatement",
-      operation: "new URL(resolved);",
-    },
-  },
-  ...residualCases,
-  {
-    name: "raw echo coercion",
-    source: echoSource,
-    operation: 'const echoText = String(request.params.arguments?.value ?? "");',
-    replacement: "const echoText = String({});",
-    neighbor: echoSource + "export const unrelated = String({});\n",
-    diagnostic: ["forward.ts:7:", "[Error/typescript(no-base-to-string)]"],
-    authorized: {
-      ...site,
-      id: "QX-031",
-      rule: "typescript/no-base-to-string",
-      scope: { type: "FunctionDeclaration", name: "callTool" },
-      path: ["body", "body", 0],
-      nodeType: "VariableDeclaration",
-      operation: 'const echoText = String(request.params.arguments?.value ?? "");',
-    },
-  },
-];
 
 const descriptorDirective =
   "// oxlint-disable-next-line unicorn/no-thenable -- QX-7001: JSON Schema conditional keyword, not a Promise thenable.";
@@ -746,7 +429,8 @@ const descriptorCase = {
   operation: descriptorOperation,
   replacement: 'then: () => ({ required: ["limit"] })',
   authorized: {
-    ...site,
+    file: "forward.ts",
+    guards: [],
     id: "QX-7001",
     rule: "unicorn/no-thenable",
     scope: { type: "VariableDeclarator", name: "descriptor" },
@@ -772,49 +456,27 @@ const descriptorCase = {
 
 describe("operation-bound exceptions", () => {
   it.each([
-    ...functionCases,
     descriptorCase,
     {
-      name: "stored failure",
-      source: forward,
-      authorized: site,
-      neighbor: `${forward}export function unrelated(error: unknown): never {\nthrow error;\n}\n`,
-      diagnostic:
-        "forward.ts:6:7: Expected an error object to be thrown. [Error/typescript(only-throw-error)]",
+      name: "native context descriptor copy",
+      source: contextSource,
+      authorized: contextSite,
+      neighbor: `${contextSource}export function unrelated(value: object): string {\nreturn value as string;\n}\n`,
+      diagnostic: ["forward.ts:7:", "[Error/typescript(no-unsafe-type-assertion)]"],
     },
     {
-      name: "native client error callback",
-      source: clientSource,
-      authorized: clientSite,
-      neighbor: `${clientSource}export function unrelated(): AbortSignal {\nconst signal = new AbortController().signal;\nsignal.onabort = () => console.log("aborted");\nreturn signal;\n}\n`,
-      diagnostic:
-        "forward.ts:11:8: Prefer `addEventListener()` over their `on`-function counterparts. [Error/unicorn(prefer-add-event-listener)]",
-    },
-    {
-      name: "native transport message callback",
-      source: messageSource,
-      authorized: {
-        ...clientSite,
-        scope: { type: "FunctionExpression", name: "observesTransportMessage" },
-        path: ["body", "body", 1, "expression", "left"],
-        operation: "transport.onmessage",
-      },
-      neighbor: `${messageSource}export function unrelated(): AbortSignal {\nconst signal = new AbortController().signal;\nsignal.onabort = () => console.log("aborted");\nreturn signal;\n}\n`,
-      diagnostic:
-        "forward.ts:10:8: Prefer `addEventListener()` over their `on`-function counterparts. [Error/unicorn(prefer-add-event-listener)]",
-    },
-    ...captures.map((capture) => ({
-      name: capture.name,
-      source: capture.source,
-      authorized: capture.authorized,
-      neighbor: `${capture.source}export const unrelated = ${capture.neighbor};\n`,
+      name: "OAuth token reader",
+      source: captureSource,
+      authorized: captureSite,
+      neighbor: `${captureSource}export const unrelated = ${neighboringMethod};\n`,
       diagnostic: ["forward.ts:5:", "[Error/typescript(unbound-method)]"],
-    })),
+    },
     {
       name: "legacy initialized capabilities",
       source: capabilitySource,
       authorized: {
-        ...site,
+        file: "forward.ts",
+        guards: [],
         id: "QX-007",
         rule: "typescript/no-deprecated",
         scope: { type: "FunctionExpression", name: "reportClientCapabilities" },
@@ -835,7 +497,8 @@ describe("operation-bound exceptions", () => {
       name: "legacy elicitation initialized capabilities",
       source: capabilityFunctionSource,
       authorized: {
-        ...site,
+        file: "forward.ts",
+        guards: [],
         id: "QX-007",
         rule: "typescript/no-deprecated",
         scope: { type: "FunctionDeclaration", name: "reportClientCapabilities" },
@@ -865,119 +528,97 @@ describe("operation-bound exceptions", () => {
       expect(unguarded.status, unguarded.stderr).toBe(0);
       expect(nativeAccepted.status, nativeAccepted.stdout + nativeAccepted.stderr).toBe(0);
       expect(nativeRejected.status).toBe(1);
-      const messages = Array.isArray(diagnostic) ? diagnostic : [diagnostic];
-      for (const message of messages) {
+      for (const message of diagnostic) {
         expect(nativeRejected.stdout + nativeRejected.stderr).toContain(message);
       }
     },
   );
 
   it.each([
-    ["another file", "copied.ts", forward, "lint directive is not authorized for this operation"],
+    [
+      "another file",
+      "copied.ts",
+      contextSource,
+      "lint directive is not authorized for this operation",
+    ],
     [
       "another function",
       "forward.ts",
-      forward.replace("function forward", "function unrelated"),
+      contextSource.replace("function defineContextProperties", "function unrelated"),
       "Exception scope is missing or ambiguous",
     ],
     [
       "another operation with the same directive count",
       "forward.ts",
-      forward.replace("throw error;", "throw 42;"),
-      "Authorized operation changed for QX-009 forward.ts typescript/only-throw-error",
+      contextSource.replace(contextOperation, "return {} as T;"),
+      "Authorized operation changed for QX-032 forward.ts typescript/no-unsafe-type-assertion",
     ],
     [
       "another rule",
       "forward.ts",
-      forward.replace("typescript/only-throw-error", "eslint/no-console"),
+      contextSource.replace("typescript/no-unsafe-type-assertion", "eslint/no-console"),
       "lint directive is not authorized for this operation",
     ],
     [
       "another decision",
       "forward.ts",
-      forward.replace("QX-009:", "QX-099:"),
+      contextSource.replace("QX-032:", "QX-099:"),
       "lint directive is not authorized for this operation",
     ],
     [
       "a range disable",
       "forward.ts",
-      forward.replace("oxlint-disable-next-line", "oxlint-disable"),
+      contextSource.replace("oxlint-disable-next-line", "oxlint-disable"),
       "lint directive is not authorized for this operation",
     ],
     [
       "a blank line before the operation",
       "forward.ts",
-      forward.replace("throw error;", "\nthrow error;"),
+      contextSource.replace(contextOperation, `\n${contextOperation}`),
       "lint directive is not authorized for this operation",
     ],
     [
       "a duplicate operation",
       "forward.ts",
-      forward.replace("throw error;", `throw error;\n${directive}\nthrow error;`),
+      contextSource +
+        contextSource
+          .slice(contextSource.indexOf("export function"))
+          .replace("function defineContextProperties", "function duplicate"),
       "lint directive is not authorized for this operation",
     ],
   ])("rejects %s", (_name, file, source, expectedDiagnostic) => {
-    const result = checkSource(file, source, [site]);
+    const result = checkSource(file, source, [contextSite]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(expectedDiagnostic);
   });
 
-  it.each(functionCases)("rejects copied, replaced and duplicate $name operations", (entry) => {
-    const copied = checkSource("copied.ts", entry.source, [entry.authorized]);
-    const replaced = checkSource(
+  it("requires the descriptor-copy directive to suppress a real finding at its site", async () => {
+    const unsuppressed = checkSource(
       "forward.ts",
-      entry.source.replace(entry.operation, entry.replacement),
-      [entry.authorized],
+      contextSource.replace(`${contextDirective}\n`, ""),
+      [contextSite],
     );
-    const implementation = entry.source.slice(entry.source.indexOf("export function"));
-    const duplicate = checkSource(
-      "forward.ts",
-      entry.source + implementation.replace(entry.authorized.scope.name, "duplicate"),
-      [entry.authorized],
-    );
-    expect(copied.status).toBe(1);
-    expect(copied.stderr).toContain("lint directive is not authorized for this operation");
-    expect(replaced.status).toBe(1);
-    expect(replaced.stderr).toContain("Authorized operation changed");
-    expect(duplicate.status).toBe(1);
-    expect(duplicate.stderr).toContain("lint directive is not authorized for this operation");
-  });
-
-  it("rejects a stale site without a directive", () => {
-    const result = checkSource("forward.ts", forward.replace(`${directive}\n`, ""), [site]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("unused exception site QX-009");
-  });
-
-  it("requires the URL directive to suppress a real finding at the authorized site", async () => {
-    const entry = functionCases.find((candidate) => candidate.authorized.id === "QX-026");
-    expect(entry).toBeDefined();
-    if (!entry) {
-      throw new Error("Missing native URL exception control");
-    }
-    const withoutDirective = entry.source.replace(/\/\/ oxlint-disable-next-line[^\n]*\n/u, "");
-    const unsuppressed = checkSource("forward.ts", withoutDirective, [entry.authorized]);
     const unused = checkSource(
       "forward.ts",
-      entry.source.replace(entry.operation, "URL.parse(resolved);"),
-      [entry.authorized],
+      contextSource.replace(contextOperation, "return ctx;"),
+      [contextSite],
     );
     const [nativeUnsuppressed, nativeUnused] = await Promise.all([
       nativeLint(unsuppressed.cwd),
       nativeLint(unused.cwd),
     ]);
     expect(unsuppressed.status).toBe(1);
-    expect(unsuppressed.stderr).toContain("unused exception site QX-026");
+    expect(unsuppressed.stderr).toContain("unused exception site QX-032");
     expect(nativeUnsuppressed.status).toBe(1);
-    expect(nativeUnsuppressed.stdout + nativeUnsuppressed.stderr).toContain("forward.ts:3:1:");
+    expect(nativeUnsuppressed.stdout + nativeUnsuppressed.stderr).toContain("forward.ts:3:");
     expect(nativeUnsuppressed.stdout + nativeUnsuppressed.stderr).toContain(
-      "[Error/eslint(no-new)]",
+      "[Error/typescript(no-unsafe-type-assertion)]",
     );
 
     expect(unused.status).toBe(1);
     expect(unused.stderr).toContain("Authorized operation changed");
     expect(nativeUnused.status).toBe(1);
-    expect(nativeUnused.stdout + nativeUnused.stderr).toContain("Unused");
+    expect(nativeUnused.stdout + nativeUnused.stderr).toContain("Unused oxlint-disable directive");
   });
 
   it("rejects copied, replaced, duplicate and stale JSON Schema directives", () => {
@@ -1038,58 +679,29 @@ describe("operation-bound exceptions", () => {
     );
   });
 
-  it("rejects wrong-origin, replaced and duplicate named callback operations", async () => {
-    const wrongOrigin = clientSource
-      .replace('import { Client } from "@modelcontextprotocol/client";\n', "")
-      .replace("client: Client", "client: AbortSignal")
-      .replace('new Client({ name: "fixture", version: "1" })', "new AbortController().signal")
-      .replace(
-        "client.onerror = (error) => errors.push(error);",
-        'client.onabort = () => errors.push(new Error("aborted"));',
-      );
-    const copied = checkSource("copied.ts", clientSource, [clientSite]);
-    const replaced = checkSource("forward.ts", wrongOrigin, [clientSite]);
-    const duplicate = checkSource(
-      "forward.ts",
-      clientSource +
-        clientSource
-          .slice(clientSource.indexOf("export const"))
-          .replace("export const observe", "export const another"),
-      [clientSite],
-    );
-    expect(copied.status).toBe(1);
-    expect(copied.stderr).toContain("lint directive is not authorized for this operation");
-    expect(replaced.status).toBe(1);
-    expect(replaced.stderr).toContain("Authorized operation changed");
-    const nativeWrongOrigin = await nativeLint(replaced.cwd);
-    expect(nativeWrongOrigin.status, nativeWrongOrigin.stdout + nativeWrongOrigin.stderr).toBe(0);
-    expect(duplicate.status).toBe(1);
-    expect(duplicate.stderr).toContain("Exception scope is missing or ambiguous");
-  });
-
   it("rejects a changed enclosing condition even when operation and path are unchanged", () => {
-    const guarded = {
-      ...site,
-      path: ["body", "body", 0, "consequent", "body", 0],
-      guards: ["consequent: true"],
-    };
-    const source = `export function forward(error: unknown): never {\nif (false) {\n${directive}\nthrow error;\n}\nthrow error;\n}\n`;
-    const result = checkSource("forward.ts", source, [guarded]);
+    const file = "connection-http.ts";
+    const source = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8").replace(
+      "if (legacySse)",
+      "if (!legacySse)",
+    );
+    const entries = managerSites.filter((entry) => entry.file === file);
+    const result = checkSource(file, source, entries);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Authorized operation changed");
   });
 
-  it.each(captures)("rejects copied, replaced and duplicate $name captures", (capture) => {
-    const copied = checkSource("copied.ts", capture.source, [capture.authorized]);
+  it("rejects copied, replaced and duplicate token reader captures", () => {
+    const copied = checkSource("copied.ts", captureSource, [captureSite]);
     const replaced = checkSource(
       "forward.ts",
-      capture.source.replace(capture.operation, capture.neighbor),
-      [capture.authorized],
+      captureSource.replace(captureOperation, neighboringMethod),
+      [captureSite],
     );
     const duplicate = checkSource(
       "forward.ts",
-      `${capture.source}\nfunction duplicate() {\nconst ${capture.variable} =\n${captureDirective}\n${capture.operation};\n}\n`,
-      [capture.authorized],
+      `${captureSource}\nfunction duplicate() {\nconst originalTokens =\n${captureDirective}\n${captureOperation};\n}\n`,
+      [captureSite],
     );
     expect(copied.status).toBe(1);
     expect(copied.stderr).toContain("lint directive is not authorized for this operation");

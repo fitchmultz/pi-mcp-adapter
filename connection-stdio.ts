@@ -54,7 +54,7 @@ function killStdioTree(child: ChildProcess): void {
     if (child.exitCode !== null || child.signalCode !== null) {
       return;
     }
-    const systemRoot = process.env.SystemRoot;
+    const systemRoot = process.env["SystemRoot"];
     if (systemRoot !== undefined && /^[A-Za-z]:[\\/]/.test(systemRoot)) {
       try {
         // This also runs during the host's synchronous exit event.
@@ -136,14 +136,14 @@ export function withStdioProcessGroup<T>(transport: object, start: () => T): T {
   const spawning = channel("tracing:child_process.spawn:start");
   const prepare = (event: unknown) => {
     const message = asObjectRecord(event);
-    const options = asObjectRecord(message?.options);
-    const child = message?.process;
+    const options = asObjectRecord(message?.["options"]);
+    const child = message?.["process"];
     if (
       options &&
       child instanceof ChildProcess &&
-      (options.file === command || platform() === "win32")
+      (options["file"] === command || platform() === "win32")
     ) {
-      options.detached = process.platform !== "win32";
+      options["detached"] = process.platform !== "win32";
       child.once("spawn", () => trackStdioChild(child));
     }
   };
@@ -381,7 +381,7 @@ function mcpRemoteConfigDir(env: ServerDefinition["env"]): string | undefined {
   }
   let dir: string | undefined;
   if (override === undefined) {
-    dir = process.env.MCP_REMOTE_CONFIG_DIR;
+    dir = process.env["MCP_REMOTE_CONFIG_DIR"];
   } else {
     dir = isLiteral ? override : interpolateSecretExpression(override);
   }
@@ -410,15 +410,15 @@ export function stdioWorkingDirectory(
 function isFreshMcpRemoteAccessToken(raw: unknown): boolean {
   const tokens = asObjectRecord(raw);
   if (
-    typeof tokens?.access_token !== "string" ||
-    tokens.access_token === "" ||
-    typeof tokens.token_type !== "string"
+    typeof tokens?.["access_token"] !== "string" ||
+    tokens["access_token"] === "" ||
+    typeof tokens["token_type"] !== "string"
   ) {
     return false;
   }
   // mcp-remote's expires_at is in milliseconds, and it starts refreshing 60 seconds early.
   // A failed refresh can start a browser login, so leave those attempts gated.
-  const expiry = tokens.expires_at;
+  const expiry = tokens["expires_at"];
   if (expiry === undefined) {
     return true;
   }
@@ -810,7 +810,6 @@ export async function createStdioConnection(
   });
   const closed = new AbortController();
   const { onclose, onerror } = transport;
-  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: native Transport exposes a callback, not EventTarget.
   transport.onclose = () => {
     closed.abort(new Error("MCP stdio transport closed"));
     onclose?.();
@@ -885,7 +884,7 @@ function withBinPath(
       }
     }
   }
-  augmented.PATH = [...new Set([...binDirectories, ...existing])].join(delimiter);
+  augmented["PATH"] = [...new Set([...binDirectories, ...existing])].join(delimiter);
   return augmented;
 }
 

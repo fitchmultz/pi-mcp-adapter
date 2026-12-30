@@ -36,12 +36,12 @@ vi.mock("open", () => ({
 }));
 
 describe("mcp-auth-flow explicit auth", () => {
-  const originalOAuthDir = process.env.FITCH_MCP_OAUTH_DIR;
+  const originalOAuthDir = process.env["FITCH_MCP_OAUTH_DIR"];
   let authDir: string;
 
   beforeEach(() => {
     authDir = mkdtempSync(join(tmpdir(), "pi-mcp-auth-flow-"));
-    process.env.FITCH_MCP_OAUTH_DIR = authDir;
+    process.env["FITCH_MCP_OAUTH_DIR"] = authDir;
     vi.resetModules();
     mocks.ensureCallbackServer.mockReset().mockResolvedValue();
     mocks.waitForCallback.mockReset();
@@ -58,9 +58,9 @@ describe("mcp-auth-flow explicit auth", () => {
     vi.unstubAllGlobals();
     rmSync(authDir, { recursive: true, force: true });
     if (originalOAuthDir === undefined) {
-      delete process.env.FITCH_MCP_OAUTH_DIR;
+      delete process.env["FITCH_MCP_OAUTH_DIR"];
     } else {
-      process.env.FITCH_MCP_OAUTH_DIR = originalOAuthDir;
+      process.env["FITCH_MCP_OAUTH_DIR"] = originalOAuthDir;
     }
   });
 

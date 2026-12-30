@@ -30,7 +30,7 @@ const config: McpConfig = {
 };
 const unpinned: McpConfig = {
   ...config,
-  mcpServers: { ...config.mcpServers, demo: { ...config.mcpServers.demo, directTools: false } },
+  mcpServers: { ...config.mcpServers, demo: { ...config.mcpServers["demo"], directTools: false } },
 };
 const schema = {
   type: "object" as const,
@@ -138,7 +138,7 @@ describe("MCP catalog registration", () => {
     const withDescription: McpConfig = {
       mcpServers: {
         ...config.mcpServers,
-        other: { ...config.mcpServers.other, description: "Other knowledge base" },
+        other: { ...config.mcpServers["other"], description: "Other knowledge base" },
       },
     };
     loader.sync(withDescription, entries);
@@ -174,14 +174,14 @@ describe("MCP catalog registration", () => {
     expect(definition(h, "mcp__demo__pinned")).not.toHaveProperty("exposure");
     expect(h.active()).toContainEqual({ name: "mcp__demo__pinned" });
     const updated = cache();
-    const first = updated.servers.demo?.tools[0];
+    const first = updated.servers["demo"]?.tools[0];
     assert.ok(first);
     first.outputSchema = { type: "object", properties: { changed: { type: "boolean" } } };
-    updated.servers.demo = { ...requireEntry(updated, "demo"), instructions: "Demo guidance" };
+    updated.servers["demo"] = { ...requireEntry(updated, "demo"), instructions: "Demo guidance" };
     const describedConfig: McpConfig = {
       mcpServers: {
         ...config.mcpServers,
-        demo: { ...config.mcpServers.demo, description: "Demo server" },
+        demo: { ...config.mcpServers["demo"], description: "Demo server" },
       },
     };
     loader.sync(describedConfig, updated);
@@ -200,7 +200,10 @@ describe("MCP catalog registration", () => {
 
     const verboseInstructions =
       "This is an MCP server for Datadog (a software observability platform). See Datadog docs at https://docs.datadoghq.com/bits_ai/mcp_server/setup/ When `execute_code` is available, use it to read Datadog data across products.";
-    updated.servers.demo = { ...requireEntry(updated, "demo"), instructions: verboseInstructions };
+    updated.servers["demo"] = {
+      ...requireEntry(updated, "demo"),
+      instructions: verboseInstructions,
+    };
     loader.sync(config, updated);
     expect(definition(h, "mcp__demo__search").namespace).toEqual({
       name: "mcp_demo",
@@ -448,7 +451,7 @@ describe("MCP catalog registration", () => {
     loader.sync(config, cache());
     h.api.setActiveTools(["mcp", "read"]);
     const refreshed = cache();
-    refreshed.servers.demo = { ...requireEntry(refreshed, "demo"), instructions: "Changed" };
+    refreshed.servers["demo"] = { ...requireEntry(refreshed, "demo"), instructions: "Changed" };
     loader.sync(config, refreshed);
     expect(h.active()).toEqual([{ name: "mcp" }, { name: "read" }]);
     recorded = true;
@@ -506,7 +509,7 @@ describe("MCP catalog registration", () => {
     });
     loader.sync(config, cache());
     const shrunk = cache();
-    shrunk.servers.demo = { ...requireEntry(shrunk, "demo"), tools: [tool("pinned")] };
+    shrunk.servers["demo"] = { ...requireEntry(shrunk, "demo"), tools: [tool("pinned")] };
     loader.sync(config, shrunk);
     expect(definition(h, "mcp__demo__search").exposure).toBe("hidden");
     expect(definition(h, "mcp__demo__pinned")).not.toHaveProperty("exposure");
@@ -673,8 +676,8 @@ describe("MCP catalog registration", () => {
         beta: { command: "unused" },
       },
     };
-    const alphaDef = collidingConfig.mcpServers.alpha;
-    const betaDef = collidingConfig.mcpServers.beta;
+    const alphaDef = collidingConfig.mcpServers["alpha"];
+    const betaDef = collidingConfig.mcpServers["beta"];
     assert.ok(alphaDef && betaDef);
     const state = createTestState({
       config: collidingConfig,
@@ -723,7 +726,7 @@ describe("MCP catalog registration", () => {
 
     const described = executeDescribe(state, alphaName);
     expect(described.details).toMatchObject({ server: "alpha" });
-    expect(described.details.error).toBeUndefined();
+    expect(described.details["error"]).toBeUndefined();
 
     const ambiguous = await executeCall(state, { toolName: "search" });
     expect(ambiguous.details).toMatchObject({ error: "ambiguous_tool" });
@@ -735,9 +738,9 @@ describe("MCP catalog registration", () => {
       server === "alpha" ? alphaConnection : undefined,
     );
     const targeted = await executeCall(state, { toolName: alphaName, args: {} });
-    expect(targeted.details.error).toBeUndefined();
+    expect(targeted.details["error"]).toBeUndefined();
     expect(targeted.isError).not.toBe(true);
-    expect(targeted.details.server).toBe("alpha");
+    expect(targeted.details["server"]).toBe("alpha");
     expect(firstText(targeted)).toBe("demo result");
     expect(state.toolMetadata.get("alpha")?.[0]?.name).toBe(alphaName);
 

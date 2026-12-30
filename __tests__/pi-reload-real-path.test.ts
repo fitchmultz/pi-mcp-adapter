@@ -16,34 +16,34 @@ import {
 import { computeServerHash } from "../metadata-cache.ts";
 
 const roots: string[] = [];
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-const originalHome = process.env.HOME;
-const originalDirectTools = process.env.MCP_DIRECT_TOOLS;
+const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
+const originalHome = process.env["HOME"];
+const originalDirectTools = process.env["MCP_DIRECT_TOOLS"];
 
 beforeAll(() => {
   initTheme();
 });
 
 beforeEach(() => {
-  delete process.env.MCP_DIRECT_TOOLS;
+  delete process.env["MCP_DIRECT_TOOLS"];
 });
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   if (originalAgentDir === undefined) {
-    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env["PI_CODING_AGENT_DIR"];
   } else {
-    process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+    process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
   }
   if (originalHome === undefined) {
-    delete process.env.HOME;
+    delete process.env["HOME"];
   } else {
-    process.env.HOME = originalHome;
+    process.env["HOME"] = originalHome;
   }
   if (originalDirectTools === undefined) {
-    delete process.env.MCP_DIRECT_TOOLS;
+    delete process.env["MCP_DIRECT_TOOLS"];
   } else {
-    process.env.MCP_DIRECT_TOOLS = originalDirectTools;
+    process.env["MCP_DIRECT_TOOLS"] = originalDirectTools;
   }
 });
 
@@ -100,8 +100,8 @@ async function createReloadHarness() {
   const root = await mkdtemp(join(tmpdir(), "pi-mcp-reload-real-path-"));
   roots.push(root);
   const agentDir = join(root, "agent");
-  process.env.HOME = root;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env["HOME"] = root;
+  process.env["PI_CODING_AGENT_DIR"] = agentDir;
   const cwd = join(root, "project");
   await writeFile(join(root, "placeholder"), "ok");
   await Promise.all([
@@ -274,8 +274,8 @@ describe("Pi registered extension reload real path", () => {
       mkdir(join(agentDir, "fitch-mcp-adapter"), { recursive: true }),
       mkdir(pidDir, { recursive: true }),
     ]);
-    process.env.HOME = root;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env["HOME"] = root;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
 
     const definition = {
       command: process.execPath,

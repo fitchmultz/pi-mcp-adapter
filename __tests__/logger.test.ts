@@ -70,8 +70,8 @@ describe("Logger", () => {
   });
 
   it("routes warnings and errors to ctx.ui.notify while muting stdout/debug in UI mode", () => {
-    const originalDebug = process.env.MCP_UI_DEBUG;
-    delete process.env.MCP_UI_DEBUG;
+    const originalDebug = process.env["MCP_UI_DEBUG"];
+    delete process.env["MCP_UI_DEBUG"];
     const ownerA = {};
     const ownerB = {};
     const rpcOwner = {};
@@ -109,7 +109,7 @@ describe("Logger", () => {
       expect(console.warn).not.toHaveBeenCalled();
       expect(console.error).not.toHaveBeenCalled();
 
-      process.env.MCP_UI_DEBUG = "1";
+      process.env["MCP_UI_DEBUG"] = "1";
       logger.info("debug info mirror");
       logger.warn("debug override");
       writeTerminalLog("debug raw log");
@@ -123,7 +123,7 @@ describe("Logger", () => {
       expect(console.warn).toHaveBeenCalledWith("debug raw warn");
       expect(console.error).toHaveBeenCalledWith("debug raw error");
 
-      delete process.env.MCP_UI_DEBUG;
+      delete process.env["MCP_UI_DEBUG"];
       logger.setUiHost(ownerB, null);
       // An owner without ui.notify (e.g., headless RPC fallback) keeps warn/error on stderr only.
       logger.setUiHost(rpcOwner, {});
@@ -152,9 +152,9 @@ describe("Logger", () => {
       logger.setUiHost(ownerB, null);
       logger.setUiHost(rpcOwner, null);
       if (originalDebug === undefined) {
-        delete process.env.MCP_UI_DEBUG;
+        delete process.env["MCP_UI_DEBUG"];
       } else {
-        process.env.MCP_UI_DEBUG = originalDebug;
+        process.env["MCP_UI_DEBUG"] = originalDebug;
       }
     }
   });

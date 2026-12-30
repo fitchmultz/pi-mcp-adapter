@@ -17,16 +17,16 @@ export function summarizeMcpResult(
   const { path: fullResultPath, error: resultWriteError } = artifact;
   const record = asObjectRecord(result);
   let content: unknown[] = [];
-  if (isUnknownArray(record?.content)) {
-    content = record.content;
-  } else if (isUnknownArray(record?.contents)) {
-    content = record.contents.map((resource) => ({ type: "resource", resource }));
+  if (isUnknownArray(record?.["content"])) {
+    content = record["content"];
+  } else if (isUnknownArray(record?.["contents"])) {
+    content = record["contents"].map((resource) => ({ type: "resource", resource }));
   }
   const summary: McpResultSummary = {
     omitted: true,
     reason:
       "Raw MCP result exceeded the details size limit and was replaced with this summary to keep session context bounded.",
-    isError: record?.isError === true,
+    isError: record?.["isError"] === true,
     contentBlocks: content.length,
     contentSummary: summarizeContent(content),
     rawResultBytes: rawBytes,
@@ -45,8 +45,8 @@ function summarizeRecordExtras(
   record: Recordish,
 ): Pick<McpResultSummary, "structuredContentSummary" | "meta" | "extraFields"> {
   const structuredContentSummary =
-    "structuredContent" in record ? summarizeValue(record.structuredContent) : undefined;
-  const meta = "_meta" in record ? summarizeValue(record._meta) : undefined;
+    "structuredContent" in record ? summarizeValue(record["structuredContent"]) : undefined;
+  const meta = "_meta" in record ? summarizeValue(record["_meta"]) : undefined;
   const extraFields = summarizeExtraFields(record);
   return {
     ...(structuredContentSummary !== undefined ? { structuredContentSummary } : {}),
@@ -68,9 +68,9 @@ function summarizeExtraFields(record: Recordish): Array<Record<string, unknown>>
       };
       const estimated = estimatedBytesField(record[key]);
       if (estimated.estimatedBytes !== undefined) {
-        field.estimatedBytes = estimated.estimatedBytes;
+        field["estimatedBytes"] = estimated.estimatedBytes;
       }
-      field.omitted = true;
+      field["omitted"] = true;
       return field;
     });
 }
@@ -83,8 +83,8 @@ function summarizeContent(content: unknown[]): Array<Record<string, unknown>> {
       if (!record) {
         return { type: typeof block, omitted: true };
       }
-      if (record.type === "text") {
-        const text = typeof record.text === "string" ? record.text : "";
+      if (record["type"] === "text") {
+        const text = typeof record["text"] === "string" ? record["text"] : "";
         const stats = textStats(text);
         return {
           type: "text",
@@ -93,26 +93,27 @@ function summarizeContent(content: unknown[]): Array<Record<string, unknown>> {
           textOmitted: true,
         };
       }
-      if (record.type === "image") {
-        const data = typeof record.data === "string" ? record.data : "";
+      if (record["type"] === "image") {
+        const data = typeof record["data"] === "string" ? record["data"] : "";
         return {
           type: "image",
-          mimeType: typeof record.mimeType === "string" ? truncateKey(record.mimeType) : undefined,
+          mimeType:
+            typeof record["mimeType"] === "string" ? truncateKey(record["mimeType"]) : undefined,
           dataBytes: byteLength(data),
           dataOmitted: true,
         };
       }
-      if (record.type === "resource") {
-        return summarizeResource(record.resource);
+      if (record["type"] === "resource") {
+        return summarizeResource(record["resource"]);
       }
       const summary: Record<string, unknown> = {
-        type: typeof record.type === "string" ? record.type : "unknown",
+        type: typeof record["type"] === "string" ? record["type"] : "unknown",
       };
       const estimated = estimatedBytesField(record);
       if (estimated.estimatedBytes !== undefined) {
-        summary.estimatedBytes = estimated.estimatedBytes;
+        summary["estimatedBytes"] = estimated.estimatedBytes;
       }
-      summary.omitted = true;
+      summary["omitted"] = true;
       return summary;
     });
   if (content.length > CONTENT_SUMMARY_LIMIT) {
@@ -143,8 +144,8 @@ export function summarizePayloadFields(payload: {
 function summarizeResource(value: unknown): Record<string, unknown> {
   const resource = asObjectRecord(value);
   const summary = { type: "resource", ...summarizePayloadFields(resource ?? {}) };
-  if (typeof resource?.text === "string") {
-    const stats = textStats(resource.text);
+  if (typeof resource?.["text"] === "string") {
+    const stats = textStats(resource["text"]);
     return {
       ...summary,
       bytes: stats.bytes,
@@ -152,10 +153,10 @@ function summarizeResource(value: unknown): Record<string, unknown> {
       textOmitted: true,
     };
   }
-  if (typeof resource?.blob === "string") {
+  if (typeof resource?.["blob"] === "string") {
     return {
       ...summary,
-      blobBytes: byteLength(resource.blob),
+      blobBytes: byteLength(resource["blob"]),
       blobOmitted: true,
     };
   }

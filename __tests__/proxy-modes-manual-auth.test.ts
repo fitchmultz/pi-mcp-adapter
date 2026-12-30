@@ -48,7 +48,7 @@ async function createState() {
     failureTracker: new Map([["demo", Date.now()]]),
     failureMessages: new Map([["demo", "stale failure"]]),
   });
-  const definition = state.config.mcpServers.demo;
+  const definition = state.config.mcpServers["demo"];
   assert.ok(definition);
   const connection = await proxyRuntimeConnection(definition);
   const getConnection = vi.spyOn(state.manager, "getConnection").mockReturnValue(connection);
@@ -87,7 +87,7 @@ describe("manual OAuth proxy actions", () => {
     expect(mocks.startAuth).toHaveBeenCalledWith(
       "demo",
       "https://api.example.com/mcp",
-      state.config.mcpServers.demo,
+      state.config.mcpServers["demo"],
       {
         runtime: state.oauthRuntime,
         signal: state.owner.signal,

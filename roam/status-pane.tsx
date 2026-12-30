@@ -45,9 +45,9 @@ function Status({ server }: { readonly server: Server }): ReactElement {
     );
   if (status === "connected" || status === "connecting") {
     return (
-      <span className={styles.status}>
+      <span className={styles["status"]}>
         <Text render={<span />}>
-          <span aria-hidden="true" className={styles.dot} data-status={status} />
+          <span aria-hidden="true" className={styles["dot"]} data-status={status} />
           {t(status)}
           {status === "connected" ? ` · ${t("tools", toolCount)}` : null}
         </Text>
@@ -57,7 +57,7 @@ function Status({ server }: { readonly server: Server }): ReactElement {
   }
   const { semantic, label } = chips[status];
   return (
-    <span className={styles.status}>
+    <span className={styles["status"]}>
       <Chip.Root density="compact" variant="soft" semantic={semantic}>
         <Chip.Label>{server.signingIn === true ? t("signingIn") : t(label)}</Chip.Label>
       </Chip.Root>
@@ -96,12 +96,12 @@ function ServerDescription({
   const { t } = useMessages(messages);
   const link = hasSignInLink(server, pendingLink) ? pendingLink : undefined;
   return (
-    <span className={styles.details}>
+    <span className={styles["details"]}>
       <Status server={server} />
       {problem === undefined ? (
         server.description
       ) : (
-        <span className={styles.problem} role="alert">
+        <span className={styles["problem"]} role="alert">
           {problem}
         </span>
       )}
@@ -115,7 +115,7 @@ function ServerDescription({
           {t("openSignIn")}
         </Link>
       )}
-      <span className={styles.visuallyHidden} role="status">
+      <span className={styles["visuallyHidden"]} role="status">
         {announcement ?? ""}
       </span>
     </span>
@@ -174,6 +174,57 @@ function ServerControl({
   );
 }
 
+function useServerRowFeedback(
+  server: Server,
+  pendingLink: string | undefined,
+): {
+  readonly localError: string | undefined;
+  readonly setLocalError: (value: string | undefined) => void;
+  readonly markSignInFallback: () => void;
+  readonly announcement: string | undefined;
+} {
+  const { t } = useMessages(messages);
+  const [localError, setLocalError] = useState<string>();
+  const [signInFallback, setSignInFallback] = useState<"idle" | "pending" | "announced">("idle");
+  const [prevServer, setPrevServer] = useState({
+    status: server.status,
+    error: server.error,
+    signingIn: server.signingIn,
+  });
+  const linkVisible = hasSignInLink(server, pendingLink);
+  if (
+    prevServer.status !== server.status ||
+    prevServer.error !== server.error ||
+    prevServer.signingIn !== server.signingIn
+  ) {
+    setPrevServer({
+      status: server.status,
+      error: server.error,
+      signingIn: server.signingIn,
+    });
+    if (server.status === "connected" || server.error !== undefined) {
+      setLocalError(undefined);
+    }
+    if (server.signingIn !== true && signInFallback !== "idle") {
+      setSignInFallback("idle");
+    }
+  }
+  if (server.signingIn === true && signInFallback === "pending" && linkVisible) {
+    setSignInFallback("announced");
+  }
+  const announcement =
+    server.signingIn === true &&
+    (signInFallback === "announced" || (signInFallback === "pending" && linkVisible))
+      ? t("signInTabBlocked", server.name)
+      : undefined;
+  return {
+    localError,
+    setLocalError,
+    markSignInFallback: () => setSignInFallback("pending"),
+    announcement,
+  };
+}
+
 function ServerRow({
   server,
   manage,
@@ -186,30 +237,12 @@ function ServerRow({
   const { t } = useMessages(messages);
   const action = useAction(manage);
   const cancel = useAction(manage);
-  const [localError, setLocalError] = useState<string>();
-  const [fallback, setFallback] = useState(false);
-  const [announcement, setAnnouncement] = useState<string>();
+  const { localError, setLocalError, markSignInFallback, announcement } = useServerRowFeedback(
+    server,
+    pendingLink,
+  );
   const inFlight = useRef<{ cancelled: boolean } | null>(null);
-  useEffect(() => {
-    if (server.status === "connected" || server.error !== undefined) {
-      setLocalError(undefined);
-    }
-  }, [server.status, server.error]);
   const serverName = server.name;
-  const linkVisible = hasSignInLink(server, pendingLink);
-  useEffect(() => {
-    if (!fallback || !linkVisible) {
-      return;
-    }
-    setFallback(false);
-    setAnnouncement(t("signInTabBlocked", serverName));
-  }, [fallback, linkVisible, serverName, t]);
-  useEffect(() => {
-    if (server.signingIn !== true) {
-      setFallback(false);
-      setAnnouncement(undefined);
-    }
-  }, [server.signingIn]);
   const blank = useRef<ReturnType<typeof openProviderTab> | null>(null);
   useEffect(
     () => () => {
@@ -252,7 +285,7 @@ function ServerRow({
       },
       () => {
         if (!attempt.cancelled) {
-          setFallback(true);
+          markSignInFallback();
         }
       },
     );
@@ -286,7 +319,7 @@ function ServerRow({
   return (
     <ValueRow
       data={{ "data-mcp-server": serverName }}
-      label={<span className={styles.name}>{serverName}</span>}
+      label={<span className={styles["name"]}>{serverName}</span>}
       description={
         <ServerDescription
           server={server}
@@ -411,7 +444,7 @@ function StatusPane({
   if (status.kind === "failed" || status.kind === "unavailable") {
     const problem = status.kind === "failed" ? t("startupFailed") : t("machineUnavailable");
     return (
-      <Stack className={styles.pane} align="stretch" gap="small">
+      <Stack className={styles["pane"]} align="stretch" gap="small">
         <ErrorLine text={problem} />
         {retry}
         {refreshError}
@@ -419,7 +452,7 @@ function StatusPane({
     );
   }
   return (
-    <Stack className={styles.pane} align="stretch" gap="small">
+    <Stack className={styles["pane"]} align="stretch" gap="small">
       {status.servers.length === 0 ? (
         <>
           <RowHeading>{t("empty")}</RowHeading>

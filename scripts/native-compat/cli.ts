@@ -6,8 +6,8 @@ import { fixtureProvider, fixtureStream, type FixtureCall } from "./model.ts";
 import { installPolicy } from "./policy.ts";
 
 export default function nativeCli(pi: ExtensionAPI): void {
-  const url = process.env.PI_NATIVE_URL;
-  const identity = process.env.PI_NATIVE_IDENTITY;
+  const url = process.env["PI_NATIVE_URL"];
+  const identity = process.env["PI_NATIVE_IDENTITY"];
   assert.ok(url !== undefined && url !== "", "native CLI requires its fixture URL");
   assert.ok(identity !== undefined && identity !== "", "native CLI requires its identity path");
   pi.on("session_start", () => {

@@ -511,7 +511,8 @@ function checkLiveTarget(state: McpExtensionState, request: CallRequest, checked
 function needsRecheck(checked: ReturnType<typeof preflightCall | typeof checkLiveTarget>): boolean {
   return (
     "content" in checked &&
-    (checked.details.error === "tool_not_found" || checked.details.error === "invalid_arguments")
+    (checked.details["error"] === "tool_not_found" ||
+      checked.details["error"] === "invalid_arguments")
   );
 }
 

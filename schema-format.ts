@@ -43,7 +43,7 @@ function resolveSchemaRef(
   schema: Record<string, unknown>,
   ctx: FormatContext,
 ): { readonly resolved: Record<string, unknown>; readonly seen: ReadonlySet<object> } {
-  const ref = schema.$ref;
+  const ref = schema["$ref"];
   if (typeof ref !== "string") {
     return { resolved: schema, seen: ctx.seen };
   }
@@ -85,7 +85,7 @@ function mergeBaseKeywords(
       continue;
     }
     if (key === "additionalProperties") {
-      next.additionalProperties = mergeAdditionalProperties(next.additionalProperties, value);
+      next["additionalProperties"] = mergeAdditionalProperties(next["additionalProperties"], value);
     } else if (next[key] === undefined) {
       next[key] = value;
     }
@@ -97,14 +97,14 @@ function mergeBranch(
   accumulator: BranchAccumulator,
   branch: Record<string, unknown>,
 ): BranchAccumulator {
-  const branchProps = asObjectRecord(branch.properties);
-  const hasNewProps = branchProps !== undefined && !Array.isArray(branch.properties);
+  const branchProps = asObjectRecord(branch["properties"]);
+  const hasNewProps = branchProps !== undefined && !Array.isArray(branch["properties"]);
   const properties = hasNewProps
     ? { ...accumulator.properties, ...branchProps }
     : accumulator.properties;
   const required = new Set(accumulator.required);
-  if (Array.isArray(branch.required)) {
-    for (const req of branch.required) {
+  if (Array.isArray(branch["required"])) {
+    for (const req of branch["required"]) {
       if (typeof req === "string") {
         required.add(req);
       }
@@ -124,7 +124,7 @@ function flattenSchema(
 ): { readonly schema: Record<string, unknown>; readonly ctx: FormatContext } {
   const { resolved, seen } = resolveSchemaRef(raw, ctx);
   const nextCtx: FormatContext = { ...ctx, seen };
-  if (!Array.isArray(resolved.allOf) || resolved.allOf.length === 0) {
+  if (!Array.isArray(resolved["allOf"]) || resolved["allOf"].length === 0) {
     return { schema: resolved, ctx: nextCtx };
   }
   const { allOf, ...rest } = resolved;
@@ -141,21 +141,21 @@ function flattenSchema(
   }
   const merged: Record<string, unknown> = { ...accumulator.base };
   if (accumulator.hasProperties) {
-    merged.properties = accumulator.properties;
-    if (merged.type === undefined) {
-      merged.type = "object";
+    merged["properties"] = accumulator.properties;
+    if (merged["type"] === undefined) {
+      merged["type"] = "object";
     }
   }
   if (accumulator.required.size > 0) {
-    merged.required = [...accumulator.required];
+    merged["required"] = [...accumulator.required];
   }
   return { schema: merged, ctx: nextCtx };
 }
 
 function requiredSet(schema: Record<string, unknown>): Set<string> {
   return new Set(
-    Array.isArray(schema.required)
-      ? schema.required.filter((name): name is string => typeof name === "string")
+    Array.isArray(schema["required"])
+      ? schema["required"].filter((name): name is string => typeof name === "string")
       : [],
   );
 }
@@ -186,22 +186,22 @@ function formatObjectBody(
   ctx: FormatContext,
 ): string[] {
   const lines: string[] = [];
-  const props = asObjectRecord(schema.properties);
+  const props = asObjectRecord(schema["properties"]);
   const required = requiredSet(schema);
-  if (props && !Array.isArray(schema.properties)) {
+  if (props && !Array.isArray(schema["properties"])) {
     for (const [name, propSchema] of Object.entries(props)) {
       lines.push(
         ...formatProperty({ name, schema: propSchema, required: required.has(name) }, indent, ctx),
       );
     }
   }
-  if (Array.isArray(schema.anyOf)) {
-    lines.push(...formatVariants("anyOf", schema.anyOf, indent, ctx));
+  if (Array.isArray(schema["anyOf"])) {
+    lines.push(...formatVariants("anyOf", schema["anyOf"], indent, ctx));
   }
-  if (Array.isArray(schema.oneOf)) {
-    lines.push(...formatVariants("oneOf", schema.oneOf, indent, ctx));
+  if (Array.isArray(schema["oneOf"])) {
+    lines.push(...formatVariants("oneOf", schema["oneOf"], indent, ctx));
   }
-  lines.push(...formatAdditionalProperties(schema.additionalProperties, indent, ctx));
+  lines.push(...formatAdditionalProperties(schema["additionalProperties"], indent, ctx));
   return lines;
 }
 
@@ -213,9 +213,9 @@ export function formatSchema(schema: unknown, indent = "  "): string {
 
   const initial: FormatContext = { root, seen: new Set([root]), depth: 0 };
   const { schema: effective, ctx } = flattenSchema(root, initial);
-  const props = asObjectRecord(effective.properties);
-  const hasPropsObject = props !== undefined && !Array.isArray(effective.properties);
-  const hasObjectShape = effective.type === "object" || hasPropsObject;
+  const props = asObjectRecord(effective["properties"]);
+  const hasPropsObject = props !== undefined && !Array.isArray(effective["properties"]);
+  const hasObjectShape = effective["type"] === "object" || hasPropsObject;
 
   if (hasObjectShape) {
     const lines = formatObjectBody(effective, indent, ctx);
@@ -263,19 +263,19 @@ function formatNestedSchema(
 ): string[] {
   const lines: string[] = [];
 
-  if (Array.isArray(schema.anyOf)) {
-    lines.push(...formatVariants("anyOf", schema.anyOf, indent, ctx));
+  if (Array.isArray(schema["anyOf"])) {
+    lines.push(...formatVariants("anyOf", schema["anyOf"], indent, ctx));
   }
-  if (Array.isArray(schema.oneOf)) {
-    lines.push(...formatVariants("oneOf", schema.oneOf, indent, ctx));
+  if (Array.isArray(schema["oneOf"])) {
+    lines.push(...formatVariants("oneOf", schema["oneOf"], indent, ctx));
   }
-  if (schema.items !== undefined) {
+  if (schema["items"] !== undefined) {
     lines.push(
-      ...formatProperty({ name: "items", schema: schema.items, required: false }, indent, ctx),
+      ...formatProperty({ name: "items", schema: schema["items"], required: false }, indent, ctx),
     );
   }
-  const properties = asObjectRecord(schema.properties);
-  if (properties && !Array.isArray(schema.properties)) {
+  const properties = asObjectRecord(schema["properties"]);
+  if (properties && !Array.isArray(schema["properties"])) {
     const required = requiredSet(schema);
     for (const [name, propSchema] of Object.entries(properties)) {
       lines.push(
@@ -283,7 +283,7 @@ function formatNestedSchema(
       );
     }
   }
-  lines.push(...formatAdditionalProperties(schema.additionalProperties, indent, ctx));
+  lines.push(...formatAdditionalProperties(schema["additionalProperties"], indent, ctx));
 
   return lines;
 }
@@ -319,17 +319,17 @@ function formatVariants(
 }
 
 function formatRefOrValueType(schema: Record<string, unknown>): string | undefined {
-  if (typeof schema.$circularRef === "string") {
-    return `circular $ref: ${schema.$circularRef}`;
+  if (typeof schema["$circularRef"] === "string") {
+    return `circular $ref: ${schema["$circularRef"]}`;
   }
-  if (typeof schema.$ref === "string") {
-    return `$ref: ${schema.$ref}`;
+  if (typeof schema["$ref"] === "string") {
+    return `$ref: ${schema["$ref"]}`;
   }
   if (Object.hasOwn(schema, "const")) {
-    return `const ${JSON.stringify(schema.const)}`;
+    return `const ${JSON.stringify(schema["const"])}`;
   }
-  if (Array.isArray(schema.enum)) {
-    return `enum: ${schema.enum.map((value) => JSON.stringify(value)).join(", ")}`;
+  if (Array.isArray(schema["enum"])) {
+    return `enum: ${schema["enum"].map((value) => JSON.stringify(value)).join(", ")}`;
   }
   return undefined;
 }
@@ -339,23 +339,23 @@ function formatType(schema: Record<string, unknown>): string {
   if (special !== undefined) {
     return special;
   }
-  if (Array.isArray(schema.type)) {
-    return schema.type.map((type) => String(type)).join(" | ");
+  if (Array.isArray(schema["type"])) {
+    return schema["type"].map((type) => String(type)).join(" | ");
   }
-  const type: unknown = schema.type;
+  const type: unknown = schema["type"];
   if (typeof type === "string" && type !== "") {
     return type;
   }
-  const properties = asObjectRecord(schema.properties);
-  if (properties && !Array.isArray(schema.properties)) {
+  const properties = asObjectRecord(schema["properties"]);
+  if (properties && !Array.isArray(schema["properties"])) {
     return "object";
   }
-  return schema.items !== undefined ? "array" : "";
+  return schema["items"] !== undefined ? "array" : "";
 }
 
 function appendSchemaAnnotations(parts: string[], schema: Record<string, unknown>): void {
-  if (typeof schema.description === "string" && schema.description !== "") {
-    parts.push(`- ${schema.description}`);
+  if (typeof schema["description"] === "string" && schema["description"] !== "") {
+    parts.push(`- ${schema["description"]}`);
   }
 
   for (const key of [
@@ -373,7 +373,7 @@ function appendSchemaAnnotations(parts: string[], schema: Record<string, unknown
     }
   }
 
-  if (schema.default !== undefined) {
-    parts.push(`[default: ${JSON.stringify(schema.default)}]`);
+  if (schema["default"] !== undefined) {
+    parts.push(`[default: ${JSON.stringify(schema["default"])}]`);
   }
 }

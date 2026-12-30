@@ -54,10 +54,10 @@ async function waitFor(predicate: () => boolean, timeoutMs = 8000): Promise<void
 }
 
 describe("Pi host parity (MCP-212)", () => {
-  const originalHome = process.env.HOME;
-  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const originalHome = process.env["HOME"];
+  const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
   const originalCwd = process.cwd();
-  const originalDirectTools = process.env.MCP_DIRECT_TOOLS;
+  const originalDirectTools = process.env["MCP_DIRECT_TOOLS"];
   const tempRoots: string[] = [];
 
   function createWorkspace(): { root: string; home: string; agentDir: string; project: string } {
@@ -68,9 +68,9 @@ describe("Pi host parity (MCP-212)", () => {
     const project = join(root, "project");
     mkdirSync(agentDir, { recursive: true });
     mkdirSync(project, { recursive: true });
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.MCP_DIRECT_TOOLS;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    delete process.env["MCP_DIRECT_TOOLS"];
     return { root, home, agentDir, project };
   }
 
@@ -82,19 +82,19 @@ describe("Pi host parity (MCP-212)", () => {
     vi.restoreAllMocks();
     process.chdir(originalCwd);
     if (originalHome === undefined) {
-      delete process.env.HOME;
+      delete process.env["HOME"];
     } else {
-      process.env.HOME = originalHome;
+      process.env["HOME"] = originalHome;
     }
     if (originalAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
     }
     if (originalDirectTools === undefined) {
-      delete process.env.MCP_DIRECT_TOOLS;
+      delete process.env["MCP_DIRECT_TOOLS"];
     } else {
-      process.env.MCP_DIRECT_TOOLS = originalDirectTools;
+      process.env["MCP_DIRECT_TOOLS"] = originalDirectTools;
     }
     for (const root of tempRoots.splice(0)) {
       rmSync(root, { recursive: true, force: true });
@@ -150,15 +150,15 @@ describe("Pi host parity (MCP-212)", () => {
         const activeTools = session.getActiveToolNames();
         session.setActiveToolsByName([...activeTools, "codemode"]);
         const active = (await start()).systemPromptOptions.sections;
-        expect(active.codemode).toContain("- mcp_docs");
-        expect(active.mcp_servers).toContain("- cold");
-        expect(active.mcp_servers).not.toContain("- docs");
+        expect(active["codemode"]).toContain("- mcp_docs");
+        expect(active["mcp_servers"]).toContain("- cold");
+        expect(active["mcp_servers"]).not.toContain("- docs");
 
         session.setActiveToolsByName(activeTools);
         const inactive = (await start()).systemPromptOptions.sections;
-        expect(inactive.codemode).toBeUndefined();
-        expect(inactive.mcp_servers).toContain("- docs");
-        expect(inactive.mcp_servers).toContain("- cold");
+        expect(inactive["codemode"]).toBeUndefined();
+        expect(inactive["mcp_servers"]).toContain("- docs");
+        expect(inactive["mcp_servers"]).toContain("- cold");
       } finally {
         await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
         await Promise.try(() => session.dispose());

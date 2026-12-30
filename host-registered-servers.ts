@@ -68,7 +68,12 @@ function cloneContextWithCwd(ctx: ExtensionContext, cwd: string): object {
   const descriptors = Object.getOwnPropertyDescriptors(ctx);
   descriptors.cwd = { value: cwd, enumerable: true, configurable: true, writable: true };
   if ("executionCwd" in ctx) {
-    descriptors.executionCwd = { value: cwd, enumerable: true, configurable: true, writable: true };
+    descriptors["executionCwd"] = {
+      value: cwd,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    };
   }
   const cloned: object = {};
   Reflect.setPrototypeOf(cloned, Reflect.getPrototypeOf(ctx));

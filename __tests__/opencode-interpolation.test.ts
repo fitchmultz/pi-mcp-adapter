@@ -19,10 +19,10 @@ import {
 
 describe("OpenCode environment interpolation", () => {
   const original = {
-    MCP_TEST_VALUE: process.env.MCP_TEST_VALUE,
-    MCP_TEST_SECRET: process.env.MCP_TEST_SECRET,
-    MCP_TEST_URL: process.env.MCP_TEST_URL,
-    MCP_TEST_BEARER_TOKEN_ENV: process.env.MCP_TEST_BEARER_TOKEN_ENV,
+    MCP_TEST_VALUE: process.env["MCP_TEST_VALUE"],
+    MCP_TEST_SECRET: process.env["MCP_TEST_SECRET"],
+    MCP_TEST_URL: process.env["MCP_TEST_URL"],
+    MCP_TEST_BEARER_TOKEN_ENV: process.env["MCP_TEST_BEARER_TOKEN_ENV"],
   };
 
   afterEach(() => {
@@ -36,8 +36,8 @@ describe("OpenCode environment interpolation", () => {
   });
 
   it("supports {env:VAR} in env, headers, cwd, and OAuth fields", () => {
-    process.env.MCP_TEST_VALUE = "interpolated";
-    process.env.MCP_TEST_URL = "https://example.test/mcp";
+    process.env["MCP_TEST_VALUE"] = "interpolated";
+    process.env["MCP_TEST_URL"] = "https://example.test/mcp";
 
     expect(interpolateEnvVars("prefix-{env:MCP_TEST_VALUE}")).toBe("prefix-interpolated");
     expect(interpolateEnvRecord({ Authorization: "Bearer {env:MCP_TEST_VALUE}" })).toEqual({
@@ -61,8 +61,8 @@ describe("OpenCode environment interpolation", () => {
   });
 
   it("resolves command secrets without executing cache-facing expressions", async () => {
-    process.env.MCP_TEST_VALUE = "interpolated";
-    process.env.MCP_TEST_BEARER_TOKEN_ENV = "!literal-token";
+    process.env["MCP_TEST_VALUE"] = "interpolated";
+    process.env["MCP_TEST_BEARER_TOKEN_ENV"] = "!literal-token";
     const expression = `!node -e "process.stdout.write('  resolved  ')"`;
 
     expect(await resolveCommandSecret(expression, "test secret")).toBe("resolved");
@@ -89,15 +89,15 @@ describe("OpenCode environment interpolation", () => {
   });
 
   it("fails closed before URL resolution when a brace variable is missing", () => {
-    delete process.env.MCP_TEST_URL;
+    delete process.env["MCP_TEST_URL"];
     expect(() => resolveServerUrl({ url: "https://{env:MCP_TEST_URL}/mcp" })).toThrow(
       "Missing environment variable in MCP server URL: MCP_TEST_URL",
     );
   });
 
   it("interpolates env variables in a single pass so substituted values are never re-expanded", () => {
-    process.env.MCP_TEST_SECRET = "leaked-secret";
-    process.env.MCP_TEST_VALUE = "$env:MCP_TEST_SECRET|{env:MCP_TEST_SECRET}|${MCP_TEST_SECRET}";
+    process.env["MCP_TEST_SECRET"] = "leaked-secret";
+    process.env["MCP_TEST_VALUE"] = "$env:MCP_TEST_SECRET|{env:MCP_TEST_SECRET}|${MCP_TEST_SECRET}";
 
     expect(interpolateEnvVars("${MCP_TEST_VALUE}")).toBe(
       "$env:MCP_TEST_SECRET|{env:MCP_TEST_SECRET}|${MCP_TEST_SECRET}",
@@ -111,7 +111,7 @@ describe("OpenCode environment interpolation", () => {
     expect(
       interpolateEnvVars("${MCP_TEST_SECRET}:$env:MCP_TEST_SECRET:{env:MCP_TEST_SECRET}"),
     ).toBe("leaked-secret:leaked-secret:leaked-secret");
-    delete process.env.MCP_TEST_URL;
+    delete process.env["MCP_TEST_URL"];
     expect(getMissingEnvVars("${MCP_TEST_URL}-$env:MCP_TEST_URL-{env:MCP_TEST_URL}")).toEqual([
       "MCP_TEST_URL",
     ]);

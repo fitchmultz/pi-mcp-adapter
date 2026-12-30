@@ -75,11 +75,11 @@ beforeEach(() => {
   for (const name of envNames) {
     originalEnv.set(name, process.env[name]);
   }
-  process.env.HOME = home;
-  process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
-  delete process.env.CLAUDE_CONFIG_DIR;
-  delete process.env.CODEX_HOME;
-  delete process.env.XDG_CONFIG_HOME;
+  process.env["HOME"] = home;
+  process.env["PI_CODING_AGENT_DIR"] = join(home, ".pi", "agent");
+  delete process.env["CLAUDE_CONFIG_DIR"];
+  delete process.env["CODEX_HOME"];
+  delete process.env["XDG_CONFIG_HOME"];
 });
 
 afterEach(() => {
@@ -195,7 +195,7 @@ describe("config loading, discovery, diagnostics, and writes", () => {
       },
     });
     const invalid = loadMcpConfig(undefined, project);
-    expect(invalid.mcpServers.both).toBeDefined();
+    expect(invalid.mcpServers["both"]).toBeDefined();
     expect(invalid.configErrors).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -219,9 +219,9 @@ describe("config loading, discovery, diagnostics, and writes", () => {
       },
     });
     const fixed = loadMcpConfig(undefined, project);
-    expect(fixed.mcpServers.both).toEqual({ url: "https://fixed.example/mcp" });
-    expect(fixed.mcpServers.remote).toEqual({ command: "node", args: ["remote.mjs"] });
-    expect(fixed.mcpServers.overrideOnly).toEqual({
+    expect(fixed.mcpServers["both"]).toEqual({ url: "https://fixed.example/mcp" });
+    expect(fixed.mcpServers["remote"]).toEqual({ command: "node", args: ["remote.mjs"] });
+    expect(fixed.mcpServers["overrideOnly"]).toEqual({
       command: "node",
       args: ["override.mjs"],
       disabled: true,
@@ -384,7 +384,7 @@ describe("config loading, discovery, diagnostics, and writes", () => {
       },
     }\n`,
     );
-    expect(loadMcpConfig(undefined, project).mcpServers.srv?.disabled).toBe(true);
+    expect(loadMcpConfig(undefined, project).mcpServers["srv"]?.disabled).toBe(true);
     expect(writeProjectServerDisabledOverride(undefined, project, "srv", false)).toEqual({
       path,
       changed: true,
@@ -396,7 +396,7 @@ describe("config loading, discovery, diagnostics, and writes", () => {
     expect(persisted).toEqual({ mcpServers: {} });
     expect(text).toContain("// Project overrides");
     expect(text).toContain("/* keep, too */");
-    expect(loadMcpConfig(undefined, project).mcpServers.srv).toEqual({ command: "node" });
+    expect(loadMcpConfig(undefined, project).mcpServers["srv"]).toEqual({ command: "node" });
   });
 
   it("preserves sibling comments when re-enabling server overrides", () => {
@@ -459,9 +459,9 @@ describe("config loading, discovery, diagnostics, and writes", () => {
     const xdg = join(root, "xdg");
     const claude = join(root, "claude");
     const codex = join(root, "codex");
-    process.env.XDG_CONFIG_HOME = xdg;
-    process.env.CLAUDE_CONFIG_DIR = claude;
-    process.env.CODEX_HOME = codex;
+    process.env["XDG_CONFIG_HOME"] = xdg;
+    process.env["CLAUDE_CONFIG_DIR"] = claude;
+    process.env["CODEX_HOME"] = codex;
     const paths = importPaths();
     expect(paths.opencode).toEqual([
       join(xdg, "opencode", "opencode.json"),
@@ -481,7 +481,7 @@ describe("config loading, discovery, diagnostics, and writes", () => {
       mcpServers: { tilde: { command: "node" } },
     });
     expect(
-      loadMcpConfig("~/custom.json", project, { includeProject: false }).mcpServers.tilde,
+      loadMcpConfig("~/custom.json", project, { includeProject: false }).mcpServers["tilde"],
     ).toEqual({
       command: "node",
     });
@@ -509,7 +509,7 @@ describe("config loading, discovery, diagnostics, and writes", () => {
       `\uFEFF{\n  // comment\n  "mcp": {\n    "scoped": {\n      "type": "remote",\n      "url": "https://scoped.example/mcp",\n      "oauth": { "clientId": "cid", "callbackPort": 8765 }\n    }\n  }\n}\n`,
     );
     writeJson(join(project, ".mcp.json"), { imports: ["opencode"], mcpServers: {} });
-    expect(loadMcpConfig(undefined, project).mcpServers.scoped).toEqual({
+    expect(loadMcpConfig(undefined, project).mcpServers["scoped"]).toEqual({
       url: "https://scoped.example/mcp",
       auth: "oauth",
       oauth: {
@@ -526,17 +526,17 @@ describe("config loading, discovery, diagnostics, and writes", () => {
     });
     writeJson(join(project, ".mcp.json"), { imports: ["vscode"], mcpServers: {} });
     const vscodeConfig = loadMcpConfig(undefined, project);
-    expect(vscodeConfig.mcpServers.fromServers).toEqual({
+    expect(vscodeConfig.mcpServers["fromServers"]).toEqual({
       type: "stdio",
       command: "node",
       args: ["vscode.mjs"],
     });
-    expect(vscodeConfig.mcpServers.fallback).toBeUndefined();
+    expect(vscodeConfig.mcpServers["fallback"]).toBeUndefined();
   });
 
   it("prioritizes explicit Codex bearer credentials and explains unsupported chatgpt auth", () => {
     const codexDir = join(root, "codex");
-    process.env.CODEX_HOME = codexDir;
+    process.env["CODEX_HOME"] = codexDir;
     mkdirSync(codexDir, { recursive: true });
     writeFileSync(
       join(codexDir, "config.toml"),
@@ -556,12 +556,12 @@ describe("config loading, discovery, diagnostics, and writes", () => {
       mcpServers: {},
     });
     const config = loadMcpConfig(undefined, project, { includeProject: false });
-    expect(config.mcpServers.bearer).toEqual({
+    expect(config.mcpServers["bearer"]).toEqual({
       url: "https://bearer.example/mcp",
       auth: "bearer",
       bearerTokenEnv: "CODEX_TOKEN",
     });
-    expect(config.mcpServers.session).toBeUndefined();
+    expect(config.mcpServers["session"]).toBeUndefined();
     expect(config.configErrors).toHaveLength(1);
     expect(config.configErrors?.[0]).toMatchObject({
       severity: "warning",
@@ -582,12 +582,12 @@ describe("config loading, discovery, diagnostics, and writes", () => {
     writeJson(join(project, ".pi", "mcp.json"), { mcpServers: {} });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const config = loadMcpConfig(undefined, project);
-    expect(config.mcpServers.provider).toBeUndefined();
-    expect(config.mcpServers.hiddenOnly).toEqual({
+    expect(config.mcpServers["provider"]).toBeUndefined();
+    expect(config.mcpServers["hiddenOnly"]).toEqual({
       command: "uv",
       toolExposure: { "*": "hidden" },
     });
-    expect(config.mcpServers.hiddenDisabled).toEqual({
+    expect(config.mcpServers["hiddenDisabled"]).toEqual({
       command: "uv",
       disabled: true,
       toolExposure: { "*": "hidden" },
@@ -605,7 +605,7 @@ describe("config loading, discovery, diagnostics, and writes", () => {
       mcpServers: { shared: { command: "project" } },
     });
     const config = loadMcpConfig(undefined, project);
-    expect(config.mcpServers.shared).toEqual({ command: "project" });
+    expect(config.mcpServers["shared"]).toEqual({ command: "project" });
     const summary = getMcpDiscoverySummary(undefined, project);
     expect(summary.hostConfigs).toEqual([
       expect.objectContaining({ kind: "cursor", active: true }),
@@ -706,8 +706,8 @@ describe("config loading, discovery, diagnostics, and writes", () => {
       },
       "/tmp/oauth.json",
     );
-    expect(result.config.mcpServers.incompatible).toBeDefined();
-    expect(result.config.mcpServers.crossApp).toBeDefined();
+    expect(result.config.mcpServers["incompatible"]).toBeDefined();
+    expect(result.config.mcpServers["crossApp"]).toBeDefined();
     expect(result.errors).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -731,7 +731,7 @@ describe("config loading, discovery, diagnostics, and writes", () => {
       "omit grantType",
     );
     expect(result.errors.some((error) => error.serverName === "dynamicMetadata")).toBe(false);
-    expect(result.config.mcpServers.dynamicMetadata).toBeDefined();
+    expect(result.config.mcpServers["dynamicMetadata"]).toBeDefined();
   });
 
   it("preserves own __proto__, toString, and constructor keys without prototype mutation across validation, merge, imports, and writes", () => {
@@ -833,12 +833,12 @@ describe("config loading, discovery, diagnostics, and writes", () => {
       throw new Error("Expected OpenCode config objects");
     }
     const mergedOpenCode = mergeOpenCodeConfigs(openCodeBase, openCodeNext);
-    if (!isConfigObject(mergedOpenCode.mcp)) {
+    if (!isConfigObject(mergedOpenCode["mcp"])) {
       throw new Error("Expected merged OpenCode mcp object");
     }
-    expect(Object.getPrototypeOf(mergedOpenCode.mcp)).toBe(Object.prototype);
-    const ocProto = mapOpenCodeEntry(getOwnRecordValue(mergedOpenCode.mcp, "__proto__"));
-    const ocToString = mapOpenCodeEntry(getOwnRecordValue(mergedOpenCode.mcp, "toString"));
+    expect(Object.getPrototypeOf(mergedOpenCode["mcp"])).toBe(Object.prototype);
+    const ocProto = mapOpenCodeEntry(getOwnRecordValue(mergedOpenCode["mcp"], "__proto__"));
+    const ocToString = mapOpenCodeEntry(getOwnRecordValue(mergedOpenCode["mcp"], "toString"));
     expect(getOwnRecordValue(ocProto?.env ?? {}, "__proto__")).toBe("ENV_A");
     expect(getOwnRecordValue(ocToString?.headers ?? {}, "__proto__")).toBe("HDR_A");
 
@@ -864,15 +864,15 @@ describe("config loading, discovery, diagnostics, and writes", () => {
       changed: true,
     });
     const onDisk: unknown = JSON.parse(readFileSync(targetFile, "utf-8"));
-    if (!isConfigObject(onDisk) || !isConfigObject(onDisk.mcpServers)) {
+    if (!isConfigObject(onDisk) || !isConfigObject(onDisk["mcpServers"])) {
       throw new Error("Expected persisted mcpServers object");
     }
-    expect(getOwnRecordValue(onDisk.mcpServers, "toString")).toEqual({
+    expect(getOwnRecordValue(onDisk["mcpServers"], "toString")).toEqual({
       command: "str-bin",
       directTools: true,
       disabled: true,
     });
-    expect(getOwnRecordValue(onDisk.mcpServers, "__proto__")).toEqual({
+    expect(getOwnRecordValue(onDisk["mcpServers"], "__proto__")).toEqual({
       command: "proto-bin",
       directTools: true,
       disabled: true,

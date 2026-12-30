@@ -35,9 +35,9 @@ import {
 import type { ServerEntry } from "../types.ts";
 
 // Isolate OAuth storage for every invocation, including direct runs without driver.sh.
-process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = "memory";
+process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = "memory";
 
-const scenario = process.env.MCP_CONFORMANCE_SCENARIO ?? "";
+const scenario = process.env["MCP_CONFORMANCE_SCENARIO"] ?? "";
 const serverUrl = process.argv[2] ?? "";
 
 if (scenario === "" || serverUrl === "") {
@@ -54,7 +54,7 @@ const scenarioContextSchema = z.looseObject({
   idp_id_token: z.string().optional(),
   idp_issuer: z.string().optional(),
 });
-const contextJson = process.env.MCP_CONFORMANCE_CONTEXT;
+const contextJson = process.env["MCP_CONFORMANCE_CONTEXT"];
 const context = scenarioContextSchema.parse(
   contextJson !== undefined && contextJson !== "" ? JSON.parse(contextJson) : {},
 );
@@ -126,8 +126,8 @@ const SERVER_NAME = "conformance";
 const MAX_AUTH_ROUND_TRIPS = 3;
 const debugLog = (message: string): void => {
   if (
-    process.env.CONFORMANCE_DRIVER_DEBUG !== undefined &&
-    process.env.CONFORMANCE_DRIVER_DEBUG !== ""
+    process.env["CONFORMANCE_DRIVER_DEBUG"] !== undefined &&
+    process.env["CONFORMANCE_DRIVER_DEBUG"] !== ""
   ) {
     console.error(`[driver] ${message}`);
   }

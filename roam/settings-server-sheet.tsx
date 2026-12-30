@@ -81,13 +81,13 @@ function KeyValueEditor({
 }): ReactElement {
   const { t } = useMessages(messages);
   return (
-    <Stack align="stretch" className={styles.kvList} gap="xxSmall">
+    <Stack align="stretch" className={styles["kvList"]} gap="xxSmall">
       {rows.map((row) => (
-        <div className={styles.kvRow} data-mcp-kv-row={dataPrefix} key={row.id}>
+        <div className={styles["kvRow"]} data-mcp-kv-row={dataPrefix} key={row.id}>
           <input
             aria-label={namePlaceholder}
             autoComplete="off"
-            className={styles.kvInput}
+            className={styles["kvInput"]}
             data-mcp-kv-key={dataPrefix}
             disabled={disabled}
             onChange={(event) => onUpdate(row.id, "key", event.currentTarget.value)}
@@ -98,7 +98,7 @@ function KeyValueEditor({
           <input
             aria-label={valuePlaceholder}
             autoComplete="off"
-            className={styles.kvInput}
+            className={styles["kvInput"]}
             data-mcp-kv-value={dataPrefix}
             disabled={disabled}
             onChange={(event) => onUpdate(row.id, "value", event.currentTarget.value)}
@@ -603,9 +603,9 @@ export function ServerSummaryDescription({
       ? Number(server.hasBearerToken) + server.secretHeaderNames.length
       : server.secretEnvNames.length;
   return (
-    <span className={styles.serverSummary}>
+    <span className={styles["serverSummary"]}>
       <span>{target}</span>
-      <span className={styles.serverMeta}>
+      <span className={styles["serverMeta"]}>
         <Chip.Root density="compact" semantic="neutral" variant="soft">
           <Chip.Label>
             {server.kind === "http" ? t("transportHttp") : t("transportStdio")}
@@ -760,7 +760,7 @@ export function ServerEditorSheet({
           };
           return (
             <Stack align="stretch" gap="small">
-              <fieldset className={styles.fieldset} disabled={saveAction.pending}>
+              <fieldset className={styles["fieldset"]} disabled={saveAction.pending}>
                 <Stack align="stretch" gap="small">
                   <RowList>
                     <InputRow
@@ -821,7 +821,7 @@ export function ServerEditorSheet({
 
               {sheetError === undefined ? null : <ErrorLine text={sheetError} />}
 
-              <div className={styles.actionsRow}>
+              <div className={styles["actionsRow"]}>
                 <Button
                   data-mcp-save-server=""
                   hierarchy="primary"

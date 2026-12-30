@@ -206,7 +206,7 @@ export class CimdFixture {
     for (const blocker of this.#blockers.toReversed()) {
       await close(blocker);
     }
-    const proofFile = process.env.CIMD_PROOF_FILE;
+    const proofFile = process.env["CIMD_PROOF_FILE"];
     if (proofFile !== undefined && proofFile !== "") {
       appendFileSync(
         proofFile,

@@ -105,7 +105,7 @@ vi.mock("../../direct-tools.ts", async (importOriginal) => ({
 }));
 
 describe("lazy-keep-alive initializeMcp integration", () => {
-  const originalDirectTools = process.env.MCP_DIRECT_TOOLS;
+  const originalDirectTools = process.env["MCP_DIRECT_TOOLS"];
   const states: McpExtensionState[] = [];
   let host: Awaited<ReturnType<typeof createTestExtensionContext>>;
   let tempDir: string;
@@ -139,7 +139,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
   });
 
   beforeEach(() => {
-    delete process.env.MCP_DIRECT_TOOLS;
+    delete process.env["MCP_DIRECT_TOOLS"];
     tempDir = mkdtempSync(join(tmpdir(), "pi-mcp-lifecycle-init-"));
     mocks.cachePath = join(tempDir, "mcp-cache.json");
     mocks.state.cache = { version: 1, servers: {} };
@@ -186,9 +186,9 @@ describe("lazy-keep-alive initializeMcp integration", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     if (originalDirectTools === undefined) {
-      delete process.env.MCP_DIRECT_TOOLS;
+      delete process.env["MCP_DIRECT_TOOLS"];
     } else {
-      process.env.MCP_DIRECT_TOOLS = originalDirectTools;
+      process.env["MCP_DIRECT_TOOLS"] = originalDirectTools;
     }
     rmSync(tempDir, { recursive: true, force: true });
   });
@@ -196,7 +196,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
   it("leaves uncached lazy servers disconnected until selected", async () => {
     vi.useFakeTimers();
     mocks.state.cache = null;
-    const definition = mocks.state.config.mcpServers.srv;
+    const definition = mocks.state.config.mcpServers["srv"];
     assert.ok(definition);
     definition.directTools = false;
     const state = await initialize();
@@ -329,7 +329,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
   });
 
   it("does not preserve stale cached resources after authoritative list-change removal", async () => {
-    const definition = mocks.state.config.mcpServers.srv;
+    const definition = mocks.state.config.mcpServers["srv"];
     assert.ok(definition);
     definition.lifecycle = "eager";
     const state = await initialize();
@@ -347,12 +347,12 @@ describe("lazy-keep-alive initializeMcp integration", () => {
     };
 
     updateMetadataCache(state, "srv");
-    expect(mocks.state.cache.servers.srv?.resources).toEqual([
+    expect(mocks.state.cache.servers["srv"]?.resources).toEqual([
       { uri: "ui://old", name: "Old resource" },
     ]);
 
     updateMetadataCache(state, "srv", { preserveEmptyResources: false });
-    expect(mocks.state.cache.servers.srv?.resources).toEqual([]);
+    expect(mocks.state.cache.servers["srv"]?.resources).toEqual([]);
   });
 
   it("marks direct-tool metadata bootstrap spawns for health-check reconnects", async () => {

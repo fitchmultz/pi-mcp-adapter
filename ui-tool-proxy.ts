@@ -280,14 +280,18 @@ function toToolMetadata(tool: McpTool, uiVisibility: UiToolVisibility[] | undefi
 }
 
 function parseToolCall(params: unknown): UiToolCall | undefined {
-  if (!isUiJsonObject(params) || typeof params.name !== "string" || params.name.trim() === "") {
+  if (
+    !isUiJsonObject(params) ||
+    typeof params["name"] !== "string" ||
+    params["name"].trim() === ""
+  ) {
     return undefined;
   }
-  if (params.arguments === undefined) {
-    return { name: params.name, arguments: {} };
+  if (params["arguments"] === undefined) {
+    return { name: params["name"], arguments: {} };
   }
-  if (!isUiJsonObject(params.arguments)) {
+  if (!isUiJsonObject(params["arguments"])) {
     return undefined;
   }
-  return { name: params.name, arguments: params.arguments };
+  return { name: params["name"], arguments: params["arguments"] };
 }

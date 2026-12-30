@@ -161,7 +161,7 @@ function assertRecoveryArguments(fixture: Awaited<ReturnType<typeof recoveryFixt
   const signal: unknown = expect.any(AbortSignal);
   expect(fixture.reconnect).toHaveBeenCalledWith(
     "demo",
-    fixture.state.config.mcpServers.demo,
+    fixture.state.config.mcpServers["demo"],
     fixture.stale,
     signal,
   );
@@ -225,7 +225,7 @@ describe("session recovery — Streamable HTTP wire path", () => {
       args: {},
       serverOverride: "demo",
     });
-    expect(result.details.error).toBeUndefined();
+    expect(result.details["error"]).toBeUndefined();
     expect(reasons).toEqual(["updated"]);
     expect(notifiedConnections[0]).toBe(fixture.state.manager.getConnection("demo"));
     expect(fixture.state.toolMetadata.get("demo")?.[0]?.originalName).toBe("search");
@@ -235,7 +235,7 @@ describe("session recovery — Streamable HTTP wire path", () => {
     let reconcileResult: ReconcileSessionResult | undefined;
     const fixture = await recoveryFixture("terminated", false, undefined, async (state) => {
       const previousConfig = state.config;
-      const previousDefinition = previousConfig.mcpServers.demo;
+      const previousDefinition = previousConfig.mcpServers["demo"];
       assert.ok(previousDefinition);
       reconcileResult = await reconcileSessionState({
         state,
@@ -268,10 +268,10 @@ describe("session recovery — Streamable HTTP wire path", () => {
       args: {},
       serverOverride: "demo",
     });
-    expect(result.details.error).toBeUndefined();
+    expect(result.details["error"]).toBeUndefined();
     expect(firstText(result)).toContain("ok");
     expect(reconcileResult?.reconfiguredServers.has("demo")).toBe(false);
-    expect(fixture.state.config.mcpServers.demo?.excludeTools).toEqual(["search"]);
+    expect(fixture.state.config.mcpServers["demo"]?.excludeTools).toEqual(["search"]);
     expect(fixture.state.toolMetadata.get("demo") ?? []).not.toContainEqual(
       expect.objectContaining({ originalName: "search" }),
     );
@@ -292,7 +292,7 @@ describe("session recovery — proxy path (proxy-modes.ts executeCall)", () => {
     expect(result).toMatchObject({ isError: true, details: { error: "call_failed" } });
     expect(firstText(result)).toContain(test.message);
     expect(firstText(result).includes("Expected parameters:")).toBe(test.hint);
-    expect(result.details.message).not.toContain("Expected parameters:");
+    expect(result.details["message"]).not.toContain("Expected parameters:");
   });
 
   it.each([

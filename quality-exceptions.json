@@ -1,18 +1,5 @@
 [
   {
-    "id": "QX-026",
-    "file": "utils.ts",
-    "rule": "eslint/no-new",
-    "scope": {
-      "type": "FunctionDeclaration",
-      "name": "resolveServerUrl"
-    },
-    "path": ["body", "body", 5, "block", "body", 0],
-    "nodeType": "ExpressionStatement",
-    "operation": "new URL(resolved);",
-    "guards": []
-  },
-  {
     "id": "QX-007",
     "file": "__tests__/fixtures/oauth-cross-app-stdio.ts",
     "rule": "typescript/no-deprecated",
@@ -39,46 +26,6 @@
     "guards": []
   },
   {
-    "id": "QX-009",
-    "file": "mcp-trace.ts",
-    "rule": "typescript/only-throw-error",
-    "scope": {
-      "type": "MethodDefinition",
-      "class": "McpTraceWriter",
-      "name": "flush"
-    },
-    "path": ["value", "body", "body", 2, "consequent", "body", 0],
-    "nodeType": "ThrowStatement",
-    "operation": "throw this.persistenceError;",
-    "guards": ["consequent: strict && this.persistenceError !== undefined"]
-  },
-  {
-    "id": "QX-010",
-    "file": "__tests__/sdk-v2-http.test.ts",
-    "rule": "unicorn/prefer-add-event-listener",
-    "scope": {
-      "type": "FunctionExpression",
-      "name": "observesLateSseError"
-    },
-    "path": ["body", "body", 5, "expression", "left"],
-    "nodeType": "MemberExpression",
-    "operation": "connection.client.onerror",
-    "guards": []
-  },
-  {
-    "id": "QX-010",
-    "file": "__tests__/runtime/callback-http-lifetime.test.ts",
-    "rule": "unicorn/prefer-add-event-listener",
-    "scope": {
-      "type": "FunctionExpression",
-      "name": "retainsCancelledCallbackTail"
-    },
-    "path": ["body", "body", 13, "expression", "left"],
-    "nodeType": "MemberExpression",
-    "operation": "transport.onmessage",
-    "guards": []
-  },
-  {
     "id": "QX-016",
     "file": "__tests__/runtime/callback-http-lifetime.test.ts",
     "rule": "typescript/unbound-method",
@@ -89,157 +36,6 @@
     "path": ["init"],
     "nodeType": "MemberExpression",
     "operation": "McpOAuthProvider.prototype.tokens",
-    "guards": []
-  },
-  {
-    "id": "QX-016",
-    "file": "__tests__/runtime/callback-http-lifetime.test.ts",
-    "rule": "typescript/unbound-method",
-    "scope": {
-      "type": "VariableDeclarator",
-      "name": "originalSaveTokens"
-    },
-    "path": ["init"],
-    "nodeType": "MemberExpression",
-    "operation": "McpOAuthProvider.prototype.saveTokens",
-    "guards": []
-  },
-  {
-    "id": "QX-016",
-    "file": "__tests__/runtime/callback-http-lifetime.test.ts",
-    "rule": "typescript/unbound-method",
-    "scope": {
-      "type": "VariableDeclarator",
-      "name": "originalJson"
-    },
-    "path": ["init"],
-    "nodeType": "MemberExpression",
-    "operation": "Response.prototype.json",
-    "guards": []
-  },
-  {
-    "id": "QX-013",
-    "file": "keyring-store.ts",
-    "rule": "eslint/preserve-caught-error",
-    "scope": {
-      "type": "FunctionDeclaration",
-      "name": "loadKeyringEntryClass"
-    },
-    "path": ["body", "body", 0, "handler", "body", "body", 0, "handler", "body", "body", 0],
-    "nodeType": "ThrowStatement",
-    "operation": "throw new Error(\n        `Failed to load @napi-rs/keyring; absolute-path native binding fallback also failed: ${formatErrorMessage(fallbackError)}`,\n        {\n          cause: loaderError,\n        },\n      );",
-    "guards": []
-  },
-  {
-    "id": "QX-018",
-    "file": "keyring-store.ts",
-    "rule": "typescript/no-unsafe-type-assertion",
-    "scope": {
-      "type": "FunctionDeclaration",
-      "name": "loadKeyringNativeBindingFallback"
-    },
-    "path": ["body", "body", 3, "body", "body", 0, "block", "body", 1],
-    "nodeType": "ReturnStatement",
-    "operation": "return require(join(dirname(packageJsonPath), target.bindingFile)) as KeyringModule;",
-    "guards": []
-  },
-  {
-    "id": "QX-018",
-    "file": "mcp-keyring-helper.cjs",
-    "rule": "typescript/no-unsafe-type-assertion",
-    "scope": {
-      "type": "FunctionDeclaration",
-      "name": "loadKeyringEntryClass"
-    },
-    "path": [
-      "body",
-      "body",
-      0,
-      "handler",
-      "body",
-      "body",
-      2,
-      "body",
-      "body",
-      0,
-      "block",
-      "body",
-      1,
-      "argument",
-      "object",
-      "expression"
-    ],
-    "nodeType": "CallExpression",
-    "operation": "requireFromHere(path.join(path.dirname(packageJsonPath), `keyring.${suffix}.node`))",
-    "guards": []
-  },
-  {
-    "id": "QX-010",
-    "file": "connection-factory.ts",
-    "rule": "unicorn/prefer-add-event-listener",
-    "scope": {
-      "type": "MethodDefinition",
-      "class": "ConnectionSetup",
-      "name": "discover"
-    },
-    "path": ["value", "body", "body", 5, "expression", "left"],
-    "nodeType": "MemberExpression",
-    "operation": "this.client.onclose",
-    "guards": []
-  },
-  {
-    "id": "QX-010",
-    "file": "connection-http.ts",
-    "rule": "unicorn/prefer-add-event-listener",
-    "scope": {
-      "type": "MethodDefinition",
-      "class": "HttpConnection",
-      "name": "observeChallenge"
-    },
-    "path": ["value", "body", "body", 3, "expression", "left"],
-    "nodeType": "MemberExpression",
-    "operation": "this.transport.onerror",
-    "guards": []
-  },
-  {
-    "id": "QX-010",
-    "file": "connection-stdio.ts",
-    "rule": "unicorn/prefer-add-event-listener",
-    "scope": {
-      "type": "FunctionDeclaration",
-      "name": "createStdioConnection"
-    },
-    "path": ["body", "body", 8, "expression", "left"],
-    "nodeType": "MemberExpression",
-    "operation": "transport.onclose",
-    "guards": []
-  },
-  {
-    "id": "QX-010",
-    "file": "tool-transport.ts",
-    "rule": "unicorn/prefer-add-event-listener",
-    "scope": {
-      "type": "MethodDefinition",
-      "class": "ToolTransportObserver",
-      "name": "attach"
-    },
-    "path": ["value", "body", "body", 1, "expression", "left"],
-    "nodeType": "MemberExpression",
-    "operation": "this.transport.onmessage",
-    "guards": []
-  },
-  {
-    "id": "QX-010",
-    "file": "tool-transport.ts",
-    "rule": "unicorn/prefer-add-event-listener",
-    "scope": {
-      "type": "MethodDefinition",
-      "class": "ToolTransportObserver",
-      "name": "attach"
-    },
-    "path": ["value", "body", "body", 3, "expression", "left"],
-    "nodeType": "MemberExpression",
-    "operation": "this.transport.onerror",
     "guards": []
   },
   {
@@ -298,94 +94,16 @@
     "guards": []
   },
   {
-    "id": "QX-030",
-    "file": "__tests__/fixtures/app-bridge-bundle-probe.ts",
-    "rule": "unicorn/prefer-add-event-listener",
-    "scope": {
-      "type": "FunctionDeclaration",
-      "name": "probeBridge"
-    },
-    "path": ["body", "body", 7],
-    "nodeType": "ExpressionStatement",
-    "operation": "bridge.onmessage = onmessage;",
-    "guards": []
-  },
-  {
-    "id": "QX-030",
-    "file": "__tests__/fixtures/app-bridge-bundle-probe.ts",
-    "rule": "typescript/no-deprecated",
-    "scope": {
-      "type": "FunctionDeclaration",
-      "name": "probeBridge"
-    },
-    "path": ["body", "body", 22],
-    "nodeType": "ExpressionStatement",
-    "operation": "bridge.oninitialized = oninitialized;",
-    "guards": []
-  },
-  {
-    "id": "QX-030",
-    "file": "__tests__/fixtures/app-bridge-bundle-probe.ts",
-    "rule": "typescript/no-deprecated",
-    "scope": {
-      "type": "FunctionDeclaration",
-      "name": "probeBridge"
-    },
-    "path": ["body", "body", 23],
-    "nodeType": "ExpressionStatement",
-    "operation": "assert.equal(bridge.oninitialized, oninitialized, \"oninitialized\");",
-    "guards": []
-  },
-  {
-    "id": "QX-030",
-    "file": "__tests__/fixtures/app-bridge-bundle-probe.ts",
-    "rule": "typescript/no-deprecated",
-    "scope": {
-      "type": "FunctionDeclaration",
-      "name": "probeBridge"
-    },
-    "path": ["body", "body", 25],
-    "nodeType": "ExpressionStatement",
-    "operation": "bridge.onsizechange = onsizechange;",
-    "guards": []
-  },
-  {
-    "id": "QX-030",
-    "file": "__tests__/fixtures/app-bridge-bundle-probe.ts",
-    "rule": "typescript/no-deprecated",
-    "scope": {
-      "type": "FunctionDeclaration",
-      "name": "probeBridge"
-    },
-    "path": ["body", "body", 26],
-    "nodeType": "ExpressionStatement",
-    "operation": "assert.equal(bridge.onsizechange, onsizechange, \"onsizechange\");",
-    "guards": []
-  },
-  {
-    "id": "QX-031",
-    "file": "__tests__/fixtures/mcp-code-server.mjs",
-    "rule": "typescript/no-base-to-string",
-    "scope": {
-      "type": "FunctionExpression",
-      "name": "callTool"
-    },
-    "path": ["body", "body", 2],
-    "nodeType": "VariableDeclaration",
-    "operation": "const echoText = String(request.params.arguments?.value ?? \"\");",
-    "guards": []
-  },
-  {
     "id": "QX-032",
     "file": "host-contract.ts",
     "rule": "typescript/no-unsafe-type-assertion",
     "scope": {
-      "type": "ExportNamedDeclaration",
-      "name": "withResolvedExecutionCwd"
+      "type": "FunctionDeclaration",
+      "name": "defineContextProperties"
     },
-    "path": ["declaration", "body", "body", 3],
+    "path": ["body", "body", 0],
     "nodeType": "ReturnStatement",
-    "operation": "return Object.defineProperties(\n    {},\n    {\n      ...Object.getOwnPropertyDescriptors(ctx),\n      cwd: { value: cwd, enumerable: true },\n      ...(\"executionCwd\" in ctx ? { executionCwd: { value: cwd, enumerable: true } } : {}),\n      isProjectTrusted: { value: () => projectTrusted, enumerable: true },\n      [executionCwdSnapshot]: { value: true, enumerable: true },\n    },\n  ) as T;",
+    "operation": "return Object.defineProperties(\n    {},\n    { ...Object.getOwnPropertyDescriptors(ctx), ...overrides },\n  ) as T;",
     "guards": []
   },
   {

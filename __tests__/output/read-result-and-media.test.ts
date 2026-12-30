@@ -589,8 +589,8 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
     });
 
     const toolResult = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
-    expect(toolResult.details.payloadFiles).toBeUndefined();
-    expect(toolResult.details.outputGuard).toMatchObject({
+    expect(toolResult.details["payloadFiles"]).toBeUndefined();
+    expect(toolResult.details["outputGuard"]).toMatchObject({
       truncated: true,
       imageBlocksPassedThrough: 1,
     });
@@ -604,7 +604,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
       server: "demo",
       uri: "test://item",
     });
-    expect(resourceResult.details.payloadFiles).toBeUndefined();
+    expect(resourceResult.details["payloadFiles"]).toBeUndefined();
     expect(resourceResult.content).toEqual([
       { type: "image", data: pngBase64, mimeType: "image/png" },
     ]);
@@ -645,7 +645,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
       ],
     });
     const decodedTool = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
-    expect(decodedTool.details.payloadFiles).toBeUndefined();
+    expect(decodedTool.details["payloadFiles"]).toBeUndefined();
     const joined = decodedTool.content
       .filter((block) => block.type === "text")
       .map((block) => block.text)
@@ -669,8 +669,8 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
       server: "demo",
       uri: "test://item",
     });
-    expect(oversizedBlob.details.payloadFiles).toBeUndefined();
-    expect(oversizedBlob.details.outputGuard).toMatchObject({ truncated: true });
+    expect(oversizedBlob.details["payloadFiles"]).toBeUndefined();
+    expect(oversizedBlob.details["outputGuard"]).toMatchObject({ truncated: true });
     const oversizedBlock = oversizedBlob.content[0];
     assert.ok(oversizedBlock?.type === "text");
     expect(oversizedBlock.text).toContain('{"row":"xxxx');
@@ -725,7 +725,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
     });
     const payloadFiles = z
       .array(z.object({ path: z.string(), mimeType: z.string() }))
-      .parse(invalidResult.details.payloadFiles);
+      .parse(invalidResult.details["payloadFiles"]);
     expect(payloadFiles).toHaveLength(1);
     const saved = payloadFiles[0];
     assert.ok(saved !== undefined);
@@ -791,7 +791,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
     const result = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
     const files = z
       .array(z.object({ index: z.number(), path: z.string() }))
-      .parse(result.details.payloadFiles);
+      .parse(result.details["payloadFiles"]);
     expect(files.map((file) => basename(file.path).split(".").at(-1))).toEqual([
       "pdf",
       "parquet",
@@ -886,7 +886,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
     expect(joinedText).toContain(svg);
     const files = z
       .array(z.object({ index: z.number(), path: z.string() }))
-      .parse(result.details.payloadFiles);
+      .parse(result.details["payloadFiles"]);
     expect(files.map((file) => basename(file.path).split(".").at(-1))).toEqual(["tiff"]);
   });
 
@@ -958,7 +958,7 @@ describe("MCP-209: native media/blob rendering and resource_link metadata", () =
     const result = await executeCall(state, { toolName: "mcp__demo__fetch", args: {} });
     const files = z
       .array(z.object({ index: z.number(), path: z.string() }))
-      .parse(result.details.payloadFiles);
+      .parse(result.details["payloadFiles"]);
     expect(files.map((file) => basename(file.path).split(".").at(-1))).toEqual([
       "bin",
       "bin",

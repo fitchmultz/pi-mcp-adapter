@@ -90,7 +90,7 @@ async function openVisualizer(): Promise<VisualizerHost> {
     url: "http://127.0.0.1/",
     virtualConsole,
     beforeParse(window) {
-      window.ResizeObserver = class {
+      window["ResizeObserver"] = class {
         observe(): void {
           // Layout is not exercised in jsdom.
         }
@@ -642,9 +642,9 @@ describe("interactive visualizer UI", () => {
 
     host.requestHost("teardown-1", "ui/resource-teardown", {});
     await vi.waitFor(() =>
-      expect(host.responses.some((entry) => entry.id === "teardown-1")).toBe(true),
+      expect(host.responses.some((entry) => entry["id"] === "teardown-1")).toBe(true),
     );
-    expect(host.responses.find((entry) => entry.id === "teardown-1")).toMatchObject({
+    expect(host.responses.find((entry) => entry["id"] === "teardown-1")).toMatchObject({
       jsonrpc: "2.0",
       id: "teardown-1",
       result: {},

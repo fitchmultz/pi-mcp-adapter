@@ -83,10 +83,10 @@ function lowerPrecedenceConfig(
     includeHostDiscovery: false,
     pruneOrphans: false,
   });
-  if (raw.imports === undefined) {
+  if (raw["imports"] === undefined) {
     return lower;
   }
-  const imports = recognizedImportKinds(raw.imports);
+  const imports = recognizedImportKinds(raw["imports"]);
   if (imports.length === 0) {
     return lower;
   }
@@ -162,7 +162,7 @@ function updateProjectServerDisabledOverride(
   } else if (existing === undefined) {
     edit = { path: ["mcpServers", serverName], value: next };
   } else {
-    edit = { path: ["mcpServers", serverName, "disabled"], value: next.disabled };
+    edit = { path: ["mcpServers", serverName, "disabled"], value: next["disabled"] };
   }
   writeRawConfigUpdate(filePath, source, nextRaw, [edit]);
   return { path: filePath, changed: true };

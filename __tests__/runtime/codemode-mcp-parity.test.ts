@@ -73,7 +73,7 @@ function handleToolCall(message: unknown): unknown {
   const { params } = CallToolRequestSchema.parse(message);
   const args = params.arguments ?? {};
   if (params.name === "plain_rows") {
-    const size = typeof args.size === "number" ? args.size : 60_000;
+    const size = typeof args["size"] === "number" ? args["size"] : 60_000;
     const payload = { kind: "plain", body: "a".repeat(size) };
     return {
       resultType: "complete",
@@ -89,7 +89,7 @@ function handleToolCall(message: unknown): unknown {
       resultType: "complete",
       content: [{ type: "text", text: JSON.stringify(structured) }],
       structuredContent: structured,
-      ...(args.fail === true ? { isError: true } : {}),
+      ...(args["fail"] === true ? { isError: true } : {}),
     };
   }
   if (params.name === "preview_png") {
@@ -406,9 +406,9 @@ describe("Pi codemode MCP CallToolResult parity", () => {
         { cwd: root },
       );
     const active = (await start()).systemPromptOptions.sections;
-    expect(active.codemode).toContain("- mcp_kb: " + SERVER_SUMMARY);
-    expect(active.mcp_servers).toContain("- cold: Uncached server");
-    expect(active.mcp_servers).not.toContain("- kb:");
+    expect(active["codemode"]).toContain("- mcp_kb: " + SERVER_SUMMARY);
+    expect(active["mcp_servers"]).toContain("- cold: Uncached server");
+    expect(active["mcp_servers"]).not.toContain("- kb:");
 
     const payload = { query: { $vectorSearch: "vector" } };
     const gateway = await run("mcp", {
@@ -437,8 +437,8 @@ describe("Pi codemode MCP CallToolResult parity", () => {
       session.getActiveToolNames().filter((name) => name !== "codemode"),
     );
     const inactive = (await start()).systemPromptOptions.sections;
-    expect(inactive.codemode).toBeUndefined();
-    expect(inactive.mcp_servers).toContain("- kb: " + SERVER_SUMMARY);
+    expect(inactive["codemode"]).toBeUndefined();
+    expect(inactive["mcp_servers"]).toContain("- kb: " + SERVER_SUMMARY);
     await run("tool_search", { query: "unsafe_deferred" });
     expect(session.getActiveToolNames()).not.toContain("mcp__kb__unsafe_direct");
     expect(session.getActiveToolNames()).not.toContain("mcp__kb__unsafe_deferred");
@@ -450,8 +450,8 @@ describe("Pi codemode MCP CallToolResult parity", () => {
       { messageType: "user", prompt: "hello" },
       { cwd: root },
     );
-    expect(systemPromptOptions.sections.codemode).toContain(`- mcp_kb: ${SERVER_DESCRIPTION}`);
-    expect(systemPromptOptions.sections.mcp_servers).toBeUndefined();
+    expect(systemPromptOptions.sections["codemode"]).toContain(`- mcp_kb: ${SERVER_DESCRIPTION}`);
+    expect(systemPromptOptions.sections["mcp_servers"]).toBeUndefined();
 
     const coded = await run("codemode", {
       code: `
@@ -617,16 +617,18 @@ describe("Pi codemode MCP CallToolResult parity", () => {
 
     const direct = nativeMcpResult(base);
     const directStructured = asObjectRecord(
-      asObjectRecord(direct.structuredContent)?.structuredContent,
+      asObjectRecord(direct.structuredContent)?.["structuredContent"],
     );
     assert.ok(directStructured !== undefined);
     expect(Object.hasOwn(directStructured, "__proto__")).toBe(true);
     expect(directStructured["__proto__"]).toEqual({ x: 1 });
-    expect(directStructured.a).toBe(2);
+    expect(directStructured["a"]).toBe(2);
 
     const gateway = withMcpScriptOutput(base);
-    const gatewayMcpResult = asObjectRecord(asObjectRecord(gateway.structuredContent)?.mcpResult);
-    const gatewayStructured = asObjectRecord(gatewayMcpResult?.structuredContent);
+    const gatewayMcpResult = asObjectRecord(
+      asObjectRecord(gateway.structuredContent)?.["mcpResult"],
+    );
+    const gatewayStructured = asObjectRecord(gatewayMcpResult?.["structuredContent"]);
     assert.ok(gatewayStructured !== undefined);
     expect(Object.hasOwn(gatewayStructured, "__proto__")).toBe(true);
     expect(gatewayStructured["__proto__"]).toEqual({ x: 1 });

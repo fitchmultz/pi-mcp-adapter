@@ -262,9 +262,8 @@ export class McpTraceWriter {
   async flush(strict = false): Promise<void> {
     await this.fileReady;
     await this.queue;
-    if (strict && this.persistenceError !== undefined) {
-      // oxlint-disable-next-line typescript/only-throw-error -- QX-009: preserve the recorded persistence failure.
-      throw this.persistenceError;
+    if (strict && !Object.is(this.persistenceError, undefined)) {
+      return Promise.reject(this.persistenceError);
     }
   }
 }

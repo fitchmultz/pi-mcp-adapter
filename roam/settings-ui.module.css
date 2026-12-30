@@ -58,13 +58,6 @@
   font: inherit;
 }
 
-.storedSecretRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--semantic-dimension-space-gap-x-small);
-}
-
 @media (width < 48rem) {
   .settings :global([data-mcp-setting]) {
     grid-template-columns: minmax(0, 1fr) max-content;

@@ -65,8 +65,8 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     vi.stubEnv("PI_MCP_ADAPTER_TEST_AUTH_STORE", "unavailable");
     try {
       const result = await executeAuthStart(f.state, f.name);
-      expect(result.details.error).toBe("auth_start_failed");
-      expect(result.details.message).toContain("Configure or unlock the OS credential store");
+      expect(result.details["error"]).toBe("auth_start_failed");
+      expect(result.details["message"]).toContain("Configure or unlock the OS credential store");
       expect(resultText(result)).toContain("Configure or unlock the OS credential store");
       expect(resultText(result)).toContain("OAuth startup cleanup failed");
       expect(JSON.stringify(result)).not.toContain("simulated secure credential store unavailable");
@@ -198,7 +198,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     const f = await fixture();
     await f.seed("basic write");
     expect((await f.connect()).status).toBe("connected");
-    expect((await f.call()).details.error).toBeUndefined();
+    expect((await f.call()).details["error"]).toBeUndefined();
     expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(2);
     expect(f.exchanges).toHaveLength(0);
   });
@@ -211,13 +211,13 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       f.definition.oauth = { scope: "basic" };
       await f.seed("basic", refresh);
       await f.connect();
-      expect((await f.call()).details.error).toBe("auth_required");
+      expect((await f.call()).details["error"]).toBe("auth_required");
       const url = await f.manual();
       expect(scopes(new URL(url).searchParams.get("scope"))).toEqual(["basic", "write"]);
       expect(scopes(requireValue(f.exchanges[0]).get("scope"))).toEqual(["basic", "write"]);
       expect(requireValue(f.exchanges[0]).get("grant_type")).toBe("authorization_code");
       expect((await f.stored())?.tokens?.scope).toBe("basic write");
-      expect((await f.call()).details.error).toBeUndefined();
+      expect((await f.call()).details["error"]).toBeUndefined();
     },
   );
 
@@ -304,11 +304,11 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
         f.controls.challengeStatus = status;
         await f.seed("basic write");
         await f.connect();
-        expect((await f.call()).details.error).toBeUndefined();
+        expect((await f.call()).details["error"]).toBeUndefined();
         expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(2);
         const old = requireValue(f.manager.getConnection(f.name));
         await f.manager.reconnect(f.name, f.definition, old);
-        expect((await f.call()).details.error).toBeUndefined();
+        expect((await f.call()).details["error"]).toBeUndefined();
         expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(3);
         expect(f.authorizations).toHaveLength(0);
         expect(f.exchanges).toHaveLength(0);
@@ -321,7 +321,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       f.settings.autoAuth = true;
       f.state.ui = f.ui;
       await f.connect();
-      expect((await f.call()).details.error).toBeUndefined();
+      expect((await f.call()).details["error"]).toBeUndefined();
       expect(browser.open).toHaveBeenCalledTimes(1);
       expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(3);
       expect(f.exchanges).toHaveLength(1);
@@ -334,12 +334,12 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       f.settings.autoAuth = true;
       f.state.ui = f.ui;
       await f.connect();
-      expect((await f.call()).details.error).toBe("auth_required");
+      expect((await f.call()).details["error"]).toBe("auth_required");
       expect(browser.open).toHaveBeenCalledTimes(1);
       expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(3);
       expect(f.exchanges).toHaveLength(1);
       expect(f.request()?.challenge?.requiredScope).toBe("write");
-      expect((await f.call()).details.error).toBeUndefined();
+      expect((await f.call()).details["error"]).toBeUndefined();
       expect(browser.open).toHaveBeenCalledTimes(2);
     });
   }
@@ -355,7 +355,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     f.settings.autoAuth = true;
     f.state.ui = f.ui;
     await f.connect();
-    expect((await f.call()).details.error).toBe("call_failed");
+    expect((await f.call()).details["error"]).toBe("call_failed");
     expect(browser.open).not.toHaveBeenCalled();
     expect(f.authorizations).toHaveLength(0);
     expect(f.exchanges).toHaveLength(1);
@@ -441,11 +441,11 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
 
   it("captures modern pre-Protocol discovery scope and never reads credentials for a public bootstrap", async () => {
     const f = await fixture("modern");
-    process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = "unavailable";
+    process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = "unavailable";
     try {
       expect((await f.connect()).status).toBe("connected");
     } finally {
-      process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = "memory";
+      process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = "memory";
     }
     expect(f.request()).toBeUndefined();
     await f.manager.close(f.name);
@@ -473,7 +473,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     if (!options.disabled) {
       await f.connect();
     }
-    expect((await f.call()).details.error).toBe(
+    expect((await f.call()).details["error"]).toBe(
       options.disabled ? "server_disabled" : "call_failed",
     );
     expect(f.request()).toBeUndefined();
@@ -491,10 +491,10 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     f.state.ui = f.ui;
     await f.connect();
     f.controls.genericForbidden = true;
-    expect((await f.call()).details.error).toBe("call_failed");
+    expect((await f.call()).details["error"]).toBe("call_failed");
     expect(f.request()).toBeUndefined();
     f.controls.genericForbidden = false;
-    expect((await f.call()).details.error).toBeUndefined();
+    expect((await f.call()).details["error"]).toBeUndefined();
     expect(browser.open).toHaveBeenCalledTimes(1);
   });
 
@@ -513,12 +513,12 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       await f.seed("basic");
       f.settings.autoAuth = true;
       await f.connect();
-      expect((await f.call()).details.error).toBeUndefined();
+      expect((await f.call()).details["error"]).toBeUndefined();
       expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(implicit ? 3 : 2);
       expect(f.exchanges.map((p) => p.get("grant_type"))).toEqual(["client_credentials"]);
       expect(scopes(requireValue(f.exchanges[0]).get("scope"))).toEqual(["basic", "write"]);
       f.controls.toolStatuses = [403, 403, 403];
-      expect((await f.call()).details.error).toBe("call_failed");
+      expect((await f.call()).details["error"]).toBe("call_failed");
       expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(implicit ? 5 : 4);
       expect(f.exchanges).toHaveLength(2);
       expect(browser.open).not.toHaveBeenCalled();
@@ -534,7 +534,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     f.settings.autoAuth = true;
     f.state.ui = f.ui;
     await f.connect();
-    expect((await f.call()).details.error).toBe("call_failed");
+    expect((await f.call()).details["error"]).toBe("call_failed");
     expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(2);
     expect(f.exchanges).toHaveLength(1);
     expect(requireValue(f.exchanges[0]).get("grant_type")).toBe("refresh_token");
@@ -554,7 +554,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       f.state.ui = f.ui;
       await f.connect();
       for (let invocation = 1; invocation <= 2; invocation++) {
-        expect((await f.call()).details.error).toBe("auth_required");
+        expect((await f.call()).details["error"]).toBe("auth_required");
         expect(browser.open).toHaveBeenCalledTimes(invocation);
         expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(invocation * 2);
         expect(f.exchanges).toHaveLength(invocation);
@@ -577,7 +577,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       f.settings.autoAuth = true;
       f.state.ui = f.ui;
       await f.connect();
-      expect((await f.call()).details.error).toBe("auth_required");
+      expect((await f.call()).details["error"]).toBe("auth_required");
       expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(2);
       expect(f.exchanges).toHaveLength(1);
       expect(requireValue(f.exchanges[0]).get("grant_type")).toBe("refresh_token");
@@ -606,7 +606,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
           503: "ambiguous_outcome",
           0: "ambiguous_outcome",
         };
-        expect((await f.call()).details.error).toBe(errors[second]);
+        expect((await f.call()).details["error"]).toBe(errors[second]);
         expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(2);
         expect(browser.open).toHaveBeenCalledTimes(1);
         expect(f.exchanges).toHaveLength(1);
@@ -622,7 +622,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       f.settings.autoAuth = true;
       f.state.ui = f.ui;
       await f.connect();
-      expect((await f.call()).details.error).toBe(
+      expect((await f.call()).details["error"]).toBe(
         era === "legacy" ? "auth_required" : "ambiguous_outcome",
       );
       expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(
@@ -642,12 +642,12 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     await f.seed(undefined, true);
     await f.connect();
     const before = await f.stored();
-    expect((await f.call()).details.error).toBe("auth_required");
+    expect((await f.call()).details["error"]).toBe("auth_required");
     expect(await f.stored()).toEqual(before);
     const url = await f.manual();
     expect(scopes(new URL(url).searchParams.get("scope"))).toEqual(["basic", "write"]);
     expect(requireValue(f.exchanges[0]).get("grant_type")).toBe("authorization_code");
-    expect((await f.call()).details.error).toBeUndefined();
+    expect((await f.call()).details["error"]).toBeUndefined();
   });
 
   it.each(["runtime", "url"])(
@@ -711,14 +711,14 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     expect(f.request()).toBeUndefined();
     const before = await f.stored();
     f.controls.issuerPath = "/changed";
-    expect((await f.call()).details.error).toBe("call_failed");
+    expect((await f.call()).details["error"]).toBe("call_failed");
     expect(f.authorizations).toHaveLength(0);
     expect(f.exchanges).toHaveLength(0);
     expect(await f.stored()).toEqual(before);
     expect(f.requests.filter((request) => request.method === "tools/call")).toHaveLength(2);
     f.controls.issuerPath = "";
     await f.manager.reconnect(f.name, f.definition, requireValue(f.manager.getConnection(f.name)));
-    expect((await f.call()).details.error).toBeUndefined();
+    expect((await f.call()).details["error"]).toBeUndefined();
     expect(f.request()?.issuer).toBe(f.origin);
     expect(f.authorizations).toHaveLength(0);
     expect(browser.open).not.toHaveBeenCalled();
@@ -733,7 +733,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     f.definition.auth = "oauth";
     await f.seed("basic");
     await f.connect();
-    expect((await f.call()).details.error).toBe("auth_required");
+    expect((await f.call()).details["error"]).toBe("auth_required");
     expect(f.request()?.issuer).toBeUndefined();
     const before = await f.stored();
     f.controls.issuerPath = "/changed";
@@ -755,7 +755,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     expect(f.authorizations).toHaveLength(1);
     expect(f.exchanges).toHaveLength(1);
     expect((await f.stored())?.tokens?.scope).toBe("basic write");
-    expect((await f.call()).details.error).toBeUndefined();
+    expect((await f.call()).details["error"]).toBeUndefined();
   });
 
   it("replaces a stale pending URL and verifier when a wider challenge arrives", async () => {
@@ -795,7 +795,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     expect(scopes((await f.stored())?.tokens?.scope)).toEqual(["admin", "basic", "write"]);
     expect(scopes(requireValue(f.exchanges[0]).get("scope"))).toEqual(["admin", "basic", "write"]);
     expect(f.request()?.challenge).toBeUndefined();
-    expect((await f.call()).details.error).toBeUndefined();
+    expect((await f.call()).details["error"]).toBeUndefined();
   });
 
   it("honors a second caller's abort on deduped authenticate without cancelling the first", async () => {
@@ -846,7 +846,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     const started = await f.connect();
     const results = await Promise.all([f.call(), f.call()]);
     for (const result of results) {
-      expect(result.details.error).toBeUndefined();
+      expect(result.details["error"]).toBeUndefined();
     }
     expect(browser.open).toHaveBeenCalledTimes(1);
     expect(f.exchanges).toHaveLength(1);
@@ -861,7 +861,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     f.settings.autoAuth = true;
     f.state.ui = f.ui;
     expect((await f.connect()).status).toBe("needs-auth");
-    expect((await f.call()).details.error).toBe("auth_required");
+    expect((await f.call()).details["error"]).toBe("auth_required");
     expect(browser.open).toHaveBeenCalledTimes(1);
     expect(f.exchanges).toHaveLength(1);
     expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(1);
@@ -906,7 +906,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
         )
         .toBe(true);
       controller.abort(new Error("caller cancelled"));
-      expect((await call).details.error).toBe("aborted");
+      expect((await call).details["error"]).toBe("aborted");
       expect(hasPendingAuth(f.name, f.runtime)).toBe(false);
       f.controls.releaseToken();
       await expect.poll(() => saveTokens.mock.calls.length).toBe(phase === "token" ? 1 : 0);
@@ -950,10 +950,10 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       if (cancellation === "abort") {
         controller.abort(new Error("caller cancelled"));
       }
-      expect((await first).details.error).toBe("aborted");
+      expect((await first).details["error"]).toBe("aborted");
       f.controls.holdCatalog = false;
       f.controls.releaseCatalog();
-      expect((await second).details.error).toBeUndefined();
+      expect((await second).details["error"]).toBeUndefined();
       expect(f.requests.filter((r) => r.name === "write")).toHaveLength(1);
       expect(f.requests.filter((r) => r.name === "effect")).toHaveLength(1);
     },

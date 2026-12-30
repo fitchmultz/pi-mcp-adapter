@@ -236,7 +236,7 @@ async function call(state: McpExtensionState, entry: string, signal?: AbortSigna
           requireValue(context).runner.createToolContext("call-id", signal),
         )
       : await executeCall(state, { toolName: "mcp__local__echo", args: { value: "test" }, signal });
-  return { ok: output.details.error === undefined, ...output };
+  return { ok: output.details["error"] === undefined, ...output };
 }
 
 describe("published SDK v2 over real local HTTP", () => {
@@ -593,11 +593,11 @@ describe("published SDK v2 over real local HTTP", () => {
           result(e, {
             resultType: "complete",
             content: [],
-            structuredContent: receipts.get(z.string().parse(e.body.params.arguments.value)),
+            structuredContent: receipts.get(z.string().parse(e.body.params.arguments["value"])),
           });
         } else {
           mutations++;
-          receipts.set(z.string().parse(e.body.params.arguments.value), {
+          receipts.set(z.string().parse(e.body.params.arguments["value"]), {
             id: "original-resource",
             version: mutations,
           });
@@ -635,9 +635,9 @@ describe("published SDK v2 over real local HTTP", () => {
       }
       const output = await call(state, entry);
       expect(mutations).toBe(1);
-      expect(output.details.error).toBe("ambiguous_outcome");
-      expect(output.details.message).toContain("Read back the original operation");
-      expect(output.details.recovery).toMatchObject({ action: "readback" });
+      expect(output.details["error"]).toBe("ambiguous_outcome");
+      expect(output.details["message"]).toContain("Read back the original operation");
+      expect(output.details["recovery"]).toMatchObject({ action: "readback" });
       expect(
         captured.map((event) => ({
           phase: event.phase,
@@ -656,7 +656,7 @@ describe("published SDK v2 over real local HTTP", () => {
         toolName: "mcp__local__readback",
         args: { value: "test" },
       });
-      expect(readback.details.mcpResult).toMatchObject({
+      expect(readback.details["mcpResult"]).toMatchObject({
         structuredContent: { id: "original-resource", version: 1 },
       });
       expect(mutations).toBe(1);
@@ -707,8 +707,8 @@ describe("published SDK v2 over real local HTTP", () => {
     const pending = call(state, "proxy");
     expect(await Promise.race([arrived.then(() => true), pending.then(() => false)])).toBe(true);
     const output = await pending;
-    expect(output.details.error).toBe("call_failed");
-    expect(output.details.message).toContain("fixture rejection");
+    expect(output.details["error"]).toBe("call_failed");
+    expect(output.details["message"]).toContain("fixture rejection");
     expect(lists).toBe(2);
     expect(f.calls()).toHaveLength(2);
   }, 15_000);
@@ -757,14 +757,14 @@ describe("published SDK v2 over real local HTTP", () => {
     );
     const safe = annotations?.readOnlyHint === true || annotations?.idempotentHint === true;
     expect(f.calls()).toHaveLength(safe ? 2 : 1);
-    expect(output.details.error).toBe(safe ? undefined : "ambiguous_outcome");
+    expect(output.details["error"]).toBe(safe ? undefined : "ambiguous_outcome");
     const recovery: unknown = expect.objectContaining({
       server: "local",
       tool: "echo",
       toolCallId: "outer-id",
       action: "readback",
     });
-    expect(output.details.recovery).toEqual(safe ? undefined : recovery);
+    expect(output.details["recovery"]).toEqual(safe ? undefined : recovery);
     expect(safe || !JSON.stringify(output).includes("not-in-error-text")).toBe(true);
   });
 
@@ -803,7 +803,7 @@ describe("published SDK v2 over real local HTTP", () => {
       );
       const output = await call(state, "proxy");
       expect(output.ok).toBe(false);
-      expect(output.details.message).not.toMatch(/timeout|timed out/i);
+      expect(output.details["message"]).not.toMatch(/timeout|timed out/i);
       expect(f.calls()).toHaveLength(1);
     },
   );
@@ -827,7 +827,7 @@ describe("published SDK v2 over real local HTTP", () => {
     const { state } = await f.connect({ retryOnTransportFailure: true });
     const output = await call(state, "proxy");
     expect(output.ok).toBe(false);
-    expect(output.details.message).not.toMatch(/timeout|timed out/i);
+    expect(output.details["message"]).not.toMatch(/timeout|timed out/i);
     expect(f.calls()).toHaveLength(2);
   });
 
@@ -1098,7 +1098,7 @@ describe("published SDK v2 over real local HTTP", () => {
     const { state } = await f.connect({ retryOnTransportFailure: true });
     const output = await call(state, "proxy");
     expect(output.ok).toBe(false);
-    expect(output.details.message).not.toMatch(/timeout|timed out|terminated/i);
+    expect(output.details["message"]).not.toMatch(/timeout|timed out|terminated/i);
     expect(f.calls()).toHaveLength(1);
   });
 
@@ -1122,7 +1122,6 @@ describe("published SDK v2 over real local HTTP", () => {
     const { state, connection } = await f.connect({ retryOnTransportFailure: true });
     const patches: unknown[] = [];
     const errors: Error[] = [];
-    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: the native MCP Client exposes only this error callback.
     connection.client.onerror = (error) => errors.push(error);
     f.manager.registerUiStreamListener("late", (_name, patch) => patches.push(patch));
     expect((await call(state, "proxy")).content).toEqual([{ type: "text", text: "complete" }]);
@@ -1150,7 +1149,7 @@ describe("published SDK v2 over real local HTTP", () => {
       if (e.body.method !== "tools/call") {
         return;
       }
-      if (e.body.params.arguments.sibling === true) {
+      if (e.body.params.arguments["sibling"] === true) {
         accepted = e;
         e.res.writeHead(200, { "content-type": "text/event-stream" });
         e.res.write(": accepted\n\n");
@@ -1177,7 +1176,7 @@ describe("published SDK v2 over real local HTTP", () => {
       })}\n\n`,
     );
     expect((await sibling).content).toEqual([{ type: "text", text: "sibling result" }]);
-    expect(f.calls().filter((c) => c.body.params.arguments.sibling === true)).toHaveLength(1);
+    expect(f.calls().filter((c) => c.body.params.arguments["sibling"] === true)).toHaveLength(1);
     expect(attempts).toBe(2);
     expect(f.manager.getConnection("local")?.client).toBe(connection.client);
     expect(f.manager.inFlightCount(connection)).toBe(0);
@@ -1371,7 +1370,7 @@ describe("published SDK v2 over real local HTTP", () => {
         JSON.stringify({ output, timeline, calls: f.calls().map(({ body }) => body) }),
       ).toBe(!stallRetryLeg);
       const timeoutMessage: unknown = expect.stringMatching(/timeout|timed out/i);
-      expect({ error: output.details.error, message: output.details.message }).toEqual(
+      expect({ error: output.details["error"], message: output.details["message"] }).toEqual(
         stallRetryLeg
           ? { error: "ambiguous_outcome", message: timeoutMessage }
           : { error: undefined, message: undefined },
@@ -1513,7 +1512,7 @@ describe("published SDK v2 over real local HTTP", () => {
     const output = await call(state, entry);
     expect(output.ok, JSON.stringify(output)).toBe(true);
     expect(output.content).toEqual([{ type: "text", text: "null" }]);
-    expect(z.string().parse(output.details.resultRef).length).toBeGreaterThan(0);
+    expect(z.string().parse(output.details["resultRef"]).length).toBeGreaterThan(0);
   });
 
   it("discovers every tool when changing catalog pages reuse the same cursor", async () => {

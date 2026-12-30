@@ -138,7 +138,7 @@ function resolveNativeCallback(
   if (explicitPort !== undefined && explicitPort !== 80) {
     return { field: "redirectUri", value: callbackUrl };
   }
-  const port = explicitPort ?? callbackPort ?? fixedClientCallbackPort(oauth.clientId);
+  const port = explicitPort ?? callbackPort ?? fixedClientCallbackPort(oauth["clientId"]);
   if (port !== undefined) {
     return { field: "redirectUri", value: `http://${parsed.hostname}:${port}${parsed.pathname}` };
   }
@@ -155,15 +155,15 @@ function validateNativeOAuthFields(
     }
   }
   if (
-    oauth.clientName !== undefined &&
-    (typeof oauth.clientName !== "string" || oauth.clientName.trim() === "")
+    oauth["clientName"] !== undefined &&
+    (typeof oauth["clientName"] !== "string" || oauth["clientName"].trim() === "")
   ) {
     return warnNativeEntryFalse(ctx, "oauth.clientName must be a non-empty string");
   }
-  if (oauth.authServerMetadataUrl === undefined) {
+  if (oauth["authServerMetadataUrl"] === undefined) {
     return true;
   }
-  if (!isValidAuthMetadataUrl(oauth.authServerMetadataUrl)) {
+  if (!isValidAuthMetadataUrl(oauth["authServerMetadataUrl"])) {
     return warnNativeEntryFalse(
       ctx,
       "oauth.authServerMetadataUrl must be an https or loopback http URL",
@@ -180,7 +180,7 @@ function validateClientRegistration(
   oauth: Record<string, unknown>,
   ctx: NativeEntryContext,
 ): ClientRegistration | null | undefined {
-  const registration = oauth.clientRegistration;
+  const registration = oauth["clientRegistration"];
   if (registration === undefined) {
     return undefined;
   }
@@ -189,9 +189,9 @@ function validateClientRegistration(
   }
   if (
     registration === "cimd" &&
-    (oauth.clientId !== undefined ||
-      oauth.clientName !== undefined ||
-      oauth.clientSecret !== undefined)
+    (oauth["clientId"] !== undefined ||
+      oauth["clientName"] !== undefined ||
+      oauth["clientSecret"] !== undefined)
   ) {
     return warnNativeEntry(
       ctx,
@@ -207,7 +207,7 @@ function validateCimdCallback(
   ctx: NativeEntryContext,
 ): boolean {
   const candidate =
-    callback?.value ?? (typeof raw.callbackUrl === "string" ? raw.callbackUrl : undefined);
+    callback?.value ?? (typeof raw["callbackUrl"] === "string" ? raw["callbackUrl"] : undefined);
   if (candidate === undefined) {
     return true;
   }
@@ -227,17 +227,17 @@ function buildMappedOAuth(
   callback: NativeOAuthCallback | undefined,
 ): OAuthConfig {
   const oauth: OAuthConfig = {};
-  if (typeof raw.clientId === "string") {
-    oauth.clientId = raw.clientId;
+  if (typeof raw["clientId"] === "string") {
+    oauth.clientId = raw["clientId"];
   }
-  if (typeof raw.clientSecret === "string") {
-    oauth.clientSecret = raw.clientSecret;
+  if (typeof raw["clientSecret"] === "string") {
+    oauth.clientSecret = raw["clientSecret"];
   }
-  if (typeof raw.scope === "string") {
-    oauth.scope = raw.scope;
+  if (typeof raw["scope"] === "string") {
+    oauth.scope = raw["scope"];
   }
-  if (typeof raw.clientName === "string") {
-    oauth.clientName = raw.clientName;
+  if (typeof raw["clientName"] === "string") {
+    oauth.clientName = raw["clientName"];
   }
   if (callback?.field === "redirectUri") {
     oauth.redirectUri = callback.value;
@@ -313,15 +313,15 @@ export function findAdapterOnlyServerKeys(raw: Record<string, unknown>): string[
       found.push(key);
     }
   }
-  if (typeof raw.auth === "string" || raw.auth === false) {
+  if (typeof raw["auth"] === "string" || raw["auth"] === false) {
     found.push("auth");
   }
-  if (raw.oauth === false || raw.oauth === null) {
+  if (raw["oauth"] === false || raw["oauth"] === null) {
     found.push("oauth");
   }
-  if (isConfigObject(raw.oauth)) {
+  if (isConfigObject(raw["oauth"])) {
     for (const key of ADAPTER_ONLY_OAUTH_KEYS) {
-      if (Object.hasOwn(raw.oauth, key)) {
+      if (Object.hasOwn(raw["oauth"], key)) {
         found.push(`oauth.${key}`);
       }
     }

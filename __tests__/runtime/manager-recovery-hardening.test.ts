@@ -1049,7 +1049,7 @@ describe("manager and session recovery hardening (R03-01..R03-17)", () => {
 
   it("R03-17: withSessionRecovery returns a rejected Promise instead of throwing synchronously when recoveryFingerprint fails", async () => {
     const manager = createManager();
-    delete process.env.R03_17_MISSING_CWD_ENV;
+    delete process.env["R03_17_MISSING_CWD_ENV"];
     const config: McpConfig = {
       mcpServers: {
         demo: {

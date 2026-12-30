@@ -31,7 +31,7 @@ const LEVEL_PREFIX: Record<LogLevel, string> = {
 export type UiNotify = (message: string, level?: "info" | "warning" | "error") => void;
 
 function isEnvDebugEnabled(): boolean {
-  return process.env.MCP_UI_DEBUG === "1" || process.env.MCP_UI_DEBUG === "true";
+  return process.env["MCP_UI_DEBUG"] === "1" || process.env["MCP_UI_DEBUG"] === "true";
 }
 
 function sanitizeNotificationText(text: string): string {

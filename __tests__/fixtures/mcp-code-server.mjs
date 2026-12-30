@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 
-const instructions = process.env.MCP_TEST_INSTRUCTIONS;
+const instructions = process.env["MCP_TEST_INSTRUCTIONS"];
 const server = new McpServer(
   { name: "mcp-code-server", version: "1.0.0" },
   instructions !== undefined && instructions !== "" ? { instructions } : {},
@@ -31,6 +31,20 @@ server.server.setRequestHandler("tools/list", async () => ({
   ],
 }));
 
+/** @param {unknown} value */
+function formatEchoValue(value) {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (value === undefined || value === null) {
+    return "";
+  }
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
+  }
+  return JSON.stringify(value);
+}
+
 server.server.setRequestHandler("tools/call", async function callTool(request) {
   if (request.params.name === "fail") {
     return { isError: true, content: [{ type: "text", text: "fixture failure" }] };
@@ -40,11 +54,10 @@ server.server.setRequestHandler("tools/call", async function callTool(request) {
       // Remain pending until the native client cancels or closes its transport.
     });
   }
-  // oxlint-disable-next-line typescript/no-base-to-string -- QX-031: preserve native coercion of arbitrary echo values.
-  const echoText = String(request.params.arguments?.value ?? "");
+  const value = request.params.arguments?.["value"];
   return {
-    content: [{ type: "text", text: echoText }],
-    structuredContent: { echoed: request.params.arguments?.value },
+    content: [{ type: "text", text: formatEchoValue(value) }],
+    structuredContent: { echoed: value },
   };
 });
 

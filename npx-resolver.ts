@@ -341,7 +341,7 @@ function readPackage(packageDir: string): Lookup<Record<string, unknown>> {
 }
 
 function matchesVersion(pkg: Record<string, unknown>, spec: ParsedPackageSpec): boolean {
-  return spec.exactVersion === undefined || pkg.version === spec.exactVersion;
+  return spec.exactVersion === undefined || pkg["version"] === spec.exactVersion;
 }
 
 type BinChoice = { name: string; relativePath: string };
@@ -359,7 +359,7 @@ function chooseBin(
   packageName: string,
   explicitBin?: string,
 ): BinChoice | null {
-  if (asObjectRecord(pkg.directories)?.bin !== undefined) {
+  if (asObjectRecord(pkg["directories"])?.["bin"] !== undefined) {
     return null;
   }
   const bin = readBinMap(pkg);
@@ -368,7 +368,7 @@ function chooseBin(
   }
   // Match libnpmexec: a single target wins, otherwise use the unscoped name.
   const name =
-    explicitBin ?? defaultBinName(bin, typeof pkg.name === "string" ? pkg.name : packageName);
+    explicitBin ?? defaultBinName(bin, typeof pkg["name"] === "string" ? pkg["name"] : packageName);
   return pickBin(bin, name);
 }
 

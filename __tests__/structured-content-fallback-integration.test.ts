@@ -50,7 +50,7 @@ describe("structuredContent and CallToolResult parity — direct tool executor",
     );
     expect(firstText(result)).toBe(JSON.stringify(structured, null, 2));
     expect(result.content).toHaveLength(1);
-    expect(result.details.resultRef).toEqual(expect.any(String));
+    expect(result.details["resultRef"]).toEqual(expect.any(String));
     expect(textOf(result)).not.toContain("(empty result)");
     expect(result.structuredContent).toEqual({
       isError: false,
@@ -113,9 +113,9 @@ describe("structuredContent and CallToolResult parity — direct tool executor",
       content: [{ type: "text", text: largeValue }],
       structuredContent: { large: largeValue },
     });
-    expect(large.details.mcpResult).toMatchObject({ omitted: true });
-    expect(large.details.outputGuard).toMatchObject({ truncated: true });
-    expect(textOf(large)).toContain(large.details.resultRef);
+    expect(large.details["mcpResult"]).toMatchObject({ omitted: true });
+    expect(large.details["outputGuard"]).toMatchObject({ truncated: true });
+    expect(textOf(large)).toContain(large.details["resultRef"]);
   });
 
   it("returns CallToolResult for schema-less tools and rejects non-provider failures via isError without structuredContent", async () => {
@@ -245,8 +245,8 @@ describe("structuredContent fallback — proxy executeCall", () => {
     expect(proxy.content).toEqual(expectedBlocks);
     expect(direct.content).toEqual(expectedBlocks);
     expect(textOf(proxy)).not.toContain("[MCP result saved:");
-    expect(proxy.details.outputGuard).toBeUndefined();
-    expect(proxy.details.resultRef).toEqual(expect.any(String));
+    expect(proxy.details["outputGuard"]).toBeUndefined();
+    expect(proxy.details["resultRef"]).toEqual(expect.any(String));
     expect(direct.structuredContent).toEqual({
       isError: false,
       content: [{ type: "text", text: "Query returned 2 rows." }],
@@ -278,8 +278,8 @@ describe("structuredContent fallback — proxy executeCall", () => {
 
       expect(result.content).toEqual([{ type: "text", text: serialized }]);
       expect(textOf(result)).not.toContain("[MCP result saved:");
-      expect(result.details.outputGuard).toBeUndefined();
-      expect(result.details.resultRef).toEqual(expect.any(String));
+      expect(result.details["outputGuard"]).toBeUndefined();
+      expect(result.details["resultRef"]).toEqual(expect.any(String));
     },
   );
 
@@ -304,8 +304,8 @@ describe("structuredContent fallback — proxy executeCall", () => {
       serverOverride: "demo",
     });
 
-    expect(result.details.outputGuard).toMatchObject({ truncated: true });
-    const ref = result.details.resultRef;
+    expect(result.details["outputGuard"]).toMatchObject({ truncated: true });
+    const ref = result.details["resultRef"];
     assert.ok(typeof ref === "string" && ref !== "");
     const rendered = textOf(result);
     expect(Buffer.byteLength(rendered, "utf8")).toBeLessThanOrEqual(50 * 1024);

@@ -83,9 +83,9 @@ describe("disabled MCP servers", () => {
       }),
     );
     const config = loadMcpConfig(path, host.directory);
-    expect(config.mcpServers.string).toBeUndefined();
-    const disabledCache = cache.servers.disabled;
-    const enabledCache = cache.servers.enabled;
+    expect(config.mcpServers["string"]).toBeUndefined();
+    const disabledCache = cache.servers["disabled"];
+    const enabledCache = cache.servers["enabled"];
     const { disabled, enabled } = config.mcpServers;
     assert(disabledCache !== undefined && enabledCache !== undefined);
     assert(disabled !== undefined && enabled !== undefined);
@@ -248,7 +248,7 @@ describe("disabled MCP servers", () => {
       readFileSync(join(cwd, ".pi", "fitch-mcp-adapter", "mcp.json"), "utf8"),
     );
     expect(raw).toHaveProperty("mcpServers.lower", { disabled: false });
-    const lower = loadMcpConfig(overridePath, cwd).mcpServers.lower;
+    const lower = loadMcpConfig(overridePath, cwd).mcpServers["lower"];
     assert(lower !== undefined);
     expect(lower.disabled).toBe(false);
   });
@@ -301,7 +301,7 @@ describe("disabled MCP servers", () => {
       readFileSync(join(cwd, ".pi", "fitch-mcp-adapter", "mcp.json"), "utf8"),
     );
     expect(raw).toHaveProperty("mcpServers.imported", { disabled: false });
-    expect(loadMcpConfig(undefined, cwd).mcpServers.imported).toMatchObject({
+    expect(loadMcpConfig(undefined, cwd).mcpServers["imported"]).toMatchObject({
       command: "node",
       disabled: false,
     });

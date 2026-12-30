@@ -103,7 +103,7 @@ function stepMcpResourceTextBlob(
     return undefined;
   }
   const record = asObjectRecord(current);
-  if (key === "text" && typeof record?.text === "string") {
+  if (key === "text" && typeof record?.["text"] === "string") {
     return undefined;
   }
   const classified = classifyResourceBlob(record);
@@ -177,12 +177,12 @@ export function resolveFieldSelectionTarget(
 }
 
 function unwrapRootEnvelopePayload(record: Record<string, unknown>): unknown {
-  if (record.structuredContent !== undefined) {
-    return typeof record.structuredContent === "string"
-      ? (parseJsonContainer(record.structuredContent) ?? record.structuredContent)
-      : record.structuredContent;
+  if (record["structuredContent"] !== undefined) {
+    return typeof record["structuredContent"] === "string"
+      ? (parseJsonContainer(record["structuredContent"]) ?? record["structuredContent"])
+      : record["structuredContent"];
   }
-  if (isUnknownArray(record.content) || isUnknownArray(record.contents)) {
+  if (isUnknownArray(record["content"]) || isUnknownArray(record["contents"])) {
     const payloads = extractEmbeddedJsonPayloads(record);
     if (payloads.length === 1) {
       return payloads[0]?.parsed ?? record;
@@ -215,8 +215,8 @@ function extractResourceText(
   resource: Record<string, unknown> | undefined,
   basePath: string,
 ): { sourcePath: string; text: string } | undefined {
-  if (typeof resource?.text === "string") {
-    return { sourcePath: `${basePath}/text`, text: resource.text };
+  if (typeof resource?.["text"] === "string") {
+    return { sourcePath: `${basePath}/text`, text: resource["text"] };
   }
   const classified = classifyResourceBlob(resource);
   if (classified?.kind === "text") {
@@ -230,11 +230,11 @@ function contentBlockCandidate(
   index: number,
 ): { sourcePath: string; text: string } | undefined {
   const block = asObjectRecord(entry);
-  if (block?.type === "text" && typeof block.text === "string") {
-    return { sourcePath: `/content/${index}/text`, text: block.text };
+  if (block?.["type"] === "text" && typeof block["text"] === "string") {
+    return { sourcePath: `/content/${index}/text`, text: block["text"] };
   }
-  if (block?.type === "resource") {
-    return extractResourceText(asObjectRecord(block.resource), `/content/${index}/resource`);
+  if (block?.["type"] === "resource") {
+    return extractResourceText(asObjectRecord(block["resource"]), `/content/${index}/resource`);
   }
   return undefined;
 }
@@ -242,18 +242,18 @@ function contentBlockCandidate(
 function collectTextCandidates(root: unknown): Array<{ sourcePath: string; text: string }> {
   const record = asObjectRecord(root);
   const candidates: Array<{ sourcePath: string; text: string }> = [];
-  if (isUnknownArray(record?.content)) {
-    for (let index = 0; index < record.content.length; index++) {
-      const candidate = contentBlockCandidate(record.content[index], index);
+  if (isUnknownArray(record?.["content"])) {
+    for (let index = 0; index < record["content"].length; index++) {
+      const candidate = contentBlockCandidate(record["content"][index], index);
       if (candidate !== undefined) {
         candidates.push(candidate);
       }
     }
   }
-  if (isUnknownArray(record?.contents)) {
-    for (let index = 0; index < record.contents.length; index++) {
+  if (isUnknownArray(record?.["contents"])) {
+    for (let index = 0; index < record["contents"].length; index++) {
       const candidate = extractResourceText(
-        asObjectRecord(record.contents[index]),
+        asObjectRecord(record["contents"][index]),
         `/contents/${index}`,
       );
       if (candidate !== undefined) {

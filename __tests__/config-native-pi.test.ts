@@ -50,10 +50,10 @@ async function waitFor(predicate: () => boolean, timeoutMs = 8000): Promise<void
 }
 
 describe("native Pi project .pi/mcp.json support", () => {
-  const originalHome = process.env.HOME;
-  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const originalHome = process.env["HOME"];
+  const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
   const originalCwd = process.cwd();
-  const originalDirectTools = process.env.MCP_DIRECT_TOOLS;
+  const originalDirectTools = process.env["MCP_DIRECT_TOOLS"];
   const tempRoots: string[] = [];
 
   function createWorkspace(): { root: string; home: string; agentDir: string; project: string } {
@@ -64,9 +64,9 @@ describe("native Pi project .pi/mcp.json support", () => {
     const project = join(root, "project");
     mkdirSync(agentDir, { recursive: true });
     mkdirSync(project, { recursive: true });
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.MCP_DIRECT_TOOLS;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    delete process.env["MCP_DIRECT_TOOLS"];
     return { root, home, agentDir, project };
   }
 
@@ -78,19 +78,19 @@ describe("native Pi project .pi/mcp.json support", () => {
     vi.restoreAllMocks();
     process.chdir(originalCwd);
     if (originalHome === undefined) {
-      delete process.env.HOME;
+      delete process.env["HOME"];
     } else {
-      process.env.HOME = originalHome;
+      process.env["HOME"] = originalHome;
     }
     if (originalAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
     }
     if (originalDirectTools === undefined) {
-      delete process.env.MCP_DIRECT_TOOLS;
+      delete process.env["MCP_DIRECT_TOOLS"];
     } else {
-      process.env.MCP_DIRECT_TOOLS = originalDirectTools;
+      process.env["MCP_DIRECT_TOOLS"] = originalDirectTools;
     }
     for (const root of tempRoots.splice(0)) {
       rmSync(root, { recursive: true, force: true });
@@ -158,8 +158,8 @@ describe("native Pi project .pi/mcp.json support", () => {
       project,
     );
 
-    expect(loaded?.config.mcpServers.tiny?.requestTimeoutMs).toBe(1);
-    expect(loaded?.config.mcpServers.huge?.requestTimeoutMs).toBe(2_147_483_647);
+    expect(loaded?.config.mcpServers["tiny"]?.requestTimeoutMs).toBe(1);
+    expect(loaded?.config.mcpServers["huge"]?.requestTimeoutMs).toBe(2_147_483_647);
   });
 
   it("keeps own __proto__ server and tool names in native JSON translation", async () => {
@@ -230,7 +230,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       directTools: true,
       requestTimeoutMs: 45_000,
     });
-    expect(config.mcpServers.tildeBin).toEqual({
+    expect(config.mcpServers["tildeBin"]).toEqual({
       command: join(homedir(), "bin", "server"),
       cwd: join(homedir(), "work"),
       toolExposure: { "*": "codemode" },
@@ -307,13 +307,13 @@ describe("native Pi project .pi/mcp.json support", () => {
     const { isServerToolAllowed } = await import("../tool-names.ts");
     const config = loadMcpConfig(undefined, project);
 
-    expect(config.mcpServers.off).toMatchObject({ command: "uv", disabled: true });
-    expect(config.mcpServers.allHidden).toEqual({
+    expect(config.mcpServers["off"]).toMatchObject({ command: "uv", disabled: true });
+    expect(config.mcpServers["allHidden"]).toEqual({
       command: "uv",
       disabled: false,
       toolExposure: { "*": "hidden" },
     });
-    expect(config.mcpServers.allowlist).toEqual({
+    expect(config.mcpServers["allowlist"]).toEqual({
       command: "uv",
       toolExposure: {
         search: "direct",
@@ -322,24 +322,24 @@ describe("native Pi project .pi/mcp.json support", () => {
         "*": "hidden",
       },
     });
-    expect(config.mcpServers.wildcardWithExactHidden).toEqual({
+    expect(config.mcpServers["wildcardWithExactHidden"]).toEqual({
       command: "uv",
       toolExposure: {
         "*": "codemode",
         delete_all: "hidden",
       },
     });
-    const wildcardDef = config.mcpServers.wildcardWithExactHidden;
+    const wildcardDef = config.mcpServers["wildcardWithExactHidden"];
     expect(isServerToolAllowed("delete_all", "srv", "server", wildcardDef ?? {})).toBe(false);
     expect(isServerToolAllowed("search", "srv", "server", wildcardDef ?? {})).toBe(true);
-    expect(config.mcpServers.orderedHiddenBeforeWildcard).toEqual({
+    expect(config.mcpServers["orderedHiddenBeforeWildcard"]).toEqual({
       command: "uv",
       toolExposure: {
         "delete_*": "hidden",
         "*": "codemode",
       },
     });
-    expect(config.mcpServers.conflictingExactVisible).toEqual({
+    expect(config.mcpServers["conflictingExactVisible"]).toEqual({
       command: "uv",
       toolExposure: {
         "read_*": "hidden",
@@ -347,21 +347,21 @@ describe("native Pi project .pi/mcp.json support", () => {
         "*": "direct",
       },
     });
-    const exactVisibleDef = config.mcpServers.conflictingExactVisible;
+    const exactVisibleDef = config.mcpServers["conflictingExactVisible"];
     if (!exactVisibleDef) {
       throw new Error("Expected conflictingExactVisible to translate cleanly");
     }
     expect(isServerToolAllowed("read_public", "srv", "server", exactVisibleDef)).toBe(true);
     expect(isServerToolAllowed("read_secret", "srv", "server", exactVisibleDef)).toBe(false);
     expect(isServerToolAllowed("write_doc", "srv", "server", exactVisibleDef)).toBe(true);
-    expect(config.mcpServers.conflictingPatternOrder).toEqual({
+    expect(config.mcpServers["conflictingPatternOrder"]).toEqual({
       command: "uv",
       toolExposure: {
         "read_*": "codemode",
         "*": "hidden",
       },
     });
-    expect(config.mcpServers.selectiveDirect).toEqual({
+    expect(config.mcpServers["selectiveDirect"]).toEqual({
       command: "uv",
       toolExposure: {
         ping: "direct",
@@ -369,7 +369,7 @@ describe("native Pi project .pi/mcp.json support", () => {
         "*": "deferred",
       },
     });
-    expect(config.mcpServers.directMinusHidden).toEqual({
+    expect(config.mcpServers["directMinusHidden"]).toEqual({
       command: "uv",
       toolExposure: {
         danger: "hidden",
@@ -488,7 +488,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       "remotePortlessFixedClient",
       "remoteStaticBearer",
     ]);
-    expect(config.mcpServers.remotePort).toEqual({
+    expect(config.mcpServers["remotePort"]).toEqual({
       url: "https://mcp.example.com/mcp",
       auth: "oauth",
       headers: { "X-Env": "${TOKEN}" },
@@ -500,7 +500,7 @@ describe("native Pi project .pi/mcp.json support", () => {
         clientMetadataUrl: false,
       },
     });
-    expect(config.mcpServers.remoteCombinedCallback).toEqual({
+    expect(config.mcpServers["remoteCombinedCallback"]).toEqual({
       url: "http://localhost/oauth/callback",
       auth: "oauth",
       oauth: {
@@ -508,12 +508,12 @@ describe("native Pi project .pi/mcp.json support", () => {
         redirectUri: "http://localhost:9123/oauth/callback",
       },
     });
-    expect(config.mcpServers.remotePortlessCallback).toEqual({
+    expect(config.mcpServers["remotePortlessCallback"]).toEqual({
       url: "https://mcp.example.com/portless",
       auth: "oauth",
       oauth: {},
     });
-    expect(config.mcpServers.remotePortlessFixedClient).toEqual({
+    expect(config.mcpServers["remotePortlessFixedClient"]).toEqual({
       url: "https://mcp.example.com/fixed-portless",
       auth: "oauth",
       oauth: {
@@ -521,18 +521,18 @@ describe("native Pi project .pi/mcp.json support", () => {
         redirectUri: `http://localhost:${getConfiguredOAuthCallbackPort()}/oauth/callback`,
       },
     });
-    expect(config.mcpServers.remoteCustomHeaderOnly).toEqual({
+    expect(config.mcpServers["remoteCustomHeaderOnly"]).toEqual({
       url: "https://mcp.example.com/tenant",
       auth: "oauth",
       headers: { "X-Tenant": "acme" },
     });
-    expect(config.mcpServers.remoteStaticBearer).toEqual({
+    expect(config.mcpServers["remoteStaticBearer"]).toEqual({
       url: "https://mcp.example.com/static",
       headers: { authorization: "Bearer ${STATIC_TOKEN}" },
     });
-    expect(supportsOAuth(config.mcpServers.remotePort ?? {})).toBe(true);
-    expect(supportsOAuth(config.mcpServers.remoteCustomHeaderOnly ?? {})).toBe(true);
-    expect(supportsOAuth(config.mcpServers.remoteStaticBearer ?? {})).toBe(false);
+    expect(supportsOAuth(config.mcpServers["remotePort"] ?? {})).toBe(true);
+    expect(supportsOAuth(config.mcpServers["remoteCustomHeaderOnly"] ?? {})).toBe(true);
+    expect(supportsOAuth(config.mcpServers["remoteStaticBearer"] ?? {})).toBe(false);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("badProviderAuth"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("badSse"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("badEnabled"));
@@ -609,8 +609,8 @@ describe("native Pi project .pi/mcp.json support", () => {
       throw new Error("Expected a TCP blocker port");
     }
     const blockedPort = blocked.port;
-    const originalPortEnv = process.env.MCP_OAUTH_CALLBACK_PORT;
-    process.env.MCP_OAUTH_CALLBACK_PORT = String(blockedPort);
+    const originalPortEnv = process.env["MCP_OAUTH_CALLBACK_PORT"];
+    process.env["MCP_OAUTH_CALLBACK_PORT"] = String(blockedPort);
     vi.resetModules();
     try {
       const { CimdFixture } = await import("./fixtures/oauth-cimd.ts");
@@ -663,9 +663,9 @@ describe("native Pi project .pi/mcp.json support", () => {
       }
     } finally {
       if (originalPortEnv === undefined) {
-        delete process.env.MCP_OAUTH_CALLBACK_PORT;
+        delete process.env["MCP_OAUTH_CALLBACK_PORT"];
       } else {
-        process.env.MCP_OAUTH_CALLBACK_PORT = originalPortEnv;
+        process.env["MCP_OAUTH_CALLBACK_PORT"] = originalPortEnv;
       }
       await new Promise<void>((done) => {
         blocker.close(() => done());
@@ -693,7 +693,7 @@ describe("native Pi project .pi/mcp.json support", () => {
     const { createTestExtensionContext } = await import("./test-extension-context.ts");
     const loaded = loadMcpConfig(undefined, project);
     const cloned = cloneMcpConfig(loaded);
-    const clonedDefinition = cloned.mcpServers.portless;
+    const clonedDefinition = cloned.mcpServers["portless"];
     if (!clonedDefinition) {
       throw new Error("missing cloned portless server");
     }
@@ -706,7 +706,7 @@ describe("native Pi project .pi/mcp.json support", () => {
         ctx: host.context,
         options: {
           transformConfig: (config) => {
-            const definition = config.mcpServers.portless;
+            const definition = config.mcpServers["portless"];
             if (!definition) {
               throw new Error("missing portless server");
             }
@@ -728,7 +728,7 @@ describe("native Pi project .pi/mcp.json support", () => {
           },
         },
         sessionConfig: loaded,
-      }).config.mcpServers.portless;
+      }).config.mcpServers["portless"];
       if (!transformed) {
         throw new Error("missing transformed portless server");
       }
@@ -739,7 +739,7 @@ describe("native Pi project .pi/mcp.json support", () => {
         ctx: host.context,
         options: {
           transformConfig: (config) => {
-            const definition = config.mcpServers.portless;
+            const definition = config.mcpServers["portless"];
             if (!definition) {
               throw new Error("missing portless server");
             }
@@ -759,7 +759,7 @@ describe("native Pi project .pi/mcp.json support", () => {
           },
         },
         sessionConfig: loaded,
-      }).config.mcpServers.portless;
+      }).config.mcpServers["portless"];
       if (!rebound) {
         throw new Error("missing rebound portless server");
       }
@@ -783,7 +783,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       if (!capturedConfig) {
         throw new Error("missing adapter host config");
       }
-      const capturedDefinition = capturedConfig.mcpServers.portless;
+      const capturedDefinition = capturedConfig.mcpServers["portless"];
       if (!capturedDefinition) {
         throw new Error("missing captured portless server");
       }
@@ -792,7 +792,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       const runtime = new McpHostRuntime(host.api, {
         config: loaded,
         transformConfig: (config) => {
-          const definition = config.mcpServers.portless;
+          const definition = config.mcpServers["portless"];
           if (!definition) {
             throw new Error("missing portless server");
           }
@@ -819,7 +819,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       if (!finalConfig) {
         throw new Error("missing final runtime config");
       }
-      const finalDefinition = finalConfig.mcpServers.portless;
+      const finalDefinition = finalConfig.mcpServers["portless"];
       if (!finalDefinition) {
         throw new Error("missing final portless server");
       }
@@ -846,7 +846,7 @@ describe("native Pi project .pi/mcp.json support", () => {
 
     const { loadMcpConfig } = await import("../config.ts");
     const config = loadMcpConfig(undefined, project);
-    expect(config.mcpServers.legacy).toBeUndefined();
+    expect(config.mcpServers["legacy"]).toBeUndefined();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("top-level adapter-only fields"));
   });
 
@@ -887,23 +887,23 @@ describe("native Pi project .pi/mcp.json support", () => {
     const { loadMcpConfig } = await import("../config.ts");
     const config = loadMcpConfig(undefined, project);
 
-    expect(config.mcpServers.globalStdio).toMatchObject({
+    expect(config.mcpServers["globalStdio"]).toMatchObject({
       command: "global-cmd",
       disabled: true,
     });
-    expect(config.mcpServers.globalDisabled).toMatchObject({
+    expect(config.mcpServers["globalDisabled"]).toMatchObject({
       command: "disabled-cmd",
       disabled: false,
       directTools: true,
     });
-    expect(config.mcpServers.replacedStdio).toEqual({
+    expect(config.mcpServers["replacedStdio"]).toEqual({
       command: "python3",
       directTools: true,
     });
-    expect(config.mcpServers.switched).toEqual({
+    expect(config.mcpServers["switched"]).toEqual({
       url: "https://switched.example/mcp",
     });
-    expect(config.mcpServers.orphanOverride).toBeUndefined();
+    expect(config.mcpServers["orphanOverride"]).toBeUndefined();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("orphanOverride"));
   });
 
@@ -947,10 +947,10 @@ describe("native Pi project .pi/mcp.json support", () => {
     } = await import("../config.ts");
 
     const trusted = loadMcpConfig(undefined, project, { includeProject: true });
-    expect(trusted.mcpServers.layered).toMatchObject({ command: "adapter-project" });
-    expect(trusted.mcpServers.fromSharedOnly).toMatchObject({ command: "shared-only" });
-    expect(trusted.mcpServers.nativeOnly).toMatchObject({ command: "native-only" });
-    expect(trusted.mcpServers.nativeDisabled).toMatchObject({
+    expect(trusted.mcpServers["layered"]).toMatchObject({ command: "adapter-project" });
+    expect(trusted.mcpServers["fromSharedOnly"]).toMatchObject({ command: "shared-only" });
+    expect(trusted.mcpServers["nativeOnly"]).toMatchObject({ command: "native-only" });
+    expect(trusted.mcpServers["nativeDisabled"]).toMatchObject({
       command: "native-disabled",
       disabled: true,
     });
@@ -984,12 +984,12 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(readFileSync(nativePath, "utf-8")).toBe(nativeContents);
 
     const afterWrites = loadMcpConfig(undefined, project);
-    expect(afterWrites.mcpServers.nativeOnly).toMatchObject({
+    expect(afterWrites.mcpServers["nativeOnly"]).toMatchObject({
       command: "native-only",
       directTools: true,
       disabled: true,
     });
-    expect(afterWrites.mcpServers.nativeDisabled).toMatchObject({
+    expect(afterWrites.mcpServers["nativeDisabled"]).toMatchObject({
       command: "native-disabled",
       disabled: false,
     });
@@ -1251,7 +1251,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       await import("../config.ts");
     const config = loadMcpConfig(undefined, project);
 
-    expect(config.mcpServers.globalDocs).toEqual({
+    expect(config.mcpServers["globalDocs"]).toEqual({
       url: "https://docs.example.com/mcp",
       description: "Global company documentation",
       auth: "oauth",
@@ -1262,22 +1262,22 @@ describe("native Pi project .pi/mcp.json support", () => {
         get_doc: "deferred",
       },
     });
-    expect(config.mcpServers.globalOnly).toEqual({
+    expect(config.mcpServers["globalOnly"]).toEqual({
       command: "global-bin",
       description: "Global CLI server",
       disabled: true,
     });
-    expect(config.mcpServers.invalidOverride).toBeUndefined();
-    expect(config.mcpServers.badCimdSecret).toBeUndefined();
-    expect(config.mcpServers.badCimdPath).toBeUndefined();
+    expect(config.mcpServers["invalidOverride"]).toBeUndefined();
+    expect(config.mcpServers["badCimdSecret"]).toBeUndefined();
+    expect(config.mcpServers["badCimdPath"]).toBeUndefined();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("invalidOverride"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("badCimdSecret"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("badCimdPath"));
 
     // Coexistence option skips BOTH global and project native Pi configs.
     const skipped = loadMcpConfig(undefined, project, { includeNativePi: false });
-    expect(skipped.mcpServers.globalDocs).toBeUndefined();
-    expect(skipped.mcpServers.globalOnly).toEqual({ command: "shared-lower-priority" });
+    expect(skipped.mcpServers["globalDocs"]).toBeUndefined();
+    expect(skipped.mcpServers["globalOnly"]).toEqual({ command: "shared-lower-priority" });
 
     const summary = getMcpDiscoverySummary(undefined, project);
     expect(summary.sources).toContainEqual(
@@ -1336,23 +1336,23 @@ describe("native Pi project .pi/mcp.json support", () => {
     const { loadMcpConfig } = await import("../config.ts");
     const config = loadMcpConfig(undefined, project);
 
-    expect(config.mcpServers.docs).toEqual({
+    expect(config.mcpServers["docs"]).toEqual({
       url: "https://docs.example.com/mcp",
       toolExposure: {
         search: "direct",
         "*": "direct",
       },
     });
-    expect(config.mcpServers.allHidden).toEqual({
+    expect(config.mcpServers["allHidden"]).toEqual({
       url: "https://hidden.example.com/mcp",
       directTools: true,
     });
-    expect(config.mcpServers.disabledGlobal).toEqual({
+    expect(config.mcpServers["disabledGlobal"]).toEqual({
       url: "https://disabled.example.com/mcp",
       directTools: true,
       disabled: true,
     });
-    expect(config.mcpServers.scoped).toEqual({
+    expect(config.mcpServers["scoped"]).toEqual({
       url: "https://scoped.example.com/mcp",
       toolExposure: {
         ping: "direct",
@@ -1400,7 +1400,7 @@ describe("native Pi project .pi/mcp.json support", () => {
     const { isServerToolAllowed } = await import("../tool-names.ts");
     const config = loadMcpConfig(undefined, project);
 
-    const scoped = config.mcpServers.scoped;
+    const scoped = config.mcpServers["scoped"];
     expect(scoped).toEqual({
       url: "https://scoped.example.com/mcp",
       toolExposure: {
@@ -1413,7 +1413,7 @@ describe("native Pi project .pi/mcp.json support", () => {
     }
     expect(isServerToolAllowed("ping", "scoped", "server", scoped)).toBe(true);
     expect(isServerToolAllowed("other", "scoped", "server", scoped)).toBe(false);
-    expect(config.mcpServers.pinnedDisabled).toEqual({
+    expect(config.mcpServers["pinnedDisabled"]).toEqual({
       url: "https://disabled.example.com/mcp",
       toolExposure: {
         ping: "direct",
@@ -1421,7 +1421,7 @@ describe("native Pi project .pi/mcp.json support", () => {
       },
       disabled: true,
     });
-    expect(config.mcpServers.reEnabled).toEqual({
+    expect(config.mcpServers["reEnabled"]).toEqual({
       url: "https://reenabled.example.com/mcp",
       directTools: true,
       disabled: false,

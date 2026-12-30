@@ -137,7 +137,7 @@ describe("AbortSignal propagation", () => {
     const first = result.content[0];
     assert(first?.type === "text");
     expect(first.text).toContain("Failed to call tool: user cancelled");
-    expect(result.details.error).toBe("aborted");
+    expect(result.details["error"]).toBe("aborted");
     const passedSignal = callTool.mock.calls[0]?.[1]?.signal;
     assert(passedSignal instanceof AbortSignal);
     expect(passedSignal.aborted).toBe(true);
@@ -173,7 +173,7 @@ describe("AbortSignal propagation", () => {
     const first = result.content[0];
     assert(first?.type === "text");
     expect(first.text).toContain("Failed to call tool: user cancelled");
-    expect(result.details.error).toBe("aborted");
+    expect(result.details["error"]).toBe("aborted");
     const passedSignal = callTool.mock.calls[0]?.[1]?.signal;
     assert(passedSignal instanceof AbortSignal);
     expect(passedSignal.aborted).toBe(true);
@@ -210,7 +210,7 @@ describe("AbortSignal propagation", () => {
     expect(capture).toHaveBeenCalledWith(expect.objectContaining({ phase: "before" }));
     controller.abort(new Error("user cancelled"));
     const result = await inFlight;
-    expect(result.details.error).toBe("aborted");
+    expect(result.details["error"]).toBe("aborted");
     expect(callTool).not.toHaveBeenCalled();
     expect(decrement).toHaveBeenCalledWith(connection);
     expect(manager.inFlightCount(connection)).toBe(0);
@@ -226,7 +226,7 @@ describe("AbortSignal propagation", () => {
     await http.entered;
     controller.abort(new Error("user cancelled"));
     const result = await inFlight;
-    expect(result.details.error).toBe("aborted");
+    expect(result.details["error"]).toBe("aborted");
     expect(connect).toHaveBeenCalledWith("demo", http.definition, expect.any(AbortSignal));
     expect(connect.mock.calls[0]?.[2]?.aborted).toBe(true);
     expect(connect.mock.calls[0]?.[2]?.reason).toBe(controller.signal.reason);

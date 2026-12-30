@@ -1,0 +1,6 @@
+app-bridge.bundle.js linguist-generated
+host-browser.bundle.js linguist-generated
+dist/** linguist-generated
+dist.staging*/** linguist-generated
+conformance/results/** linguist-generated
+examples/interactive-visualizer/dist/** linguist-generated

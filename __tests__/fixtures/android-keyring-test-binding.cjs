@@ -3,7 +3,7 @@ const { readFileSync, writeFileSync, readSync, writeSync } = require("node:fs");
 
 /** @type {Map<string, string>} */
 const entries = new Map();
-const backingFile = process.env.PI_MCP_ADAPTER_FAKE_NATIVE_KEYRING;
+const backingFile = process.env["PI_MCP_ADAPTER_FAKE_NATIVE_KEYRING"];
 let paused = false;
 
 function readEntries() {
@@ -42,7 +42,7 @@ class Entry {
     }
     const value = readEntries().get(this.account) ?? null;
     if (
-      process.env.PI_MCP_ADAPTER_PAUSE_CHUNK_READ === "1" &&
+      process.env["PI_MCP_ADAPTER_PAUSE_CHUNK_READ"] === "1" &&
       this.account.includes(".chunk.") &&
       !paused
     ) {

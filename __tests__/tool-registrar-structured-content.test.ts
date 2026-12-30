@@ -165,7 +165,7 @@ describe("resolveMcpResultContent", () => {
 
   it("degrades gracefully when structuredContent is not serializable", () => {
     const circular: Record<string, unknown> = {};
-    circular.self = circular;
+    circular["self"] = circular;
 
     const blocks = resolveMcpResultContent({ content: [], structuredContent: circular });
 

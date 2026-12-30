@@ -163,7 +163,7 @@ describe("withSessionRecovery", () => {
     expect(fn).toHaveBeenCalledTimes(2);
     expect(fn).toHaveBeenNthCalledWith(1, stale);
     expect(fn).toHaveBeenNthCalledWith(2, fresh);
-    expect(reconnect).toHaveBeenCalledWith("demo", config.mcpServers.demo, stale);
+    expect(reconnect).toHaveBeenCalledWith("demo", config.mcpServers["demo"], stale);
     expect(reconnect).toHaveBeenCalledTimes(1);
   });
 
@@ -188,7 +188,7 @@ describe("withSessionRecovery", () => {
     expect(fn).toHaveBeenCalledTimes(2);
     expect(fn).toHaveBeenNthCalledWith(1, stale);
     expect(fn).toHaveBeenNthCalledWith(2, fresh);
-    expect(reconnect).toHaveBeenCalledWith("demo", config.mcpServers.demo, stale);
+    expect(reconnect).toHaveBeenCalledWith("demo", config.mcpServers["demo"], stale);
     expect(reconnect).toHaveBeenCalledTimes(1);
   });
 
@@ -335,7 +335,7 @@ describe("withSessionRecovery", () => {
 
     await expect(withSessionRecovery({ manager, config, signal }, "demo", fn)).resolves.toBe("ok");
 
-    expect(reconnect).toHaveBeenCalledWith("demo", config.mcpServers.demo, stale, signal);
+    expect(reconnect).toHaveBeenCalledWith("demo", config.mcpServers["demo"], stale, signal);
   });
 
   it("does not reconnect after the caller aborts", async () => {

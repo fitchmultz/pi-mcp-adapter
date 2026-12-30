@@ -531,9 +531,9 @@ describe("native session replacement lifetime", () => {
       if (cancellation === "abort") {
         controller.abort(new Error("caller stopped waiting"));
       }
-      expect((await first).details.error).toBe("aborted");
+      expect((await first).details["error"]).toBe("aborted");
       result(requireValue(discovery), { tools });
-      expect((await second).details.error).toBeUndefined();
+      expect((await second).details["error"]).toBeUndefined();
       expect(f.calls("trigger")).toHaveLength(1);
       expect(f.calls("effect")).toHaveLength(1);
       expect(f.sessions()).toBe(2);
@@ -776,7 +776,7 @@ describe("native session replacement lifetime", () => {
               serverOverride: entry === "proxy-prefix" ? undefined : "local",
             });
       const output = await pending;
-      expect(output.details.error).toBe("connect_failed");
+      expect(output.details["error"]).toBe("connect_failed");
       expect(f.state.failureTracker.has("local")).toBe(true);
       expect(f.state.failureMessages.get("local")).toContain("fixture setup unavailable");
       expect(attempts).toBe(2);
@@ -961,8 +961,8 @@ describe("native session replacement lifetime", () => {
       await headers;
       expired = true;
       const trigger = call("trigger");
-      expect((await effect).details.error).toBeUndefined();
-      expect((await trigger).details.error).toBeUndefined();
+      expect((await effect).details["error"]).toBeUndefined();
+      expect((await trigger).details["error"]).toBeUndefined();
       expect(fullClose).not.toHaveBeenCalled();
       expect(challenges).toBe(1);
       expect(f.sessions()).toBe(2);

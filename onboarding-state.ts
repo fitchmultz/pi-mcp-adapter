@@ -1,15 +1,7 @@
-import { randomUUID } from "node:crypto";
-import {
-  chmodSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  renameSync,
-  unlinkSync,
-} from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { getAdapterPath } from "./agent-dir.ts";
+import { writeFileAtomicSync } from "./atomic-file-write.ts";
 import { withStorageLock } from "./storage-lock.ts";
 
 export interface McpOnboardingState {
@@ -78,25 +70,7 @@ function writeOnboardingState(path: string, state: McpOnboardingState): void {
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   tightenDirectoryPermissions(dir);
-  const tmpPath = `${path}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, {
-      encoding: "utf-8",
-      mode: 0o600,
-      flag: "wx",
-    });
-    if (process.platform !== "win32") {
-      chmodSync(tmpPath, 0o600);
-    }
-    renameSync(tmpPath, path);
-  } catch (error) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // Preserve the original write or rename error.
-    }
-    throw error;
-  }
+  writeFileAtomicSync(path, `${JSON.stringify(state, null, 2)}\n`);
 }
 
 export function updateOnboardingState(

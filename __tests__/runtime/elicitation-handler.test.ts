@@ -828,7 +828,7 @@ describe("MCP elicitation", () => {
         required: ["region"],
       },
     };
-    const schema = formParams.requestedSchema.properties.region;
+    const schema = formParams.requestedSchema.properties["region"];
     assert.ok(schema !== undefined);
     const pending = collectValidField(customUi(host), formParams, {
       name: "region",
@@ -862,7 +862,7 @@ describe("MCP elicitation", () => {
         required: ["region"],
       },
     };
-    const schema = formParams.requestedSchema.properties.region;
+    const schema = formParams.requestedSchema.properties["region"];
     assert.ok(schema !== undefined);
     const pending = collectValidField(customUi(host), formParams, { name: "region", schema });
     await waitDialog(host);
@@ -909,7 +909,7 @@ describe("MCP elicitation", () => {
         required: ["target"],
       },
     };
-    const schema = formParams.requestedSchema.properties.target;
+    const schema = formParams.requestedSchema.properties["target"];
     assert.ok(schema !== undefined);
     const pending = collectValidField(customUi(host), formParams, { name: "target", schema });
     await waitDialog(host);
@@ -961,7 +961,7 @@ describe("MCP elicitation", () => {
         required: ["tags"],
       },
     };
-    const schema = formParams.requestedSchema.properties.tags;
+    const schema = formParams.requestedSchema.properties["tags"];
     assert.ok(schema !== undefined);
     const pending = collectValidField(customUi(host), formParams, { name: "tags", schema });
     await waitDialog(host);
@@ -1010,7 +1010,7 @@ describe("MCP elicitation", () => {
         required: ["tags"],
       },
     };
-    const schema = formParams.requestedSchema.properties.tags;
+    const schema = formParams.requestedSchema.properties["tags"];
     assert.ok(schema !== undefined);
     const result = await collectValidField(customUi(host, scripted), formParams, {
       name: "tags",
@@ -1040,7 +1040,7 @@ describe("MCP elicitation", () => {
         required: ["targets"],
       },
     };
-    const schema = formParams.requestedSchema.properties.targets;
+    const schema = formParams.requestedSchema.properties["targets"];
     assert.ok(schema !== undefined);
     const result = await collectValidField(ui, formParams, { name: "targets", schema });
     expect(result).toEqual({ cancelled: false, value: ["Production"] });
@@ -1065,7 +1065,7 @@ describe("MCP elicitation", () => {
         required: ["enabled"],
       },
     };
-    const schema = formParams.requestedSchema.properties.enabled;
+    const schema = formParams.requestedSchema.properties["enabled"];
     assert.ok(schema !== undefined);
     const pending = collectValidField(customUi(host), formParams, { name: "enabled", schema });
     await waitDialog(host);
@@ -1093,7 +1093,7 @@ describe("MCP elicitation", () => {
         required: ["regions"],
       },
     };
-    const schema = formParams.requestedSchema.properties.regions;
+    const schema = formParams.requestedSchema.properties["regions"];
     assert.ok(schema !== undefined);
 
     const host = await createPanelHost();

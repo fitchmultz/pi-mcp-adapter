@@ -32,7 +32,7 @@ class FailingManager extends McpServerManager {
 }
 
 const directory = await mkdtemp(join(tmpdir(), "pi-mcp-native-panel-"));
-process.env.PI_CODING_AGENT_DIR = directory;
+process.env["PI_CODING_AGENT_DIR"] = directory;
 let api: ExtensionAPI | undefined;
 const runtime = await createAgentSessionRuntime(
   async (options) => {

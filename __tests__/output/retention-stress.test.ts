@@ -29,7 +29,7 @@ it.each([
   async (failure, error) => {
     const outputDirectory = await root();
     const cycle: Record<string, unknown> = {};
-    cycle.self = cycle;
+    cycle["self"] = cycle;
     const throwing = {
       toJSON() {
         throw new RangeError("Cannot serialize " + "x".repeat(100_000));

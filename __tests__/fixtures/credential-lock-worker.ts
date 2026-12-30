@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 process.dlopen = () => {
   throw new Error("Native credential access forbidden in the storage-lock fixture");
 };
-delete process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
+delete process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@napi-rs/keyring") {

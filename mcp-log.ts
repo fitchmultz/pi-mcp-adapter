@@ -137,11 +137,13 @@ export function getDefaultMcpLogPath(): string {
 export function formatMcpLogMessage(server: string, params: unknown, now = new Date()): string {
   const message = isRecord(params) ? params : { data: params };
   const level =
-    typeof message.level === "string" && message.level.length > 0 ? message.level : "info";
+    typeof message["level"] === "string" && message["level"].length > 0 ? message["level"] : "info";
   const loggerName =
-    typeof message.logger === "string" && message.logger.length > 0 ? ` ${message.logger}:` : "";
+    typeof message["logger"] === "string" && message["logger"].length > 0
+      ? ` ${message["logger"]}:`
+      : "";
   const logger = sanitizeLogLabel(loggerName);
-  const text = sanitizeLogText(formatData(message.data)).replace(/\n/g, "\n    ");
+  const text = sanitizeLogText(formatData(message["data"])).replace(/\n/g, "\n    ");
   return `${now.toISOString()} [${sanitizeLogLabel(server)}] ${sanitizeLogLabel(level)}${logger} ${text}\n`;
 }
 

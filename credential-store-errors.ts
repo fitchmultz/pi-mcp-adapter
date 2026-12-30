@@ -54,9 +54,9 @@ export function causeChainContains(error: unknown, pattern: RegExp): boolean {
     }
     seen.add(current);
     const values: readonly unknown[] = [
-      Reflect.get(current, "name"),
-      Reflect.get(current, "message"),
-      Reflect.get(current, "code"),
+      "name" in current ? current.name : undefined,
+      "message" in current ? current.message : undefined,
+      "code" in current ? current.code : undefined,
     ];
     if (
       values.some(
@@ -66,7 +66,7 @@ export function causeChainContains(error: unknown, pattern: RegExp): boolean {
     ) {
       return true;
     }
-    current = Reflect.get(current, "cause");
+    current = "cause" in current ? current.cause : undefined;
   }
   return false;
 }

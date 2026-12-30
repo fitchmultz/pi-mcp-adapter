@@ -2,7 +2,7 @@ import { appendFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 
-const startLogFile = process.env.MCP_START_LOG_FILE;
+const startLogFile = process.env["MCP_START_LOG_FILE"];
 if (startLogFile !== undefined && startLogFile !== "") {
   appendFileSync(startLogFile, `${process.pid}\n`);
 }

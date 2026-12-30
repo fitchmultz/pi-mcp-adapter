@@ -59,13 +59,13 @@ export async function readMcpResult(
 ): Promise<ReadMcpResultSuccess | ReadMcpResultFailure> {
   try {
     const input = asObjectRecord(value);
-    if (input === undefined || typeof input.ref !== "string") {
+    if (input === undefined || typeof input["ref"] !== "string") {
       throw new Error("ref must be a retained MCP result path");
     }
     const readAll = validateReadAll(input);
-    const ref = await resolveReadRef(input.ref, options);
+    const ref = await resolveReadRef(input["ref"], options);
     const retained = basename(ref).startsWith("mcp-result-");
-    const unselected = !hasPointerPath(input.path) && input.fields === undefined;
+    const unselected = !hasPointerPath(input["path"]) && input["fields"] === undefined;
     if (unselected && !readAll) {
       // Awaited so this try block converts paging failures into the error envelope.
       return await readPlainOutputPage(ref, input, options, retained);
@@ -90,16 +90,16 @@ function hasPointerPath(path: unknown): boolean {
 
 /** Validate readAll and its incompatible paging/format combinations. */
 function validateReadAll(input: Record<string, unknown>): boolean {
-  if (input.readAll === undefined || input.readAll === false) {
+  if (input["readAll"] === undefined || input["readAll"] === false) {
     return false;
   }
-  if (input.readAll !== true) {
+  if (input["readAll"] !== true) {
     throw new Error("readAll must be a boolean");
   }
-  if (input.format !== "structured") {
+  if (input["format"] !== "structured") {
     throw new Error('readAll requires format: "structured"');
   }
-  if (input.offset !== undefined || input.limit !== undefined) {
+  if (input["offset"] !== undefined || input["limit"] !== undefined) {
     throw new Error("readAll cannot be combined with offset or limit");
   }
   return true;
@@ -137,7 +137,7 @@ function readAllRenderedResult(
     offset: 0,
     nextOffset: null,
     totalCharacters: rendered.length,
-    ...(typeof input.path === "string" && input.path !== "" ? { path: input.path } : {}),
+    ...(typeof input["path"] === "string" && input["path"] !== "" ? { path: input["path"] } : {}),
   };
   return {
     content: boundedReadAllContent(rendered, options),
@@ -158,7 +158,7 @@ async function readPlainOutputPage(
   const { page, total } = await readPlainResult(ref, window, retained);
   const end = offset + page.length;
   const nextOffset = end < total ? end : null;
-  return readPageResult(page, { ref, offset, nextOffset, totalCharacters: total }, input.format);
+  return readPageResult(page, { ref, offset, nextOffset, totalCharacters: total }, input["format"]);
 }
 
 /** Validated offset/limit for a plain output page, tightened under the guard caps. */
@@ -186,8 +186,8 @@ function renderedReadWindow(
 }
 
 function validateReadWindow(input: Record<string, unknown>): { offset: number; limit: number } {
-  const offset = input.offset ?? 0;
-  const limit = input.limit ?? 12_000;
+  const offset = input["offset"] ?? 0;
+  const limit = input["limit"] ?? 12_000;
   if (
     typeof offset !== "number" ||
     typeof limit !== "number" ||
@@ -225,9 +225,9 @@ function pageRenderedResult(
       offset,
       nextOffset: end < rendered.length ? end : null,
       totalCharacters: rendered.length,
-      ...(typeof input.path === "string" && input.path !== "" ? { path: input.path } : {}),
+      ...(typeof input["path"] === "string" && input["path"] !== "" ? { path: input["path"] } : {}),
     },
-    input.format,
+    input["format"],
   );
 }
 
@@ -283,22 +283,29 @@ function renderedPageEnd(
 /** Read the artifact and apply any JSON Pointer/fields selection. */
 async function selectRenderedValue(ref: string, input: Record<string, unknown>): Promise<string> {
   const rendered = await readFile(ref, "utf8");
-  const hasPath = hasPointerPath(input.path);
+  const hasPath = hasPointerPath(input["path"]);
   if (
     !hasPath &&
-    input.fields === undefined &&
+    input["fields"] === undefined &&
     (!basename(ref).startsWith("mcp-result-") ||
       rendered.startsWith("{") ||
       rendered.startsWith("["))
   ) {
     return rendered;
   }
-  let value: unknown = JSON.parse(rendered);
-  if (hasPath) {
-    value = resolveArtifactPointer(value, input.path);
+  let value: unknown;
+  try {
+    value = JSON.parse(rendered);
+  } catch {
+    throw new Error(
+      "MCP output is not valid JSON. Read it without path, fields, or readAll to inspect the text.",
+    );
   }
-  if (input.fields !== undefined) {
-    value = applyFieldSelection(value, input.fields, hasPath);
+  if (hasPath) {
+    value = resolveArtifactPointer(value, input["path"]);
+  }
+  if (input["fields"] !== undefined) {
+    value = applyFieldSelection(value, input["fields"], hasPath);
   }
   return typeof value === "string" ? value : JSON.stringify(value);
 }

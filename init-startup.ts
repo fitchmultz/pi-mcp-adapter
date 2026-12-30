@@ -250,7 +250,7 @@ function startupPinAvailable(
       state.config,
       request.name,
       startup.cache ?? null,
-      process.env.MCP_DIRECT_TOOLS,
+      process.env["MCP_DIRECT_TOOLS"],
     )
   );
 }
@@ -412,7 +412,7 @@ export function connectStartupServers(
     );
   }
   const cache = getMetadataCacheUpdates(state);
-  const env = process.env.MCP_DIRECT_TOOLS;
+  const env = process.env["MCP_DIRECT_TOOLS"];
   const missing = new Set(
     env === "__none__" || startup.initial?.aborted === true
       ? []
@@ -556,7 +556,7 @@ export async function bootstrapDirectTools(
         notifyStartupFailure(state, name, message);
       }
     };
-    const env = process.env.MCP_DIRECT_TOOLS;
+    const env = process.env["MCP_DIRECT_TOOLS"];
     const missing =
       attempt === "initial" && env !== "__none__"
         ? new Set(

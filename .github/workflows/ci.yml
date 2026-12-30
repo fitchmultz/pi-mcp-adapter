@@ -119,7 +119,7 @@ jobs:
         if: steps.fork-cache.outputs.cache-hit != 'true'
         run: |
           PM="$(jq -er .packageManager automation/package.json)"
-          npm install --global "$PM"
+          npm install --global --ignore-scripts "$PM"
       - name: Build fork once
         id: fork-build
         if: steps.fork-cache.outputs.cache-hit != 'true'
@@ -128,7 +128,7 @@ jobs:
           FORK_REF: ${{ steps.fork.outputs.commit }}
           PI_OFFLINE: "1"
         run: |
-          npm ci --ignore-scripts
+          npm ci --ignore-scripts --no-audit --no-fund
           npm run hydrate:model-data
           git diff --exit-code
           npm run build:offline
@@ -186,7 +186,7 @@ jobs:
         id: extension-npm
         run: |
           PM="$(jq -er .packageManager extension/package.json)"
-          npm install --global "$PM"
+          npm install --global --ignore-scripts "$PM"
       - name: Qualify official Pi
         id: qualify
         if: ${{ !cancelled() && steps.extension-npm.outcome == 'success' }}
@@ -253,7 +253,7 @@ jobs:
         id: extension-npm
         run: |
           PM="$(jq -er .packageManager extension/package.json)"
-          npm install --global "$PM"
+          npm install --global --ignore-scripts "$PM"
       - name: Qualify fork Pi
         id: qualify
         if: ${{ !cancelled() && steps.extension-npm.outcome == 'success' }}
@@ -370,6 +370,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Require resolved latest hosts
+        id: gate
         working-directory: ${{ github.workspace }}
         env:
           CHANGES: ${{ needs.changes.result }}
@@ -395,67 +396,14 @@ jobs:
       - name: Use the extension npm version
         run: |
           PM="$(jq -er .packageManager package.json)"
-          npm install --global "$PM"
+          npm install --global --ignore-scripts "$PM"
       - name: Lockfiles resolve only from the public npm registry
         id: lockfiles
-        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
-        run: |
-          node --input-type=module - <<'EOF'
-          import { readFileSync } from "node:fs";
-
-          const lockfiles = ["package-lock.json", "examples/interactive-visualizer/package-lock.json"];
-          function assertRegistryUrl(file, location, resolved) {
-            if (typeof resolved !== "string") {
-              throw new Error(`${file}: ${location} resolved must be a string`);
-            }
-            const url = new URL(resolved);
-            if (
-              url.protocol !== "https:" ||
-              url.host !== "registry.npmjs.org" ||
-              url.username !== "" ||
-              url.password !== ""
-            ) {
-              throw new Error(`${file}: ${location} uses disallowed resolved URL: ${resolved}`);
-            }
-          }
-          function checkDependencies(file, prefix, deps) {
-            if (deps === null || typeof deps !== "object") {
-              return;
-            }
-            for (const [name, entry] of Object.entries(deps)) {
-              if (entry === null || typeof entry !== "object") {
-                continue;
-              }
-              const location = `${prefix}.${name}`;
-              if (Object.hasOwn(entry, "resolved")) {
-                assertRegistryUrl(file, location, entry.resolved);
-              }
-              if (Object.hasOwn(entry, "dependencies")) {
-                checkDependencies(file, `${location}.dependencies`, entry.dependencies);
-              }
-            }
-          }
-          for (const file of lockfiles) {
-            const lock = JSON.parse(readFileSync(file, "utf8"));
-            if (lock.lockfileVersion !== 2 && lock.lockfileVersion !== 3) {
-              throw new Error(`${file}: unexpected lockfileVersion ${String(lock.lockfileVersion)}`);
-            }
-            if (lock.packages === null || typeof lock.packages !== "object") {
-              throw new Error(`${file}: missing packages map`);
-            }
-            for (const [pkgPath, entry] of Object.entries(lock.packages)) {
-              if (entry !== null && typeof entry === "object" && Object.hasOwn(entry, "resolved")) {
-                assertRegistryUrl(file, `packages[${JSON.stringify(pkgPath)}]`, entry.resolved);
-              }
-            }
-            if (Object.hasOwn(lock, "dependencies")) {
-              checkDependencies(file, "dependencies", lock.dependencies);
-            }
-          }
-          EOF
+        if: ${{ !cancelled() && steps.gate.outcome == 'success' && needs.changes.outputs.code == 'true' }}
+        run: node scripts/check-lockfile-registry.mjs
       - name: Install checksum-verified actionlint
         id: actionlint
-        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+        if: ${{ !cancelled() && steps.gate.outcome == 'success' && needs.changes.outputs.code == 'true' }}
         run: |
           set -euo pipefail
           command -v shellcheck >/dev/null
@@ -475,10 +423,15 @@ jobs:
           esac
           version="1.7.12"
           archive="actionlint_${version}_linux_${arch}.tar.gz"
+          tmp_dir=""
+          cleanup() {
+            [ -z "${tmp_dir:-}" ] || rm -rf -- "$tmp_dir"
+            trap - EXIT INT TERM
+          }
+          trap cleanup EXIT
+          trap 'cleanup; exit 130' INT
+          trap 'cleanup; exit 143' TERM
           tmp_dir="$(mktemp -d "${RUNNER_TEMP}/actionlint.XXXXXX")"
-          trap 'rm -rf "$tmp_dir"' EXIT
-          trap 'exit 130' INT
-          trap 'exit 143' TERM
           curl --fail --silent --show-error --location \
             --retry 3 --retry-delay 2 --retry-all-errors \
             --output "$tmp_dir/$archive" \
@@ -491,8 +444,11 @@ jobs:
           echo "$install_dir" >> "$GITHUB_PATH"
       - name: Install extension
         id: install
-        if: ${{ !cancelled() && (needs.changes.outputs.code != 'true' || steps.lockfiles.outcome == 'success') }}
+        if: ${{ !cancelled() && steps.gate.outcome == 'success' && (needs.changes.outputs.code != 'true' || steps.lockfiles.outcome == 'success') }}
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Dependency vulnerability audit
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && steps.install.outcome == 'success' }}
+        run: npm audit --omit=dev --audit-level=moderate
       - name: Docs-only formatting check
         if: ${{ !cancelled() && needs.changes.outputs.code != 'true' && steps.install.outcome == 'success' }}
         run: npm run format:check
@@ -538,10 +494,10 @@ jobs:
           mkdir "$RUNNER_TEMP/consumer"
           cd "$RUNNER_TEMP/consumer"
           echo '{"private":true}' > package.json
-          npm install --omit=dev --no-audit --no-fund "$RUNNER_TEMP"/fitchmultz-pi-mcp-adapter-*.tgz
+          npm install --omit=dev --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/fitchmultz-pi-mcp-adapter-*.tgz
           node "$GITHUB_WORKSPACE/extension/scripts/check-consumer-types.mjs" "$PWD/node_modules/@fitchmultz/pi-mcp-adapter"
       - name: Retain compatibility evidence
-        if: ${{ always() && needs.changes.outputs.code == 'true' }}
+        if: ${{ always() && steps.gate.outcome == 'success' && needs.changes.outputs.code == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: extras-host

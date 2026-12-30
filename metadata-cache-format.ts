@@ -49,10 +49,10 @@ export function isCacheEntry(entry: unknown): entry is ServerCacheEntry {
 export function readCacheEnvelope(
   raw: unknown,
 ): { version: number; servers: Record<string, unknown> } | null {
-  if (!isRecord(raw) || raw.version !== CACHE_VERSION || !isRecord(raw.servers)) {
+  if (!isRecord(raw) || raw["version"] !== CACHE_VERSION || !isRecord(raw["servers"])) {
     return null;
   }
-  return { version: raw.version, servers: raw.servers };
+  return { version: raw["version"], servers: raw["servers"] };
 }
 
 export function projectMetadataCache(raw: unknown): MetadataCache | null {

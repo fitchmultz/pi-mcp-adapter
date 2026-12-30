@@ -38,7 +38,7 @@ function hasBuildDependencies() {
 
 /** @param {string[]} args */
 async function runNpm(args) {
-  const npmExecPath = process.env.npm_execpath;
+  const npmExecPath = process.env["npm_execpath"];
   const lifecycle = npmExecPath !== undefined && npmExecPath !== "";
   // Windows npm.cmd cannot be launched by execFile without a shell.
   if (!lifecycle && process.platform === "win32") {

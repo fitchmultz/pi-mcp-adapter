@@ -57,17 +57,17 @@ const entry = (cachedAt = Date.now()) => ({
   resources: [],
 });
 let root: string;
-const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+const oldAgentDir = process.env["PI_CODING_AGENT_DIR"];
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "mcp-cache-lifetime-"));
-  process.env.PI_CODING_AGENT_DIR = root;
+  process.env["PI_CODING_AGENT_DIR"] = root;
   mkdirSync(dirname(getMetadataCachePath()), { recursive: true });
 });
 afterEach(() => {
   if (oldAgentDir === undefined) {
-    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env["PI_CODING_AGENT_DIR"];
   } else {
-    process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    process.env["PI_CODING_AGENT_DIR"] = oldAgentDir;
   }
   rmSync(root, { recursive: true, force: true });
 });
@@ -83,7 +83,7 @@ describe("metadata cache lifetime", () => {
       vi.stubEnv(variable, join(root, "agent.sock"));
       const portable = { ...entry(), configHash: computeServerHash(ssh) };
       saveMetadataCache({ version: 2, servers: { ssh: portable } });
-      const cached = loadMetadataCache()?.servers.ssh;
+      const cached = loadMetadataCache()?.servers["ssh"];
       assert.ok(cached && Object.isFrozen(cached));
       expect(isServerCacheUsable(cached, ssh)).toBe(true);
       vi.stubEnv(variable, "./agent.sock");
@@ -430,12 +430,12 @@ describe("metadata cache lifetime", () => {
         expect.soft(isServerCacheUsable(cached, other), name).toBe(!cwdSensitive);
         expect.soft(isServerCacheValid(cached, other), name).toBe(!cwdSensitive);
       }
-      assert.ok(a.relative);
-      const cached = { ...entry(), configHash: computeServerHash(a.relative) };
-      expect(isServerCacheUsable(cached, { ...a.relative, cwd: join(root, "a") })).toBe(true);
+      assert.ok(a["relative"]);
+      const cached = { ...entry(), configHash: computeServerHash(a["relative"]) };
+      expect(isServerCacheUsable(cached, { ...a["relative"], cwd: join(root, "a") })).toBe(true);
       expect(
         isServerCacheUsable(cached, {
-          ...a.relative,
+          ...a["relative"],
           cwd: join(root, "a"),
           protocolVersion: "auto",
         }),
@@ -492,15 +492,15 @@ describe("metadata cache lifetime", () => {
     ]);
     expect(stored.servers["incoming-future"]).toEqual(future);
     expect(stored.servers["selected-future"]).toEqual(future);
-    expect(stored.servers.selected).toEqual(stale);
-    expect(isServerCacheUsable(loadMetadataCache()?.servers.old, definition)).toBe(true);
-    expect(stored.servers.unknown).toEqual(unknown);
-    expect(isServerCacheValid(stored.servers.selected, definition)).toBe(false);
+    expect(stored.servers["selected"]).toEqual(stale);
+    expect(isServerCacheUsable(loadMetadataCache()?.servers["old"], definition)).toBe(true);
+    expect(stored.servers["unknown"]).toEqual(unknown);
+    expect(isServerCacheValid(stored.servers["selected"], definition)).toBe(false);
   });
 
   it("rereads another process's merge rather than overwriting it with a retained snapshot", () => {
     saveMetadataCache({ version: 2, servers: { first: entry() } });
-    expect(loadMetadataCache()?.servers.first?.tools[0]?.name).toBe("search");
+    expect(loadMetadataCache()?.servers["first"]?.tools[0]?.name).toBe("search");
     const child = spawnSync(
       process.execPath,
       [
@@ -583,7 +583,7 @@ describe("metadata cache lifetime", () => {
       expect(await saveMetadataCacheAsync({ version: 2, servers: { demo: next } })).toBe("saved");
       expect(asyncRename).toHaveBeenCalledExactlyOnceWith(tmpPath, path);
       expect(syncRename).not.toHaveBeenCalled();
-      expect(loadMetadataCache()?.servers.demo).toEqual(next);
+      expect(loadMetadataCache()?.servers["demo"]).toEqual(next);
     } finally {
       syncRename.mockRestore();
       asyncRename.mockRestore();
@@ -604,7 +604,7 @@ describe("metadata cache lifetime", () => {
 
     const parse = vi.spyOn(JSON, "parse");
     try {
-      expect(loadMetadataCache()?.servers.demo).toEqual(original);
+      expect(loadMetadataCache()?.servers["demo"]).toEqual(original);
       expect(parse).not.toHaveBeenCalledWith(stored);
     } finally {
       parse.mockRestore();
@@ -628,7 +628,7 @@ describe("metadata cache lifetime", () => {
     try {
       const refreshed = loadMetadataCache();
       expect(refreshed).not.toBe(old);
-      expect(refreshed?.servers.demo).toEqual(incoming.servers.demo);
+      expect(refreshed?.servers["demo"]).toEqual(incoming.servers.demo);
       expect(parse).not.toHaveBeenCalledWith(stored);
     } finally {
       parse.mockRestore();
@@ -642,30 +642,30 @@ describe("metadata cache lifetime", () => {
     const timestamp = new Date("2026-01-01T00:00:00Z");
     writeFileSync(path, first);
     utimesSync(path, timestamp, timestamp);
-    expect(loadMetadataCache()?.servers.one).toBeDefined();
+    expect(loadMetadataCache()?.servers["one"]).toBeDefined();
     writeFileSync(`${path}.replacement`, second);
     utimesSync(`${path}.replacement`, timestamp, timestamp);
     renameSync(`${path}.replacement`, path);
-    expect(loadMetadataCache()?.servers.one).toBeUndefined();
-    expect(loadMetadataCache()?.servers.two).toBeDefined();
+    expect(loadMetadataCache()?.servers["one"]).toBeUndefined();
+    expect(loadMetadataCache()?.servers["two"]).toBeDefined();
     expect(loadMetadataCache(false)).toBeNull();
     unlinkSync(path);
     expect(loadMetadataCache()).toBeNull();
     writeFileSync(path, "invalid json");
     expect(loadMetadataCache()).toBeNull();
     writeFileSync(path, second);
-    expect(loadMetadataCache()?.servers.two).toBeDefined();
+    expect(loadMetadataCache()?.servers["two"]).toBeDefined();
   });
 
   it("does not share snapshots across agent directories", () => {
     saveMetadataCache({ version: 2, servers: { original: entry() } });
-    expect(loadMetadataCache()?.servers.original).toBeDefined();
-    process.env.PI_CODING_AGENT_DIR = join(root, "other");
+    expect(loadMetadataCache()?.servers["original"]).toBeDefined();
+    process.env["PI_CODING_AGENT_DIR"] = join(root, "other");
     saveMetadataCache({ version: 2, servers: { other: entry() } });
     const other = loadMetadataCache();
     assert.ok(other);
     expect(Object.keys(other.servers)).toEqual(["other"]);
-    process.env.PI_CODING_AGENT_DIR = root;
+    process.env["PI_CODING_AGENT_DIR"] = root;
     const original = loadMetadataCache();
     assert.ok(original);
     expect(Object.keys(original.servers)).toEqual(["original"]);
@@ -708,7 +708,7 @@ describe("metadata cache lifetime", () => {
     const stored = z
       .object({ servers: z.record(z.string(), z.unknown()) })
       .parse(JSON.parse(readFileSync(getMetadataCachePath(), "utf8")));
-    expect(stored.servers.malformed).toEqual(malformed);
+    expect(stored.servers["malformed"]).toEqual(malformed);
   });
 
   it("rejects non-finite numbers in native tool schemas", () => {
@@ -727,10 +727,10 @@ describe("metadata cache lifetime", () => {
     );
     const loaded = loadMetadataCache();
     expect(loaded?.servers).toEqual({ valid });
-    const count = loaded?.servers.valid?.tools[0]?.inputSchema.properties?.count;
+    const count = loaded?.servers["valid"]?.tools[0]?.inputSchema.properties?.["count"];
     assert.ok(count !== null && typeof count === "object" && "enum" in count);
     expect(Object.isFrozen(count)).toBe(true);
-    expect(Object.isFrozen(count.enum)).toBe(true);
+    expect(Object.isFrozen(count["enum"])).toBe(true);
   });
 
   it("retains raw schemas, reference fields and extensions through disk validation", () => {
@@ -755,9 +755,9 @@ describe("metadata cache lifetime", () => {
     };
     writeFileSync(getMetadataCachePath(), JSON.stringify({ version: 2, servers: { raw } }));
     const loaded = loadMetadataCache();
-    assert.ok(loaded?.servers.raw);
-    expect(loaded.servers.raw).toEqual(raw);
-    expect(isServerCacheValid(loaded.servers.raw, definition)).toBe(true);
+    assert.ok(loaded?.servers["raw"]);
+    expect(loaded.servers["raw"]).toEqual(raw);
+    expect(isServerCacheValid(loaded.servers["raw"], definition)).toBe(true);
     saveMetadataCache(loaded);
     const stored: unknown = JSON.parse(readFileSync(getMetadataCachePath(), "utf8"));
     expect(stored).toEqual({ version: 2, servers: { raw } });
@@ -776,12 +776,12 @@ describe("metadata cache lifetime", () => {
     expect(ResourceSchema.safeParse(resource).success).toBe(valid);
     const raw = { ...entry(Date.now() + week), resources: [resource] };
     writeFileSync(getMetadataCachePath(), JSON.stringify({ version: 2, servers: { raw } }));
-    expect(loadMetadataCache()?.servers.raw).toEqual(valid ? raw : undefined);
+    expect(loadMetadataCache()?.servers["raw"]).toEqual(valid ? raw : undefined);
     saveMetadataCache({ version: 2, servers: { current: entry() } });
     const stored = z
       .object({ servers: z.record(z.string(), z.unknown()) })
       .parse(JSON.parse(readFileSync(getMetadataCachePath(), "utf8")));
-    expect(stored.servers.raw).toEqual(valid ? undefined : raw);
+    expect(stored.servers["raw"]).toEqual(valid ? undefined : raw);
   });
 
   it("validates native recursive inputs and persisted prompt projections without parsing away raw records", () => {
@@ -816,13 +816,13 @@ describe("metadata cache lifetime", () => {
     expect(PromptSchema.safeParse(prompt).success).toBe(false);
     const raw = { ...entry(), tools: [tool], prompts: [prompt] };
     const projected = projectMetadataCache({ version: 2, servers: { raw } });
-    expect(projected?.servers.raw).toBe(raw);
-    expect(projected?.servers.raw?.tools[0]).toBe(tool);
-    expect(projected?.servers.raw?.prompts?.[0]).toBe(prompt);
+    expect(projected?.servers["raw"]).toBe(raw);
+    expect(projected?.servers["raw"]?.tools[0]).toBe(tool);
+    expect(projected?.servers["raw"]?.prompts?.[0]).toBe(prompt);
     writeFileSync(getMetadataCachePath(), JSON.stringify({ version: 2, servers: { raw } }));
     const loaded = loadMetadataCache();
     assert.ok(loaded);
-    expect(loaded.servers.raw).toEqual(raw);
+    expect(loaded.servers["raw"]).toEqual(raw);
     saveMetadataCache(loaded);
     const stored: unknown = JSON.parse(readFileSync(getMetadataCachePath(), "utf8"));
     expect(stored).toEqual({ version: 2, servers: { raw } });
@@ -845,10 +845,10 @@ describe("metadata cache lifetime", () => {
         invalid: definition,
       },
     });
-    assert.ok(selected?.servers.current);
+    assert.ok(selected?.servers["current"]);
     expect(Object.keys(selected.servers)).toEqual(["current"]);
-    expect(Object.isFrozen(selected.servers.current.tools)).toBe(true);
-    const next = { ...selected.servers.current, instructions: "changed" };
+    expect(Object.isFrozen(selected.servers["current"].tools)).toBe(true);
+    const next = { ...selected.servers["current"], instructions: "changed" };
     saveMetadataCache({ version: 2, servers: { current: next } });
     const serialize = vi.spyOn(JSON, "stringify");
     try {
@@ -869,8 +869,8 @@ describe("metadata cache lifetime", () => {
     });
     const switched = loadMetadataCache(true, { mcpServers: { stale: other } });
     expect(switched?.servers).toEqual({ stale: servers.stale });
-    expect(Object.isFrozen(switched?.servers.stale?.tools)).toBe(true);
-    expect(loadMetadataCache()?.servers.disabled).toEqual(servers.disabled);
+    expect(Object.isFrozen(switched?.servers["stale"]?.tools)).toBe(true);
+    expect(loadMetadataCache()?.servers["disabled"]).toEqual(servers.disabled);
   });
 
   it("prunes unmatched servers from the projected in-memory snapshot while preserving them on disk save", async () => {
@@ -885,7 +885,7 @@ describe("metadata cache lifetime", () => {
     fs.chmodSync(getMetadataCachePath(), 0o644);
 
     const first = loadMetadataCache(true, { mcpServers: { matched: definition } });
-    assert.ok(first?.servers.matched);
+    assert.ok(first?.servers["matched"]);
     expect(Object.keys(first.servers)).toEqual(["matched"]);
     expect(saveMetadataCache(first)).toBe("saved");
     expect(statSync(getMetadataCachePath()).mode & 0o777).toBe(0o600);
@@ -895,12 +895,12 @@ describe("metadata cache lifetime", () => {
     const parseSpy = vi.spyOn(JSON, "parse");
     try {
       const repeat = loadMetadataCache(true, { mcpServers: { matched: definition } });
-      expect(repeat?.servers.matched).toBe(first.servers.matched);
+      expect(repeat?.servers["matched"]).toBe(first.servers["matched"]);
       expect(parseSpy).not.toHaveBeenCalled();
 
       // Switching to a server omitted from the projected snapshot must reread disk.
       const switched = loadMetadataCache(true, { mcpServers: { unmatched: otherDef } });
-      expect(switched?.servers.unmatched).toEqual(unmatched);
+      expect(switched?.servers["unmatched"]).toEqual(unmatched);
       expect(parseSpy).toHaveBeenCalledTimes(1);
 
       // Re-project to `matched`, then verify an unfiltered load also rereads disk.
@@ -936,7 +936,7 @@ describe("metadata cache lifetime", () => {
       "saved",
     );
     const before = loadMetadataCache();
-    assert.ok(before?.servers.unchanged);
+    assert.ok(before?.servers["unchanged"]);
 
     const updatedV2 = {
       ...entry(),
@@ -957,9 +957,9 @@ describe("metadata cache lifetime", () => {
     }
 
     const after = loadMetadataCache();
-    assert.ok(after?.servers.unchanged && after.servers.updated);
-    expect(after.servers.unchanged).toBe(before.servers.unchanged);
-    expect(after.servers.updated.tools).toEqual([
+    assert.ok(after?.servers["unchanged"] && after.servers["updated"]);
+    expect(after.servers["unchanged"]).toBe(before.servers["unchanged"]);
+    expect(after.servers["updated"].tools).toEqual([
       { name: "search", inputSchema: { type: "object" } },
       { name: "extra", inputSchema: { type: "object" } },
     ]);
@@ -974,7 +974,7 @@ describe("metadata cache lifetime", () => {
     const strict = vi.spyOn(cacheFormat, "isCacheEntry");
     try {
       expect(saveMetadataCache(cache)).toBe("saved");
-      const stored = loadMetadataCache()?.servers.demo;
+      const stored = loadMetadataCache()?.servers["demo"];
       expect(stored).toEqual(current);
       expect(Object.isFrozen(stored?.tools)).toBe(true);
       expect(parsed).toHaveBeenCalledTimes(1);
@@ -1085,13 +1085,13 @@ describe("metadata cache lifetime", () => {
       updateMetadataCache(state, "demo");
       const cachePath = getMetadataCachePath();
       const firstInode = statSync(cachePath, { bigint: true }).ino;
-      const firstCachedAt = loadMetadataCache()?.servers.demo?.cachedAt;
+      const firstCachedAt = loadMetadataCache()?.servers["demo"]?.cachedAt;
       assert.ok(firstCachedAt !== undefined);
 
       // Flush with unchanged catalog must skip re-writing disk.
       flushMetadataCache(state);
       expect(statSync(cachePath, { bigint: true }).ino).toBe(firstInode);
-      expect(loadMetadataCache()?.servers.demo?.cachedAt).toBe(firstCachedAt);
+      expect(loadMetadataCache()?.servers["demo"]?.cachedAt).toBe(firstCachedAt);
 
       // Same-turn background notifications collapse; explicit shutdown still drains immediately.
       connection.tools = [{ name: "temporary", inputSchema: { type: "object" } }];
@@ -1100,13 +1100,15 @@ describe("metadata cache lifetime", () => {
       updateMetadataCache(state, "demo", { coalesce: true });
       expect(statSync(cachePath, { bigint: true }).ino).toBe(firstInode);
       await Promise.resolve();
-      expect(loadMetadataCache()?.servers.demo?.tools[0]?.name).toBe("last");
+      expect(loadMetadataCache()?.servers["demo"]?.tools[0]?.name).toBe("last");
       updateMetadataCache(state, "demo", { coalesce: true });
 
       // Replacing connection tools invalidates the saved snapshot and flushes to disk.
       connection.tools = [{ name: "pong", inputSchema: { type: "object" } }];
       flushMetadataCache(state);
-      expect(loadMetadataCache()?.servers.demo?.tools.map((tool) => tool.name)).toEqual(["pong"]);
+      expect(loadMetadataCache()?.servers["demo"]?.tools.map((tool) => tool.name)).toEqual([
+        "pong",
+      ]);
     } finally {
       await state.owner.stop("test complete");
       await state.manager.closeAll();
@@ -1152,7 +1154,7 @@ describe("metadata cache lifetime", () => {
     try {
       // 1. Save alpha first.
       updateMetadataCache(state, "alpha");
-      const alphaBefore = loadMetadataCache()?.servers.alpha;
+      const alphaBefore = loadMetadataCache()?.servers["alpha"];
       assert.ok(alphaBefore);
       expect(alphaBefore.tools.map((tool) => tool.name)).toEqual(["alpha_live"]);
 
@@ -1172,18 +1174,18 @@ describe("metadata cache lifetime", () => {
 
       // 3. This session saves only beta; the locked input revision differs from alpha's save.
       updateMetadataCache(state, "beta");
-      expect(loadMetadataCache()?.servers.alpha?.tools.map((tool) => tool.name)).toEqual([
+      expect(loadMetadataCache()?.servers["alpha"]?.tools.map((tool) => tool.name)).toEqual([
         "alpha_external_stale",
       ]);
-      expect(loadMetadataCache()?.servers.beta?.tools.map((tool) => tool.name)).toEqual([
+      expect(loadMetadataCache()?.servers["beta"]?.tools.map((tool) => tool.name)).toEqual([
         "beta_live",
       ]);
 
       // 4. Shutdown flush must NOT treat alpha as current; it must restore alpha_live alongside beta_live.
       flushMetadataCache(state);
       const flushed = loadMetadataCache();
-      expect(flushed?.servers.alpha?.tools.map((tool) => tool.name)).toEqual(["alpha_live"]);
-      expect(flushed?.servers.beta?.tools.map((tool) => tool.name)).toEqual(["beta_live"]);
+      expect(flushed?.servers["alpha"]?.tools.map((tool) => tool.name)).toEqual(["alpha_live"]);
+      expect(flushed?.servers["beta"]?.tools.map((tool) => tool.name)).toEqual(["beta_live"]);
 
       // 5. A subsequent flush with no intervening disk changes skips rewriting.
       const cachePath = getMetadataCachePath();

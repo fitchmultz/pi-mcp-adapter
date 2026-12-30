@@ -22,15 +22,16 @@ macOS, Linux, and Android/Termux are actively tested. Windows (`win32`) is suppo
 
 ## Invariants and gotchas
 
-- Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md).
+- Follow the [Agentic Engineering Baseline](https://fitchhub.com/standards/agent-baseline.md) and [Strict Oxlint and Oxfmt Engineering Standard](https://fitchhub.com/standards/oxlint-oxfmt.md). Pinned standards versions and standing waivers live in [`.fitchhub/standards-record.json`](.fitchhub/standards-record.json).
+- Before writing new code, search the repository for existing functions that already do what you need, and call them instead of writing your own.
 - Test transport, delivery, and lifecycle contracts at the real HTTP, stdio, SDK, or host-event boundary; keep unit helper tests only for distinct validation or race conditions the real boundary cannot reach.
 - Assert observable outcomes (served bundle bytes, received SSE events, callback results, and disk history) rather than fixture identity, source-string scans, conditional error acceptance, or mocks implementing the asserted deduplication.
 - Preserve private disk permissions (`0600`/`0700`), UTF-8/character paging boundaries, ordered UI history, accepted-operation no-replay, native transport cancellation/drain, and occupied-port allocations (bind a separately allocated port; never silently skip on collision).
-- Follow the [Strict Oxlint and Oxfmt Engineering Standard](https://fitchhub.com/standards/oxlint-oxfmt.md). Operation-bound lint exceptions live in `quality-exceptions.json` and [`docs/quality-exceptions.md`](docs/quality-exceptions.md), enforced by `scripts/check-directives.mjs` and `scripts/check-policy.mjs`. Scoped `lint:*` scripts never replace full native `oxlint --deny-warnings .`.
+- Operation-bound lint exceptions live in `quality-exceptions.json` and [`docs/quality-exceptions.md`](docs/quality-exceptions.md). Full native `oxlint --deny-warnings .`, `scripts/check-directives.mjs`, `scripts/check-policy.mjs`, `scripts/check-size.sh` (`npm run check:size`), and `scripts/check-waivers.mjs` (`npm run check:waivers`) enforce coverage, size limits, and standing waivers. Keep `.gitattributes` and `.ignore` synchronized for generated artifacts.
 - Keep `AGENTS.md` canonical: `scripts/check-policy.mjs` rejects a sibling `CLAUDE.md`. Preserve packaged docs asserted by `__tests__/packaging/package-manifest.test.ts`.
 
 ## Verification
 
 - Fast feedback: `npm run format:check` for Markdown, `npm run check:quality` or `npm test` for focused changes.
-- Install with the `packageManager` version in `package.json` (`npm ci --ignore-scripts --no-audit --no-fund` at root and `--prefix examples/interactive-visualizer`), then run `npm run check` as the mandatory local acceptance gate (`scripts/check.mjs all` runs the visualizer build, root `scripts/build.mjs`, quality/typecheck/directive/policy checks, Vitest, and `test:conformance`). Narrower commands such as `npm run check:quality` and `npm test` are for iteration feedback only and do not substitute for `npm run check`. Never edit source or tests while checks are running in that checkout.
+- Install with the `packageManager` version in `package.json` (`npm ci --ignore-scripts --no-audit --no-fund` at root and `--prefix examples/interactive-visualizer`), then run `npm run check` as the mandatory local acceptance gate (`scripts/check.mjs all` runs the visualizer build, root `scripts/build.mjs`, quality, typecheck, directive, policy, `check:size`, `check:waivers`, shell/workflow, freshness, Vitest, and `test:conformance` checks). Narrower commands such as `npm run check:quality` and `npm test` are for iteration feedback only and do not substitute for `npm run check`. Never edit source or tests while checks are running in that checkout.
 - Host qualification and release invariants live in [`docs/development.md`](docs/development.md) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml).

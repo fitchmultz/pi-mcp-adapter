@@ -113,7 +113,7 @@ async function connectWithProductionRuntime(
 
 describe("MCP-210 resources, templates, prompts, and completions at real SDK boundaries", () => {
   let host: Awaited<ReturnType<typeof createTestExtensionContext>>;
-  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
 
   beforeAll(async () => {
     host = await createTestExtensionContext();
@@ -122,9 +122,9 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
   afterEach(() => {
     vi.restoreAllMocks();
     if (originalAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
     }
   });
 
@@ -292,12 +292,12 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       server: "linear",
       uri: "linear://issue/ENG-123",
     });
-    expect(denied.details.error).toBe("approval_denied");
+    expect(denied.details["error"]).toBe("approval_denied");
     expect(select.mock.calls[0]?.[0]).toContain("linear://issue/ENG-123");
 
     // exposeResources: false blocks both listing and dynamic reading.
     state.config.settings = {};
-    state.config.mcpServers.linear = { ...definition, exposeResources: false };
+    state.config.mcpServers["linear"] = { ...definition, exposeResources: false };
     expect((await executeResourceList(state, { server: "linear" })).details).toMatchObject({
       total: 0,
       items: [],
@@ -305,13 +305,13 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     });
     expect(
       (await executeResourceRead(state, { server: "linear", uri: "linear://issue/ENG-123" }))
-        .details.error,
+        .details["error"],
     ).toBe("resources_disabled");
   });
 
   it("keeps cached resources and templates when tools/list_changed follows empty resource discovery", async () => {
     const agentDir = mkdtempSync(join(tmpdir(), "mcp-resource-cache-"));
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
     onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
     const definition: ServerDefinition = { url: "https://docs.invalid/mcp", auth: false };
     const resources = [{ name: "guide", uri: "docs://guide" }];
@@ -344,7 +344,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     expect(connection.resources).toEqual([]);
     expect(connection.resourceTemplates).toEqual([]);
 
-    const cached = () => loadMetadataCache()?.servers.docs;
+    const cached = () => loadMetadataCache()?.servers["docs"];
     toolName = "updated";
     await server.server.sendToolListChanged();
     await expect.poll(() => cached()?.tools[0]?.name).toBe("updated");
@@ -353,7 +353,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
 
   it("ignores MethodNotFound for resources/templates/list, caches templates, and reflects live changes", async () => {
     const agentDir = mkdtempSync(join(tmpdir(), "mcp-210-cache-"));
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
     onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
 
     // Server A advertises resources capability without implementing resources/templates/list.
@@ -506,7 +506,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     }));
     server.server.setRequestHandler("prompts/get", ({ params }) => {
       if (params.name === "review") {
-        const target = params.arguments?.target ?? "unknown";
+        const target = params.arguments?.["target"] ?? "unknown";
         return {
           description: "Review packet",
           messages: [
@@ -544,8 +544,8 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     const { state } = await connectInMemory("board", server, undefined, {
       outputDirectory: outDir,
     });
-    state.config.mcpServers.lazy = { command: "never-started" };
-    state.config.mcpServers.off = { command: "disabled", disabled: true };
+    state.config.mcpServers["lazy"] = { command: "never-started" };
+    state.config.mcpServers["off"] = { command: "disabled", disabled: true };
 
     // Global prompts listing skips disabled servers and reports undiscovered lazy coverage.
     const allPrompts = await executePromptList(state, {});
@@ -554,7 +554,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       total: 2,
       coverage: { complete: false, knownServers: ["board"], unknownServers: ["lazy"] },
     });
-    expect(allPrompts.details.items).toContainEqual({
+    expect(allPrompts.details["items"]).toContainEqual({
       server: "board",
       name: "review",
       title: "Code Review",
@@ -606,7 +606,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     // Output guard bounds oversized prompt output.
     state.config.settings = { outputGuard: { maxBytes: 120, maxLines: 5 } };
     const huge = await executeGetPrompt(state, { server: "board", prompt: "huge" });
-    expect(huge.details.outputGuard).toBeDefined();
+    expect(huge.details["outputGuard"]).toBeDefined();
     expect(textOf(huge)).toContain("truncated");
   });
 
@@ -760,7 +760,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       prompt: "brief",
       args: { topic: "gateway" },
     });
-    expect(gwRecovered.details.error).toBeUndefined();
+    expect(gwRecovered.details["error"]).toBeUndefined();
     expect(textOf(gwRecovered)).toBe("Recovered on session-2");
 
     // 2) Gateway tool dispatch connects on demand for prompts and runs get-prompt cleanly.
@@ -836,7 +836,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       prompt: "brief",
       args: { topic: "oauth-gateway" },
     });
-    expect(oauthGateway.details.error).toBeUndefined();
+    expect(oauthGateway.details["error"]).toBeUndefined();
     expect(control.issuedTokens.size).toBe(1);
     expect(textOf(oauthGateway)).toBe("Recovered on session-5");
   });
@@ -898,7 +898,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
         };
       }
       if (params.argument.name === "date") {
-        const prefix = params.context?.arguments?.topic === "alpha" ? "2026-11-" : "2026-01-";
+        const prefix = params.context?.arguments?.["topic"] === "alpha" ? "2026-11-" : "2026-01-";
         return { completion: { values: [`${prefix}26`] } };
       }
       return { completion: { values: [] } };
@@ -1017,7 +1017,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       server: "linear",
       uri: "linear://issue/ENG-123",
     });
-    expect(firstRead.details.error).toBeUndefined();
+    expect(firstRead.details["error"]).toBeUndefined();
     expect(textOf(firstRead)).toContain("Body of linear://issue/ENG-123");
 
     // Same URI reuses the session approval without re-prompting.
@@ -1025,7 +1025,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       server: "linear",
       uri: "linear://issue/ENG-123",
     });
-    expect(repeatRead.details.error).toBeUndefined();
+    expect(repeatRead.details["error"]).toBeUndefined();
     expect(promptsSeen).toHaveLength(1);
 
     // A different URI on the same server still prompts and honors Deny.
@@ -1040,7 +1040,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     // 2) Transient resources/templates/list failure keeps stale flag without persisting mixed
     //    resources+templates to state or disk cache, and commits both atomically once retry succeeds.
     const retryAgentDir = mkdtempSync(join(tmpdir(), "mcp-210-transient-cache-"));
-    process.env.PI_CODING_AGENT_DIR = retryAgentDir;
+    process.env["PI_CODING_AGENT_DIR"] = retryAgentDir;
     onTestFinished(() => rmSync(retryAgentDir, { recursive: true, force: true }));
 
     let version = 1;
@@ -1200,14 +1200,14 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
     const connectSpy = vi.spyOn(offlineState.manager, "connect");
     const offlineResources = await executeResourceList(offlineState, { server: "offline" });
     expect(connectSpy).not.toHaveBeenCalled();
-    expect(offlineResources.details.error).toBeUndefined();
-    expect(offlineResources.details.items).toEqual([
+    expect(offlineResources.details["error"]).toBeUndefined();
+    expect(offlineResources.details["items"]).toEqual([
       { name: "guide", uri: "docs://guide", description: "Cached guide" },
     ]);
-    expect(offlineResources.details.resourceTemplates).toEqual([]);
+    expect(offlineResources.details["resourceTemplates"]).toEqual([]);
 
     const promptList = await executePromptList(offlineState, {});
-    expect(promptList.details.coverage).toEqual({
+    expect(promptList.details["coverage"]).toEqual({
       complete: false,
       knownServers: [],
       unknownServers: ["offline"],
@@ -1441,7 +1441,7 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
 
   it("drops stale overlapping executeResourceList template refreshes when a newer resources/list_changed arrives", async () => {
     const agentDir = mkdtempSync(join(tmpdir(), "mcp-210-overlap-cache-"));
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
     onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
 
     let version = 1;

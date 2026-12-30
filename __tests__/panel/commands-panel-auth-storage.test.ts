@@ -43,7 +43,7 @@ describe("MCP panels with unreadable OAuth credentials", () => {
     async (_command, openPanel) => {
       vi.stubEnv("PI_MCP_ADAPTER_TEST_AUTH_STORE", "unavailable");
       const state = createState();
-      const oauth = requireValue(state.config.mcpServers.oauth);
+      const oauth = requireValue(state.config.mcpServers["oauth"]);
       oauth.oauth = {
         crossAppAccess: { idpUrl: "https://idp.example", clientId: "idp", idToken: "!exit 99" },
       };
