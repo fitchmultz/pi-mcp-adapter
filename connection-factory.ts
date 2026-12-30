@@ -28,7 +28,7 @@ import {
   resolveConfigPath,
   resolveServerUrl,
 } from "./utils.ts";
-import { getAbortError, throwIfAborted } from "./abort.ts";
+import { abortable, getAbortError, throwIfAborted } from "./abort.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import {
   createMcpTraceWriter,
@@ -143,14 +143,22 @@ export class ConnectionFactory {
     name: string,
     definition: ServerDefinition,
     stale: ServerConnection,
+    signal?: AbortSignal,
   ): Promise<boolean> {
+    const ownedSignal = combineAbortSignals(this.lifecycle.runtimeSignal, signal);
+    throwIfAborted(ownedSignal);
     const serverUrl = supportsOAuth(definition) ? safeResolveServerUrl(definition) : undefined;
     if (serverUrl === undefined) {
       return false;
     }
     const [{ inspectAuthForUrl }, { hasUsableStoredTokens, matchesTokenSnapshot }] =
-      await Promise.all([import("./mcp-auth.ts"), import("./mcp-oauth-refresh.ts")]);
-    const status = await inspectAuthForUrl({ serverName: name, serverUrl });
+      await abortable(
+        Promise.all([import("./mcp-auth.ts"), import("./mcp-oauth-refresh.ts")]),
+        ownedSignal,
+      );
+    throwIfAborted(ownedSignal);
+    const status = await abortable(inspectAuthForUrl({ serverName: name, serverUrl }), ownedSignal);
+    throwIfAborted(ownedSignal);
     const tokens = status.status === "present" ? status.entry.tokens : undefined;
     if (
       !tokens ||
@@ -286,12 +294,14 @@ export class ConnectionFactory {
       typeof definition.command === "string" && definition.command.length > 0
         ? this.secrets.forServer(name, definition, this.defaultCwd)
         : undefined;
-    // createClient claims the client into disposal. From here until setup.connect takes over,
-    // the factory owns that claim: any failure below must release it, or the never-connected
-    // client survives until final closeAll.
-    const client = this.callbacks.createClient(name, definition, runtime);
+    let client: ManagedClient | undefined;
+    let setup: ConnectionSetup | undefined;
     let connect: () => Promise<ServerConnection>;
     try {
+      // createClient claims the client into disposal. From here until setup.connect takes over,
+      // the factory owns that claim: any failure below must release it, or the never-connected
+      // client survives until final closeAll.
+      client = this.callbacks.createClient(name, definition, runtime);
       const trace = this.trace(definition);
       const implicitOAuth =
         supportsOAuth(definition) &&
@@ -299,28 +309,35 @@ export class ConnectionFactory {
         runtime.getOAuthRequest(name, resolveServerUrl(definition) ?? "", this.oauthRuntime) !==
           undefined;
       assertSingleServerTransport(name, definition);
-      const setup = new ConnectionSetup(
+      const preparedSetup = new ConnectionSetup(
         { ...options, factory: this, runtime, trace, stdioSecrets },
         client,
         implicitOAuth,
       );
-      const built = await setup.prepare();
+      setup = preparedSetup;
+      const built = await preparedSetup.prepare();
       // connect() takes over the claim from here: its own failure path closes and releases
       // the client, so this catch must only see failures from before connect() starts.
-      connect = () => setup.connect(built);
+      connect = () => preparedSetup.connect(built);
     } catch (error) {
       stdioSecrets?.invalidate();
-      // Release a client claimed for an attempt that failed before connect() took over. The
-      // attempt's transport either was never built or failed to build inside prepare(); an
-      // unbuilt transport never started and holds nothing to close. Cleanup failures aggregate
-      // with the original failure, matching ConnectionSetup.failSetup.
-      const results = await Promise.allSettled([Promise.resolve().then(() => client.close())]);
-      this.lifecycle.disposal.releaseWhenSettled(client);
-      const failures = cleanupFailures(results);
-      if (failures.length > 0) {
-        throw new AggregateError([error, ...failures], "MCP connection setup failed", {
-          cause: error,
-        });
+      setup?.cleanupDiagnostics();
+      if (client) {
+        // Release a client claimed for an attempt that failed before connect() took over. The
+        // attempt's transport either was never built or failed to build inside prepare(); an
+        // unbuilt transport never started and holds nothing to close. Cleanup failures aggregate
+        // with the original failure, matching ConnectionSetup.failSetup.
+        const currentClient = client;
+        const results = await Promise.allSettled([
+          Promise.resolve().then(() => currentClient.close()),
+        ]);
+        this.lifecycle.disposal.releaseWhenSettled(currentClient);
+        const failures = cleanupFailures(results);
+        if (failures.length > 0) {
+          throw new AggregateError([error, ...failures], "MCP connection setup failed", {
+            cause: error,
+          });
+        }
       }
       throw error;
     }
@@ -364,6 +381,7 @@ class ConnectionSetup {
   private bypassPrior = false;
   private readonly stderr: StdioDiagnostics;
   private readonly watchBrowserOAuth: boolean;
+  private diagnosticsCleanedUp = false;
 
   private readonly options: SetupOptions;
   private client: ManagedClient;
@@ -380,35 +398,51 @@ class ConnectionSetup {
     this.stderr = new StdioDiagnostics(options.mcpRemote?.port, this.watchBrowserOAuth);
   }
 
+  cleanupDiagnostics(): void {
+    if (this.diagnosticsCleanedUp) {
+      return;
+    }
+    this.diagnosticsCleanedUp = true;
+    this.options.factory.callbacks.recordStderrTail(this.options.name, this.stderr.getTail());
+    this.stderr.detach();
+  }
+
   async prepare(): Promise<Transport> {
     const { runtime, definition, signal, factory, name } = this.options;
-    let transport: Transport;
-    if (typeof definition.command === "string" && definition.command.length > 0) {
-      transport = await createStdioConnection(runtime, definition, this.stderr, {
-        name,
-        defaultCwd: factory.defaultCwd,
-        secrets: this.options.stdioSecrets,
-        createStdioTransport: factory.transportHooks?.createStdioTransport,
-        signal,
-        watchBrowserOAuth: this.watchBrowserOAuth,
-        command: definition.command,
-        args: definition.args ?? [],
-      });
-    } else if (hasServerUrl(definition)) {
-      transport = await this.createHttp();
-    } else {
-      assertNoMissingEnvVars(definition.socket ?? "", "socket");
-      transport = new runtime.UnixSocketClientTransport(resolveConfigPath(definition.socket) ?? "");
+    try {
+      let transport: Transport;
+      if (typeof definition.command === "string" && definition.command.length > 0) {
+        transport = await createStdioConnection(runtime, definition, this.stderr, {
+          name,
+          defaultCwd: factory.defaultCwd,
+          secrets: this.options.stdioSecrets,
+          createStdioTransport: factory.transportHooks?.createStdioTransport,
+          signal,
+          watchBrowserOAuth: this.watchBrowserOAuth,
+          command: definition.command,
+          args: definition.args ?? [],
+        });
+      } else if (hasServerUrl(definition)) {
+        transport = await this.createHttp();
+      } else {
+        assertNoMissingEnvVars(definition.socket ?? "", "socket");
+        transport = new runtime.UnixSocketClientTransport(
+          resolveConfigPath(definition.socket) ?? "",
+        );
+      }
+      if (!hasServerUrl(definition)) {
+        runtime.trackToolTransport(transport);
+      }
+      const traced = this.traceTransport(transport);
+      if (signal?.aborted === true) {
+        await traced.close();
+        signal.throwIfAborted();
+      }
+      return traced;
+    } catch (error) {
+      this.cleanupDiagnostics();
+      throw error;
     }
-    if (!hasServerUrl(definition)) {
-      runtime.trackToolTransport(transport);
-    }
-    const traced = this.traceTransport(transport);
-    if (signal?.aborted === true) {
-      await traced.close();
-      signal.throwIfAborted();
-    }
-    return traced;
   }
 
   private async createHttp(): Promise<Transport> {
@@ -642,16 +676,73 @@ class ConnectionSetup {
     return captured;
   }
 
+  private async runFailedSetupCleanup(
+    transport: Transport,
+    failure: unknown,
+    finalizeClient: (client: ManagedClient) => void,
+  ): Promise<unknown[]> {
+    const abortCleanup = ConnectionHandshake.cleanup(transport);
+    const abortCleanupFailed =
+      failure instanceof AggregateError &&
+      failure.message === "MCP connection abort cleanup failed";
+    const observedCloseFailures: unknown[] = [];
+    let closeAttempt: Promise<unknown> | undefined;
+    const recordCloseFailure = (promise: Promise<unknown>): void => {
+      closeAttempt = promise.then(
+        () => undefined,
+        (closeError: unknown) => {
+          observedCloseFailures.push(closeError);
+        },
+      );
+    };
+    const targetClient = this.client;
+    const ownClose = Object.getOwnPropertyDescriptor(targetClient, "close");
+    let wrappedClose = false;
+    if (!abortCleanupFailed) {
+      if (abortCleanup) {
+        recordCloseFailure(abortCleanup);
+      } else {
+        const closeClient = targetClient.close.bind(targetClient);
+        targetClient.close = () => {
+          const closing = Promise.resolve().then(() => closeClient());
+          recordCloseFailure(closing);
+          return closing;
+        };
+        wrappedClose = true;
+      }
+    }
+    try {
+      return await closeFailedConnectionSetup(targetClient, transport, failure, finalizeClient);
+    } catch (cleanupError) {
+      await closeAttempt;
+      finalizeClient(targetClient);
+      return [...observedCloseFailures, cleanupError];
+    } finally {
+      if (wrappedClose) {
+        if (ownClose) {
+          Object.defineProperty(targetClient, "close", ownClose);
+        } else {
+          Reflect.deleteProperty(targetClient, "close");
+        }
+      }
+    }
+  }
+
   private async failSetup(failure: unknown, transport: Transport): Promise<ServerConnection> {
-    const { factory, runtime, name, definition } = this.options;
+    const { factory, runtime, definition } = this.options;
     // Stdio has no HTTP-style rejection status. A child can reject its
     // environment simply by exiting before initialization completes.
     this.options.stdioSecrets?.invalidate();
-    const failures = await closeFailedConnectionSetup(this.client, transport, failure, (client) => {
-      factory.callbacks.recordStderrTail(name, this.stderr.getTail());
-      this.stderr.detach();
+    let released = false;
+    const finalizeClient = (client: ManagedClient) => {
+      if (released) {
+        return;
+      }
+      released = true;
+      this.cleanupDiagnostics();
       factory.lifecycle.disposal.releaseWhenSettled(client);
-    });
+    };
+    const failures = await this.runFailedSetupCleanup(transport, failure, finalizeClient);
     if (runtime.isOAuthChallenge(failure) && supportsOAuth(definition) && failures.length === 0) {
       const connection = this.connection(transport, "needs-auth");
       factory.recordNeedsAuth(connection, this.client.oauthProvider?.lastObservedTokenSnapshot);
@@ -660,7 +751,9 @@ class ConnectionSetup {
     }
     const reported =
       failures.length > 0
-        ? new AggregateError([failure, ...failures], "MCP connection setup failed")
+        ? new AggregateError([failure, ...failures], "MCP connection setup failed", {
+            cause: failure,
+          })
         : failure;
     return Promise.reject(this.stderr.report(reported));
   }
