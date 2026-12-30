@@ -35,6 +35,9 @@ function subject(server: string | undefined, name: string | undefined): string |
 const labels = {
   status: ["read", "checked", "checking", "checkServers"],
   search: ["search", "searched", "searching", "searchTools"],
+  list: ["read", "listedTools", "listingTools", "listTools"],
+  instructions: ["read", "readInstructions", "readingInstructions", "readInstructions"],
+  "ui-messages": ["read", "readUiMessages", "readingUiMessages", "readUiMessages"],
   describe: ["read", "described", "describing", "describeTool"],
   call: ["tool", "called", "calling", "callTool"],
   "read-result": ["read", "readResult", "readingResult", "readResult"],
@@ -95,6 +98,7 @@ function objectOf(action: Action, args: JsonObject): string | undefined {
   const server = field(args, "server");
   switch (action) {
     case "status":
+    case "ui-messages":
       return undefined;
     case "search":
       return field(args, "query");
@@ -107,6 +111,8 @@ function objectOf(action: Action, args: JsonObject): string | undefined {
       return field(args, "uri") ?? server;
     case "get-prompt":
       return subject(server, field(args, "prompt"));
+    case "list":
+    case "instructions":
     case "list-templates":
     case "list-prompts":
     case "list-resources":
@@ -142,16 +148,33 @@ function failure(call: ToolCall): MessageData | undefined {
     return undefined;
   }
   const action = actionOf(call.name, call.args.kind === "object" ? call.args.value : {});
-  if (action === "connect") {
-    return messages.message("failed");
+  switch (action) {
+    case "connect":
+      return messages.message("failed");
+    case "auth-start":
+    case "auth-complete":
+      return messages.message("signInFailed");
+    case "search":
+      return messages.message("searchFailed");
+    case "list":
+      return messages.message("listToolsFailed");
+    case "instructions":
+      return messages.message("readInstructionsFailed");
+    case "ui-messages":
+      return messages.message("readUiMessagesFailed");
+    case "read-result":
+      return messages.message("readResultFailed");
+    case "read-resource":
+      return messages.message("readFailed");
+    case "call":
+    case "describe":
+    case "get-prompt":
+    case "list-prompts":
+    case "list-resources":
+    case "list-templates":
+    case "status":
+      return messages.message("callFailed");
   }
-  if (action === "auth-start" || action === "auth-complete") {
-    return messages.message("signInFailed");
-  }
-  if (action === "search") {
-    return messages.message("searchFailed");
-  }
-  return messages.message(action === "read-resource" ? "readFailed" : "callFailed");
 }
 
 function description(call: ToolCall): MessageData | string | undefined {

@@ -28,12 +28,43 @@ export const HOST_CONFIG_DISCOVERY_MODES = ["off", "on"] as const;
 export const TOOL_PREFIXES = ["server", "none", "short", "mcp"] as const;
 export const SERVER_LIFECYCLES = ["lazy", "lazy-keep-alive", "keep-alive", "eager"] as const;
 export const PROTOCOL_VERSIONS = ["auto", "legacy", "2025-11-25", "2026-07-28"] as const;
+export const LEGACY_SERVER_REVISION = 0;
+
+// User-keyed records stay safe even for names like "__proto__" and "constructor".
+export function getOwnRecordValue<T>(
+  record: Readonly<Record<string, T>>,
+  key: string,
+): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+export function setOwnRecordValue<T>(record: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+// Larger Node timer delays are coerced to 1 ms. Idle timeout 0 disables the timer.
+export const REQUEST_TIMEOUT_RANGE = { min: 1, max: 2_147_483_647 } as const;
+export const IDLE_TIMEOUT_RANGE = {
+  min: 0,
+  max: Math.floor(REQUEST_TIMEOUT_RANGE.max / 60_000),
+} as const;
+
+export function isTimeoutInRange(value: number, range: { min: number; max: number }): boolean {
+  return Number.isSafeInteger(value) && value >= range.min && value <= range.max;
+}
 
 const nullableBool = union([bool(), nul()]);
 const nullableHostDiscovery = union([oneOf(...HOST_CONFIG_DISCOVERY_MODES), nul()]);
 const nullableToolPrefix = union([oneOf(...TOOL_PREFIXES), nul()]);
-const nullableIdleTimeout = union([int({ min: 0 }), nul()]);
-const nullableRequestTimeoutMs = union([int({ min: 1 }), nul()]);
+const idleTimeout = int(IDLE_TIMEOUT_RANGE);
+const requestTimeoutMs = int(REQUEST_TIMEOUT_RANGE);
+const nullableIdleTimeout = union([idleTimeout, nul()]);
+const nullableRequestTimeoutMs = union([requestTimeoutMs, nul()]);
 
 export const settingFields = {
   includeNativePi: nullableBool,
@@ -110,8 +141,8 @@ const commonServerFields = {
   exposeResources: opt(bool()),
   exposeSkills: opt(bool()),
   toolPrefix: opt(oneOf(...TOOL_PREFIXES)),
-  idleTimeout: opt(int({ min: 0 })),
-  requestTimeoutMs: opt(int({ min: 1 })),
+  idleTimeout: opt(idleTimeout),
+  requestTimeoutMs: opt(requestTimeoutMs),
   protocolVersion: opt(oneOf(...PROTOCOL_VERSIONS)),
 };
 
@@ -254,9 +285,9 @@ export const AdapterSettingsSnapshot = obj({
 export type McpAdapterSettingsSnapshot = Static<typeof AdapterSettingsSnapshot>;
 
 export const DecryptedServerSecrets = obj({
-  bearerToken: opt(str()),
-  headers: opt(map(str())),
-  env: opt(map(str())),
+  bearerToken: opt(str({ min: 1 })),
+  headers: opt(map(str({ min: 1 }))),
+  env: opt(map(str({ min: 1 }))),
 });
 export type DecryptedServerSecrets = Static<typeof DecryptedServerSecrets>;
 
@@ -351,6 +382,26 @@ export function serverNeedsActiveSecrets(server: PublicMcpServer): boolean {
     return server.secretEnvNames.length > 0;
   }
   return serverUsesBearerToken(server) || server.secretHeaderNames.length > 0;
+}
+
+export function hasRequiredServerSecrets(
+  server: PublicMcpServer,
+  payload: DecryptedServerSecrets | undefined,
+): boolean {
+  if (server.kind === "stdio") {
+    const env = payload?.env ?? {};
+    return server.secretEnvNames.every((name) => Boolean(getOwnRecordValue(env, name)));
+  }
+  const bearerToken = payload?.bearerToken;
+  if (serverUsesBearerToken(server) && (bearerToken === undefined || bearerToken === "")) {
+    return false;
+  }
+  const names = new Set(
+    Object.entries(payload?.headers ?? {})
+      .filter(([, value]) => value !== "")
+      .map(([name]) => name.toLowerCase()),
+  );
+  return server.secretHeaderNames.every((name) => names.has(name.toLowerCase()));
 }
 
 function buildLiteralHttpSecrets(
@@ -505,15 +556,15 @@ export function mergeSettingsLayers(layers: readonly SettingsLayerRead[]):
     revisions.push(layer.snapshot.secretsRevision);
     const layerUnavailable = new Set(layer.unavailable);
     for (const [name, server] of Object.entries(layer.snapshot.servers)) {
-      servers[name] = server;
+      setOwnRecordValue(servers, name, server);
       if (layerUnavailable.has(name)) {
         unavailable.add(name);
         delete secrets[name];
       } else {
         unavailable.delete(name);
-        const ownedSecrets = layer.secrets[name];
+        const ownedSecrets = getOwnRecordValue(layer.secrets, name);
         if (ownedSecrets !== undefined) {
-          secrets[name] = ownedSecrets;
+          setOwnRecordValue(secrets, name, ownedSecrets);
         } else {
           delete secrets[name];
         }
@@ -543,13 +594,14 @@ export function settingsToOverlay(
   const servers: Record<string, ServerEntry> = {};
   const literalSecrets: Record<string, LiteralSecretFields> = {};
   for (const [name, server] of Object.entries(snapshot.servers)) {
-    if (unavailableServers.has(name)) {
+    const secrets = getOwnRecordValue(decryptedSecrets, name);
+    if (unavailableServers.has(name) || !hasRequiredServerSecrets(server, secrets)) {
       continue;
     }
-    const built = toServerEntry(server, decryptedSecrets[name]);
-    servers[name] = built.entry;
+    const built = toServerEntry(server, secrets);
+    setOwnRecordValue(servers, name, built.entry);
     if (built.literal !== undefined) {
-      literalSecrets[name] = built.literal;
+      setOwnRecordValue(literalSecrets, name, built.literal);
     }
   }
   return {
@@ -624,6 +676,25 @@ const HTTP_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 
 export function isValidHttpHeaderName(name: string): boolean {
   return HTTP_HEADER_NAME_PATTERN.test(name);
+}
+
+export function hasControlCharacters(value: string): boolean {
+  return /\p{Cc}/u.test(value);
+}
+
+export function isValidSettingEntryName(rawKey: string, isHttpHeader: boolean): boolean {
+  const key = rawKey.trim();
+  return (
+    key !== "" && !hasControlCharacters(rawKey) && (!isHttpHeader || isValidHttpHeaderName(key))
+  );
+}
+
+export function isValidBearerToken(value: string): boolean {
+  return value.trim() !== "" && !hasControlCharacters(value);
+}
+
+export function isValidSecretValue(value: string): boolean {
+  return value !== "" && !hasControlCharacters(value);
 }
 
 /** Parse shell-like argument words (single/double quotes and backslash escapes); undefined on syntax error. */

@@ -13,7 +13,13 @@ import {
   Workspace,
   type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
+import {
+  makeThing,
+  makeWorkspace,
+  OneThing,
+  ServerRuntime,
+  Things,
+} from "@earendil-works/pi-roam/v1/server";
 import { Secrets, valueUnavailable } from "@earendil-works/pi-roam/v1/server/secrets";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
@@ -45,9 +51,11 @@ import {
 } from "../../utils.ts";
 import manifest from "../../package.json" with { type: "json" };
 import { messages } from "../../roam/messages.ts";
+import { mcpAdapterPlugin } from "../../roam/plugin.ts";
 import {
   DEFAULT_SETTINGS_VALUES,
   formatCommandArgs,
+  getOwnRecordValue,
   httpUrlOrigin,
   McpAdapterServerSecrets,
   type McpAdapterSettingsId,
@@ -111,6 +119,26 @@ async function findSeededSettings(server: TestServer): Promise<{
     const workspace = await (await ctx.get(Things, {})).pi({}, ctx);
     return { workspace, thing: ids.thing(id, McpAdapterSettingsKind) };
   }, context);
+}
+
+function listStoredTokens(dataDir: string, thing: McpAdapterSettingsId): string[] {
+  using db = new DatabaseSync(join(dataDir, "server", "store.sqlite"), { readOnly: true });
+  const tables = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%encrypted-values%'",
+    )
+    .all();
+  const tableName = tables[0]?.name;
+  assert(typeof tableName === "string", "expected pi.secrets encrypted-values table");
+  const rows = db.prepare(`SELECT token FROM "${tableName}" WHERE thing = ?`).all(thing);
+  return rows.flatMap((row) => (typeof row.token === "string" ? [row.token] : []));
+}
+
+function activeSecretRefs(dataDir: string, thing: McpAdapterSettingsId): number {
+  using db = new DatabaseSync(join(dataDir, "server", "store.sqlite"), { readOnly: true });
+  return db
+    .prepare("SELECT id FROM chord_documents WHERE key = ? AND kind = ? AND retired_at IS NULL")
+    .all(thing, mcpAdapterPlugin.id("server-secrets")).length;
 }
 
 interface JsonRpcBody {
@@ -226,6 +254,7 @@ async function startAuthEchoMcpServer(): Promise<{
 describe("Roam native MCP adapter settings", () => {
   let staged: { readonly root: string; readonly pluginDir: string };
   let server: TestServer;
+  let policyPath: string;
   let adminPrincipal: Awaited<ReturnType<typeof owner>>;
   let seeded: { readonly workspace: WorkspaceId; readonly thing: McpAdapterSettingsId };
   let sessionWorkspace: WorkspaceId;
@@ -307,7 +336,14 @@ describe("Roam native MCP adapter settings", () => {
 
   beforeAll(async () => {
     staged = await stageRoamPlugin();
-    server = await testServer({ plugins: [staged.pluginDir] }, context);
+    const policyFolder = join(staged.root, "device-policy");
+    await mkdir(policyFolder);
+    policyPath = join(policyFolder, "pi.json");
+    await writeFile(policyPath, "{}", { mode: 0o600 });
+    server = await testServer(
+      { plugins: [staged.pluginDir], admin: { folder: policyFolder } },
+      context,
+    );
     adminPrincipal = await owner(server, context);
     seeded = await findSeededSettings(server);
     const created = await server.host.root(async (ctx) => {
@@ -379,8 +415,8 @@ describe("Roam native MCP adapter settings", () => {
     expect(configuredResult.revision).toBeGreaterThan(initial.revision);
     expect(afterConfigure.revision).toBe(configuredResult.revision);
 
-    // Policy file (pi.json) value + lock withholds edit tick and rejects locked writes.
-    const policyPath = join(server.dataDir, "pi.json");
+    // A device policy's value + lock withholds edit tick and rejects locked writes.
+    const runtime = (await server.host.registry(ServerRuntime, context)).value;
     await writeFile(
       policyPath,
       JSON.stringify({
@@ -393,6 +429,7 @@ describe("Roam native MCP adapter settings", () => {
       }),
       { mode: 0o600 },
     );
+    await runtime.config.reconcile(context);
     await until(
       await server.host.registry(PolicySnapshots, context),
       (now) => now?.locked.has(McpAdapterSettingsKind.name) === true,
@@ -425,6 +462,7 @@ describe("Roam native MCP adapter settings", () => {
     ).rejects.toThrow(/lock|forbidden/i);
 
     await writeFile(policyPath, JSON.stringify({ kinds: {} }), { mode: 0o600 });
+    await runtime.config.reconcile(context);
     await until(
       await server.host.registry(PolicySnapshots, context),
       (now) => now?.locked.has(McpAdapterSettingsKind.name) !== true,
@@ -589,7 +627,7 @@ describe("Roam native MCP adapter settings", () => {
         kind: "http",
         url: "https://v1.acme.example/v2/mcp",
         auth: "bearer",
-        headers: { "X-Tenant": "acme", "x-tenant": "acme-updated", "X-API-KEY": "plain-shadowed" },
+        headers: { "x-tenant": "acme-updated", "X-API-KEY": "plain-shadowed" },
         secretHeaders: { "x-api-key": "secret-key-v2" },
       },
     });
@@ -769,6 +807,130 @@ describe("Roam native MCP adapter settings", () => {
 
     await configureAsAdmin({ idleTimeout: null });
     await removeAsAdmin("concurrent-srv", "other-srv");
+  });
+
+  it("R09-01 treats special names as own server entries and never retires inherited tokens", async () => {
+    const http = { kind: "http", url: "https://example.test/mcp" } as const;
+    try {
+      await upsertAsAdmin({ name: "constructor", server: http });
+      await upsertAsAdmin({
+        name: "constructor",
+        previousName: "constructor",
+        server: { ...http, bearerToken: "constructor-secret" },
+      });
+      await upsertAsAdmin({
+        name: "__proto__",
+        server: { ...http, secretHeaders: { ["__proto__"]: "proto-secret" } },
+      });
+      const atomic = await readAsWorker();
+      const merged = mergeSettingsLayers([atomic]);
+      assert(merged);
+      const overlay = settingsToOverlay(merged.snapshot, merged.secrets, merged.unavailable);
+      expect(Object.keys(overlay.servers ?? {}).sort()).toEqual(["__proto__", "constructor"]);
+      expect(Object.getPrototypeOf(overlay.servers)).toBe(Object.prototype);
+      expect(overlay.servers?.["__proto__"]?.headers).toEqual({ ["__proto__"]: "proto-secret" });
+      expect(getOwnRecordValue(overlay.servers ?? {}, "constructor")?.bearerToken).toBe(
+        "constructor-secret",
+      );
+
+      await upsertAsAdmin({ name: "renamed-proto", previousName: "__proto__", server: http });
+      expect((await readAsWorker()).secrets["renamed-proto"]?.headers).toEqual({
+        ["__proto__"]: "proto-secret",
+      });
+    } finally {
+      await removeAsAdmin("constructor", "__proto__", "renamed-proto");
+    }
+  });
+
+  it("R09-02 keeps servers with partially missing credentials out of the worker overlay", async () => {
+    const http = { kind: "http", url: "https://example.test/mcp" } as const;
+    const entries = [
+      [
+        "missing-bearer",
+        { ...http, auth: "bearer", bearerToken: "bearer", secretHeaders: { "X-Key": "stored" } },
+        { headers: { "X-Key": "stored" } },
+      ],
+      [
+        "missing-header",
+        {
+          ...http,
+          auth: "auto",
+          bearerToken: "dormant",
+          secretHeaders: { "X-Key": "stored", "X-Other": "stored" },
+        },
+        { bearerToken: "dormant", headers: { "x-key": "stored" } },
+      ],
+      [
+        "missing-env",
+        { kind: "stdio", command: "node", args: [], secretEnv: { KEY: "stored", OTHER: "stored" } },
+        { env: { KEY: "stored", other: "wrong-case" } },
+      ],
+      [
+        "dormant-bearer-present-header",
+        { ...http, auth: "auto", bearerToken: "dormant", secretHeaders: { "X-Key": "stored" } },
+        { headers: { "X-Key": "stored" } },
+      ],
+    ] as const satisfies readonly (readonly [string, UpsertServerInput["server"], object])[];
+    try {
+      for (const [name, definition, payload] of entries) {
+        const before = listStoredTokens(server.dataDir, seeded.thing);
+        await upsertAsAdmin({ name, server: definition });
+        const token = listStoredTokens(server.dataDir, seeded.thing).find(
+          (stored) => !before.includes(stored),
+        );
+        assert(token !== undefined);
+        await server.host.root(async (ctx) => {
+          const secrets = await ctx.get(Secrets, {});
+          await secrets.replace(
+            {
+              thing: seeded.thing,
+              token,
+              value: new TextEncoder().encode(JSON.stringify(payload)),
+            },
+            ctx,
+          );
+        }, context);
+      }
+      const atomic = await readAsWorker();
+      expect([...atomic.unavailable].sort()).toEqual([
+        "missing-bearer",
+        "missing-env",
+        "missing-header",
+      ]);
+      const overlay = settingsToOverlay(
+        atomic.snapshot,
+        atomic.secrets,
+        new Set(atomic.unavailable),
+      );
+      expect(Object.keys(overlay.servers ?? {})).toEqual(["dormant-bearer-present-header"]);
+    } finally {
+      await removeAsAdmin(...entries.map(([name]) => name));
+    }
+  });
+
+  it("R09-05/06/07 rejects invalid values and duplicate keys at the server boundary", async () => {
+    const http = { kind: "http", url: "https://example.test/mcp" } as const;
+    const stdio = { kind: "stdio", command: "node", args: [] } as const;
+    const duplicates = { "X-Key": "first", " x-key ": "second" };
+    const envDuplicates = { KEY: "first", " KEY ": "second" };
+    const definitions: readonly [UpsertServerInput["server"], RegExp][] = [
+      [{ ...http, headers: { "X-Key": "x\r" } }, /header.*control characters/i],
+      [{ ...http, secretHeaders: { "X-Key": "x\n" } }, /secret header.*control characters/i],
+      [{ ...http, bearerToken: "x\u0000" }, /bearer token.*control characters/i],
+      [{ ...http, headers: duplicates }, /duplicate header/i],
+      [{ ...http, secretHeaders: duplicates }, /duplicate secret header/i],
+      [{ ...stdio, args: [], env: envDuplicates }, /duplicate environment variable/i],
+      [{ ...stdio, args: [], secretEnv: envDuplicates }, /duplicate secret environment variable/i],
+    ];
+    for (const [definition, message] of definitions) {
+      try {
+        await expect(upsertAsAdmin({ name: "invalid-entry", server: definition })).rejects.toThrow(
+          message,
+        );
+      } finally {
+        await removeAsAdmin("invalid-entry");
+      }
+    }
   });
 
   it("preserves explicit Auto auth mode without forcing stored bearer token back on", async () => {
@@ -1931,27 +2093,8 @@ describe("Roam native MCP adapter settings", () => {
     await removeAsAdmin("dormant-bearer");
   });
 
-  it("retires old Pi Secrets tokens on rotation and sweeps orphaned tokens via keepOnly on server restart", async () => {
-    const listStoredTokens = (dataDir: string, thing: McpAdapterSettingsId): string[] => {
-      const db = new DatabaseSync(join(dataDir, "server", "store.sqlite"), { readOnly: true });
-      try {
-        const tables = db
-          .prepare(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%encrypted-values%'",
-          )
-          .all();
-        const tableName = tables[0]?.name;
-        assert(
-          typeof tableName === "string",
-          "expected pi.secrets encrypted-values table in store.sqlite",
-        );
-        const rows = db.prepare(`SELECT token FROM "${tableName}" WHERE thing = ?`).all(thing);
-        return rows.flatMap((row) => (typeof row.token === "string" ? [row.token] : []));
-      } finally {
-        db.close();
-      }
-    };
-
+  // This case starts and drains two real Roam hosts, including their file watchers.
+  it("R09-09/17 migrates legacy limits and reclaims orphaned Pi Secrets tokens on server restart", async () => {
     const server1 = await testServer({ plugins: [staged.pluginDir] }, context);
     let server2: TestServer | undefined;
     try {
@@ -1973,13 +2116,10 @@ describe("Roam native MCP adapter settings", () => {
       }, context);
       const sweepSession = sessionOf(sessionWs.workspace);
 
-      const upsertOn = (target: TestServer, input: UpsertServerInput) =>
+      const upsertOn = (target: TestServer, input: UpsertServerInput, location = sweepSeeded) =>
         target.host.root(
           async (ctx) => {
-            const ref = await ctx.get(McpAdapterSettingsKind.contract, {
-              workspace: sweepSeeded.workspace,
-              thing: sweepSeeded.thing,
-            });
+            const ref = await ctx.get(McpAdapterSettingsKind.contract, location);
             const edit = withTicks(ref, "edit");
             assert(edit !== undefined);
             await edit.upsertServer(input, ctx);
@@ -2046,8 +2186,59 @@ describe("Roam native MCP adapter settings", () => {
         return planted;
       }, context);
 
-      // Restart server on the same data directory -> startup `Secrets.keepOnly` sweep must reclaim the orphan
-      // while preserving `sweep-srv`'s active `token-v2`!
+      const orphanedSettings = await server1.host.root(async (ctx) => {
+        const things = await ctx.get(Things, {});
+        const created = await makeThing(
+          things,
+          McpAdapterSettingsKind,
+          {
+            workspace: sessionWs.workspace,
+            by: { kind: "person", person: sweepAdmin.person },
+            name: "Settings with a missing configuration",
+            input: {},
+          },
+          ctx,
+        );
+        return { workspace: sessionWs.workspace, thing: created.thing };
+      }, context);
+      await upsertOn(
+        server1,
+        {
+          name: "orphaned-ref",
+          server: { kind: "http", url: "https://example.test/mcp", bearerToken: "stored-token" },
+        },
+        orphanedSettings,
+      );
+      expect(listStoredTokens(server1.dataDir, orphanedSettings.thing)).toHaveLength(1);
+      expect(activeSecretRefs(server1.dataDir, orphanedSettings.thing)).toBe(1);
+
+      // Open a v1 configuration carrying limits that were valid in its old schema.
+      // The startup sweep must reclaim the orphan without losing that configuration or its active token.
+      await server1.stop(context);
+      {
+        using db = new DatabaseSync(join(server1.dataDir, "server", "store.sqlite"));
+        const document = db
+          .prepare(
+            "SELECT id FROM chord_documents WHERE key = ? AND kind = ? AND retired_at IS NULL",
+          )
+          .get(sweepSeeded.thing, mcpAdapterPlugin.id("configuration"));
+        assert(typeof document?.id === "number");
+        const archived = db
+          .prepare(
+            "UPDATE chord_documents SET retired_at = created_at WHERE key = ? AND kind = ? AND retired_at IS NULL",
+          )
+          .run(orphanedSettings.thing, mcpAdapterPlugin.id("configuration"));
+        expect(archived.changes).toBe(1);
+        db.prepare("UPDATE chord_documents SET version = 1 WHERE id = ?").run(document.id);
+        db.prepare(
+          `UPDATE chord_revisions
+             SET version = 1, content = json_remove(
+               json_set(content, '$.value.idleTimeout', 35792, '$.servers."sweep-srv".requestTimeoutMs', 2147483648),
+               '$.servers."sweep-srv".revision')
+             WHERE document_id = ? AND kind = 'base' AND seq = (
+               SELECT max(seq) FROM chord_revisions WHERE document_id = ?)`,
+        ).run(document.id, document.id);
+      }
       server2 = await server1.restart(context);
 
       const orphanAfterRestartError = await server2.host.root(async (ctx) => {
@@ -2076,6 +2267,10 @@ describe("Roam native MCP adapter settings", () => {
         { principal: { kind: "worker" as const, session: sweepSession } },
       );
       expect(readAfterRestart.secrets["sweep-srv"]).toEqual({ bearerToken: "token-v2" });
+      expect(readAfterRestart.snapshot.values.idleTimeout).toBe(35_791);
+      expect(readAfterRestart.snapshot.servers["sweep-srv"]?.requestTimeoutMs).toBe(2_147_483_647);
+      expect(listStoredTokens(server2.dataDir, orphanedSettings.thing)).toEqual([]);
+      expect(activeSecretRefs(server2.dataDir, orphanedSettings.thing)).toBe(0);
 
       // Fresh thing created AFTER boot in a new child workspace (no persisted doc at startup)
       // still sweeps any pre-existing orphan token on its first write before putting a new secret!
@@ -2154,7 +2349,55 @@ describe("Roam native MCP adapter settings", () => {
     } finally {
       await (server2 ?? server1).close(context);
     }
-  }, 30_000);
+  }, 120_000);
+
+  it("R09-17 reclaims all vault tokens and refs when a settings thing is deleted", async () => {
+    const location = await server.host.root(async (ctx) => {
+      const things = await ctx.get(Things, {});
+      const created = await makeThing(
+        things,
+        McpAdapterSettingsKind,
+        {
+          workspace: sessionWorkspace,
+          by: { kind: "person", person: adminPrincipal.person },
+          name: "Settings to remove",
+          input: {},
+        },
+        ctx,
+      );
+      return { workspace: sessionWorkspace, thing: created.thing };
+    }, context);
+    await server.host.root(
+      async (ctx) => {
+        const edit = withTicks(await ctx.get(McpAdapterSettingsKind.contract, location), "edit");
+        assert(edit);
+        await edit.upsertServer(
+          {
+            name: "stored",
+            server: { kind: "http", url: "https://example.test/mcp", bearerToken: "stored-token" },
+          },
+          ctx,
+        );
+      },
+      context,
+      { principal: adminPrincipal },
+    );
+    await server.host.root(async (ctx) => {
+      const secrets = await ctx.get(Secrets, {});
+      await secrets.put({ thing: location.thing, value: new Uint8Array([42]) }, ctx);
+    }, context);
+    expect(listStoredTokens(server.dataDir, location.thing)).toHaveLength(2);
+    expect(activeSecretRefs(server.dataDir, location.thing)).toBe(1);
+
+    await server.host.root(async (ctx) => {
+      const things = await ctx.get(Things, {});
+      await things.remove({ thing: location.thing }, ctx);
+    }, context);
+    await vi.waitFor(() => {
+      expect(listStoredTokens(server.dataDir, location.thing)).toEqual([]);
+      expect(activeSecretRefs(server.dataDir, location.thing)).toBe(0);
+    });
+  });
 
   it("rejects vaulted credentials on dynamic-origin HTTP URLs, preserves literal headers in OAuth discovery, and fingerprints literal provenance", async () => {
     // 1. Dynamic-origin URL detection and credential rejection (client draft + server).

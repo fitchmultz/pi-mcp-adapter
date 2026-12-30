@@ -21,10 +21,14 @@ import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { messages } from "./messages.ts";
 import {
   DEFAULT_SETTINGS_VALUES,
+  getOwnRecordValue,
+  IDLE_TIMEOUT_RANGE,
+  isTimeoutInRange,
   McpAdapterSettingsKind,
   type McpAdapterSettingsPatch,
   type McpAdapterSettingsValues,
   type PublicMcpServer,
+  REQUEST_TIMEOUT_RANGE,
   SETTINGS_UI_READ,
 } from "./settings-contract.ts";
 import { ServerEditorSheet, ServerSummaryDescription } from "./settings-server-sheet.tsx";
@@ -56,6 +60,11 @@ function formatNullableInt(value: number | null): string {
   return value === null ? "" : String(value);
 }
 
+function canonicalLimitText(value: string): string {
+  const trimmed = value.trim();
+  return /^\d+$/u.test(trimmed) ? trimmed.replace(/^0+(?=\d)/u, "") : trimmed;
+}
+
 /**
  * Build a minimal limits patch containing only the field(s) that differ from the current
  * saved server values so saving one timeout never overwrites a concurrent edit to the other.
@@ -76,7 +85,7 @@ export function buildLimitsPatch(input: {
 
 /**
  * Compute the updated `syncedSeq` after a user keystroke.
- * When no save is in flight and the trimmed input matches the effective clean baseline
+ * When no save is in flight and the canonical input matches the effective clean baseline
  * (`acknowledgedText` while waiting for the watch to catch up to a just-acknowledged save,
  * otherwise `serverText`), clear the dirty marker so subsequent external/policy updates are
  * not masked; while a save is pending, keep the sequence guard intact.
@@ -90,7 +99,7 @@ export function nextSyncedSeqOnEdit(input: {
   readonly acknowledgedText?: string | undefined;
 }): number {
   const baseline = input.acknowledgedText ?? input.serverText;
-  if (!input.pending && input.nextValue.trim() === baseline) {
+  if (!input.pending && canonicalLimitText(input.nextValue) === baseline) {
     return input.nextEditSeq;
   }
   return input.syncedSeq;
@@ -132,7 +141,7 @@ export function nextSyncedSeqOnSettle(input: {
     input.ok === true && input.submittedText !== undefined && !supersededByRemote
       ? input.submittedText
       : input.serverText;
-  return input.currentText.trim() === settledTarget ? input.editSeq : input.syncedSeq;
+  return canonicalLimitText(input.currentText) === settledTarget ? input.editSeq : input.syncedSeq;
 }
 
 /**
@@ -188,7 +197,7 @@ export function advanceAcknowledgedOnWatch(
 /**
  * Reconcile a watched `serverText` arrival against a limits field's edit sequence state.
  * - Syncs when clean (`editSeq === syncedSeq`) or when the submitted save matches.
- * - When idle (`!pending`) and an incoming remote update converges with the user's trimmed
+ * - When idle (`!pending`) and an incoming remote update converges with the user's canonical
  *   draft, advances `syncedSeq = editSeq` so subsequent remote edits are not masked.
  */
 export function reconcileLimitOnWatch(input: {
@@ -207,7 +216,7 @@ export function reconcileLimitOnWatch(input: {
   if (shouldSyncLimitFromServer(input)) {
     return { syncText: true, nextSyncedSeq: input.editSeq, clearSubmitted: true };
   }
-  if (!input.pending && input.currentText.trim() === input.nextServerText) {
+  if (!input.pending && canonicalLimitText(input.currentText) === input.nextServerText) {
     return { syncText: true, nextSyncedSeq: input.editSeq, clearSubmitted: true };
   }
   const clearSubmitted =
@@ -217,17 +226,17 @@ export function reconcileLimitOnWatch(input: {
 
 function parseNullableInt(
   raw: string,
-  min: number,
+  range: { min: number; max: number },
 ): { readonly ok: true; readonly value: number | null } | { readonly ok: false } {
-  const trimmed = raw.trim();
-  if (trimmed === "") {
+  const text = canonicalLimitText(raw);
+  if (text === "") {
     return { ok: true, value: null };
   }
-  if (!/^\d+$/u.test(trimmed)) {
+  if (!/^\d+$/u.test(text)) {
     return { ok: false };
   }
-  const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isSafeInteger(parsed) || parsed < min) {
+  const parsed = Number.parseInt(text, 10);
+  if (!isTimeoutInRange(parsed, range)) {
     return { ok: false };
   }
   return { ok: true, value: parsed };
@@ -290,7 +299,9 @@ function LimitsSection({
   const { t } = useMessages(messages);
   const currentIdleText = idleBaseline ?? formatNullableInt(values.idleTimeout);
   const currentRequestText = requestBaseline ?? formatNullableInt(values.requestTimeoutMs);
-  const dirty = idleText.trim() !== currentIdleText || requestText.trim() !== currentRequestText;
+  const dirty =
+    canonicalLimitText(idleText) !== currentIdleText ||
+    canonicalLimitText(requestText) !== currentRequestText;
 
   return (
     <>
@@ -782,12 +793,12 @@ export function McpAdapterSettings({
     if (edit === undefined || action.pending) {
       return;
     }
-    const parsedIdle = parseNullableInt(idleField.text, 0);
+    const parsedIdle = parseNullableInt(idleField.text, IDLE_TIMEOUT_RANGE);
     if (!parsedIdle.ok) {
       setLimitsError(t("invalidIdleTimeout"));
       return;
     }
-    const parsedRequest = parseNullableInt(requestField.text, 1);
+    const parsedRequest = parseNullableInt(requestField.text, REQUEST_TIMEOUT_RANGE);
     if (!parsedRequest.ok) {
       setLimitsError(t("invalidRequestTimeout"));
       return;
@@ -861,7 +872,8 @@ export function McpAdapterSettings({
     requestField.reset();
   };
 
-  const editingServer = editorTarget?.mode === "edit" ? servers[editorTarget.name] : undefined;
+  const editingServer =
+    editorTarget?.mode === "edit" ? getOwnRecordValue(servers, editorTarget.name) : undefined;
 
   return (
     <Stack
@@ -960,8 +972,8 @@ function MakeForm({
     values.requestTimeoutMs === null ? "" : String(values.requestTimeoutMs),
   );
 
-  const parsedIdle = parseNullableInt(idleText, 0);
-  const parsedRequest = parseNullableInt(requestText, 1);
+  const parsedIdle = parseNullableInt(idleText, IDLE_TIMEOUT_RANGE);
+  const parsedRequest = parseNullableInt(requestText, REQUEST_TIMEOUT_RANGE);
   let limitsError: string | undefined;
   if (!parsedIdle.ok) {
     limitsError = t("invalidIdleTimeout");
@@ -970,11 +982,11 @@ function MakeForm({
   }
 
   useMakeState(onState, () => {
-    const idle = parseNullableInt(idleText, 0);
+    const idle = parseNullableInt(idleText, IDLE_TIMEOUT_RANGE);
     if (!idle.ok) {
       return { kind: "missing", line: t("invalidIdleTimeout") };
     }
-    const request = parseNullableInt(requestText, 1);
+    const request = parseNullableInt(requestText, REQUEST_TIMEOUT_RANGE);
     if (!request.ok) {
       return { kind: "missing", line: t("invalidRequestTimeout") };
     }

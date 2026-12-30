@@ -1,12 +1,19 @@
 import {
   formatCommandArgs,
+  hasControlCharacters,
   httpUrlOrigin,
-  isValidHttpHeaderName,
+  IDLE_TIMEOUT_RANGE,
+  isTimeoutInRange,
+  isValidBearerToken,
+  isValidSecretValue,
+  isValidSettingEntryName,
   parseCommandArgs,
   type PROTOCOL_VERSIONS,
   type PublicMcpServer,
+  REQUEST_TIMEOUT_RANGE,
   type SERVER_LIFECYCLES,
   type ServerAuthMode,
+  setOwnRecordValue,
   type TOOL_PREFIXES,
   type UpsertHttpServer,
   type UpsertServerInput,
@@ -63,8 +70,13 @@ export type ValidationErrorKey =
   | "invalidServerCommand"
   | "invalidServerArgs"
   | "invalidHeaderName"
+  | "invalidHeaderValue"
   | "invalidEnvName"
-  | "invalidSecretEntry";
+  | "duplicateHeaderName"
+  | "duplicateEnvName"
+  | "invalidSecretEntry"
+  | "invalidIdleTimeout"
+  | "invalidRequestTimeout";
 
 function toTriChoice(value: boolean | undefined): TriChoice {
   if (value === true) {
@@ -184,38 +196,36 @@ export function initialServerDraft(
   };
 }
 
-function collectPlainEntries(
+function collectEntries(
   rows: readonly KeyValueDraft[],
-  validateKey?: (key: string) => boolean,
-): { readonly ok: true; readonly values: Record<string, string> } | { readonly ok: false } {
+  headers: boolean,
+  secret: boolean,
+):
+  | { readonly ok: true; readonly values: Record<string, string> }
+  | { readonly ok: false; readonly errorKey: ValidationErrorKey } {
   const values: Record<string, string> = {};
+  const seen = new Set<string>();
+  const invalidName = headers ? "invalidHeaderName" : "invalidEnvName";
   for (const row of rows) {
     const key = row.key.trim();
     if (key === "" && row.value === "") {
       continue;
     }
-    if (key === "" || (validateKey !== undefined && !validateKey(key))) {
-      return { ok: false };
+    if (!isValidSettingEntryName(row.key, headers)) {
+      return { ok: false, errorKey: secret ? "invalidSecretEntry" : invalidName };
     }
-    values[key] = row.value;
-  }
-  return { ok: true, values };
-}
-
-function collectSecretEntries(
-  rows: readonly KeyValueDraft[],
-  validateKey?: (key: string) => boolean,
-): { readonly ok: true; readonly values: Record<string, string> } | { readonly ok: false } {
-  const values: Record<string, string> = {};
-  for (const row of rows) {
-    const key = row.key.trim();
-    if (key === "" && row.value === "") {
-      continue;
+    if (headers && hasControlCharacters(row.value)) {
+      return { ok: false, errorKey: "invalidHeaderValue" };
     }
-    if (key === "" || row.value === "" || (validateKey !== undefined && !validateKey(key))) {
-      return { ok: false };
+    if (secret && !isValidSecretValue(row.value)) {
+      return { ok: false, errorKey: "invalidSecretEntry" };
     }
-    values[key] = row.value;
+    const normalized = headers ? key.toLowerCase() : key;
+    if (seen.has(normalized)) {
+      return { ok: false, errorKey: headers ? "duplicateHeaderName" : "duplicateEnvName" };
+    }
+    seen.add(normalized);
+    setOwnRecordValue(values, key, row.value);
   }
   return { ok: true, values };
 }
@@ -262,10 +272,10 @@ function buildBearerFields(draft: ServerDraft):
           : {},
     };
   }
-  if (draft.bearerToken !== "" && draft.bearerToken.trim() === "") {
+  const hasNewBearerToken = draft.bearerToken !== "";
+  if (hasNewBearerToken && !isValidBearerToken(draft.bearerToken)) {
     return { ok: false, errorKey: "invalidBearerToken" };
   }
-  const hasNewBearerToken = draft.bearerToken.trim() !== "";
   if (hasNewBearerToken) {
     return { ok: true, fields: { bearerToken: draft.bearerToken } };
   }
@@ -301,13 +311,13 @@ function buildHttpUpsert(
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { ok: false, errorKey: "invalidServerUrl" };
   }
-  const headers = collectPlainEntries(draft.headers, isValidHttpHeaderName);
+  const headers = collectEntries(draft.headers, true, false);
   if (!headers.ok) {
-    return { ok: false, errorKey: "invalidHeaderName" };
+    return headers;
   }
-  const secretHeaders = collectSecretEntries(draft.newSecretHeaders, isValidHttpHeaderName);
+  const secretHeaders = collectEntries(draft.newSecretHeaders, true, true);
   if (!secretHeaders.ok) {
-    return { ok: false, errorKey: "invalidSecretEntry" };
+    return secretHeaders;
   }
   const bearer = buildBearerFields(draft);
   if (!bearer.ok) {
@@ -351,13 +361,13 @@ function buildStdioUpsert(
   if (args === undefined) {
     return { ok: false, errorKey: "invalidServerArgs" };
   }
-  const env = collectPlainEntries(draft.env);
+  const env = collectEntries(draft.env, false, false);
   if (!env.ok) {
-    return { ok: false, errorKey: "invalidEnvName" };
+    return env;
   }
-  const secretEnv = collectSecretEntries(draft.newSecretEnv);
+  const secretEnv = collectEntries(draft.newSecretEnv, false, true);
   if (!secretEnv.ok) {
-    return { ok: false, errorKey: "invalidSecretEntry" };
+    return secretEnv;
   }
   const cwd = draft.cwd.trim();
   return {
@@ -387,6 +397,15 @@ export function buildServerUpsertInput(
   const name = draft.name.trim();
   if (name === "") {
     return { ok: false, errorKey: "invalidServerName" };
+  }
+  if (draft.idleTimeout !== undefined && !isTimeoutInRange(draft.idleTimeout, IDLE_TIMEOUT_RANGE)) {
+    return { ok: false, errorKey: "invalidIdleTimeout" };
+  }
+  if (
+    draft.requestTimeoutMs !== undefined &&
+    !isTimeoutInRange(draft.requestTimeoutMs, REQUEST_TIMEOUT_RANGE)
+  ) {
+    return { ok: false, errorKey: "invalidRequestTimeout" };
   }
   const built = draft.kind === "http" ? buildHttpUpsert(draft) : buildStdioUpsert(draft);
   if (!built.ok) {

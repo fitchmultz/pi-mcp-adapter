@@ -1107,6 +1107,7 @@ describe("status states", () => {
     options?: {
       readonly denial?: string;
       readonly refresh?: () => Promise<null>;
+      readonly reconnect?: () => Promise<null>;
     },
   ): Promise<void> {
     const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
@@ -1169,7 +1170,7 @@ describe("status states", () => {
                 calls.refresh += 1;
                 return options?.refresh === undefined ? null : options.refresh();
               },
-              reconnect: async () => null,
+              reconnect: async () => options?.reconnect?.() ?? null,
             };
           },
           {
@@ -1255,6 +1256,141 @@ describe("status states", () => {
       expect(errors).toEqual([]);
     });
   });
+
+  it.each(["failed", "unavailable"] as const)(
+    "R09-12 shows refresh errors in the %s pane",
+    async (kind) => {
+      await withPane(
+        { kind },
+        async () => {
+          const button = await vi.waitFor(() => {
+            const result = document.querySelector("button");
+            assert(result);
+            return result;
+          });
+          button.click();
+          await vi.waitFor(() => {
+            expect(
+              [...document.querySelectorAll('[role="alert"]')].map((line) => line.textContent),
+            ).toContain("Refresh failed in this state");
+          });
+        },
+        {
+          refresh: async () => {
+            throw new Error("Refresh failed in this state");
+          },
+        },
+      );
+    },
+  );
+
+  it("R09-13 shows reconnect failures on connected rows and clears them on retry", async () => {
+    const reconnect = vi
+      .fn<() => Promise<null>>()
+      .mockRejectedValueOnce(new Error("Reconnect failed"))
+      .mockResolvedValueOnce(null);
+    await withPane(
+      {
+        kind: "ready",
+        servers: [
+          {
+            name: "remote",
+            status: "connected",
+            toolCount: 1,
+            resourceCount: 0,
+            supportsAuth: false,
+            managedBy: "adapter",
+          },
+        ],
+        connectedCount: 1,
+        totalTools: 1,
+        updatedAt: 1,
+      },
+      async () => {
+        const button = await vi.waitFor(() => {
+          const result = document.querySelector<HTMLButtonElement>(
+            'button[aria-label="Reconnect · remote"]',
+          );
+          assert(result);
+          return result;
+        });
+        button.click();
+        await vi.waitFor(() =>
+          expect(document.querySelector('[role="alert"]')?.textContent).toBe("Reconnect failed"),
+        );
+        button.click();
+        await vi.waitFor(() => {
+          expect(reconnect).toHaveBeenCalledTimes(2);
+          expect(document.querySelector('[role="alert"]')).toBeNull();
+        });
+      },
+      { reconnect },
+    );
+  });
+
+  it.each(["connection recovery", "a reported server error"] as const)(
+    "R09-13 clears a stale reconnect error after %s",
+    async (change) => {
+      const row = {
+        name: "remote",
+        status: "failed",
+        toolCount: 0,
+        resourceCount: 0,
+        supportsAuth: false,
+        managedBy: "adapter",
+      } as const;
+      const initial: AdapterStatus = {
+        kind: "ready",
+        servers: [row],
+        connectedCount: 0,
+        totalTools: 0,
+        updatedAt: 1,
+      };
+      await withPane(
+        initial,
+        async ({ setStatus }) => {
+          const button = await vi.waitFor(() => {
+            const result = document.querySelector<HTMLButtonElement>(
+              'button[aria-label="Reconnect · remote"]',
+            );
+            assert(result);
+            return result;
+          });
+          button.click();
+          await vi.waitFor(() =>
+            expect(document.querySelector('[role="alert"]')?.textContent).toBe("Reconnect failed"),
+          );
+
+          const recovered = change === "connection recovery";
+          const reportedRow = { ...row, status: recovered ? ("connected" as const) : row.status };
+          const error = recovered ? undefined : "Server reported a failure";
+          const updated = { ...initial, connectedCount: recovered ? 1 : 0 };
+          setStatus({
+            ...updated,
+            servers: [error === undefined ? reportedRow : { ...reportedRow, error }],
+            updatedAt: 2,
+          });
+          await vi.waitFor(() =>
+            expect(document.querySelector('[role="alert"]')?.textContent).toBe(error),
+          );
+          setStatus({
+            ...updated,
+            servers: [{ ...reportedRow, description: "New server report" }],
+            updatedAt: 3,
+          });
+          await vi.waitFor(() => {
+            expect(document.body.textContent).toContain("New server report");
+            expect(document.querySelector('[role="alert"]')).toBeNull();
+          });
+        },
+        {
+          reconnect: async () => {
+            throw new Error("Reconnect failed");
+          },
+        },
+      );
+    },
+  );
 
   it("clears a failed refresh beneath a recovered ready server list", async () => {
     await withPane(
@@ -1376,6 +1512,23 @@ describe("status states", () => {
 const actions = [
   ["status", "read", "Checked MCP servers", "Checking MCP servers", "Check MCP servers", undefined],
   ["search", "search", "Searched MCP tools", "Searching MCP tools", "Search MCP tools", "invoices"],
+  ["list", "read", "Listed MCP tools", "Listing MCP tools", "List MCP tools", "Work"],
+  [
+    "instructions",
+    "read",
+    "Read MCP server instructions",
+    "Reading MCP server instructions",
+    "Read MCP server instructions",
+    "Work",
+  ],
+  [
+    "ui-messages",
+    "read",
+    "Read MCP app messages",
+    "Reading MCP app messages",
+    "Read MCP app messages",
+    undefined,
+  ],
   [
     "describe",
     "read",
@@ -1602,6 +1755,17 @@ describe("MCP transcript", () => {
     const label = card.describe?.(call);
     assert(label);
     expect(label.kind).toBe(kind);
+  });
+
+  it.each([
+    ["list", "Couldn't list MCP tools"],
+    ["instructions", "Couldn't read MCP server instructions"],
+    ["ui-messages", "Couldn't read MCP app messages"],
+    ["read-result", "Couldn't read saved MCP result"],
+  ])("R09-11 labels %s failures specifically", (action, expected) => {
+    const failure = toolCards.mcp.failure?.({ ...toolCall("mcp", action), status: "error" });
+    assert(failure);
+    expect(messages.render(failure)).toBe(expected);
   });
 
   it("describes completed noninteractive auth-start through host projection", () => {
