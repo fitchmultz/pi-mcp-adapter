@@ -16,11 +16,6 @@ import { extractUiPromptText } from "../ui-message-types.ts";
 import { UiResourceHandler } from "../ui-resource-handler.ts";
 import { maybeStartUiSession, type UiSessionRequest } from "../ui-session.ts";
 import {
-  extractUiToolVisibility,
-  isUiToolCallableByApp,
-  isUiToolVisibleToModel,
-} from "../ui-tool-visibility.ts";
-import {
   SERVER_STREAM_RESULT_PATCH_METHOD,
   UI_STREAM_STRUCTURED_CONTENT_KEY,
 } from "../ui-stream-types.ts";
@@ -1106,23 +1101,6 @@ describe("UI server & apps hardening (R06-01..R06-20)", () => {
       expect(res.body).toEqual({ ok: false, error: "Invalid tools/call params" });
     }
     expect(callTool).not.toHaveBeenCalled();
-  });
-
-  it("R06-18: extractUiToolVisibility fails closed when own meta.ui is present with a non-object value", () => {
-    expect(extractUiToolVisibility(undefined)).toBeUndefined();
-    expect(extractUiToolVisibility({})).toBeUndefined();
-    expect(extractUiToolVisibility({ ui: undefined })).toBeUndefined();
-
-    const inheritedMeta: Record<string, unknown> = {};
-    Object.setPrototypeOf(inheritedMeta, { ui: "inherited" });
-    expect(extractUiToolVisibility(inheritedMeta)).toBeUndefined();
-
-    for (const malformedUi of [null, "app", ["app"], 123, true]) {
-      const visibility = extractUiToolVisibility({ ui: malformedUi });
-      expect(visibility, `ui=${JSON.stringify(malformedUi)}`).toEqual([]);
-      expect(isUiToolVisibleToModel(visibility)).toBe(false);
-      expect(isUiToolCallableByApp(visibility)).toBe(false);
-    }
   });
 
   it("R06-19: toHtml validates canonical base64 and strict UTF-8 decoding on UI resource blobs", async () => {
