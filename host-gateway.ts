@@ -62,9 +62,18 @@ function authComplete(
   { ready, signal }: Dispatch,
   params: GatewayArguments,
 ): Promise<GatewayResult> {
-  const input = params.args?.redirectUrl ?? params.args?.code ?? params.args?.input;
-  if (input !== undefined && (typeof input !== "string" || input.trim().length === 0)) {
-    throw new Error("auth-complete requires a non-empty redirectUrl, code, or input");
+  let input: string | undefined;
+  const args = params.args;
+  if (args !== undefined) {
+    for (const key of ["redirectUrl", "code", "input"]) {
+      if (Object.hasOwn(args, key)) {
+        const value = args[key];
+        if (typeof value !== "string" || value.trim().length === 0) {
+          throw new Error("auth-complete requires a non-empty redirectUrl, code, or input");
+        }
+        input ??= value;
+      }
+    }
   }
   return proxy.executeAuthComplete(
     ready,
@@ -196,7 +205,9 @@ async function dispatchGateway(
         limit: params.limit,
         offset: params.offset,
       });
-      context.sync();
+      if (result.details.error === undefined) {
+        context.sync();
+      }
       return present(ready, result);
     }
     case "describe":

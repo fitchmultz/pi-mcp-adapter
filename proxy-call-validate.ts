@@ -14,34 +14,48 @@ export type LocalValidationResult =
   | { readonly ok: true; readonly args: Record<string, unknown> | undefined }
   | { readonly ok: false; readonly message: string };
 
-function toJsonValue(value: unknown): JsonValue | undefined {
+function toJsonValue(value: unknown, seen: Set<object>): JsonValue {
   if (value === null || typeof value === "boolean" || typeof value === "string") {
     return value;
   }
   if (typeof value === "number") {
-    return Number.isFinite(value) ? value : null;
-  }
-  if (Array.isArray(value)) {
-    const items: JsonValue[] = [];
-    for (const item of value) {
-      items.push(toJsonValue(item) ?? null);
+    if (!Number.isFinite(value)) {
+      throw new Error("non-finite numbers are not JSON-serializable");
     }
-    return items;
+    return value;
   }
   const record = asObjectRecord(value);
-  if (record !== undefined) {
-    return toJsonObject(record);
+  if (record === undefined) {
+    throw new Error(`${typeof value} values are not JSON-serializable`);
   }
-  return undefined;
+  if (seen.has(record)) {
+    throw new Error("circular reference is not JSON-serializable");
+  }
+  seen.add(record);
+  try {
+    if (Array.isArray(value)) {
+      const items: JsonValue[] = [];
+      for (const item of value) {
+        items.push(toJsonValue(item, seen));
+      }
+      return items;
+    }
+    return toJsonObject(record, seen);
+  } finally {
+    seen.delete(record);
+  }
 }
 
-function toJsonObject(record: Record<string, unknown>): JsonObject {
+function toJsonObject(record: Record<string, unknown>, seen: Set<object>): JsonObject {
+  const prototype: unknown = Object.getPrototypeOf(record);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new Error("only plain objects are JSON-serializable as arguments");
+  }
   const result: JsonObject = {};
   for (const [key, value] of Object.entries(record)) {
-    const converted = toJsonValue(value);
-    if (converted !== undefined) {
+    if (value !== undefined) {
       Object.defineProperty(result, key, {
-        value: converted,
+        value: toJsonValue(value, seen),
         enumerable: true,
         writable: true,
         configurable: true,
@@ -93,17 +107,27 @@ export function validateGatewayCallArguments(
   inputSchema: ToolMetadata["inputSchema"],
   args: Record<string, unknown> | undefined,
 ): LocalValidationResult {
+  let input: JsonObject | undefined;
+  if (args !== undefined) {
+    try {
+      input = toJsonObject(args, new Set<object>([args]));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return { ok: false, message: `Invalid arguments: ${reason}` };
+    }
+  }
   const schemaRecord = asObjectRecord(inputSchema);
   if (!schemaRecord || Array.isArray(inputSchema)) {
-    return { ok: true, args };
+    return { ok: true, args: input };
   }
 
   // pi-ai WeakMap-caches compiled validators by tool.parameters object identity.
   const tool: Tool = { name: toolName, description: "", parameters: schemaRecord };
-  const input = args !== undefined ? toJsonObject(args) : {};
-
   try {
-    return { ok: true, args: resolveValidatedArgs(runPiValidation(tool, toolName, input), args) };
+    return {
+      ok: true,
+      args: resolveValidatedArgs(runPiValidation(tool, toolName, input ?? {}), input),
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (isValidationFailureMessage(message)) {
@@ -111,7 +135,7 @@ export function validateGatewayCallArguments(
     }
     // Broken or non-standard server schemas must not block a valid remote tool call.
     logger.debug(`MCP: skipped local argument validation for "${toolName}": ${message}`);
-    return { ok: true, args };
+    return { ok: true, args: input };
   }
 }
 
@@ -126,6 +150,7 @@ export function invalidCallRequest(
       (typeof serverOverride !== "string" || serverOverride.length === 0))
   ) {
     return {
+      isError: true,
       content: [
         { type: "text", text: "Specify a non-empty tool name and, when supplied, server." },
       ],
@@ -235,7 +260,7 @@ export function validateCallTargetArguments(
 ):
   | { readonly ok: true; readonly args: Record<string, unknown> | undefined }
   | { readonly ok: false; readonly error: ProxyToolResult } {
-  if ((target.resourceUri ?? "").length > 0 || target.inputSchema === undefined) {
+  if ((target.resourceUri ?? "").length > 0) {
     return { ok: true, args };
   }
   const validation = validateGatewayCallArguments(target.originalName, target.inputSchema, args);

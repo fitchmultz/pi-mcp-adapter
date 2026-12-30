@@ -9,7 +9,7 @@ import type { SessionRecoveryDeps } from "./session-recovery.ts";
 import { SessionRecoveryAuthRequiredError } from "./mcp-oauth-runtime.ts";
 import type { ServerConnection } from "./server-manager.ts";
 import { isServerDisabled, type ServerDefinition } from "./types.ts";
-import { attemptAutoAuth, getAuthRequiredMessage } from "./proxy-auth.ts";
+import { attemptAutoAuth, getAuthRequiredMessage, getConfiguredServer } from "./proxy-auth.ts";
 import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import { throwIfAborted } from "./abort.ts";
 import { formatMcpStatus } from "./utils.ts";
@@ -65,13 +65,18 @@ class ConnectionAuthRecovery {
   }
   readonly recover: AuthRecovery = async (_name, recoverySignal = this.signal, challenge) => {
     const { state, serverName } = this;
+    state.owner.throwIfInactive();
     throwIfAborted(recoverySignal);
+    if (!this.isEnabled()) {
+      return;
+    }
     let current = state.manager.getConnection(serverName);
     if (current?.status === "connected" && current !== challenge?.connection) {
       return current;
     }
     const pickedUp = await this.pickupStoredCredentials(current, recoverySignal);
     state.owner.throwIfInactive();
+    throwIfAborted(recoverySignal);
     if (pickedUp) {
       return pickedUp;
     }
@@ -82,8 +87,17 @@ class ConnectionAuthRecovery {
         return recovered;
       }
     }
-    return challenge ? undefined : state.manager.getConnection(serverName);
+    current = state.manager.getConnection(serverName);
+    // Preserve an explicit auth-required state for callers without a challenge.
+    // A live connection rejected by recovery must not escape through this fallback.
+    return !challenge && current?.status === "needs-auth" && this.isEnabled() ? current : undefined;
   };
+
+  private isEnabled(): boolean {
+    const definition = getConfiguredServer(this.state, this.serverName);
+    return definition !== undefined && !isServerDisabled(definition);
+  }
+
   private async pickupStoredCredentials(
     current: ServerConnection | undefined,
     recoverySignal: AbortSignal | undefined,
@@ -91,7 +105,7 @@ class ConnectionAuthRecovery {
     if (current?.status !== "needs-auth") {
       return;
     }
-    const definition = this.state.config.mcpServers[this.serverName];
+    const definition = getConfiguredServer(this.state, this.serverName);
     if (
       !definition ||
       isServerDisabled(definition) ||
@@ -112,39 +126,69 @@ class ConnectionAuthRecovery {
       emitProxyUpdate(this.onUpdate, `Authenticating with ${serverName}…`, { server: serverName });
     });
     throwIfAborted(recoverySignal);
+    state.owner.throwIfInactive();
     if (auth.status === "failed") {
       throw new SessionRecoveryAuthRequiredError(serverName, auth.message);
     }
-    if (auth.status === "success" && current) {
-      const recovered = await this.reconnect(current, recoverySignal);
-      if (recovered) {
-        return recovered;
+    if (auth.status === "success") {
+      if (current) {
+        return this.reconnect(current, recoverySignal);
+      }
+      if (this.isEnabled()) {
+        return this.connectReady(recoverySignal);
       }
     }
     return;
   }
+  private async connectReady(
+    recoverySignal: AbortSignal | undefined,
+  ): Promise<ServerConnection | undefined> {
+    const { state, serverName } = this;
+    const connected = await lazyConnect(state, serverName, recoverySignal);
+    state.owner.throwIfInactive();
+    throwIfAborted(recoverySignal);
+    if (!connected) {
+      return;
+    }
+    const currentDefinition = getConfiguredServer(state, serverName);
+    if (currentDefinition === undefined || isServerDisabled(currentDefinition)) {
+      return;
+    }
+    const connection = state.manager.getConnection(serverName);
+    return connection?.status === "connected" ? connection : undefined;
+  }
+
   private async reconnect(
     current: ServerConnection,
     recoverySignal: AbortSignal | undefined,
   ): Promise<ServerConnection | undefined> {
     const { state, serverName } = this;
     state.owner.throwIfInactive();
+    throwIfAborted(recoverySignal);
     clearFailure(state, serverName);
-    const definition = state.config.mcpServers[serverName];
-    if (!definition) {
+    const definition = getConfiguredServer(state, serverName);
+    if (!definition || isServerDisabled(definition)) {
       return;
     }
     emitProxyUpdate(this.onUpdate, `Connecting to ${serverName}…`, { server: serverName });
     state.ui?.setStatus("mcp", formatMcpStatus(state.config, `connecting to ${serverName}...`));
     try {
-      await state.manager.reconnect(serverName, definition, current, recoverySignal);
+      const fresh = await state.manager.reconnect(serverName, definition, current, recoverySignal);
       state.owner.throwIfInactive();
-      if (await lazyConnect(state, serverName, recoverySignal)) {
-        return state.manager.getConnection(serverName);
+      throwIfAborted(recoverySignal);
+      const currentDefinition = getConfiguredServer(state, serverName);
+      if (
+        fresh.status !== "closed" &&
+        currentDefinition !== undefined &&
+        !isServerDisabled(currentDefinition)
+      ) {
+        return await this.connectReady(recoverySignal);
       }
       return;
     } finally {
-      updateStatusBar(state);
+      if (state.owner.isActive()) {
+        updateStatusBar(state);
+      }
     }
   }
 }
@@ -197,14 +241,12 @@ async function connectAuthentication(
   {
     serverName,
     connection: initialConnection,
-    definition,
     ownedSignal,
     onUpdate,
     interactive,
   }: {
     serverName: string;
     connection: ServerConnection;
-    definition: ServerDefinition;
     ownedSignal: AbortSignal | undefined;
     onUpdate?: ProxyToolUpdateCallback | undefined;
     interactive: boolean;
@@ -234,8 +276,17 @@ async function connectAuthentication(
     }
     if (autoAuth?.status === "success") {
       throwIfAborted(ownedSignal);
+      const current = connectionDefinition(state, serverName, "connect");
+      if (current.error) {
+        return { error: current.error };
+      }
       emitProxyUpdate(onUpdate, `Connecting to ${serverName}…`, { server: serverName });
-      connection = await state.manager.reconnect(serverName, definition, connection, ownedSignal);
+      connection = await state.manager.reconnect(
+        serverName,
+        current.definition,
+        connection,
+        ownedSignal,
+      );
     }
     if (connection.status === "needs-auth") {
       const message = getAuthRequiredMessage(state, serverName);
@@ -248,6 +299,9 @@ async function connectAuthentication(
     }
   }
 
+  if (connection.status !== "connected") {
+    throw new Error(`Connection is ${connection.status}`);
+  }
   return { connection };
 }
 
@@ -262,6 +316,42 @@ async function discoveryConnection(
     ? await state.manager.reconnect(serverName, definition, currentConnection, ownedSignal)
     : await state.manager.connect(serverName, definition, ownedSignal);
 }
+function connectionDefinition(
+  state: McpExtensionState,
+  serverName: string,
+  mode: "connect" | "call",
+  notFound = "server_not_found",
+):
+  | { definition: ServerDefinition; error?: never }
+  | { definition?: never; error: ProxyToolResult } {
+  const definition = getConfiguredServer(state, serverName);
+  if (definition === undefined) {
+    const message = `Server "${serverName}" not found.`;
+    return {
+      error: {
+        content: [
+          {
+            type: "text",
+            text:
+              mode === "connect"
+                ? `${message} Use mcp({ action: "status" }) to see available servers.`
+                : message,
+          },
+        ],
+        details: {
+          mode,
+          error: notFound,
+          server: serverName,
+          ...(mode === "call" ? { message } : {}),
+        },
+      },
+    };
+  }
+  return isServerDisabled(definition)
+    ? { error: disabledResult(mode, serverName) }
+    : { definition };
+}
+
 export async function executeConnect(
   state: McpExtensionState,
   {
@@ -282,20 +372,9 @@ export async function executeConnect(
 ): Promise<ProxyToolResult> {
   const ownedSignal = combineAbortSignals(state.owner.signal, signal);
   throwIfAborted(ownedSignal);
-  const definition = state.config.mcpServers[serverName];
-  if (!definition) {
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: `Server "${serverName}" not found. Use mcp({ action: "status" }) to see available servers.`,
-        },
-      ],
-      details: { mode: "connect", error: "not_found", server: serverName },
-    };
-  }
-  if (isServerDisabled(definition)) {
-    return disabledResult("connect", serverName);
+  const start = connectionDefinition(state, serverName, "connect", "not_found");
+  if (start.error) {
+    return start.error;
   }
 
   try {
@@ -303,26 +382,39 @@ export async function executeConnect(
     if (state.ui) {
       state.ui.setStatus("mcp", formatMcpStatus(state.config, `connecting to ${serverName}...`));
     }
-    let connection = await discoveryConnection(state, serverName, definition, ownedSignal);
+    const connection = await discoveryConnection(state, serverName, start.definition, ownedSignal);
     state.owner.throwIfInactive();
+    throwIfAborted(ownedSignal);
+    const discovered = connectionDefinition(state, serverName, "connect");
+    if (discovered.error) {
+      return discovered.error;
+    }
     const authenticated = await connectAuthentication(state, {
       serverName,
       connection,
-      definition,
       ownedSignal,
       onUpdate,
       interactive,
     });
     state.owner.throwIfInactive();
+    throwIfAborted(ownedSignal);
+    const current = connectionDefinition(state, serverName, "connect");
+    if (current.error) {
+      return current.error;
+    }
     if (authenticated.error) {
       return authenticated.error;
     }
-    connection = authenticated.connection;
-    saveConnectedMetadata(state, serverName, connection, definition);
+    saveConnectedMetadata(state, serverName, authenticated.connection, current.definition);
     return executeList(state, serverName, limit, offset);
   } catch (error) {
+    const aborted = isAbortError(error, ownedSignal);
     const message = error instanceof Error ? error.message : String(error);
-    if (state.owner.isActive() && !isAbortError(error, ownedSignal)) {
+    if (!aborted && state.owner.isActive()) {
+      const current = connectionDefinition(state, serverName, "connect");
+      if (current.error) {
+        return current.error;
+      }
       recordFailure(state, serverName, message);
     }
     return {
@@ -331,13 +423,15 @@ export async function executeConnect(
       ],
       details: {
         mode: "connect",
-        error: isAbortError(error, ownedSignal) ? "aborted" : "connect_failed",
+        error: aborted ? "aborted" : "connect_failed",
         server: serverName,
         message,
       },
     };
   } finally {
-    updateStatusBar(state);
+    if (state.owner.isActive()) {
+      updateStatusBar(state);
+    }
   }
 }
 
@@ -354,7 +448,7 @@ async function ensureConnectedOrRefreshed(
     } else {
       markKeepAliveAfterConnect(state, serverName);
     }
-    return current;
+    return state.manager.getConnection(serverName);
   }
   if (current?.status !== "needs-auth" && getFailureAgeSeconds(state, serverName) === null) {
     emitProxyUpdate(onUpdate, `Connecting to ${serverName}…`, { server: serverName });
@@ -399,24 +493,30 @@ export async function prepareMcpConnection(
     content: [{ type: "text" as const, text: message }],
     details: { mode: "call", error, server: serverName, message },
   });
-  const definition = state.config.mcpServers[serverName];
-  if (!definition) {
-    return { error: failure("server_not_found", `Server "${serverName}" not found.`) };
-  }
-  if (isServerDisabled(definition)) {
-    return { error: disabledResult("call", serverName) };
+  const start = connectionDefinition(state, serverName, "call");
+  if (start.error) {
+    return { error: start.error };
   }
   try {
     const connection = await callConnection(state, serverName, ownedSignal, auth);
+    state.owner.throwIfInactive();
+    throwIfAborted(ownedSignal);
+    const current = connectionDefinition(state, serverName, "call");
+    if (current.error) {
+      return { error: current.error };
+    }
     if (connection?.status !== "connected") {
       return unavailableConnection(state, serverName, failure);
     }
-    state.owner.throwIfInactive();
-    refreshCallMetadata(state, serverName, connection, definition);
+    refreshCallMetadata(state, serverName, connection, current.definition);
     return { connection, recoverAuthConnection, autoAuthAttempted: () => auth.attempted };
   } catch (error) {
     if (!state.owner.isActive() || isAbortError(error, ownedSignal)) {
       throw error;
+    }
+    const current = connectionDefinition(state, serverName, "call");
+    if (current.error) {
+      return { error: current.error };
     }
     const message = connectionErrorMessage(state, serverName, error);
     if (!(error instanceof SessionRecoveryAuthRequiredError)) {
@@ -434,9 +534,9 @@ export async function prepareMcpConnection(
 
 function serverFailureDiagnostic(state: McpExtensionState, serverName: string): string | null {
   const connection = state.manager.getConnection(serverName);
-  return formatFailureSummary(
-    getFailureMessage(state, serverName) ??
-      (connection?.status === "closed" ? connection.getStderrTail?.() : null),
+  return (
+    formatFailureSummary(getFailureMessage(state, serverName)) ??
+    formatFailureSummary(connection?.status === "closed" ? connection.getStderrTail?.() : null)
   );
 }
 

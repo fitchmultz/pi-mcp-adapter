@@ -188,7 +188,7 @@ describe("direct tools auto auth", () => {
     assert.ok(authCall);
     expect(authCall.slice(0, 3)).toEqual(["demo", definition.url, definition]);
     const authSignal = authCall[3].signal;
-    expect(authSignal).toBeInstanceOf(AbortSignal);
+    assert.ok(authSignal instanceof AbortSignal);
     const onAuthorizationUrl = authCall[3].onAuthorizationUrl;
     expect(onAuthorizationUrl).toBeTypeOf("function");
     expect(authCall[3]).toEqual({
@@ -218,7 +218,7 @@ describe("direct tools auto auth", () => {
     expect(firstText(result)).toContain("ok");
     const reason = new Error("caller cancelled");
     controller.abort(reason);
-    expect(authSignal?.reason).toBe(reason);
+    expect(authSignal.aborted).toBe(false);
     expect(requestOptions.mock.calls[0]?.[1]?.reason).toBe(reason);
     expect(toolSignal?.reason).toBe(reason);
   });
@@ -321,7 +321,7 @@ describe("direct tools auto auth", () => {
     assert.ok(authCall);
     expect(authCall.slice(0, 3)).toEqual(["demo", definition.url, definition]);
     const authSignal = authCall[3].signal;
-    expect(authSignal).toBeInstanceOf(AbortSignal);
+    assert.ok(authSignal instanceof AbortSignal);
     const onAuthorizationUrl = authCall[3].onAuthorizationUrl;
     expect(onAuthorizationUrl).toBeTypeOf("function");
     expect(authCall[3]).toEqual({
@@ -330,7 +330,7 @@ describe("direct tools auto auth", () => {
       signal: authSignal,
     });
     controller.abort(reason);
-    expect(authSignal?.reason).toBe(reason);
+    expect(authSignal.aborted).toBe(false);
   });
 
   it("fails fast in non-ui context for browser-based OAuth", async () => {

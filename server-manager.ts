@@ -34,6 +34,8 @@ export type {
   McpStdioTransportFactoryInput,
 } from "./connection-contracts.ts";
 import { ConnectionCallbacks } from "./connection-callbacks.ts";
+import { throwIfAborted } from "./abort.ts";
+import { combineAbortSignals } from "./runtime-owner.ts";
 import { appendStderrToError } from "./connection-stdio.ts";
 import { logger } from "./logger.ts";
 export type { ServerConnection } from "./server-connection.ts";
@@ -45,6 +47,10 @@ export class McpServerManager {
   private serverClosedListener: ServerClosedListener | undefined;
   private connectionChangeListener: (() => void) | undefined;
   private connectionStateListener: ((serverName: string) => void) | undefined;
+  private readonly baselineOAuthFetch = new WeakMap<
+    McpOAuthRuntime,
+    typeof globalThis.fetch | undefined
+  >();
   private readonly clearSecrets = () => this.factory.secrets.clear();
 
   constructor(defaultCwd?: string) {
@@ -70,7 +76,12 @@ export class McpServerManager {
       },
     );
     this.lifecycle.onConnectionChange = (name) => {
-      this.connectionChangeListener?.();
+      try {
+        this.connectionChangeListener?.();
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.warn(`MCP: connection change listener failed: ${message}`);
+      }
       try {
         this.connectionStateListener?.(name);
       } catch (error: unknown) {
@@ -165,7 +176,7 @@ export class McpServerManager {
   }
 
   setElicitationConfig(config: ServerElicitationConfig | undefined): void {
-    this.callbacks.elicitationConfig = config;
+    this.callbacks.setElicitationConfig(config);
   }
 
   setRuntimeSignal(signal: AbortSignal | undefined): void {
@@ -200,16 +211,26 @@ export class McpServerManager {
 
   setTransportHooks(hooks: McpTransportFactoryHooks | undefined): void {
     this.factory.transportHooks = hooks;
-    if (this.factory.oauthRuntime && hooks?.fetch !== undefined) {
-      getRuntimeState(this.factory.oauthRuntime).fetch = hooks.fetch;
+    const runtime = this.factory.oauthRuntime;
+    if (runtime) {
+      if (!this.baselineOAuthFetch.has(runtime)) {
+        this.baselineOAuthFetch.set(runtime, getRuntimeState(runtime).fetch);
+      }
+      getRuntimeState(runtime).fetch = hooks?.fetch ?? this.baselineOAuthFetch.get(runtime);
     }
   }
 
   setOAuthRuntime(runtime: McpOAuthRuntime): void {
-    this.factory.oauthRuntime = runtime;
-    if (this.factory.transportHooks?.fetch !== undefined) {
-      getRuntimeState(runtime).fetch = this.factory.transportHooks.fetch;
+    const previous = this.factory.oauthRuntime;
+    if (previous && previous !== runtime && this.baselineOAuthFetch.has(previous)) {
+      getRuntimeState(previous).fetch = this.baselineOAuthFetch.get(previous);
     }
+    if (!this.baselineOAuthFetch.has(runtime)) {
+      this.baselineOAuthFetch.set(runtime, getRuntimeState(runtime).fetch);
+    }
+    this.factory.oauthRuntime = runtime;
+    getRuntimeState(runtime).fetch =
+      this.factory.transportHooks?.fetch ?? this.baselineOAuthFetch.get(runtime);
   }
 
   seedPriorDiscovery(
@@ -254,8 +275,9 @@ export class McpServerManager {
     name: string,
     definition: ServerDefinition,
     stale: ServerConnection,
+    signal?: AbortSignal,
   ): Promise<boolean> {
-    return await this.factory.hasFreshOAuthCredentials(name, definition, stale);
+    return await this.factory.hasFreshOAuthCredentials(name, definition, stale, signal);
   }
 
   async handleUrlElicitationRequired(
@@ -299,7 +321,7 @@ export class McpServerManager {
       throw error;
     } finally {
       this.decrementInFlight(connection);
-      this.touch(name);
+      this.touchIfCurrent(name, connection);
     }
   }
 
@@ -312,6 +334,7 @@ export class McpServerManager {
     if (!connection || connection.status !== "connected") {
       throw new Error(`Server "${name}" is not connected`);
     }
+    throwIfAborted(combineAbortSignals(this.lifecycle.runtimeSignal, signal));
     if (!connection.client.getServerCapabilities()?.completions) {
       return { completion: { values: [] } };
     }
@@ -321,7 +344,7 @@ export class McpServerManager {
       return await connection.client.complete(params, this.getRequestOptions(name, signal));
     } finally {
       this.decrementInFlight(connection);
-      this.touch(name);
+      this.touchIfCurrent(name, connection);
     }
   }
 
@@ -346,7 +369,7 @@ export class McpServerManager {
       throw error;
     } finally {
       this.decrementInFlight(connection);
-      this.touch(name);
+      this.touchIfCurrent(name, connection);
     }
   }
 
@@ -386,18 +409,24 @@ export class McpServerManager {
     this.lifecycle.touch(name);
   }
 
+  private touchIfCurrent(name: string, connection: ServerConnection): void {
+    if (this.lifecycle.getConnection(name) === connection) {
+      this.touch(name);
+    }
+  }
+
   async withInFlight<T>(
     name: string,
     connection: ServerConnection,
     operation: () => Promise<T>,
   ): Promise<T> {
-    this.touch(name);
+    this.touchIfCurrent(name, connection);
     this.incrementInFlight(connection);
     try {
       return await operation();
     } finally {
       this.decrementInFlight(connection);
-      this.touch(name);
+      this.touchIfCurrent(name, connection);
     }
   }
 

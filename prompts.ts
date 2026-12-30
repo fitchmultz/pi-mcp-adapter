@@ -215,6 +215,13 @@ function notifyConnectionFailure(
     notifyPromptError(ctx, message);
     return;
   }
+  if (errorCode === "server_disabled" || errorCode === "server_not_found") {
+    notifyPromptError(
+      ctx,
+      `MCP server "${serverName}" is disabled or no longer configured. Run /mcp reconnect to refresh.`,
+    );
+    return;
+  }
   const message = `MCP server "${serverName}" is not available. Run /mcp reconnect ${serverName}.`;
   notifyPromptError(ctx, message);
 }

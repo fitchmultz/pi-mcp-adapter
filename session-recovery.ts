@@ -88,7 +88,11 @@ export function isTerminatedSession(err: unknown, hadSessionId: boolean): boolea
 
 function hasSessionId(connection: ServerConnection): boolean {
   // Only Streamable HTTP exposes sessionId. Other native transports have none.
-  return "sessionId" in connection.transport && connection.transport.sessionId !== undefined;
+  return (
+    "sessionId" in connection.transport &&
+    typeof connection.transport.sessionId === "string" &&
+    connection.transport.sessionId.length > 0
+  );
 }
 
 export { SessionRecoveryAuthRequiredError } from "./mcp-oauth-runtime.ts";
@@ -196,7 +200,12 @@ class RecoveryAttempt<T> {
     let fresh = stale;
     if (
       fresh.status !== "needs-auth" ||
-      (await this.deps.manager.hasFreshOAuthCredentials(this.serverName, definition, fresh))
+      (await this.deps.manager.hasFreshOAuthCredentials(
+        this.serverName,
+        definition,
+        fresh,
+        this.deps.signal,
+      ))
     ) {
       this.checkCurrent();
       fresh = this.deps.signal
@@ -420,7 +429,7 @@ class RecoveryAttempt<T> {
 }
 
 /** Retry an explicitly replay-safe modern call or reconnect an expired legacy session once. */
-export function withSessionRecovery<T>(
+export async function withSessionRecovery<T>(
   deps: SessionRecoveryDeps,
   serverName: string,
   fn: (conn: ServerConnection) => Promise<T>,

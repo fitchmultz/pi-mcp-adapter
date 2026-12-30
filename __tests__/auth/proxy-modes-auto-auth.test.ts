@@ -344,6 +344,9 @@ describe("proxy auto auth", () => {
 
   it("auto-authenticates and retries executeCall once", async () => {
     const { executeCall } = await import("../../proxy-modes.ts");
+    mocks.lazyConnect.mockImplementation(
+      async (state, serverName) => state.manager.getConnection(serverName)?.status === "connected",
+    );
     const {
       manager,
       connection: connected,
@@ -403,7 +406,7 @@ describe("proxy auto auth", () => {
     expect(firstText(result)).toContain("ok");
     const reason = new Error("caller cancelled");
     controller.abort(reason);
-    expect(authSignal.reason).toBe(reason);
+    expect(authSignal.aborted).toBe(false);
     expect(options.mock.calls[0]?.[1]?.reason).toBe(reason);
     expect(signal?.reason).toBe(reason);
   });
@@ -434,7 +437,7 @@ describe("proxy auto auth", () => {
     ).rejects.toBe(reason);
     const authSignal = expectAuthentication(state);
     controller.abort(reason);
-    expect(authSignal.reason).toBe(reason);
+    expect(authSignal.aborted).toBe(false);
   });
 
   it("surfaces aborted proxy tool calls via the forwarded AbortSignal", async () => {

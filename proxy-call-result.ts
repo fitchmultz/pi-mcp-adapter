@@ -78,13 +78,16 @@ export async function guardGenericCallFailure(options: {
     suffix,
     ...(truncationHint !== undefined ? { truncationHint } : {}),
   });
+  const { outputGuard } = guarded;
   return {
     content: guarded.content,
     isError: true,
     details: {
       ...detailsBase,
       error: aborted ? "aborted" : "call_failed",
-      message: guarded.outputGuard ? "output truncated; see outputGuard.fullOutputPath" : message,
+      message: outputGuard
+        ? `output truncated; see outputGuard.${outputGuard.fullOutputPath !== undefined ? "fullOutputPath" : "writeError"}`
+        : message,
       ...stderrDetails(stderrTail),
       ...guardedMcpDetails(guarded),
     },
@@ -174,12 +177,15 @@ function resultAffixes(
   content: ContentBlock[],
 ): McpOutputGuardOptions & { truncationHint?: string } {
   if (result.isError === true) {
-    const hasValidationError = textDiagnostics(result.content).some((diagnostic) =>
-      INPUT_VALIDATION.test(diagnostic.trimStart()),
-    );
+    const hasValidationError = [
+      ...textDiagnostics(result.content),
+      ...textDiagnostics(content),
+    ].some((diagnostic) => INPUT_VALIDATION.test(diagnostic.trimStart()));
     return {
       prefix: "Error: ",
-      suffix: hasValidationError ? expectedParametersHint(request.target.inputSchema) : "",
+      suffix:
+        (hasValidationError ? expectedParametersHint(request.target.inputSchema) : "") +
+        (uiSummary ? `\n\n${uiSummary.message}` : ""),
       emptyTextFallback: "Tool execution failed",
       ...(hasValidationError ? { truncationHint: validationSchemaHint(request.detailsBase) } : {}),
     };

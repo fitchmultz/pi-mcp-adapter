@@ -183,10 +183,10 @@ export function inspectionStatus(
     case "undiscovered":
       return { status: "not connected", statusIcon: "○", failed: false };
     case "failed": {
-      const reason = sanitizeTerminalText(failureMessage ?? "");
+      const reason = formatFailureSummary(failureMessage);
       return {
         status:
-          reason.length > 0
+          reason !== null
             ? `failed ${failedAgoSeconds ?? 0}s ago — ${reason}`
             : `failed ${failedAgoSeconds ?? 0}s ago`,
         statusIcon: "✗",

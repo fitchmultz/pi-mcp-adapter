@@ -47,59 +47,81 @@ const LOGGING_MESSAGE_PARAMS_SCHEMA = {
   },
 };
 
+function refreshRequestOptions(signal?: AbortSignal): RequestOptions & { cacheMode: "refresh" } {
+  return signal ? { signal, cacheMode: "refresh" } : { cacheMode: "refresh" };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function buildPublishedCatalogPatch(
   catalogs: ConnectionCatalogs,
   connection: ServerConnection,
 ): Partial<ServerConnection> | null {
-  const patch: Partial<ServerConnection> = {};
   const resources = catalogs.resources(connection.resources);
-  if (resources !== undefined) {
-    patch.resources = resources;
-  }
   const resourceTemplates = catalogs.resourceTemplates(connection.resourceTemplates);
-  if (resourceTemplates !== undefined) {
-    patch.resourceTemplates = resourceTemplates;
-  }
   const prompts = catalogs.prompts(
     connection.promptDiscoveryFailed === true ? undefined : connection.prompts,
   );
-  if (prompts !== undefined) {
-    patch.prompts = prompts;
-    patch.promptDiscoveryFailed = false;
-  }
+  const patch: Partial<ServerConnection> = {
+    ...(resources !== undefined ? { resources } : {}),
+    ...(resourceTemplates !== undefined ? { resourceTemplates } : {}),
+    ...(prompts !== undefined ? { prompts, promptDiscoveryFailed: false } : {}),
+  };
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
+function sameElicitationConfig(a?: ServerElicitationConfig, b?: ServerElicitationConfig): boolean {
+  return (
+    a === b ||
+    (a !== undefined &&
+      b !== undefined &&
+      a.ui === b.ui &&
+      a.allowUrl === b.allowUrl &&
+      a.openBrowser === b.openBrowser &&
+      a.signal === b.signal)
+  );
+}
+
+type GenerationRefresh = { generation: number; promise: Promise<void> };
+type PendingUrlElicitationBatch = {
+  readonly token: string;
+  readonly acceptedIds: Set<string>;
+  readonly earlyCompletedIds: Set<string>;
+  pendingId: string | undefined;
+};
+type SamplingBinder = (
+  register: (typeof ConnectionRuntime)["registerSamplingHandler"],
+  client: ManagedClient,
+  serverName: string,
+  own: Parameters<(typeof ConnectionRuntime)["registerSamplingHandler"]>[2],
+) => void;
+
 export class ConnectionCallbacks {
-  private samplingBinder:
-    | ((
-        register: (typeof ConnectionRuntime)["registerSamplingHandler"],
-        client: ManagedClient,
-        serverName: string,
-        own: Parameters<(typeof ConnectionRuntime)["registerSamplingHandler"]>[2],
-      ) => void)
-    | undefined;
-  elicitationConfig: ServerElicitationConfig | undefined;
+  private samplingBinder: SamplingBinder | undefined;
+  private elicitationConfig: ServerElicitationConfig | undefined;
+  private clearGeneration = 0;
+  private elicitationConfigVersion = 0;
+  private readonly serverElicitationGenerations = new Map<string, number>();
   metadataListChangedListener: MetadataListChangedListener | undefined;
   requestOptionsProvider:
     | ((definition: ServerDefinition) => RequestOptions | undefined)
     | undefined;
   exposeSkills = true;
   private readonly acceptedUrlElicitations = new Map<string, Set<string>>();
+  private readonly pendingUrlElicitationBatches = new Map<
+    string,
+    Set<PendingUrlElicitationBatch>
+  >();
   private readonly uiStreamListeners = new Map<string, UiStreamListener>();
   private readonly catalogs = new WeakMap<Client, ConnectionCatalogs>();
   private readonly isMethodNotFoundByClient = new WeakMap<Client, (error: unknown) => boolean>();
   private readonly pendingNotifications = new WeakSet<ServerConnection>();
   private readonly refreshes = new WeakMap<ServerConnection, Promise<void>>();
-  private readonly resourceRefreshes = new WeakMap<
-    ServerConnection,
-    { generation: number; promise: Promise<void> }
-  >();
+  private readonly resourceRefreshes = new WeakMap<ServerConnection, GenerationRefresh>();
   private readonly promptGenerations = new WeakMap<ServerConnection, number>();
-  private readonly promptRefreshes = new WeakMap<
-    ServerConnection,
-    { generation: number; promise: Promise<void> }
-  >();
+  private readonly promptRefreshes = new WeakMap<ServerConnection, GenerationRefresh>();
   /** A version observed during a fetch, or null for an unconditional list_changed eviction. */
   private readonly invalidations = new WeakMap<ServerConnection, string | null>();
   private readonly lastVersions = new WeakMap<Client, string>();
@@ -110,15 +132,14 @@ export class ConnectionCallbacks {
   >();
   private readonly lastStderrByServer = new Map<string, string>();
   private serverLog: McpServerLog | undefined;
-
   private readonly lifecycle: ConnectionLifecycle;
 
   constructor(lifecycle: ConnectionLifecycle) {
     this.lifecycle = lifecycle;
     this.subscriptions = new ConnectionSubscriptions(
       lifecycle,
-      (connection, filter) => this.invalidateSubscriptionCatalogs(connection, filter),
-      (name, connection, filter) => this.catchUpSubscriptionCatalogs(name, connection, filter),
+      (connection, filter) => this.applySubscriptionCatalogs(undefined, connection, filter),
+      (name, connection, filter) => this.applySubscriptionCatalogs(name, connection, filter),
     );
   }
 
@@ -148,9 +169,8 @@ export class ConnectionCallbacks {
     if (!catalogs) {
       return;
     }
-    const startupResourcesInvalidated = catalogs.startupResourcesInvalidated;
-    const startupResourcesPending = catalogs.startupResourcesPending;
-    const startupPromptsInvalidated = catalogs.startupPromptsInvalidated;
+    const { startupResourcesInvalidated, startupResourcesPending, startupPromptsInvalidated } =
+      catalogs;
     catalogs.startupResourcesInvalidated = false;
     catalogs.startupResourcesPending = undefined;
     catalogs.startupPromptsInvalidated = false;
@@ -186,25 +206,43 @@ export class ConnectionCallbacks {
     // close(name) forgets the server's pending browser prompts: a completion notification
     // arriving after close must not claim a live connection.
     this.acceptedUrlElicitations.delete(name);
+    this.pendingUrlElicitationBatches.delete(name);
+    const nextGen = (this.serverElicitationGenerations.get(name) ?? 0) + 1;
+    this.serverElicitationGenerations.set(name, nextGen);
     if (reason !== "reconnect") {
       this.lastStderrByServer.delete(name);
     }
     this.subscriptions.stop(name);
   }
 
+  setElicitationConfig(config: ServerElicitationConfig | undefined): void {
+    if (sameElicitationConfig(this.elicitationConfig, config)) {
+      return;
+    }
+    this.elicitationConfig = config;
+    this.elicitationConfigVersion += 1;
+    if (config?.allowUrl !== true) {
+      this.acceptedUrlElicitations.clear();
+      this.pendingUrlElicitationBatches.clear();
+    }
+  }
+
   setSamplingConfig<TModel extends SamplingModel = SamplingModel>(
     config: ServerSamplingConfig<TModel> | undefined,
   ): void {
     this.samplingBinder =
-      config === undefined
-        ? undefined
-        : (register, client, serverName, own) => register(client, { ...config, serverName }, own);
+      config &&
+      ((register, client, serverName, own) => register(client, { ...config, serverName }, own));
   }
 
   clear(): void {
     this.subscriptions.clear();
     this.uiStreamListeners.clear();
+    this.clearGeneration += 1;
+    this.elicitationConfigVersion += 1;
+    this.serverElicitationGenerations.clear();
     this.acceptedUrlElicitations.clear();
+    this.pendingUrlElicitationBatches.clear();
     this.samplingBinder = undefined;
     this.elicitationConfig = undefined;
     this.closeServerLog();
@@ -226,18 +264,12 @@ export class ConnectionCallbacks {
       this.requestRefresh(serverName);
     }
     if (connection.resourceTemplatesStale === true) {
-      this.startResourceRefresh(
-        serverName,
-        connection,
-        connection.resourceTemplatesGeneration ?? 0,
-      ).catch(() => undefined);
+      const gen = connection.resourceTemplatesGeneration ?? 0;
+      this.startCatalogRefresh("resources", serverName, connection, gen).catch(() => undefined);
     }
     if (connection.promptsInvalidated === true) {
-      this.startPromptRefresh(
-        serverName,
-        connection,
-        this.promptGenerations.get(connection) ?? 0,
-      ).catch(() => undefined);
+      const gen = this.promptGenerations.get(connection) ?? 0;
+      this.startCatalogRefresh("prompts", serverName, connection, gen).catch(() => undefined);
     }
     this.refreshSkills(serverName, connection);
   }
@@ -283,8 +315,7 @@ export class ConnectionCallbacks {
     const pending = this.discoverAndPublishSkills(serverName, connection, signal)
       .catch((error: unknown) => {
         if (signal?.aborted !== true) {
-          const message = error instanceof Error ? error.message : String(error);
-          logger.debug(`MCP: skill discovery failed for ${serverName}: ${message}`);
+          logger.debug(`MCP: skill discovery failed for ${serverName}: ${errorMessage(error)}`);
         }
       })
       .finally(() => {
@@ -318,28 +349,21 @@ export class ConnectionCallbacks {
           }
         : {}),
     });
-    this.metadataListChangedListener?.(serverName, "skills-refresh");
+    this.notifyMetadataListChanged(serverName, "skills-refresh");
   }
 
   private buildClientCapabilities(definition: ServerDefinition) {
+    const ext =
+      definition.oauth !== false && definition.oauth?.crossAppAccess
+        ? "io.modelcontextprotocol/enterprise-managed-authorization"
+        : "io.modelcontextprotocol/oauth-client-credentials";
     return {
       ...(supportsOAuth(definition) && isNonInteractiveOAuth(definition.oauth)
-        ? {
-            extensions: {
-              [definition.oauth !== false && definition.oauth?.crossAppAccess
-                ? "io.modelcontextprotocol/enterprise-managed-authorization"
-                : "io.modelcontextprotocol/oauth-client-credentials"]: {},
-            },
-          }
+        ? { extensions: { [ext]: {} } }
         : {}),
       ...(this.samplingBinder ? { sampling: {} } : {}),
       ...(this.elicitationConfig
-        ? {
-            elicitation: {
-              form: {},
-              ...(this.elicitationConfig.allowUrl ? { url: {} } : {}),
-            },
-          }
+        ? { elicitation: { form: {}, ...(this.elicitationConfig.allowUrl ? { url: {} } : {}) } }
         : {}),
     };
   }
@@ -352,6 +376,7 @@ export class ConnectionCallbacks {
     const { ManagedClient, registerSamplingHandler, registerElicitationHandler } = runtime;
     const capabilities = this.buildClientCapabilities(definition);
     const catalogs = new runtime.ConnectionCatalogs();
+    const debounceMs = LIST_CHANGED_DEBOUNCE_MS;
     const client = new ManagedClient(
       { name: `pi-mcp-${serverName}`, version: ADAPTER_VERSION },
       {
@@ -364,26 +389,24 @@ export class ConnectionCallbacks {
         ...(Object.keys(capabilities).length > 0 ? { capabilities } : {}),
         listChanged: {
           tools: {
-            debounceMs: LIST_CHANGED_DEBOUNCE_MS,
-            onChanged: (error: Error | null, tools: object | null) => {
+            debounceMs,
+            onChanged: (err: Error | null, tools: object | null) => {
               if (!catalogs.invalidateTools) {
                 catalogs.startupToolsInvalidated = true;
-                return;
+              } else {
+                this.handleToolNotification(serverName, client, err, tools);
               }
-              this.handleToolNotification(serverName, client, error, tools);
             },
           },
           resources: {
-            debounceMs: LIST_CHANGED_DEBOUNCE_MS,
-            onChanged: (error: Error | null) => {
-              this.handleResourcesListChanged(serverName, client, error);
-            },
+            debounceMs,
+            onChanged: (err: Error | null) =>
+              this.handleResourcesListChanged(serverName, client, err),
           },
           prompts: {
-            debounceMs: LIST_CHANGED_DEBOUNCE_MS,
-            onChanged: (error: Error | null) => {
-              this.handlePromptsListChanged(serverName, client, error);
-            },
+            debounceMs,
+            onChanged: (err: Error | null) =>
+              this.handlePromptsListChanged(serverName, client, err),
           },
         },
       },
@@ -401,9 +424,6 @@ export class ConnectionCallbacks {
       this.observeVersion(serverName, client, meta, source);
     this.catalogs.set(client, catalogs);
     this.isMethodNotFoundByClient.set(client, runtime.isMethodNotFoundError);
-    // The client is claimed into disposal here. ConnectionFactory releases the claim if the
-    // attempt fails before connect; after that, ConnectionDisposal owns the release.
-    this.lifecycle.disposal.own(client);
     this.samplingBinder?.(registerSamplingHandler, client, serverName, (run) =>
       client.ownCallback("sampling callback", run),
     );
@@ -415,6 +435,10 @@ export class ConnectionCallbacks {
         registerElicitationHandler,
       );
     }
+    // The client is claimed into disposal only after handler registration succeeds.
+    // ConnectionFactory releases the claim if the attempt fails before connect; after that,
+    // ConnectionDisposal owns the release.
+    this.lifecycle.disposal.own(client);
     return client;
   }
 
@@ -422,51 +446,47 @@ export class ConnectionCallbacks {
     client: ManagedClient,
     serverName: string,
     config: ServerElicitationConfig,
-    registerElicitationHandler: (typeof ConnectionRuntime)["registerElicitationHandler"],
+    register: (typeof ConnectionRuntime)["registerElicitationHandler"],
   ): void {
-    registerElicitationHandler(
+    const token = this.serverElicitationToken(serverName);
+    register(
       client,
       {
         ...config,
         serverName,
-        onUrlAccepted: (elicitationId) => this.rememberUrlElicitation(serverName, elicitationId),
+        onUrlAccepted: (id) => this.rememberUrlElicitation(serverName, id, token),
       },
       (run) => client.ownCallback("elicitation callback", run),
     );
-    if (!config.allowUrl) {
-      return;
-    }
-    client.setNotificationHandler("notifications/elicitation/complete", (notification) => {
-      if (this.lifecycle.runtimeSignal?.aborted === true) {
-        return;
-      }
-      const accepted = this.acceptedUrlElicitations.get(serverName);
-      if (accepted?.delete(notification.params.elicitationId) !== true) {
-        return;
-      }
-      if (accepted.size === 0) {
-        this.acceptedUrlElicitations.delete(serverName);
-      }
-      this.elicitationConfig?.ui.notify(
-        `MCP browser interaction for ${serverName} completed. You can retry the tool now.`,
-        "info",
+    if (config.allowUrl) {
+      client.setNotificationHandler("notifications/elicitation/complete", (n) =>
+        this.handleUrlElicitationComplete(serverName, n.params.elicitationId, token),
       );
-    });
+    }
   }
 
-  private observeVersion(
-    name: string,
-    client: Client,
-    meta: unknown,
-    source: "list" | "call",
-  ): void {
+  private canRefresh(connection: ServerConnection | undefined): connection is ServerConnection {
+    return (
+      connection?.status === "connected" &&
+      !this.lifecycle.stopped &&
+      this.lifecycle.runtimeSignal?.aborted !== true
+    );
+  }
+
+  private activeClientConnection(serverName: string, client: Client): ServerConnection | undefined {
+    const connection = this.lifecycle.getConnection(serverName);
+    return connection?.client === client && connection.status === "connected"
+      ? connection
+      : undefined;
+  }
+
+  private observeVersion(name: string, client: Client, meta: unknown, src: "list" | "call"): void {
     const version = catalogVersion(meta);
-    const connection = this.lifecycle.getConnection(name);
+    const connection = this.activeClientConnection(name, client);
     if (
       version === undefined ||
-      connection?.client !== client ||
-      connection.status !== "connected" ||
-      (source === "list" && this.invalidations.has(connection))
+      !connection ||
+      (src === "list" && this.invalidations.has(connection))
     ) {
       return;
     }
@@ -480,10 +500,9 @@ export class ConnectionCallbacks {
     Object.assign(connection, { catalogVersion: version });
     if (previous !== undefined && previous !== version) {
       this.invalidateTools(connection, version);
-      if (this.refreshes.has(connection)) {
-        return;
+      if (!this.refreshes.has(connection)) {
+        this.requestRefresh(name);
       }
-      this.requestRefresh(name);
     }
   }
 
@@ -498,18 +517,14 @@ export class ConnectionCallbacks {
     options: { force?: boolean; signal?: AbortSignal | undefined },
   ): Promise<void> {
     const connection = this.lifecycle.getConnection(name);
-    if (
-      connection?.status !== "connected" ||
-      this.lifecycle.stopped ||
-      this.lifecycle.runtimeSignal?.aborted === true
-    ) {
+    if (!this.canRefresh(connection)) {
       return Promise.resolve();
     }
     let pending = this.refreshes.get(connection);
     if (!pending && (options.force === true || toolsAreStale(connection))) {
-      pending = this.refreshTools(name, connection).finally(() => {
-        this.refreshes.delete(connection);
-      });
+      pending = this.refreshTools(name, connection).finally(() =>
+        this.refreshes.delete(connection),
+      );
       this.refreshes.set(connection, pending);
     }
     return pending ? abortable(pending, options.signal) : Promise.resolve();
@@ -523,10 +538,7 @@ export class ConnectionCallbacks {
     ]);
     this.lifecycle.incrementInFlight(connection);
     try {
-      while (
-        this.lifecycle.getConnection(name) === connection &&
-        connection.status === "connected"
-      ) {
+      while (this.activeClientConnection(name, connection.client) === connection) {
         this.invalidations.delete(connection);
         const result = await abortable(fetchAllTools(connection.client, { signal }), signal);
         signal.throwIfAborted();
@@ -562,13 +574,8 @@ export class ConnectionCallbacks {
       logger.debug(`MCP: tools/list_changed refresh failed for ${serverName}: ${error.message}`);
       return;
     }
-    const connection = this.lifecycle.getConnection(serverName);
-    if (
-      !connection ||
-      connection.client !== client ||
-      connection.status !== "connected" ||
-      !tools
-    ) {
+    const connection = this.activeClientConnection(serverName, client);
+    if (!connection || !tools) {
       return;
     }
     const snapshot = client.listSnapshots.get(tools);
@@ -586,25 +593,38 @@ export class ConnectionCallbacks {
     tools: ToolCatalogSnapshot,
     source?: "refresh",
   ): void {
-    if (
-      this.lifecycle.getConnection(serverName) !== connection ||
-      connection.status !== "connected"
-    ) {
+    if (this.activeClientConnection(serverName, connection.client) !== connection) {
       return;
     }
     const changed = acceptTools(connection, tools);
-    this.notifyToolsChanged(serverName, changed, source);
+    if (source !== "refresh" || changed) {
+      this.notifyMetadataListChanged(
+        serverName,
+        "tools-list-changed",
+        source ?? (changed ? undefined : "unchanged"),
+      );
+    }
   }
 
-  private notifyToolsChanged(serverName: string, changed: boolean, source?: "refresh"): void {
-    if (source === "refresh") {
-      if (changed) {
-        this.metadataListChangedListener?.(serverName, "tools-list-changed", source);
+  private notifyMetadataListChanged(
+    serverName: string,
+    reason: string,
+    source?: "refresh" | "unchanged",
+  ): void {
+    const listener = this.metadataListChangedListener;
+    if (!listener) {
+      return;
+    }
+    try {
+      if (source === undefined) {
+        listener(serverName, reason);
+      } else {
+        listener(serverName, reason, source);
       }
-    } else if (changed) {
-      this.metadataListChangedListener?.(serverName, "tools-list-changed");
-    } else {
-      this.metadataListChangedListener?.(serverName, "tools-list-changed", "unchanged");
+    } catch (error: unknown) {
+      logger.warn(
+        `MCP: metadata list changed listener failed for ${serverName}: ${errorMessage(error)}`,
+      );
     }
   }
 
@@ -628,42 +648,43 @@ export class ConnectionCallbacks {
     return generation;
   }
 
-  private invalidateSubscriptionCatalogs(
+  private applySubscriptionCatalogs(
+    serverName: string | undefined,
     connection: ServerConnection,
     filter: SubscriptionFilter,
   ): void {
+    const active =
+      serverName !== undefined &&
+      this.isActiveConnection(serverName, connection.client, connection);
     if (filter.toolsListChanged === true) {
       this.invalidateTools(connection);
+      if (serverName !== undefined) {
+        this.requestRefresh(serverName);
+      }
     }
     if (filter.resourcesListChanged === true) {
-      this.invalidateResourcesCatalog(connection, undefined);
+      const gen = this.invalidateResourcesCatalog(connection, undefined);
+      if (active) {
+        this.startCatalogRefresh("resources", serverName, connection, gen).catch(() => undefined);
+      }
     }
     if (filter.promptsListChanged === true) {
-      this.invalidatePrompts(connection);
+      const gen = this.invalidatePrompts(connection);
+      if (active) {
+        this.startCatalogRefresh("prompts", serverName, connection, gen).catch(() => undefined);
+      }
     }
   }
 
-  private catchUpSubscriptionCatalogs(
+  private commitPrompts(
     serverName: string,
     connection: ServerConnection,
-    filter: SubscriptionFilter,
+    prompts: ServerConnection["prompts"],
   ): void {
-    if (filter.toolsListChanged === true) {
-      this.invalidateTools(connection);
-      this.requestRefresh(serverName);
-    }
-    if (filter.resourcesListChanged === true) {
-      const generation = this.invalidateResourcesCatalog(connection, undefined);
-      if (this.isActiveConnection(serverName, connection.client, connection)) {
-        this.startResourceRefresh(serverName, connection, generation).catch(() => undefined);
-      }
-    }
-    if (filter.promptsListChanged === true) {
-      const generation = this.invalidatePrompts(connection);
-      if (this.isActiveConnection(serverName, connection.client, connection)) {
-        this.startPromptRefresh(serverName, connection, generation).catch(() => undefined);
-      }
-    }
+    connection.prompts = prompts;
+    connection.promptDiscoveryFailed = false;
+    connection.promptsInvalidated = false;
+    this.notifyMetadataListChanged(serverName, "prompts-list-changed");
   }
 
   private handlePromptsListChanged(serverName: string, client: Client, error: Error | null): void {
@@ -671,78 +692,55 @@ export class ConnectionCallbacks {
       logger.debug(`MCP: prompts/list_changed refresh failed for ${serverName}: ${error.message}`);
     }
     const catalogs = this.catalogs.get(client);
-    const connection = this.lifecycle.getConnection(serverName);
-    if (!connection || connection.client !== client || connection.status !== "connected") {
+    const connection = this.activeClientConnection(serverName, client);
+    if (!connection) {
       if (catalogs) {
         catalogs.startupPromptsInvalidated = error !== null || catalogs.prompts() === undefined;
       }
       return;
     }
-    if (error) {
-      this.invalidatePrompts(connection);
-      return;
-    }
-    const prompts = catalogs?.prompts();
+    const prompts = error ? undefined : catalogs?.prompts();
     if (!prompts) {
       this.invalidatePrompts(connection);
       return;
     }
     this.promptGenerations.set(connection, (this.promptGenerations.get(connection) ?? 0) + 1);
-    connection.prompts = prompts;
-    connection.promptDiscoveryFailed = false;
-    connection.promptsInvalidated = false;
-    this.metadataListChangedListener?.(serverName, "prompts-list-changed");
+    this.commitPrompts(serverName, connection, prompts);
   }
 
-  private handleResourcesListChanged(
-    serverName: string,
-    client: Client,
-    error: Error | null,
-  ): void {
-    if (error) {
-      logger.debug(
-        `MCP: resources/list_changed refresh failed for ${serverName}: ${error.message}`,
-      );
+  private handleResourcesListChanged(serverName: string, client: Client, err: Error | null): void {
+    if (err) {
+      logger.debug(`MCP: resources/list_changed refresh failed for ${serverName}: ${err.message}`);
     }
     const catalogs = this.catalogs.get(client);
-    const connection = this.lifecycle.getConnection(serverName);
-    if (!connection || connection.client !== client || connection.status !== "connected") {
+    const connection = this.activeClientConnection(serverName, client);
+    if (!connection) {
       if (catalogs) {
         catalogs.startupResourcesInvalidated = true;
-        catalogs.startupResourcesPending = error ? undefined : catalogs.resources();
+        catalogs.startupResourcesPending = err ? undefined : catalogs.resources();
       }
       return;
     }
-    if (error) {
-      this.invalidateResourcesCatalog(connection, undefined);
-      return;
+    const resources = err ? undefined : catalogs?.resources();
+    const gen = this.invalidateResourcesCatalog(connection, resources);
+    if (resources) {
+      this.startCatalogRefresh("resources", serverName, connection, gen).catch(() => undefined);
     }
-    const resources = catalogs?.resources();
-    if (!resources) {
-      this.invalidateResourcesCatalog(connection, undefined);
-      return;
-    }
-    const generation = this.invalidateResourcesCatalog(connection, resources);
-    this.startResourceRefresh(serverName, connection, generation).catch(() => undefined);
   }
 
   private async fetchResourcesForRefresh(
     serverName: string,
     client: Client,
-    signal: AbortSignal | undefined,
+    signal?: AbortSignal,
   ): Promise<ServerConnection["resources"] | undefined> {
     try {
-      const result = await client.listResources(undefined, {
-        ...(signal ? { signal } : {}),
-        cacheMode: "refresh",
-      });
-      return result.resources;
+      return (await client.listResources(undefined, refreshRequestOptions(signal))).resources;
     } catch (error) {
-      if (signal?.aborted === true) {
-        return undefined;
+      if (signal?.aborted !== true) {
+        logger.debug(
+          `MCP: resources/list refresh failed for ${serverName}: ${errorMessage(error)}`,
+        );
       }
-      const message = error instanceof Error ? error.message : String(error);
-      logger.debug(`MCP: resources/list refresh failed for ${serverName}: ${message}`);
       return undefined;
     }
   }
@@ -750,35 +748,40 @@ export class ConnectionCallbacks {
   private async fetchTemplatesForListChanged(
     serverName: string,
     client: Client,
-    signal: AbortSignal | undefined,
-    isMethodNotFound: (error: unknown) => boolean,
+    signal?: AbortSignal,
   ): Promise<ServerConnection["resourceTemplates"] | undefined> {
     try {
-      const result = await client.listResourceTemplates(undefined, {
-        ...(signal ? { signal } : {}),
-        cacheMode: "refresh",
-      });
-      return result.resourceTemplates;
+      return (await client.listResourceTemplates(undefined, refreshRequestOptions(signal)))
+        .resourceTemplates;
     } catch (error) {
       if (signal?.aborted === true) {
         return undefined;
       }
-      if (isMethodNotFound(error)) {
+      if (this.isMethodNotFoundByClient.get(client)?.(error) === true) {
         return [];
       }
-      const message = error instanceof Error ? error.message : String(error);
-      logger.debug(`MCP: resources/templates/list refresh failed for ${serverName}: ${message}`);
+      logger.debug(
+        `MCP: resources/templates/list refresh failed for ${serverName}: ${errorMessage(error)}`,
+      );
       return undefined;
     }
   }
 
+  private isCurrentStaleResources(
+    serverName: string,
+    connection: ServerConnection,
+    generation: number,
+  ): boolean {
+    return (
+      this.isActiveConnection(serverName, connection.client, connection) &&
+      connection.resourceTemplatesStale === true &&
+      (connection.resourceTemplatesGeneration ?? 0) === generation
+    );
+  }
+
   commitRefreshedResourceTemplates(input: CommittedResourceTemplatesInput): void {
     const { serverName, connection, generation, templates } = input;
-    if (
-      !this.isActiveConnection(serverName, connection.client, connection) ||
-      connection.resourceTemplatesStale !== true ||
-      (connection.resourceTemplatesGeneration ?? 0) !== generation
-    ) {
+    if (!this.isCurrentStaleResources(serverName, connection, generation)) {
       return;
     }
     if (connection.pendingResources !== undefined) {
@@ -787,68 +790,56 @@ export class ConnectionCallbacks {
     }
     connection.resourceTemplates = templates;
     connection.resourceTemplatesStale = false;
-    this.metadataListChangedListener?.(serverName, "resources-list-changed");
+    this.notifyMetadataListChanged(serverName, "resources-list-changed");
   }
 
-  private startResourceRefresh(
+  private startCatalogRefresh(
+    kind: "resources" | "prompts",
     serverName: string,
     connection: ServerConnection,
     generation: number,
   ): Promise<void> {
-    const existing = this.resourceRefreshes.get(connection);
+    const refreshes = kind === "resources" ? this.resourceRefreshes : this.promptRefreshes;
+    const existing = refreshes.get(connection);
     if (existing?.generation === generation) {
       return existing.promise;
     }
-    const isMethodNotFound = this.isMethodNotFoundByClient.get(connection.client) ?? (() => false);
-    const promise = this.refreshStagedResources({
-      serverName,
-      client: connection.client,
-      connection,
-      generation,
-      isMethodNotFound,
-    })
+    const method = kind === "resources" ? "resources/templates/list" : "prompts/list";
+    const promise = (
+      kind === "resources"
+        ? this.refreshStagedResources(serverName, connection, generation)
+        : this.refreshPrompts(serverName, connection, generation)
+    )
       .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        logger.debug(`MCP: resources/templates/list refresh failed for ${serverName}: ${message}`);
+        logger.debug(`MCP: ${method} refresh failed for ${serverName}: ${errorMessage(error)}`);
       })
       .finally(() => {
-        if (this.resourceRefreshes.get(connection)?.promise === promise) {
-          this.resourceRefreshes.delete(connection);
+        if (refreshes.get(connection)?.promise === promise) {
+          refreshes.delete(connection);
         }
       });
-    this.resourceRefreshes.set(connection, { generation, promise });
+    refreshes.set(connection, { generation, promise });
     return promise;
   }
 
-  private async refreshStagedResources(input: {
-    readonly serverName: string;
-    readonly client: Client;
-    readonly connection: ServerConnection;
-    readonly generation: number;
-    readonly isMethodNotFound: (error: unknown) => boolean;
-  }): Promise<void> {
-    const { serverName, client, connection, generation, isMethodNotFound } = input;
+  private async refreshStagedResources(
+    serverName: string,
+    connection: ServerConnection,
+    generation: number,
+  ): Promise<void> {
+    const { client } = connection;
     const signal = combineAbortSignals(this.lifecycle.runtimeSignal, connection.backgroundSignal);
     if (connection.pendingResources === undefined) {
       const resources = await this.fetchResourcesForRefresh(serverName, client, signal);
-      if (resources === undefined) {
-        return;
-      }
       if (
-        !this.isActiveConnection(serverName, client, connection) ||
-        connection.resourceTemplatesStale !== true ||
-        (connection.resourceTemplatesGeneration ?? 0) !== generation
+        resources === undefined ||
+        !this.isCurrentStaleResources(serverName, connection, generation)
       ) {
         return;
       }
       connection.pendingResources = resources;
     }
-    const templates = await this.fetchTemplatesForListChanged(
-      serverName,
-      client,
-      signal,
-      isMethodNotFound,
-    );
+    const templates = await this.fetchTemplatesForListChanged(serverName, client, signal);
     if (templates !== undefined) {
       this.commitRefreshedResourceTemplates({ serverName, connection, generation, templates });
     }
@@ -862,39 +853,11 @@ export class ConnectionCallbacks {
 
   async refreshStaleResourceCatalogs(name: string, signal?: AbortSignal): Promise<void> {
     const connection = this.lifecycle.getConnection(name);
-    if (
-      connection?.status !== "connected" ||
-      connection.resourceTemplatesStale !== true ||
-      this.lifecycle.stopped ||
-      this.lifecycle.runtimeSignal?.aborted === true
-    ) {
+    if (!this.canRefresh(connection) || connection.resourceTemplatesStale !== true) {
       return;
     }
-    const generation = connection.resourceTemplatesGeneration ?? 0;
-    await abortable(this.startResourceRefresh(name, connection, generation), signal);
-  }
-
-  private startPromptRefresh(
-    serverName: string,
-    connection: ServerConnection,
-    generation: number,
-  ): Promise<void> {
-    const existing = this.promptRefreshes.get(connection);
-    if (existing?.generation === generation) {
-      return existing.promise;
-    }
-    const promise = this.refreshPrompts(serverName, connection, generation)
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        logger.debug(`MCP: prompts/list refresh failed for ${serverName}: ${message}`);
-      })
-      .finally(() => {
-        if (this.promptRefreshes.get(connection)?.promise === promise) {
-          this.promptRefreshes.delete(connection);
-        }
-      });
-    this.promptRefreshes.set(connection, { generation, promise });
-    return promise;
+    const gen = connection.resourceTemplatesGeneration ?? 0;
+    await abortable(this.startCatalogRefresh("resources", name, connection, gen), signal);
   }
 
   private async refreshPrompts(
@@ -908,57 +871,55 @@ export class ConnectionCallbacks {
       return;
     }
     try {
-      const result = await client.listPrompts(undefined, {
-        ...(ownedSignal ? { signal: ownedSignal } : {}),
-        cacheMode: "refresh",
-      });
+      const result = await client.listPrompts(undefined, refreshRequestOptions(ownedSignal));
       if (
         !this.isActiveConnection(serverName, client, connection) ||
         (this.promptGenerations.get(connection) ?? 0) !== generation
       ) {
         return;
       }
-      connection.prompts = result.prompts;
-      connection.promptDiscoveryFailed = false;
-      connection.promptsInvalidated = false;
-      this.metadataListChangedListener?.(serverName, "prompts-list-changed");
+      this.commitPrompts(serverName, connection, result.prompts);
     } catch (error) {
       if (
-        ownedSignal?.aborted === true ||
-        !this.isActiveConnection(serverName, client, connection)
+        ownedSignal?.aborted !== true &&
+        this.isActiveConnection(serverName, client, connection)
       ) {
-        return;
+        logger.debug(`MCP: prompts/list refresh failed for ${serverName}: ${errorMessage(error)}`);
       }
-      const message = error instanceof Error ? error.message : String(error);
-      logger.debug(`MCP: prompts/list refresh failed for ${serverName}: ${message}`);
     }
   }
 
   async refreshPromptCatalog(name: string, signal?: AbortSignal): Promise<void> {
     const connection = this.lifecycle.getConnection(name);
-    if (
-      connection?.status !== "connected" ||
-      connection.promptsInvalidated !== true ||
-      this.lifecycle.stopped ||
-      this.lifecycle.runtimeSignal?.aborted === true
-    ) {
+    if (!this.canRefresh(connection) || connection.promptsInvalidated !== true) {
       return;
     }
-    const generation = this.promptGenerations.get(connection) ?? 0;
-    await abortable(this.startPromptRefresh(name, connection, generation), signal);
+    const gen = this.promptGenerations.get(connection) ?? 0;
+    await abortable(this.startCatalogRefresh("prompts", name, connection, gen), signal);
   }
 
-  private isActiveConnection(
-    serverName: string,
-    client: Client,
-    connection: ServerConnection,
-  ): boolean {
+  private isActiveConnection(name: string, client: Client, conn: ServerConnection): boolean {
     return (
       this.lifecycle.runtimeSignal?.aborted !== true &&
-      this.lifecycle.getConnection(serverName) === connection &&
-      connection.client === client &&
-      connection.status === "connected"
+      this.activeClientConnection(name, client) === conn
     );
+  }
+
+  private currentUrlElicitationConfig(): ServerElicitationConfig | undefined {
+    return this.lifecycle.runtimeSignal?.aborted !== true &&
+      this.elicitationConfig?.allowUrl === true
+      ? this.elicitationConfig
+      : undefined;
+  }
+
+  private commitUrlBatch(serverName: string, batch: PendingUrlElicitationBatch): void {
+    for (const id of batch.acceptedIds) {
+      if (batch.earlyCompletedIds.has(id)) {
+        this.notifyUrlElicitationComplete(serverName);
+      } else {
+        this.rememberUrlElicitation(serverName, id, batch.token);
+      }
+    }
   }
 
   async handleUrlElicitationRequired(
@@ -966,66 +927,119 @@ export class ConnectionCallbacks {
     error: UrlElicitationRequiredError,
     requestSignal?: AbortSignal,
   ): Promise<"accept" | "decline" | "cancel"> {
-    if (this.urlElicitationCancelled()) {
+    if (!this.currentUrlElicitationConfig()) {
       return "cancel";
     }
+    const token = this.serverElicitationToken(serverName);
+    const configVersion = this.elicitationConfigVersion;
     const { handleUrlElicitation } = await import("./elicitation-handler.ts");
-    // The import yields; recheck cancellation and URL support before prompting.
-    if (
-      this.lifecycle.runtimeSignal?.aborted === true ||
-      this.elicitationConfig?.allowUrl !== true
-    ) {
+    // The import yields; recheck cancellation, generation, and URL support before prompting.
+    const config = this.currentUrlElicitationConfig();
+    if (!config || this.urlElicitationCancelled(serverName, token, configVersion)) {
       return "cancel";
     }
-    const signal = combineAbortSignals(
-      this.lifecycle.runtimeSignal,
-      this.elicitationConfig.signal,
-      requestSignal,
-    );
-    for (const params of error.elicitations) {
-      if (signal?.aborted === true) {
+    const signal = combineAbortSignals(this.lifecycle.runtimeSignal, config.signal, requestSignal);
+    const batch: PendingUrlElicitationBatch = {
+      token,
+      acceptedIds: new Set(),
+      earlyCompletedIds: new Set(),
+      pendingId: undefined,
+    };
+    const batches = this.pendingUrlElicitationBatches.get(serverName) ?? new Set();
+    batches.add(batch);
+    this.pendingUrlElicitationBatches.set(serverName, batches);
+    const onUrlAccepted = (id: string) => {
+      batch.acceptedIds.add(id);
+    };
+    const handlerOptions = { ...config, ...(signal ? { signal } : {}), serverName, onUrlAccepted };
+    try {
+      for (const params of error.elicitations) {
+        if (this.urlElicitationCancelled(serverName, token, configVersion, signal)) {
+          return "cancel";
+        }
+        batch.pendingId = params.elicitationId;
+        const result = await handleUrlElicitation(handlerOptions, params);
+        batch.pendingId = undefined;
+        if (result.action !== "accept") {
+          return result.action;
+        }
+      }
+      if (this.urlElicitationCancelled(serverName, token, configVersion, signal)) {
         return "cancel";
       }
-      const result = await handleUrlElicitation(
-        {
-          ...this.elicitationConfig,
-          ...(signal ? { signal } : {}),
-          serverName,
-          onUrlAccepted: (elicitationId) => this.rememberUrlElicitation(serverName, elicitationId),
-        },
-        params,
-      );
-      if (result.action !== "accept") {
-        return result.action;
+      this.commitUrlBatch(serverName, batch);
+      return "accept";
+    } finally {
+      batches.delete(batch);
+      if (batches.size === 0 && this.pendingUrlElicitationBatches.get(serverName) === batches) {
+        this.pendingUrlElicitationBatches.delete(serverName);
       }
     }
-    return "accept";
   }
 
-  private urlElicitationCancelled(): boolean {
+  private serverElicitationToken(serverName: string): string {
+    return `${this.clearGeneration}:${this.serverElicitationGenerations.get(serverName) ?? 0}`;
+  }
+
+  private isUrlElicitationActive(serverName: string, token: string): boolean {
     return (
-      this.lifecycle.runtimeSignal?.aborted === true || this.elicitationConfig?.allowUrl !== true
+      this.currentUrlElicitationConfig() !== undefined &&
+      this.serverElicitationToken(serverName) === token
     );
   }
 
-  private rememberUrlElicitation(serverName: string, elicitationId: string): void {
-    if (this.lifecycle.runtimeSignal?.aborted === true) {
+  private urlElicitationCancelled(
+    name: string,
+    token: string,
+    configVersion: number,
+    signal?: AbortSignal,
+  ): boolean {
+    return (
+      !this.isUrlElicitationActive(name, token) ||
+      this.elicitationConfigVersion !== configVersion ||
+      signal?.aborted === true
+    );
+  }
+
+  private notifyUrlElicitationComplete(serverName: string): void {
+    const msg = `MCP browser interaction for ${serverName} completed. You can retry the tool now.`;
+    this.elicitationConfig?.ui.notify(msg, "info");
+  }
+
+  private handleUrlElicitationComplete(serverName: string, id: string, token: string): void {
+    if (!this.isUrlElicitationActive(serverName, token)) {
       return;
     }
-    let accepted = this.acceptedUrlElicitations.get(serverName);
-    if (!accepted) {
-      accepted = new Set();
-      this.acceptedUrlElicitations.set(serverName, accepted);
+    const accepted = this.acceptedUrlElicitations.get(serverName);
+    if (accepted?.delete(id) === true) {
+      if (accepted.size === 0) {
+        this.acceptedUrlElicitations.delete(serverName);
+      }
+      this.notifyUrlElicitationComplete(serverName);
+      return;
     }
-    accepted.add(elicitationId);
+    for (const batch of this.pendingUrlElicitationBatches.get(serverName) ?? []) {
+      if (batch.token === token && (batch.acceptedIds.has(id) || batch.pendingId === id)) {
+        batch.earlyCompletedIds.add(id);
+        return;
+      }
+    }
+  }
+
+  private rememberUrlElicitation(serverName: string, id: string, token: string): void {
+    if (!this.isUrlElicitationActive(serverName, token)) {
+      return;
+    }
+    const accepted = this.acceptedUrlElicitations.get(serverName) ?? new Set<string>();
+    this.acceptedUrlElicitations.set(serverName, accepted);
+    accepted.add(id);
   }
 
   private closeServerLog(): void {
     const log = this.serverLog;
     this.serverLog = undefined;
-    log?.close().catch(() => {
-      // Logging is best effort and must never disrupt teardown.
-    });
+    // Logging is best effort and must never disrupt teardown.
+    log?.close().catch(() => undefined);
   }
 
   private getServerLog(): McpServerLog {
@@ -1042,19 +1056,13 @@ export class ConnectionCallbacks {
     client: Client,
     schema: (typeof ConnectionRuntime)["serverStreamResultPatchNotificationSchema"],
   ): void {
-    client.setNotificationHandler(
-      schema.shape.method.value,
-      { params: schema.shape.params },
-      (params) => {
-        this.uiStreamListeners.get(params.streamToken)?.(serverName, params);
-      },
+    client.setNotificationHandler(schema.shape.method.value, { params: schema.shape.params }, (p) =>
+      this.uiStreamListeners.get(p.streamToken)?.(serverName, p),
     );
     client.setNotificationHandler(
       "notifications/message",
       { params: LOGGING_MESSAGE_PARAMS_SCHEMA },
-      (params) => {
-        this.getServerLog().enqueue(serverName, params);
-      },
+      (p) => this.getServerLog().enqueue(serverName, p),
     );
   }
 

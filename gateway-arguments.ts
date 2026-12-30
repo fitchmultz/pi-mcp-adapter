@@ -209,7 +209,8 @@ function validateRequirements(
   action: GatewayArguments["action"],
 ): void {
   for (const field of requirements[action] ?? []) {
-    if (typeof result[field] !== "string" || (field !== "query" && result[field] === "")) {
+    const value = result[field];
+    if (typeof value !== "string" || (field !== "query" && value.trim() === "")) {
       throw new Error(`${action} requires ${field}`);
     }
   }
@@ -261,6 +262,12 @@ function validateGatewayConstraints(
   action: GatewayArguments["action"],
 ): void {
   validateRequirements(result, action);
+  for (const field of ["offset", "limit"]) {
+    const value = result[field];
+    if (typeof value === "number" && !Number.isSafeInteger(value)) {
+      throw new Error(`${action} ${field} must be a safe integer`);
+    }
+  }
   validatePageLimit(result, action);
   validateFormat(result, action);
   validateReadAll(result, action);
