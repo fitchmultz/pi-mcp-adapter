@@ -1,3 +1,5 @@
+import { platform } from "node:os";
+
 export interface ParsedInvocation {
   packageSpec: string;
   binName?: string;
@@ -22,7 +24,8 @@ export function classifyNpxCommand(command: string): "npx" | "npm" | null {
   if (/[\\/]/.test(command) && !isAbsoluteCommandPath(command)) {
     return null;
   }
-  const base = (command.split(/[\\/]/).at(-1) ?? "").toLowerCase();
+  const basename = command.split(/[\\/]/).at(-1) ?? "";
+  const base = platform() === "win32" ? basename.toLowerCase() : basename;
   if (NPX_EXECUTABLES.has(base)) {
     return "npx";
   }

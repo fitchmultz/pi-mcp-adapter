@@ -763,7 +763,7 @@ describe("npx-resolver", () => {
   });
 
   it.runIf(process.platform !== "win32")(
-    "terminates the real npm config process when its last signal waiter cancels",
+    "terminates and untracks the real npm config process when its last signal waiter cancels",
     async () => {
       const home = mkdtempSync(join(tmpdir(), "pi-mcp-npx-home-"));
       const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-npx-agent-"));
@@ -800,11 +800,13 @@ describe("npx-resolver", () => {
       vi.doMock("cross-spawn", () => ({ spawn }));
 
       const { resolveNpxBinary } = await import("../npx-resolver.ts");
+      const existingExitListeners = process.listenerCount("exit");
       const firstController = new AbortController();
       const secondController = new AbortController();
       const first = resolveNpxBinary("npx", ["-y", "pkg-alpha"], firstController.signal);
       const second = resolveNpxBinary("npx", ["-y", "pkg-beta"], secondController.signal);
       await expect.poll(() => spawn.mock.calls.length).toBe(1);
+      expect(process.listenerCount("exit")).toBe(existingExitListeners + 1);
       const child: unknown = spawn.mock.results[0]?.value;
       if (!(child instanceof ChildProcess)) {
         throw new Error("expected spawned npm config child");
@@ -825,6 +827,7 @@ describe("npx-resolver", () => {
       await exited;
       await closed;
       expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+      expect(process.listenerCount("exit")).toBe(existingExitListeners);
     },
   );
 
@@ -885,6 +888,9 @@ describe("npx-resolver", () => {
       const signals: Array<NodeJS.Signals | number | undefined> = [];
       vi.spyOn(proc, "kill").mockImplementation((sig) => {
         signals.push(sig);
+        if (sig === "SIGKILL") {
+          proc.emit("close", null, sig);
+        }
         return true;
       });
       const spawn = vi.fn<() => ChildProcess>(() => proc);
@@ -899,10 +905,11 @@ describe("npx-resolver", () => {
         await expect.poll(() => spawn.mock.calls.length).toBe(1);
 
         controller.abort(new Error("cancel npx"));
-        expect(await settled).toMatchObject({ message: "cancel npx" });
+        await vi.advanceTimersByTimeAsync(0);
         expect(signals).toEqual(["SIGTERM"]);
 
         await vi.advanceTimersByTimeAsync(1_000);
+        expect(await settled).toMatchObject({ message: "cancel npx" });
         expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
       } finally {
         vi.useRealTimers();

@@ -5,12 +5,17 @@ import { getAdapterPath } from "./agent-dir.ts";
 import { StorageLockBusyError, withStorageLock } from "./storage-lock.ts";
 
 const CACHE_VERSION = 2;
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface NpxCacheEntry {
   resolvedBin: string;
   packageDir: string;
   resolvedAt: number;
   packageVersion?: string;
+}
+
+export function isFreshNpxCacheEntry(entry: NpxCacheEntry, now: number): boolean {
+  return entry.resolvedAt <= now && now - entry.resolvedAt < CACHE_TTL_MS;
 }
 
 function readEntries(path: string): Record<string, unknown> {
@@ -52,6 +57,8 @@ function parseEntry(raw: unknown): NpxCacheEntry | undefined {
     !entry ||
     typeof entry.resolvedBin !== "string" ||
     typeof entry.resolvedAt !== "number" ||
+    !Number.isFinite(entry.resolvedAt) ||
+    entry.resolvedAt < 0 ||
     typeof entry.packageDir !== "string"
   ) {
     return undefined;
@@ -73,9 +80,18 @@ export function saveCacheEntry(
 ): "saved" | "busy" | "unavailable" {
   try {
     const cachePath = getAdapterPath("mcp-npx-cache.json");
-    mkdirSync(dirname(cachePath), { recursive: true });
+    mkdirSync(dirname(cachePath), { recursive: true, mode: 0o700 });
     withStorageLock(`${cachePath}.lock.sqlite`, () => {
-      const entries = { ...readEntries(cachePath), [key]: entry };
+      const now = Date.now();
+      const kept = new Map<string, NpxCacheEntry>();
+      for (const [cacheKey, raw] of Object.entries(readEntries(cachePath))) {
+        const cached = parseEntry(raw);
+        if (cached !== undefined && isFreshNpxCacheEntry(cached, now)) {
+          kept.set(cacheKey, cached);
+        }
+      }
+      kept.set(key, entry);
+      const entries = Object.fromEntries(kept);
       const tmpPath = `${cachePath}.${process.pid}.tmp`;
       try {
         writeFileSync(tmpPath, JSON.stringify({ version: CACHE_VERSION, entries }, null, 2), {

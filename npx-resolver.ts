@@ -12,6 +12,7 @@ import {
   readSync,
   closeSync,
 } from "node:fs";
+import type { ChildProcess } from "node:child_process";
 import { dirname, join, extname, resolve, relative, isAbsolute, sep } from "node:path";
 import { spawn } from "cross-spawn";
 import normalizePackageBin from "npm-normalize-package-bin";
@@ -24,12 +25,11 @@ import {
   type ParsedInvocation,
   type ParsedPackageSpec,
 } from "./npx-invocation.ts";
-import { loadCacheEntry, saveCacheEntry } from "./npx-resolution-cache.ts";
+import { isFreshNpxCacheEntry, loadCacheEntry, saveCacheEntry } from "./npx-resolution-cache.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { logger } from "./logger.ts";
 import { terminateChildProcess } from "./utils.ts";
 
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const NPM_CONFIG_TIMEOUT_MS = 10_000;
 const FORCE_CACHE_TIMEOUT_MS = 30_000;
 
@@ -53,6 +53,8 @@ export interface NpxResolution extends Pick<PackageBinary, "binPath" | "nodeArgs
 type Lookup<T> = { status: "resolved"; entry: T } | { status: "delegate" } | { status: "miss" };
 
 type Request = ParsedInvocation & { spec: ParsedPackageSpec };
+
+const npmBinaryInFlight = new Map<string, NpmLookup<PackageBinary>>();
 
 function parseRequest(command: string, args: string[]): Request | null {
   const parsed = parseInvocation(command, args);
@@ -88,14 +90,21 @@ export async function resolveNpxBinary(
   }
   // Read npm's configuration before using this key so project .npmrc changes take effect.
   const cacheKey = JSON.stringify([cwd, cacheDir, command, ...args]);
-  const binary = await findNpmBinary(request, {
-    cacheKey,
-    npxDir: join(cacheDir, "_npx"),
-    npmCommand,
-    cwd,
-    env,
-    signal,
-  });
+  // npm exec can use different registries and credentials even with the same cache directory.
+  const inFlightKey = createHash("sha256")
+    .update(JSON.stringify([cacheKey, npmCommand, env]))
+    .digest("hex");
+  const binary = await shareNpmLookup(npmBinaryInFlight, inFlightKey, signal, (sharedSignal) =>
+    findNpmBinary(request, {
+      cacheKey,
+      npxDir: join(cacheDir, "_npx"),
+      npmCommand,
+      cwd,
+      env,
+      signal: sharedSignal,
+    }),
+  );
+  throwIfAborted(signal);
   // Installation or npm config can race with a local package or shim being added.
   const currentLocal = findLocalBinary(projectBins, request);
   if (currentLocal.status !== "miss") {
@@ -130,7 +139,7 @@ function readPersistedBinary(
   const cached = loadCacheEntry(cacheKey);
   if (
     cached === undefined ||
-    Date.now() - cached.resolvedAt >= CACHE_TTL_MS ||
+    !isFreshNpxCacheEntry(cached, Date.now()) ||
     cached.packageVersion !== request.spec.exactVersion
   ) {
     return null;
@@ -156,7 +165,7 @@ async function findNpmBinary(
     npmCommand: string;
     cwd: string;
     env: NodeJS.ProcessEnv;
-    signal: AbortSignal | undefined;
+    signal: AbortSignal;
   },
 ): Promise<PackageBinary | null> {
   const { cacheKey, npxDir, npmCommand, cwd, env, signal } = options;
@@ -178,7 +187,9 @@ async function findNpmBinary(
         signal,
       },
     );
-    throwIfAborted(signal);
+    if (signal.aborted) {
+      return null;
+    }
     found = findCachedPackageDir(npxDir, spec);
   }
   if (found.status !== "resolved") {
@@ -286,7 +297,15 @@ function resolveNpmExecutable(command: string): string {
     return command;
   }
   const sibling = join(dirname(command), command.replace(/^.*[\\/]/, "").replace(/^npx/i, "npm"));
-  return safeRealpath(sibling) !== null ? sibling : "npm";
+  try {
+    if (statSync(sibling).isFile()) {
+      accessSync(sibling, platform() === "win32" ? constants.R_OK : constants.X_OK);
+      return sibling;
+    }
+  } catch {
+    // A missing or unusable sibling does not override npm on PATH.
+  }
+  return "npm";
 }
 
 function installedBinary(
@@ -524,6 +543,36 @@ function parseNodeShebang(shebang: string): string[] | null {
   return /^\/(?:[\w.-]+\/)*node$/.test(interpreter ?? "") ? words : null;
 }
 
+const activeNpmChildren = new Set<ChildProcess>();
+
+function terminateActiveNpmChildren(): void {
+  for (const child of activeNpmChildren) {
+    terminateChildProcess(child, true);
+    const { pid } = child;
+    if (pid !== undefined) {
+      try {
+        // Exit cannot wait for the normal grace timer to kill a resistant process group.
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // The group already exited.
+      }
+    }
+  }
+}
+
+function trackNpmChild(child: ChildProcess): void {
+  if (activeNpmChildren.size === 0) {
+    process.on("exit", terminateActiveNpmChildren);
+  }
+  activeNpmChildren.add(child);
+  child.once("close", () => {
+    activeNpmChildren.delete(child);
+    if (activeNpmChildren.size === 0) {
+      process.off("exit", terminateActiveNpmChildren);
+    }
+  });
+}
+
 function runNpm(
   command: string,
   args: string[],
@@ -533,25 +582,27 @@ function runNpm(
     timeout,
     capture,
     signal,
-    awaitCloseOnStop = false,
   }: {
     cwd: string;
     env: NodeJS.ProcessEnv;
     timeout: number;
     capture: boolean;
     signal: AbortSignal | undefined;
-    awaitCloseOnStop?: boolean;
   },
 ): Promise<string | null> {
   throwIfAborted(signal);
   return new Promise<string | null>((complete) => {
+    const detached = platform() !== "win32";
     const proc = spawn(command, args, {
       cwd,
       env,
       stdio: capture ? ["ignore", "pipe", "ignore"] : "ignore",
-      detached: platform() !== "win32",
+      detached,
       windowsHide: true,
     });
+    if (detached && proc.pid !== undefined) {
+      trackNpmChild(proc);
+    }
     let stdout = "";
     let stopped = false;
     const finish = (value: string | null) => {
@@ -566,9 +617,6 @@ function runNpm(
       stopped = true;
       terminateChildProcess(proc, true);
       proc.stdout?.destroy();
-      if (!awaitCloseOnStop) {
-        finish(null);
-      }
     };
     const timer = setTimeout(stop, timeout);
     timer.unref();
@@ -587,32 +635,54 @@ function runNpm(
   }).catch(() => null);
 }
 
-interface NpmCacheDirLookup {
+interface NpmLookup<T> {
   readonly controller: AbortController;
   waiters: number;
-  promise: Promise<string | null>;
+  readonly promise: Promise<T | null>;
 }
 
-const npmCacheDirInFlight = new Map<string, NpmCacheDirLookup>();
+const npmCacheDirInFlight = new Map<string, NpmLookup<string>>();
 
-async function waitForNpmCacheDirLookup(
-  lookup: NpmCacheDirLookup,
+async function waitForNpmLookup<T>(
+  lookup: NpmLookup<T>,
   signal: AbortSignal | undefined,
-): Promise<string | null> {
+): Promise<T | null> {
   lookup.waiters++;
   try {
     return await abortable(lookup.promise, signal);
-  } catch (error) {
-    if (lookup.waiters === 1 && signal?.aborted === true) {
-      lookup.controller.abort(signal.reason);
-      await lookup.promise.catch(() => undefined);
-    }
-    throw error;
   } finally {
     lookup.waiters--;
     if (lookup.waiters === 0 && signal?.aborted === true) {
       lookup.controller.abort(signal.reason);
+      await lookup.promise.catch(() => undefined);
     }
+  }
+}
+
+async function shareNpmLookup<T>(
+  inFlight: Map<string, NpmLookup<T>>,
+  key: string,
+  signal: AbortSignal | undefined,
+  start: (signal: AbortSignal) => Promise<T | null>,
+): Promise<T | null> {
+  for (;;) {
+    throwIfAborted(signal);
+    const pending = inFlight.get(key);
+    if (pending === undefined) {
+      const controller = new AbortController();
+      const lookup: NpmLookup<T> = {
+        controller,
+        waiters: 0,
+        promise: start(controller.signal).finally(() => inFlight.delete(key)),
+      };
+      inFlight.set(key, lookup);
+      return waitForNpmLookup(lookup, signal);
+    }
+    if (!pending.controller.signal.aborted) {
+      return waitForNpmLookup(pending, signal);
+    }
+    // Let the canceled child close before retrying the same lookup.
+    await abortable(pending.promise, signal);
   }
 }
 
@@ -631,44 +701,18 @@ async function getNpmCacheDir(
   const key = createHash("sha256")
     .update(JSON.stringify([npmCommand, cwd, env]))
     .digest("hex");
-  for (;;) {
-    const pending = npmCacheDirInFlight.get(key);
-    if (pending !== undefined) {
-      if (pending.controller.signal.aborted) {
-        // Finish the canceled lookup's cleanup before starting a fresh one.
-        await abortable(pending.promise, signal);
-        throwIfAborted(signal);
-        continue;
-      }
-      return waitForNpmCacheDirLookup(pending, signal);
-    }
-    const controller = new AbortController();
-    const lookup: NpmCacheDirLookup = {
-      controller,
-      waiters: 0,
-      promise: Promise.resolve(null),
-    };
-    lookup.promise = runNpm(npmCommand, ["config", "get", "cache"], {
+  return shareNpmLookup(npmCacheDirInFlight, key, signal, async (sharedSignal) => {
+    const value = await runNpm(npmCommand, ["config", "get", "cache"], {
       cwd,
       env,
       timeout: NPM_CONFIG_TIMEOUT_MS,
       capture: true,
-      signal: controller.signal,
-      awaitCloseOnStop: true,
-    })
-      .then((value) =>
-        value !== null && value !== "" && !/[\r\n\0]/.test(value)
-          ? normalizeCachePath(cwd, value)
-          : null,
-      )
-      .finally(() => {
-        if (npmCacheDirInFlight.get(key) === lookup) {
-          npmCacheDirInFlight.delete(key);
-        }
-      });
-    npmCacheDirInFlight.set(key, lookup);
-    return waitForNpmCacheDirLookup(lookup, signal);
-  }
+      signal: sharedSignal,
+    });
+    return value !== null && value !== "" && !/[\r\n\0]/.test(value)
+      ? normalizeCachePath(cwd, value)
+      : null;
+  });
 }
 
 function normalizeCachePath(cwd: string, value: string): string {

@@ -9,6 +9,7 @@ import {
 /** MCP JSONL transport for an explicitly configured Unix-domain socket. */
 export class UnixSocketClientTransport implements Transport {
   private socket: Socket | undefined;
+  private closePromise: Promise<void> | undefined;
   private readonly readBuffer = new ReadBuffer();
 
   onclose?: () => void;
@@ -22,6 +23,9 @@ export class UnixSocketClientTransport implements Transport {
   }
 
   async start(): Promise<void> {
+    if (this.closePromise) {
+      throw new Error("UnixSocketClientTransport is closing");
+    }
     if (this.socket) {
       throw new Error("UnixSocketClientTransport already started");
     }
@@ -32,23 +36,29 @@ export class UnixSocketClientTransport implements Transport {
       let settled = false;
 
       socket.once("connect", () => {
-        if (!settled) {
+        if (!settled && this.isReceiving(socket)) {
           settled = true;
           resolve();
         }
       });
-      socket.on("data", (chunk) => this.handleData(chunk));
+      socket.on("data", (chunk) => this.handleData(socket, chunk));
+      socket.once("end", () => this.handleData(socket, "\n", true));
       socket.on("error", (error) => {
+        if (!this.isReceiving(socket)) {
+          return;
+        }
         if (!settled) {
           settled = true;
           reject(error);
         }
         this.onerror?.(error);
       });
-      socket.on("close", () => {
-        if (this.socket === socket) {
-          this.socket = undefined;
+      socket.once("close", () => {
+        if (this.socket !== socket) {
+          return;
         }
+        this.socket = undefined;
+        this.closePromise = undefined;
         this.readBuffer.clear();
         if (!settled) {
           settled = true;
@@ -59,54 +69,78 @@ export class UnixSocketClientTransport implements Transport {
     });
   }
 
-  private handleData(chunk: Buffer): void {
-    try {
-      this.readBuffer.append(chunk);
-      while (true) {
-        const message = this.readBuffer.readMessage();
-        if (message === null) {
-          break;
+  private isReceiving(socket: Socket): boolean {
+    return this.socket === socket && this.closePromise === undefined;
+  }
+
+  private handleData(socket: Socket, chunk: Buffer | string, final = false): void {
+    let nextChunk: Buffer | string | undefined = chunk;
+    while (this.isReceiving(socket)) {
+      let message: JSONRPCMessage | null;
+      try {
+        if (nextChunk !== undefined) {
+          this.readBuffer.append(nextChunk);
+          nextChunk = undefined;
         }
-        this.onmessage?.(message);
+        message = this.readBuffer.readMessage();
+      } catch (error) {
+        // EOF can leave an unfinished frame; do not turn that into a transport error.
+        if (!final) {
+          this.onerror?.(error instanceof Error ? error : new Error(String(error)));
+          this.close().catch(() => {
+            socket.destroy();
+          });
+        }
+        return;
       }
-    } catch (error) {
-      const cause = error instanceof Error ? error : new Error(String(error));
-      this.onerror?.(cause);
-      this.close().catch((closeError: unknown) => {
-        this.onerror?.(closeError instanceof Error ? closeError : new Error(String(closeError)));
-      });
+      if (message === null) {
+        return;
+      }
+      try {
+        this.onmessage?.(message);
+      } catch (error) {
+        if (this.isReceiving(socket)) {
+          this.onerror?.(error instanceof Error ? error : new Error(String(error)));
+        }
+      }
     }
   }
 
-  async close(): Promise<void> {
-    const socket = this.socket;
-    this.socket = undefined;
-    this.readBuffer.clear();
-    if (!socket || socket.destroyed) {
-      return;
+  close(): Promise<void> {
+    if (this.closePromise) {
+      return this.closePromise;
     }
-    if (socket.connecting) {
-      await new Promise<void>((resolve) => {
-        socket.once("close", () => resolve());
-        socket.destroy();
-      });
-      return;
+    const socket = this.socket;
+    if (!socket) {
+      return Promise.resolve();
     }
 
-    await new Promise<void>((resolve) => {
-      const timeout = setTimeout(() => socket.destroy(), 2_000);
-      timeout.unref();
+    const closing = new Promise<void>((resolve) => {
+      const timeout =
+        socket.connecting || socket.destroyed
+          ? undefined
+          : setTimeout(() => socket.destroy(), 2_000).unref();
       socket.once("close", () => {
         clearTimeout(timeout);
         resolve();
       });
-      socket.end();
+    }).finally(() => {
+      if (this.closePromise === closing) {
+        this.closePromise = undefined;
+      }
     });
+    this.closePromise = closing;
+    if (socket.connecting) {
+      socket.destroy();
+    } else if (!socket.destroyed) {
+      socket.end();
+    }
+    return closing;
   }
 
   async send(message: JSONRPCMessage): Promise<void> {
     const socket = this.socket;
-    if (!socket || socket.destroyed) {
+    if (!socket || socket.destroyed || this.closePromise) {
       throw new Error("Unix socket is not connected");
     }
 
