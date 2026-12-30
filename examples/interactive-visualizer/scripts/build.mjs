@@ -34,11 +34,12 @@ async function bundleUi() {
   if (!bundle) {
     throw new Error("The interactive visualizer UI bundle was not produced");
   }
+  const escapedCss = escapeInlineCss(css);
   const js = escapeInlineJs(bundle.text);
-  // Use function replacers to avoid $& $` $' special replacement patterns in the content
-  const html = template
-    .replace("/*__INLINE_CSS__*/", () => escapeInlineCss(css))
-    .replace("/*__INLINE_JS__*/", () => js);
+  // Replace both placeholders in a single pass so CSS containing the JS placeholder cannot expand it.
+  const html = template.replace(/\/\*__INLINE_(CSS|JS)__\*\//g, (match) =>
+    match === "/*__INLINE_CSS__*/" ? escapedCss : js,
+  );
 
   await writeFile(path.join(distDir, "app.html"), html, "utf-8");
 }

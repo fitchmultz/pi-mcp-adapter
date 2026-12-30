@@ -1,7 +1,10 @@
 import { App, PostMessageTransport } from "@modelcontextprotocol/ext-apps";
 import Chart, { type ChartType } from "chart.js/auto";
 import {
+  getUiStreamHostContext,
+  UI_STREAM_HOST_CONTEXT_KEY,
   UI_STREAM_RESULT_PATCH_METHOD,
+  UI_STREAM_STRUCTURED_CONTENT_KEY,
   uiStreamResultPatchNotificationSchema,
 } from "../../../../ui-stream-types.ts";
 import { extractContent, parseChartInput, type ChartSpec } from "./chart-content.ts";
@@ -47,6 +50,10 @@ let sendStatus = "";
 let cancelStatus: string | undefined;
 let statusSource: "send" | "cancel" | undefined;
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
+let settledError = false;
+let resultSettled = false;
+let activeStreamId: string | undefined;
+const settledStreamIds = new Set<string>();
 const failedMessages: FailedMessage[] = [];
 
 function getAppRoot(): HTMLElement {
@@ -68,6 +75,14 @@ function nonEmptyText(value: string | undefined, fallback: string): string {
 function destroyChart(): void {
   chartInstance?.destroy();
   chartInstance = null;
+}
+
+function cleanup(): void {
+  if (statusTimer !== undefined) {
+    clearTimeout(statusTimer);
+    statusTimer = undefined;
+  }
+  destroyChart();
 }
 
 function renderStatus(): void {
@@ -162,12 +177,141 @@ function renderChart(spec: ChartSpec): void {
   });
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const XLINK_NS = "http://www.w3.org/1999/xlink";
+const XML_NS = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NS = "http://www.w3.org/2000/xmlns/";
+const FORBIDDEN_SVG_ELEMENTS = new Set([
+  "script",
+  "foreignobject",
+  "iframe",
+  "object",
+  "embed",
+  "style",
+  "set",
+  "meta",
+  "link",
+  "base",
+  "img",
+  "audio",
+  "video",
+  "form",
+  "input",
+  "textarea",
+  "button",
+]);
+
+function isForbiddenSvgElement(element: Element): boolean {
+  const name = element.localName.toLowerCase();
+  return FORBIDDEN_SVG_ELEMENTS.has(name) || name.startsWith("animate");
+}
+
+function hasDisallowedUrlReference(value: string): boolean {
+  const openings = value.match(/url\s*\(/giu);
+  if (openings === null) {
+    return false;
+  }
+  const matches = [...value.matchAll(/url\s*\(([^)]*)\)/giu)];
+  if (matches.length !== openings.length) {
+    return true;
+  }
+  return matches.some((match) => {
+    const raw = (match[1] ?? "").trim();
+    const unquoted =
+      (raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))
+        ? raw.slice(1, -1).trim()
+        : raw;
+    return !unquoted.startsWith("#");
+  });
+}
+
+function isAllowedSvgNamespace(namespaceUri: string | null, allowNullNamespace: boolean): boolean {
+  return namespaceUri === SVG_NS || (allowNullNamespace && namespaceUri === null);
+}
+
+function isBlockedSvgAttributeName(attr: Attr): boolean {
+  const name = attr.name.toLowerCase();
+  const localName = attr.localName.toLowerCase();
+  return (
+    attr.namespaceURI === XMLNS_NS ||
+    name === "xmlns" ||
+    name.startsWith("xmlns:") ||
+    name.startsWith("on") ||
+    localName.startsWith("on") ||
+    name === "style" ||
+    localName === "style"
+  );
+}
+
+function isSafeSvgAttribute(attr: Attr): boolean {
+  if (isBlockedSvgAttributeName(attr)) {
+    return false;
+  }
+  const name = attr.name.toLowerCase();
+  const localName = attr.localName.toLowerCase();
+  if (
+    (name === "href" || name === "xlink:href" || localName === "href") &&
+    !attr.value.trim().startsWith("#")
+  ) {
+    return false;
+  }
+  return !hasDisallowedUrlReference(attr.value);
+}
+
+function copySafeSvgAttributes(source: Element, target: Element): void {
+  for (const attr of Array.from(source.attributes)) {
+    if (!isSafeSvgAttribute(attr)) {
+      continue;
+    }
+    if (attr.namespaceURI === null) {
+      target.setAttribute(attr.name, attr.value);
+    } else if (attr.namespaceURI === XLINK_NS || attr.namespaceURI === XML_NS) {
+      target.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+    }
+  }
+}
+
+function buildSanitizedSvgElement(source: Element, allowNullNamespace: boolean): Element {
+  const target = document.createElementNS(SVG_NS, source.localName);
+  copySafeSvgAttributes(source, target);
+  for (const child of Array.from(source.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      target.appendChild(document.createTextNode(child.nodeValue ?? ""));
+      continue;
+    }
+    if (child.nodeType !== Node.ELEMENT_NODE) {
+      continue;
+    }
+    const childElement = child instanceof Element ? child : null;
+    if (
+      childElement === null ||
+      !isAllowedSvgNamespace(childElement.namespaceURI, allowNullNamespace) ||
+      isForbiddenSvgElement(childElement)
+    ) {
+      continue;
+    }
+    target.appendChild(buildSanitizedSvgElement(childElement, allowNullNamespace));
+  }
+  return target;
+}
+
 function renderSvg(svg: string): void {
+  const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
+  const rootElement = doc.documentElement;
+  const allowNullNamespace = rootElement.namespaceURI === null;
+  if (
+    rootElement.localName !== "svg" ||
+    !isAllowedSvgNamespace(rootElement.namespaceURI, allowNullNamespace) ||
+    doc.getElementsByTagNameNS("*", "parsererror").length > 0
+  ) {
+    throw new Error("Invalid SVG visualization");
+  }
+  const sanitizedSvg = buildSanitizedSvgElement(rootElement, allowNullNamespace);
   destroyChart();
   content.replaceChildren();
   const container = document.createElement("div");
   container.className = "svg-container";
-  container.innerHTML = svg;
+  container.appendChild(sanitizedSvg);
   content.appendChild(container);
 }
 
@@ -212,11 +356,13 @@ function removeFailedMessage(failed: FailedMessage): void {
   retryList.hidden = failedMessages.length === 0;
 }
 
-function handleSendFailure(
-  reason: string,
-  text: string,
-  options: { restoreDraft?: string; failed?: FailedMessage },
-): void {
+interface SendUserMessageOptions {
+  restoreDraft?: string;
+  failed?: FailedMessage;
+  retryOnFailure?: boolean;
+}
+
+function handleSendFailure(reason: string, text: string, options: SendUserMessageOptions): void {
   setSendStatus(`Failed: ${reason}`);
   if (options.failed !== undefined) {
     return;
@@ -227,13 +373,14 @@ function handleSendFailure(
     } else {
       addFailedMessage(text);
     }
+    return;
+  }
+  if (options.retryOnFailure === true) {
+    addFailedMessage(text);
   }
 }
 
-function sendUserMessage(
-  text: string,
-  options: { restoreDraft?: string; failed?: FailedMessage } = {},
-): void {
+function sendUserMessage(text: string, options: SendUserMessageOptions = {}): void {
   if (submissionPending) {
     return;
   }
@@ -268,7 +415,7 @@ function activateChoice(target: Element | null): void {
   }
   const labelText = target.querySelector("text")?.textContent ?? target.textContent;
   const label = nonEmptyText(labelText.trim(), choice);
-  sendUserMessage(`Chose: ${label}`);
+  sendUserMessage(`Chose: ${label}`, { retryOnFailure: true });
 }
 
 content.addEventListener("click", (event) => {
@@ -344,16 +491,90 @@ function resultErrorText(blocks: readonly unknown[] | undefined): string {
   return text.length === 0 ? "Tool call failed" : text;
 }
 
+function markStreamSettled(streamId: string | undefined): void {
+  if (streamId === undefined) {
+    return;
+  }
+  settledStreamIds.add(streamId);
+  if (settledStreamIds.size > 64) {
+    const oldest = settledStreamIds.values().next().value;
+    if (oldest !== undefined) {
+      settledStreamIds.delete(oldest);
+    }
+  }
+}
+
+function beginStream(streamId: string): void {
+  if (streamId === activeStreamId || settledStreamIds.has(streamId)) {
+    return;
+  }
+  activeStreamId = streamId;
+  resultSettled = false;
+  settledError = false;
+}
+
+function syncStreamContext(hostContext: Record<string, unknown> | undefined): void {
+  const streamContext = getUiStreamHostContext(hostContext);
+  if (streamContext !== undefined) {
+    beginStream(streamContext.streamId);
+    return;
+  }
+  if (hostContext !== undefined && hostContext[UI_STREAM_HOST_CONTEXT_KEY] === null) {
+    activeStreamId = undefined;
+  }
+}
+
+function streamEnvelopeId(structuredContent: unknown): string | undefined {
+  if (
+    typeof structuredContent !== "object" ||
+    structuredContent === null ||
+    Array.isArray(structuredContent) ||
+    !(UI_STREAM_STRUCTURED_CONTENT_KEY in structuredContent)
+  ) {
+    return undefined;
+  }
+  const envelope: unknown = structuredContent[UI_STREAM_STRUCTURED_CONTENT_KEY];
+  if (typeof envelope !== "object" || envelope === null || Array.isArray(envelope)) {
+    return undefined;
+  }
+  if (
+    "streamId" in envelope &&
+    typeof envelope.streamId === "string" &&
+    envelope.streamId.length > 0
+  ) {
+    return envelope.streamId;
+  }
+  return undefined;
+}
+
+app.addEventListener("hostcontextchanged", (context) => {
+  syncStreamContext(context);
+});
+
 app.setNotificationHandler(
   UI_STREAM_RESULT_PATCH_METHOD,
   { params: uiStreamResultPatchNotificationSchema.shape.params },
   (params) => {
+    const patchStreamId = streamEnvelopeId(params.structuredContent);
+    if (patchStreamId !== undefined) {
+      if (settledStreamIds.has(patchStreamId)) {
+        return;
+      }
+      beginStream(patchStreamId);
+    }
+    if (settledError || resultSettled) {
+      return;
+    }
     renderContent(extractContent(params));
   },
 );
 
 app.addEventListener("toolresult", (result) => {
-  if (result.isError === true) {
+  markStreamSettled(activeStreamId);
+  markStreamSettled(streamEnvelopeId(result.structuredContent));
+  resultSettled = true;
+  settledError = result.isError === true;
+  if (settledError) {
     renderError(resultErrorText(result.content));
     return;
   }
@@ -361,12 +582,17 @@ app.addEventListener("toolresult", (result) => {
 });
 
 app.addEventListener("toolcancelled", ({ reason }) => {
+  if (resultSettled && !settledError) {
+    resultSettled = false;
+  }
   setCancelStatus(
     reason === undefined || reason.length === 0 ? "Cancelled" : `Cancelled: ${reason}`,
   );
 });
 
 app.addEventListener("toolinput", ({ arguments: args }) => {
+  settledError = false;
+  resultSettled = false;
   if (!args) {
     return;
   }
@@ -381,6 +607,22 @@ app.addEventListener("toolinput", ({ arguments: args }) => {
   }
 });
 
-app.connect(new PostMessageTransport(window.parent, window.parent)).catch((err: unknown) => {
-  renderError(`Connection failed: ${errorMessage(err)}`);
+app.onteardown = async () => {
+  cleanup();
+  return {};
+};
+
+window.addEventListener("pagehide", (event) => {
+  if (!event.persisted) {
+    cleanup();
+  }
 });
+
+app
+  .connect(new PostMessageTransport(window.parent, window.parent))
+  .then(() => {
+    syncStreamContext(app.getHostContext());
+  })
+  .catch((err: unknown) => {
+    renderError(`Connection failed: ${errorMessage(err)}`);
+  });

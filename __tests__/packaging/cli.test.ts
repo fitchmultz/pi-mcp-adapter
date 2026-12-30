@@ -26,6 +26,24 @@ async function loadMain(): Promise<CliMain> {
   return (await import("../../cli.js")).main;
 }
 
+const tempDirs: string[] = [];
+
+function makeTemp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function cleanupTempDirs(): void {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+afterEach(() => {
+  cleanupTempDirs();
+});
+
 function writeJson(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, "utf-8");
@@ -54,11 +72,12 @@ describe("cli init helper", () => {
       process.env.PI_CODING_AGENT_DIR = originalAgentDir;
     }
     process.chdir(originalCwd);
+    cleanupTempDirs();
   });
 
   it("adds detected host imports to the Pi config", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-project-"));
+    const home = makeTemp("pi-mcp-cli-home-");
+    const project = makeTemp("pi-mcp-cli-project-");
     process.env.HOME = home;
     process.chdir(project);
 
@@ -90,8 +109,8 @@ describe("cli init helper", () => {
   });
 
   it("detects TOML-only Codex config during dry-run", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-codex-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-codex-project-"));
+    const home = makeTemp("pi-mcp-cli-codex-home-");
+    const project = makeTemp("pi-mcp-cli-codex-project-");
     process.env.HOME = home;
     process.chdir(project);
 
@@ -120,8 +139,8 @@ describe("cli init helper", () => {
   });
 
   it("re-reads the config at commit rather than overwriting changes made during discovery", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-fresh-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-fresh-project-"));
+    const home = makeTemp("pi-mcp-cli-fresh-home-");
+    const project = makeTemp("pi-mcp-cli-fresh-project-");
     process.env.HOME = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
@@ -155,47 +174,42 @@ describe("cli init helper", () => {
   it.each([true, false])(
     "reports discovery enabled only if this commit enables it (concurrently on: %s)",
     async (concurrentlyOn) => {
-      const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-discovery-race-"));
-      try {
-        process.env.HOME = home;
-        process.chdir(home);
-        writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
-        const configPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
-        writeJson(configPath, { settings: { hostConfigDiscovery: concurrentlyOn ? "off" : "on" } });
-        const main = await loadMain();
-        const logs: string[] = [];
-        const status = await main(
-          ["init", "--discover-host-configs"],
-          (line) => {
-            logs.push(line);
-            if (line.includes("Detected host configs to import")) {
-              writeJson(configPath, {
-                settings: { hostConfigDiscovery: concurrentlyOn ? "on" : "off" },
-              });
-            }
-          },
-          (line) => {
-            throw new Error(line);
-          },
-        );
+      const home = makeTemp("pi-mcp-cli-discovery-race-");
+      process.env.HOME = home;
+      process.chdir(home);
+      writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
+      const configPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
+      writeJson(configPath, { settings: { hostConfigDiscovery: concurrentlyOn ? "off" : "on" } });
+      const main = await loadMain();
+      const logs: string[] = [];
+      const status = await main(
+        ["init", "--discover-host-configs"],
+        (line) => {
+          logs.push(line);
+          if (line.includes("Detected host configs to import")) {
+            writeJson(configPath, {
+              settings: { hostConfigDiscovery: concurrentlyOn ? "on" : "off" },
+            });
+          }
+        },
+        (line) => {
+          throw new Error(line);
+        },
+      );
 
-        expect(status).toBe(0);
-        const raw: unknown = JSON.parse(readFileSync(configPath, "utf-8"));
-        expect(raw).toEqual({ imports: ["cursor"], settings: { hostConfigDiscovery: "on" } });
-        expect(logs).toContain(`Updated ${configPath}`);
-        expect(logs.some((line) => line.startsWith("Host config discovery is explicit"))).toBe(
-          !concurrentlyOn,
-        );
-      } finally {
-        process.chdir(originalCwd);
-        rmSync(home, { recursive: true, force: true });
-      }
+      expect(status).toBe(0);
+      const raw: unknown = JSON.parse(readFileSync(configPath, "utf-8"));
+      expect(raw).toEqual({ imports: ["cursor"], settings: { hostConfigDiscovery: "on" } });
+      expect(logs).toContain(`Updated ${configPath}`);
+      expect(logs.some((line) => line.startsWith("Host config discovery is explicit"))).toBe(
+        !concurrentlyOn,
+      );
     },
   );
 
   it("loads existing Pi config as JSONC and lists .agents standard paths", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-jsonc-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-jsonc-project-"));
+    const home = makeTemp("pi-mcp-cli-jsonc-home-");
+    const project = makeTemp("pi-mcp-cli-jsonc-project-");
     process.env.HOME = home;
     process.chdir(project);
 
@@ -232,8 +246,8 @@ describe("cli init helper", () => {
   });
 
   it("explicitly enables host fallback discovery without changing external files", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-discovery-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-discovery-project-"));
+    const home = makeTemp("pi-mcp-cli-discovery-home-");
+    const project = makeTemp("pi-mcp-cli-discovery-project-");
     process.env.HOME = home;
     process.chdir(project);
 
@@ -354,8 +368,8 @@ describe("cli init helper", () => {
   ])(
     "keeps the existing Pi config $preserved when it adds imports and discovery",
     async ({ document, expected }) => {
-      const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-order-home-"));
-      const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-order-project-"));
+      const home = makeTemp("pi-mcp-cli-order-home-");
+      const project = makeTemp("pi-mcp-cli-order-project-");
       process.env.HOME = home;
       process.chdir(project);
       writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
@@ -425,8 +439,8 @@ describe("cli init helper", () => {
   ])(
     "rejects $input before writing the Pi config",
     async ({ document, argv, message, cannotRead }) => {
-      const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-malformed-home-"));
-      const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-malformed-project-"));
+      const home = makeTemp("pi-mcp-cli-malformed-home-");
+      const project = makeTemp("pi-mcp-cli-malformed-project-");
       process.env.HOME = home;
       process.chdir(project);
       writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
@@ -455,8 +469,8 @@ describe("cli init helper", () => {
   );
 
   it("refuses to replace a non-array imports value when adding host imports", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-imports-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-imports-project-"));
+    const home = makeTemp("pi-mcp-cli-imports-home-");
+    const project = makeTemp("pi-mcp-cli-imports-project-");
     process.env.HOME = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
@@ -483,8 +497,8 @@ describe("cli init helper", () => {
   it.each(["--dryrun", "junk"])(
     "rejects unknown init argument %s before writing config",
     async (argument) => {
-      const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-typo-home-"));
-      const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-typo-project-"));
+      const home = makeTemp("pi-mcp-cli-typo-home-");
+      const project = makeTemp("pi-mcp-cli-typo-project-");
       process.env.HOME = home;
       process.chdir(project);
       writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
@@ -507,8 +521,8 @@ describe("cli init helper", () => {
   );
 
   it("retains supported and unsupported existing imports entries when appending", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-imports-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-imports-project-"));
+    const home = makeTemp("pi-mcp-cli-imports-home-");
+    const project = makeTemp("pi-mcp-cli-imports-project-");
     process.env.HOME = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
@@ -532,8 +546,8 @@ describe("cli init helper", () => {
   });
 
   it("preserves JSONC comments and trailing commas when updating existing Pi config", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-jsonc-edit-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-jsonc-edit-project-"));
+    const home = makeTemp("pi-mcp-cli-jsonc-edit-home-");
+    const project = makeTemp("pi-mcp-cli-jsonc-edit-project-");
     process.env.HOME = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
@@ -578,8 +592,8 @@ describe("cli init helper", () => {
   });
 
   it("leaves an already current JSONC Pi config byte-for-byte untouched", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-noop-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-noop-project-"));
+    const home = makeTemp("pi-mcp-cli-noop-home-");
+    const project = makeTemp("pi-mcp-cli-noop-project-");
     process.env.HOME = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
@@ -609,9 +623,9 @@ describe("cli init helper", () => {
   });
 
   it("updates a symlinked Pi config target without replacing the symlink", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-symlink-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-symlink-project-"));
-    const targetDir = mkdtempSync(join(tmpdir(), "pi-mcp-cli-symlink-target-"));
+    const home = makeTemp("pi-mcp-cli-symlink-home-");
+    const project = makeTemp("pi-mcp-cli-symlink-project-");
+    const targetDir = makeTemp("pi-mcp-cli-symlink-target-");
     process.env.HOME = home;
     process.chdir(project);
     writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
@@ -644,9 +658,9 @@ describe("cli init helper", () => {
   });
 
   it("writes detected host imports to PI_CODING_AGENT_DIR when set", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-home-"));
-    const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-cli-agent-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-cli-project-"));
+    const home = makeTemp("pi-mcp-cli-home-");
+    const agentDir = makeTemp("pi-mcp-cli-agent-");
+    const project = makeTemp("pi-mcp-cli-project-");
     process.env.HOME = home;
     process.env.PI_CODING_AGENT_DIR = agentDir;
     process.chdir(project);
@@ -682,91 +696,77 @@ describe("cli init helper", () => {
   it.each([undefined, "~/custom-agent"])(
     "uses live paths after import with PI_CODING_AGENT_DIR=%s",
     async (configuredAgentDir) => {
-      const root = mkdtempSync(join(tmpdir(), "pi-mcp-cli-live-paths-"));
-      try {
-        const oldHome = join(root, "old-home");
-        const oldAgentDir = join(oldHome, "old-agent");
-        process.env.HOME = oldHome;
-        process.env.PI_CODING_AGENT_DIR = oldAgentDir;
-        const main = await loadMain();
+      const root = makeTemp("pi-mcp-cli-live-paths-");
+      const oldHome = join(root, "old-home");
+      const oldAgentDir = join(oldHome, "old-agent");
+      process.env.HOME = oldHome;
+      process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+      const main = await loadMain();
 
-        const home = join(root, "new-home");
-        process.env.HOME = home;
-        if (configuredAgentDir === undefined) {
-          delete process.env.PI_CODING_AGENT_DIR;
-        } else {
-          process.env.PI_CODING_AGENT_DIR = configuredAgentDir;
-        }
-        const agentDir = join(
-          home,
-          configuredAgentDir === undefined ? ".pi/agent" : "custom-agent",
-        );
-        const piConfigPath = join(agentDir, "fitch-mcp-adapter", "mcp.json");
-        writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
-        process.chdir(home);
-        const logs: string[] = [];
-        const status = await main(
-          ["init"],
-          (line) => logs.push(line),
-          (line) => {
-            throw new Error(line);
-          },
-        );
-
-        expect(status).toBe(0);
-        const raw: unknown = JSON.parse(readFileSync(piConfigPath, "utf-8"));
-        expect(raw).toEqual({ mcpServers: {}, imports: ["cursor"] });
-        expect(existsSync(oldAgentDir)).toBe(false);
-        expect(logs.join("\n")).toContain(
-          `User-global native Pi MCP: ${join(agentDir, "mcp.json")}`,
-        );
-        expect(logs.join("\n")).toContain(
-          `User-global standard MCP: ${join(home, ".config", "mcp", "mcp.json")}`,
-        );
-        expect(logs.join("\n")).toContain(
-          `User-global .agents MCP: ${join(home, ".agents", "mcp.json")}`,
-        );
-        expect(logs.join("\n")).toContain(
-          `User-global .agents nested MCP: ${join(home, ".agents", "mcp", "mcp.json")}`,
-        );
-        expect(logs.join("\n")).toContain(`Pi global override: ${piConfigPath}`);
-        expect(logs).toContain(`Updated ${piConfigPath}`);
-      } finally {
-        process.chdir(originalCwd);
-        rmSync(root, { recursive: true, force: true });
+      const home = join(root, "new-home");
+      process.env.HOME = home;
+      if (configuredAgentDir === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR;
+      } else {
+        process.env.PI_CODING_AGENT_DIR = configuredAgentDir;
       }
+      const agentDir = join(home, configuredAgentDir === undefined ? ".pi/agent" : "custom-agent");
+      const piConfigPath = join(agentDir, "fitch-mcp-adapter", "mcp.json");
+      writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: {} });
+      process.chdir(home);
+      const logs: string[] = [];
+      const status = await main(
+        ["init"],
+        (line) => logs.push(line),
+        (line) => {
+          throw new Error(line);
+        },
+      );
+
+      expect(status).toBe(0);
+      const raw: unknown = JSON.parse(readFileSync(piConfigPath, "utf-8"));
+      expect(raw).toEqual({ mcpServers: {}, imports: ["cursor"] });
+      expect(existsSync(oldAgentDir)).toBe(false);
+      expect(logs.join("\n")).toContain(`User-global native Pi MCP: ${join(agentDir, "mcp.json")}`);
+      expect(logs.join("\n")).toContain(
+        `User-global standard MCP: ${join(home, ".config", "mcp", "mcp.json")}`,
+      );
+      expect(logs.join("\n")).toContain(
+        `User-global .agents MCP: ${join(home, ".agents", "mcp.json")}`,
+      );
+      expect(logs.join("\n")).toContain(
+        `User-global .agents nested MCP: ${join(home, ".agents", "mcp", "mcp.json")}`,
+      );
+      expect(logs.join("\n")).toContain(`Pi global override: ${piConfigPath}`);
+      expect(logs).toContain(`Updated ${piConfigPath}`);
     },
   );
 
   it("can be imported when argv[1] does not name an existing file", () => {
-    const root = mkdtempSync(join(tmpdir(), "pi-mcp-cli-missing-entrypoint-"));
-    try {
-      const result = spawnSync(
-        process.execPath,
-        [
-          "--input-type=module",
-          "--eval",
-          'const { main } = await import(process.argv[2]); process.exitCode = await main(["help"]);',
-          join(root, "absent-entrypoint"),
-          pathToFileURL(resolve("cli.js")).href,
-        ],
-        { encoding: "utf-8" },
-      );
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain("Fitch MCP Adapter helper");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    const root = makeTemp("pi-mcp-cli-missing-entrypoint-");
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        'const { main } = await import(process.argv[2]); process.exitCode = await main(["help"]);',
+        join(root, "absent-entrypoint"),
+        pathToFileURL(resolve("cli.js")).href,
+      ],
+      { encoding: "utf-8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("Fitch MCP Adapter helper");
   });
 
   it("runs when invoked through a symlinked bin path", () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-home-"));
-    const binDir = mkdtempSync(join(tmpdir(), "pi-mcp-cli-bin-"));
+    const home = makeTemp("pi-mcp-cli-home-");
+    const binDir = makeTemp("pi-mcp-cli-bin-");
     const symlinkPath = join(binDir, "fitch-mcp-adapter");
     symlinkSync(resolve("cli.js"), symlinkPath);
 
     const result = spawnSync(process.execPath, [symlinkPath, "init", "--dry-run"], {
-      cwd: mkdtempSync(join(tmpdir(), "pi-mcp-cli-project-")),
+      cwd: makeTemp("pi-mcp-cli-project-"),
       env: {
         ...process.env,
         HOME: home,
@@ -799,19 +799,15 @@ describe("cli init helper", () => {
 
 describe("native contract launcher", () => {
   it("prints native contract help through a symlinked script directory", () => {
-    const root = mkdtempSync(join(tmpdir(), "pi-mcp-native-bin-"));
-    try {
-      const scripts = join(root, "scripts");
-      symlinkSync(resolve("scripts"), scripts, "junction");
-      const result = spawnSync(
-        process.execPath,
-        [join(scripts, "compat-native-tools.mjs"), "--help"],
-        { encoding: "utf8" },
-      );
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain("Usage: node scripts/compat-native-tools.mjs");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    const root = makeTemp("pi-mcp-native-bin-");
+    const scripts = join(root, "scripts");
+    symlinkSync(resolve("scripts"), scripts, "junction");
+    const result = spawnSync(
+      process.execPath,
+      [join(scripts, "compat-native-tools.mjs"), "--help"],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("Usage: node scripts/compat-native-tools.mjs");
   });
 });

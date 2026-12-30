@@ -17,7 +17,16 @@ import { UiEventStream } from "./ui-event-stream.ts";
 import { UiServerSessionHandle } from "./ui-server-handle.ts";
 import { UiProxyRoutes } from "./ui-proxy-routes.ts";
 import { UiToolProxy } from "./ui-tool-proxy.ts";
-import { parseBody, requestUrl, sendJson, sendText, validateTokenQuery } from "./ui-http.ts";
+import {
+  isAllowedHost,
+  parseBody,
+  parseHostHeader,
+  requestUrl,
+  sendJson,
+  sendText,
+  tokensEqual,
+  validateTokenQuery,
+} from "./ui-http.ts";
 import { isUiJsonObject } from "./ui-json.ts";
 import { UI_ABANDONED_GRACE_MS, UI_WATCHDOG_INTERVAL_MS } from "./ui-session-timing.ts";
 import { isAbortError } from "./runtime-owner.ts";
@@ -28,6 +37,14 @@ export type { UiServerOptions } from "./ui-server-options.ts";
 
 const MOSHI_DISCOVERY_PORT_START = 8377;
 const MOSHI_DISCOVERY_PORT_END = 8396;
+const CLOSED_SESSION_REJECTED_ROUTES = new Set([
+  "/proxy/ui/message",
+  "/proxy/ui/context",
+  "/proxy/ui/error",
+  "/proxy/ui/consent",
+  "/proxy/ui/open-link",
+  "/proxy/ui/request-display-mode",
+]);
 let nextMoshiDiscoveryPort = MOSHI_DISCOVERY_PORT_START;
 
 export async function startUiServer(options: UiServerOptions): Promise<UiServerHandle> {
@@ -264,8 +281,20 @@ class UiHttpServer {
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = req.method === undefined || req.method === "" ? "GET" : req.method;
     const host = req.headers.host;
-    const url = requestUrl(req);
-    if (host !== undefined && !isAllowedHost(url.hostname)) {
+    let parsedHost: URL | null = null;
+    if (host !== undefined) {
+      parsedHost = parseHostHeader(host);
+      if (parsedHost === null || !isAllowedHost(parsedHost.hostname)) {
+        sendText(res, 403, "Invalid host");
+        return;
+      }
+    }
+    const url = requestUrl(req, parsedHost);
+    if (url === null) {
+      sendText(res, 400, "Bad request");
+      return;
+    }
+    if (!isAllowedHost(url.hostname)) {
       sendText(res, 403, "Invalid host");
       return;
     }
@@ -365,6 +394,10 @@ class UiHttpServer {
     if (!validateTokenQuery(url, this.sessionToken, res)) {
       return;
     }
+    if (this.phase === "closed") {
+      sendJson(res, 410, { ok: false, error: "UI session is closed" });
+      return;
+    }
     this.touchHeartbeat();
     this.viewerAttachmentCount += 1;
     this.hasConnectedViewer = true;
@@ -381,17 +414,12 @@ class UiHttpServer {
     if (!body) {
       return;
     }
-    if (body.token !== this.sessionToken) {
+    if (!tokensEqual(body.token, this.sessionToken)) {
       sendJson(res, 403, { ok: false, error: "Invalid session" });
       return;
     }
     // A partial upload is not accepted until its authenticated body is complete.
-    if (
-      this.phase === "closed" &&
-      (url.pathname === "/proxy/ui/message" ||
-        url.pathname === "/proxy/ui/context" ||
-        url.pathname === "/proxy/ui/error")
-    ) {
+    if (this.phase === "closed" && CLOSED_SESSION_REJECTED_ROUTES.has(url.pathname)) {
       sendJson(res, 409, { ok: false, error: "UI session is complete; message was not accepted" });
       return;
     }
@@ -416,9 +444,13 @@ class UiHttpServer {
     if (pathname === "/proxy/ui/complete") {
       const reason =
         isUiJsonObject(params) && typeof params.reason === "string" ? params.reason : "done";
-      this.markCompleted(reason);
-      sendJson(res, 200, { ok: true, result: {} });
-      setTimeout(() => this.closeTransport(), 20).unref();
+      try {
+        this.markCompleted(reason);
+        sendJson(res, 200, { ok: true, result: {} });
+      } finally {
+        this.sessionAbort.abort(new Error("UI session is closed"));
+        setTimeout(() => this.closeTransport(), 20).unref();
+      }
       return;
     }
     if (!(await this.proxy.handle(pathname, params, res))) {
@@ -444,19 +476,33 @@ class UiHttpServer {
     );
   }
 
-  private handleError(error: unknown, res: ServerResponse): void {
+  private authRequiredMessage(error: SessionRecoveryAuthRequiredError): string {
     const options = this.options;
-    if (this.isCancelledRequest(error)) {
+    if (error.authMessage !== undefined) {
+      return error.authMessage;
+    }
+    const fallback = `Server "${options.serverName}" requires OAuth authentication. Run mcp({ action: "auth-start", server: "${options.serverName}" }) to get a browser URL, or /mcp-auth ${options.serverName} in an interactive local session.`;
+    const config = options.state?.config ?? options.config;
+    return config ? formatAuthRequiredMessage(config, options.serverName, fallback) : fallback;
+  }
+
+  private handleError(error: unknown, res: ServerResponse): void {
+    const cancelled = this.isCancelledRequest(error);
+    if (res.headersSent || res.writableEnded || res.destroyed) {
+      if (!cancelled) {
+        this.log.error("Request handler error", error instanceof Error ? error : undefined);
+      }
+      if (!res.destroyed) {
+        res.destroy();
+      }
+      return;
+    }
+    if (cancelled) {
       sendJson(res, 410, { ok: false, error: "UI session is closed" });
       return;
     }
     if (error instanceof SessionRecoveryAuthRequiredError) {
-      const fallback = `Server "${options.serverName}" requires OAuth authentication. Run mcp({ action: "auth-start", server: "${options.serverName}" }) to get a browser URL, or /mcp-auth ${options.serverName} in an interactive local session.`;
-      const config = options.state?.config ?? options.config;
-      const message =
-        error.authMessage ??
-        (config ? formatAuthRequiredMessage(config, options.serverName, fallback) : fallback);
-      sendJson(res, 401, { ok: false, error: message });
+      sendJson(res, 401, { ok: false, error: this.authRequiredMessage(error) });
       return;
     }
     const message = error instanceof Error ? error.message : String(error);
@@ -505,8 +551,4 @@ function rememberMoshiDiscoveryPort(port: number): void {
     nextMoshiDiscoveryPort =
       port >= MOSHI_DISCOVERY_PORT_END ? MOSHI_DISCOVERY_PORT_START : port + 1;
   }
-}
-
-function isAllowedHost(hostname: string): boolean {
-  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
 }

@@ -192,7 +192,7 @@ describe("remote MCP UI viewers", () => {
     try {
       lateWindow.resolve(firstWindow);
       expect(await opening).toBeNull();
-      expect(firstWindow.close).toHaveBeenCalledOnce();
+      await expect.poll(() => firstWindow.close.mock.calls.length).toBe(1);
       expect(currentWindow.close).not.toHaveBeenCalled();
       expect(state.openBrowser).not.toHaveBeenCalled();
       current.close("test-cleanup");

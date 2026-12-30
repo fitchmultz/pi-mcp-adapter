@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -23,11 +23,58 @@ const packageJson = z
     peerDependenciesMeta: z
       .record(z.string(), z.object({ optional: z.boolean().optional() }))
       .optional(),
-    exports: z.record(z.string(), z.unknown()).optional(),
+    exports: z.record(z.string(), z.record(z.string(), z.string())).optional(),
     types: z.string().optional(),
+    engines: stringRecord.optional(),
     scripts: stringRecord.optional(),
   })
   .parse(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf-8")));
+
+type SemverTuple = readonly [number, number, number];
+
+function parseVersion(raw: string): SemverTuple {
+  const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/u.exec(raw);
+  assert.ok(match !== null, `Invalid semver token: ${raw}`);
+  return [Number(match[1]), Number(match[2] ?? "0"), Number(match[3] ?? "0")];
+}
+
+function compareVersions(a: SemverTuple, b: SemverTuple): number {
+  if (a[0] !== b[0]) {
+    return a[0] - b[0];
+  }
+  if (a[1] !== b[1]) {
+    return a[1] - b[1];
+  }
+  return a[2] - b[2];
+}
+
+function satisfiesComparator(version: SemverTuple, comparator: string): boolean {
+  const match = /^(>=|<=|>|<|=)?(.+)$/u.exec(comparator);
+  assert.ok(match !== null && match[2] !== undefined, `Invalid comparator: ${comparator}`);
+  const op = match[1] ?? "=";
+  const cmp = compareVersions(version, parseVersion(match[2]));
+  if (op === ">=") {
+    return cmp >= 0;
+  }
+  if (op === "<=") {
+    return cmp <= 0;
+  }
+  if (op === ">") {
+    return cmp > 0;
+  }
+  if (op === "<") {
+    return cmp < 0;
+  }
+  return cmp === 0;
+}
+
+function satisfiesNodeRange(range: string, version: string): boolean {
+  const parsed = parseVersion(version);
+  return range.split("||").some((clause) => {
+    const tokens = clause.trim().split(/\s+/u).filter(Boolean);
+    return tokens.length > 0 && tokens.every((token) => satisfiesComparator(parsed, token));
+  });
+}
 
 const hostPeerPackages = [
   "@earendil-works/chord",
@@ -43,6 +90,11 @@ describe("package.json files", () => {
   it("uses the owned package, helper executable and repository", () => {
     expect(packageJson.name).toBe("@fitchmultz/pi-mcp-adapter");
     expect(packageJson.bin).toEqual({ "fitch-mcp-adapter": "cli.js" });
+    expect(
+      readFileSync(join(repoRoot, "cli.js"), "utf-8").startsWith("#!/usr/bin/env node\n"),
+    ).toBe(true);
+    expect(packageJson.engines?.node).toBeDefined();
+    expect(satisfiesNodeRange(packageJson.engines?.node ?? "", "24.0.0")).toBe(true);
     expect(packageJson.repository?.url).toBe(
       "git+https://github.com/fitchmultz/pi-mcp-adapter.git",
     );
@@ -66,6 +118,14 @@ describe("package.json files", () => {
       "CHANGELOG.md",
       "LICENSE",
     ]);
+    for (const target of Object.values(packageJson.exports ?? {})) {
+      for (const relPath of Object.values(target)) {
+        expect(existsSync(join(repoRoot, relPath)), `missing export target ${relPath}`).toBe(true);
+      }
+    }
+    for (const entry of packageJson.files ?? []) {
+      expect(existsSync(join(repoRoot, entry)), `missing packaged file ${entry}`).toBe(true);
+    }
     expect(packageJson.keywords).toContain("pi-roam-plugin");
     expect(packageJson.chord).toEqual({ plugins: ["roam"] });
     const roamManifest = z

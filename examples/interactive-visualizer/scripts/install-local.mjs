@@ -11,9 +11,12 @@ import {
 await runCli(async () => {
   await mutateConfig(async (targetPath) => {
     const config = await loadConfig(targetPath);
-    const existing = config?.servers?.[serverName];
+    const servers = config?.servers;
+    const hasExisting =
+      servers !== undefined && servers !== null && Object.hasOwn(servers, serverName);
+    const existing = hasExisting ? servers[serverName] : undefined;
 
-    if (Boolean(existing) && !isInstalledExample(existing)) {
+    if (hasExisting && !isInstalledExample(existing)) {
       throw new Error(
         `Refusing to overwrite existing ${serverName} entry in ${targetPath} because it does not match this local example install.`,
       );

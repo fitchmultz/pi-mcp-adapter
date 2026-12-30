@@ -66,7 +66,10 @@ class MessageHistory implements UiMessageHistory {
         throw new Error(this.failure);
       }
       const ref = this.historyRef();
-      const line = JSON.stringify({ category, value }) + "\n";
+      const line =
+        JSON.stringify({ category, value })
+          .replace(/\u2028/g, "\\u2028")
+          .replace(/\u2029/g, "\\u2029") + "\n";
       // ponytail: synchronous append owns acceptance order; upgrade to an awaited serial writer if local disk latency becomes material.
       appendPlainOutput(ref, line);
       this.messages.historyBytes = (this.messages.historyBytes ?? 0) + Buffer.byteLength(line);

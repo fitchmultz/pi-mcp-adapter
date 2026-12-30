@@ -665,14 +665,14 @@ describe("UI Streaming", () => {
           },
         },
       });
-      reused.close("call-complete");
-      expect(reused.isActive()).toBe(false);
-      expect(fresh.isActive()).toBe(true);
+      expect(fresh.isActive()).toBe(false);
+      fresh.close("superseded-call");
+      expect(reused.isActive()).toBe(true);
       expect(
         (await fetch(`http://localhost:${handle.port}/health?session=${handle.sessionToken}`))
           .status,
       ).toBe(200);
-      const sendResult = fresh.sendToolResult;
+      const sendResult = reused.sendToolResult;
       sendResult({ content: [{ type: "text", text: "settled" }] });
       await expect.poll(() => events.length).toBe(4);
       expect(events.map((entry) => entry.name)).toEqual([
@@ -682,11 +682,11 @@ describe("UI Streaming", () => {
         "tool-result",
       ]);
       // A server that labels its result frame "patch" must not leave the stream unterminated.
-      fresh.sendResultPatch({
+      reused.sendResultPatch({
         content: [],
         structuredContent: {
           [UI_STREAM_STRUCTURED_CONTENT_KEY]: {
-            streamId: fresh.streamId,
+            streamId: reused.streamId,
             sequence: 3,
             frameType: "patch",
             phase: "detail",
@@ -694,11 +694,11 @@ describe("UI Streaming", () => {
           },
         },
       });
-      fresh.sendToolResult({
+      reused.sendToolResult({
         content: [{ type: "text", text: "settled" }],
         structuredContent: {
           [UI_STREAM_STRUCTURED_CONTENT_KEY]: {
-            streamId: fresh.streamId,
+            streamId: reused.streamId,
             sequence: 4,
             frameType: "patch",
             phase: "detail",
@@ -719,12 +719,18 @@ describe("UI Streaming", () => {
         phase: "detail",
         sequence: 4,
       });
+      reused.close("call-complete");
+      expect(reused.isActive()).toBe(false);
+      expect(
+        (await fetch(`http://localhost:${handle.port}/health?session=${handle.sessionToken}`))
+          .status,
+      ).toBe(200);
       const close = handle.close;
       close("stream-finished");
       expect(state.completedUiSessions[0]?.stream).toMatchObject({
-        streamId: fresh.streamId,
+        streamId: reused.streamId,
         mode: "stream-first",
-        frames: 3,
+        frames: 4,
       });
     } finally {
       sse?.close();
