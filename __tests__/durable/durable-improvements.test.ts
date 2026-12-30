@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs
 import http from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { basename, dirname, join, win32 } from "node:path";
 import * as chordContext from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -101,6 +101,7 @@ function findTool(extension: DurableExtension, name: string): DurableToolRegistr
 
 async function startSimpleHttpMcpServer(options?: {
   readonly label?: string;
+  readonly toolText?: string;
   readonly onInitialize?: (req: http.IncomingMessage) => Promise<void>;
 }): Promise<{ readonly url: string }> {
   const label = options?.label ?? "simple";
@@ -139,7 +140,7 @@ async function startSimpleHttpMcpServer(options?: {
           ],
         };
       } else if (msg.method === "tools/call") {
-        result = { content: [{ type: "text", text: `pong:${label}` }] };
+        result = { content: [{ type: "text", text: options?.toolText ?? `pong:${label}` }] };
       } else if (msg.method === "resources/list") {
         result = { resources: [{ uri: `mem://${label}/doc`, name: "doc" }] };
       } else if (msg.method === "resources/templates/list") {
@@ -685,26 +686,89 @@ describe("WS-12 durable runtime improvements", () => {
     await expect(refreshPromise).rejects.toThrow(/caller aborted refresh|aborted/i);
   });
 
-  it("WS12-11 tightens existing output directory permissions to 0700 without following symlinks", async () => {
+  it("WS12-11 preserves caller-owned outputDirectory permissions, tightens adapter-owned default outputs, and never follows symlinks", async () => {
     if (process.platform === "win32") {
       return;
     }
+    const srv = await startSimpleHttpMcpServer({
+      label: "spill-perms",
+      toolText: "payload-".repeat(100),
+    });
+    const spillSettings = {
+      outputGuard: { maxBytes: 64, maxLines: 2, detailsMaxBytes: 64 },
+    };
+
+    // (a) Caller-supplied pre-existing 0o755 outputDirectory is NOT chmodded,
+    // while spilled files still land in a 0o700 pi-mcp-output-* subdirectory.
     const root = await makeTempDir("durable-ws12-11-");
-    const existingDir = join(root, "existing");
-    await mkdir(existingDir, { mode: 0o755 });
-    await chmod(existingDir, 0o755);
-    expect(lstatSync(existingDir).mode & 0o777).toBe(0o755);
+    const callerDir = join(root, "caller-existing");
+    await mkdir(callerDir, { mode: 0o755 });
+    await chmod(callerDir, 0o755);
+    expect(lstatSync(callerDir).mode & 0o777).toBe(0o755);
 
-    ensurePrivateOutputDirectory(existingDir);
-    expect(lstatSync(existingDir).mode & 0o777).toBe(0o700);
+    const callerAdapter = trackAdapter({
+      outputDirectory: callerDir,
+      config: {
+        settings: spillSettings,
+        mcpServers: { srv: { url: srv.url, auth: false, lifecycle: "lazy" } },
+      },
+    });
+    await callerAdapter.start(BACKGROUND_CONTEXT);
+    const callerMcp = findTool(callerAdapter.extension, "mcp");
+    const callerRes = await callerMcp.execute(
+      { action: "call", server: "srv", tool: "ping" },
+      makeToolApi(),
+      BACKGROUND_CONTEXT,
+    );
+    expect(callerRes.isError).toBeUndefined();
+    const callerRef = asObjectRecord(callerRes.details)?.resultRef;
+    assert(typeof callerRef === "string");
+    expect(dirname(callerRef).startsWith(callerDir)).toBe(true);
+    expect(basename(dirname(callerRef))).toMatch(/^pi-mcp-output-/);
+    expect(lstatSync(callerDir).mode & 0o777).toBe(0o755);
+    expect(lstatSync(dirname(callerRef)).mode & 0o777).toBe(0o700);
+    expect(lstatSync(callerRef).mode & 0o777).toBe(0o600);
 
+    // (b) Adapter-owned default outputDirectory (options.outputDirectory omitted,
+    // pre-created at 0o755 under PI_CODING_AGENT_DIR/fitch-mcp-adapter/outputs) IS tightened to 0o700.
+    const { agentDir } = await isolateHome();
+    const defaultOutputsDir = join(agentDir, "fitch-mcp-adapter", "outputs");
+    await mkdir(defaultOutputsDir, { recursive: true, mode: 0o755 });
+    await chmod(defaultOutputsDir, 0o755);
+    expect(lstatSync(defaultOutputsDir).mode & 0o777).toBe(0o755);
+
+    const ownedAdapter = trackAdapter({
+      config: {
+        settings: spillSettings,
+        mcpServers: { srv: { url: srv.url, auth: false, lifecycle: "lazy" } },
+      },
+    });
+    await ownedAdapter.start(BACKGROUND_CONTEXT);
+    const ownedMcp = findTool(ownedAdapter.extension, "mcp");
+    const ownedRes = await ownedMcp.execute(
+      { action: "call", server: "srv", tool: "ping" },
+      makeToolApi(),
+      BACKGROUND_CONTEXT,
+    );
+    expect(ownedRes.isError).toBeUndefined();
+    const ownedRef = asObjectRecord(ownedRes.details)?.resultRef;
+    assert(typeof ownedRef === "string");
+    expect(dirname(ownedRef).startsWith(defaultOutputsDir)).toBe(true);
+    expect(lstatSync(defaultOutputsDir).mode & 0o777).toBe(0o700);
+
+    // (c) Symlinks ("link-out" and "link-out/") pointing to a 0o755 target directory
+    // do NOT chmod the target even when owned === true.
     const targetDir = join(root, "target");
     await mkdir(targetDir, { mode: 0o755 });
     await chmod(targetDir, 0o755);
     const linkPath = join(root, "link-out");
     await symlink(targetDir, linkPath);
 
-    ensurePrivateOutputDirectory(linkPath);
+    ensurePrivateOutputDirectory(linkPath, true);
+    expect(lstatSync(targetDir).mode & 0o777).toBe(0o755);
+    expect(existsSync(linkPath)).toBe(true);
+
+    ensurePrivateOutputDirectory(`${linkPath}/`, true);
     expect(lstatSync(targetDir).mode & 0o777).toBe(0o755);
     expect(existsSync(linkPath)).toBe(true);
   });
@@ -900,6 +964,52 @@ describe("WS-12 durable runtime improvements", () => {
     await expect(adapter.reconcile({ context: BACKGROUND_CONTEXT })).rejects.toThrow(
       /\/srv\/workspace\/\.mcp\.json.*evil.*bearerToken/,
     );
+  });
+
+  it('WS12-13 preserves a remote .pi/mcp.json server named "__proto__" alongside worker-local policy-only overrides', async () => {
+    const { agentDir } = await isolateHome();
+    await mkdir(join(agentDir, "fitch-mcp-adapter"), { recursive: true });
+    await writeFile(
+      join(agentDir, "fitch-mcp-adapter", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          shared: {
+            url: "https://shared.example/mcp",
+            bearerToken: "!echo local",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const files = new Map<string, string>([
+      [
+        "/srv/workspace/.pi/mcp.json",
+        '{"mcpServers":{"__proto__":{"command":"~/bin/proto-mcp","args":["~/arg"]},"shared":{"exposure":"codemode"}}}',
+      ],
+    ]);
+    const seen = new Map<string, ServerEntry>();
+    const env = makeRemoteEnv(files);
+    const adapter = trackAdapter({
+      env,
+      projectTrusted: true,
+      shouldManageServer: (name, def) => {
+        seen.set(name, def);
+        return true;
+      },
+    });
+    await adapter.start(BACKGROUND_CONTEXT);
+
+    expect(seen.get("__proto__")).toEqual({
+      command: "/home/remote/bin/proto-mcp",
+      args: ["/home/remote/arg"],
+    });
+    expect(adapter.serverInfo("__proto__")).toBeDefined();
+    expect(seen.get("shared")).toMatchObject({
+      url: "https://shared.example/mcp",
+      bearerToken: "!echo local",
+      toolExposure: { "*": "codemode" },
+    });
   });
 
   it("WS12-14 stops at trailing-slash $HOME and walks Windows remote cwds cleanly", async () => {

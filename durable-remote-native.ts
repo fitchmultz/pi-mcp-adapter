@@ -1,24 +1,16 @@
 import { posix } from "node:path";
 import type { Context, ContextKey } from "@earendil-works/chord/context";
-import { parseJsonConfig } from "./config-imports.ts";
-import { parseNativePiGlobalConfigText } from "./config-native-pi.ts";
-import {
-  buildNativePolicyOverrideEntry,
-  type NativeServerPolicy,
-} from "./config-native-pi-exposure.ts";
-import {
-  findAdapterOnlyServerKeys,
-  findAdapterOnlyTopLevelKeys,
-  warnNativeEntry,
-  type NativeEntryContext,
-} from "./config-native-pi-oauth.ts";
+import { parseNativePiProjectConfigText } from "./config-native-pi.ts";
+import type { NativeServerPolicy } from "./config-native-pi-exposure.ts";
 import type { McpConfig, NativeToolExposure, ServerEntry } from "./config-types.ts";
-import { configuredTransportFields, isConfigObject } from "./config-validation.ts";
+import {
+  configuredTransportFields,
+  getOwnRecordValue,
+  isConfigObject,
+} from "./config-validation.ts";
 import type { DurableContext } from "./durable-types.ts";
-import { copyLiteralSecretFields } from "./literal-secrets.ts";
-import { writeTerminalWarn } from "./logger.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
-import { NATIVE_OVERRIDE_KEYS, nativeTimeoutProtocol } from "./roam/native-config.ts";
+import { nativeTimeoutProtocol } from "./roam/native-config.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import { isCommandSecret } from "./utils.ts";
 
@@ -264,7 +256,7 @@ export function assertNoRemoteDynamicSecrets(
     if (!layers) {
       continue;
     }
-    const localDef = workerLocalServers[serverName];
+    const localDef = getOwnRecordValue(workerLocalServers, serverName);
     const finalSocket =
       typeof finalDef.socket === "string" && finalDef.socket.trim() !== ""
         ? finalDef.socket
@@ -390,109 +382,6 @@ export function normalizeNativeServerRecord(raw: unknown): unknown {
   return normalized;
 }
 
-function parseRemoteNativeToolExposure(
-  raw: unknown,
-): Record<string, NativeToolExposure> | null | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (!isConfigObject(raw)) {
-    return null;
-  }
-  const result: Record<string, NativeToolExposure> = {};
-  for (const [tool, value] of Object.entries(raw)) {
-    const resolved = resolveNativeExposureValue(value);
-    if (resolved === undefined) {
-      return null;
-    }
-    result[tool] = resolved;
-  }
-  return result;
-}
-
-function resolveRemoteDisabledOverride(enabled: boolean | undefined): Partial<ServerEntry> {
-  if (enabled === false) {
-    return { disabled: true };
-  }
-  return enabled === true ? { disabled: false } : {};
-}
-
-function mapRemoteNativeOverrideEntry(
-  raw: Record<string, unknown>,
-  ctx: NativeEntryContext,
-  existingServers: Readonly<Record<string, ServerEntry>>,
-  nativePolicies: ReadonlyMap<string, NativeServerPolicy> | undefined,
-): { readonly entry: ServerEntry; readonly replacesExisting: boolean } | null {
-  const extra = Object.keys(raw).filter((key) => !NATIVE_OVERRIDE_KEYS.has(key));
-  if (extra.length > 0) {
-    return warnNativeEntry(
-      ctx,
-      `an override without command or url can only set enabled, exposure, or toolExposure (unexpected: ${extra.join(", ")})`,
-    );
-  }
-  if (!Object.hasOwn(existingServers, ctx.serverName)) {
-    return warnNativeEntry(
-      ctx,
-      'needs "command" or "url", or a lower-precedence server to override',
-    );
-  }
-  if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
-    return warnNativeEntry(ctx, "enabled must be a boolean");
-  }
-  const exposure =
-    raw.exposure === undefined ? undefined : resolveNativeExposureValue(raw.exposure);
-  if (raw.exposure !== undefined && exposure === undefined) {
-    return warnNativeEntry(ctx, "unsupported exposure value");
-  }
-  const toolExposure = parseRemoteNativeToolExposure(raw.toolExposure);
-  if (toolExposure === null) {
-    return warnNativeEntry(ctx, "toolExposure must map tool names to valid exposures");
-  }
-  return buildNativePolicyOverrideEntry({
-    base: {
-      ...(typeof raw.enabled === "boolean" ? { enabled: raw.enabled } : {}),
-      ...(exposure !== undefined ? { exposure } : {}),
-      ...(toolExposure !== undefined ? { toolExposure } : {}),
-    },
-    existing: existingServers[ctx.serverName],
-    nativePolicy: nativePolicies?.get(ctx.serverName),
-    resolveDisabled: resolveRemoteDisabledOverride,
-  });
-}
-
-function parseRemoteNativeRoot(rawText: string, filePath: string): Record<string, unknown> | null {
-  const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
-  let parsed: unknown;
-  try {
-    parsed = parseJsonConfig(text);
-  } catch (error) {
-    writeTerminalWarn(`Failed to load native Pi MCP config from ${filePath}:`, error);
-    return null;
-  }
-  if (!isConfigObject(parsed)) {
-    writeTerminalWarn(`Failed to load native Pi MCP config from ${filePath}: expected an object`);
-    return null;
-  }
-  const adapterTopKeys = findAdapterOnlyTopLevelKeys(parsed);
-  if (adapterTopKeys.length > 0) {
-    writeTerminalWarn(
-      `Skipped ${filePath}: top-level adapter-only fields (${adapterTopKeys.join(", ")}) look like a legacy adapter config; move it to .pi/fitch-mcp-adapter/mcp.json`,
-    );
-    return null;
-  }
-  return parsed;
-}
-
-function isRemoteNativeOverrideCandidate(entry: unknown): entry is Record<string, unknown> {
-  return (
-    isConfigObject(entry) &&
-    entry.command === undefined &&
-    entry.url === undefined &&
-    entry.type === undefined &&
-    findAdapterOnlyServerKeys(entry).length === 0
-  );
-}
-
 export function parseRemoteNativeProjectConfigText(
   rawText: string,
   filePath: string,
@@ -504,63 +393,17 @@ export function parseRemoteNativeProjectConfigText(
   readonly replacedServers: ReadonlySet<string>;
   readonly policyOnlyOverrides: ReadonlySet<string>;
 } | null {
-  const parsed = parseRemoteNativeRoot(rawText, filePath);
+  const parsed = parseNativePiProjectConfigText(rawText, filePath, projectRoot, {
+    existingServers,
+    nativePolicies,
+    expandLocalPaths: false,
+  });
   if (parsed === null) {
     return null;
   }
-  if (parsed.mcpServers === undefined) {
-    return {
-      config: { mcpServers: {} },
-      replacedServers: new Set(),
-      policyOnlyOverrides: new Set(),
-    };
-  }
-  if (!isConfigObject(parsed.mcpServers)) {
-    writeTerminalWarn(
-      `Failed to load native Pi MCP config from ${filePath}: mcpServers must be an object`,
-    );
-    return null;
-  }
-  const definitionInputs: Record<string, unknown> = {};
-  const overrideInputs: Array<[string, Record<string, unknown>]> = [];
-  for (const [serverName, entry] of Object.entries(parsed.mcpServers)) {
-    if (isRemoteNativeOverrideCandidate(entry)) {
-      overrideInputs.push([serverName, entry]);
-    } else {
-      definitionInputs[serverName] = entry;
-    }
-  }
-  const definitions =
-    Object.keys(definitionInputs).length > 0
-      ? parseNativePiGlobalConfigText(
-          JSON.stringify({ mcpServers: definitionInputs }),
-          filePath,
-          projectRoot,
-          { expandLocalPaths: false },
-        )
-      : undefined;
-  const mcpServers: Record<string, ServerEntry> = { ...definitions?.config.mcpServers };
-  const replacedServers = new Set<string>(definitions?.replacedServers);
-  const policyOnlyOverrides = new Set<string>();
-  for (const [serverName, rawEntry] of overrideInputs) {
-    const mapped = mapRemoteNativeOverrideEntry(
-      rawEntry,
-      { filePath, serverName },
-      existingServers,
-      nativePolicies,
-    );
-    if (mapped === null) {
-      continue;
-    }
-    const existing = existingServers[serverName];
-    if (mapped.replacesExisting && existing !== undefined) {
-      copyLiteralSecretFields(mapped.entry, existing);
-    }
-    mcpServers[serverName] = mapped.entry;
-    policyOnlyOverrides.add(serverName);
-    if (mapped.replacesExisting) {
-      replacedServers.add(serverName);
-    }
-  }
-  return { config: { mcpServers }, replacedServers, policyOnlyOverrides };
+  return {
+    config: parsed.config,
+    replacedServers: parsed.replacedServers,
+    policyOnlyOverrides: parsed.policyOnlyOverrides ?? new Set(),
+  };
 }

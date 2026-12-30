@@ -1,11 +1,18 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { abortable, getAbortError, throwIfAborted } from "./abort.ts";
 import { isServerDisabled } from "./config-protocol.ts";
 import { serverDefinitionsEqual } from "./config-server-scope.ts";
 import type { DurableConfigDiscovery } from "./durable.ts";
 import type { McpConfig, McpSettings, ServerEntry } from "./config-types.ts";
-import { toDurableContentBlocks, toStrictJsonValue } from "./durable-listings.ts";
-export { toDurableContentBlocks, toStrictJsonValue } from "./durable-listings.ts";
+import {
+  ensurePrivateOutputDirectory,
+  toDurableContentBlocks,
+  toStrictJsonValue,
+} from "./durable-listings.ts";
+export {
+  ensurePrivateOutputDirectory,
+  toDurableContentBlocks,
+  toStrictJsonValue,
+} from "./durable-listings.ts";
 import {
   buildDurableServerInfo,
   createStaleGenerationError,
@@ -846,23 +853,6 @@ function handleRuntimeConnectError(
   }
 }
 
-export function ensurePrivateOutputDirectory(dir: string): string {
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
-  if (process.platform !== "win32") {
-    try {
-      const stats = lstatSync(dir);
-      if (stats.isDirectory() && (stats.mode & 0o777) !== 0o700) {
-        chmodSync(dir, 0o700);
-      }
-    } catch {
-      // Best-effort permission tightening on non-POSIX mounts.
-    }
-  }
-  return dir;
-}
-
 export function durableTextResult(
   text: string,
   details?: Record<string, unknown>,
@@ -930,6 +920,7 @@ export async function formatDurableToolCallOutcome(options: {
   readonly raw: unknown;
   readonly settings: McpSettings | undefined;
   readonly outputDirectory: string;
+  readonly ownsOutputDirectory?: boolean;
 }): Promise<DurableToolExecutionResult> {
   const {
     serverName,
@@ -939,10 +930,11 @@ export async function formatDurableToolCallOutcome(options: {
     raw,
     settings,
     outputDirectory,
+    ownsOutputDirectory = false,
   } = options;
   const rawRecord = asObjectRecord(raw) ?? {};
   const isError = rawRecord.isError === true;
-  const dir = ensurePrivateOutputDirectory(outputDirectory);
+  const dir = ensurePrivateOutputDirectory(outputDirectory, ownsOutputDirectory);
   const guardOpts = resolveMcpOutputGuardOptions(settings, dir);
   const retained = await retainMcpResult(rawRecord, guardOpts);
   const rendered = renderMcpResultContent(rawRecord, retained.payloadFiles);
@@ -990,8 +982,9 @@ export async function readDurableSavedResult(
   args: Record<string, unknown>,
   settings: McpSettings | undefined,
   outputDirectory: string,
+  ownsOutputDirectory = false,
 ): Promise<DurableToolExecutionResult> {
-  const outputDir = ensurePrivateOutputDirectory(outputDirectory);
+  const outputDir = ensurePrivateOutputDirectory(outputDirectory, ownsOutputDirectory);
   const readRes = await readMcpResult(args, resolveMcpOutputGuardOptions(settings, outputDir));
   const failed = "isError" in readRes && readRes.isError;
   const structuredOutput =
@@ -1012,10 +1005,11 @@ export async function formatDurableResourceOutcome(options: {
   readonly raw: unknown;
   readonly settings: McpSettings | undefined;
   readonly outputDirectory: string;
+  readonly ownsOutputDirectory?: boolean;
 }): Promise<DurableToolExecutionResult> {
-  const { server, uri, raw, settings, outputDirectory } = options;
+  const { server, uri, raw, settings, outputDirectory, ownsOutputDirectory = false } = options;
   const rawRecord = asObjectRecord(raw) ?? {};
-  const dir = ensurePrivateOutputDirectory(outputDirectory);
+  const dir = ensurePrivateOutputDirectory(outputDirectory, ownsOutputDirectory);
   const guardOpts = resolveMcpOutputGuardOptions(settings, dir);
   const retained = await retainMcpResult(rawRecord, guardOpts);
   const rendered = renderMcpResultContent(rawRecord, retained.payloadFiles);

@@ -49,6 +49,9 @@ export interface DurableScopeHost {
   readonly options: DurableMcpAdapterOptions;
   readonly discovery: DurableConfigDiscovery;
   readonly connectionObserver: DurableConnectionObserver;
+  readonly outputDirectory: string;
+  readonly ownsOutputDirectory: boolean;
+  readonly ownerSignal: AbortSignal;
   readonly getBaseCwd: () => string;
   readonly getActiveEnv: () => DurableExecutionEnv | undefined;
   readonly getConfig: () => McpConfig;
@@ -308,7 +311,6 @@ export class DurableScopeCoordinator {
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
-    outputDirectory: string,
   ): Promise<DurableToolExecutionResult> {
     return this.withConnectedPool(
       server,
@@ -322,7 +324,8 @@ export class DurableScopeCoordinator {
           uri,
           signal,
           settings: pool.config.settings ?? this.host.getConfig().settings,
-          outputDirectory,
+          outputDirectory: this.host.outputDirectory,
+          ownsOutputDirectory: this.host.ownsOutputDirectory,
         }),
       (definition) =>
         definition.exposeResources === false
@@ -362,7 +365,6 @@ export class DurableScopeCoordinator {
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
-    ownerSignal: AbortSignal,
   ): Promise<DurableToolExecutionResult> {
     const pool = await this.resolvePoolFor(server, env, context, signal);
     if (pool.error) {
@@ -373,7 +375,7 @@ export class DurableScopeCoordinator {
       server,
       definition: pool.definition,
       oauthRuntime: pool.oauthRuntime,
-      signal: combineAbortSignals(ownerSignal, context.abortSignal),
+      signal: combineAbortSignals(this.host.ownerSignal, context.abortSignal),
     });
   }
 
@@ -383,7 +385,6 @@ export class DurableScopeCoordinator {
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
-    ownerSignal: AbortSignal,
     waitForCallback = false,
   ): Promise<DurableToolExecutionResult> {
     const pool = await this.resolvePoolFor(
@@ -391,7 +392,7 @@ export class DurableScopeCoordinator {
       env,
       context,
       input === undefined && waitForCallback
-        ? combineAbortSignals(ownerSignal, this.host.getGenerationSignal())
+        ? combineAbortSignals(this.host.ownerSignal, this.host.getGenerationSignal())
         : signal,
     );
     if (pool.error) {
@@ -402,7 +403,7 @@ export class DurableScopeCoordinator {
       input,
       waitForCallback,
       oauthRuntime: pool.oauthRuntime,
-      signal: combineAbortSignals(ownerSignal, context.abortSignal),
+      signal: combineAbortSignals(this.host.ownerSignal, context.abortSignal),
       onAuthenticated: () => this.clearFailure(pool, server),
     });
   }

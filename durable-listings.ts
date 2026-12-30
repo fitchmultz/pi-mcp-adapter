@@ -1,3 +1,12 @@
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+} from "node:fs";
 import { isServerDisabled } from "./config-protocol.ts";
 import type { McpConfig } from "./config-types.ts";
 import type {
@@ -8,6 +17,35 @@ import type {
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { paginate } from "./search-ranking.ts";
 import type { McpPrompt, McpResource, McpResourceTemplate } from "./types.ts";
+
+export function ensurePrivateOutputDirectory(dir: string, owned = false): string {
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  if (owned && process.platform !== "win32") {
+    const trimmed = dir.replace(/\/+$/, "");
+    const normalized = trimmed === "" ? "/" : trimmed;
+    let fd: number | undefined;
+    try {
+      fd = openSync(normalized, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      const stats = fstatSync(fd);
+      if ((stats.mode & 0o777) !== 0o700) {
+        fchmodSync(fd, 0o700);
+      }
+    } catch {
+      // Best-effort permission tightening on non-POSIX mounts or symlinks.
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Ignore close errors.
+        }
+      }
+    }
+  }
+  return dir;
+}
 
 export function toStrictJsonValue(value: unknown): DurableJsonValue {
   if (value === null || typeof value === "boolean" || typeof value === "string") {

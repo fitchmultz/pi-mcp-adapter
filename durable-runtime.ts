@@ -6,6 +6,7 @@ import { isMetadataCacheEnabled } from "./config-paths.ts";
 import { isServerDisabled, startsAtBoot } from "./config-protocol.ts";
 import { serverDefinitionsEqual, serverToolExposureOrderEqual } from "./config-server-scope.ts";
 import type { McpConfig, ToolPrefix } from "./config-types.ts";
+import { getOwnRecordValue } from "./config-validation.ts";
 import type { DurableConfigDiscovery, DurableLoadedConfigBundle } from "./durable.ts";
 import {
   connectRuntimePoolServer,
@@ -95,6 +96,7 @@ export class DurableMcpRuntime
   private readonly catalog = new DurableCatalogState();
   private readonly hub: DurablePublicationHub;
   private readonly outputDirectory: string;
+  private readonly ownsOutputDirectory: boolean;
   private baseCwd: string;
   private activeEnv: DurableExecutionEnv | undefined;
   private projectTrustedOverride: boolean | undefined;
@@ -114,6 +116,7 @@ export class DurableMcpRuntime
     this.extensionName = options.extensionName ?? DEFAULT_EXTENSION_NAME;
     this.baseCwd = options.cwd ?? options.env?.cwd ?? process.cwd();
     this.activeEnv = options.env;
+    this.ownsOutputDirectory = options.outputDirectory === undefined;
     this.outputDirectory =
       options.outputDirectory ?? join(getAgentDir(), "fitch-mcp-adapter", "outputs");
     this.owner = createMcpRuntimeOwner();
@@ -165,6 +168,9 @@ export class DurableMcpRuntime
       options: this.options,
       discovery: this.discovery,
       connectionObserver: this.connectionObserver,
+      outputDirectory: this.outputDirectory,
+      ownsOutputDirectory: this.ownsOutputDirectory,
+      ownerSignal: this.owner.signal,
       getBaseCwd: () => this.baseCwd,
       getActiveEnv: () => this.activeEnv,
       getConfig: () => this.config,
@@ -526,7 +532,7 @@ export class DurableMcpRuntime
   serverInfo(name: string): DurableServerInfo | undefined {
     return buildDurableServerInfo(
       name,
-      this.config.mcpServers[name],
+      getOwnRecordValue(this.config.mcpServers, name),
       this.catalog.failureTracker.get(name)?.message,
     );
   }
@@ -595,6 +601,7 @@ export class DurableMcpRuntime
             signal,
             settings: pool.config.settings ?? this.config.settings,
             outputDirectory: this.outputDirectory,
+            ownsOutputDirectory: this.ownsOutputDirectory,
           });
         },
       ),
@@ -605,20 +612,16 @@ export class DurableMcpRuntime
     return this.runToolOp(target.context, (s) => dispatchDurableGatewayAction(this, target, s));
   }
   executeListResources(target: DurableResourceListTarget): Promise<DurableToolExecutionResult> {
-    return this.runToolOp(target.context, (s) =>
-      this.listResources(
-        target.server,
-        target.api.env,
-        target.context,
-        s,
-        false,
-        target.limit,
-        target.offset,
-      ),
-    );
+    return this.executeResourceListing(target, false);
   }
   executeListResourceTemplates(
     target: DurableResourceListTarget,
+  ): Promise<DurableToolExecutionResult> {
+    return this.executeResourceListing(target, true);
+  }
+  private executeResourceListing(
+    target: DurableResourceListTarget,
+    templatesOnly: boolean,
   ): Promise<DurableToolExecutionResult> {
     return this.runToolOp(target.context, (s) =>
       this.listResources(
@@ -626,7 +629,7 @@ export class DurableMcpRuntime
         target.api.env,
         target.context,
         s,
-        true,
+        templatesOnly,
         target.limit,
         target.offset,
       ),
@@ -662,7 +665,12 @@ export class DurableMcpRuntime
   }
 
   readSavedResult(args: Record<string, unknown>): Promise<DurableToolExecutionResult> {
-    return readDurableSavedResult(args, this.config.settings, this.outputDirectory);
+    return readDurableSavedResult(
+      args,
+      this.config.settings,
+      this.outputDirectory,
+      this.ownsOutputDirectory,
+    );
   }
 
   async listResources(
@@ -702,6 +710,7 @@ export class DurableMcpRuntime
       ),
       scope.config.settings ?? this.config.settings,
       this.outputDirectory,
+      this.ownsOutputDirectory,
     );
   }
 
@@ -712,7 +721,7 @@ export class DurableMcpRuntime
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<DurableToolExecutionResult> {
-    return this.scopes.readResource(server, uri, env, context, signal, this.outputDirectory);
+    return this.scopes.readResource(server, uri, env, context, signal);
   }
 
   async listPrompts(
@@ -749,6 +758,7 @@ export class DurableMcpRuntime
       ),
       scope.config.settings ?? this.config.settings,
       this.outputDirectory,
+      this.ownsOutputDirectory,
     );
   }
 
@@ -811,7 +821,7 @@ export class DurableMcpRuntime
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<DurableToolExecutionResult> {
-    return this.scopes.authStart(server, env, context, signal, this.owner.signal);
+    return this.scopes.authStart(server, env, context, signal);
   }
 
   authComplete(
@@ -822,15 +832,7 @@ export class DurableMcpRuntime
     signal: AbortSignal | undefined,
     waitForCallback = false,
   ): Promise<DurableToolExecutionResult> {
-    return this.scopes.authComplete(
-      server,
-      input,
-      env,
-      context,
-      signal,
-      this.owner.signal,
-      waitForCallback,
-    );
+    return this.scopes.authComplete(server, input, env, context, signal, waitForCallback);
   }
 
   private buildViewsForScope(

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { cloneMcpConfig, mergeConfigLayers } from "./config-snapshot.ts";
 import { mergeConfigs, pruneOrphanOverrideEntries } from "./config-merge.ts";
 import type { NativeServerPolicy } from "./config-native-pi-exposure.ts";
+import { setOwnRecordValue } from "./config-validation.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
 import { isAbortError } from "./runtime-owner.ts";
@@ -213,7 +214,7 @@ function filterManagedConfig(
     if (!shouldManageServer(serverName, definition, sourcePath, allDefinitions, scope)) {
       continue;
     }
-    mcpServers[serverName] = definition;
+    setOwnRecordValue(mcpServers, serverName, definition);
     if (sourcePath !== undefined) {
       provenance.set(serverName, sourcePath);
     }
@@ -706,6 +707,7 @@ async function invokePoolToolCall(input: {
   readonly signal: AbortSignal | undefined;
   readonly settings: McpSettings | undefined;
   readonly outputDirectory: string;
+  readonly ownsOutputDirectory?: boolean;
 }): Promise<DurableToolExecutionResult> {
   const {
     manager,
@@ -716,6 +718,7 @@ async function invokePoolToolCall(input: {
     signal,
     settings,
     outputDirectory,
+    ownsOutputDirectory = false,
   } = input;
   const prefix = resolveToolPrefix(definition, config.settings?.toolPrefix ?? globalToolPrefix);
   if (!isServerToolAllowed(target.toolName, target.serverName, prefix, definition)) {
@@ -753,6 +756,7 @@ async function invokePoolToolCall(input: {
       raw,
       settings,
       outputDirectory,
+      ownsOutputDirectory,
     });
   } catch (error) {
     if (isAbortError(error, signal)) {
@@ -774,11 +778,27 @@ async function invokePoolResourceRead(input: {
   readonly signal: AbortSignal | undefined;
   readonly settings: McpSettings | undefined;
   readonly outputDirectory: string;
+  readonly ownsOutputDirectory?: boolean;
 }): Promise<DurableToolExecutionResult> {
-  const { manager, server, uri, signal, settings, outputDirectory } = input;
+  const {
+    manager,
+    server,
+    uri,
+    signal,
+    settings,
+    outputDirectory,
+    ownsOutputDirectory = false,
+  } = input;
   try {
     const raw = await manager.readResource(server, uri, signal);
-    return await formatDurableResourceOutcome({ server, uri, raw, settings, outputDirectory });
+    return await formatDurableResourceOutcome({
+      server,
+      uri,
+      raw,
+      settings,
+      outputDirectory,
+      ownsOutputDirectory,
+    });
   } catch (error) {
     if (isAbortError(error, signal)) {
       throw error;

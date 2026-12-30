@@ -19,7 +19,7 @@ import {
 } from "./config-server-scope.ts";
 import { mergeConfigLayers, type MergeConfigLayersResult } from "./config-snapshot.ts";
 import type { ImportKind, McpConfig, ServerEntry } from "./config-types.ts";
-import { isConfigObject } from "./config-validation.ts";
+import { isConfigObject, setOwnRecordValue } from "./config-validation.ts";
 import {
   isNormalizedRemoteAbsolute,
   normalizeNativeServerRecord,
@@ -496,7 +496,7 @@ async function resolveRemoteNativePaths(
   const mcpServers: Record<string, ServerEntry> = {};
   for (const [name, entry] of Object.entries(config.mcpServers)) {
     if (skipServers?.has(name) === true) {
-      mcpServers[name] = entry;
+      setOwnRecordValue(mcpServers, name, entry);
       continue;
     }
     let next = entry;
@@ -529,7 +529,7 @@ async function resolveRemoteNativePaths(
         changed = true;
       }
     }
-    mcpServers[name] = next;
+    setOwnRecordValue(mcpServers, name, next);
   }
   return changed ? { ...config, mcpServers } : config;
 }
@@ -566,12 +566,12 @@ async function resolveRemoteProjectCwds(
     if (typeof entry.cwd === "string" && entry.cwd !== "") {
       const resolved = await resolveRemoteProjectCwd(env, entry.cwd, projectRoot, context);
       if (resolved !== entry.cwd) {
-        mcpServers[name] = { ...entry, cwd: resolved };
+        setOwnRecordValue(mcpServers, name, { ...entry, cwd: resolved });
         changed = true;
         continue;
       }
     }
-    mcpServers[name] = entry;
+    setOwnRecordValue(mcpServers, name, entry);
   }
   return changed ? { ...config, mcpServers } : config;
 }
