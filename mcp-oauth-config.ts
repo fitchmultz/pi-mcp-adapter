@@ -33,10 +33,14 @@ export function validateOAuthClientMetadataUrl(value: string | false | undefined
 }
 
 function unsafeMetadataSpelling(value: string): boolean {
-  const raw = value.match(/^[^:]+:[/\\]*([^/\\?#]*)([^?#]*)/);
+  if (/[\u0000-\u001f\u007f]/.test(value)) {
+    return true;
+  }
+  const trimmed = value.trim();
+  const raw = trimmed.match(/^[^:]+:[/\\]*([^/\\?#]*)([^?#]*)/);
   return (
     raw?.[1]?.includes("@") === true ||
-    value.includes("#") ||
+    trimmed.includes("#") ||
     /[/\\](?:\.|%2e){1,2}(?=[/\\]|$)/i.test(raw?.[2] ?? "")
   );
 }
@@ -114,6 +118,15 @@ function validateOAuthLoopbackUrl(url: URL, field: "redirectUri" | "callbackUrl"
   }
 }
 
+function explicitHttpPort(value: string, url: URL): string {
+  if (url.port !== "") {
+    return url.port;
+  }
+  return (
+    value.trim().match(/^http:[/\\]{2}(?:\[[^\]]+\]|[^/\\?#:@]+):(\d+)(?=[/\\?#]|$)/i)?.[1] ?? ""
+  );
+}
+
 function parseOAuthLoopbackUrl(
   value: string,
   field: "redirectUri" | "callbackUrl",
@@ -127,10 +140,11 @@ function parseOAuthLoopbackUrl(
   validateOAuthLoopbackUrl(url, field);
   const hostname = url.hostname.toLowerCase();
   const callbackHost = hostname === "[::1]" ? "::1" : hostname;
-  if (url.port === "") {
+  const rawPort = explicitHttpPort(value, url);
+  if (rawPort === "") {
     return { url, port: undefined, callbackHost, callbackPath: url.pathname };
   }
-  const port = Number.parseInt(url.port, 10);
+  const port = Number.parseInt(rawPort, 10);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
     throw new Error(`OAuth ${field} must include an explicit numeric port`);
   }

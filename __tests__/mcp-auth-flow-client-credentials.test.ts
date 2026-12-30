@@ -103,6 +103,20 @@ describe("mcp-auth-flow explicit auth", () => {
         "state123",
       ),
     ).toThrow("state mismatch");
+
+    for (const duplicate of [
+      "http://localhost:19876/callback?code=a&code=b&state=state123",
+      "http://localhost:19876/callback?code=a&state=state123&state=other",
+      "http://localhost:19876/callback?error=a&error=b&state=state123",
+      "http://localhost:19876/callback?error=a&error_description=x&error_description=y&state=state123",
+      "http://localhost:19876/callback?code=a&state=state123&iss=https://a.example&iss=https://b.example",
+      "http://localhost:19876/callback#code=a&code=b&state=state123",
+      "http://localhost:19876/callback?code=a&state=state123#code=b",
+    ]) {
+      expect(() => parseAuthorizationRedirectInput(duplicate, "state123")).toThrow(
+        /Duplicate OAuth callback parameter/,
+      );
+    }
   });
 
   it("keeps a pending flow when an advertised RFC 9207 issuer is missing", async () => {

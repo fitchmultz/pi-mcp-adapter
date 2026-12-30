@@ -69,20 +69,36 @@ function isValidAuthMetadataUrl(value: unknown): boolean {
 }
 
 function parseLoopbackUrl(value: string): URL | null {
-  if (!URL.canParse(value)) {
+  if (value.includes("?") || value.includes("#")) {
     return null;
   }
-  const url = new URL(value);
-  return url.protocol === "http:" &&
+  const url = URL.parse(value);
+  return url !== null &&
+    url.protocol === "http:" &&
     LOOPBACK_HOSTS.has(url.hostname) &&
-    url.search === "" &&
-    url.hash === ""
+    url.username === "" &&
+    url.password === "" &&
+    url.port !== "0"
     ? url
     : null;
 }
 
+function explicitLoopbackPort(value: string, parsed: URL): number | undefined {
+  // WHATWG URL removes the default HTTP port. Read the original authority to distinguish :80 from no port.
+  const trimmed = value.trim().replaceAll(/[\t\n\r]/g, "");
+  const afterScheme = trimmed.slice(trimmed.indexOf(":") + 1);
+  const port = /^[/\\]*[^/\\]*:(\d+)(?:[/\\]|$)/.exec(afterScheme)?.[1] ?? parsed.port;
+  return port === "" ? undefined : Number(port);
+}
+
 function isValidPort(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
+function fixedClientCallbackPort(clientId: unknown): number | undefined {
+  return typeof clientId === "string" && clientId !== ""
+    ? getConfiguredOAuthCallbackPort()
+    : undefined;
 }
 
 type NativeOAuthCallback =
@@ -115,19 +131,16 @@ function resolveNativeCallback(
       "oauth.callbackUrl must be a loopback http URI without query or fragment",
     );
   }
-  if (parsed.port !== "" && callbackPort !== undefined && Number(parsed.port) !== callbackPort) {
+  const explicitPort = explicitLoopbackPort(callbackUrl, parsed);
+  if (explicitPort !== undefined && callbackPort !== undefined && explicitPort !== callbackPort) {
     return warnNativeEntry(ctx, "oauth.callbackUrl and oauth.callbackPort name different ports");
   }
-  if (parsed.port !== "") {
+  if (explicitPort !== undefined && explicitPort !== 80) {
     return { field: "redirectUri", value: callbackUrl };
   }
-  if (callbackPort !== undefined) {
-    parsed.port = String(callbackPort);
-    return { field: "redirectUri", value: parsed.toString() };
-  }
-  if (typeof oauth.clientId === "string" && oauth.clientId !== "") {
-    parsed.port = String(getConfiguredOAuthCallbackPort());
-    return { field: "redirectUri", value: parsed.toString() };
+  const port = explicitPort ?? callbackPort ?? fixedClientCallbackPort(oauth.clientId);
+  if (port !== undefined) {
+    return { field: "redirectUri", value: `http://${parsed.hostname}:${port}${parsed.pathname}` };
   }
   return { field: "callbackUrl", value: parsed.toString() };
 }

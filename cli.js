@@ -6,41 +6,53 @@ import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { parse as parseJsonc } from "jsonc-parser";
 
-const HOME = os.homedir();
+function resolveHome() {
+  return path.resolve(os.homedir());
+}
 
-/** @param {string} input @returns {string} */
-function expandHome(input) {
+/** @param {string} input @param {string} home @returns {string} */
+function expandHome(input, home) {
   if (input === "~") {
-    return HOME;
+    return home;
   }
   if (input.startsWith("~/") || input.startsWith("~\\")) {
-    return path.resolve(HOME, input.slice(2));
+    return path.resolve(home, input.slice(2));
   }
   return path.resolve(input);
 }
 
-const configuredAgentDir = process.env.PI_CODING_AGENT_DIR?.trim() ?? "";
-const AGENT_DIR =
-  configuredAgentDir !== "" ? expandHome(configuredAgentDir) : path.join(HOME, ".pi", "agent");
-const PI_CONFIG_PATH = path.join(AGENT_DIR, "fitch-mcp-adapter", "mcp.json");
-const GENERIC_GLOBAL_CONFIG_PATH = path.join(HOME, ".config", "mcp", "mcp.json");
-const AGENTS_GLOBAL_CONFIG_PATH = path.join(HOME, ".agents", "mcp.json");
-const AGENTS_NESTED_GLOBAL_CONFIG_PATH = path.join(HOME, ".agents", "mcp", "mcp.json");
+/** @param {string} home */
+function resolveAgentDir(home) {
+  const configuredAgentDir = process.env.PI_CODING_AGENT_DIR?.trim() ?? "";
+  return configuredAgentDir !== ""
+    ? expandHome(configuredAgentDir, home)
+    : path.join(home, ".pi", "agent");
+}
 
 const PROJECT_DISCOVERY_MARKERS = [".mcp.json", ".pi/mcp.json", ".pi/fitch-mcp-adapter/mcp.json"];
 
-/** @param {string} cwd @returns {string[]} */
-function walkProjectDirs(cwd) {
-  const start = path.resolve(cwd);
-  if (start === HOME) {
-    return [start];
+/** @param {string} resolved */
+function canonicalPath(resolved) {
+  let ancestor = resolved;
+  while (!fs.existsSync(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) {
+      return resolved;
+    }
+    ancestor = parent;
   }
+  try {
+    return path.resolve(fs.realpathSync(ancestor), path.relative(ancestor, resolved));
+  } catch {
+    return resolved;
+  }
+}
+
+/** @param {string} start @param {(dir: string) => boolean} isHome */
+function walkConfigAncestry(start, isHome) {
   const dirs = [];
   let dir = start;
-  for (;;) {
-    if (dir === HOME) {
-      break;
-    }
+  while (!isHome(dir)) {
     dirs.push(dir);
     if (fs.existsSync(path.join(dir, ".git"))) {
       return dirs;
@@ -54,36 +66,56 @@ function walkProjectDirs(cwd) {
   return [start];
 }
 
-/** @param {string} cwd @param {string} relativePath @returns {string} */
-function resolveProjectDiscoveryPath(cwd, relativePath) {
-  const dirs = walkProjectDirs(cwd);
-  const existing = dirs.find((dir) => fs.existsSync(path.join(dir, relativePath)));
-  if (existing !== undefined) {
-    return path.join(existing, relativePath);
+/** @param {string} cwd @param {string} home */
+function walkProjectDirs(cwd, home) {
+  const rawStart = path.resolve(cwd);
+  const canonicalStart = canonicalPath(rawStart);
+  const canonicalHome = canonicalPath(home);
+  /** @param {string} dir */
+  const isHome = (dir) => dir === home || canonicalPath(dir) === canonicalHome;
+  const canonicalDirs = walkConfigAncestry(canonicalStart, isHome);
+  if (rawStart === canonicalStart) {
+    return canonicalDirs;
   }
+  /** @type {Map<string, string>} */
+  const rawByCanonical = new Map();
+  for (const dir of walkConfigAncestry(rawStart, isHome)) {
+    const key = canonicalPath(dir);
+    if (!rawByCanonical.has(key)) {
+      rawByCanonical.set(key, dir);
+    }
+  }
+  // Search the physical checkout, retaining the original spelling for directories shared by both walks.
+  return canonicalDirs.map((dir) => rawByCanonical.get(dir) ?? dir);
+}
+
+/** @param {string[]} dirs @param {string} projectRoot @param {string} relativePath */
+function resolveProjectDiscoveryPath(dirs, projectRoot, relativePath) {
+  const existing = dirs.find((dir) => fs.existsSync(path.join(dir, relativePath)));
+  return path.join(existing ?? projectRoot, relativePath);
+}
+
+/** @param {string} cwd */
+function getDiscoveryPaths(cwd) {
+  const home = resolveHome();
+  const agentDir = resolveAgentDir(home);
+  const dirs = walkProjectDirs(cwd, home);
   const projectRoot =
     dirs.find((dir) => PROJECT_DISCOVERY_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) ??
     dirs.find((dir) => fs.existsSync(path.join(dir, ".git"))) ??
     dirs[0] ??
     path.resolve(cwd);
-  return path.join(projectRoot, relativePath);
-}
-
-/** @param {string} [cwd] */
-function getDiscoveryPaths(cwd = process.cwd()) {
-  const resolvedCwd = path.resolve(cwd);
-  const agentDirEnv = process.env.PI_CODING_AGENT_DIR?.trim() ?? "";
-  const agentDir = agentDirEnv !== "" ? expandHome(agentDirEnv) : path.join(HOME, ".pi", "agent");
   return {
     "User-global native Pi MCP": path.join(agentDir, "mcp.json"),
-    "User-global standard MCP": GENERIC_GLOBAL_CONFIG_PATH,
-    "User-global .agents MCP": AGENTS_GLOBAL_CONFIG_PATH,
-    "User-global .agents nested MCP": AGENTS_NESTED_GLOBAL_CONFIG_PATH,
+    "User-global standard MCP": path.join(home, ".config", "mcp", "mcp.json"),
+    "User-global .agents MCP": path.join(home, ".agents", "mcp.json"),
+    "User-global .agents nested MCP": path.join(home, ".agents", "mcp", "mcp.json"),
     "Pi global override": path.join(agentDir, "fitch-mcp-adapter", "mcp.json"),
-    "Project native Pi MCP": resolveProjectDiscoveryPath(resolvedCwd, ".pi/mcp.json"),
-    "Project standard MCP": resolveProjectDiscoveryPath(resolvedCwd, ".mcp.json"),
+    "Project native Pi MCP": resolveProjectDiscoveryPath(dirs, projectRoot, ".pi/mcp.json"),
+    "Project standard MCP": resolveProjectDiscoveryPath(dirs, projectRoot, ".mcp.json"),
     "Project Pi override": resolveProjectDiscoveryPath(
-      resolvedCwd,
+      dirs,
+      projectRoot,
       ".pi/fitch-mcp-adapter/mcp.json",
     ),
   };
@@ -142,7 +174,8 @@ function normalizePiConfig(raw, filePath) {
   } else {
     throw new Error(`Invalid MCP config at ${filePath}: settings must be an object`);
   }
-  const rawServers = raw.mcpServers ?? raw["mcp-servers"] ?? {};
+  const selectedServers = raw.mcpServers !== undefined ? raw.mcpServers : raw["mcp-servers"];
+  const rawServers = selectedServers !== undefined ? selectedServers : {};
   if (!isJsonObject(rawServers)) {
     throw new Error(`Invalid MCP config at ${filePath}: mcpServers must be an object`);
   }
@@ -238,11 +271,13 @@ function verifyPiConfigEdit(text, edit) {
   }
 }
 
-/** @param {(line: string) => void} log @param {AvailableImport[]} imports */
-function printDiscovery(log, imports) {
+/**
+ * @param {(line: string) => void} log
+ * @param {AvailableImport[]} imports
+ * @param {ReturnType<typeof getDiscoveryPaths>} paths
+ */
+function printDiscovery(log, imports, paths) {
   log("Config discovery:\n");
-
-  const paths = getDiscoveryPaths();
 
   for (const [label, filePath] of Object.entries(paths)) {
     const prefix = fs.existsSync(filePath) ? "✓" : "-";
@@ -273,14 +308,17 @@ async function runInit(argv, log = console.log) {
     previewRawConfigUpdate,
     writeRawConfigText,
   } = await import("./dist/config-file.js");
-  const foundImports = findAvailableImports();
-  const existingConfig = normalizePiConfig(readRawConfigSource(PI_CONFIG_PATH).raw, PI_CONFIG_PATH);
+  const cwd = process.cwd();
+  const paths = getDiscoveryPaths(cwd);
+  const piConfigPath = paths["Pi global override"];
+  const foundImports = findAvailableImports(cwd);
+  const existingConfig = normalizePiConfig(readRawConfigSource(piConfigPath).raw, piConfigPath);
   const existingImports = new Set(existingConfig.imports);
   const importsToAdd = foundImports
     .map((entry) => entry.kind)
     .filter((kind) => !existingImports.has(kind));
 
-  printDiscovery(log, foundImports);
+  printDiscovery(log, foundImports, paths);
 
   const discoverySettingChanged =
     discoverHostConfigs && existingConfig.settings?.hostConfigDiscovery !== "on";
@@ -302,14 +340,14 @@ async function runInit(argv, log = console.log) {
   }
 
   if (dryRun) {
-    log(`Dry run: would update ${PI_CONFIG_PATH}`);
+    log(`Dry run: would update ${piConfigPath}`);
     return 0;
   }
 
-  const writeState = { updated: false };
-  withConfigWrite(PI_CONFIG_PATH, () => {
-    const source = readRawConfigSource(PI_CONFIG_PATH);
-    const current = normalizePiConfig(source.raw, PI_CONFIG_PATH);
+  const writeState = { updated: false, enabledDiscovery: false };
+  withConfigWrite(piConfigPath, () => {
+    const source = readRawConfigSource(piConfigPath);
+    const current = normalizePiConfig(source.raw, piConfigPath);
     const currentImports = new Set(current.imports);
     const additions = foundImports
       .map((entry) => entry.kind)
@@ -318,9 +356,9 @@ async function runInit(argv, log = console.log) {
     if (additions.length === 0 && !setDiscovery) {
       return;
     }
-    const update = buildPiConfigUpdate(source.raw, PI_CONFIG_PATH, additions, setDiscovery);
+    const update = buildPiConfigUpdate(source.raw, piConfigPath, additions, setDiscovery);
     const nextRaw = source.existed ? update.nextRaw : { mcpServers: {}, ...update.nextRaw };
-    const preview = previewRawConfigUpdate(PI_CONFIG_PATH, source, nextRaw, update.edits);
+    const preview = previewRawConfigUpdate(piConfigPath, source, nextRaw, update.edits);
     if (!preview.changed) {
       return;
     }
@@ -329,8 +367,9 @@ async function runInit(argv, log = console.log) {
       setDiscovery,
       existingImportCount: Array.isArray(source.raw.imports) ? source.raw.imports.length : 0,
     });
-    writeRawConfigText(PI_CONFIG_PATH, preview.afterText);
+    writeRawConfigText(piConfigPath, preview.afterText);
     writeState.updated = true;
+    writeState.enabledDiscovery = setDiscovery;
   });
   if (!writeState.updated) {
     log("\nNo Pi config changes needed.");
@@ -339,11 +378,11 @@ async function runInit(argv, log = console.log) {
     );
     return 0;
   }
-  log(`Updated ${PI_CONFIG_PATH}`);
+  log(`Updated ${piConfigPath}`);
   log(
     "Pi will now keep reading standard MCP configs automatically, while these imports cover host-specific config formats.",
   );
-  if (discoverySettingChanged) {
+  if (writeState.enabledDiscovery) {
     log(
       "Host config discovery is explicit and does not write to or execute commands from external host files.",
     );
@@ -396,7 +435,12 @@ export async function main(argv = process.argv.slice(2), log = console.log, erro
 }
 
 const entrypoint = process.argv[1] ?? "";
-const resolvedEntrypoint = entrypoint !== "" ? fs.realpathSync(entrypoint) : undefined;
+let resolvedEntrypoint;
+try {
+  resolvedEntrypoint = entrypoint !== "" ? fs.realpathSync(entrypoint) : undefined;
+} catch {
+  resolvedEntrypoint = undefined;
+}
 const isEntrypoint =
   resolvedEntrypoint !== undefined && import.meta.url === pathToFileURL(resolvedEntrypoint).href;
 

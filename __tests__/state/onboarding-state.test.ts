@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 describe("onboarding state", () => {
@@ -60,5 +68,30 @@ describe("onboarding state", () => {
 
     const raw: unknown = JSON.parse(readFileSync(getOnboardingStatePath(), "utf-8"));
     expect(raw).toMatchObject({ sharedConfigHintShown: true, setupCompleted: true });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "writes private state in a private directory",
+    async () => {
+      const { markSetupCompleted, getOnboardingStatePath } =
+        await import("../../onboarding-state.ts");
+
+      markSetupCompleted();
+
+      const statePath = getOnboardingStatePath();
+      expect(statSync(dirname(statePath)).mode & 0o777).toBe(0o700);
+      expect(statSync(statePath).mode & 0o777).toBe(0o600);
+    },
+  );
+
+  it("rethrows a failed rename and removes the temporary state file", async () => {
+    const { markSetupCompleted, getOnboardingStatePath } =
+      await import("../../onboarding-state.ts");
+    const statePath = getOnboardingStatePath();
+    mkdirSync(statePath, { recursive: true });
+
+    expect(markSetupCompleted).toThrow(/rename/);
+    expect(statSync(statePath).isDirectory()).toBe(true);
+    expect(readdirSync(dirname(statePath)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 });

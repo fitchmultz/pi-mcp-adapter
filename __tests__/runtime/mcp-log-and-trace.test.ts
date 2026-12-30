@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -342,5 +342,65 @@ describe("MCP server logging (mcp.log) and trace telemetry (mcp-trace)", () => {
     const rotatedLines = (await readFile(cappedFile, "utf8")).trim().split("\n");
     expect(rotatedLines).toHaveLength(1);
     expect(JSON.parse(rotatedLines[0] ?? "{}")).toMatchObject({ server: "fresh" });
+  });
+
+  it("waits for an in-flight close() to finish flushing queued bytes before flush() resolves", async () => {
+    const dir = await makeTempDir("pi-mcp-log-close-flush-");
+    const logPath = join(dir, "mcp.log");
+    const probePath = join(dir, "probe.log");
+    const handle = await open(probePath, "a", 0o600);
+    const hasSameAppendFile = (
+      candidate: unknown,
+      file: FileHandle,
+    ): candidate is Pick<FileHandle, "appendFile"> =>
+      typeof candidate === "object" &&
+      candidate !== null &&
+      "appendFile" in candidate &&
+      candidate.appendFile === file.appendFile;
+    const prototype: unknown = Object.getPrototypeOf(handle);
+    const isProto = hasSameAppendFile(prototype, handle);
+    await handle.close();
+    if (!isProto) {
+      throw new Error("FileHandle prototype does not expose appendFile");
+    }
+    const originalAppendFile = prototype.appendFile;
+
+    let enteredResolve: (() => void) | undefined;
+    const entered = new Promise<void>((resolve) => {
+      enteredResolve = resolve;
+    });
+    let releaseAppend: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseAppend = resolve;
+    });
+
+    vi.spyOn(prototype, "appendFile").mockImplementationOnce(async function (
+      this: FileHandle,
+      data,
+      options,
+    ) {
+      enteredResolve?.();
+      await gate;
+      return originalAppendFile.call(this, data, options);
+    });
+
+    const writer = new McpServerLog(logPath);
+    writer.enqueue("race", { level: "info", data: "queued-before-close" });
+    await entered;
+
+    const closing = writer.close();
+    let flushSettled = false;
+    const flushing = (async () => {
+      await writer.flush();
+      flushSettled = true;
+    })();
+
+    await delay(25);
+    expect(flushSettled).toBe(false);
+
+    releaseAppend?.();
+    await Promise.all([closing, flushing]);
+    expect(flushSettled).toBe(true);
+    expect(await readFile(logPath, "utf8")).toContain("[race] info queued-before-close");
   });
 });

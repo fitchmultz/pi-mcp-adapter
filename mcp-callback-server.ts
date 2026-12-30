@@ -8,6 +8,7 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import {
   DEFAULT_OAUTH_CALLBACK_PATH,
+  findDuplicateCallbackParam,
   getConfiguredOAuthCallbackPort,
   getOAuthCallbackPath,
   getOAuthCallbackPort,
@@ -246,6 +247,11 @@ function parseCallbackUrl(req: IncomingMessage): URL | undefined {
 }
 
 function handleRequest(req: IncomingMessage, res: ServerResponse): void {
+  if (req.method !== "GET") {
+    res.writeHead(405, { Allow: "GET", "Content-Type": "text/plain" });
+    res.end("Method not allowed");
+    return;
+  }
   const url = parseCallbackUrl(req);
   if (!url) {
     sendHtml(res, 400, HTML_ERROR("Invalid callback request"));
@@ -254,6 +260,10 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
   if (url.pathname !== getOAuthCallbackPath()) {
     res.writeHead(404, { "Content-Type": "text/plain" });
     res.end("Not found");
+    return;
+  }
+  if (findDuplicateCallbackParam(url.searchParams) !== undefined) {
+    sendHtml(res, 400, HTML_ERROR("Duplicate OAuth callback parameter"));
     return;
   }
   const state = url.searchParams.get("state");
@@ -398,6 +408,7 @@ function reuseCallbackServer(endpoint: CallbackEndpoint): boolean {
 function closeServer(listener: Server): Promise<void> {
   return new Promise((resolve) => {
     listener.close(() => resolve());
+    listener.closeIdleConnections();
   });
 }
 

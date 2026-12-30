@@ -23,11 +23,20 @@ const literalSecretFields = new WeakMap<
 >();
 const literalRecordKeys = new WeakMap<Readonly<Record<string, string>>, ReadonlySet<string>>();
 
-function attachLiteralRecordKeys(entry: ServerEntry, fields: StoredLiteralSecretFields): void {
-  if (entry.headers !== undefined && fields.headers !== undefined && fields.headers.size > 0) {
+function syncLiteralRecordKeys(
+  entry: ServerEntry,
+  fields: StoredLiteralSecretFields | undefined,
+): void {
+  if (entry.headers !== undefined) {
+    literalRecordKeys.delete(entry.headers);
+  }
+  if (entry.env !== undefined) {
+    literalRecordKeys.delete(entry.env);
+  }
+  if (entry.headers !== undefined && fields?.headers !== undefined) {
     literalRecordKeys.set(entry.headers, fields.headers);
   }
-  if (entry.env !== undefined && fields.env !== undefined && fields.env.size > 0) {
+  if (entry.env !== undefined && fields?.env !== undefined) {
     literalRecordKeys.set(entry.env, fields.env);
   }
 }
@@ -42,20 +51,23 @@ export function setLiteralSecretFields(
   const bearerToken = fields.bearerToken === true;
   if (!bearerToken && headers === undefined && env === undefined) {
     literalSecretFields.delete(entry);
+    syncLiteralRecordKeys(entry, undefined);
     return entry;
   }
   const stored: StoredLiteralSecretFields = { bearerToken, headers, env };
   literalSecretFields.set(entry, stored);
-  attachLiteralRecordKeys(entry, stored);
+  syncLiteralRecordKeys(entry, stored);
   return entry;
 }
 
 export function copyLiteralSecretFields(target: ServerEntry, source: ServerEntry): void {
   const literal = literalSecretFields.get(source);
-  if (literal !== undefined) {
+  if (literal === undefined) {
+    literalSecretFields.delete(target);
+  } else {
     literalSecretFields.set(target, literal);
-    attachLiteralRecordKeys(target, literal);
   }
+  syncLiteralRecordKeys(target, literal);
 }
 
 export function isLiteralBearerToken(entry: Pick<ServerEntry, "bearerToken">): boolean {

@@ -229,7 +229,9 @@ const nativeSuffixes: Partial<
   darwin: { arm64: ["darwin-arm64"] },
   win32: { arm64: ["win32-arm64-msvc"], x64: ["win32-x64-msvc"], ia32: ["win32-ia32-msvc"] },
   linux: {
+    arm: ["linux-arm-gnueabihf"],
     arm64: ["linux-arm64-gnu", "linux-arm64-musl"],
+    riscv64: ["linux-riscv64-gnu"],
     x64: ["linux-x64-gnu", "linux-x64-musl"],
   },
 };

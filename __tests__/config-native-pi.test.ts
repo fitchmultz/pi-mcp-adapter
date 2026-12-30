@@ -149,6 +149,53 @@ describe("native Pi project .pi/mcp.json support", () => {
     }
   });
 
+  it("clamps native timeouts to usable timer delays", async () => {
+    const { parseNativePiGlobalConfigText } = await import("../config-native-pi.ts");
+    const { project } = createWorkspace();
+    const loaded = parseNativePiGlobalConfigText(
+      '{"mcpServers":{"tiny":{"command":"echo","timeout":0.0004},"huge":{"command":"echo","timeout":1e308}}}',
+      join(project, "mcp.json"),
+      project,
+    );
+
+    expect(loaded?.config.mcpServers.tiny?.requestTimeoutMs).toBe(1);
+    expect(loaded?.config.mcpServers.huge?.requestTimeoutMs).toBe(2_147_483_647);
+  });
+
+  it("keeps own __proto__ server and tool names in native JSON translation", async () => {
+    const { parseNativePiGlobalConfigText } = await import("../config-native-pi.ts");
+    const { project } = createWorkspace();
+    const loaded = parseNativePiGlobalConfigText(
+      '{"mcpServers":{"__proto__":{"command":"echo","toolExposure":{"__proto__":"hidden","other":"direct"}}}}',
+      join(project, "mcp.json"),
+      project,
+    );
+    const servers = loaded?.config.mcpServers ?? {};
+    expect(Object.keys(servers)).toEqual(["__proto__"]);
+    expect(Object.getPrototypeOf(servers)).toBe(Object.prototype);
+    const exposure = servers["__proto__"]?.toolExposure ?? {};
+    expect(Object.getPrototypeOf(exposure)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(exposure, "__proto__")).toEqual({
+      value: "hidden",
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    expect(exposure).toMatchObject({ other: "direct", "*": "codemode" });
+  });
+
+  it("keeps own __proto__ server names in registered-server translation", async () => {
+    const { translateRegisteredMcpServers } = await import("../config-native-pi.ts");
+    const { project } = createWorkspace();
+    const { mcpServers } = translateRegisteredMcpServers(
+      [{ name: "__proto__", config: { command: "echo" }, extensionPath: join(project, "ext.ts") }],
+      project,
+    );
+    expect(Object.getPrototypeOf(mcpServers)).toBe(Object.prototype);
+    expect(Object.keys(mcpServers)).toEqual(["__proto__"]);
+    expect(mcpServers["__proto__"]).toEqual({ command: "echo", lifecycle: "eager" });
+  });
+
   it("translates stdio exposure, timeout, home expansion, and relative cwd against the project root", async () => {
     const { project } = createWorkspace();
     const nativePath = join(project, ".pi", "mcp.json");
@@ -498,6 +545,56 @@ describe("native Pi project .pi/mcp.json support", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("legacyAdapterGrantType"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("oauth.authServerMetadataUrl"));
     expect(warn.mock.calls.flat().join("\n")).not.toContain("oauth.callbackUrl without a port");
+  });
+
+  it.each([
+    ["userinfo", "http://user:password@localhost/callback"],
+    ["empty query", "http://localhost/callback?"],
+    ["empty fragment", "http://localhost/callback#"],
+    ["port zero", "http://localhost:0/callback"],
+    ["out-of-range port", "http://localhost:65536/callback"],
+  ])("rejects a native OAuth callback with %s", async (_reason, callbackUrl) => {
+    const { parseNativePiGlobalConfigText } = await import("../config-native-pi.ts");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { project } = createWorkspace();
+    const loaded = parseNativePiGlobalConfigText(
+      JSON.stringify({
+        mcpServers: { bad: { url: "https://example.test/mcp", oauth: { callbackUrl } } },
+      }),
+      join(project, "mcp.json"),
+      project,
+    );
+
+    expect(loaded?.config.mcpServers).toEqual({});
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("oauth.callbackUrl"));
+  });
+
+  it("preserves explicitly chosen HTTP port 80 and rejects mismatched ports", async () => {
+    const { parseNativePiGlobalConfigText } = await import("../config-native-pi.ts");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { project } = createWorkspace();
+    const url = "https://example.test/mcp";
+    const callbackUrl = "  http://[::1]:080/callback  ";
+    const loaded = parseNativePiGlobalConfigText(
+      JSON.stringify({
+        mcpServers: {
+          explicit: { url, oauth: { callbackUrl } },
+          matching: { url, oauth: { callbackUrl, callbackPort: 80 } },
+          implicit: { url, oauth: { callbackUrl: "http://[::1]/callback", callbackPort: 80 } },
+          mismatch: { url, oauth: { callbackUrl, callbackPort: 8765 } },
+        },
+      }),
+      join(project, "mcp.json"),
+      project,
+    );
+
+    const expected = { url, auth: "oauth", oauth: { redirectUri: "http://[::1]:80/callback" } };
+    expect(loaded?.config.mcpServers).toEqual({
+      explicit: expected,
+      matching: expected,
+      implicit: expected,
+    });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("name different ports"));
   });
 
   it("uses an OS-assigned callback port for native portless callbackUrl when the configured port is occupied", async () => {

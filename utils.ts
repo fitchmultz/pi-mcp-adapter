@@ -9,7 +9,7 @@ import {
 } from "./literal-secrets.ts";
 import type { McpConfig, ServerEntry } from "./types.ts";
 import { snapshotSchema } from "./metadata-freeze.ts";
-import { asObjectRecord } from "./mcp-output-values.ts";
+import { asObjectRecord, sliceWholeCodePoints } from "./mcp-output-values.ts";
 import { throwIfAborted } from "./abort.ts";
 import { sanitizeTerminalText } from "./roam/terminal-text.ts";
 
@@ -74,16 +74,26 @@ export async function parallelLimit<T, R>(
   return results;
 }
 
+const ENV_VAR_PATTERN = /\$\{(\w+)\}|\$env:(\w+)|\{env:(\w+)\}/g;
+
 export function interpolateEnvVars(value: string): string {
-  return value
-    .replace(/\$\{(\w+)\}/g, (_match: string, name: string) => process.env[name] ?? "")
-    .replace(/\$env:(\w+)/g, (_match: string, name: string) => process.env[name] ?? "")
-    .replace(/\{env:(\w+)\}/g, (_match: string, name: string) => process.env[name] ?? "");
+  return value.replace(
+    ENV_VAR_PATTERN,
+    (
+      _match: string,
+      brace: string | undefined,
+      dollar: string | undefined,
+      opencode: string | undefined,
+    ) => {
+      const name = brace ?? dollar ?? opencode;
+      return name !== undefined ? (process.env[name] ?? "") : "";
+    },
+  );
 }
 
 export function getMissingEnvVars(value: string): string[] {
   const missing = new Set<string>();
-  for (const match of value.matchAll(/\$\{(\w+)\}|\$env:(\w+)|\{env:(\w+)\}/g)) {
+  for (const match of value.matchAll(ENV_VAR_PATTERN)) {
     const name = match[1] ?? match[2] ?? match[3];
     if (name !== undefined && name !== "" && process.env[name] === undefined) {
       missing.add(name);
@@ -241,6 +251,9 @@ export function terminateChildProcess(proc: ChildProcess, processGroup = false):
   if (processGroup && proc.pid !== undefined && processGroupExists(proc.pid)) {
     // The leader's exit/close says nothing about the rest of its group.
     escalateProcessGroup(proc.pid, proc);
+    return;
+  }
+  if (proc.exitCode !== null || proc.signalCode !== null) {
     return;
   }
   const killTimer = setTimeout(() => {
@@ -570,7 +583,7 @@ export function truncateAtWord(text: string, target: number): string {
     return text;
   }
 
-  const truncated = text.slice(0, target);
+  const truncated = sliceWholeCodePoints(text, target);
   const lastSpace = truncated.lastIndexOf(" ");
 
   if (lastSpace > target * 0.6) {

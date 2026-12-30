@@ -38,3 +38,15 @@ export function getOAuthCallbackPath(): string {
 export function setOAuthCallbackPath(path: string): void {
   oauthCallbackPath = path.startsWith("/") ? path : `/${path}`;
 }
+
+const SINGLE_VALUE_CALLBACK_PARAMS = [
+  "state",
+  "code",
+  "error",
+  "error_description",
+  "iss",
+] as const;
+
+export function findDuplicateCallbackParam(params: URLSearchParams): string | undefined {
+  return SINGLE_VALUE_CALLBACK_PARAMS.find((name) => params.getAll(name).length > 1);
+}

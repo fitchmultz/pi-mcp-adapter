@@ -1,8 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 function writeJson(filePath: string, value: unknown): void {
   mkdirSync(dirname(filePath), { recursive: true });
@@ -31,6 +39,8 @@ describe("CLI init discovery", () => {
   const tempRoots: string[] = [];
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     for (const root of tempRoots.splice(0)) {
       rmSync(root, { recursive: true, force: true });
     }
@@ -106,5 +116,59 @@ describe("CLI init discovery", () => {
     );
     expect(result.stdout).toMatch(/^Detected host configs to import into Pi: opencode$/m);
     expect(result.stdout).not.toContain(join(realOuterDir, "opencode.json"));
+  });
+
+  it.each(["", "missing"])(
+    "follows canonical project ancestry from a symlinked cwd (%s)",
+    async (leaf) => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-mcp-cli-symlink-cwd-")));
+      tempRoots.push(root);
+      const home = join(root, "home");
+      const repo = join(root, "repo");
+      const nested = join(repo, "nested");
+      const alias = join(root, "checkout");
+      mkdirSync(home);
+      mkdirSync(nested, { recursive: true });
+      mkdirSync(join(repo, ".git"));
+      symlinkSync(nested, alias, "junction");
+      const nativeConfig = join(repo, ".pi", "mcp.json");
+      const openCode = join(repo, "opencode.json");
+      writeJson(nativeConfig, { mcpServers: {} });
+      writeJson(openCode, { mcp: {} });
+
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+      const { main } = await import("../../cli.js");
+      vi.spyOn(process, "cwd").mockReturnValue(join(alias, leaf));
+      const logs: string[] = [];
+      expect(await main(["init", "--dry-run"], (line) => logs.push(line))).toBe(0);
+
+      expect(logs).toContain(`✓ Project native Pi MCP: ${nativeConfig}`);
+      expect(logs).toContain(`- Project standard MCP: ${join(repo, ".mcp.json")}`);
+      expect(logs).toContain(`✓ opencode: ${openCode}`);
+    },
+  );
+
+  it("does not look above the canonical home boundary for project configs", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-mcp-cli-symlink-home-")));
+    tempRoots.push(root);
+    const actualHome = join(root, "actual-home");
+    const home = join(root, "home");
+    const cwd = join(actualHome, "nested");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(join(actualHome, ".git"));
+    symlinkSync(actualHome, home, "junction");
+    const homeConfig = join(actualHome, ".pi", "mcp.json");
+    writeJson(homeConfig, { mcpServers: {} });
+
+    const result = spawnSync(process.execPath, [resolve("cli.js"), "init", "--dry-run"], {
+      cwd,
+      env: isolatedEnv(home, join(home, "agent")),
+      encoding: "utf-8",
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toContain(homeConfig);
+    expect(result.stdout).toContain(`- Project native Pi MCP: ${join(cwd, ".pi", "mcp.json")}`);
   });
 });

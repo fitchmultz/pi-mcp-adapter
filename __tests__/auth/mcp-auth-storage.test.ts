@@ -23,9 +23,11 @@ import { tmpdir } from "node:os";
 import { z } from "zod";
 import {
   getAuthEntryAccount,
+  readSecureAuthPayloadFromStore,
   removeAuthEntryFromStore,
   writeSecureAuthEntryToStore,
 } from "../../credential-payloads.ts";
+import { androidKeystoreStore } from "../../android-keystore.ts";
 import { getAuthSecretStore, type AuthSecretStore } from "../../keyring-store.ts";
 import {
   clearAllCredentials,
@@ -497,6 +499,37 @@ describe("Android OAuth storage with Termux:API", () => {
     writeFileSync(join(home, "bin", "short-signature"), "");
     run("short-signature");
     expect(existsSync(records) ? readdirSync(records) : []).toEqual([]);
+  });
+
+  it("regenerates a missing keystore alias on write even when a stale .v1 file remains", async () => {
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const store = androidKeystoreStore(
+        "fitch-mcp-adapter.oauth",
+        join(home, "bin", "termux-keystore"),
+      );
+      await store.write("account-1", JSON.stringify({ tokens: { accessToken: "first" } }));
+      expect(readdirSync(keys)).toHaveLength(1);
+      expect(readdirSync(records)).toHaveLength(1);
+
+      // Simulate losing the Android Keystore alias while the encrypted .v1 file remains on disk.
+      const [keyFile] = z.tuple([z.string()]).parse(readdirSync(keys));
+      rmSync(join(keys, keyFile));
+      expect(readdirSync(keys)).toEqual([]);
+
+      await store.write("account-1", JSON.stringify({ tokens: { accessToken: "recovered" } }));
+      expect(readdirSync(keys)).toHaveLength(1);
+      expect(await store.read("account-1")).toBe(
+        JSON.stringify({ tokens: { accessToken: "recovered" } }),
+      );
+    } finally {
+      if (previousHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = previousHome;
+      }
+    }
   });
 });
 
@@ -1115,5 +1148,79 @@ exec "$@"
     expect(removedKeys.some((key) => key.includes(`.chunk.${liveDigest}.`))).toBe(false);
     expect(records.get(chunk0)).toBe(livePayload.slice(0, 1800));
     expect(records.get(chunk1)).toBe(livePayload.slice(1800));
+  });
+
+  it("does not split UTF-16 surrogate pairs across chunk boundaries during UTF-8 round-trip", async () => {
+    const account = getAuthEntryAccount({
+      serverName: "surrogate-boundary",
+      serverUrl: "https://example.com/mcp",
+    });
+    const records = new Map<string, string>();
+    // Simulate real OS keyrings that encode/decode each chunk as UTF-8 (replacing lone surrogates with U+FFFD).
+    const utf8Store: AuthSecretStore = {
+      read: async (key) => records.get(key),
+      write: async (key, value) => {
+        records.set(key, Buffer.from(value, "utf8").toString("utf8"));
+      },
+      remove: async (key) => {
+        records.delete(key);
+      },
+    };
+
+    const prefix = JSON.stringify({ tokens: { accessToken: "" } });
+    const prefixBeforeValue = prefix.indexOf('""') + 1;
+    // Place a surrogate pair ("😀", 2 UTF-16 code units) so its high surrogate lands at index 1799
+    // and its low surrogate lands at index 1800, with total serialized length equal to 3600 (2 * 1800)
+    // so stepping back forces a 3rd chunk.
+    const padBeforeEmoji = 1799 - prefixBeforeValue;
+    const padAfterEmoji = 3600 - (prefix.length + padBeforeEmoji + 2);
+    const accessToken = `${"a".repeat(padBeforeEmoji)}😀${"b".repeat(padAfterEmoji)}`;
+    const entry = { tokens: { accessToken } };
+    expect(JSON.stringify(entry)).toHaveLength(3600);
+
+    await writeSecureAuthEntryToStore(utf8Store, "surrogate-boundary", account, entry);
+
+    const chunkEntries = [...records.entries()].filter(([key]) => key.includes(".chunk."));
+    expect(chunkEntries).toHaveLength(3);
+    for (const [, chunk] of chunkEntries) {
+      expect(chunk.length).toBeLessThanOrEqual(1800);
+      expect(chunk).not.toContain("\uFFFD");
+    }
+    const readback = await readSecureAuthPayloadFromStore(utf8Store, "surrogate-boundary", account);
+    expect(readback?.payload).toBe(JSON.stringify(entry));
+  });
+
+  it("throws OAuthCredentialStoreError on chunk digest mismatch when a chunk is tampered", async () => {
+    const account = getAuthEntryAccount({
+      serverName: "chunk-digest-mismatch",
+      serverUrl: "https://example.com/mcp",
+    });
+    const records = new Map<string, string>();
+    const store: AuthSecretStore = {
+      read: async (key) => records.get(key),
+      write: async (key, value) => {
+        records.set(key, value);
+      },
+      remove: async (key) => {
+        records.delete(key);
+      },
+    };
+
+    await writeSecureAuthEntryToStore(store, "chunk-digest-mismatch", account, {
+      tokens: { accessToken: "a".repeat(2500) },
+    });
+    const chunk0Key = z.string().parse([...records.keys()].find((key) => key.endsWith(".0")));
+    const originalChunk0 = z.string().parse(records.get(chunk0Key));
+    records.set(chunk0Key, originalChunk0.replace("aaaa", "bbbb"));
+
+    await expect(
+      readSecureAuthPayloadFromStore(store, "chunk-digest-mismatch", account),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof OAuthCredentialStoreError &&
+        error.operation === "read" &&
+        error.cause instanceof Error &&
+        /digest mismatch/.test(error.cause.message),
+    );
   });
 });

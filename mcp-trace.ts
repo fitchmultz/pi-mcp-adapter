@@ -137,11 +137,7 @@ export class McpTraceWriter {
         await setPrivateMode(`${this.options.filePath}.1`, 0o600);
       }
     } catch (error: unknown) {
-      if (
-        typeof error !== "object" ||
-        error === null ||
-        Object.getOwnPropertyDescriptor(error, "code")?.value !== "ENOENT"
-      ) {
+      if (errorCode(error) !== "ENOENT") {
         throw error;
       }
     }
@@ -246,7 +242,7 @@ export class McpTraceWriter {
     this.queue = this.queue
       .then(async () => {
         await this.fileReady;
-        if (this.stopReason === "initialization") {
+        if (this.stopReason === "initialization" || this.stopReason === "append") {
           return;
         }
         if (rotateBeforeAppend) {

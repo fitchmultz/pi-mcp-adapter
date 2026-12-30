@@ -21,8 +21,17 @@ import {
   extractOAuthConfig,
   shutdownOAuth,
 } from "../../mcp-auth-flow.ts";
-import type { McpOAuthRuntime } from "../../mcp-oauth-runtime.ts";
-import { getAuthEntry, updateTokens } from "../../mcp-auth.ts";
+import {
+  clearPendingAuth,
+  getRuntimeState,
+  type McpOAuthRuntime,
+} from "../../mcp-oauth-runtime.ts";
+import { getAuthEntry, getOAuthState, saveAuthEntry, updateTokens } from "../../mcp-auth.ts";
+import {
+  parseOAuthCallbackUrl,
+  parseOAuthRedirectUri,
+  validateOAuthClientMetadataUrl,
+} from "../../mcp-oauth-config.ts";
 import type { ServerEntry } from "../../types.ts";
 
 describe("mcp-auth-flow", () => {
@@ -245,6 +254,103 @@ describe("mcp-auth-flow", () => {
       assert.strictEqual(config.clientName, "Custom MCP");
       assert.strictEqual(config.clientUri, "https://example.com/custom");
       assert.deepStrictEqual(config.authorizationParams, { prompt: "consent" });
+    });
+
+    it("rejects ASCII control characters and whitespace-padded dot segments in clientMetadataUrl", () => {
+      for (const invalid of [
+        "https://example.com/a/.\t./client.json",
+        "https://example.com/a/.\n./client.json",
+        "https://example.com/a/.\r./client.json",
+        "\u0001https://example.com/client.json",
+        "https://example.com/client.json\u007f",
+        "   https://example.com/a/../client.json",
+        "   https://example.com/%2e%2e/client.json",
+        "   https://user@example.com/client.json",
+      ]) {
+        assert.throws(
+          () => validateOAuthClientMetadataUrl(invalid),
+          /OAuth clientMetadataUrl must be an HTTPS URL/,
+        );
+      }
+      validateOAuthClientMetadataUrl("  https://example.com/client.json  ");
+      assert.ok(true);
+    });
+
+    it("preserves explicit HTTP port 80 while still rejecting portless loopback URLs", () => {
+      assert.deepStrictEqual(parseOAuthRedirectUri("http://127.0.0.1:80/callback"), {
+        port: 80,
+        callbackHost: "127.0.0.1",
+        callbackPath: "/callback",
+      });
+      assert.deepStrictEqual(parseOAuthRedirectUri("http://localhost:80/custom"), {
+        port: 80,
+        callbackHost: "localhost",
+        callbackPath: "/custom",
+      });
+      assert.strictEqual(parseOAuthCallbackUrl("http://[::1]:80/callback").port, 80);
+      assert.throws(
+        () => parseOAuthRedirectUri("http://localhost/callback"),
+        /explicit numeric port/,
+      );
+      assert.throws(
+        () => parseOAuthRedirectUri("http://localhost:/callback"),
+        /explicit numeric port/,
+      );
+      assert.throws(
+        () => parseOAuthRedirectUri("http://localhost/callback:80"),
+        /explicit numeric port/,
+      );
+    });
+  });
+
+  describe("runtime shutdown and pending state cleanup", () => {
+    it("waits for an in-flight shutdown when shutdownOAuth is called concurrently", async () => {
+      const concurrentRuntime = createOAuthRuntime();
+      let releaseStart: (() => void) | undefined;
+      const pendingOperation = new Promise<{ authorizationUrl: string }>((resolve) => {
+        releaseStart = () => resolve({ authorizationUrl: "" });
+      });
+      getRuntimeState(concurrentRuntime).pendingStarts.set("slow-start", {
+        serverUrl: "https://api.example.com/mcp",
+        oauthConfig: {},
+        requiredScope: undefined,
+        controller: new AbortController(),
+        operation: pendingOperation,
+      });
+
+      const first = shutdownOAuth(concurrentRuntime);
+      const second = shutdownOAuth(concurrentRuntime);
+      let secondSettled = false;
+      const trackedSecond = (async () => {
+        await second;
+        secondSettled = true;
+      })();
+
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+      assert.strictEqual(secondSettled, false);
+
+      releaseStart?.();
+      await Promise.all([first, trackedSecond]);
+      assert.strictEqual(secondSettled, true);
+    });
+
+    it("clears stored oauthState in clearPendingAuth only when it still matches the released state", async () => {
+      const scopedRuntime = createOAuthRuntime();
+      const identity = {
+        serverName: "clear-pending-matching",
+        serverUrl: "https://api.example.com/mcp",
+      };
+      await saveAuthEntry(identity, { oauthState: "newer-flow-state" });
+
+      await clearPendingAuth(scopedRuntime, identity, "older-flow-state");
+      assert.strictEqual(await getOAuthState(identity), "newer-flow-state");
+
+      await clearPendingAuth(scopedRuntime, identity, "newer-flow-state");
+      assert.strictEqual(await getOAuthState(identity), undefined);
+
+      await shutdownOAuth(scopedRuntime);
     });
   });
 });

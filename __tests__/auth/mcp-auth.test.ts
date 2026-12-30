@@ -11,18 +11,23 @@ import { fileURLToPath } from "node:url";
 import {
   getAuthEntry,
   getAuthForUrl,
+  getAuthStorageRevision,
   saveAuthEntry,
   removeAuthEntry,
   updateTokens,
   updateClientInfo,
+  stampTokenIssuerIfMatching,
+  stampClientIssuerIfMatching,
   clearCodeVerifier,
   getOAuthState,
   clearOAuthState,
+  clearOAuthStateIfMatching,
   clearAllCredentials,
   clearClientInfo,
   clearTokens,
   type AuthEntry,
 } from "../../mcp-auth.ts";
+import { catalogGrantId } from "../../auth-record-types.ts";
 
 describe("mcp-auth", () => {
   describe("keyring native binding fallback", () => {
@@ -105,6 +110,61 @@ describe("mcp-auth", () => {
         { cwd: fileURLToPath(new URL("../..", import.meta.url)), env, timeout: 10_000 },
       );
       assert.strictEqual(result.stderr, "");
+    });
+
+    it("resolves Linux arm and riscv64 native bindings in the fallback table", async () => {
+      const authUrl = new URL("../../mcp-auth.ts", import.meta.url).href;
+      const fixtureUrl = new URL("../fixtures/keyring-read-only.cts", import.meta.url).href;
+      for (const [arch, suffix] of [
+        ["arm", "linux-arm-gnueabihf"],
+        ["riscv64", "linux-riscv64-gnu"],
+      ] as const) {
+        const script = `
+          import assert from "node:assert/strict";
+          import { registerHooks } from "node:module";
+          const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+          const archDescriptor = Object.getOwnPropertyDescriptor(process, "arch");
+          assert(platformDescriptor !== undefined && archDescriptor !== undefined);
+          Object.defineProperty(process, "platform", { ...platformDescriptor, value: "linux" });
+          Object.defineProperty(process, "arch", { ...archDescriptor, value: ${JSON.stringify(arch)} });
+          const resolved = [];
+          const hooks = registerHooks({
+            resolve(specifier, context, nextResolve) {
+              if (specifier === "@napi-rs/keyring") {
+                throw new Error("package loader failed");
+              }
+              if (specifier === "@napi-rs/keyring-${suffix}/package.json") {
+                resolved.push(specifier);
+                return { url: "file:///tmp/keyring-${suffix}/package.json", shortCircuit: true };
+              }
+              if (specifier.endsWith("keyring.${suffix}.node")) {
+                return { url: ${JSON.stringify(fixtureUrl)}, shortCircuit: true };
+              }
+              return nextResolve(specifier, context);
+            },
+          });
+          try {
+            const { getAuthEntry } = await import(${JSON.stringify(authUrl)});
+            const entry = await getAuthEntry({
+              serverName: "fallback-${arch}",
+              serverUrl: "https://api.example.com",
+            });
+            assert.strictEqual(entry, undefined);
+            assert.deepStrictEqual(resolved, ["@napi-rs/keyring-${suffix}/package.json"]);
+          } finally {
+            hooks.deregister();
+          }
+        `;
+        const env = { ...process.env };
+        delete env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
+        delete env.PREFIX;
+        const result = await promisify(execFile)(
+          process.execPath,
+          ["--input-type=module", "-e", script],
+          { cwd: fileURLToPath(new URL("../..", import.meta.url)), env, timeout: 10_000 },
+        );
+        assert.strictEqual(result.stderr, "");
+      }
     });
   });
 
@@ -543,6 +603,127 @@ describe("mcp-auth", () => {
       });
       assert.strictEqual(entry?.tokens, undefined);
       assert.strictEqual(entry?.clientInfo?.clientId, "client");
+    });
+
+    it("skips storage writes and revision bumps when clearing an absent field", async () => {
+      const identity = { serverName: "absent-field-clear", serverUrl: "https://api.example.com" };
+      await saveAuthEntry(identity, { tokens: { accessToken: "token" } });
+      const revisionBefore = getAuthStorageRevision(identity);
+
+      await clearCodeVerifier(identity);
+      await clearOAuthState(identity);
+      await clearClientInfo(identity);
+
+      assert.strictEqual(getAuthStorageRevision(identity), revisionBefore);
+
+      await clearTokens(identity);
+      assert.strictEqual(getAuthStorageRevision(identity), revisionBefore + 1);
+      await clearTokens(identity);
+      assert.strictEqual(getAuthStorageRevision(identity), revisionBefore + 1);
+    });
+  });
+
+  describe("conditional atomic updates", () => {
+    it("stamps token issuer only when matching and preserves legacy catalogGrantId", async () => {
+      const identity = { serverName: "stamp-token-cas", serverUrl: "https://api.example.com" };
+      const legacyTokens = { accessToken: "legacy-access", refreshToken: "legacy-refresh" };
+      const expectedGrantId = catalogGrantId(legacyTokens);
+      await saveAuthEntry(identity, { tokens: legacyTokens });
+
+      const stamped = await stampTokenIssuerIfMatching(
+        identity,
+        { accessToken: "legacy-access", refreshToken: "legacy-refresh" },
+        "https://auth.example.com",
+      );
+      assert.strictEqual(stamped?.issuer, "https://auth.example.com");
+      assert.strictEqual(stamped.catalogGrantId, expectedGrantId);
+
+      // Already stamped: must not overwrite issuer.
+      const unchanged = await stampTokenIssuerIfMatching(
+        identity,
+        { accessToken: "legacy-access", refreshToken: "legacy-refresh" },
+        "https://other.example.com",
+      );
+      assert.strictEqual(unchanged?.issuer, "https://auth.example.com");
+
+      // Concurrent rotation: mismatched snapshot returns newer tokens unchanged.
+      await saveAuthEntry(identity, {
+        tokens: { accessToken: "rotated-access", refreshToken: "rotated-refresh" },
+      });
+      const rotated = await stampTokenIssuerIfMatching(
+        identity,
+        { accessToken: "legacy-access", refreshToken: "legacy-refresh" },
+        "https://auth.example.com",
+      );
+      assert.strictEqual(rotated?.accessToken, "rotated-access");
+      assert.strictEqual(rotated.issuer, undefined);
+
+      // Logged out: returns undefined without resurrecting credentials.
+      await clearAllCredentials(identity);
+      const afterLogout = await stampTokenIssuerIfMatching(
+        identity,
+        { accessToken: "rotated-access", refreshToken: "rotated-refresh" },
+        "https://auth.example.com",
+      );
+      assert.strictEqual(afterLogout, undefined);
+      assert.strictEqual(await getAuthEntry(identity), undefined);
+    });
+
+    it("stamps client issuer only when clientId matches and issuer is unset", async () => {
+      const identity = { serverName: "stamp-client-cas", serverUrl: "https://api.example.com" };
+      await saveAuthEntry(identity, {
+        clientInfo: { clientId: "client-a", redirectUris: ["http://localhost:19876/callback"] },
+      });
+
+      assert.strictEqual(
+        await stampClientIssuerIfMatching(identity, "client-other", "https://auth.example.com"),
+        false,
+      );
+      assert.strictEqual((await getAuthEntry(identity))?.clientInfo?.issuer, undefined);
+
+      assert.strictEqual(
+        await stampClientIssuerIfMatching(identity, "client-a", "https://auth.example.com"),
+        true,
+      );
+      assert.strictEqual(
+        (await getAuthEntry(identity))?.clientInfo?.issuer,
+        "https://auth.example.com",
+      );
+
+      // Already stamped: refuses to overwrite.
+      assert.strictEqual(
+        await stampClientIssuerIfMatching(identity, "client-a", "https://other.example.com"),
+        false,
+      );
+      assert.strictEqual(
+        (await getAuthEntry(identity))?.clientInfo?.issuer,
+        "https://auth.example.com",
+      );
+
+      // Removed entry: refuses to resurrect.
+      await clearAllCredentials(identity);
+      assert.strictEqual(
+        await stampClientIssuerIfMatching(identity, "client-a", "https://auth.example.com"),
+        false,
+      );
+      assert.strictEqual(await getAuthEntry(identity), undefined);
+    });
+
+    it("clears OAuth state only when it matches expectedState", async () => {
+      const identity = { serverName: "clear-state-cas", serverUrl: "https://api.example.com" };
+      await saveAuthEntry(identity, {
+        oauthState: "state-current",
+        tokens: { accessToken: "keep-token" },
+      });
+      const revBefore = getAuthStorageRevision(identity);
+
+      assert.strictEqual(await clearOAuthStateIfMatching(identity, "state-stale"), false);
+      assert.strictEqual(getAuthStorageRevision(identity), revBefore);
+      assert.strictEqual(await getOAuthState(identity), "state-current");
+
+      assert.strictEqual(await clearOAuthStateIfMatching(identity, "state-current"), true);
+      assert.strictEqual(await getOAuthState(identity), undefined);
+      assert.strictEqual((await getAuthEntry(identity))?.tokens?.accessToken, "keep-token");
     });
   });
 });

@@ -272,7 +272,7 @@ async function clearField(
       bumpAuthStorageRevision(identity);
       return;
     }
-    if (entry) {
+    if (entry && Object.hasOwn(entry, field)) {
       delete entry[field];
       await writeAuthEntry(identity, entry);
     }
@@ -293,6 +293,77 @@ export async function clearClientInfo(identity: AuthIdentity): Promise<void> {
 
 export async function clearTokens(identity: AuthIdentity): Promise<void> {
   await clearField(identity, "tokens");
+}
+
+/**
+ * Stamp a discovered issuer onto stored tokens only if storage still holds the matching
+ * token snapshot without an issuer, preserving any existing or legacy catalog grant ID.
+ */
+export async function stampTokenIssuerIfMatching(
+  identity: AuthIdentity,
+  expected: TokenSnapshot,
+  issuer: string,
+): Promise<StoredTokens | undefined> {
+  return await withCredentialLock(identity, "write", async () => {
+    const entry = await readAuthEntry(identity);
+    const current = entry?.tokens;
+    if (!entry || !current) {
+      return;
+    }
+    if (
+      current.accessToken !== expected.accessToken ||
+      current.refreshToken !== expected.refreshToken ||
+      current.issuer !== undefined
+    ) {
+      return current;
+    }
+    entry.tokens = {
+      ...current,
+      issuer,
+      catalogGrantId: catalogGrantId(current),
+    };
+    await writeAuthEntry(identity, entry);
+    return entry.tokens;
+  });
+}
+
+/**
+ * Stamp a discovered issuer onto stored client info only if storage still holds the same
+ * client registration without an issuer.
+ */
+export async function stampClientIssuerIfMatching(
+  identity: AuthIdentity,
+  clientId: string,
+  issuer: string,
+): Promise<boolean> {
+  return await withCredentialLock(identity, "write", async () => {
+    const entry = await readAuthEntry(identity);
+    const current = entry?.clientInfo;
+    if (!entry || !current || current.clientId !== clientId || current.issuer !== undefined) {
+      return false;
+    }
+    entry.clientInfo = { ...current, issuer };
+    await writeAuthEntry(identity, entry);
+    return true;
+  });
+}
+
+/**
+ * Conditionally clear stored OAuth state only if storage still holds the expected state.
+ */
+export async function clearOAuthStateIfMatching(
+  identity: AuthIdentity,
+  expectedState: string,
+): Promise<boolean> {
+  return await withCredentialLock(identity, "write", async () => {
+    const entry = await readAuthEntry(identity);
+    if (!entry || entry.oauthState !== expectedState) {
+      return false;
+    }
+    delete entry.oauthState;
+    await writeAuthEntry(identity, entry);
+    return true;
+  });
 }
 
 /**

@@ -22,6 +22,7 @@ import {
   buildNativePolicyOverrideEntry,
   mapNativeExposureFields,
   pickNativeServerPolicy,
+  setOwnEntry,
   type NativeServerPolicy,
 } from "./config-native-pi-exposure.ts";
 import { writeTerminalWarn } from "./logger.ts";
@@ -71,7 +72,7 @@ function parseToolExposure(raw: unknown): Record<string, McpExposure> | null | u
     if (resolved === undefined) {
       return null;
     }
-    result[tool] = resolved;
+    setOwnEntry(result, tool, resolved);
   }
   return result;
 }
@@ -359,7 +360,11 @@ function mapDefinitionEntry(
     entry: {
       ...transport,
       ...(base.description !== undefined ? { description: base.description } : {}),
-      ...(base.timeout !== undefined ? { requestTimeoutMs: Math.round(base.timeout * 1000) } : {}),
+      ...(base.timeout !== undefined
+        ? {
+            requestTimeoutMs: Math.min(2_147_483_647, Math.max(1, Math.round(base.timeout * 1000))),
+          }
+        : {}),
       ...(protocolVersion !== undefined ? { protocolVersion } : {}),
       ...mappedExposure,
       ...resolveDisabledOverride(base.enabled),
@@ -444,7 +449,7 @@ function collectNativeServerEntries(
     if (mapped === null) {
       continue;
     }
-    mcpServers[serverName] = mapped.entry;
+    setOwnEntry(mcpServers, serverName, mapped.entry);
     if (mapped.replacesExisting) {
       replacedServers.add(serverName);
     }
@@ -575,7 +580,7 @@ export function translateRegisteredMcpServers(
       },
     );
     if (mapped !== null) {
-      mcpServers[item.name] = { lifecycle: "eager", ...mapped.entry };
+      setOwnEntry(mcpServers, item.name, { lifecycle: "eager", ...mapped.entry });
     }
   }
   return { mcpServers };

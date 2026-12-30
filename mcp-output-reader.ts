@@ -3,7 +3,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { readPlainResult, type PlainReadWindow } from "./plain-result-reader.ts";
 import { resolveOutputDirectory } from "./mcp-output-directory.ts";
 import { basename, dirname, resolve } from "node:path";
-import { byteLength } from "./mcp-output-preview.ts";
+import { byteLength, utf8CodePointBytes } from "./mcp-output-preview.ts";
 import {
   DEFAULT_MCP_OUTPUT_MAX_BYTES,
   DEFAULT_MCP_OUTPUT_MAX_LINES,
@@ -265,11 +265,10 @@ function renderedPageEnd(
   let bytes = 0;
   let lines = 1;
   while (end < rendered.length && end - offset < limit) {
-    const codePoint = rendered.codePointAt(end);
-    const width = codePoint !== undefined && codePoint > 0xffff ? 2 : 1;
-    const char = rendered.slice(end, end + width);
-    bytes += byteLength(char);
-    if (char === "\n") {
+    const codePoint = rendered.codePointAt(end) ?? 0;
+    const width = codePoint > 0xffff ? 2 : 1;
+    bytes += utf8CodePointBytes(codePoint);
+    if (codePoint === 0x0a) {
       lines++;
     }
     // Tiny caps still return one complete character plus recovery guidance.

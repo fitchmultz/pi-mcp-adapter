@@ -511,6 +511,52 @@ describe("mcp-callback-server", () => {
       assert.strictEqual(healthy.status, 200);
       assert.strictEqual((await callbackPromise).code, "still-alive");
     });
+
+    it("rejects non-GET callback methods with 405 and Allow: GET without consuming state", async () => {
+      await ensureCallbackServer();
+      const port = getOAuthCallbackPort();
+      const state = "method-guard-state";
+      const callbackPromise = waitForCallback(state);
+
+      for (const method of ["POST", "PUT", "HEAD"] as const) {
+        const res = await fetch(`http://localhost:${port}/callback?code=evil&state=${state}`, {
+          method,
+        });
+        assert.strictEqual(res.status, 405);
+        assert.strictEqual(res.headers.get("allow"), "GET");
+        if (method !== "HEAD") {
+          assert.strictEqual(await res.text(), "Method not allowed");
+        }
+      }
+
+      const valid = await fetch(`http://localhost:${port}/callback?code=real&state=${state}`);
+      assert.strictEqual(valid.status, 200);
+      assert.strictEqual((await callbackPromise).code, "real");
+    });
+
+    it("rejects duplicate OAuth callback query parameters with 400 without consuming state", async () => {
+      await ensureCallbackServer();
+      const port = getOAuthCallbackPort();
+      const state = "dup-param-state";
+      const callbackPromise = waitForCallback(state);
+
+      for (const query of [
+        `state=${state}&state=other&code=abc`,
+        `state=${state}&code=first&code=second`,
+        `state=${state}&error=access_denied&error=server_error`,
+        `state=${state}&error=access_denied&error_description=a&error_description=b`,
+        `state=${state}&code=abc&iss=https://a.example&iss=https://b.example`,
+      ]) {
+        const res = await fetch(`http://localhost:${port}/callback?${query}`);
+        assert.strictEqual(res.status, 400);
+        const body = await res.text();
+        assert.ok(body.includes("Duplicate OAuth callback parameter"));
+      }
+
+      const valid = await fetch(`http://localhost:${port}/callback?code=real&state=${state}`);
+      assert.strictEqual(valid.status, 200);
+      assert.strictEqual((await callbackPromise).code, "real");
+    });
   });
 
   describe("cancelPendingCallback", () => {
@@ -545,6 +591,33 @@ describe("mcp-callback-server", () => {
       await Promise.resolve();
       expect.soft(settled).toBe(true);
       await both;
+    });
+
+    it("closes idle keep-alive sockets promptly instead of stalling server shutdown", async () => {
+      await ensureCallbackServer();
+      const port = getOAuthCallbackPort();
+
+      const socket = createConnection({ host: "localhost", port });
+      await new Promise<void>((resolve, reject) => {
+        socket.once("connect", resolve);
+        socket.once("error", reject);
+      });
+      socket.write("GET /wrong/path HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n");
+      await new Promise<void>((resolve, reject) => {
+        socket.once("data", () => resolve());
+        socket.once("error", reject);
+      });
+
+      const startedAt = Date.now();
+      try {
+        await stopCallbackServer();
+      } finally {
+        socket.destroy();
+      }
+      assert.ok(
+        Date.now() - startedAt < 2000,
+        "stopCallbackServer stalled on idle keep-alive socket",
+      );
     });
   });
 });

@@ -7,7 +7,12 @@ import {
 } from "./mcp-output-media.ts";
 import type { ContentBlock } from "./host-types.ts";
 import type { McpSettings } from "./types.ts";
-import { asObjectRecord, isUnknownArray, textChunks } from "./mcp-output-values.ts";
+import {
+  asObjectRecord,
+  isUnknownArray,
+  sliceWholeCodePoints,
+  textChunks,
+} from "./mcp-output-values.ts";
 
 type Recordish = Record<string, unknown>;
 
@@ -626,7 +631,8 @@ async function saveArtifact(
 }
 
 function artifactError(error: unknown): string {
-  const message = error instanceof Error ? error.message.slice(0, 200).replace(/\s+/g, " ") : "";
+  const message =
+    error instanceof Error ? sliceWholeCodePoints(error.message, 200).replace(/\s+/g, " ") : "";
   return message === "" ? "Unknown retention error" : message;
 }
 

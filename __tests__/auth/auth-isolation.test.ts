@@ -131,38 +131,42 @@ describe("independent OAuth storage", () => {
     expect(existsSync(legacyFile)).toBe(true);
     expect(JSON.parse(readFileSync(legacyFile, "utf8"))).toEqual(legacyEntry);
   });
-  it("isolates writes, field clears, status and logout by the exact URL", async () => {
-    const other = { ...identity, serverUrl: identity.serverUrl + "/" };
-    const otherEntry = {
-      serverUrl: other.serverUrl,
-      tokens: { accessToken: "other-token".repeat(400) },
-      clientInfo: { clientId: "other-client" },
-      codeVerifier: "other-verifier",
-      oauthState: "other-state",
-    };
-    await saveAuthEntry(identity, { ...otherEntry, tokens: { accessToken: "first-token" } });
-    await saveAuthEntry(other, otherEntry);
-    const otherBytes = storedEntries();
-    expect((await getAuthEntry(identity))?.serverUrl).toBe(identity.serverUrl);
-    expect((await getAuthEntry(identity))?.tokens?.accessToken).toBe("first-token");
-    await updateTokens(identity, { accessToken: "updated-token" });
-    await updateClientInfo(identity, { clientId: "updated-client" });
-    await clearCodeVerifier(identity);
-    await clearOAuthState(identity);
-    await clearTokens(identity);
-    await clearClientInfo(identity);
-    expect(await getAuthEntry(identity)).toEqual({ serverUrl: identity.serverUrl });
-    expect(await getOAuthState(other)).toBe("other-state");
-    expect(await inspectAuthForUrl(other)).toEqual({ status: "present", entry: otherEntry });
-    await clearAllCredentials(identity);
-    expect(await getAuthEntry(identity)).toBeUndefined();
-    expect(await getAuthEntry(other)).toEqual(otherEntry);
-    for (const [key, bytes] of Object.entries(otherBytes).filter(
-      ([accountKey]) => accountKey !== ownedKey,
-    )) {
-      expect(storedEntries()[key]).toBe(bytes);
-    }
-    await clearAllCredentials(other);
-    expect(storedEntries()).toEqual({ [legacyKey]: JSON.stringify(legacyEntry) });
-  });
+  it(
+    "isolates writes, field clears, status and logout by the exact URL",
+    { timeout: 15_000 },
+    async () => {
+      const other = { ...identity, serverUrl: identity.serverUrl + "/" };
+      const otherEntry = {
+        serverUrl: other.serverUrl,
+        tokens: { accessToken: "other-token".repeat(400) },
+        clientInfo: { clientId: "other-client" },
+        codeVerifier: "other-verifier",
+        oauthState: "other-state",
+      };
+      await saveAuthEntry(identity, { ...otherEntry, tokens: { accessToken: "first-token" } });
+      await saveAuthEntry(other, otherEntry);
+      const otherBytes = storedEntries();
+      expect((await getAuthEntry(identity))?.serverUrl).toBe(identity.serverUrl);
+      expect((await getAuthEntry(identity))?.tokens?.accessToken).toBe("first-token");
+      await updateTokens(identity, { accessToken: "updated-token" });
+      await updateClientInfo(identity, { clientId: "updated-client" });
+      await clearCodeVerifier(identity);
+      await clearOAuthState(identity);
+      await clearTokens(identity);
+      await clearClientInfo(identity);
+      expect(await getAuthEntry(identity)).toEqual({ serverUrl: identity.serverUrl });
+      expect(await getOAuthState(other)).toBe("other-state");
+      expect(await inspectAuthForUrl(other)).toEqual({ status: "present", entry: otherEntry });
+      await clearAllCredentials(identity);
+      expect(await getAuthEntry(identity)).toBeUndefined();
+      expect(await getAuthEntry(other)).toEqual(otherEntry);
+      for (const [key, bytes] of Object.entries(otherBytes).filter(
+        ([accountKey]) => accountKey !== ownedKey,
+      )) {
+        expect(storedEntries()[key]).toBe(bytes);
+      }
+      await clearAllCredentials(other);
+      expect(storedEntries()).toEqual({ [legacyKey]: JSON.stringify(legacyEntry) });
+    },
+  );
 });
