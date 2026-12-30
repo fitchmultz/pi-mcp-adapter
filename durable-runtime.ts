@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getAgentDir } from "./agent-dir.ts";
 import { throwIfAborted } from "./abort.ts";
+import { isMetadataCacheEnabled } from "./config-paths.ts";
 import { isServerDisabled, startsAtBoot } from "./config-protocol.ts";
 import { serverDefinitionsEqual, serverToolExposureOrderEqual } from "./config-server-scope.ts";
 import type { McpConfig, ToolPrefix } from "./config-types.ts";
@@ -21,7 +22,6 @@ import {
   DurableCatalogState,
   DurablePublicationHub,
   formatDurableConnectOutcome,
-  formatDurableFailureReason,
   formatDurablePoolError,
   formatDurablePromptsPayload,
   formatDurableResourcesPayload,
@@ -138,7 +138,7 @@ export class DurableMcpRuntime
     }
     this.connectionObserver = new DurableConnectionObserver({
       getConfig: () => this.config,
-      isMetadataCacheEnabled: () => this.canUseLocalCache(this.activeEnv),
+      isMetadataCacheEnabled: () => this.canUseLocalCache(this.activeEnv, this.baseCwd),
       discovery: this.discovery,
       catalog: this.catalog,
       connectionGenerations: this.connectionGenerations,
@@ -173,9 +173,18 @@ export class DurableMcpRuntime
       getOAuthRuntime: () => this.oauthRuntime,
       getCurrentGeneration: () => this.currentGeneration,
       getGenerationSignal: () => this.generationAbort.signal,
-      isMetadataCacheEnabled: (env) => this.canUseLocalCache(env),
+      isMetadataCacheEnabled: (env, cwd) => this.canUseLocalCache(env, cwd),
+      isGatewayToolIncluded: () => this.includeGatewayTool,
       isGenerationCurrent: (gen) => this.isGenerationCurrent(gen),
-      loadConfigFor: (cwd, env, context, signal) => this.loadConfigFor(cwd, env, context, signal),
+      loadConfigFor: (cwd, env, context, signal, ignoreContextAbort) =>
+        this.loadConfigFor(
+          cwd,
+          env,
+          context,
+          signal,
+          this.projectTrustedOverride,
+          ignoreContextAbort,
+        ),
       catalog: this.catalog,
     });
     this.manager.setConnectionStateListener((serverName) => {
@@ -274,6 +283,9 @@ export class DurableMcpRuntime
       throw new Error(`${invalid.filePath}: ${invalid.message}`);
     }
     if (await this.reconcileUnchangedTarget(config, target, baseGen)) {
+      return;
+    }
+    if (this.isClosed() || !this.isGenerationCurrent(baseGen)) {
       return;
     }
     const gen = await this.applyReconcileTarget(config, target);
@@ -486,6 +498,7 @@ export class DurableMcpRuntime
           : Promise.resolve(undefined);
       }),
     );
+    throwIfAborted(signal);
   }
 
   status(): McpStatusSnapshot {
@@ -502,27 +515,12 @@ export class DurableMcpRuntime
     );
   }
 
-  async getScopedStatus(
+  getScopedStatus(
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<DurableScopedStatus> {
-    const scope = await this.scopes.resolveListingScope(undefined, env, context, signal);
-    const snapshot = this.catalog.buildStatusSnapshot(
-      scope.config,
-      (name) => toDurableConnectionSummary(this.scopes.getScopeConnection(scope, name)),
-      scope.isBaseWorkspace ? undefined : (name) => this.scopes.getFailure(scope, name),
-    );
-    const errors = new Map<string, string>();
-    for (const { name, status } of snapshot.servers) {
-      if (status === "failed" || status === "needs-auth") {
-        const message = formatDurableFailureReason(this.scopes.getFailure(scope, name)?.message);
-        if (message !== undefined) {
-          errors.set(name, message);
-        }
-      }
-    }
-    return { snapshot, errors };
+    return this.scopes.getScopedStatus(env, context, signal);
   }
 
   serverInfo(name: string): DurableServerInfo | undefined {
@@ -762,15 +760,7 @@ export class DurableMcpRuntime
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<DurableToolExecutionResult> {
-    return this.scopes.withConnectedPool(server, env, context, signal, (pool) =>
-      this.discovery.invokeGetPrompt({
-        manager: pool.manager,
-        server,
-        promptName,
-        rawArgs,
-        signal,
-      }),
-    );
+    return this.scopes.getPrompt(server, promptName, rawArgs, env, context, signal);
   }
 
   async connectServer(
@@ -815,23 +805,13 @@ export class DurableMcpRuntime
     });
   }
 
-  async authStart(
+  authStart(
     server: string,
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<DurableToolExecutionResult> {
-    const pool = await this.scopes.resolvePoolFor(server, env, context, signal);
-    if (pool.error) {
-      return pool.error;
-    }
-    throwIfAborted(signal);
-    return this.discovery.runAuthStart({
-      server,
-      definition: pool.definition,
-      oauthRuntime: pool.oauthRuntime,
-      signal: combineAbortSignals(this.owner.signal, context.abortSignal),
-    });
+    return this.scopes.authStart(server, env, context, signal, this.owner.signal);
   }
 
   authComplete(
@@ -903,8 +883,19 @@ export class DurableMcpRuntime
     );
   }
 
-  private canUseLocalCache(env: DurableExecutionEnv | undefined): boolean {
-    return this.options.metadataCache !== false && this.usesLocalTransport(env);
+  private canUseLocalCache(
+    env: DurableExecutionEnv | undefined,
+    cwd: string = this.baseCwd,
+  ): boolean {
+    if (this.options.metadataCache === false || !this.usesLocalTransport(env)) {
+      return false;
+    }
+    const trusted = this.discovery.resolveTrusted(
+      this.options.projectTrusted,
+      cwd,
+      this.projectTrustedOverride,
+    );
+    return isMetadataCacheEnabled(cwd, trusted);
   }
 
   private isStarted(): boolean {
@@ -921,6 +912,7 @@ export class DurableMcpRuntime
     context: DurableContext | undefined,
     signal: AbortSignal | undefined,
     projectTrustedOverride = this.projectTrustedOverride,
+    ignoreContextAbort = false,
   ): Promise<DurableLoadedConfigBundle> {
     return this.discovery.loadScope({
       options: this.options,
@@ -933,6 +925,7 @@ export class DurableMcpRuntime
       ),
       context,
       signal,
+      ...(ignoreContextAbort ? { ignoreContextAbort: true } : {}),
     });
   }
 
@@ -1031,9 +1024,13 @@ export class DurableMcpRuntime
   }
 
   private hydrateAndSeed(): void {
-    this.catalog.hydrateWith(this.config, this.canUseLocalCache(this.activeEnv), (maps) => {
-      this.discovery.hydrateCache({ config: this.config, manager: this.manager, ...maps });
-    });
+    this.catalog.hydrateWith(
+      this.config,
+      this.canUseLocalCache(this.activeEnv, this.baseCwd),
+      (maps) => {
+        this.discovery.hydrateCache({ config: this.config, manager: this.manager, ...maps });
+      },
+    );
   }
 
   private isGenerationCurrent(gen: number): boolean {

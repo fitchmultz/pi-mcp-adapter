@@ -1,9 +1,11 @@
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { throwIfAborted } from "./abort.ts";
+import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
+import { abortable, getAbortError, throwIfAborted } from "./abort.ts";
 import { isServerDisabled } from "./config-protocol.ts";
 import { serverDefinitionsEqual } from "./config-server-scope.ts";
 import type { DurableConfigDiscovery } from "./durable.ts";
 import type { McpConfig, McpSettings, ServerEntry } from "./config-types.ts";
+import { toDurableContentBlocks, toStrictJsonValue } from "./durable-listings.ts";
+export { toDurableContentBlocks, toStrictJsonValue } from "./durable-listings.ts";
 import {
   buildDurableServerInfo,
   createStaleGenerationError,
@@ -169,14 +171,23 @@ interface ScopeRequest {
   readonly env: DurableExecutionEnv | undefined;
   readonly serverName: string | undefined;
   readonly generation: AbortSignal;
+  readonly callerSignal?: AbortSignal | undefined;
   readonly canReuseBase: (serverName: string, definition: ServerEntry) => boolean;
   readonly loadConfig: (
     cwd: string,
     env: DurableExecutionEnv | undefined,
+    signal: AbortSignal,
   ) => Promise<{ config: McpConfig }>;
   readonly onMetadataChanged: (manager: McpServerManager, serverName: string) => void;
   readonly seedPriorDiscovery?: (manager: McpServerManager, config: McpConfig) => void;
   readonly onConnectionChanged?: (change: ScopedPoolConnectionChange) => void;
+}
+
+interface PendingPoolFlight {
+  readonly generation: AbortSignal;
+  readonly controller: AbortController;
+  readonly task: Promise<ScopedPool>;
+  waiters: number;
 }
 
 interface ScopedPoolDrainTarget {
@@ -187,10 +198,7 @@ interface ScopedPoolDrainTarget {
 
 export class DurableScopedPoolStore {
   private readonly pools = new Map<string, ScopedPool>();
-  private readonly pending = new Map<
-    string,
-    { generation: AbortSignal; task: Promise<ScopedPool> }
-  >();
+  private readonly pending = new Map<string, PendingPoolFlight>();
 
   get(envId: string, cwd: string, name: string): ScopedPool | undefined {
     return this.pools.get(`${envId}\0${cwd}\0${name}`);
@@ -213,15 +221,16 @@ export class DurableScopedPoolStore {
       pool = await this.getOrCreate({
         key: serverName === undefined ? workspace : `${workspace}\0${serverName}`,
         generation: input.generation,
+        callerSignal: input.callerSignal,
         refresh: (cached) => {
           cached.env = meta.effectiveEnv;
           return refreshPoolHooks(cached, meta.effectiveEnv, input);
         },
-        create: async () => {
+        create: async (flightSignal) => {
           const { config } = isBaseWorkspace
             ? { config: input.config }
-            : await input.loadConfig(cwd, meta.effectiveEnv);
-          throwIfAborted(input.generation);
+            : await input.loadConfig(cwd, meta.effectiveEnv, flightSignal);
+          throwIfAborted(flightSignal);
           return createScopedPool({
             ...input,
             config,
@@ -235,7 +244,7 @@ export class DurableScopedPoolStore {
       const existing = this.get(envId, cwd, serverName);
       if (existing !== undefined) {
         existing.env = meta.effectiveEnv;
-        await refreshPoolHooks(existing, meta.effectiveEnv, input);
+        await abortable(refreshPoolHooks(existing, meta.effectiveEnv, input), input.callerSignal);
         pool = existing;
       }
     }
@@ -245,34 +254,80 @@ export class DurableScopedPoolStore {
   private async getOrCreate(input: {
     readonly key: string;
     readonly generation: AbortSignal;
+    readonly callerSignal: AbortSignal | undefined;
     readonly refresh: (pool: ScopedPool) => Promise<void>;
-    readonly create: () => Promise<ScopedPool>;
+    readonly create: (flightSignal: AbortSignal) => Promise<ScopedPool>;
   }): Promise<ScopedPool> {
+    throwIfAborted(input.callerSignal);
+    throwIfAborted(input.generation);
+    const cached = this.pools.get(input.key);
+    if (cached !== undefined) {
+      await abortable(input.refresh(cached), input.callerSignal);
+      return cached;
+    }
     const pending = this.pending.get(input.key);
-    const existing =
-      this.pools.get(input.key) ??
-      (pending?.generation === input.generation ? pending.task : undefined);
-    if (existing !== undefined) {
-      const pool = await existing;
+    if (pending?.generation === input.generation && !pending.controller.signal.aborted) {
+      const pool = await this.awaitFlight(input.key, pending, input.callerSignal);
+      throwIfAborted(input.callerSignal);
       throwIfAborted(input.generation);
-      await input.refresh(pool);
+      await abortable(input.refresh(pool), input.callerSignal);
       return pool;
     }
-    const task = (async (): Promise<ScopedPool> => {
-      const created = await input.create();
-      if (input.generation.aborted) {
-        await disposeScopedPool(created);
-        throw createStaleGenerationError();
+    const flight = this.startFlight(input.key, input.generation, input.create);
+    return this.awaitFlight(input.key, flight, input.callerSignal);
+  }
+
+  private startFlight(
+    key: string,
+    generation: AbortSignal,
+    create: (flightSignal: AbortSignal) => Promise<ScopedPool>,
+  ): PendingPoolFlight {
+    const controller = new AbortController();
+    const flightSignal = combineAbortSignals(generation, controller.signal) ?? controller.signal;
+    const task = Promise.resolve().then(async (): Promise<ScopedPool> => {
+      try {
+        const created = await create(flightSignal);
+        if (generation.aborted || controller.signal.aborted) {
+          await disposeScopedPool(created);
+          throw generation.aborted
+            ? createStaleGenerationError()
+            : getAbortError(controller.signal);
+        }
+        this.pools.set(key, created);
+        return created;
+      } finally {
+        if (this.pending.get(key)?.controller === controller) {
+          this.pending.delete(key);
+        }
       }
-      this.pools.set(input.key, created);
-      return created;
-    })();
-    this.pending.set(input.key, { generation: input.generation, task });
+    });
+    // Keep detached rejections handled if every waiter aborts before the shared flight settles.
+    task.catch(() => undefined);
+    const flight: PendingPoolFlight = { generation, controller, task, waiters: 0 };
+    this.pending.set(key, flight);
+    return flight;
+  }
+
+  private async awaitFlight(
+    key: string,
+    flight: PendingPoolFlight,
+    callerSignal: AbortSignal | undefined,
+  ): Promise<ScopedPool> {
+    flight.waiters += 1;
+    let completed = false;
     try {
-      return await task;
+      const pool = await abortable(flight.task, callerSignal);
+      completed = true;
+      return pool;
     } finally {
-      if (this.pending.get(input.key)?.task === task) {
-        this.pending.delete(input.key);
+      flight.waiters -= 1;
+      if (!completed && flight.waiters === 0 && !flight.controller.signal.aborted) {
+        if (this.pending.get(key) === flight) {
+          this.pending.delete(key);
+        }
+        flight.controller.abort(
+          callerSignal?.aborted === true ? getAbortError(callerSignal) : undefined,
+        );
       }
     }
   }
@@ -791,58 +846,18 @@ function handleRuntimeConnectError(
   }
 }
 
-export function toStrictJsonValue(value: unknown): DurableJsonValue {
-  if (value === null || typeof value === "boolean" || typeof value === "string") {
-    return value;
-  }
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : null;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => toStrictJsonValue(item));
-  }
-  const record = asObjectRecord(value);
-  if (record) {
-    const entries: Array<[string, DurableJsonValue]> = [];
-    for (const [key, entry] of Object.entries(record)) {
-      if (entry !== undefined) {
-        entries.push([key, toStrictJsonValue(entry)]);
-      }
-    }
-    return Object.fromEntries(entries);
-  }
-  if (typeof value === "bigint") {
-    return value.toString();
-  }
-  if (typeof value === "symbol") {
-    return value.description ?? "";
-  }
-  return null;
-}
-
-export function toDurableContentBlocks(
-  blocks: readonly DurableContentBlock[],
-): DurableContentBlock[] {
-  const out: DurableContentBlock[] = [];
-  for (const block of blocks) {
-    if (block.type === "text") {
-      out.push({ type: "text", text: block.text });
-    } else {
-      out.push({ type: "image", data: block.data, mimeType: block.mimeType });
-    }
-  }
-  return out;
-}
-
 export function ensurePrivateOutputDirectory(dir: string): string {
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (process.platform !== "win32") {
-      try {
+  }
+  if (process.platform !== "win32") {
+    try {
+      const stats = lstatSync(dir);
+      if (stats.isDirectory() && (stats.mode & 0o777) !== 0o700) {
         chmodSync(dir, 0o700);
-      } catch {
-        // Best-effort permission tightening on non-POSIX mounts.
       }
+    } catch {
+      // Best-effort permission tightening on non-POSIX mounts.
     }
   }
   return dir;
@@ -939,7 +954,7 @@ export async function formatDurableToolCallOutcome(options: {
   const output = toDurableContentBlocks(guarded.content);
   const structured = extractStructuredOutput(
     rawRecord,
-    output,
+    rendered,
     hasOutputSchema,
     preserveStructuredContent,
     isError,

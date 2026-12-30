@@ -1,14 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Context, ContextKey } from "@earendil-works/chord/context";
-import {
-  cloneMcpConfig,
-  getServerProvenance,
-  loadMcpConfig,
-  loadMcpConfigWithBase,
-} from "./config.ts";
+import { cloneMcpConfig, mergeConfigLayers } from "./config-snapshot.ts";
 import { mergeConfigs, pruneOrphanOverrideEntries } from "./config-merge.ts";
+import type { NativeServerPolicy } from "./config-native-pi-exposure.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
 import { isAbortError } from "./runtime-owner.ts";
@@ -26,6 +21,7 @@ import {
   resolveRemotePath,
   type RemoteServerSourceLayer,
 } from "./durable-remote-config.ts";
+import { buildChordEnvContext, isChordContext } from "./durable-remote-native.ts";
 import { hasCwdSafeSshArgs, isAbsoluteLocalPath, isSshBinary } from "./stdio-cwd.ts";
 import {
   createOAuthRuntime,
@@ -91,36 +87,7 @@ export interface DurableLoadedConfigBundle {
 
 export type DurableConfigDiscovery = typeof DEFAULT_CONFIG_DISCOVERY;
 
-export type {
-  DurableConfigScope,
-  DurableContentBlock,
-  DurableContext,
-  DurableExecutionEnv,
-  DurableExtension,
-  DurableImageContent,
-  DurableJsonObject,
-  DurableJsonValue,
-  DurableMcpAdapter,
-  DurableMcpAdapterOptions,
-  DurableMcpPhase,
-  DurableMcpSettingsOverlay,
-  DurableOAuthCallbackHandler,
-  DurableOAuthReturnRegistration,
-  DurableOAuthReturnResult,
-  DurablePromptInput,
-  DurablePromptSection,
-  DurableRegistry,
-  DurableServerInfo,
-  DurableStdioTransportInput,
-  DurableTextContent,
-  DurableToolControl,
-  DurableToolDiagnostic,
-  DurableToolExecutionApi,
-  DurableToolExecutionResult,
-  DurableToolNamespace,
-  DurableToolRegistration,
-  DurableTransportHooks,
-} from "./durable-types.ts";
+export type * from "./durable-types.ts";
 
 const BARE_SERVER_KEYS = new Set(["url", "command", "args", "description"]);
 const NON_EMPTY_OBJECT_KEYS = new Set(["headers", "env", "toolExposure"]);
@@ -129,7 +96,13 @@ const NON_EMPTY_STRING_KEYS = new Set(["socket", "cwd", "bearerToken", "bearerTo
 const TRUE_ONLY_FLAG_KEYS = new Set(["disabled", "debug", "retryOnTransportFailure"]);
 
 function isInterpolatedUrl(url: unknown): boolean {
-  return typeof url === "string" && (url.includes("${") || url.trim().startsWith("!"));
+  return (
+    typeof url === "string" &&
+    (url.includes("${") ||
+      url.includes("$env:") ||
+      url.includes("{env:") ||
+      url.trim().startsWith("!"))
+  );
 }
 
 function isAdapterSpecificField(key: string, value: unknown): boolean {
@@ -202,91 +175,26 @@ function readLocalRoamMachineConfig(): {
   }
 }
 
-// The standalone adapter cannot load Chord or Pi telemetry at runtime.
-const noop = () => undefined;
-const counter = Object.freeze({ add: noop });
-const histogram = Object.freeze({ record: noop });
-const NOOP_TELEMETRY_SPAN: Context["telemetry"] = Object.freeze<Context["telemetry"]>({
-  metrics: Object.freeze({
-    counter: () => counter,
-    upDownCounter: () => counter,
-    histogram: () => histogram,
-  }),
-  propagation: Object.freeze({ inject: noop, extract: () => NOOP_TELEMETRY_SPAN }),
-  startSpan: async (_options, callback) => callback(NOOP_TELEMETRY_SPAN),
-  addLink: noop,
-  addEvent: noop,
-  setAttributes: noop,
-  setStatus: noop,
-});
-
-function isChordContext(context: DurableContext | undefined): context is Context {
-  return typeof asObjectRecord(context)?.value === "function";
-}
-
-function fallbackMissingChordContext(abortSignal: AbortSignal | undefined): Context {
-  // Chord children inherit these through value(), not the parent's properties. The
-  // private keys aren't exported, and the standalone adapter has no Chord runtime.
-  function value<T>(key: ContextKey<T>): T | undefined;
-  function value(key: Pick<ContextKey<unknown>, "token">): unknown {
-    const description = typeof key.token === "symbol" ? key.token.description : undefined;
-    if (description === "chord.abortSignal") {
-      return abortSignal;
-    }
-    return description === "chord.telemetry" ? NOOP_TELEMETRY_SPAN : undefined;
-  }
-  return Object.freeze({
-    abortSignal,
-    telemetry: NOOP_TELEMETRY_SPAN,
-    value,
-    toString: () => "[Context DurableFallback]",
-  });
-}
-
-function forwardMissingChordContext(parent: Context, signal: AbortSignal | undefined): Context {
-  const parentSignal = parent.abortSignal;
-  let abortSignal = parentSignal;
-  if (signal !== undefined) {
-    abortSignal = parentSignal === undefined ? signal : AbortSignal.any([parentSignal, signal]);
-  }
-  return {
-    get abortSignal() {
-      return abortSignal;
-    },
-    get telemetry() {
-      return parent.telemetry;
-    },
-    value(key) {
-      return parent.value(key);
-    },
-    toString() {
-      return parent.toString();
-    },
-  };
-}
-
 async function toChordEnvContext(
   context: DurableContext | undefined,
   signal: AbortSignal | undefined,
+  ignoreContextAbort = false,
 ): Promise<DurableContext> {
   const parent = isChordContext(context) ? context : undefined;
-  if (parent && (signal === undefined || signal === parent.abortSignal)) {
-    return parent;
+  if (parent) {
+    const canReuseParent = ignoreContextAbort
+      ? parent.abortSignal === undefined && signal === undefined
+      : signal === undefined || signal === parent.abortSignal;
+    if (canReuseParent) {
+      return parent;
+    }
   }
-  const abortSignal = signal ?? context?.abortSignal;
   const chord = await import("@earendil-works/chord/context").catch((error: unknown) => {
     if (asObjectRecord(error)?.code !== "ERR_MODULE_NOT_FOUND") {
       throw error;
     }
   });
-  if (!chord) {
-    if (parent) {
-      return forwardMissingChordContext(parent, signal);
-    }
-    return fallbackMissingChordContext(abortSignal);
-  }
-  const base = parent ?? chord.BACKGROUND_CONTEXT;
-  return abortSignal === undefined ? base : chord.withAbortSignal(abortSignal, base);
+  return buildChordEnvContext(chord ?? undefined, context, signal, ignoreContextAbort);
 }
 
 function filterManagedConfig(
@@ -399,19 +307,23 @@ function loadLocal(
   const loadOpts = buildLocalLoadOptions(trusted, includeNativePi, overlay);
   const roamGlobal =
     options.configPath === undefined && includeNativePi ? readLocalRoamMachineConfig() : null;
-  const loaded = roamGlobal
-    ? loadMcpConfigWithBase(undefined, cwd, loadOpts, roamGlobal.config, {
-        baseConfigProvenance: roamGlobal.provenance,
-      })
-    : loadMcpConfig(options.configPath, cwd, loadOpts);
+  const merged = mergeConfigLayers({
+    overridePath: options.configPath,
+    cwd,
+    loadOptions: loadOpts,
+    ...(roamGlobal !== null
+      ? { baseConfig: roamGlobal.config, baseConfigProvenance: roamGlobal.provenance }
+      : {}),
+    collectProvenance: true,
+  });
   const provenance = collectLocalProvenance({
-    loaded,
-    rawProvenance: getServerProvenance(options.configPath, cwd, loadOpts),
+    loaded: merged.config,
+    rawProvenance: merged.provenance,
     roamGlobal,
     cwd,
   });
   return finalizeLoadedBundle({
-    bundle: { config: loaded, provenance },
+    bundle: { config: merged.config, provenance },
     overlay,
     shouldManageServer: options.shouldManageServer,
     scope,
@@ -501,6 +413,7 @@ async function loadRemote(input: {
   for (const [name, entry] of worker.provenance) {
     provenance.set(name, resolve(cwd, entry.path));
   }
+  const nativePolicies = new Map<string, NativeServerPolicy>();
   const mergedRemoteGlobals = await applyRemoteGlobalLayers({
     remoteMachine,
     rawLayers: rawRemoteGlobals,
@@ -514,6 +427,7 @@ async function loadRemote(input: {
     },
     provenance,
     remoteSources,
+    nativePolicies,
     readFile,
     mergeGlobalLayer,
   });
@@ -525,6 +439,7 @@ async function loadRemote(input: {
       base: merged,
       provenance,
       remoteSources,
+      nativePolicies,
       options,
       cwd,
       env,
@@ -633,15 +548,15 @@ async function runDurableAuthStart(options: {
       true,
     );
   }
-  const serverUrl = resolveServerUrl(definition);
-  if (serverUrl === undefined || serverUrl === "" || !supportsOAuth(definition)) {
-    return durableTextResult(
-      `Server "${server}" does not support OAuth.`,
-      { error: "oauth_not_supported", server },
-      true,
-    );
-  }
   try {
+    const serverUrl = resolveServerUrl(definition);
+    if (serverUrl === undefined || serverUrl === "" || !supportsOAuth(definition)) {
+      return durableTextResult(
+        `Server "${server}" does not support OAuth.`,
+        { error: "oauth_not_supported", server },
+        true,
+      );
+    }
     const { startAuth } = await import("./mcp-auth-flow.ts");
     const started = await startAuth(server, serverUrl, definition, {
       runtime: oauthRuntime,
@@ -945,6 +860,7 @@ async function loadScopeBundle(input: {
   readonly trusted: boolean;
   readonly context: DurableContext | undefined;
   readonly signal: AbortSignal | undefined;
+  readonly ignoreContextAbort?: boolean;
 }): Promise<DurableLoadedConfigBundle> {
   if (input.env !== undefined && isRemoteEnv(input.env, input.options)) {
     return loadRemote({
@@ -952,7 +868,7 @@ async function loadScopeBundle(input: {
       cwd: input.cwd,
       env: input.env,
       trusted: input.trusted,
-      context: await toChordEnvContext(input.context, input.signal),
+      context: await toChordEnvContext(input.context, input.signal, input.ignoreContextAbort),
     });
   }
   return loadLocal(input.options, input.cwd, input.trusted, input.env?.id);
