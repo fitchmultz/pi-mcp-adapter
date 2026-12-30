@@ -469,7 +469,7 @@ export class MetadataCacheUpdates {
     this.lastSavedDiskRevision = outputRevision;
     const recordSnapshot = outputRevision !== undefined;
     for (const [name, entry] of batchEntries) {
-      if (revisions === undefined || revisions.savedEntries.has(name)) {
+      if (revisions?.savedEntries.has(name) === true) {
         this.commitSavedEntry(name, entry, batchSnapshots.get(name), recordSnapshot);
       }
     }

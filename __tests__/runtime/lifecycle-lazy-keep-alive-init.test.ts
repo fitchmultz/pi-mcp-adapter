@@ -57,19 +57,31 @@ vi.mock("../../metadata-cache.ts", async (importOriginal) => ({
   loadMetadataCache: vi.fn<typeof Metadata.loadMetadataCache>(() => mocks.state.cache),
   reconstructToolMetadata: vi.fn<typeof Metadata.reconstructToolMetadata>(() => []),
   reconstructPromptMetadata: vi.fn<typeof Metadata.reconstructPromptMetadata>(() => []),
-  saveMetadataCache: vi.fn<typeof Metadata.saveMetadataCache>((cache, enabled = true) => {
-    if (!enabled) {
-      return "disabled";
-    }
-    mocks.state.cache = cache;
-    return "saved";
-  }),
-  saveMetadataCacheAsync: vi.fn<typeof Metadata.saveMetadataCacheAsync>(
-    async (cache, enabled = true) => {
+  saveMetadataCache: vi.fn<typeof Metadata.saveMetadataCache>(
+    (cache, enabled = true, _configuredServers, onSave) => {
       if (!enabled) {
         return "disabled";
       }
       mocks.state.cache = cache;
+      onSave?.({
+        inputRevision: undefined,
+        outputRevision: undefined,
+        savedEntries: new Set(Object.keys(cache.servers)),
+      });
+      return "saved";
+    },
+  ),
+  saveMetadataCacheAsync: vi.fn<typeof Metadata.saveMetadataCacheAsync>(
+    async (cache, enabled = true, _configuredServers, options) => {
+      if (!enabled) {
+        return "disabled";
+      }
+      mocks.state.cache = cache;
+      options?.onSave?.({
+        inputRevision: undefined,
+        outputRevision: undefined,
+        savedEntries: new Set(Object.keys(cache.servers)),
+      });
       return "saved";
     },
   ),
