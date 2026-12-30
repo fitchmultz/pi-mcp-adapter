@@ -281,13 +281,16 @@ describe("MCP catalog registration", () => {
     const h = await host();
     h.api.registerTool({
       ...loaderFixtureTool("tool_search"),
+      defaultActive: false,
       reachesTools: () => "all",
     });
     h.api.registerTool({
       ...loaderFixtureTool("codemode"),
+      defaultActive: false,
       reachesTools: () => "all",
     });
-    h.api.setActiveTools(["mcp", "read"]);
+    expect(h.api.getActiveTools()).not.toContain("tool_search");
+    expect(h.api.getActiveTools()).not.toContain("codemode");
     const manager = SessionManager.inMemory();
     manager.appendMessage({
       role: "system",
