@@ -1,7 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type * as Proxy from "./proxy-modes.ts";
-import { abortable } from "./abort.ts";
+import { abortable, throwIfAborted } from "./abort.ts";
 import {
+  cloneHostContext,
   withResolvedExecutionCwd,
   type McpAdapterHost,
   type HostToolArguments,
@@ -258,7 +259,8 @@ async function beforeGateway(
   if (!hook || call.action === "call" || call.action === "read-resource") {
     return;
   }
-  const ctx = { ...call.ctx, signal: call.signal };
+  throwIfAborted(call.signal);
+  const ctx = cloneHostContext(call.ctx, { signal: call.signal });
   if (host.owner) {
     await abortable(
       host.owner.runCallback("beforeExecute", () => hook(call.id, ctx)),
@@ -364,6 +366,7 @@ export async function executeGateway(
   options: McpAdapterOptions,
   [toolCallId, rawParams, signal, onUpdate, rawCtx]: HostToolArguments<Record<string, unknown>>,
 ): Promise<GatewayResult> {
+  throwIfAborted(signal);
   const ctx = withResolvedExecutionCwd(pi, rawCtx);
   const params = parseGatewayArguments(prepareGatewayArguments(rawParams));
   const target = normalizeServerTarget(params.server);
@@ -385,7 +388,7 @@ export async function executeGateway(
   const beforeExecute = options.beforeExecute;
   const beforeDispatch = beforeExecute
     ? (callSignal: AbortSignal | undefined, operation: McpOperationContext) =>
-        beforeExecute(toolCallId, { ...ctx, signal: callSignal }, operation)
+        beforeExecute(toolCallId, cloneHostContext(ctx, { signal: callSignal }), operation)
     : undefined;
   const result = await dispatchGateway(params, {
     ready,

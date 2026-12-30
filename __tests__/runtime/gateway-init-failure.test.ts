@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import type { McpAdapterHost } from "../../host-contract.ts";
+import { RESOLVE_EXECUTION_CWD_EVENT, type McpAdapterHost } from "../../host-contract.ts";
 import { executeGateway } from "../../host-gateway.ts";
 import type { McpRuntimeOwner } from "../../runtime-owner.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
@@ -177,3 +177,28 @@ it("rethrows caller aborts while beforeExecute is pending", async () => {
     await host.dispose();
   }
 });
+
+it.each(["before entry", "during cwd resolution"])(
+  "does not invoke beforeExecute when cancelled %s",
+  async (when) => {
+    const host = await createTestExtensionContext();
+    const caller = new AbortController();
+    const failure = new Error("caller cancelled");
+    const resolveCwd = vi.fn<() => void>(() => caller.abort(failure));
+    host.api.events.on(RESOLVE_EXECUTION_CWD_EVENT, resolveCwd);
+    const beforeExecute =
+      vi.fn<NonNullable<Parameters<typeof executeGateway>[2]["beforeExecute"]>>();
+    if (when === "before entry") {
+      caller.abort(failure);
+    }
+    try {
+      await expect(
+        invokeGateway(host, initFailureHost(testOwner().owner), { beforeExecute }, caller.signal),
+      ).rejects.toBe(failure);
+      expect(resolveCwd).toHaveBeenCalledTimes(when === "before entry" ? 0 : 1);
+      expect(beforeExecute.mock.calls).toHaveLength(0);
+    } finally {
+      await host.dispose();
+    }
+  },
+);

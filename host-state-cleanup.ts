@@ -35,12 +35,15 @@ export class McpStateCleanup {
   async stop(
     reason: string,
     flush: ((state: McpExtensionState) => void) | undefined,
+    { publishStatus = true }: { publishStatus?: boolean } = {},
   ): Promise<void> {
     const failures: unknown[] = [];
-    try {
-      publishMcpStatusShutdown(this.state.statusEvents);
-    } catch (error) {
-      failures.push(error);
+    if (publishStatus) {
+      try {
+        publishMcpStatusShutdown(this.state.statusEvents);
+      } catch (error) {
+        failures.push(error);
+      }
     }
     try {
       this.closeUiServer(reason);
@@ -178,7 +181,18 @@ export async function finalizeRuntimeShutdown(input: {
   readonly oauthRuntime: McpOAuthRuntime | null;
   readonly flush: ((state: McpExtensionState) => void) | undefined;
 }): Promise<void> {
-  completeSessionShutdownReloadSkills(input.event, input.ctx, input.sessionManager, input.state);
+  try {
+    completeSessionShutdownReloadSkills(input.event, input.ctx, input.sessionManager, input.state);
+  } catch (error) {
+    try {
+      await finalizeHostShutdown(input);
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "MCP runtime shutdown failed", {
+        cause: cleanupError,
+      });
+    }
+    throw error;
+  }
   await finalizeHostShutdown(input);
 }
 
@@ -187,7 +201,7 @@ export async function stopStaleInitState(
   flush: ((state: McpExtensionState) => void) | undefined,
 ): Promise<void> {
   try {
-    await new McpStateCleanup(state).stop("stale_session_start", flush);
+    await new McpStateCleanup(state).stop("stale_session_start", flush, { publishStatus: false });
   } catch (error) {
     writeTerminalError(
       `MCP: failed to clean stale initialization state: ${formatTerminalError(error)}`,

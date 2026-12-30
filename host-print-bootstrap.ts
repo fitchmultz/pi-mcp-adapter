@@ -491,14 +491,19 @@ export class PrintDeferredController {
   }
 
   async handleSessionTree(ctx: ExtensionContext): Promise<void> {
-    const current = this.state;
+    let current = this.state;
     if (!current) {
       return;
     }
     this.settled.clear();
     if (!sameContext(ctx, current)) {
-      await this.refresh(ctx);
-      return;
+      const refreshing = this.refresh(ctx);
+      const staged = this.state;
+      await refreshing;
+      if (!staged || this.state !== staged) {
+        return;
+      }
+      current = staged;
     }
     current.ctx = ctx;
     if (this.hydrationPromise || hasBranchSavedOrPendingMcpTools(ctx, current.resolved.config)) {

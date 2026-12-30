@@ -167,6 +167,32 @@ export function withResolvedExecutionCwd<T extends ExtensionContext>(
   ) as T;
 }
 
+type ContextOverrides = {
+  readonly ui?: ExtensionContext["ui"];
+  readonly signal?: ExtensionContext["signal"];
+};
+
+/** Copy the context's own properties without reading Pi's guarded getters. */
+export function cloneHostContext(
+  ctx: ExtensionContext,
+  overrides: ContextOverrides,
+): ExtensionContext;
+export function cloneHostContext(ctx: ExtensionContext, overrides: ContextOverrides): object {
+  const descriptors = Object.getOwnPropertyDescriptors(ctx);
+  if ("ui" in overrides) {
+    descriptors.ui = { value: overrides.ui, enumerable: true, configurable: true, writable: true };
+  }
+  if ("signal" in overrides) {
+    descriptors.signal = {
+      value: overrides.signal,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    };
+  }
+  return Object.defineProperties({}, descriptors);
+}
+
 /**
  * Detect whether another Pi MCP extension (either `builtin:mcp` or an inline
  * SDK `createMcpExtension()` factory) is coexisting alongside this adapter.
