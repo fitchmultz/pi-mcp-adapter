@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Type } from "typebox";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { removedOnBranch } from "../tool-branch.ts";
+import { removedToolsOnBranch } from "../tool-branch.ts";
 import { createToolLoader } from "../tool-loader.ts";
 import { computeServerHash } from "../metadata-cache.ts";
 import { executeCall, executeDescribe, executeSearch } from "../proxy-modes.ts";
@@ -273,8 +273,168 @@ describe("MCP catalog registration", () => {
     manager.appendMessage({ role: "system", content: "", toolsRemoved: [{ name }], timestamp: 1 });
     const getBranch = vi.spyOn(manager, "getBranch");
 
-    expect(removedOnBranch(manager, name)).toBe(true);
+    expect(removedToolsOnBranch(manager)).toEqual(new Set([name]));
     expect(getBranch.mock.calls).toEqual([[undefined, { images: "defer" }]]);
+  });
+
+  it("scans the session branch once when activating both tool_search and codemode", async () => {
+    const h = await host();
+    h.api.registerTool({
+      ...loaderFixtureTool("tool_search"),
+      defaultActive: false,
+      reachesTools: () => "all",
+    });
+    h.api.registerTool({
+      ...loaderFixtureTool("codemode"),
+      defaultActive: false,
+      reachesTools: () => "all",
+    });
+    expect(h.api.getActiveTools()).not.toContain("tool_search");
+    expect(h.api.getActiveTools()).not.toContain("codemode");
+    const manager = SessionManager.inMemory();
+    manager.appendMessage({
+      role: "system",
+      content: "",
+      toolsRemoved: [{ name: "tool_search" }],
+      timestamp: 1,
+    });
+    const loader = createToolLoader(h.api, {
+      getState: () => null,
+      getInitPromise: () => null,
+    });
+    const demoDef = {
+      command: "unused",
+      directTools: false as const,
+      toolExposure: { code_only: "codemode" as const },
+    };
+    const mixedConfig: McpConfig = {
+      mcpServers: { demo: demoDef },
+    };
+    const mixedCache: MetadataCache = {
+      version: 2,
+      servers: {
+        demo: {
+          configHash: computeServerHash(demoDef),
+          tools: [tool("deferred_tool"), tool("code_only")],
+          resources: [],
+          cachedAt: Date.now(),
+        },
+      },
+    };
+    loader.sync(mixedConfig, mixedCache);
+    const getBranch = vi.spyOn(manager, "getBranch");
+
+    loader.activateDiscoverers(manager);
+
+    expect(getBranch).toHaveBeenCalledTimes(1);
+    expect(h.api.getActiveTools()).not.toContain("tool_search");
+    expect(h.api.getActiveTools()).toContain("codemode");
+  });
+
+  it("replays tool removal and addition precedence in a single getBranch pass", () => {
+    const manager = SessionManager.inMemory();
+    const removedOnce = "mcp__demo__removed_once";
+    const removedThenAdded = "mcp__demo__removed_then_added";
+    const addedThenRemoved = "mcp__demo__added_then_removed";
+    const sameEntryAddedWins = "mcp__demo__same_entry_added_wins";
+    const neverTouched = "mcp__demo__never_touched";
+    const addedTool = (name: string) => ({
+      name,
+      description: name,
+      parameters: Type.Object({}),
+    });
+    manager.appendMessage({
+      role: "system",
+      content: "",
+      toolsRemoved: [{ name: removedOnce }, { name: removedThenAdded }],
+      toolsAdded: [addedTool(addedThenRemoved)],
+      timestamp: 1,
+    });
+    manager.appendMessage({
+      role: "user",
+      content: [{ type: "text", text: "ignored non-system entry" }],
+      timestamp: 2,
+    });
+    manager.appendMessage({
+      role: "system",
+      content: "",
+      toolsRemoved: [{ name: addedThenRemoved }, { name: sameEntryAddedWins }],
+      toolsAdded: [addedTool(removedThenAdded), addedTool(sameEntryAddedWins)],
+      timestamp: 3,
+    });
+
+    const getBranch = vi.spyOn(manager, "getBranch");
+    const removed = removedToolsOnBranch(manager);
+    expect(getBranch).toHaveBeenCalledTimes(1);
+    expect(getBranch.mock.calls).toEqual([[undefined, { images: "defer" }]]);
+    expect(removed).toEqual(new Set([removedOnce, addedThenRemoved]));
+    expect(removed.has(removedThenAdded)).toBe(false);
+    expect(removed.has(sameEntryAddedWins)).toBe(false);
+    expect(removed.has(neverTouched)).toBe(false);
+  });
+
+  it("scans the branch once across multiple pins in sync and settlePins", async () => {
+    const h = await host();
+    const manager = SessionManager.inMemory();
+    manager.appendMessage({
+      role: "system",
+      content: "",
+      toolsRemoved: [{ name: "mcp__demo__pin_b" }, { name: "mcp__demo__pin_d" }],
+      timestamp: 1,
+    });
+    const getBranch = vi.spyOn(manager, "getBranch");
+    const loader = createToolLoader(h.api, {
+      getState: () => null,
+      getInitPromise: () => null,
+      removedToolsOnBranch: () => removedToolsOnBranch(manager),
+    });
+    const multiPinDef = { command: "unused", directTools: ["pin_a", "pin_b", "pin_c", "pin_d"] };
+    const multiPinConfig: McpConfig = {
+      mcpServers: { demo: multiPinDef },
+    };
+    const multiPinCache: MetadataCache = {
+      version: 2,
+      servers: {
+        demo: {
+          configHash: computeServerHash(multiPinDef),
+          tools: [tool("pin_a"), tool("pin_b"), tool("pin_c"), tool("pin_d")],
+          resources: [],
+          cachedAt: Date.now(),
+        },
+      },
+    };
+
+    loader.sync(multiPinConfig, multiPinCache);
+    expect(getBranch).toHaveBeenCalledTimes(1);
+    expect(h.active()).toEqual([
+      { name: "mcp" },
+      { name: "read" },
+      { name: "mcp__demo__pin_a" },
+      { name: "mcp__demo__pin_c" },
+    ]);
+
+    // Withdraw two pins while keeping two active, then settlePins across both withdrawn and live pins.
+    const partialDef = { command: "unused", directTools: ["pin_a", "pin_b"] };
+    const partialConfig: McpConfig = {
+      mcpServers: { demo: partialDef },
+    };
+    const partialCache: MetadataCache = {
+      version: 2,
+      servers: {
+        demo: {
+          configHash: computeServerHash(partialDef),
+          tools: [tool("pin_a"), tool("pin_b")],
+          resources: [],
+          cachedAt: Date.now(),
+        },
+      },
+    };
+    loader.sync(partialConfig, partialCache);
+    getBranch.mockClear();
+
+    loader.settlePins();
+    expect(getBranch).toHaveBeenCalledTimes(1);
+    expect(h.active()).toEqual([{ name: "mcp" }, { name: "read" }, { name: "mcp__demo__pin_a" }]);
   });
 
   it("keeps a live pin deselection on refresh and a recorded removal on resume", async () => {
@@ -283,7 +443,7 @@ describe("MCP catalog registration", () => {
     const loader = createToolLoader(h.api, {
       getState: () => null,
       getInitPromise: () => null,
-      removedOnBranch: (name) => recorded && name === "mcp__demo__pinned",
+      removedToolsOnBranch: () => (recorded ? new Set(["mcp__demo__pinned"]) : new Set()),
     });
     loader.sync(config, cache());
     h.api.setActiveTools(["mcp", "read"]);
@@ -302,7 +462,7 @@ describe("MCP catalog registration", () => {
     const loader = createToolLoader(h.api, {
       getState: () => null,
       getInitPromise: () => null,
-      removedOnBranch: (name) => recorded && name === "mcp__demo__pinned",
+      removedToolsOnBranch: () => (recorded ? new Set(["mcp__demo__pinned"]) : new Set()),
     });
     loader.sync(config, cache());
     loader.sync({ mcpServers: {} }, null);
@@ -325,7 +485,7 @@ describe("MCP catalog registration", () => {
     const loader = createToolLoader(h.api, {
       getState: () => null,
       getInitPromise: () => null,
-      removedOnBranch: () => true,
+      removedToolsOnBranch: () => new Set(["mcp__demo__pinned"]),
     });
     loader.sync(unpinned, cache());
     expect(definition(h, "mcp__demo__pinned").exposure).toBe("deferred");
@@ -342,7 +502,7 @@ describe("MCP catalog registration", () => {
     const loader = createToolLoader(h.api, {
       getState: () => null,
       getInitPromise: () => null,
-      removedOnBranch: (name) => recorded && name === "mcp__demo__pinned",
+      removedToolsOnBranch: () => (recorded ? new Set(["mcp__demo__pinned"]) : new Set()),
     });
     loader.sync(config, cache());
     const shrunk = cache();

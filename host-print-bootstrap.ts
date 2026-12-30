@@ -23,8 +23,10 @@ import { clearReloadSkillsMap, readReloadSessionId } from "./mcp-skills-stash.ts
 import {
   activateDiscoveryTool,
   branchToolChanges,
+  createBranchRemovalLookup,
   getDeferredBranch,
   pendingToolNames,
+  removedToolsOnBranch,
   type SavedToolContext,
   SAVED_TOOL_OWNERS,
 } from "./tool-branch.ts";
@@ -277,6 +279,9 @@ export class PrintDeferredController {
   }
 
   private activatePrintDiscoveryTools({ ctx, needs }: PrintDeferredState): void {
+    const isRemovedOnBranch = createBranchRemovalLookup(() =>
+      removedToolsOnBranch(ctx.sessionManager),
+    );
     for (const [name, needed] of [
       ["tool_search", needs.toolSearch],
       ["codemode", needs.codemode],
@@ -284,7 +289,7 @@ export class PrintDeferredController {
       if (
         needed &&
         !this.settled.has(name) &&
-        activateDiscoveryTool(this.host.pi, ctx.sessionManager, name)
+        activateDiscoveryTool(this.host.pi, name, isRemovedOnBranch)
       ) {
         this.settled.add(name);
       }

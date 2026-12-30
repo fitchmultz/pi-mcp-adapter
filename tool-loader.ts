@@ -6,7 +6,12 @@ import type {
   ToolDefinition,
   ToolInfo,
 } from "@earendil-works/pi-coding-agent";
-import { activateDiscoveryTool, isDeactivated } from "./tool-branch.ts";
+import {
+  activateDiscoveryTool,
+  createBranchRemovalLookup,
+  isDeactivated,
+  removedToolsOnBranch,
+} from "./tool-branch.ts";
 import { isFrozenMetadata } from "./metadata-freeze.ts";
 import type { MetadataCache } from "./metadata-cache.ts";
 import type { McpExtensionState } from "./state.ts";
@@ -371,12 +376,13 @@ class Loader implements ToolLoader {
     return pins;
   }
 
-  private pinRemoved(name: string, registered: ReadonlyMap<string, ToolInfo>): boolean {
+  private pinRemoved(
+    name: string,
+    registered: ReadonlyMap<string, ToolInfo>,
+    isRemovedOnBranch: (name: string) => boolean,
+  ): boolean {
     const tool = registered.get(name);
-    return (
-      (tool !== undefined && isDeactivated(tool)) ||
-      this.dependencies.removedOnBranch?.(name) === true
-    );
+    return (tool !== undefined && isDeactivated(tool)) || isRemovedOnBranch(name);
   }
 
   /**
@@ -384,7 +390,11 @@ class Loader implements ToolLoader {
    * names it (a `tools` allowlist or `+name`) or restores it from the branch's recorded loadout.
    * Respect both live and recorded deselections unless the user just gained a pin.
    */
-  private activatePins(gained: ReadonlySet<string>, registered = this.registeredTools()): void {
+  private activatePins(
+    gained: ReadonlySet<string>,
+    registered = this.registeredTools(),
+    isRemovedOnBranch = createBranchRemovalLookup(this.dependencies.removedToolsOnBranch),
+  ): void {
     const pins = [...this.registered.values()]
       .filter(
         (item) =>
@@ -394,8 +404,11 @@ class Loader implements ToolLoader {
       )
       .map((item) => item.name);
     const active = this.pi.getActiveTools();
+    const activeSet = new Set(active);
     const activate = pins.filter(
-      (name) => !active.includes(name) && (gained.has(name) || !this.pinRemoved(name, registered)),
+      (name) =>
+        !activeSet.has(name) &&
+        (gained.has(name) || !this.pinRemoved(name, registered, isRemovedOnBranch)),
     );
     for (const name of pins) {
       this.settled.add(name);
@@ -723,6 +736,9 @@ class Loader implements ToolLoader {
   }
 
   activateDiscoverers: ToolLoader["activateDiscoverers"] = (manager) => {
+    const isRemovedOnBranch = createBranchRemovalLookup(
+      manager === undefined ? undefined : () => removedToolsOnBranch(manager),
+    );
     for (const [tool, exposure] of [
       ["tool_search", "deferred"],
       ["codemode", "codemode"],
@@ -730,7 +746,7 @@ class Loader implements ToolLoader {
       if (
         !this.settledDiscoverers.has(tool) &&
         this.hasExposure(exposure) &&
-        activateDiscoveryTool(this.pi, manager, tool)
+        activateDiscoveryTool(this.pi, tool, isRemovedOnBranch)
       ) {
         this.settledDiscoverers.add(tool);
         if (tool === "codemode") {
@@ -756,6 +772,7 @@ class Loader implements ToolLoader {
     this.settledDiscoverers.clear();
     this.warnedCodemodeUnavailable = false;
     const registered = this.registeredTools();
+    const isRemovedOnBranch = createBranchRemovalLookup(this.dependencies.removedToolsOnBranch);
     for (const registration of this.registered.values()) {
       const exposure = registration.exposure;
       if (exposure.kind === "pending") {
@@ -763,10 +780,10 @@ class Loader implements ToolLoader {
       }
       if (exposure.kind === "withdrawn" && exposure.pinned) {
         // Decided now: a prompt sent while the pin is withdrawn records it removed.
-        exposure.resumes = !this.pinRemoved(registration.name, registered);
+        exposure.resumes = !this.pinRemoved(registration.name, registered, isRemovedOnBranch);
       }
     }
-    this.activatePins(new Set(), registered);
+    this.activatePins(new Set(), registered, isRemovedOnBranch);
   };
 
   serverForTool: ToolLoader["serverForTool"] = (name) => this.toolToServer.get(name);

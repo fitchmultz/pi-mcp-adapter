@@ -7,7 +7,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { TUnsafe } from "typebox";
 import type { ResolvedHostConfig } from "./host-config-resolve.ts";
-import { removedOnBranch } from "./tool-branch.ts";
+import { removedToolsOnBranch } from "./tool-branch.ts";
 import * as ConfigMod from "./config.ts";
 import * as HostRegisteredServersMod from "./host-registered-servers.ts";
 import * as HostSessionMod from "./host-session.ts";
@@ -357,6 +357,7 @@ function launchHostInitialization(
     return init.initializeMcp(input.pi, ctx, owner, {
       catalogPublished: input.deferred,
       catalogCache: input.startupCache,
+      catalogCacheVerified: !input.deferred,
       backgroundEager: input.backgroundEager ?? true,
       ...init.buildHostInitOptions({
         programmaticConfig: input.programmaticConfig,
@@ -537,9 +538,9 @@ export function createHostServices(input: {
     syncWorkingDirectory: (ctx, signal) => host.syncWorkingDirectory(ctx, signal),
     prepareSavedToolNames: (config) => workingSession.reserveForConfig(config),
     savedToolNames: workingSession.savedToolNames,
-    removedOnBranch: (name) => {
+    removedToolsOnBranch: () => {
       const manager = getSessionManager();
-      return manager !== undefined && removedOnBranch(manager, name);
+      return manager !== undefined ? removedToolsOnBranch(manager) : new Set();
     },
   });
   const prompts = new modules.registeredServers.HostPromptRegistry(

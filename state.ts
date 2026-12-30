@@ -55,6 +55,7 @@ export type McpInitializationOptions = McpAdapterOptions & {
   catalogPublished?: boolean;
   backgroundEager?: boolean;
   catalogCache?: MetadataCache | null | undefined;
+  catalogCacheVerified?: boolean;
 };
 
 export type McpCatalog = Pick<

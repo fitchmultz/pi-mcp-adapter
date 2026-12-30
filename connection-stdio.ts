@@ -76,20 +76,27 @@ function trackStdioChild(child: ChildProcess): void {
   }
   activeStdioChildren.add(child);
   let timer: NodeJS.Timeout | undefined;
+  const onExit = () => {
+    if (!activeStdioChildren.has(child)) {
+      return;
+    }
+    // A grandchild can hold the leader's pipes open and prevent "close".
+    timer = setTimeout(finish, 1000);
+    timer.unref();
+  };
   const finish = () => {
     if (!activeStdioChildren.delete(child)) {
       return;
     }
+    child.off("exit", onExit);
+    child.off("close", finish);
     clearTimeout(timer);
     killStdioTree(child);
     if (activeStdioChildren.size === 0) {
       process.off("exit", terminateActiveStdioTransports);
     }
   };
-  child.once("exit", () => {
-    // A grandchild can hold the leader's pipes open and prevent "close".
-    timer = setTimeout(finish, 1000);
-  });
+  child.once("exit", onExit);
   child.once("close", finish);
 }
 

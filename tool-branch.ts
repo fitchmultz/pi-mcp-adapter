@@ -40,22 +40,37 @@ export function getDeferredEntry(
   return manager.getEntry(id, { images: "defer" });
 }
 
-/** Replays the branch's recorded tool loadout (Pi docs/session-format.md) for one tool. */
-export function removedOnBranch(
-  manager: ExtensionContext["sessionManager"],
-  name: string,
-): boolean {
-  let removed = false;
+/** Replays the branch's recorded tool loadout (Pi docs/session-format.md) in a single pass. */
+export function removedToolsOnBranch(manager: ExtensionContext["sessionManager"]): Set<string> {
+  const removed = new Set<string>();
   for (const entry of getDeferredBranch(manager)) {
     const changes = branchToolChanges(entry);
-    if (changes?.toolsRemoved?.some((tool) => tool.name === name) === true) {
-      removed = true;
+    if (changes?.toolsRemoved !== undefined) {
+      for (const tool of changes.toolsRemoved) {
+        removed.add(tool.name);
+      }
     }
-    if (changes?.toolsAdded?.some((tool) => tool.name === name) === true) {
-      removed = false;
+    if (changes?.toolsAdded !== undefined) {
+      for (const tool of changes.toolsAdded) {
+        removed.delete(tool.name);
+      }
     }
   }
   return removed;
+}
+
+/** Creates a per-pass lookup that replays branch removals at most once when queried. */
+export function createBranchRemovalLookup(
+  readRemovedTools: (() => ReadonlySet<string>) | undefined,
+): (name: string) => boolean {
+  if (readRemovedTools === undefined) {
+    return () => false;
+  }
+  let removed: ReadonlySet<string> | undefined;
+  return (name) => {
+    removed ??= readRemovedTools();
+    return removed.has(name);
+  };
 }
 
 /** Fitch Pi also reports deselections that haven't reached the branch history yet. */
@@ -66,19 +81,15 @@ export function isDeactivated(tool: ToolInfo): boolean {
 /** A deliberate deselection settles the decision; a missing discovery tool can register later. */
 export function activateDiscoveryTool(
   pi: ExtensionAPI,
-  manager: ExtensionContext["sessionManager"] | undefined,
   name: "tool_search" | "codemode",
+  isRemovedOnBranch: (name: string) => boolean,
 ): boolean {
   const tool = pi.getAllTools().find((candidate) => candidate.name === name);
   if (tool?.reachesTools === undefined) {
     return false;
   }
   const active = pi.getActiveTools();
-  if (
-    !active.includes(name) &&
-    !isDeactivated(tool) &&
-    (manager === undefined || !removedOnBranch(manager, name))
-  ) {
+  if (!active.includes(name) && !isDeactivated(tool) && !isRemovedOnBranch(name)) {
     pi.setActiveTools([...active, name]);
   }
   return true;

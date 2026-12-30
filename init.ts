@@ -103,12 +103,15 @@ export async function initializeMcp(
     publishMcpStatusSnapshot(state);
     return state;
   }
-  const cache = await verifiedCatalogCache(
-    state.config,
-    options.catalogCache === undefined
-      ? loadMetadataCache(state.metadataCacheEnabled, state.config, state.agentDir)
-      : options.catalogCache,
-  );
+  const cache =
+    options.catalogCacheVerified === true && options.catalogCache !== undefined
+      ? options.catalogCache
+      : await verifiedCatalogCache(
+          state.config,
+          options.catalogCache === undefined
+            ? loadMetadataCache(state.metadataCacheEnabled, state.config, state.agentDir)
+            : options.catalogCache,
+        );
   owner.throwIfInactive();
   registerServers(state, serverEntries, cache);
   if (options.reloadedSkills && options.reloadedSkills.size > 0) {
