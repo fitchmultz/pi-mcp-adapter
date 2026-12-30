@@ -131,14 +131,12 @@ function sendOversizedBodyResponse(
       req.destroy();
     }
   };
-  let idleTimer = setTimeout(finish, OVERSIZED_DRAIN_GRACE_MS);
+  const idleTimer = setTimeout(finish, OVERSIZED_DRAIN_GRACE_MS);
   idleTimer.unref();
   const maxTimer = setTimeout(finish, OVERSIZED_DRAIN_MAX_MS);
   maxTimer.unref();
   const onData = (): void => {
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(finish, OVERSIZED_DRAIN_GRACE_MS);
-    idleTimer.unref();
+    idleTimer.refresh();
   };
   req.on("data", onData);
   req.once("end", finish);
