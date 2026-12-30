@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.40 - 2026-12-30
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix(roam): execution-machine-first remote mcp.json discovery, Elanor input token, and plugin requires (#401) ([df02b33](https://github.com/fitchmultz/pi-mcp-adapter/commit/df02b33c065cd61dfc08ddd2f5c5e7d518479b50))
+
+### What's Changed
+
+- fix(roam): execution-machine-first remote mcp.json discovery, Elanor input token, and plugin requires by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/401
+- test: remove static Roam scans and deduplicate native Pi disable check by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/402
+- perf: deduplicate startup catalog verification, branch scans, and unref stdio grace timer by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/403
+- fix: harden output/logging, OAuth/credentials, and native Pi config/CLI (wave 1: 35 improvements) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/404
+- fix: harden config-core, host session lifecycle, and startup metadata cache (wave 2: 37 improvements) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/405
+- fix: harden commands/panels/dialogs and Pi Durable runtime/remote config (wave 3: 28 improvements) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/406
+- fix: harden protocol interactions and credential/keyring storage (wave 4: 36 improvements) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/407
+- fix: harden stdio, npx/uvx, HTTP/SSE transport, and connection lifecycle (wave 5: 37 improvements) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/408
+- fix: harden interactive panels/commands and metadata-cache/skills/startup lifecycle (wave 7: 32 improvements) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/410
+- fix: harden UI server/apps, SSE streams, interactive visualizer, CLI, and docs (wave 6: 35 improvements) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/409
+- fix: harden server manager, callbacks, session recovery, and proxy/gateway dispatch (wave 8: 34 improvements) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/411
+- fix: harden host runtime lifecycle, live reconcile, print bootstrap, and direct tools (wave 9: 20 improvements) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/412
+- fix: harden Pi Roam plugin core, coexistence, transport bridge, status worker, settings, and web UI (wave 10: 34 improvements) by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/413
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.39...v9.0.40
+
 ## 9.0.39 - 2026-12-29
 
 <!-- npm-release:unreleased:start -->
