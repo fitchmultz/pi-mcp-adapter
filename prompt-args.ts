@@ -1,4 +1,5 @@
 import type { PromptMetadata } from "./types.ts";
+import { setOwnRecordValue } from "./config-validation.ts";
 
 export interface ResolvedPromptArgs {
   ok: boolean;
@@ -39,15 +40,6 @@ export function parsePromptArgs(input: string): {
   return parsePromptTokens(scanArgs(input).tokens);
 }
 
-function defineOwnProperty(target: Record<string, string>, key: string, value: string): void {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
 export function parsePromptTokens(tokens: readonly ScannedArgToken[]): {
   positional: string[];
   named: Record<string, string>;
@@ -60,7 +52,7 @@ export function parsePromptTokens(tokens: readonly ScannedArgToken[]): {
       const key = token.value.slice(0, token.equalsIndex).trim();
       const value = token.value.slice(token.equalsIndex + 1);
       if (key !== "") {
-        defineOwnProperty(named, key, value);
+        setOwnRecordValue(named, key, value);
         continue;
       }
     }
@@ -225,7 +217,7 @@ export function resolvePromptArgs(
       ? parsed.named[argDef.name]
       : parsed.positional[positionalIndex++];
     if (value !== undefined && value !== "") {
-      defineOwnProperty(args, argDef.name, value);
+      setOwnRecordValue(args, argDef.name, value);
     }
   }
 
@@ -239,7 +231,7 @@ export function resolvePromptArgs(
   // string key/values in `prompts/get` params.arguments.
   for (const [key, value] of Object.entries(parsed.named)) {
     if (!Object.hasOwn(args, key)) {
-      defineOwnProperty(args, key, value);
+      setOwnRecordValue(args, key, value);
     }
   }
 

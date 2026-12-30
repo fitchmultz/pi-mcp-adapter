@@ -23,6 +23,7 @@ import {
   type ElicitationUIContext,
 } from "./elicitation-form-dialog.ts";
 import { promptDialogSelect } from "./dialog-prompt.ts";
+import { setOwnRecordValue } from "./config-validation.ts";
 export { coerceAndValidateFormValues, type ElicitationValue } from "./elicitation-form-values.ts";
 export type { ElicitationUIContext } from "./elicitation-form-dialog.ts";
 
@@ -95,15 +96,6 @@ async function selectFormConsent(
   return decision === "Decline" ? "decline" : "continue";
 }
 
-function defineOwnProperty<T>(target: Record<string, T>, key: string, value: T): void {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
 export async function handleFormElicitation(
   options: ElicitationHandlerOptions,
   params: ElicitRequestFormParams,
@@ -123,7 +115,7 @@ export async function handleFormElicitation(
     if (!("value" in value)) {
       return { action: "cancel" };
     }
-    defineOwnProperty(values, name, value.value);
+    setOwnRecordValue(values, name, value.value);
   }
 
   while (true) {
@@ -138,7 +130,7 @@ export async function handleFormElicitation(
       return { action: "cancel" };
     }
     if (edit.kind === "edit") {
-      defineOwnProperty(values, edit.name, edit.value);
+      setOwnRecordValue(values, edit.name, edit.value);
     }
   }
 }

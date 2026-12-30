@@ -6,15 +6,7 @@ import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import { logger } from "./logger.ts";
 import { abortable } from "./abort.ts";
 import { parsePromptTokens, type ScannedArgToken, splitActiveArgument } from "./prompt-args.ts";
-
-function defineOwnProperty(target: Record<string, string>, key: string, value: string): void {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
+import { setOwnRecordValue } from "./config-validation.ts";
 
 interface CompletionTarget {
   name: string;
@@ -207,12 +199,12 @@ function resolvePriorContextArgs(
       ? parsed.named[argDef.name]
       : parsed.positional[positionalIndex++];
     if (value !== undefined && value !== "") {
-      defineOwnProperty(resolved, argDef.name, value);
+      setOwnRecordValue(resolved, argDef.name, value);
     }
   }
   for (const [key, value] of Object.entries(parsed.named)) {
     if (!Object.hasOwn(resolved, key) && value !== "") {
-      defineOwnProperty(resolved, key, value);
+      setOwnRecordValue(resolved, key, value);
     }
   }
   return resolved;

@@ -14,6 +14,7 @@ import {
   resolveMcpOutputGuardOptions,
 } from "./mcp-output-guard.ts";
 import { formatPromptContent } from "./prompt-content.ts";
+import { setOwnRecordValue } from "./config-validation.ts";
 
 interface PromptDescriptor {
   server: string;
@@ -284,12 +285,7 @@ function parseGatewayPromptArgs(
         },
       };
     }
-    Object.defineProperty(result, key, {
-      value,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwnRecordValue(result, key, value);
   }
   return { ok: true, args: result };
 }

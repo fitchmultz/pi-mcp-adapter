@@ -62,64 +62,35 @@ function getNativeBindingSuffixes(platform, arch) {
   return [];
 }
 
+const MAX_REQUEST_BYTES = 1024 * 1024;
+
+/** @param {unknown} chunk @returns {Buffer} */
+function toBuffer(chunk) {
+  if (Buffer.isBuffer(chunk)) {
+    return chunk;
+  }
+  if (chunk instanceof Uint8Array) {
+    return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+  }
+  return Buffer.from(String(chunk));
+}
+
 /** @returns {Promise<string>} */
-function readStdin() {
-  return new Promise((resolve, reject) => {
-    const stdin = process.stdin;
-    /** @type {Buffer[]} */
-    const chunks = [];
-    let byteLength = 0;
-    let settled = false;
+async function readStdin() {
+  /** @type {Buffer[]} */
+  const chunks = [];
+  let byteLength = 0;
 
-    function cleanup() {
-      settled = true;
-      stdin.off("data", onData);
-      stdin.off("error", onError);
-      stdin.off("end", onEnd);
+  for await (const chunk of process.stdin) {
+    const buf = toBuffer(chunk);
+    byteLength += buf.length;
+    if (byteLength > MAX_REQUEST_BYTES) {
+      throw new Error("request too large");
     }
+    chunks.push(buf);
+  }
 
-    /** @param {Buffer} chunk */
-    function onData(chunk) {
-      if (settled) {
-        return;
-      }
-      byteLength += chunk.byteLength;
-      if (byteLength > 1024 * 1024) {
-        onError(new Error("request too large"));
-        stdin.destroy();
-      } else {
-        chunks.push(chunk);
-      }
-    }
-
-    /** @param {Error} error */
-    function onError(error) {
-      if (!settled) {
-        cleanup();
-        chunks.length = 0;
-        reject(error);
-      }
-    }
-
-    function onEnd() {
-      if (!settled) {
-        cleanup();
-        try {
-          resolve(
-            new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, byteLength)),
-          );
-        } catch (error) {
-          reject(error);
-        } finally {
-          chunks.length = 0;
-        }
-      }
-    }
-
-    stdin.on("error", onError);
-    stdin.on("end", onEnd);
-    stdin.on("data", onData);
-  });
+  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, byteLength));
 }
 
 /** @param {unknown} response */

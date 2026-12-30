@@ -2,6 +2,7 @@ import type { ElicitRequestFormParams, JsonSchemaType } from "@modelcontextproto
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 
 import { sanitizeTerminalText } from "./utils.ts";
+import { setOwnRecordValue } from "./config-validation.ts";
 import {
   stringEnum,
   stringOneOf,
@@ -12,15 +13,6 @@ import {
 export type ElicitationValue = string | number | boolean | string[] | undefined;
 export type { FormProperty } from "./elicitation-form-schema.ts";
 type ProvidedValue = Exclude<ElicitationValue, undefined>;
-
-function defineOwnProperty<T>(target: Record<string, T>, key: string, value: T): void {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
 
 function hasSchemaId(value: unknown, seen = new WeakSet<object>()): boolean {
   if (typeof value !== "object" || value === null) {
@@ -39,15 +31,8 @@ function hasSchemaId(value: unknown, seen = new WeakSet<object>()): boolean {
   return Object.values(value).some((entry) => hasSchemaId(entry, seen));
 }
 
-function toNullPrototypeObject(
-  source: Record<string, ProvidedValue>,
-): Record<string, ProvidedValue> {
-  const target: Record<string, ProvidedValue> = {};
-  Reflect.setPrototypeOf(target, null);
-  for (const [key, value] of Object.entries(source)) {
-    defineOwnProperty(target, key, value);
-  }
-  return target;
+function toNullPrototypeObject(source: Record<string, ProvidedValue>): unknown {
+  return { __proto__: null, ...source };
 }
 
 function characterCount(value: string): number {
@@ -196,7 +181,7 @@ export function coerceAndValidateFormValues(
       }
       continue;
     }
-    defineOwnProperty(output, name, coerceValue(name, schema, value));
+    setOwnRecordValue(output, name, coerceValue(name, schema, value));
   }
   const { required: requiredFields, ...requestedSchema } = params.requestedSchema;
   const rootEntries = Object.entries(requestedSchema).filter(([, value]) => value !== undefined);
