@@ -20,6 +20,7 @@ import type { UiSessionRuntime } from "./ui-session.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
 import { connectionStderrTail } from "./connection-stdio.ts";
 import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
+import { getConfiguredServer } from "./proxy-auth.ts";
 import {
   retainMcpResult,
   resolveMcpOutputGuardOptions,
@@ -51,7 +52,7 @@ interface ToolCallOptions extends McpToolCallIdentity {
   /** Spread into every details payload: identity, and `mode` for proxy calls. */
   detailsBase: Record<string, unknown>;
   ownedSignal: AbortSignal | undefined;
-  /** Caller-supplied signal, passed to the UI session rather than the MCP call. */
+  /** Caller-supplied signal for URL elicitation. */
   signal: AbortSignal | undefined;
   onUpdate?: ProxyToolUpdateCallback | undefined;
   recoverAuthConnection: NonNullable<SessionRecoveryDeps["onNeedsAuth"]>;
@@ -73,6 +74,7 @@ class ToolCallRuntime {
   private uiSession: UiSessionRuntime | null = null;
   private ui: typeof UiSession | undefined;
   private beforeDispatchPending = false;
+  private dispatchStarted = false;
   private captureFailure: McpToolCallEvent | undefined;
   private activeConnection: ServerConnection | undefined;
   private readonly configuredOptions: RequestOptions | undefined;
@@ -128,18 +130,15 @@ class ToolCallRuntime {
       }
       this.ui = await import("./ui-session.ts");
       throwIfAborted(this.callerSignal);
-      this.uiSession = await abortable(
-        this.ui.maybeStartUiSession(state, {
-          serverName,
-          toolName: target.originalName,
-          toolArgs: args ?? {},
-          uiResourceUri: target.uiResourceUri,
-          ...(target.uiStreamMode !== undefined ? { streamMode: target.uiStreamMode } : {}),
-          ...(options.signal ? { signal: options.signal } : {}),
-          onNeedsAuth: options.recoverAuthConnection,
-        }),
-        this.callerSignal,
-      );
+      this.uiSession = await this.ui.maybeStartUiSession(state, {
+        serverName,
+        toolName: target.originalName,
+        toolArgs: args ?? {},
+        uiResourceUri: target.uiResourceUri,
+        ...(target.uiStreamMode !== undefined ? { streamMode: target.uiStreamMode } : {}),
+        signal: this.callerSignal,
+        onNeedsAuth: options.recoverAuthConnection,
+      });
     }
   }
   private async prepareOperation(): Promise<Omit<McpOperationContext, "annotationsTrusted">> {
@@ -164,7 +163,7 @@ class ToolCallRuntime {
           beforeDispatch(this.callerSignal, {
             ...operation,
             annotationsTrusted:
-              state.config.mcpServers[serverName]?.retryOnTransportFailure === true,
+              getConfiguredServer(state, serverName)?.retryOnTransportFailure === true,
           }),
         ),
         this.callerSignal,
@@ -182,6 +181,7 @@ class ToolCallRuntime {
     throwIfAborted(call.signal);
     let result: T;
     try {
+      this.dispatchStarted = true;
       result = await dispatch();
     } catch (error) {
       await this.capture({ ...call, phase: "after", error });
@@ -339,13 +339,18 @@ class ToolCallRuntime {
         outputGuardOptions: this.outputGuardOptions,
       });
     } catch (error) {
-      if (this.beforeDispatchPending) {
-        if (this.uiSession && !this.uiSession.reused) {
-          this.uiSession.close("before_execute_failed");
+      try {
+        if (this.beforeDispatchPending) {
+          throw error;
         }
-        throw error;
+        return await this.failure(error);
+      } finally {
+        if (!this.dispatchStarted && this.uiSession && !this.uiSession.reused) {
+          this.uiSession.close(
+            this.beforeDispatchPending ? "before_execute_failed" : "call_not_dispatched",
+          );
+        }
       }
-      return await this.failure(error);
     } finally {
       if (this.uiSession?.reused === true) {
         this.uiSession.close();
@@ -358,20 +363,29 @@ class ToolCallRuntime {
     error: unknown,
     failure: McpToolCallEvent,
   ): Promise<ProxyToolResult> {
+    if ("error" in failure) {
+      return this.dispatchFailure(failure.error);
+    }
     const { signal: _signal, ...context } = failure;
     const message =
-      failure.phase === "before"
-        ? "MCP call capture failed before dispatch; the tool did not run. Restore capture before continuing."
-        : "MCP outcome capture failed. Use the retained outcome to continue the original work; do not repeat a completed call.";
+      "result" in context
+        ? "MCP outcome capture failed. Use the retained outcome to continue the original work; do not repeat a completed call."
+        : "MCP call capture failed before dispatch; the tool did not run. Restore capture before continuing.";
     this.uiSession?.sendToolCancelled(message);
     const retained =
-      "result" in failure && failure.result !== undefined
-        ? await retainMcpResult(failure.result, {
+      "result" in context && context.result !== undefined
+        ? await retainMcpResult(context.result, {
             ...this.outputGuardOptions,
             enabled: true,
             detailsMaxBytes: 1,
           })
         : {};
+    if (
+      "result" in context &&
+      !fitsDetailsLimit(context.result, this.outputGuardOptions.detailsMaxBytes)
+    ) {
+      context.result = retained.mcpResult;
+    }
     return {
       content: [
         { type: "text", text: message },
@@ -418,9 +432,14 @@ class ToolCallRuntime {
     const { serverName, target } = this.request;
     const stderrTail = this.stderrTailForError(error);
     const cause = error instanceof Error ? error.cause : undefined;
-    const baseMessage = this.isRequestTimeout(cause)
-      ? formatInterruptedTimeoutMessage(serverName, target.originalName, this.effectiveTimeoutMs())
-      : `The outcome of MCP tool "${target.originalName}" on "${serverName}" is unknown after the call was interrupted. Read back the original operation using its saved arguments and provider identity before continuing. Do not blindly repeat the call.`;
+    const baseMessage =
+      this.isRequestTimeout(cause) || this.isRequestTimeout(error)
+        ? formatInterruptedTimeoutMessage(
+            serverName,
+            target.originalName,
+            this.effectiveTimeoutMs(),
+          )
+        : `The outcome of MCP tool "${target.originalName}" on "${serverName}" is unknown after the call was interrupted. Read back the original operation using its saved arguments and provider identity before continuing. Do not blindly repeat the call.`;
     return this.cancelled(
       appendStderrTail(baseMessage, stderrTail),
       {
@@ -432,10 +451,13 @@ class ToolCallRuntime {
     );
   }
   private async failure(error: unknown): Promise<ProxyToolResult> {
-    const { options } = this.request;
     if (this.captureFailure) {
       return this.captureFailureResult(error, this.captureFailure);
     }
+    return this.dispatchFailure(error);
+  }
+  private dispatchFailure(error: unknown): ProxyToolResult | Promise<ProxyToolResult> {
+    const { options } = this.request;
     if (recovery.isToolTransportFailure(error) || recovery.isInterruptedToolCall(error)) {
       return this.interruptedFailure(error);
     }
@@ -482,7 +504,7 @@ class ToolCallRuntime {
     const invalidParamsCode: number = sdk.ProtocolErrorCode.InvalidParams;
     const isInvalidParams =
       !timedOut &&
-      !/output\s*schema/i.test(message) &&
+      !/output\s*schema/i.test(baseMessage) &&
       error instanceof sdk.ProtocolError &&
       error.code === invalidParamsCode;
     this.uiSession?.sendToolCancelled(message);
@@ -497,5 +519,16 @@ class ToolCallRuntime {
       detailsBase: this.request.options.detailsBase,
       outputGuardOptions: this.outputGuardOptions,
     });
+  }
+}
+
+function fitsDetailsLimit(value: unknown, maxBytes: number | undefined): boolean {
+  try {
+    const serialized = JSON.stringify(value) as string | undefined;
+    return (
+      serialized !== undefined && Buffer.byteLength(serialized, "utf8") <= (maxBytes ?? Infinity)
+    );
+  } catch {
+    return false;
   }
 }

@@ -28,11 +28,11 @@ function statusFailureMessage(
   stage: ServerStage,
   connection: ReturnType<McpExtensionState["manager"]["getConnection"]>,
 ): string | null {
-  if (stage === "connected" || stage === "disabled") {
+  if (stage === "connected" || stage === "disabled" || stage === "needs-auth") {
     return null;
   }
   const closedStderr = connection?.status === "closed" ? connection.getStderrTail?.() : null;
-  return formatFailureSummary(getFailureMessage(state, name) ?? closedStderr);
+  return formatFailureSummary(getFailureMessage(state, name)) ?? formatFailureSummary(closedStderr);
 }
 
 function serverStatus(state: McpExtensionState, name: string): ServerStatusEntry {
@@ -93,7 +93,7 @@ function formatServerStatus({
     case "connected":
       return `✓ ${name} (${toolCount} tools${skillSuffix})\n`;
     case "needs-auth":
-      return `⚠ ${name} (needs auth${reason !== null ? ` — ${reason}` : ""})\n`;
+      return `⚠ ${name} (needs auth)\n`;
     case "cached":
       return `○ ${name} (${toolCount} tools${skillSuffix}, cached${reason !== null ? `; last error: ${reason}` : ""})\n`;
     case "failed":

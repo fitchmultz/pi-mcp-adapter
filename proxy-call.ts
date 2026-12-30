@@ -23,7 +23,7 @@ import { rankSuggestions } from "./search-ranking.ts";
 import { ensureToolCallApproved } from "./tool-approval.ts";
 import { lazyConnect } from "./init-status.ts";
 import { normalizeServerTarget } from "./utils.ts";
-import { getAuthRequiredMessage } from "./proxy-auth.ts";
+import { getAuthRequiredMessage, getConfiguredServer } from "./proxy-auth.ts";
 import type { PreparedMcpConnection } from "./proxy-connection.ts";
 import type { runToolCall } from "./proxy-call-runtime.ts";
 import {
@@ -69,25 +69,27 @@ export async function executeCall(
   state: McpExtensionState,
   request: ExecuteCallRequest,
 ): Promise<ProxyToolResult> {
-  const input = {
-    ...request,
-    serverOverride:
-      typeof request.serverOverride === "string"
-        ? normalizeServerTarget(request.serverOverride)
-        : request.serverOverride,
-    identity: request.identity ?? {},
-    options: request.options ?? {},
-  };
-  const { toolName, args: rawArgs, serverOverride, signal } = input;
+  const { toolName, args: rawArgs, signal } = request;
   const ownedSignal = combineAbortSignals(state.owner.signal, signal);
   throwIfAborted(ownedSignal);
-  const invalid = invalidCallRequest(toolName, serverOverride);
+  const trimmedServer =
+    typeof request.serverOverride === "string"
+      ? request.serverOverride.trim()
+      : request.serverOverride;
+  const invalid = invalidCallRequest(toolName, trimmedServer);
   if (invalid) {
     return invalid;
   }
+  const input = {
+    ...request,
+    serverOverride: normalizeServerTarget(trimmedServer),
+    identity: request.identity ?? {},
+    options: request.options ?? {},
+  };
   const args = asObjectRecord(rawArgs);
   if (rawArgs !== undefined && (args === undefined || Array.isArray(rawArgs))) {
     return {
+      isError: true,
       content: [{ type: "text", text: "Tool arguments must be an object." }],
       details: { mode: "call", error: "invalid_arguments", requestedTool: toolName },
     };
@@ -122,7 +124,7 @@ class CallLookup {
       return this.missing(serverName);
     }
     return (
-      this.definitionError(serverName, state.config.mcpServers[serverName]) ??
+      this.definitionError(serverName, getConfiguredServer(state, serverName)) ??
       this.cachedCatalogError(serverName) ??
       serverName
     );
@@ -158,7 +160,7 @@ class CallLookup {
   }
   matches(metadata?: ToolMetadata[], serverName?: string): ToolMetadata[] {
     if (serverName !== undefined) {
-      const definition = this.state.config.mcpServers[serverName];
+      const definition = getConfiguredServer(this.state, serverName);
       const prefix = this.state.config.settings?.toolPrefix;
       const cached = this.matchCache.get(serverName);
       if (
@@ -215,7 +217,7 @@ class CallLookup {
     toolName: string,
   ): ToolMetadata[] {
     const prefix = resolveToolPrefix(
-      this.state.config.mcpServers[serverName],
+      getConfiguredServer(this.state, serverName),
       this.state.config.settings?.toolPrefix,
     );
     return metadata.filter((tool) =>
@@ -227,8 +229,8 @@ class CallLookup {
     const servers =
       serverName !== undefined && serverName.length > 0
         ? [serverName]
-        : [...this.state.toolMetadata.keys()].filter(
-            (server) => !isServerDisabled(this.state.config.mcpServers[server]),
+        : [...this.state.toolMetadata.keys()].filter((server) =>
+            isConfiguredAndEnabled(this.state, server),
           );
     return servers.flatMap((server) =>
       this.matches(this.state.toolMetadata.get(server), server).map((tool) => ({
@@ -265,9 +267,9 @@ class CallLookup {
   inferServer(): string | ProxyToolResult | undefined {
     const { state } = this;
     const candidates = [...state.toolMetadata].flatMap(([server, metadata]) =>
-      isServerDisabled(state.config.mcpServers[server])
-        ? []
-        : this.matches(metadata, server).map((tool) => ({ server, tool })),
+      isConfiguredAndEnabled(state, server)
+        ? this.matches(metadata, server).map((tool) => ({ server, tool }))
+        : [],
     );
     if (candidates.length > 1) {
       return this.ambiguous();
@@ -276,7 +278,7 @@ class CallLookup {
     if (serverName === undefined || serverName.length === 0) {
       const disabled = [...state.toolMetadata].find(
         ([server, metadata]) =>
-          isServerDisabled(state.config.mcpServers[server]) &&
+          isServerDisabled(getConfiguredServer(state, server)) &&
           this.matches(metadata, server).length > 0,
       );
       if (disabled) {
@@ -328,7 +330,7 @@ class CallLookup {
         ? [...state.toolMetadata].filter(
             ([server, metadata]) =>
               server !== serverOverride &&
-              !isServerDisabled(state.config.mcpServers[server]) &&
+              isConfiguredAndEnabled(state, server) &&
               this.matches(metadata, server).length === 1,
           )
         : [];
@@ -394,6 +396,10 @@ class CallLookup {
     };
   }
 }
+function isConfiguredAndEnabled(state: McpExtensionState, serverName: string): boolean {
+  const definition = getConfiguredServer(state, serverName);
+  return definition !== undefined && !isServerDisabled(definition);
+}
 function singleMatchedTarget(targets: ToolMetadata[]): ToolMetadata | undefined {
   return targets.length === 1 ? targets[0] : undefined;
 }
@@ -403,11 +409,14 @@ function resolveTarget(
   lookup: CallLookup,
   serverName: string,
 ): ToolMetadata | ProxyToolResult {
-  const definition = state.config.mcpServers[serverName];
+  const definition = getConfiguredServer(state, serverName);
+  if (definition === undefined) {
+    return serverNotFoundResult(serverName, request.toolName);
+  }
   if (isServerDisabled(definition)) {
     return disabledResult("call", serverName);
   }
-  if (request.options.resourceUri !== undefined && definition?.exposeResources === false) {
+  if (request.options.resourceUri !== undefined && definition.exposeResources === false) {
     return resourcesDisabledResult(serverName, request.options.resourceUri);
   }
   const targets = lookup.matches(state.toolMetadata.get(serverName), serverName);
@@ -446,10 +455,10 @@ async function recheckMiss(
 ): Promise<boolean> {
   const inferred = request.serverOverride ?? new CallLookup(state, request).inferServer();
   if (typeof inferred === "string") {
-    return recheckCatalog(state, inferred, signal);
+    return isConfiguredAndEnabled(state, inferred) && recheckCatalog(state, inferred, signal);
   }
-  const names = [...(state.toolCatalogs?.keys() ?? [])].filter(
-    (name) => !isServerDisabled(state.config.mcpServers[name]),
+  const names = [...(state.toolCatalogs?.keys() ?? [])].filter((name) =>
+    isConfiguredAndEnabled(state, name),
   );
   if (names.length === 1 && names[0] !== undefined) {
     return recheckCatalog(state, names[0], signal);
@@ -491,7 +500,7 @@ function checkLiveTarget(state: McpExtensionState, request: CallRequest, checked
   }
   if (
     request.options.resourceUri !== undefined ||
-    target.inputSchema === cachedTarget?.inputSchema
+    (cachedTarget !== undefined && target.inputSchema === cachedTarget.inputSchema)
   ) {
     return { target, args: checked.args };
   }
