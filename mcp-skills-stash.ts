@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { getAgentDir } from "./agent-dir.ts";
 import type { ReloadedServerSkills, VerifiedServerSkillEntry } from "./mcp-skills.ts";
 
@@ -9,7 +10,6 @@ export interface ReloadSessionContextLike {
 }
 
 interface ReloadSkillsSnapshot {
-  readonly agentDir: string;
   readonly stashedAt: number;
   readonly servers: Map<string, VerifiedServerSkillEntry>;
 }
@@ -27,9 +27,9 @@ function getReloadSkillsStore(): Map<string, ReloadSkillsSnapshot> {
     host[RELOAD_SKILLS_KEY] = store;
   }
   const now = Date.now();
-  for (const [sessionId, entry] of store.entries()) {
+  for (const [key, entry] of store.entries()) {
     if (entry.stashedAt > now || now - entry.stashedAt > RELOAD_SKILLS_TTL_MS) {
-      store.delete(sessionId);
+      store.delete(key);
     }
   }
   return store;
@@ -43,33 +43,38 @@ export function readReloadSessionId(
   return id !== undefined && id.length > 0 ? id : undefined;
 }
 
+function reloadSkillsKey(sessionId: string, agentDir: string): string {
+  return `${resolve(agentDir)}\0${sessionId}`;
+}
+
 export function stashReloadSkillsMap(
   sessionId: string,
   servers: Map<string, VerifiedServerSkillEntry>,
   agentDir = getAgentDir(),
 ): void {
   const store = getReloadSkillsStore();
+  const key = reloadSkillsKey(sessionId, agentDir);
   if (servers.size === 0) {
-    store.delete(sessionId);
+    store.delete(key);
     return;
   }
-  store.set(sessionId, {
-    agentDir,
+  store.set(key, {
     stashedAt: Date.now(),
     servers: new Map(servers),
   });
 }
 
-export function consumeReloadSkillsMap(sessionId: string): ReloadedServerSkills | undefined {
+export function consumeReloadSkillsMap(
+  sessionId: string,
+  agentDir = getAgentDir(),
+): ReloadedServerSkills | undefined {
   const store = getReloadSkillsStore();
-  const snapshot = store.get(sessionId);
-  store.delete(sessionId);
-  if (!snapshot || snapshot.agentDir !== getAgentDir()) {
-    return undefined;
-  }
-  return snapshot.servers.size > 0 ? snapshot.servers : undefined;
+  const key = reloadSkillsKey(sessionId, agentDir);
+  const snapshot = store.get(key);
+  store.delete(key);
+  return snapshot?.servers;
 }
 
-export function clearReloadSkillsMap(sessionId: string): void {
-  getReloadSkillsStore().delete(sessionId);
+export function clearReloadSkillsMap(sessionId: string, agentDir = getAgentDir()): void {
+  getReloadSkillsStore().delete(reloadSkillsKey(sessionId, agentDir));
 }

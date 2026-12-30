@@ -1,5 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "./agent-dir.ts";
@@ -60,6 +68,9 @@ export function pruneDeadRuntimeDirs(rootDir: string, currentRuntimeId: string):
 
 function ensurePrivateDir(dirPath: string): void {
   mkdirSync(dirPath, { recursive: true, mode: DIR_MODE });
+  if (!lstatSync(dirPath).isDirectory()) {
+    throw new Error(`Not a skills directory: ${dirPath}`);
+  }
   chmodSync(dirPath, DIR_MODE);
 }
 
@@ -106,6 +117,7 @@ export function getServerSkillsDir(
 }
 
 function swapDirectoryIntoPlace(stageDir: string, serverDir: string): void {
+  chmodSync(stageDir, DIR_MODE);
   const backupDir = `${serverDir}.old-${randomUUID()}`;
   let movedExisting = false;
   try {
@@ -118,7 +130,6 @@ function swapDirectoryIntoPlace(stageDir: string, serverDir: string): void {
   }
   try {
     renameSync(stageDir, serverDir);
-    ensurePrivateDir(serverDir);
   } catch (error) {
     if (movedExisting) {
       try {

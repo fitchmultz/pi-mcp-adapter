@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { resolveConfigPath } from "./utils.ts";
 import { getServerProvenance, isPathInsideProject } from "./config.ts";
+import { getOwnRecordValue } from "./config-validation.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
   isServerDisabled,
@@ -97,7 +98,7 @@ export function canExposeServerSkills(
   if (state.config.settings?.exposeSkills === false) {
     return false;
   }
-  const definition = state.config.mcpServers[serverName];
+  const definition = getOwnRecordValue(state.config.mcpServers, serverName);
   if (!definition || isServerDisabled(definition) || definition.exposeSkills === false) {
     return false;
   }

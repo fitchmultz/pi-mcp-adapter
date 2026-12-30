@@ -14,6 +14,7 @@ import {
 import { canExposeServerSkills } from "./mcp-skills-trust.ts";
 import type { McpExtensionState } from "./state.ts";
 import { isServerDisabled } from "./types.ts";
+import { getOwnRecordValue } from "./config-validation.ts";
 
 export type { ReloadedServerSkills };
 
@@ -22,7 +23,7 @@ export function snapshotSessionReloadSkills(
 ): Map<string, VerifiedServerSkillEntry> {
   const snapshot = new Map<string, VerifiedServerSkillEntry>();
   for (const [name, entry] of getSyncedServerSkills(state)) {
-    const definition = state.config.mcpServers[name];
+    const definition = getOwnRecordValue(state.config.mcpServers, name);
     if (
       !definition ||
       isServerDisabled(definition) ||
@@ -41,7 +42,7 @@ export function restoreReloadedServerSkills(
   reloaded: ReloadedServerSkills,
 ): void {
   for (const [name, entry] of reloaded.entries()) {
-    const definition = state.config.mcpServers[name];
+    const definition = getOwnRecordValue(state.config.mcpServers, name);
     if (
       !definition ||
       isServerDisabled(definition) ||
@@ -64,10 +65,10 @@ export function takeSessionStartReloadSkills(
     return undefined;
   }
   if (event?.reason !== "reload") {
-    clearReloadSkillsMap(sessionId);
+    clearReloadSkillsMap(sessionId, previousState?.agentDir);
     return undefined;
   }
-  const stashed = consumeReloadSkillsMap(sessionId);
+  const stashed = consumeReloadSkillsMap(sessionId, previousState?.agentDir);
   if (stashed) {
     return stashed;
   }
@@ -89,5 +90,5 @@ export function completeSessionShutdownReloadSkills(
     stashReloadSkillsMap(sessionId, snapshotSessionReloadSkills(state), state.agentDir);
     return;
   }
-  clearReloadSkillsMap(sessionId);
+  clearReloadSkillsMap(sessionId, state?.agentDir);
 }

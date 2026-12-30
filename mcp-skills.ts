@@ -147,7 +147,8 @@ async function appendVerifiedResources(input: {
   if (!Array.isArray(skill.resources)) {
     throw new Error("Dynamic skill resources cannot be cryptographically verified");
   }
-  const seenPaths = new Set<string>(["skill.md"]);
+  const seenFiles = new Set<string>(["skill.md"]);
+  const seenDirs = new Set<string>();
   let totalBytes = files[0]?.content.byteLength ?? 0;
   if (totalBytes > sdk.SKILL_LIMITS.bytes) {
     throw new Error(`Skill exceeds maximum byte size (${sdk.SKILL_LIMITS.bytes})`);
@@ -164,11 +165,19 @@ async function appendVerifiedResources(input: {
       rootPrefix,
       signal,
     });
-    const normalizedPath = verified.relativeSegments.join("/").toLowerCase();
-    if (seenPaths.has(normalizedPath)) {
-      throw new Error(`Duplicate skill resource path: ${verified.relativeSegments.join("/")}`);
+    const segments = verified.relativeSegments.map((segment) => segment.toLowerCase());
+    const normalizedPath = segments.join("/");
+    if (seenFiles.has(normalizedPath) || seenDirs.has(normalizedPath)) {
+      throw new Error(`Conflicting skill resource path: ${verified.relativeSegments.join("/")}`);
     }
-    seenPaths.add(normalizedPath);
+    for (let length = 1; length < segments.length; length++) {
+      const dir = segments.slice(0, length).join("/");
+      if (seenFiles.has(dir)) {
+        throw new Error(`Conflicting skill resource path: ${verified.relativeSegments.join("/")}`);
+      }
+      seenDirs.add(dir);
+    }
+    seenFiles.add(normalizedPath);
     totalBytes += verified.content.byteLength;
     if (totalBytes > sdk.SKILL_LIMITS.bytes) {
       throw new Error(`Skill exceeds maximum byte size (${sdk.SKILL_LIMITS.bytes})`);

@@ -2,6 +2,7 @@ import { hash } from "node:crypto";
 import type { Client, PriorDiscovery } from "@modelcontextprotocol/client";
 import type { CachedPriorDiscovery, ServerDefinition } from "./types.ts";
 import { CACHE_MAX_AGE_MS } from "./metadata-cache-constants.ts";
+import { normalizeHashValue } from "./metadata-cache.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import {
   hasServerUrl,
@@ -68,7 +69,7 @@ export function computePriorDiscoveryKey(definition: ServerDefinition): string |
         sortedHeaders,
         resolveBearerToken(definition),
         definition.bearerTokenEnv,
-        definition.oauth,
+        normalizeHashValue(definition.oauth),
         definition.protocolVersion,
       ],
       sortObjectKeys,
