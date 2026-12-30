@@ -36,13 +36,9 @@ export async function closeFailedConnectionSetup(
   const abortCleanup = ConnectionHandshake.cleanup(transport);
   const abortCleanupFailed =
     failure instanceof AggregateError && failure.message === "MCP connection abort cleanup failed";
-  const results: PromiseSettledResult<void>[] = [];
-  if (!abortCleanupFailed) {
-    if (abortCleanup) {
-      results.push(...(await Promise.allSettled([abortCleanup])));
-    }
-    results.push(...(await Promise.allSettled([Promise.resolve().then(() => client.close())])));
-  }
+  const results = abortCleanupFailed
+    ? []
+    : await Promise.allSettled([abortCleanup ?? Promise.resolve().then(() => client.close())]);
   await drainClientCallbacks(client);
   releaseWhenSettled(client);
   return cleanupFailures(results);

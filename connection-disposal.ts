@@ -130,8 +130,11 @@ export class ConnectionDisposal {
     })();
     this.disposePromises.set(connection, closing);
     closing.catch(() => {
-      // Retain ownership, but let an explicit later close retry failed cleanup.
-      if (this.disposePromises.get(connection) === closing) {
+      // Retry only if the SDK still owns the transport after the failed close.
+      if (
+        connection.client.transport === connection.transport &&
+        this.disposePromises.get(connection) === closing
+      ) {
         this.disposePromises.delete(connection);
       }
     });

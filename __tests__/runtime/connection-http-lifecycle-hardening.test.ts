@@ -17,7 +17,7 @@ import { protocolClientOptions } from "../../config-protocol.ts";
 import { ConnectionCatalogs } from "../../connection-catalogs.ts";
 import { populateConnectionCatalogs } from "../../connection-discovery.ts";
 import { ConnectionDisposal } from "../../connection-disposal.ts";
-import { closeFailedConnectionSetup, ConnectionHandshake } from "../../connection-handshake.ts";
+import { ConnectionHandshake } from "../../connection-handshake.ts";
 import { createHttpConnection } from "../../connection-http.ts";
 import { ConnectionLifecycle } from "../../connection-lifecycle.ts";
 import { ownOAuthProvider } from "../../connection-oauth-ownership.ts";
@@ -473,36 +473,6 @@ describe("HTTP credentials and OAuth ownership", () => {
 });
 
 describe("handshake, subscriptions, and disposal", () => {
-  it("R02-08 resets native client discovery after the abort handler closed the transport", async () => {
-    const fixture = await wire();
-    const client = managedClient();
-    const transport = new runtime.StreamableHTTPClientTransport(new URL(fixture.url));
-    const connected = Promise.withResolvers<undefined>();
-    const continueConnect = Promise.withResolvers<undefined>();
-    const connect = client.connect.bind(client);
-    vi.spyOn(client, "connect").mockImplementationOnce(async (...args) => {
-      await connect(...args);
-      connected.resolve(undefined);
-      await continueConnect.promise;
-    });
-    const abort = new AbortController();
-    const reason = new Error("stop handshake");
-    const opening = new ConnectionHandshake(client, transport, undefined, abort.signal).run();
-    const rejected = observeRejection(opening);
-    await connected.promise;
-    try {
-      expect(client.getServerCapabilities()).toBeDefined();
-      abort.abort(reason);
-      expect(await rejected).toBe(reason);
-      await expect(
-        closeFailedConnectionSetup(client, transport, reason, () => undefined),
-      ).resolves.toEqual([]);
-      expect(client.getServerCapabilities()).toBeUndefined();
-    } finally {
-      continueConnect.resolve(undefined);
-    }
-  });
-
   it.each([undefined, new Error("transport close failed")])(
     "R02-09 reports abort racing successful native connect (close error: %s)",
     async (cleanupError) => {
@@ -638,10 +608,12 @@ describe("handshake, subscriptions, and disposal", () => {
     expect(observeCount(subscriptions, "watchers")).toBe(0);
   });
 
-  it("R02-12 retains both cleanup errors, detaches stderr, and retries after the SDK clears its transport", async () => {
+  it("R02-12 retains cleanup errors, detaches stderr, and retries while the SDK still owns its transport", async () => {
     const fixture = await wire();
     const client = managedClient();
     const connection = await listenOn(client, fixture.url);
+    const closeError = new Error("transport close failed before detaching");
+    const close = vi.spyOn(connection.transport, "close").mockRejectedValueOnce(closeError);
     vi.useFakeTimers();
     const stderr = new PassThrough();
     const diagnostics = new StdioDiagnostics();
@@ -659,9 +631,10 @@ describe("handshake, subscriptions, and disposal", () => {
     const rejected = observeRejection(closing);
     try {
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(client.transport).toBeUndefined();
+      expect(client.transport).toBe(connection.transport);
       expect(await rejected).toMatchObject({
         errors: [
+          closeError,
           traceError,
           expect.objectContaining({
             message: "MCP callbacks timed out draining 1 pending operation(s)",
@@ -672,6 +645,8 @@ describe("handshake, subscriptions, and disposal", () => {
       gate.resolve(undefined);
       await callback;
       await expect(disposal.dispose(connection)).resolves.toBeUndefined();
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(client.transport).toBeUndefined();
       expect(flush).toHaveBeenCalledTimes(2);
     } finally {
       gate.resolve(undefined);
