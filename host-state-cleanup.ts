@@ -57,12 +57,12 @@ export class McpStateCleanup {
       failures.push(error);
     }
     try {
-      cleanupRuntimeSkills(this.state);
+      await this.state.owner.stop(reason);
     } catch (error) {
       failures.push(error);
     }
     try {
-      await this.state.owner.stop(reason);
+      cleanupRuntimeSkills(this.state);
     } catch (error) {
       failures.push(error);
     }
@@ -80,10 +80,19 @@ export async function stopRuntimeSession(input: {
   readonly stateReason: string;
   readonly ownerReason: string;
   readonly flush: ((state: McpExtensionState) => void) | undefined;
+  readonly publishStatus?: boolean | undefined;
 }): Promise<unknown[]> {
-  const stopState = input.state
-    ? new McpStateCleanup(input.state).stop(input.stateReason, input.flush)
-    : Promise.resolve().then(() => publishMcpStatusShutdown(input.events));
+  const publishStatus = input.publishStatus ?? true;
+  let stopState: Promise<void>;
+  if (input.state) {
+    stopState = new McpStateCleanup(input.state).stop(input.stateReason, input.flush, {
+      publishStatus,
+    });
+  } else if (publishStatus) {
+    stopState = Promise.resolve().then(() => publishMcpStatusShutdown(input.events));
+  } else {
+    stopState = Promise.resolve();
+  }
   const tasks: Array<Promise<unknown>> = [stopState];
   if (input.owner) {
     tasks.push(input.owner.stop(input.ownerReason));
@@ -160,6 +169,7 @@ export async function finalizeHostShutdown(input: {
   readonly owner: McpRuntimeOwner | null;
   readonly oauthRuntime: McpOAuthRuntime | null;
   readonly flush: ((state: McpExtensionState) => void) | undefined;
+  readonly publishStatus?: boolean | undefined;
 }): Promise<void> {
   const failures = await stopRuntimeSession({
     ...input,
@@ -180,6 +190,7 @@ export async function finalizeRuntimeShutdown(input: {
   readonly owner: McpRuntimeOwner | null;
   readonly oauthRuntime: McpOAuthRuntime | null;
   readonly flush: ((state: McpExtensionState) => void) | undefined;
+  readonly publishStatus?: boolean | undefined;
 }): Promise<void> {
   try {
     completeSessionShutdownReloadSkills(input.event, input.ctx, input.sessionManager, input.state);
@@ -213,11 +224,15 @@ export async function stopRejectedInitialization(
   owner: McpRuntimeOwner,
   oauthRuntime: McpOAuthRuntime,
 ): Promise<void> {
-  try {
-    await Promise.all([owner.stop("MCP initialization failed"), shutdownOAuth(oauthRuntime)]);
-  } catch (cleanupError) {
-    writeTerminalError(
-      `MCP: failed to clean rejected initialization: ${formatTerminalError(cleanupError)}`,
-    );
+  const results = await Promise.allSettled([
+    owner.stop("MCP initialization failed"),
+    shutdownOAuth(oauthRuntime),
+  ]);
+  for (const result of results) {
+    if (result.status === "rejected") {
+      writeTerminalError(
+        `MCP: failed to clean rejected initialization: ${formatTerminalError(result.reason)}`,
+      );
+    }
   }
 }

@@ -23,6 +23,7 @@ export class McpLifecycleManager {
   private readonly keepAliveServers = new Map<string, ServerDefinition>();
   private readonly allServers = new Map<string, ServerDefinition>();
   private readonly serverSettings = new Map<string, { idleTimeout?: number }>();
+  private readonly serverGenerations = new Map<string, number>();
   private readonly reconnectBackoff = new Map<string, ReconnectBackoff>();
   private readonly activeReconnects = new Map<string, Promise<void>>();
   private readonly activeIdleCloses = new Map<string, Promise<void>>();
@@ -57,10 +58,40 @@ export class McpLifecycleManager {
     this.onReconnectFailure = callback;
   }
 
+  private bumpServerGeneration(name: string): number {
+    const next = (this.serverGenerations.get(name) ?? 0) + 1;
+    this.serverGenerations.set(name, next);
+    return next;
+  }
+
+  private isCurrentKeepAlive(
+    name: string,
+    definition: ServerDefinition,
+    generation: number,
+  ): boolean {
+    return (
+      (this.serverGenerations.get(name) ?? 0) === generation &&
+      this.keepAliveServers.get(name) === definition
+    );
+  }
+
+  private isCurrentIdleServer(
+    name: string,
+    definition: ServerDefinition,
+    generation: number,
+  ): boolean {
+    return (
+      (this.serverGenerations.get(name) ?? 0) === generation &&
+      this.allServers.get(name) === definition &&
+      !this.keepAliveServers.has(name)
+    );
+  }
+
   markKeepAlive(name: string, definition: ServerDefinition): void {
     if (isServerDisabled(definition)) {
       return;
     }
+    this.bumpServerGeneration(name);
     this.keepAliveServers.set(name, definition);
     this.resetReconnectBackoff(name);
   }
@@ -79,6 +110,7 @@ export class McpLifecycleManager {
     if (isServerDisabled(definition)) {
       return;
     }
+    this.bumpServerGeneration(name);
     // The lifecycle keeps its own registry of definitions, captured at registration time;
     // a changed definition must be re-registered, not edited in place.
     this.allServers.set(name, definition);
@@ -92,9 +124,11 @@ export class McpLifecycleManager {
   }
 
   unregisterServer(name: string): void {
+    this.bumpServerGeneration(name);
     this.allServers.delete(name);
     this.keepAliveServers.delete(name);
     this.serverSettings.delete(name);
+    this.reconnectBackoff.delete(name);
     this.keepAliveCheckDeadlines.delete(name);
     this.idleDeferralDeadlines.delete(name);
     this.scheduleNextTick();
@@ -316,11 +350,12 @@ export class McpLifecycleManager {
   private async reconnect(
     name: string,
     definition: ServerDefinition,
+    generation: number,
     signal?: AbortSignal,
   ): Promise<void> {
     try {
       const connection = await this.manager.connect(name, definition, signal);
-      if (this.isStopped(signal)) {
+      if (this.isStopped(signal) || !this.isCurrentKeepAlive(name, definition, generation)) {
         return;
       }
       if (connection.status !== "connected") {
@@ -334,7 +369,7 @@ export class McpLifecycleManager {
       logger.debug(`Reconnected to ${name}`);
       this.onReconnect?.(name);
     } catch (error) {
-      if (this.isStopped(signal)) {
+      if (this.isStopped(signal) || !this.isCurrentKeepAlive(name, definition, generation)) {
         return;
       }
       const delayMs = this.recordReconnectFailure(name);
@@ -398,7 +433,8 @@ export class McpLifecycleManager {
       if (this.activeReconnects.has(name) || !this.shouldAttemptReconnect(name, definition, now)) {
         continue;
       }
-      const task = this.reconnect(name, definition, signal)
+      const generation = this.serverGenerations.get(name) ?? 0;
+      const task = this.reconnect(name, definition, generation, signal)
         .catch((error: unknown) => {
           logger.debug(`MCP: Health check failed: ${formatTerminalError(error)}`);
         })
@@ -413,7 +449,7 @@ export class McpLifecycleManager {
   }
 
   private launchIdleShutdowns(signal?: AbortSignal): void {
-    for (const [name] of this.allServers) {
+    for (const [name, definition] of this.allServers) {
       if (this.keepAliveServers.has(name) || this.activeIdleCloses.has(name)) {
         continue;
       }
@@ -421,7 +457,8 @@ export class McpLifecycleManager {
       if (timeout <= 0 || !this.manager.isIdle(name, timeout)) {
         continue;
       }
-      const task = this.closeIdleServer(name, signal)
+      const generation = this.serverGenerations.get(name) ?? 0;
+      const task = this.closeIdleServer(name, definition, generation, signal)
         .catch((error: unknown) => {
           logger.debug(`MCP: Health check failed: ${formatTerminalError(error)}`);
         })
@@ -435,15 +472,20 @@ export class McpLifecycleManager {
     }
   }
 
-  private async closeIdleServer(name: string, signal?: AbortSignal): Promise<void> {
+  private async closeIdleServer(
+    name: string,
+    definition: ServerDefinition,
+    generation: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
     try {
       await this.manager.close(name, "idle");
-      if (this.isStopped(signal)) {
+      if (this.isStopped(signal) || !this.isCurrentIdleServer(name, definition, generation)) {
         return;
       }
       this.onIdleShutdown?.(name);
     } catch (error) {
-      if (!this.isStopped(signal)) {
+      if (!this.isStopped(signal) && this.isCurrentIdleServer(name, definition, generation)) {
         this.idleDeferralDeadlines.set(name, Date.now() + this.healthCheckIntervalMs);
       }
       logger.debug(`MCP: Health check failed: ${formatTerminalError(error)}`);

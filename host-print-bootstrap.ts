@@ -8,10 +8,18 @@ import type {
   SessionEntry,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import { resolveRawHostConfig, type ResolvedHostConfig } from "./host-config-resolve.ts";
+import {
+  resolveRawHostConfig,
+  sessionAgentDir,
+  type ResolvedHostConfig,
+} from "./host-config-resolve.ts";
 import { isPiRuntimeActive, withResolvedExecutionCwd } from "./host-contract.ts";
 import { writeTerminalError } from "./logger.ts";
-import { isGlobalServerDefinition } from "./config-server-scope.ts";
+import {
+  isGlobalServerDefinition,
+  serverDefinitionsEqual,
+  serverToolExposureOrderEqual,
+} from "./config-server-scope.ts";
 import { isMetadataCacheEnabled } from "./config-paths.ts";
 import { isCwdSensitiveStdioServer } from "./stdio-cwd.ts";
 import type { McpServersPromptState } from "./mcp-servers-prompt.ts";
@@ -161,6 +169,7 @@ interface PrintDeferredState {
   ctx: ExtensionContext;
   readonly cwd: string;
   readonly trusted: boolean;
+  readonly agentDir: string;
   readonly resolved: ResolvedHostConfig;
   readonly generation: number;
   readonly needs: ReturnType<typeof printDiscovererNeeds>;
@@ -191,7 +200,11 @@ interface PrintDeferredHost {
 }
 
 function sameContext(ctx: ExtensionContext, resolved: PrintDeferredState): boolean {
-  return ctx.cwd === resolved.cwd && ctx.isProjectTrusted() === resolved.trusted;
+  return (
+    ctx.cwd === resolved.cwd &&
+    ctx.isProjectTrusted() === resolved.trusted &&
+    sessionAgentDir(ctx.sessionManager) === resolved.agentDir
+  );
 }
 
 function serverKeepsFrozenPrompt(
@@ -211,6 +224,29 @@ function serverKeepsFrozenPrompt(
   return !isCwdSensitiveStdioServer(definition);
 }
 
+function configsEqualForPrint(left: McpConfig, right: McpConfig): boolean {
+  if (
+    !isDeepStrictEqual(left.settings, right.settings) ||
+    !isDeepStrictEqual(left.imports, right.imports) ||
+    !isDeepStrictEqual(left.configErrors, right.configErrors)
+  ) {
+    return false;
+  }
+  const leftEntries = Object.entries(left.mcpServers);
+  if (leftEntries.length !== Object.keys(right.mcpServers).length) {
+    return false;
+  }
+  return leftEntries.every(([name, definition]) => {
+    const other = right.mcpServers[name];
+    return (
+      other !== undefined &&
+      serverDefinitionsEqual(definition, other) &&
+      serverToolExposureOrderEqual(definition, other) &&
+      isGlobalServerDefinition(definition) === isGlobalServerDefinition(other)
+    );
+  });
+}
+
 function canKeepFrozenPrompt(
   previous: PrintDeferredState,
   ctx: ExtensionContext,
@@ -220,13 +256,12 @@ function canKeepFrozenPrompt(
     return false;
   }
   const cacheEligibilityChanged =
-    !sameContext(ctx, previous) &&
-    isMetadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted()) !==
-      isMetadataCacheEnabled(previous.cwd, previous.trusted);
+    isMetadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted(), sessionAgentDir(ctx.sessionManager)) !==
+    isMetadataCacheEnabled(previous.cwd, previous.trusted, previous.agentDir);
   if (
     cacheEligibilityChanged ||
     next.configPath !== previous.resolved.configPath ||
-    !isDeepStrictEqual(next.config, previous.resolved.config)
+    !configsEqualForPrint(next.config, previous.resolved.config)
   ) {
     return false;
   }
@@ -302,7 +337,12 @@ export class PrintDeferredController {
     generation: number,
   ): PrintDeferredState {
     const current = this.state;
-    if (current && sameContext(ctx, current) && isDeepStrictEqual(resolved, current.resolved)) {
+    if (
+      current &&
+      sameContext(ctx, current) &&
+      resolved.configPath === current.resolved.configPath &&
+      configsEqualForPrint(resolved.config, current.resolved.config)
+    ) {
       current.ctx = ctx;
       return current;
     }
@@ -312,6 +352,7 @@ export class PrintDeferredController {
       ctx,
       cwd: ctx.cwd,
       trusted: ctx.isProjectTrusted(),
+      agentDir: sessionAgentDir(ctx.sessionManager),
       resolved,
       generation,
       needs: printDiscovererNeeds(resolved.config),

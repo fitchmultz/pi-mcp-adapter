@@ -54,7 +54,7 @@ async function recoverConnections(
     return false;
   }
   live.owner.throwIfInactive();
-  const connected = servers.some(
+  const alreadyConnected = servers.some(
     (server) => live.manager.getConnection(server)?.status === "connected",
   );
   const { lazyConnect } = await import("./init-catalog.ts");
@@ -62,7 +62,13 @@ async function recoverConnections(
   live.owner.track(attempts);
   await attempts;
   live.owner.throwIfInactive();
-  return connected;
+  if (alreadyConnected) {
+    return true;
+  }
+  if (live.onToolMetadataUpdated !== undefined) {
+    return false;
+  }
+  return servers.some((server) => live.manager.getConnection(server)?.status === "connected");
 }
 
 /** Distinguish an unreadable owner snapshot from an unrelated journal entry. */
@@ -227,11 +233,13 @@ export class WorkingSessionCoordinator {
     readonly invalidated: boolean;
   } | null = null;
   private checkSavedTools = true;
+  private branchEpoch = 0;
 
   restoreBranch(
     ctx: SavedToolContext,
     { pi, serverForTool }: Pick<SavedToolRecoverySurface, "pi" | "serverForTool">,
   ): void {
+    this.branchEpoch += 1;
     this.checkSavedTools = true;
     this.savedOwnersCheckpoint = null;
     const pending = new Set(pendingToolNames(ctx));
@@ -297,6 +305,7 @@ export class WorkingSessionCoordinator {
   }
 
   reset(): void {
+    this.branchEpoch += 1;
     this.checkSavedTools = true;
     this.pendingBranch = null;
     this.savedOwnersCheckpoint = null;
@@ -474,9 +483,13 @@ export class WorkingSessionCoordinator {
     for (const [name, owner] of recovery) {
       this.savedToolNames.set(name, owner);
     }
+    const epoch = this.branchEpoch;
     const servers = [...new Set(recovery.values())];
-    const alreadyConnected = await recoverConnections(state, servers, surface, ctx.signal);
-    if (alreadyConnected || hasWrongOwner) {
+    const needsSync = await recoverConnections(state, servers, surface, ctx.signal);
+    if (epoch !== this.branchEpoch) {
+      return;
+    }
+    if (needsSync || hasWrongOwner) {
       surface.syncToolSurface();
     }
     if (activate.length > 0) {

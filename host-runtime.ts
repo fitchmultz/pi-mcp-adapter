@@ -1,4 +1,5 @@
 import type {
+  BeforeAgentStartEvent,
   ExtensionAPI,
   ExtensionContext,
   SessionShutdownEvent,
@@ -19,18 +20,24 @@ import type { MetadataCache } from "./metadata-cache.ts";
 import type { McpRuntimeOwner } from "./runtime-owner.ts";
 import type { McpExtensionState } from "./state.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
-import { createStartupGatewayTool, McpHostCommands } from "./host-commands.ts";
 import {
-  CLAIM_HOST_EVENT,
+  claimAdapterHost,
+  createStartupGatewayTool,
+  DeferredSurfaceQueue,
+  flushDeferredSurface,
+  McpHostCommands,
+  registerFallbackMcpToolRenderer,
+  registerWorkingSessionSaveHook,
+  runBeforeAgentServices,
+} from "./host-commands.ts";
+import {
   isBuiltinMcpActive,
   isPiRuntimeActive,
-  supportsWorkingSessionSave,
   withResolvedExecutionCwd,
   type LiveServerToggleResult,
   type McpAdapterHost,
 } from "./host-contract.ts";
 import { logger } from "./logger.ts";
-import { resolvePreSessionToolRenderers } from "./tool-result-renderer.ts";
 import { parseEnvDirectToolOverride, type McpConfig } from "./types.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
 import { cloneMcpConfig } from "./config-server-scope.ts";
@@ -39,13 +46,6 @@ type SessionBootstrap = Pick<
   HostBootstrapContext,
   "ctx" | "wasFrozen" | "previousState" | "sessionStartEvent" | "preResolved" | "backgroundEager"
 > & { startGeneration: number };
-
-type DeferredSaveAction =
-  | "settlePins"
-  | "toolSync"
-  | "deferredSync"
-  | "activateToolSearch"
-  | "promptSync";
 
 /**
  * Owns registrations for the host's lifetime. Pi registrations survive session
@@ -76,8 +76,7 @@ export class McpHostRuntime implements McpAdapterHost {
   private startGeneration = 0;
   private disposed = false;
   private releaseClaim: (() => void) | undefined;
-  private readonly activeSaveSignals = new Set<AbortSignal>();
-  private readonly deferredSaveActions = new Set<DeferredSaveAction>();
+  private readonly saveQueue = new DeferredSurfaceQueue();
   private readonly envRaw = process.env.MCP_DIRECT_TOOLS;
   private readonly envDirectToolOverride = parseEnvDirectToolOverride(this.envRaw);
   private startupGatewayTool: ToolDefinition<
@@ -110,46 +109,23 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private claimHost(sessionManager?: ExtensionContext["sessionManager"]): boolean {
-    const probe = {
-      claimed: false,
+    const result = claimAdapterHost({
+      pi: this.pi,
       owner: this,
-      events: this.pi.events,
+      isDisposed: () => this.disposed,
+      getSessionManager: () => this.sessionManager,
       sessionManager,
-    };
-    const host: { events?: Partial<ExtensionAPI["events"]> } = this.pi;
-    host.events?.emit?.(CLAIM_HOST_EVENT, probe);
-    if (probe.claimed) {
-      logger.warn("MCP adapter already installed on this host; skipping duplicate registration.");
-      return false;
-    }
-    this.disposed = false;
-    this.releaseClaim ??= host.events?.on?.(CLAIM_HOST_EVENT, (request) => {
-      if (
-        this.disposed ||
-        typeof request !== "object" ||
-        request === null ||
-        !("claimed" in request) ||
-        ("owner" in request && request.owner === this) ||
-        !isPiRuntimeActive(this.pi)
-      ) {
-        return;
-      }
-      const sameApi = "events" in request && request.events === this.pi.events;
-      const sameSession =
-        this.sessionManager !== undefined &&
-        "sessionManager" in request &&
-        request.sessionManager === this.sessionManager;
-      if (sameApi || sameSession) {
-        request.claimed = true;
-      }
+      existingRelease: this.releaseClaim,
+      onClaimed: () => {
+        this.disposed = false;
+      },
     });
-    return true;
+    this.releaseClaim = result.release;
+    return result.claimed;
   }
 
-  private retireDuplicate(): void {
-    this.disposed = true;
-    this.releaseClaim?.();
-    this.releaseClaim = undefined;
+  private retireDuplicate(): Promise<void> {
+    return this.shutdown(undefined, undefined, { publishStatus: false });
   }
 
   isActiveHost(sessionManager?: ExtensionContext["sessionManager"]): boolean {
@@ -160,7 +136,11 @@ export class McpHostRuntime implements McpAdapterHost {
       return true;
     }
     if (!this.claimHost(sessionManager)) {
-      this.retireDuplicate();
+      void this.retireDuplicate().catch((error: unknown) => {
+        logger.debug(
+          `MCP: failed to retire duplicate host: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
       return false;
     }
     this.sessionManager ??= sessionManager;
@@ -171,55 +151,52 @@ export class McpHostRuntime implements McpAdapterHost {
     if (!this.claimHost()) {
       return;
     }
-    this.registerFallbackRenderer();
+    registerFallbackMcpToolRenderer({
+      pi: this.pi,
+      isDisposed: () => this.disposed,
+      getConfig: () => this.state?.config ?? this.config,
+      isCacheEnabled: () => this.cacheEnabled,
+      resolveWithModules: (toolName, config, cacheEnabled) =>
+        this.modules
+          ? this.modules.registeredServers.resolveFallbackMcpToolRenderers(
+              toolName,
+              config,
+              cacheEnabled,
+              this.currentAgentDir(),
+            )
+          : null,
+    });
     this.pi.registerFlag("mcp-config", { description: "Path to MCP config file", type: "string" });
     this.registerEvents();
     new McpHostCommands(this.pi, this).register();
     if (!this.options.transformConfig) {
-      this.registerStartupGateway();
+      this.startupGatewayTool = createStartupGatewayTool({
+        pi: this.pi,
+        host: this,
+        options: this.options,
+        isActiveHost: (sessionManager) => this.isActiveHost(sessionManager),
+        hydratePrint: (ctx, signal) => this.hydratePrint(ctx, signal),
+      });
+      this.pi.registerTool(this.startupGatewayTool);
     }
   }
 
-  private registerFallbackRenderer(): void {
-    if (typeof this.pi.registerToolRenderer !== "function") {
-      return;
+  private currentAgentDir(): string | undefined {
+    return (
+      this.modules?.registeredServers.explicitSessionAgentDir(this.sessionManager) ??
+      this.state?.agentDir ??
+      this.modules?.registeredServers.sessionAgentDir(this.sessionManager)
+    );
+  }
+
+  private isGenerationActive(generation: number): boolean {
+    return !this.disposed && generation === this.startGeneration;
+  }
+
+  private async ensureServices(generation: number): Promise<HostRuntimeServices | null> {
+    if (!this.isGenerationActive(generation)) {
+      return null;
     }
-    this.pi.registerToolRenderer((toolName, next) => {
-      if (this.disposed) {
-        return next();
-      }
-      const resolved = next();
-      if (resolved !== undefined) {
-        return resolved;
-      }
-      const config = this.state?.config ?? this.config;
-      const cacheEnabled = this.cacheEnabled;
-      return this.modules
-        ? this.modules.registeredServers.resolveFallbackMcpToolRenderers(
-            toolName,
-            config,
-            cacheEnabled,
-          )
-        : resolvePreSessionToolRenderers(toolName, config);
-    });
-  }
-
-  private registerStartupGateway(): void {
-    const definition = createStartupGatewayTool({
-      pi: this.pi,
-      host: this,
-      options: this.options,
-      isActiveHost: (sessionManager) => this.isActiveHost(sessionManager),
-      hydratePrint: (ctx, signal) => this.hydratePrint(ctx, signal),
-    });
-    this.startupGatewayTool = definition;
-    this.pi.registerTool(definition);
-  }
-
-  private async ensureModulesAndServices(): Promise<{
-    readonly modules: LoadedHostModules;
-    readonly services: HostRuntimeServices;
-  }> {
     if (!this.modulesPromise) {
       this.modulesPromise = import("./host-live-toggle.ts")
         .then(({ loadHostModules }) => loadHostModules())
@@ -233,71 +210,22 @@ export class McpHostRuntime implements McpAdapterHost {
         });
     }
     const modules = this.modules ?? (await this.modulesPromise);
+    if (!this.isGenerationActive(generation)) {
+      return null;
+    }
     this.services ??= modules.liveToggle.createHostServices({
       pi: this.pi,
       host: this,
       options: this.options,
       modules,
       getSessionManager: () => this.sessionManager,
+      hydratePrint: (ctx, signal) => this.hydratePrint(ctx, signal),
       startupGatewayTool: this.startupGatewayTool,
       sessionConfig: this.sessionConfig,
       envRaw: this.envRaw,
       envDirectToolOverride: this.envDirectToolOverride,
     });
-    return { modules, services: this.services };
-  }
-
-  private deferIfSaving(action: DeferredSaveAction): boolean {
-    if (this.activeSaveSignals.size === 0) {
-      return false;
-    }
-    this.deferredSaveActions.add(action);
-    return true;
-  }
-
-  private registerWorkingSessionHook(): void {
-    const pi: Partial<Pick<ExtensionAPI, "on">> = this.pi;
-    if (!supportsWorkingSessionSave(pi)) {
-      return;
-    }
-    pi.on("working_session_save", (event, ctx) => {
-      if (!this.isActiveHost(ctx.sessionManager)) {
-        return { blockers: [] };
-      }
-      const services = this.services;
-      services?.workingSession.saveToolOwners(
-        event,
-        ctx.sessionManager,
-        this.pi,
-        services.toolLoader,
-      );
-      const blockers =
-        services?.workingSession.collectBlockers(
-          this.state,
-          this.oauthRuntime !== null &&
-            this.modules?.init?.hasAnyPendingAuth(this.oauthRuntime) === true,
-        ) ?? [];
-      // One save can span module loading and cached-to-live activation.
-      // Keep its pending publications with the host for that entire interval.
-      if (!event.signal.aborted) {
-        this.activeSaveSignals.add(event.signal);
-        event.signal.addEventListener(
-          "abort",
-          () => {
-            this.activeSaveSignals.delete(event.signal);
-            if (this.activeSaveSignals.size === 0 && this.deferredSaveActions.size > 0) {
-              this.flushDeferredToolSurface();
-            }
-          },
-          { once: true },
-        );
-      }
-      return { blockers };
-    });
-  }
-
-  private isSessionStarted(): boolean {
-    return this.runtimeCwd !== undefined;
+    return this.services;
   }
 
   private async awaitInFlightSessionStart(): Promise<void> {
@@ -320,51 +248,85 @@ export class McpHostRuntime implements McpAdapterHost {
     return started;
   }
 
-  private resolveContextCwd(ctx: ExtensionContext): ExtensionContext {
-    return withResolvedExecutionCwd(this.pi, ctx);
+  private isCurrentGeneration(
+    sessionManager: ExtensionContext["sessionManager"],
+    generation: number,
+  ): boolean {
+    return this.isActiveHost(sessionManager) && generation === this.startGeneration;
   }
 
-  private async ensureBeforeAgentSession(ctx: ExtensionContext): Promise<ExtensionContext> {
-    const resolvedCtx = this.resolveContextCwd(ctx);
+  private async ensureBeforeAgentSession(
+    ctx: ExtensionContext,
+  ): Promise<{ readonly ctx: ExtensionContext; readonly generation: number } | null> {
+    const resolvedCtx = withResolvedExecutionCwd(this.pi, ctx);
+    let generation = this.startGeneration;
     if (this.startSessionPromise) {
       await this.awaitInFlightSessionStart();
+      if (!this.isCurrentGeneration(ctx.sessionManager, generation)) {
+        return null;
+      }
     }
-    if (!this.isSessionStarted()) {
-      await this.trackSessionStart(this.startSession(resolvedCtx, this.directToolsFrozen));
+    if (this.runtimeCwd === undefined) {
+      const started = this.trackSessionStart(
+        this.startSession(resolvedCtx, this.directToolsFrozen),
+      );
+      generation = this.startGeneration;
+      await started;
+      if (!this.isCurrentGeneration(ctx.sessionManager, generation)) {
+        return null;
+      }
     }
     await this.syncWorkingDirectory(resolvedCtx);
-    return resolvedCtx;
+    return this.isCurrentGeneration(ctx.sessionManager, generation)
+      ? { ctx: resolvedCtx, generation }
+      : null;
   }
 
   private registerEvents(): void {
     this.pi.on("session_start", (event, ctx) => {
       if (!this.claimHost(ctx.sessionManager)) {
-        this.retireDuplicate();
-        return;
+        return this.retireDuplicate();
       }
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
+      const switchingSession =
+        this.sessionManager !== undefined && this.sessionManager !== ctx.sessionManager;
       this.sessionManager = ctx.sessionManager;
+      this.lastDiskRevision = undefined;
+      if (switchingSession || event.reason === "new") {
+        this.saveQueue.clear();
+      }
+      this.services?.reconcile.reset();
+      this.services?.prompts.clear();
       this.services?.serversPrompt.clearSurfaced();
       this.services?.skillsTracker?.reset();
-      this.settlePinsOrDefer();
-      const resolvedCtx = this.resolveContextCwd(ctx);
+      const resolvedCtx = withResolvedExecutionCwd(this.pi, ctx);
       return this.trackSessionStart(this.startSession(resolvedCtx, false, event));
     });
     this.pi.on("resources_discover", async (_event, ctx) => {
       if (!this.isActiveHost(ctx.sessionManager)) {
         return;
       }
+      const generation = this.startGeneration;
       if (ctx.mode === "print") {
         if (this.startSessionPromise) {
           await this.startSessionPromise.catch(() => undefined);
+          if (!this.isCurrentGeneration(ctx.sessionManager, generation)) {
+            return;
+          }
         }
         if (this.printController?.active === true && !this.hasReloadSkills) {
           return;
         }
       }
-      const resolvedCtx = this.resolveContextCwd(ctx);
-      const { services } = await this.ensureModulesAndServices();
+      const resolvedCtx = withResolvedExecutionCwd(this.pi, ctx);
+      const services = await this.ensureServices(generation);
+      if (!services || !this.isCurrentGeneration(ctx.sessionManager, generation)) {
+        return;
+      }
       const tracker = await services.loadSkillsTracker();
+      if (!this.isCurrentGeneration(ctx.sessionManager, generation)) {
+        return;
+      }
       return tracker.discover({
         readHostState: () => ({
           initPromise: this.initPromise,
@@ -385,7 +347,7 @@ export class McpHostRuntime implements McpAdapterHost {
       const printer = this.printController?.active === true ? this.printController : null;
       if (printer) {
         const generation = this.startGeneration;
-        await printer.handleSessionTree(this.resolveContextCwd(ctx));
+        await printer.handleSessionTree(withResolvedExecutionCwd(this.pi, ctx));
         if (generation !== this.startGeneration || printer.active) {
           return;
         }
@@ -396,7 +358,9 @@ export class McpHostRuntime implements McpAdapterHost {
         serverForTool: services.toolLoader.serverForTool,
       });
       this.services?.serversPrompt.clearSurfaced();
-      this.settlePinsOrDefer();
+      if (!this.saveQueue.defer("settlePins")) {
+        this.services?.toolLoader.settlePins();
+      }
       this.activateCatalogDiscovery();
     });
     this.pi.on("model_select", () => {
@@ -409,52 +373,7 @@ export class McpHostRuntime implements McpAdapterHost {
         logger.debug("MCP: model_select tool surface sync skipped — directTools frozen");
       }
     });
-    this.pi.on("before_agent_start", async (event, ctx) => {
-      if (!this.isActiveHost(ctx.sessionManager)) {
-        return;
-      }
-      this.sessionManager ??= ctx.sessionManager;
-      logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
-      const resolvedCtx = await this.ensureBeforeAgentSession(ctx);
-      if (this.printController?.active === true) {
-        const handled = await this.printController.handleBeforeAgentStart(
-          event,
-          resolvedCtx,
-          isBuiltinMcpActive(this.pi),
-        );
-        if (handled) {
-          return;
-        }
-      }
-      await this.syncDiskCatalog();
-      const services = this.services;
-      if (services) {
-        if (
-          this.envRaw !== "__none__" &&
-          (services.session.hasCatalog || services.session.pendingInitialization !== null)
-        ) {
-          await services.workingSession.recoverSavedMcpTools(this.state, resolvedCtx, {
-            config: this.state?.config ?? this.config,
-            activate: () => services.session.awaitReadyState(),
-            pi: this.pi,
-            serverForTool: services.toolLoader.serverForTool,
-            syncToolSurface: () => this.syncDiscoveredTools(),
-          });
-        }
-        services.toolLoader.warnIfCodemodeUnavailable();
-        services.serversPrompt.applyBeforeAgentStart(event, {
-          state: this.state,
-          fallbackConfig: this.config,
-          startupCache: services.session.startupCache,
-          frozen: this.directToolsFrozen,
-          builtinActive: isBuiltinMcpActive(this.pi),
-          pi: this.pi,
-          codemodeNamespaces: services.toolLoader.codemodeNamespaces,
-          isCodemodeReachable: services.toolLoader.isCodemodeReachable,
-        });
-      }
-      return event.messageType === "user" ? this.consumeUiContext() : undefined;
-    });
+    this.pi.on("before_agent_start", (event, ctx) => this.handleBeforeAgentStart(event, ctx));
     if (!this.programmaticConfig) {
       this.pi.on("mcp_servers_change", (_event, ctx) => {
         if (!this.isActiveHost(ctx.sessionManager)) {
@@ -463,7 +382,26 @@ export class McpHostRuntime implements McpAdapterHost {
         return this.handleMcpServersChange(ctx);
       });
     }
-    this.registerWorkingSessionHook();
+    registerWorkingSessionSaveHook({
+      pi: this.pi,
+      isActiveHost: (sessionManager) => this.isActiveHost(sessionManager),
+      getWorkingSession: () => this.services?.workingSession,
+      getToolLoader: () => this.services?.toolLoader,
+      getState: () => this.state,
+      hasPendingAuth: () =>
+        this.oauthRuntime !== null &&
+        this.modules?.init?.hasAnyPendingAuth(this.oauthRuntime) === true,
+      saveQueue: this.saveQueue,
+      onFlush: (actions) =>
+        flushDeferredSurface(actions, {
+          syncTools: () =>
+            this.services?.syncToolsForState(this.state?.config ?? this.config, this.cacheEnabled),
+          settlePins: () => this.services?.toolLoader.settlePins(),
+          activateDiscovery: () => this.activateCatalogDiscovery(),
+          syncDeferred: () => this.syncDeferredCatalog(),
+          syncPrompts: () => this.syncPromptCommands(),
+        }),
+    });
     this.pi.on("tool_call", async (event, ctx) => {
       if (!this.isActiveHost(ctx.sessionManager)) {
         return;
@@ -478,13 +416,10 @@ export class McpHostRuntime implements McpAdapterHost {
       }
     });
     this.pi.on("tool_result", (event) => {
-      if (this.disposed) {
+      if (this.disposed || !this.services) {
         return;
       }
       const services = this.services;
-      if (!services) {
-        return;
-      }
       return services.serversPrompt.surfaceToolResult(event, {
         serverForTool: (name) => services.toolLoader.serverForTool(name),
         pi: this.pi,
@@ -499,6 +434,50 @@ export class McpHostRuntime implements McpAdapterHost {
       }
       return this.shutdown(event, ctx);
     });
+  }
+
+  private async handleBeforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext) {
+    if (!this.isActiveHost(ctx.sessionManager)) {
+      return;
+    }
+    this.sessionManager ??= ctx.sessionManager;
+    logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
+    const ensured = await this.ensureBeforeAgentSession(ctx);
+    if (!ensured) {
+      return;
+    }
+    const { ctx: resolvedCtx, generation } = ensured;
+    if (this.printController?.active === true) {
+      const handled = await this.printController.handleBeforeAgentStart(
+        event,
+        resolvedCtx,
+        isBuiltinMcpActive(this.pi),
+      );
+      if (handled || !this.isCurrentGeneration(ctx.sessionManager, generation)) {
+        return;
+      }
+    }
+    await this.syncDiskCatalog();
+    if (!this.isCurrentGeneration(ctx.sessionManager, generation)) {
+      return;
+    }
+    if (
+      !(await runBeforeAgentServices({
+        event,
+        resolvedCtx,
+        pi: this.pi,
+        services: this.services,
+        state: this.state,
+        fallbackConfig: this.config,
+        envRaw: this.envRaw,
+        frozen: this.directToolsFrozen,
+        isCurrentGeneration: () => this.isCurrentGeneration(resolvedCtx.sessionManager, generation),
+        syncDiscoveredTools: () => this.syncDiscoveredTools(),
+      }))
+    ) {
+      return;
+    }
+    return event.messageType === "user" ? this.consumeUiContext() : undefined;
   }
 
   private async consumeUiContext() {
@@ -518,6 +497,8 @@ export class McpHostRuntime implements McpAdapterHost {
     const cwd = this.runtimeCwd ?? process.cwd();
     this.state.config = withDirectToolOverrides(this.state.config, changes, cwd);
     this.config = withDirectToolOverrides(this.config, changes, cwd);
+    this.directToolsFrozen = false;
+    this.services?.serversPrompt.resetFrozen(false);
   }
 
   private get cacheEnabled(): boolean {
@@ -529,13 +510,14 @@ export class McpHostRuntime implements McpAdapterHost {
     if (!session || !this.cacheEnabled) {
       return;
     }
-    const revision = this.modules?.metadataCache.getMetadataCacheDiskRevision(this.state?.agentDir);
+    const agentDir = this.currentAgentDir();
+    const revision = this.modules?.metadataCache.getMetadataCacheDiskRevision(agentDir);
     if (revision === this.lastDiskRevision) {
       return;
     }
     const owner = this.owner;
     const sequence = ++this.diskSyncSequence;
-    const adoption = await session.adoptDiskCatalog(this.config);
+    const adoption = await session.adoptDiskCatalog(this.config, agentDir);
     if (!adoption || !session.isLiveOwner(owner)) {
       return;
     }
@@ -557,7 +539,7 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   syncToolSurface(): void {
-    if (this.deferIfSaving("toolSync") || !this.services) {
+    if (this.saveQueue.defer("toolSync") || !this.services) {
       return;
     }
     this.services.syncToolsForState(this.state?.config ?? this.config, this.cacheEnabled);
@@ -565,25 +547,23 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private syncCatalog(config: McpConfig, cache: MetadataCache | null): boolean {
-    if (this.deferIfSaving("toolSync") || !this.services) {
+    if (this.saveQueue.defer("toolSync") || !this.services) {
+      if (this.services) {
+        this.saveQueue.addAction("settlePins");
+      }
       return false;
     }
     this.services.syncToolsSurface(config, cache);
+    this.services.toolLoader.settlePins();
     this.activateCatalogDiscovery();
     return true;
-  }
-
-  private settlePinsOrDefer(): void {
-    if (!this.deferIfSaving("settlePins")) {
-      this.services?.toolLoader.settlePins();
-    }
   }
 
   private syncDeferredCatalog(): void {
     if (!this.services) {
       return;
     }
-    if (this.deferIfSaving("deferredSync")) {
+    if (this.saveQueue.defer("deferredSync")) {
       // Gateway names are local state, not Pi registrations. They must be ready for this call.
       this.services.toolLoader.syncMetadataNames();
       return;
@@ -594,59 +574,45 @@ export class McpHostRuntime implements McpAdapterHost {
 
   /** Once per session start or tree navigation, so a later live deselection is not undone. */
   private activateCatalogDiscovery(): void {
-    if (!this.deferIfSaving("activateToolSearch")) {
+    if (!this.saveQueue.defer("activateToolSearch")) {
       this.services?.toolLoader.activateDiscoverers(this.sessionManager);
     }
   }
 
-  private flushDeferredToolSurface(): void {
-    const actions = new Set(this.deferredSaveActions);
-    this.deferredSaveActions.clear();
-    if (actions.has("settlePins")) {
-      this.services?.toolLoader.settlePins();
-    }
-    if (actions.has("toolSync")) {
-      this.syncToolSurface();
-    } else if (actions.has("deferredSync")) {
-      this.syncDeferredCatalog();
-    } else if (actions.has("activateToolSearch")) {
-      this.activateCatalogDiscovery();
-    }
-    if (actions.has("promptSync")) {
-      this.syncPromptCommands();
-    }
-  }
-
   private syncPromptCommands(): void {
-    if (this.deferIfSaving("promptSync")) {
+    if (this.saveQueue.defer("promptSync")) {
       return;
     }
     const config = this.state?.config ?? this.config;
     this.services?.prompts.syncFromState(
       config,
-      this.services.session.surfaceCache(config, this.cacheEnabled),
+      this.services.session.surfaceCache(config, this.cacheEnabled, this.currentAgentDir()),
       this.sessionMode === "print",
     );
   }
 
   private resetShutdownFields(): void {
     this.hasReloadSkills = false;
+    this.directToolsFrozen = false;
     this.sessionMode = undefined;
     this.sessionManager = undefined;
-    this.oauthRuntime = null;
     this.runtimeCwd = undefined;
     this.runtimeCacheEnabled = undefined;
     this.lastDiskRevision = undefined;
-    this.directToolsFrozen = false;
+    this.oauthRuntime = null;
     this.startSessionPromise = null;
     this.bootstrapPromise = null;
     this.printController?.reset();
     this.services?.reset();
-    this.activeSaveSignals.clear();
-    this.deferredSaveActions.clear();
+    this.services = null;
+    this.saveQueue.clear();
   }
 
-  private async shutdown(event?: SessionShutdownEvent, ctx?: ExtensionContext): Promise<void> {
+  private async shutdown(
+    event?: SessionShutdownEvent,
+    ctx?: ExtensionContext,
+    { publishStatus = true }: { publishStatus?: boolean } = {},
+  ): Promise<void> {
     const shutdownGeneration = ++this.startGeneration;
     this.disposed = true;
     this.releaseClaim?.();
@@ -669,8 +635,9 @@ export class McpHostRuntime implements McpAdapterHost {
           owner,
           oauthRuntime,
           flush: this.modules?.init?.flushMetadataCache,
+          publishStatus,
         });
-      } else {
+      } else if (publishStatus) {
         const { publishMcpStatusShutdown } = await import("./mcp-status.ts");
         publishMcpStatusShutdown(this.pi.events);
       }
@@ -683,10 +650,16 @@ export class McpHostRuntime implements McpAdapterHost {
 
   private needsWorkingDirectoryReconcile(ctx: ExtensionContext): boolean {
     const currentTrust = this.services?.session.projectTrusted;
+    const explicitAgentDir = this.modules?.registeredServers.explicitSessionAgentDir(
+      ctx.sessionManager,
+    );
     return (
       this.runtimeCwd !== undefined &&
       (ctx.cwd !== this.runtimeCwd ||
         (currentTrust !== undefined && currentTrust !== ctx.isProjectTrusted()) ||
+        (explicitAgentDir !== undefined &&
+          this.state !== null &&
+          explicitAgentDir !== this.state.agentDir) ||
         this.services?.reconcile.retryPending === true)
     );
   }
@@ -696,7 +669,7 @@ export class McpHostRuntime implements McpAdapterHost {
     signal?: AbortSignal,
   ): Promise<ExtensionContext> {
     throwIfAborted(signal);
-    const resolvedCtx = this.resolveContextCwd(ctx);
+    const resolvedCtx = withResolvedExecutionCwd(this.pi, ctx);
     const generation = this.startGeneration;
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
@@ -723,7 +696,7 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private async handleMcpServersChange(ctx: ExtensionContext): Promise<void> {
-    const resolvedCtx = this.resolveContextCwd(ctx);
+    const resolvedCtx = withResolvedExecutionCwd(this.pi, ctx);
     const generation = this.startGeneration;
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;
@@ -758,8 +731,8 @@ export class McpHostRuntime implements McpAdapterHost {
   }
 
   private async reconcileLiveSession(ctx: ExtensionContext, generation: number): Promise<void> {
-    const { services } = await this.ensureModulesAndServices();
-    if (generation !== this.startGeneration) {
+    const services = await this.ensureServices(generation);
+    if (!services) {
       return;
     }
     await services.reconcileSession({
@@ -792,11 +765,20 @@ export class McpHostRuntime implements McpAdapterHost {
     if (this.programmaticConfig) {
       return { applied: false };
     }
-    const resolvedCtx = this.resolveContextCwd(ctx);
+    const resolvedCtx = withResolvedExecutionCwd(this.pi, ctx);
     await this.hydratePrint(resolvedCtx);
-    const { services } = await this.ensureModulesAndServices();
-    let result: LiveServerToggleResult = { applied: false };
+    if (this.bootstrapPromise) {
+      await this.bootstrapPromise;
+    }
+    if (this.disposed || !this.isActiveHost(ctx.sessionManager)) {
+      return { applied: false };
+    }
     const generation = this.startGeneration;
+    const services = await this.ensureServices(generation);
+    if (!services) {
+      return { applied: false };
+    }
+    let result: LiveServerToggleResult = { applied: false };
     const owner = this.owner;
     await services.reconcile.enqueue(async () => {
       if (generation !== this.startGeneration || this.owner !== owner) {
@@ -807,9 +789,14 @@ export class McpHostRuntime implements McpAdapterHost {
         disabled,
         ctx: resolvedCtx,
         getConfig: () => this.config,
-        applySurface: (nextConfig, state) => {
+        applyConfig: (nextConfig) => {
           services.serversPrompt.clearReconfigured(this.config, nextConfig);
           this.config = nextConfig;
+          this.directToolsFrozen = false;
+          services.serversPrompt.resetFrozen(false);
+        },
+        applySurface: (_nextConfig, state) => {
+          this.directToolsFrozen = false;
           services.serversPrompt.resetFrozen(false);
           this.refreshToggleSurface(state);
         },
@@ -858,8 +845,8 @@ export class McpHostRuntime implements McpAdapterHost {
     input: SessionBootstrap,
   ): Promise<{ readonly initialization: Promise<void> | undefined }> {
     const { ctx, wasFrozen, startGeneration, previousState, sessionStartEvent } = input;
-    const { services } = await this.ensureModulesAndServices();
-    if (startGeneration !== this.startGeneration) {
+    const services = await this.ensureServices(startGeneration);
+    if (!services) {
       return { initialization: undefined };
     }
     if (!isPiRuntimeActive(this.pi)) {
@@ -882,7 +869,7 @@ export class McpHostRuntime implements McpAdapterHost {
       getSnapshot: () => this.snapshotRuntime(),
       applyPatch: (patch) => this.applyBootstrapPatch(patch),
       syncCachedPrompts: (config, cache) =>
-        !this.deferIfSaving("promptSync") &&
+        !this.saveQueue.defer("promptSync") &&
         services.prompts.syncCached(config, cache, ctx.mode === "print"),
       syncCatalog: (config, cache) => this.syncCatalog(config, cache),
       isFrozen: () => this.directToolsFrozen,
@@ -900,7 +887,7 @@ export class McpHostRuntime implements McpAdapterHost {
       return;
     }
     const pending = this.printController.ensureHydrated(
-      ctx ? this.resolveContextCwd(ctx) : undefined,
+      ctx ? withResolvedExecutionCwd(this.pi, ctx) : undefined,
     );
     await (signal ? abortable(pending, signal) : pending);
   }
@@ -929,16 +916,17 @@ export class McpHostRuntime implements McpAdapterHost {
           }),
         hydrate: async (ctx, generation, preResolved) => {
           await this.runBootstrap({
-            ctx: this.resolveContextCwd(ctx),
+            ctx: withResolvedExecutionCwd(this.pi, ctx),
             wasFrozen: false,
             startGeneration: generation,
             previousState: null,
             preResolved,
             backgroundEager: false,
           });
-          if (this.services?.session.pendingInitialization) {
+          const pending = this.services?.session.pendingInitialization;
+          if (pending) {
             // Eager startup must settle before the first prompt; never start deferred sessions.
-            await this.services.session.awaitReadyState();
+            await pending.catch(() => undefined);
           }
           return this.directToolsFrozen ? this.services?.serversPrompt : undefined;
         },
@@ -1018,7 +1006,7 @@ export class McpHostRuntime implements McpAdapterHost {
     owner: McpRuntimeOwner | null,
     ctx: ExtensionContext,
   ): Promise<McpExtensionState | null> {
-    const resolvedCtx = this.resolveContextCwd(ctx);
+    const resolvedCtx = withResolvedExecutionCwd(this.pi, ctx);
     await this.hydratePrint(resolvedCtx);
     if (this.bootstrapPromise) {
       await this.bootstrapPromise;

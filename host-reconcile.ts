@@ -7,6 +7,7 @@ import {
 } from "./config-server-scope.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getMissingConfiguredDirectToolServers, isMissingDirectToolPin } from "./direct-tools.ts";
+import { explicitSessionAgentDir } from "./host-config-resolve.ts";
 import {
   applyConnectionMetadata,
   clearFailure,
@@ -129,6 +130,7 @@ class SessionReconciler {
   private readonly state: McpExtensionState;
   private readonly input: ReconcileSessionInput;
   private readonly cache: MetadataCache | null;
+  private readonly agentDir: string;
   private readonly missingDirectTools: Set<string>;
   private readonly serversToConnect: Array<{
     readonly name: string;
@@ -136,10 +138,11 @@ class SessionReconciler {
     readonly policy: StartupPolicy;
   }> = [];
 
-  constructor(input: ReconcileSessionInput, cache: MetadataCache | null) {
+  constructor(input: ReconcileSessionInput, cache: MetadataCache | null, agentDir: string) {
     this.state = input.state;
     this.input = input;
     this.cache = cache;
+    this.agentDir = agentDir;
     this.missingDirectTools = new Set(
       input.envRaw === "__none__"
         ? []
@@ -180,16 +183,22 @@ class SessionReconciler {
     try {
       await this.closeRemovedAndReconnecting(retiring, previousConfig);
       this.input.owner.throwIfInactive();
+      for (const name of retiring) {
+        this.clearRetiredServerSync(name);
+      }
       this.applyGlobalSettings(result);
     } finally {
       delete this.state.retiringServers;
     }
     for (const transition of transitions) {
       await this.applyTransition(transition, prefixChanged);
+      this.input.owner.throwIfInactive();
     }
 
     await this.connectPendingServers(connectOutcomes);
     this.input.owner.throwIfInactive();
+    reconcileLiveSkillDiscovery(this.state);
+    syncAllStateSkills(this.state);
     this.refreshFooter();
     publishMcpStatusSnapshot(this.state);
     this.input.onSurfaceChanged();
@@ -316,6 +325,9 @@ class SessionReconciler {
 
   private applyGlobalSettings(result: ReconcileSessionResult): void {
     const { nextConfig, ctx, cwd, cacheEnabled } = this.input;
+    if (this.agentDir !== this.state.agentDir) {
+      Object.assign(this.state, { agentDir: this.agentDir });
+    }
     this.state.projectTrusted = ctx.isProjectTrusted();
     this.state.cwd = cwd;
     this.state.config = nextConfig;
@@ -329,10 +341,13 @@ class SessionReconciler {
     configureRequests(this.state.manager, ctx, this.state, { clearWhenDisabled: true });
   }
 
-  private async cleanupRemovedServer(name: string, cancelPendingOAuth: boolean): Promise<void> {
+  private clearRetiredServerSync(name: string): void {
     this.state.lifecycle.unregisterServer(name);
     this.clearServerRecords(name);
     this.closeOwnedUiServer(name);
+  }
+
+  private async cleanupRemovedServer(name: string, cancelPendingOAuth: boolean): Promise<void> {
     if (!cancelPendingOAuth) {
       return;
     }
@@ -572,7 +587,13 @@ class SessionReconciler {
     });
     const updates = getMetadataCacheUpdates(this.state);
     if (updates.entries.size > 0) {
-      await updates.saveAsync(this.state);
+      try {
+        await updates.saveAsync(this.state);
+      } catch (error: unknown) {
+        logger.warn(
+          `MCP: failed to save metadata cache after reconcile: ${sanitizeTerminalText(error instanceof Error ? error.message : String(error))}`,
+        );
+      }
     }
   }
 
@@ -598,14 +619,11 @@ class SessionReconciler {
 export async function reconcileSessionState(
   input: ReconcileSessionInput,
 ): Promise<ReconcileSessionResult> {
+  const agentDir = explicitSessionAgentDir(input.ctx.sessionManager) ?? input.state.agentDir;
   const cache = await verifiedCatalogCache(
     input.nextConfig,
-    loadMetadataCache(input.cacheEnabled, input.nextConfig, input.state.agentDir),
+    loadMetadataCache(input.cacheEnabled, input.nextConfig, agentDir),
   );
   input.owner.throwIfInactive();
-  const result = await new SessionReconciler(input, cache).run();
-  input.owner.throwIfInactive();
-  reconcileLiveSkillDiscovery(input.state);
-  syncAllStateSkills(input.state);
-  return result;
+  return new SessionReconciler(input, cache, agentDir).run();
 }

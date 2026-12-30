@@ -63,6 +63,18 @@ export interface StagedHostReconcile {
   readonly directToolsFrozen: boolean;
 }
 
+function cloneContextWithCwd(ctx: ExtensionContext, cwd: string): ExtensionContext;
+function cloneContextWithCwd(ctx: ExtensionContext, cwd: string): object {
+  const descriptors = Object.getOwnPropertyDescriptors(ctx);
+  descriptors.cwd = { value: cwd, enumerable: true, configurable: true, writable: true };
+  if ("executionCwd" in ctx) {
+    descriptors.executionCwd = { value: cwd, enumerable: true, configurable: true, writable: true };
+  }
+  const cloned: object = {};
+  Reflect.setPrototypeOf(cloned, Reflect.getPrototypeOf(ctx));
+  return Object.defineProperties(cloned, descriptors);
+}
+
 export function stageHostReconcile(input: {
   readonly agentDir: string;
   readonly pi: ExtensionAPI;
@@ -75,7 +87,7 @@ export function stageHostReconcile(input: {
   readonly previous: FrozenToolsSnapshot;
 }): StagedHostReconcile {
   const cwd = input.cwdChanged ? input.ctx.cwd : (input.runtimeCwd ?? input.ctx.cwd);
-  const effectiveCtx = cwd === input.ctx.cwd ? input.ctx : { ...input.ctx, cwd };
+  const effectiveCtx = cwd === input.ctx.cwd ? input.ctx : cloneContextWithCwd(input.ctx, cwd);
   const resolved = resolveHostConfig({
     pi: input.pi,
     ctx: effectiveCtx,
@@ -131,6 +143,7 @@ function matchesUnprefixedCachedTool(
   toolName: string,
   config: McpConfig,
   cacheEnabled: boolean,
+  agentDir?: string,
 ): boolean {
   const globalPrefix = config.settings?.toolPrefix;
   const unprefixedServers = Object.entries(config.mcpServers).filter(
@@ -139,7 +152,7 @@ function matchesUnprefixedCachedTool(
   if (unprefixedServers.length === 0) {
     return false;
   }
-  const cache = loadMetadataCache(cacheEnabled, config);
+  const cache = loadMetadataCache(cacheEnabled, config, agentDir);
   if (!cache) {
     return false;
   }
@@ -152,10 +165,13 @@ function matchesUnprefixedCachedTool(
   });
 }
 
+export { explicitSessionAgentDir, sessionAgentDir } from "./host-config-resolve.ts";
+
 export function resolveFallbackMcpToolRenderers(
   toolName: string,
   config: McpConfig,
   cacheEnabled: boolean,
+  agentDir?: string,
 ): ToolRenderers | undefined {
   if (toolName === "mcp") {
     return {
@@ -167,7 +183,7 @@ export function resolveFallbackMcpToolRenderers(
   if (
     NATIVE_MCP_TOOL_PATTERN.test(toolName) ||
     matchesConfiguredPrefix(toolName, config) ||
-    matchesUnprefixedCachedTool(toolName, config, cacheEnabled)
+    matchesUnprefixedCachedTool(toolName, config, cacheEnabled, agentDir)
   ) {
     const renderDirectCall = createMcpDirectToolCallRenderer(toolName);
     return {
@@ -222,6 +238,7 @@ export class HostPromptRegistry {
 
   clear(): void {
     this.active.clear();
+    this.commands.clear();
   }
 
   syncCached(config: McpConfig, cache: MetadataCache | null, printMode = false): void {
@@ -302,10 +319,18 @@ export class HostPromptRegistry {
   ): Promise<ReturnType<typeof Prompts.createPromptCommand>> {
     let command = this.commands.get(commandName);
     if (!command) {
-      command = import("./prompts.ts").then(({ createPromptCommand }) =>
-        createPromptCommand(this.pi, this.getState, spec, () => this.active.get(commandName)),
-      );
-      this.commands.set(commandName, command);
+      const pending = import("./prompts.ts")
+        .then(({ createPromptCommand }) =>
+          createPromptCommand(this.pi, this.getState, spec, () => this.active.get(commandName)),
+        )
+        .catch((error: unknown) => {
+          if (this.commands.get(commandName) === pending) {
+            this.commands.delete(commandName);
+          }
+          throw error;
+        });
+      this.commands.set(commandName, pending);
+      command = pending;
     }
     return command;
   }
@@ -319,8 +344,10 @@ export class HostPromptRegistry {
     const owner = this.getState()?.owner;
     await this.syncWorkingDirectory(ctx);
     owner?.throwIfInactive();
+    const activeOwner = this.getState()?.owner ?? owner;
+    activeOwner?.throwIfInactive();
     const current = await this.commandFor(commandName, spec);
-    owner?.throwIfInactive();
+    activeOwner?.throwIfInactive();
     await current.handler(args, ctx);
   }
 
@@ -338,11 +365,16 @@ export class HostPromptRegistry {
     for (const commandName of Array.from(this.active.keys())) {
       if (!nextActive.has(commandName)) {
         this.active.delete(commandName);
+        this.commands.delete(commandName);
       }
     }
     for (const [commandName, spec] of nextActive) {
+      const previous = this.active.get(commandName);
       this.active.set(commandName, spec);
       if (printMode) {
+        if (!isDeepStrictEqual(previous, spec)) {
+          this.commands.delete(commandName);
+        }
         continue;
       }
       const description = buildCommandDescription(spec);
@@ -350,8 +382,16 @@ export class HostPromptRegistry {
         this.commands.delete(commandName);
         this.pi.registerCommand(commandName, {
           description,
-          getArgumentCompletions: async (prefix) =>
-            (await this.commandFor(commandName, spec)).getArgumentCompletions?.(prefix) ?? null,
+          getArgumentCompletions: async (prefix) => {
+            if (!this.active.has(commandName)) {
+              return null;
+            }
+            const command = await this.commandFor(commandName, spec);
+            if (!this.active.has(commandName)) {
+              return null;
+            }
+            return command.getArgumentCompletions?.(prefix) ?? null;
+          },
           handler: (args, ctx) => this.runCommand(commandName, spec, args, ctx),
         });
         this.registeredSpecs.set(commandName, spec);
