@@ -176,8 +176,6 @@ function isHtmlMimeType(mimeType: string): boolean {
   return normalized.startsWith("text/html") || normalized === RESOURCE_MIME_TYPE.toLowerCase();
 }
 
-const CANONICAL_BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-
 function toHtml(content: ResourceContent, uri: string): string {
   if ("text" in content) {
     return content.text;
@@ -185,9 +183,6 @@ function toHtml(content: ResourceContent, uri: string): string {
   const normalized = content.blob.replace(/[\t\n\f\r ]+/g, "");
   if (normalized === "") {
     return "";
-  }
-  if (!CANONICAL_BASE64_PATTERN.test(normalized)) {
-    throw new Error(`Invalid UI resource "${uri}": invalid base64 content`);
   }
   const bytes = Buffer.from(normalized, "base64");
   if (bytes.toString("base64") !== normalized) {

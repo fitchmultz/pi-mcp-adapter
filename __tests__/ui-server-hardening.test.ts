@@ -1142,6 +1142,11 @@ describe("UI server & apps hardening (R06-01..R06-20)", () => {
     const valid = await readWithBlob(wrapped);
     expect(valid.html).toBe("<h1>🚀 Hello</h1>");
 
+    // Large valid base64 HTML payload (6 MiB HTML -> ~8 MiB base64) decodes cleanly without regex stack overflow.
+    const largeHtml = `<div>${"a".repeat(6 * 1024 * 1024)}</div>`;
+    const largeResult = await readWithBlob(Buffer.from(largeHtml, "utf8").toString("base64"));
+    expect(largeResult.html).toBe(largeHtml);
+
     // Corrupt base64 cases: invalid chars, bad length, misplaced padding, non-canonical padding bits.
     for (const corrupt of ["not!valid!base64", "abc", "AA=A", "AB=="]) {
       await expect(readWithBlob(corrupt), `blob="${corrupt}"`).rejects.toThrow(

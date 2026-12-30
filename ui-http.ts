@@ -1,10 +1,12 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { finished } from "node:stream/promises";
 import type { UiProxyResult } from "./types.ts";
 import { isUiJsonObject } from "./ui-json.ts";
 
 const MAX_BODY_SIZE = 2 * 1024 * 1024;
 const OVERSIZED_DRAIN_GRACE_MS = 100;
+const OVERSIZED_DRAIN_MAX_MS = 1_000;
 
 class RequestBodyTooLargeError extends Error {
   constructor() {
@@ -86,12 +88,7 @@ export async function parseBody(
     return { token: body.token, params: body.params ?? {} };
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) {
-      res.setHeader("Connection", "close");
-      discardOversizedBody(req, res);
-      sendJson(res, 413, {
-        ok: false,
-        error: error.message,
-      });
+      sendOversizedBodyResponse(req, res, error.message);
       return null;
     }
     sendJson(res, 400, {
@@ -102,27 +99,52 @@ export async function parseBody(
   }
 }
 
-function discardOversizedBody(req: IncomingMessage, res: ServerResponse): void {
+function sendOversizedBodyResponse(
+  req: IncomingMessage,
+  res: ServerResponse,
+  message: string,
+): void {
+  const payload = JSON.stringify({ ok: false, error: message });
+  res.writeHead(413, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    Connection: "close",
+    "Content-Length": Buffer.byteLength(payload),
+  });
+  res.write(payload);
   if (req.complete || req.destroyed) {
+    res.end();
     return;
   }
-  req.resume();
-  res.once("finish", () => {
-    if (req.complete || req.destroyed) {
-      return;
+  const finish = (): void => {
+    clearTimeout(idleTimer);
+    clearTimeout(maxTimer);
+    req.off("data", onData);
+    req.off("end", finish);
+    req.off("close", finish);
+    req.off("error", finish);
+    res.off("close", finish);
+    if (!res.writableEnded) {
+      res.end();
     }
-    const timer = setTimeout(() => {
+    if (!req.complete && !req.destroyed) {
       req.destroy();
-    }, OVERSIZED_DRAIN_GRACE_MS);
-    timer.unref();
-    const stop = (): void => {
-      clearTimeout(timer);
-      req.off("end", stop);
-      req.off("close", stop);
-    };
-    req.once("end", stop);
-    req.once("close", stop);
-  });
+    }
+  };
+  let idleTimer = setTimeout(finish, OVERSIZED_DRAIN_GRACE_MS);
+  idleTimer.unref();
+  const maxTimer = setTimeout(finish, OVERSIZED_DRAIN_MAX_MS);
+  maxTimer.unref();
+  const onData = (): void => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(finish, OVERSIZED_DRAIN_GRACE_MS);
+    idleTimer.unref();
+  };
+  req.on("data", onData);
+  req.once("end", finish);
+  req.once("close", finish);
+  req.once("error", finish);
+  res.once("close", finish);
 }
 
 function exceedsMaxContentLength(header: string | undefined): boolean {
@@ -142,57 +164,42 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   }
   const chunks: Buffer[] = [];
   let size = 0;
-  await new Promise<void>((resolve, reject) => {
-    const cleanup = (): void => {
+  const overflow = new AbortController();
+  let streamError: Error | undefined;
+  const onData = (chunk: unknown): void => {
+    if (streamError !== undefined) {
+      return;
+    }
+    if (!Buffer.isBuffer(chunk)) {
+      streamError = new Error("Invalid request body chunk");
       req.off("data", onData);
-      req.off("end", onEnd);
-      req.off("error", onError);
-      req.off("aborted", onAborted);
-      req.off("close", onClose);
-    };
-    const onData = (chunk: unknown): void => {
-      if (!Buffer.isBuffer(chunk)) {
-        cleanup();
-        const error = new Error("Invalid request body chunk");
-        req.destroy(error);
-        reject(error);
-        return;
-      }
-      size += chunk.length;
-      if (size > MAX_BODY_SIZE) {
-        chunks.length = 0;
-        cleanup();
-        reject(new RequestBodyTooLargeError());
-        return;
-      }
-      chunks.push(chunk);
-    };
-    const onEnd = (): void => {
-      cleanup();
-      resolve();
-    };
-    const onError = (error: Error): void => {
-      cleanup();
-      reject(error);
-    };
-    const onAborted = (): void => {
-      cleanup();
-      reject(new Error("Incomplete request body"));
-    };
-    const onClose = (): void => {
-      cleanup();
-      if (req.complete) {
-        resolve();
-      } else {
-        reject(new Error("Incomplete request body"));
-      }
-    };
-    req.on("data", onData);
-    req.once("end", onEnd);
-    req.once("error", onError);
-    req.once("aborted", onAborted);
-    req.once("close", onClose);
-  });
+      req.destroy(streamError);
+      return;
+    }
+    size += chunk.length;
+    if (size > MAX_BODY_SIZE) {
+      chunks.length = 0;
+      streamError = new RequestBodyTooLargeError();
+      req.off("data", onData);
+      overflow.abort();
+      return;
+    }
+    chunks.push(chunk);
+  };
+  req.on("data", onData);
+  try {
+    await finished(req, { cleanup: true, signal: overflow.signal });
+  } catch (error) {
+    if (streamError !== undefined) {
+      throw streamError;
+    }
+    throw error;
+  } finally {
+    req.off("data", onData);
+  }
+  if (streamError !== undefined) {
+    throw streamError;
+  }
   if (!req.complete) {
     throw new Error("Incomplete request body");
   }
