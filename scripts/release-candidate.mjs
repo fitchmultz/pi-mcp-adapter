@@ -128,7 +128,7 @@ for (const [key, actual] of Object.entries({
 }
 assert.deepEqual(host.cohort, expected["cohort"], `${hostName} host Pi cohort differs`);
 assert.deepEqual(host.companions, expected["companions"], `${hostName} host companions differ`);
-const selected = readIdentity(selectDevelopmentHost(source, host.original, env));
+const selected = readIdentity(await selectDevelopmentHost(source, host.original, env));
 
 const consumer = join(output, "consumer");
 mkdirSync(consumer, { recursive: true });
