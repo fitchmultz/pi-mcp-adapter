@@ -45,9 +45,9 @@ export function redactTraceText(value: string, maxLength = 160): string {
     return "";
   }
   const normalized = value
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/(?<=[A-Z])(?=[A-Z][a-z])/g, " ")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2");
-  if (SENSITIVE_TRACE_WORD.test(normalized)) {
+  if (SENSITIVE_TRACE_WORD.test(value) || SENSITIVE_TRACE_WORD.test(normalized)) {
     return "[REDACTED]";
   }
   let redacted = value

@@ -1,4 +1,5 @@
 import { validateAuthorizationResponseIssuer } from "@modelcontextprotocol/client";
+import { findDuplicateCallbackParam } from "./mcp-oauth-callback-config.ts";
 import type { CallbackIssuer } from "./mcp-oauth-runtime.ts";
 
 export function validateCallbackIssuer(
@@ -28,8 +29,6 @@ export function validateCallbackIssuer(
   }
 }
 
-const SINGLE_VALUE_OAUTH_PARAMS = ["state", "code", "error", "error_description", "iss"] as const;
-
 function mergeFragmentParams(url: URL): URLSearchParams {
   const params = new URLSearchParams(url.search);
   if (url.hash === "") {
@@ -43,10 +42,9 @@ function mergeFragmentParams(url: URL): URLSearchParams {
 }
 
 function validateUniqueResponseParams(params: URLSearchParams): void {
-  for (const name of SINGLE_VALUE_OAUTH_PARAMS) {
-    if (params.getAll(name).length > 1) {
-      throw new Error(`Duplicate OAuth callback parameter: ${name}`);
-    }
+  const duplicate = findDuplicateCallbackParam(params);
+  if (duplicate !== undefined) {
+    throw new Error(`Duplicate OAuth callback parameter: ${duplicate}`);
   }
 }
 

@@ -90,6 +90,7 @@ vi.mock("../../mcp-oauth-callback-config.ts", () => ({
   getOAuthCallbackPort: mocks.getOAuthCallbackPort,
   setOAuthCallbackPath: mocks.setOAuthCallbackPath,
   setOAuthCallbackPort: mocks.setOAuthCallbackPort,
+  findDuplicateCallbackParam: () => undefined,
 }));
 
 describe("mcp-callback-server", () => {

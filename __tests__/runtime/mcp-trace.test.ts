@@ -215,6 +215,8 @@ describe("MCP protocol tracing", () => {
       "AWSSecretAccessKey",
       "clientIDToken",
       "userPassword",
+      "PassWord=hunter2",
+      "ToKeN=abc",
       "session_cookie",
       "authorizationHeader",
     ]) {

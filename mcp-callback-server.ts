@@ -8,6 +8,7 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import {
   DEFAULT_OAUTH_CALLBACK_PATH,
+  findDuplicateCallbackParam,
   getConfiguredOAuthCallbackPort,
   getOAuthCallbackPath,
   getOAuthCallbackPort,
@@ -245,18 +246,6 @@ function parseCallbackUrl(req: IncomingMessage): URL | undefined {
   return URL.parse(req.url ?? "/", `http://${host}`) ?? undefined;
 }
 
-const SINGLE_VALUE_CALLBACK_PARAMS = [
-  "state",
-  "code",
-  "error",
-  "error_description",
-  "iss",
-] as const;
-
-function hasDuplicateCallbackParam(params: URLSearchParams): boolean {
-  return SINGLE_VALUE_CALLBACK_PARAMS.some((name) => params.getAll(name).length > 1);
-}
-
 function handleRequest(req: IncomingMessage, res: ServerResponse): void {
   if (req.method !== "GET") {
     res.writeHead(405, { Allow: "GET", "Content-Type": "text/plain" });
@@ -273,7 +262,7 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
     res.end("Not found");
     return;
   }
-  if (hasDuplicateCallbackParam(url.searchParams)) {
+  if (findDuplicateCallbackParam(url.searchParams) !== undefined) {
     sendHtml(res, 400, HTML_ERROR("Duplicate OAuth callback parameter"));
     return;
   }
