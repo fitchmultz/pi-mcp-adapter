@@ -199,15 +199,18 @@ function isRequestMessage(message: Parameters<Transport["send"]>[0]): boolean {
   return messages.some((item) => "method" in item && "id" in item);
 }
 
+// Share retry storage so reconnects don't accumulate enabled async-hooks instances.
+const authRetry = new AsyncLocalStorage<{
+  owner: HttpConnection;
+  recordScopeChallenge?: (() => void) | undefined;
+}>();
+
 class HttpConnection {
   private readonly generation: number;
   private readonly serverUrl: string;
   private issuer: string | undefined;
   private lastResourceMetadataUrl: URL | undefined;
   private readonly responseTokens = new WeakMap<Response, string>();
-  private readonly authRetry = new AsyncLocalStorage<{
-    recordScopeChallenge?: (() => void) | undefined;
-  }>();
   private transportClosed = false;
   private readonly transport: Transport;
   private readonly provider: McpOAuthProvider | undefined;
@@ -246,7 +249,7 @@ class HttpConnection {
           const timer = setTimeout(() => {
             if (!this.transportClosed) {
               if (provider) {
-                this.authRetry.run({}, reconnect);
+                authRetry.run({ owner: this }, reconnect);
               } else {
                 reconnect();
               }
@@ -320,16 +323,21 @@ class HttpConnection {
     return { provider, transportAuth: this.transportAuth(provider, oauth.refresh) };
   }
 
+  private getAuthRetry() {
+    const store = authRetry.getStore();
+    return store?.owner === this ? store : undefined;
+  }
+
   private finishAuthRetry(response: Response): void {
-    const retry = this.authRetry.getStore();
-    const record = retry?.recordScopeChallenge;
-    if (!retry || !record) {
+    const retry = this.getAuthRetry();
+    if (!retry?.recordScopeChallenge) {
       return;
     }
     // The SDK may follow an in-origin redirect before seeing the retry's final response.
     if (response.status >= 300 && response.status < 400 && response.headers.has("location")) {
       return;
     }
+    const record = retry.recordScopeChallenge;
     retry.recordScopeChallenge = undefined;
     if (response.status === 401) {
       record();
@@ -533,7 +541,7 @@ class HttpConnection {
             recordScopeChallenge();
             throw new runtime.UnauthorizedError();
           }
-          const retry = this.authRetry.getStore();
+          const retry = this.getAuthRetry();
           if (retry && hasScope) {
             retry.recordScopeChallenge = recordScopeChallenge;
           }
@@ -590,7 +598,7 @@ class HttpConnection {
     // previous handler, and none are ever restored; the SDK chains what it finds at connect.
     if (provider && this.options.legacySse) {
       const start = transport.start.bind(transport);
-      transport.start = () => this.authRetry.run({}, start);
+      transport.start = () => authRetry.run({ owner: this }, start);
     }
     const send = transport.send.bind(transport);
     transport.send = (message, sendOptions) => {
@@ -606,9 +614,9 @@ class HttpConnection {
         return send(message, options);
       }
       try {
-        // Keep a scope challenge tied to this send, never to a concurrent request.
-        return this.authRetry.run({}, () =>
-          provider.runWithSignal(sendOptions?.requestSignal, () => send(message, options)),
+        // Check the provider lifetime before entering this send's retry context.
+        return provider.runWithSignal(sendOptions?.requestSignal, () =>
+          authRetry.run({ owner: this }, send, message, options),
         );
       } catch (error) {
         return Promise.reject(error);
