@@ -54,6 +54,13 @@ export const messages = mcpAdapterPlugin.messages({
     callTool: "Call MCP tool",
     checkServers: "Check MCP servers",
     searchTools: "Search MCP tools",
+    listedTools: "Listed MCP tools",
+    listingTools: "Listing MCP tools",
+    listTools: "List MCP tools",
+    readInstructions: "Read MCP server instructions",
+    readingInstructions: "Reading MCP server instructions",
+    readUiMessages: "Read MCP app messages",
+    readingUiMessages: "Reading MCP app messages",
     readResult: "Read MCP result",
     readingResult: "Reading MCP result",
     listedResources: "Listed MCP resources",
@@ -80,6 +87,10 @@ export const messages = mcpAdapterPlugin.messages({
     callFailed: "MCP request failed",
     readFailed: "Couldn't read MCP resource",
     searchFailed: "Couldn't search MCP tools",
+    listToolsFailed: "Couldn't list MCP tools",
+    readInstructionsFailed: "Couldn't read MCP server instructions",
+    readUiMessagesFailed: "Couldn't read MCP app messages",
+    readResultFailed: "Couldn't read saved MCP result",
     cancelled: "Cancelled",
     interrupted: "Interrupted",
     calls: (count: number, place: Place) =>
@@ -157,8 +168,8 @@ export const messages = mcpAdapterPlugin.messages({
     requestTimeoutPlaceholder: "Default",
     saveTimeouts: "Save limits",
     resetTimeouts: "Reset",
-    invalidIdleTimeout: "Idle timeout must be a whole number of minutes (0 or greater).",
-    invalidRequestTimeout: "Request timeout must be a positive whole number of milliseconds.",
+    invalidIdleTimeout: "Enter an idle timeout from 0 to 35,791 whole minutes.",
+    invalidRequestTimeout: "Enter a request timeout from 1 to 2,147,483,647 whole milliseconds.",
 
     // Server CRUD
     noConfiguredServers:
@@ -239,12 +250,17 @@ export const messages = mcpAdapterPlugin.messages({
     invalidServerUrl: "Enter an http:// or https:// URL.",
     invalidDynamicOriginWithSecrets:
       "Servers with a bearer token or secret headers must use a fixed host URL without environment-variable placeholders.",
-    invalidBearerToken: "Enter a bearer token or choose another authentication mode.",
+    invalidBearerToken:
+      "Enter a bearer token without control characters or choose another authentication mode.",
     invalidServerCommand: "Enter a command to run.",
     invalidServerArgs: "Check quotes or trailing backslash in arguments.",
     invalidHeaderName: "Enter a valid HTTP header name (no spaces, colons, or control characters).",
+    invalidHeaderValue: "HTTP header values cannot contain control characters.",
     invalidEnvName: "Enter a name for every environment variable.",
-    invalidSecretEntry: "Enter both a name and a value for every new secret entry.",
+    duplicateHeaderName: "Use each HTTP header name only once, regardless of capitalization.",
+    duplicateEnvName: "Use each environment variable name only once.",
+    invalidSecretEntry:
+      "Enter a valid name and a non-empty value without control characters for each new secret.",
     secretCount: (count: number) => (count === 1 ? "1 secret" : `${count} secrets`),
   },
   de: {
@@ -290,6 +306,13 @@ export const messages = mcpAdapterPlugin.messages({
     callTool: "MCP-Werkzeug aufrufen",
     checkServers: "MCP-Server prüfen",
     searchTools: "MCP-Werkzeuge suchen",
+    listedTools: "MCP-Werkzeuge aufgelistet",
+    listingTools: "MCP-Werkzeuge werden aufgelistet",
+    listTools: "MCP-Werkzeuge auflisten",
+    readInstructions: "MCP-Server-Anweisungen gelesen",
+    readingInstructions: "MCP-Server-Anweisungen werden gelesen",
+    readUiMessages: "MCP-App-Nachrichten gelesen",
+    readingUiMessages: "MCP-App-Nachrichten werden gelesen",
     readResult: "MCP-Ergebnis gelesen",
     readingResult: "MCP-Ergebnis wird gelesen",
     listedResources: "MCP-Ressourcen aufgelistet",
@@ -316,6 +339,10 @@ export const messages = mcpAdapterPlugin.messages({
     callFailed: "MCP-Anfrage fehlgeschlagen",
     readFailed: "MCP-Ressource konnte nicht gelesen werden",
     searchFailed: "MCP-Werkzeuge konnten nicht durchsucht werden",
+    listToolsFailed: "MCP-Werkzeuge konnten nicht aufgelistet werden",
+    readInstructionsFailed: "MCP-Server-Anweisungen konnten nicht gelesen werden",
+    readUiMessagesFailed: "MCP-App-Nachrichten konnten nicht gelesen werden",
+    readResultFailed: "Das gespeicherte MCP-Ergebnis konnte nicht gelesen werden",
     cancelled: "Abgebrochen",
     interrupted: "Unterbrochen",
     calls: (count: number, place: Place) =>
@@ -394,10 +421,9 @@ export const messages = mcpAdapterPlugin.messages({
     requestTimeoutPlaceholder: "Standard",
     saveTimeouts: "Limits speichern",
     resetTimeouts: "Zurücksetzen",
-    invalidIdleTimeout:
-      "Das Leerlauf-Zeitlimit muss eine ganze Zahl in Minuten sein (0 oder größer).",
+    invalidIdleTimeout: "Gib für das Leerlauf-Zeitlimit 0 bis 35.791 ganze Minuten ein.",
     invalidRequestTimeout:
-      "Das Anfrage-Zeitlimit muss eine positive ganze Zahl in Millisekunden sein.",
+      "Gib für das Anfrage-Zeitlimit 1 bis 2.147.483.647 ganze Millisekunden ein.",
 
     // Server CRUD
     noConfiguredServers:
@@ -485,8 +511,13 @@ export const messages = mcpAdapterPlugin.messages({
       "Prüfe Anführungszeichen oder einen abschließenden Backslash in den Argumenten.",
     invalidHeaderName:
       "Gib einen gültigen HTTP-Header-Namen ein (ohne Leerzeichen, Doppelpunkte oder Steuerzeichen).",
+    invalidHeaderValue: "HTTP-Header-Werte dürfen keine Steuerzeichen enthalten.",
     invalidEnvName: "Gib für jede Umgebungsvariable einen Namen ein.",
-    invalidSecretEntry: "Gib für jeden neuen geheimen Eintrag sowohl Name als auch Wert ein.",
+    duplicateHeaderName:
+      "Verwende jeden HTTP-Header-Namen nur einmal, unabhängig von der Groß- und Kleinschreibung.",
+    duplicateEnvName: "Verwende jeden Namen für Umgebungsvariablen nur einmal.",
+    invalidSecretEntry:
+      "Gib für jeden neuen geheimen Eintrag einen gültigen Namen und einen nicht leeren Wert ohne Steuerzeichen ein.",
     secretCount: (count: number) => (count === 1 ? "1 Geheimnis" : `${count} Geheimnisse`),
   },
 });

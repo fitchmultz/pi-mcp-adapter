@@ -16,10 +16,15 @@ export interface NativeTimeoutProtocol {
   readonly protocolVersion?: NonNullable<ServerEntry["protocolVersion"]>;
 }
 
+const MAX_REQUEST_TIMEOUT_MS = 2_147_483_647;
+
 export function nativeTimeoutProtocol(entry: Record<string, unknown>): NativeTimeoutProtocol {
   let requestTimeoutMs: number | undefined;
   if (typeof entry.timeout === "number" && Number.isFinite(entry.timeout) && entry.timeout > 0) {
-    requestTimeoutMs = Math.round(entry.timeout * 1000);
+    requestTimeoutMs = Math.min(
+      MAX_REQUEST_TIMEOUT_MS,
+      Math.max(1, Math.round(entry.timeout * 1000)),
+    );
   }
   let protocolVersion: NonNullable<ServerEntry["protocolVersion"]> | undefined;
   if (entry.protocol === "auto") {

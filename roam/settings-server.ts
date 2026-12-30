@@ -35,13 +35,19 @@ import {
   ConfigureResult,
   DEFAULT_SETTINGS_VALUES,
   DecryptedServerSecrets,
+  getOwnRecordValue,
+  hasRequiredServerSecrets,
+  IDLE_TIMEOUT_RANGE,
+  LEGACY_SERVER_REVISION,
   McpAdapterServerSecrets,
   McpAdapterSettingsId,
   McpAdapterSettingsKind,
   PublicMcpServer,
   RemoveServerInput,
+  REQUEST_TIMEOUT_RANGE,
   serverNeedsActiveSecrets,
   serverUsesBearerToken,
+  setOwnRecordValue,
   SETTING_FIELD_NAMES,
   settingFields,
   SettingsPatch,
@@ -75,8 +81,29 @@ const StoredConfiguration = obj({
   revision: int({ min: 0 }),
 });
 
+function isStoredConfiguration(value: unknown): value is Static<typeof StoredConfiguration> {
+  return checkValue(StoredConfiguration, value) === undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function capLegacyTimeouts(value: Record<string, unknown>): Record<string, unknown> {
+  const { idleTimeout, requestTimeoutMs } = value;
+  return {
+    ...value,
+    ...(typeof idleTimeout === "number" && idleTimeout > IDLE_TIMEOUT_RANGE.max
+      ? { idleTimeout: IDLE_TIMEOUT_RANGE.max }
+      : {}),
+    ...(typeof requestTimeoutMs === "number" && requestTimeoutMs > REQUEST_TIMEOUT_RANGE.max
+      ? { requestTimeoutMs: REQUEST_TIMEOUT_RANGE.max }
+      : {}),
+  };
+}
+
 const Configurations = mcpAdapterPlugin.document("configuration", {
-  version: 1,
+  version: 2,
   schema: StoredConfiguration,
   keyed: true,
   persist: true,
@@ -86,6 +113,24 @@ const Configurations = mcpAdapterPlugin.document("configuration", {
     secretsRevision: "",
     revision: 0,
   }),
+  migrate: (old) => {
+    const migrated = {
+      ...old,
+      value: isRecord(old.value) ? capLegacyTimeouts(old.value) : old.value,
+      servers: isRecord(old.servers)
+        ? Object.fromEntries(
+            Object.entries(old.servers).map(([name, server]) => [
+              name,
+              isRecord(server) ? capLegacyTimeouts(server) : server,
+            ]),
+          )
+        : old.servers,
+    };
+    if (!isStoredConfiguration(migrated)) {
+      throw new Error("Stored MCP adapter settings are invalid.");
+    }
+    return migrated;
+  },
   checkpointWhen: () => true,
 });
 
@@ -245,32 +290,25 @@ function applySecretTokenTransition(input: {
   readonly newToken: string | undefined;
 }): void {
   const { refDraft, configDraft, name, previousName, action, newToken } = input;
-  const oldToken = previousName !== undefined ? refDraft.tokens[previousName] : undefined;
-  if (previousName !== undefined && previousName !== name) {
-    delete refDraft.tokens[previousName];
-  }
-  if (action === "replace" && newToken !== undefined) {
-    if (oldToken !== undefined) {
-      refDraft.retired.push(oldToken);
-    }
-    refDraft.tokens[name] = newToken;
-    configDraft.secretsRevision = uuidv7();
+  const oldToken =
+    previousName !== undefined ? getOwnRecordValue(refDraft.tokens, previousName) : undefined;
+  const nextToken = action === "clear" ? undefined : (newToken ?? oldToken);
+  if (nextToken === oldToken && (oldToken === undefined || previousName === name)) {
     return;
   }
-  if (action === "clear") {
-    if (oldToken !== undefined) {
-      refDraft.retired.push(oldToken);
-      delete refDraft.tokens[name];
-      configDraft.secretsRevision = uuidv7();
-    }
-    return;
+  // Chord transaction drafts are proxies. Define own properties on a plain copy, then assign it.
+  const tokens = { ...refDraft.tokens };
+  if (previousName !== undefined) {
+    delete tokens[previousName];
   }
-  if (oldToken !== undefined) {
-    refDraft.tokens[name] = oldToken;
-    if (previousName !== undefined && previousName !== name) {
-      configDraft.secretsRevision = uuidv7();
-    }
+  if (oldToken !== undefined && oldToken !== nextToken) {
+    refDraft.retired.push(oldToken);
   }
+  if (nextToken !== undefined) {
+    setOwnRecordValue(tokens, name, nextToken);
+  }
+  refDraft.tokens = tokens;
+  configDraft.secretsRevision = uuidv7();
 }
 
 async function cleanupRetiredSecrets(
@@ -333,13 +371,21 @@ function filterActiveServerSecrets(
   payload: DecryptedServerSecrets,
 ): DecryptedServerSecrets {
   if (server.kind === "stdio") {
-    return payload.env !== undefined ? { env: payload.env } : {};
+    const names = new Set(server.secretEnvNames);
+    const env = Object.fromEntries(
+      Object.entries(payload.env ?? {}).filter(([name]) => names.has(name)),
+    );
+    return { env };
   }
+  const names = new Set(server.secretHeaderNames.map((name) => name.toLowerCase()));
+  const headers = Object.fromEntries(
+    Object.entries(payload.headers ?? {}).filter(([name]) => names.has(name.toLowerCase())),
+  );
   return {
     ...(serverUsesBearerToken(server) && payload.bearerToken !== undefined
       ? { bearerToken: payload.bearerToken }
       : {}),
-    ...(payload.headers !== undefined ? { headers: payload.headers } : {}),
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
   };
 }
 
@@ -362,7 +408,7 @@ async function resolveWorkerSecrets(input: {
   const secrets: Record<string, DecryptedServerSecrets> = {};
   const unavailable: string[] = [];
   for (const [serverName, server] of activeEntries) {
-    const token = input.tokens[serverName];
+    const token = getOwnRecordValue(input.tokens, serverName);
     if (token === undefined) {
       unavailable.push(serverName);
       continue;
@@ -373,9 +419,11 @@ async function resolveWorkerSecrets(input: {
       continue;
     }
     const active = filterActiveServerSecrets(server, outcome.payload);
-    if (hasAnySecret(active)) {
-      secrets[serverName] = active;
+    if (!hasRequiredServerSecrets(server, active)) {
+      unavailable.push(serverName);
+      continue;
     }
+    setOwnRecordValue(secrets, serverName, active);
   }
   return { secrets, unavailable };
 }
@@ -386,7 +434,8 @@ function assertExpectedServerRevision(
 ): void {
   if (
     expectedServerRevision !== undefined &&
-    (existingServer === undefined || (existingServer.revision ?? 0) !== expectedServerRevision)
+    (existingServer === undefined ||
+      (existingServer.revision ?? LEGACY_SERVER_REVISION) !== expectedServerRevision)
   ) {
     throw invalid(
       "args",
@@ -418,9 +467,12 @@ export function serveAdapterSettings(host: RoamServerHost): void {
       }
       try {
         const stored = await secretRefs.get(thing, ctx);
-        const activeTokens = Object.values(stored?.tokens ?? {});
+        const configuration = await configurations.get(thing, ctx);
+        const activeTokens = configuration === undefined ? [] : Object.values(stored?.tokens ?? {});
         await secrets.keepOnly({ thing, tokens: activeTokens }, ctx);
-        if (stored !== undefined && stored.retired.length > 0) {
+        if (stored !== undefined && configuration === undefined) {
+          await secretRefs.retire(thing, ctx);
+        } else if (stored !== undefined && stored.retired.length > 0) {
           await secretRefs.change(
             thing,
             (draft) => {
@@ -516,11 +568,13 @@ export function serveAdapterSettings(host: RoamServerHost): void {
           assertServerTargetName(existingServers, name, previousName);
 
           const existingServer =
-            previousName !== undefined ? existingServers[previousName] : undefined;
+            previousName !== undefined
+              ? getOwnRecordValue(existingServers, previousName)
+              : undefined;
           assertExpectedServerRevision(existingServer, input.expectedServerRevision);
           const existingToken =
             previousName !== undefined
-              ? (await secretRefs.get(thing, ctx))?.tokens[previousName]
+              ? getOwnRecordValue((await secretRefs.get(thing, ctx))?.tokens ?? {}, previousName)
               : undefined;
 
           const plan = await planServerSecrets({
@@ -544,7 +598,9 @@ export function serveAdapterSettings(host: RoamServerHost): void {
               const refDraft = await tx.draft(secretRefs, thing);
               assertServerTargetName(configDraft.servers, name, previousName);
               const currentServer =
-                previousName !== undefined ? configDraft.servers[previousName] : undefined;
+                previousName !== undefined
+                  ? getOwnRecordValue(configDraft.servers, previousName)
+                  : undefined;
               assertExpectedServerRevision(currentServer, input.expectedServerRevision);
               const fromServers = clonePublicServers(configDraft.servers);
               const nextServers: Record<string, PublicMcpServer> = { ...fromServers };
@@ -552,7 +608,7 @@ export function serveAdapterSettings(host: RoamServerHost): void {
                 delete nextServers[previousName];
               }
               const nextRevision = configDraft.revision + 1;
-              nextServers[name] = { ...publicServer, revision: nextRevision };
+              setOwnRecordValue(nextServers, name, { ...publicServer, revision: nextRevision });
               tx.check(() =>
                 checkLocks(
                   policy,
@@ -593,10 +649,11 @@ export function serveAdapterSettings(host: RoamServerHost): void {
           await self.tx(async (tx) => {
             const configDraft = await tx.draft(configurations, thing);
             const refDraft = await tx.draft(secretRefs, thing);
-            if (!Object.hasOwn(configDraft.servers, name)) {
+            const existing = getOwnRecordValue(configDraft.servers, name);
+            if (existing === undefined) {
               return null;
             }
-            assertExpectedServerRevision(configDraft.servers[name], input.expectedServerRevision);
+            assertExpectedServerRevision(existing, input.expectedServerRevision);
             const fromServers = clonePublicServers(configDraft.servers);
             const nextServers: Record<string, PublicMcpServer> = { ...fromServers };
             delete nextServers[name];
@@ -611,12 +668,14 @@ export function serveAdapterSettings(host: RoamServerHost): void {
             );
             configDraft.servers = nextServers;
             configDraft.revision += 1;
-            const oldToken = refDraft.tokens[name];
-            if (oldToken !== undefined) {
-              refDraft.retired.push(oldToken);
-              delete refDraft.tokens[name];
-              configDraft.secretsRevision = uuidv7();
-            }
+            applySecretTokenTransition({
+              refDraft,
+              configDraft,
+              name,
+              previousName: name,
+              action: "clear",
+              newToken: undefined,
+            });
             return null;
           }, ctx);
           await cleanupRetiredSecrets(secrets, secretRefs, thing);
@@ -651,9 +710,10 @@ export function serveAdapterSettings(host: RoamServerHost): void {
 
       clear: ({ thing }, ctx) =>
         queue.run(thing, async () => {
-          await configurations.retire(thing, ctx);
-          await secretRefs.retire(thing, ctx);
           sweptThings.delete(thing);
+          await configurations.retire(thing, ctx);
+          await secrets.keepOnly({ thing, tokens: [] }, ctx);
+          await secretRefs.retire(thing, ctx);
           return null;
         }),
     };

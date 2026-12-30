@@ -124,6 +124,8 @@ function loadAdapter(): { adapter: AdapterModule; framing: Framing } {
   return { adapter, framing };
 }
 
+const OAUTH_CANCEL_TIMEOUT_MS = 5_000;
+
 function oauthHandler(runtime: WorkerRuntime, lifetime: Context): DurableOAuthCallbackHandler {
   return {
     register: async ({ serverName, expectedState, signal }) => {
@@ -145,33 +147,47 @@ function oauthHandler(runtime: WorkerRuntime, lifetime: Context): DurableOAuthCa
         }
         const registration = { registrationId: result.registrationId };
         retained = true;
+        const release = (): void => {
+          if (retained) {
+            retained = false;
+            service.release();
+          }
+        };
         return {
           redirectUrl: result.redirectUrl,
           waitForCallback: async (abort) => {
-            const response = await service.waitForReturn(
-              registration,
-              abort ? withAbortSignal(abort, lifetime) : lifetime,
-            );
-            // A settled wait consumed the registration, including a denied or closed return.
-            if (retained) {
-              retained = false;
-              service.release();
+            try {
+              const response = await service.waitForReturn(
+                registration,
+                abort ? withAbortSignal(abort, lifetime) : lifetime,
+              );
+              return { ...response };
+            } finally {
+              // A settled or failed wait consumed or invalidated the registration.
+              release();
             }
-            return { ...response };
           },
           dispose: () => {
-            if (retained) {
-              retained = false;
-              service
-                .cancelReturn(registration, BACKGROUND_CONTEXT)
-                .then(() => service.release())
-                .catch((error: unknown) => {
-                  if (service.state.value.kind === "live") {
-                    reportError("MCP OAuth cancellation", error);
-                  }
-                  service.release();
-                });
+            if (!retained) {
+              return;
             }
+            if (service.state.value.kind !== "live") {
+              release();
+              return;
+            }
+            retained = false;
+            service
+              .cancelReturn(
+                registration,
+                withAbortSignal(AbortSignal.timeout(OAUTH_CANCEL_TIMEOUT_MS), BACKGROUND_CONTEXT),
+              )
+              .then(() => service.release())
+              .catch((error: unknown) => {
+                if (service.state.value.kind === "live") {
+                  reportError("MCP OAuth cancellation", error);
+                }
+                service.release();
+              });
           },
         };
       } finally {
@@ -286,19 +302,67 @@ async function currentTarget(
   return env ? { cwd: env.cwd, env } : { cwd: runtime.dir };
 }
 
+interface NativeTextRead {
+  readonly text: string | undefined;
+  readonly unreadable: boolean;
+}
+
 async function readNativeText(
   env: ExecutionEnv,
   path: string,
   context: Context,
-): Promise<string | undefined> {
+): Promise<NativeTextRead> {
   try {
-    return await readMachineTextFile(env, path, context);
+    return { text: await readMachineTextFile(env, path, context), unreadable: false };
   } catch (error) {
     if (context.abortSignal?.aborted === true) {
       throw error;
     }
-    return undefined;
+    return { text: undefined, unreadable: true };
   }
+}
+
+function makeNativeFileText(
+  base: {
+    readonly source: "machine" | "project";
+    readonly machine: string;
+    readonly folder?: string;
+  },
+  read: NativeTextRead,
+): NativeFileText {
+  return { ...base, text: read.text, ...(read.unreadable ? { unreadable: true } : {}) };
+}
+
+async function collectLocationFiles(
+  env: ExecutionEnv,
+  location: Location,
+  ownership: Ownership,
+  machines: Map<string, Promise<NativeTextRead>>,
+  context: Context,
+): Promise<NativeFileText[]> {
+  const entries: NativeFileText[] = [];
+  if (ownership.machineFile) {
+    let pending = machines.get(env.id);
+    if (pending === undefined) {
+      pending = readNativeText(env, "~/.config/pi/mcp.json", context);
+      machines.set(env.id, pending);
+    }
+    const read = await pending;
+    context.abortSignal?.throwIfAborted();
+    entries.push(makeNativeFileText({ source: "machine", machine: env.id }, read));
+  }
+  if (ownership.projectFile) {
+    const joined = await env.joinPath([location.folder, ".pi", "mcp.json"], context);
+    context.abortSignal?.throwIfAborted();
+    if (joined.ok) {
+      const read = await readNativeText(env, joined.value, context);
+      context.abortSignal?.throwIfAborted();
+      entries.push(
+        makeNativeFileText({ source: "project", machine: env.id, folder: location.folder }, read),
+      );
+    }
+  }
+  return entries;
 }
 
 export async function nativeLocationFiles(
@@ -311,7 +375,7 @@ export async function nativeLocationFiles(
   }
   const files: NativeFileText[] = [];
   const seen = new Set<string>();
-  const machines = new Map<string, Promise<string | undefined>>();
+  const machines = new Map<string, Promise<NativeTextRead>>();
   for (const location of Object.values(open.locations.value)) {
     const key = `${location.machine}\0${location.folder}`;
     if (seen.has(key)) {
@@ -323,26 +387,7 @@ export async function nativeLocationFiles(
     if (!env) {
       continue;
     }
-    if (ownership.machineFile) {
-      let pending = machines.get(env.id);
-      if (pending === undefined) {
-        pending = readNativeText(env, "~/.config/pi/mcp.json", context);
-        machines.set(env.id, pending);
-      }
-      files.push({ source: "machine", machine: env.id, text: await pending });
-    }
-    if (ownership.projectFile) {
-      const joined = await env.joinPath([location.folder, ".pi", "mcp.json"], context);
-      context.abortSignal?.throwIfAborted();
-      if (joined.ok) {
-        files.push({
-          source: "project",
-          machine: env.id,
-          folder: location.folder,
-          text: await readNativeText(env, joined.value, context),
-        });
-      }
-    }
+    files.push(...(await collectLocationFiles(env, location, ownership, machines, context)));
   }
   return files;
 }
@@ -365,11 +410,32 @@ function machineHooks(
     if (!bridges.machines) {
       throw new Error("Pi Roam's machine transports are unavailable");
     }
-    const { starter, fetcher } = bridges.machines;
+    const currentFetcher = (): MachineFetcher => {
+      try {
+        const current = bridges.machines?.fetcher.value;
+        if (current) {
+          return current;
+        }
+      } catch {
+        // Detached registry watchables throw when their provider unloads.
+      }
+      throw new Error("Pi Roam's machine transports are unavailable");
+    };
+    const currentStarter = (): MachineProcessStarter => {
+      try {
+        const current = bridges.machines?.starter.value;
+        if (current) {
+          return current;
+        }
+      } catch {
+        // Detached registry watchables throw when their provider unloads.
+      }
+      throw new Error("Pi Roam's machine transports are unavailable");
+    };
     return {
-      fetch: createMachineFetch(fetcher.value, environment, lifetime),
+      fetch: createMachineFetch(currentFetcher, environment, lifetime),
       createStdioTransport: createMachineStdioTransport(
-        starter.value,
+        currentStarter,
         environment,
         framing,
         lifetime,
@@ -510,8 +576,10 @@ export default defineFacet((host) => {
       function updateBusy(id: symbol, count: number): void {
         if (count === 0) {
           busyByController.delete(id);
-        } else {
+        } else if (id === activeControllerId) {
           busyByController.set(id, count);
+        } else {
+          return;
         }
         if (context.abortSignal?.aborted !== true) {
           busy.set([...busyByController.values()].reduce((sum, value) => sum + value, 0));
@@ -519,6 +587,8 @@ export default defineFacet((host) => {
       }
       let activeOverlay: DurableMcpSettingsOverlay | undefined;
       let blockedUnavailableServers: ReadonlySet<string> = new Set();
+      let activeSettingsServerNames: ReadonlySet<string> | undefined;
+      let activeUnavailableErrors: ReadonlyMap<string, string> = new Map();
       const options: DurableMcpAdapterOptions = {
         outputDirectory,
         includeNativePi: true,
@@ -545,19 +615,24 @@ export default defineFacet((host) => {
       };
       let controller: DurableMcpAdapter | undefined;
       let activeControllerId: symbol | undefined;
-      let reconcileError: Error | undefined;
       const retiring = new Set<Promise<void>>();
       let closing: Promise<void> | undefined;
-      let work = Promise.resolve();
+      let work: Promise<Error | undefined> = Promise.resolve(undefined);
       function retireController(): void {
         const previous = controller;
         if (!previous) {
           return;
         }
+        const previousId = activeControllerId;
         controller = undefined;
         activeControllerId = undefined;
         activePlacementKey = undefined;
-        extensions.set([]);
+        if (previousId !== undefined) {
+          updateBusy(previousId, 0);
+        }
+        if (ctx.abortSignal?.aborted !== true) {
+          extensions.set([]);
+        }
         status.setAdapter(undefined);
         const completion = previous.close(BACKGROUND_CONTEXT);
         retiring.add(completion);
@@ -565,8 +640,11 @@ export default defineFacet((host) => {
           .finally(() => retiring.delete(completion))
           .catch((error: unknown) => reportError("MCP adapter retirement", error));
       }
-      function applyOwnership(target: { cwd: string; env?: ExecutionEnv }): void {
-        ownership.ownership = bridges.ownership;
+      function applyOwnership(
+        target: { cwd: string; env?: ExecutionEnv },
+        passOwnership: Ownership,
+      ): void {
+        ownership.ownership = passOwnership;
         ownership.setMachineId(target.env?.id);
         ownership.cwd = target.cwd;
         ownership.isLocalMachine = target.env === undefined || target.env.id === localEnvId;
@@ -633,6 +711,12 @@ export default defineFacet((host) => {
       }
       async function close(): Promise<void> {
         cancel();
+        activeControllerId = undefined;
+        busyByController.clear();
+        if (ctx.abortSignal?.aborted !== true) {
+          busy.set(0);
+          extensions.set([]);
+        }
         status.setAdapter(undefined);
         closing ??= controller?.close(BACKGROUND_CONTEXT) ?? Promise.resolve();
         try {
@@ -646,16 +730,62 @@ export default defineFacet((host) => {
         await work;
       });
       let pending = false;
-      function recordReconcileFailure(error: unknown): void {
+      function recordReconcileFailure(error: unknown): Error {
+        const failure = liveController()
+          ? new Error(reconcileFailureMessage(error))
+          : new Error(status.setFailed());
         if (liveController()) {
           status.setReady();
-          reconcileError = new Error(reconcileFailureMessage(error));
-        } else {
-          reconcileError = new Error(status.setFailed());
         }
         reportError("MCP adapter reconciliation", error);
+        return failure;
       }
-      async function reconcile(): Promise<void> {
+      async function applyResolvedPass(
+        target: { cwd: string; env?: ExecutionEnv },
+        passOwnership: Ownership,
+        locationFiles: readonly NativeFileText[],
+        resolvedOverlay: Awaited<ReturnType<typeof resolveOverlayForPass>>,
+        pass: Context,
+        myRevision: number,
+      ): Promise<DurableMcpAdapter> {
+        const previousController = controller;
+        const priorState = {
+          activeOverlay,
+          blockedUnavailableServers,
+          settingsServerNames: activeSettingsServerNames,
+          unavailableErrors: activeUnavailableErrors,
+          rollbackOwnership: ownership.captureRollback(),
+          publishingRevision,
+        };
+        applyOwnership(target, passOwnership);
+        ownership.setNativeFiles(locationFiles);
+        blockedUnavailableServers = resolvedOverlay.blockedUnavailable;
+        activeOverlay = resolvedOverlay.overlay;
+        activeSettingsServerNames = resolvedOverlay.settingsServerNames;
+        activeUnavailableErrors = resolvedOverlay.unavailableErrors;
+        status.setSettingsServers(activeSettingsServerNames, activeUnavailableErrors);
+        publishingRevision = myRevision;
+        try {
+          return await applyTarget(target, pass, myRevision);
+        } catch (error) {
+          if (
+            previousController !== undefined &&
+            controller === previousController &&
+            liveController()
+          ) {
+            priorState.rollbackOwnership();
+            activeOverlay = priorState.activeOverlay;
+            blockedUnavailableServers = priorState.blockedUnavailableServers;
+            activeSettingsServerNames = priorState.settingsServerNames;
+            activeUnavailableErrors = priorState.unavailableErrors;
+            status.setSettingsServers(activeSettingsServerNames, activeUnavailableErrors);
+          } else {
+            publishingRevision = priorState.publishingRevision;
+          }
+          throw error;
+        }
+      }
+      async function reconcile(): Promise<Error | undefined> {
         pending = false;
         const myRevision = revision;
         passAbort = new AbortController();
@@ -667,22 +797,23 @@ export default defineFacet((host) => {
           }
           const target = await currentTarget(runtime, bridges, pass);
           if (!current(myRevision)) {
-            return;
+            return undefined;
           }
           if (bridges.sawHarness && !target.env) {
             retireController();
             if (current(myRevision)) {
-              reconcileError = undefined;
               status.setUnavailable();
             }
-            return;
+            return undefined;
           }
-          applyOwnership(target);
-          ownership.setNativeFiles(
-            await nativeLocationFiles(bridges.harness?.value, ownership.ownership, pass),
+          const passOwnership = bridges.ownership;
+          const locationFiles = await nativeLocationFiles(
+            bridges.harness?.value,
+            passOwnership,
+            pass,
           );
           if (!current(myRevision)) {
-            return;
+            return undefined;
           }
           const resolvedOverlay = await resolveOverlayForPass(
             runtime,
@@ -690,29 +821,30 @@ export default defineFacet((host) => {
             pass,
           );
           if (!current(myRevision)) {
-            return;
+            return undefined;
           }
-          blockedUnavailableServers = resolvedOverlay.blockedUnavailable;
-          activeOverlay = resolvedOverlay.overlay;
-          status.setSettingsServers(
-            resolvedOverlay.settingsServerNames,
-            resolvedOverlay.unavailableErrors,
+          const active = await applyResolvedPass(
+            target,
+            passOwnership,
+            locationFiles,
+            resolvedOverlay,
+            pass,
+            myRevision,
           );
-          publishingRevision = myRevision;
-          const active = await applyTarget(target, pass, myRevision);
           // A lazy startup may have no catalog changes to trigger onExtensionChange.
           if (current(myRevision)) {
-            reconcileError = undefined;
             activePlacementKey = placementKey(bridges);
             status.setReady();
             if (extensions.value[0] !== active.extension) {
               extensions.set([active.extension]);
             }
           }
+          return undefined;
         } catch (error) {
           if (current(myRevision)) {
-            recordReconcileFailure(error);
+            return recordReconcileFailure(error);
           }
+          return undefined;
         } finally {
           passAbort = undefined;
         }
@@ -731,7 +863,7 @@ export default defineFacet((host) => {
           return;
         }
         pending = true;
-        work = work.then(reconcile);
+        work = work.then(() => reconcile());
       }
       try {
         if (context.abortSignal?.aborted === true) {
@@ -739,18 +871,18 @@ export default defineFacet((host) => {
         }
         bridges.changed = changed;
         status.setReload(async () => {
-          reconcileError = undefined;
+          context.abortSignal?.throwIfAborted();
           changed();
           // A superseding placement or configuration change replaces `work` with
           // another pass while the first is running; wait for the latest accepted one.
-          let awaited: Promise<void>;
+          let awaited: Promise<Error | undefined>;
+          let failure: Error | undefined;
           do {
             awaited = work;
-            await awaited;
+            failure = await awaited;
           } while (awaited !== work);
-          // The reset above narrows the mutable error in this closure; widen before checking it.
-          const failure: unknown = reconcileError;
-          if (failure instanceof Error) {
+          context.abortSignal?.throwIfAborted();
+          if (failure !== undefined) {
             throw failure;
           }
         });

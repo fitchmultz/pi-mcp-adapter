@@ -194,7 +194,7 @@ function ServerRow({
     if (server.status === "connected" || server.error !== undefined) {
       setLocalError(undefined);
     }
-  }, [server.status, server.error, localError]);
+  }, [server.status, server.error]);
   const serverName = server.name;
   const linkVisible = hasSignInLink(server, pendingLink);
   useEffect(() => {
@@ -282,7 +282,7 @@ function ServerRow({
       })
       .catch((error: unknown) => reportError("MCP sign-in", error));
   }
-  const problem = server.error ?? (server.status === "connected" ? undefined : localError);
+  const problem = server.error ?? localError;
   return (
     <ValueRow
       data={{ "data-mcp-server": serverName }}
@@ -407,12 +407,14 @@ function StatusPane({
       onRefresh={reload}
     />
   );
+  const refreshError = refresh.error === undefined ? null : <ErrorLine text={refresh.error} />;
   if (status.kind === "failed" || status.kind === "unavailable") {
     const problem = status.kind === "failed" ? t("startupFailed") : t("machineUnavailable");
     return (
       <Stack className={styles.pane} align="stretch" gap="small">
         <ErrorLine text={problem} />
         {retry}
+        {refreshError}
       </Stack>
     );
   }
@@ -450,7 +452,7 @@ function StatusPane({
           </RowList>
         </>
       )}
-      {refresh.error === undefined ? null : <ErrorLine text={refresh.error} />}
+      {refreshError}
     </Stack>
   );
 }

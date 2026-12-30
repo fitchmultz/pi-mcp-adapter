@@ -23,6 +23,7 @@ import { type ReactElement, useMemo, useState } from "react";
 import { messages } from "./messages.ts";
 import {
   formatCommandArgs,
+  LEGACY_SERVER_REVISION,
   type McpAdapterSettingsKind,
   type PublicMcpServer,
   type ServerAuthMode,
@@ -641,7 +642,8 @@ export function ServerEditorSheet({
 }): ReactElement {
   const { t } = useMessages(messages);
   const [counter, setCounter] = useState(1);
-  const [capturedServerRevision] = useState<number | undefined>(() => existing?.revision);
+  // Legacy entries had no per-server revision. Capture their baseline just like a versioned entry.
+  const [capturedServerRevision] = useState(() => existing?.revision ?? LEGACY_SERVER_REVISION);
   const [draft, setDraft] = useState<ServerDraft>(() => {
     let seed = 1;
     return initialServerDraft(existingName, existing, () => {
@@ -856,9 +858,7 @@ export function ServerEditorSheet({
             await edit.removeServer(
               {
                 name: existingName,
-                ...(capturedServerRevision !== undefined
-                  ? { expectedServerRevision: capturedServerRevision }
-                  : {}),
+                expectedServerRevision: capturedServerRevision,
               },
               ctx,
             );

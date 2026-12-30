@@ -1,9 +1,15 @@
 import { checkValue, invalid } from "@earendil-works/pi-roam/v1";
 import {
   DecryptedServerSecrets,
+  hasControlCharacters,
   httpUrlOrigin,
-  isValidHttpHeaderName,
+  IDLE_TIMEOUT_RANGE,
+  isTimeoutInRange,
+  isValidBearerToken,
+  isValidSettingEntryName,
   type PublicMcpServer,
+  REQUEST_TIMEOUT_RANGE,
+  setOwnRecordValue,
   type UpsertHttpServer,
   type UpsertMcpServer,
   type UpsertStdioServer,
@@ -88,35 +94,60 @@ function deleteMatchingKey(
   }
 }
 
+type EntryKind = "header" | "environment variable";
+
+function validateEntryValue(
+  value: string,
+  label: string,
+  key: string,
+  secret: boolean,
+  header: boolean,
+): void {
+  if (secret && value === "") {
+    throw invalid("args", `Enter a value for ${label} "${key}".`);
+  }
+  if (header && hasControlCharacters(value)) {
+    throw invalid("args", `The value for ${label} "${key}" cannot contain control characters.`);
+  }
+  if (!header && value.includes("\0")) {
+    throw invalid("args", `The value for ${label} "${key}" cannot contain NUL characters.`);
+  }
+}
+
 function sanitizeKeyValueMap(
   raw: Readonly<Record<string, string>> | undefined,
-  label: string,
-  excludeKeys?: ReadonlySet<string>,
-  isHttpHeaders = false,
+  kind: EntryKind,
+  options: { secret?: boolean; excludeKeys?: ReadonlySet<string> } = {},
 ): Record<string, string> | undefined {
   if (raw === undefined) {
     return undefined;
   }
+  const secret = options.secret === true;
+  const label = secret ? `secret ${kind}` : kind;
+  const isHttpHeaders = kind === "header";
   const result: Record<string, string> = {};
+  const seen = new Set<string>();
   for (const [rawKey, value] of Object.entries(raw)) {
     const key = rawKey.trim();
-    if (key === "" || CONTROL_CHARS.test(key) || (isHttpHeaders && !isValidHttpHeaderName(key))) {
-      throw invalid("args", `Invalid ${label} name "${key}".`);
+    if (!isValidSettingEntryName(rawKey, isHttpHeaders)) {
+      throw invalid("args", `Invalid ${label} name.`);
     }
     const normalized = isHttpHeaders ? key.toLowerCase() : key;
-    if (isHttpHeaders && SENSITIVE_PLAIN_HEADER_NAMES.has(normalized)) {
+    if (seen.has(normalized)) {
+      throw invalid("args", `Duplicate ${label} name "${key}".`);
+    }
+    seen.add(normalized);
+    validateEntryValue(value, label, key, secret, isHttpHeaders);
+    if (isHttpHeaders && !secret && SENSITIVE_PLAIN_HEADER_NAMES.has(normalized)) {
       throw invalid(
         "args",
         `Do not put "${key}" in plain custom headers. Use the Bearer token or Secret headers fields instead.`,
       );
     }
-    if (excludeKeys?.has(normalized) === true) {
+    if (options.excludeKeys?.has(normalized) === true) {
       continue;
     }
-    if (isHttpHeaders) {
-      deleteMatchingKey(result, key, true);
-    }
-    result[key] = value;
+    setOwnRecordValue(result, key, value);
   }
   return Object.keys(result).length > 0 ? result : undefined;
 }
@@ -147,16 +178,24 @@ export function httpOriginChanged(existingUrl: string, nextUrl: string): boolean
 }
 
 export function decodeSecretPayload(bytes: Uint8Array): DecryptedServerSecrets {
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(new TextDecoder().decode(bytes));
+    const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    if (
+      !isDecryptedServerSecrets(parsed) ||
+      (parsed.bearerToken !== undefined && !isValidBearerToken(parsed.bearerToken))
+    ) {
+      throw new InvalidSecretPayloadError();
+    }
+    const headers = sanitizeKeyValueMap(parsed.headers, "header", { secret: true });
+    const env = sanitizeKeyValueMap(parsed.env, "environment variable", { secret: true });
+    return {
+      ...(parsed.bearerToken !== undefined ? { bearerToken: parsed.bearerToken } : {}),
+      ...(headers !== undefined ? { headers } : {}),
+      ...(env !== undefined ? { env } : {}),
+    };
   } catch {
     throw new InvalidSecretPayloadError();
   }
-  if (!isDecryptedServerSecrets(parsed)) {
-    throw new InvalidSecretPayloadError();
-  }
-  return parsed;
 }
 
 export function metadataOfServer(server: PublicMcpServer | undefined): SecretMetadata {
@@ -290,29 +329,20 @@ function mergeSecretRecord(input: {
   readonly updates: Readonly<Record<string, string>> | undefined;
   readonly removals: readonly string[] | undefined;
   readonly plainKeys: ReadonlySet<string>;
-  readonly label: string;
-  readonly caseInsensitive: boolean;
+  readonly kind: EntryKind;
 }): Record<string, string> | undefined {
   const next: Record<string, string> = { ...input.existing };
+  const caseInsensitive = input.kind === "header";
   for (const rawName of input.removals ?? []) {
-    deleteMatchingKey(next, rawName.trim(), input.caseInsensitive);
+    deleteMatchingKey(next, rawName.trim(), caseInsensitive);
   }
   for (const plainKey of input.plainKeys) {
-    deleteMatchingKey(next, plainKey, input.caseInsensitive);
+    deleteMatchingKey(next, plainKey, caseInsensitive);
   }
-  if (input.updates !== undefined) {
-    for (const [rawKey, value] of Object.entries(input.updates)) {
-      const key = rawKey.trim();
-      const invalidHeader = input.label === "header" && !isValidHttpHeaderName(key);
-      if (key === "" || CONTROL_CHARS.test(key) || invalidHeader) {
-        throw invalid("args", `Invalid secret ${input.label} name.`);
-      }
-      if (value === "") {
-        throw invalid("args", `Enter a value for secret ${input.label} "${key}".`);
-      }
-      deleteMatchingKey(next, key, input.caseInsensitive);
-      next[key] = value;
-    }
+  const updates = sanitizeKeyValueMap(input.updates, input.kind, { secret: true });
+  for (const [key, value] of Object.entries(updates ?? {})) {
+    deleteMatchingKey(next, key, caseInsensitive);
+    setOwnRecordValue(next, key, value);
   }
   return Object.keys(next).length > 0 ? next : undefined;
 }
@@ -324,11 +354,11 @@ export function mergeHttpSecrets(
   if (
     server.bearerToken !== undefined &&
     server.bearerToken !== "" &&
-    server.bearerToken.trim() === ""
+    !isValidBearerToken(server.bearerToken)
   ) {
     throw invalid(
       "args",
-      "Enter a non-empty bearer token or leave the field blank to keep the existing token.",
+      "Enter a non-empty bearer token without control characters or leave the field blank to keep the existing token.",
     );
   }
   let bearerToken = existing.bearerToken;
@@ -346,8 +376,7 @@ export function mergeHttpSecrets(
     updates: server.secretHeaders,
     removals: server.removeSecretHeaders,
     plainKeys,
-    label: "header",
-    caseInsensitive: true,
+    kind: "header",
   });
   return {
     ...(bearerToken !== undefined && bearerToken !== "" ? { bearerToken } : {}),
@@ -368,10 +397,30 @@ export function mergeStdioSecrets(
     updates: server.secretEnv,
     removals: server.removeSecretEnv,
     plainKeys,
-    label: "environment variable",
-    caseInsensitive: false,
+    kind: "environment variable",
   });
   return env !== undefined ? { env } : {};
+}
+
+function validateTimeouts(server: UpsertMcpServer): void {
+  if (
+    server.idleTimeout !== undefined &&
+    !isTimeoutInRange(server.idleTimeout, IDLE_TIMEOUT_RANGE)
+  ) {
+    throw invalid(
+      "args",
+      `Idle timeout must be a whole number from ${IDLE_TIMEOUT_RANGE.min} to ${IDLE_TIMEOUT_RANGE.max} minutes.`,
+    );
+  }
+  if (
+    server.requestTimeoutMs !== undefined &&
+    !isTimeoutInRange(server.requestTimeoutMs, REQUEST_TIMEOUT_RANGE)
+  ) {
+    throw invalid(
+      "args",
+      `Request timeout must be a whole number from ${REQUEST_TIMEOUT_RANGE.min} to ${REQUEST_TIMEOUT_RANGE.max} milliseconds.`,
+    );
+  }
 }
 
 function commonFieldsOf(
@@ -409,16 +458,6 @@ function buildPublicHttpServer(
   metadata: SecretMetadata,
   common: ReturnType<typeof commonFieldsOf>,
 ): PublicMcpServer {
-  if (
-    server.bearerToken !== undefined &&
-    server.bearerToken !== "" &&
-    server.bearerToken.trim() === ""
-  ) {
-    throw invalid(
-      "args",
-      "Enter a non-empty bearer token or leave the field blank to keep the existing token.",
-    );
-  }
   if (server.auth === "bearer" && !metadata.hasBearerToken) {
     throw invalid(
       "args",
@@ -433,12 +472,9 @@ function buildPublicHttpServer(
       "MCP servers with a stored bearer token or secret headers must use a fixed http:// or https:// host without environment-variable placeholders.",
     );
   }
-  const headers = sanitizeKeyValueMap(
-    server.headers,
-    "header",
-    new Set(metadata.secretHeaderNames.map((name) => name.toLowerCase())),
-    true,
-  );
+  const headers = sanitizeKeyValueMap(server.headers, "header", {
+    excludeKeys: new Set(metadata.secretHeaderNames.map((name) => name.toLowerCase())),
+  });
   return {
     kind: "http",
     url,
@@ -454,17 +490,16 @@ export function buildPublicServer(
   server: UpsertMcpServer,
   metadata: SecretMetadata,
 ): PublicMcpServer {
+  validateTimeouts(server);
   const common = commonFieldsOf(server);
   if (server.kind === "http") {
     return buildPublicHttpServer(server, metadata, common);
   }
   const command = validateCommand(server.command);
   const cwd = server.cwd?.trim();
-  const env = sanitizeKeyValueMap(
-    server.env,
-    "environment variable",
-    new Set(metadata.secretEnvNames),
-  );
+  const env = sanitizeKeyValueMap(server.env, "environment variable", {
+    excludeKeys: new Set(metadata.secretEnvNames),
+  });
   return {
     kind: "stdio",
     command,
@@ -514,9 +549,7 @@ function clonePublicServer(server: PublicMcpServer): PublicMcpServer {
 export function clonePublicServers(
   servers: Readonly<Record<string, PublicMcpServer>>,
 ): Record<string, PublicMcpServer> {
-  const result: Record<string, PublicMcpServer> = {};
-  for (const [name, server] of Object.entries(servers)) {
-    result[name] = clonePublicServer(server);
-  }
-  return result;
+  return Object.fromEntries(
+    Object.entries(servers).map(([name, server]) => [name, clonePublicServer(server)]),
+  );
 }

@@ -115,11 +115,29 @@ interface SignIn {
   authorizationUrl?: string;
 }
 
+function isAborted(ctx: Context): boolean {
+  return ctx.abortSignal?.aborted === true;
+}
+
+const REPORT_RETRY_DELAY_MS = 50;
+const MAX_REPORT_RETRIES = 3;
+
+function delayWithContext(ms: number, ctx: Context): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const sleep = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+    timer.unref();
+  });
+  return awaitWithContext(sleep, ctx).finally(() => {
+    clearTimeout(timer);
+  });
+}
+
 export class StatusWorker {
   env: DurableExecutionEnv | undefined;
   private adapter: DurableMcpAdapter | undefined;
   private reload: (() => Promise<void>) | undefined;
-  private send: (() => Promise<void>) | undefined;
+  private send: (() => Promise<boolean>) | undefined;
   private readonly connecting = new Map<string, Promise<void>>();
   private refreshing: Promise<void> | undefined;
   private readonly signingIn = new Map<string, SignIn>();
@@ -140,9 +158,19 @@ export class StatusWorker {
           ctx,
         );
         try {
-          while (ctx.abortSignal?.aborted !== true) {
+          while (!isAborted(ctx)) {
             await until(sink.state, (state) => state.kind === "live", ctx);
-            await this.reportWhileLinked(sink, ctx);
+            try {
+              await this.reportWhileLinked(sink, ctx);
+            } catch (error) {
+              if (isAborted(ctx)) {
+                throw error;
+              }
+              if (sink.state.value.kind === "live") {
+                reportError("MCP server status", error);
+                await delayWithContext(REPORT_RETRY_DELAY_MS, ctx);
+              }
+            }
           }
         } finally {
           sink.release();
@@ -171,8 +199,9 @@ export class StatusWorker {
         };
         const refresh = async (): Promise<void> => {
           await Promise.allSettled(this.connecting.values());
+          const initial = this.adapter;
           const previouslyConnected = new Set(
-            this.adapter
+            initial
               ?.status()
               .servers.filter(({ status }) => status === "connected")
               .map(({ name }) => name) ?? [],
@@ -188,18 +217,40 @@ export class StatusWorker {
           }
           const active = this.adapter;
           if (active === undefined) {
+            if (initial !== undefined) {
+              throw new Error(messages("offline"));
+            }
             return;
           }
-          const targets = active
+          const reconnectPreviouslyConnected = active === initial ? previouslyConnected : undefined;
+          const names = active
             .status()
             .servers.filter(
               ({ name, disabled, status }) =>
                 !disabled &&
                 (status === "failed" ||
-                  (previouslyConnected.has(name) &&
+                  (reconnectPreviouslyConnected?.has(name) === true &&
                     (status === "not-connected" || status === "cached"))),
             )
-            .map(({ name }) => active.refresh(name, BACKGROUND_CONTEXT));
+            .map(({ name }) => name);
+          const targets = names.map((name) => {
+            const existing = this.connecting.get(name);
+            if (existing) {
+              return existing;
+            }
+            const pending = active.refresh(name, BACKGROUND_CONTEXT).finally(() => {
+              if (this.connecting.get(name) === pending) {
+                this.connecting.delete(name);
+                this.publish();
+              }
+            });
+            this.connecting.set(name, pending);
+            this.failed.delete(name);
+            return pending;
+          });
+          if (names.length > 0) {
+            this.publish();
+          }
           await Promise.allSettled(targets);
           if (this.adapter !== active) {
             throw new Error(messages("offline"));
@@ -253,31 +304,12 @@ export class StatusWorker {
               const url = authorizationUrl(details);
               if (url === "") {
                 completionStarted = true;
-                const completion = this.finishSignIn(adapter, serverName, attempt);
-                await completion;
+                await this.finishSignIn(adapter, serverName, attempt, true);
                 return { authorizationUrl: url };
               }
-              const send = this.send;
-              if (!send) {
-                throw new Error(messages("offline"));
-              }
-              attempt.authorizationUrl = url;
-              const sending = send();
-              // Start waiting for the callback before publishing can yield, so cancellation always reaches completion cleanup.
-              completionStarted = true;
-              const completion = this.finishSignIn(adapter, serverName, attempt);
-              completion.catch((error: unknown) => reportError("MCP sign-in", error));
-              await sending;
-              if (
-                attempt.abort.signal.aborted ||
-                send !== this.send ||
-                (this.signingIn.get(serverName) === attempt &&
-                  !this.currentSignIn(adapter, serverName, attempt))
-              ) {
-                throw new Error(messages("signInFailed"));
-              }
-              // The action returns immediately. Completion belongs to the adapter, not to the tab or the RPC.
-              return { authorizationUrl: url };
+              return await this.publishSignInUrl(adapter, serverName, attempt, url, () => {
+                completionStarted = true;
+              });
             } catch (error) {
               if (this.signingIn.get(serverName) === attempt) {
                 attempt.abort.abort();
@@ -403,29 +435,78 @@ export class StatusWorker {
     const watch = await sink.missing.watch(ctx);
     let sending: Promise<void> | undefined;
     let dirty = false;
-    const again = (): boolean =>
-      dirty && sink.state.value.kind === "live" && ctx.abortSignal?.aborted !== true;
-    const send = async (): Promise<void> => {
+    let nextBatch: PromiseWithResolvers<boolean> | undefined;
+    const isLive = (): boolean =>
+      sink.state.value.kind === "live" && ctx.abortSignal?.aborted !== true;
+    const isDirty = (): boolean => dirty;
+    const again = (): boolean => isDirty() && isLive();
+    const waitForRetry = async (attempt: number): Promise<boolean> => {
+      try {
+        await delayWithContext(REPORT_RETRY_DELAY_MS * attempt, ctx);
+      } catch {
+        return false;
+      }
+      return isLive();
+    };
+    const handleFailure = async (
+      error: unknown,
+      batch: PromiseWithResolvers<boolean> | undefined,
+      failures: number,
+    ): Promise<number | undefined> => {
+      if (!isLive()) {
+        batch?.resolve(false);
+        return undefined;
+      }
+      if (batch) {
+        batch.reject(error);
+      } else {
+        reportError("MCP server status", error);
+      }
+      if (isDirty() || failures >= MAX_REPORT_RETRIES) {
+        return failures;
+      }
+      const nextFailures = failures + 1;
+      if (!(await waitForRetry(nextFailures))) {
+        return undefined;
+      }
+      dirty = true;
+      return nextFailures;
+    };
+    const run = async (): Promise<void> => {
+      let consecutiveFailures = 0;
       try {
         do {
+          const batch = nextBatch;
+          nextBatch = undefined;
           dirty = false;
-          await sink.report({ status: this.snapshot(), signInLinks: this.signInLinks() }, ctx);
+          try {
+            await sink.report({ status: this.snapshot(), signInLinks: this.signInLinks() }, ctx);
+            consecutiveFailures = 0;
+            batch?.resolve(true);
+          } catch (error) {
+            const nextFailures = await handleFailure(error, batch, consecutiveFailures);
+            if (nextFailures === undefined) {
+              break;
+            }
+            consecutiveFailures = nextFailures;
+          }
         } while (again());
-      } catch (error) {
-        if (sink.state.value.kind === "live" && ctx.abortSignal?.aborted !== true) {
-          throw error;
-        }
       } finally {
+        nextBatch?.resolve(false);
+        nextBatch = undefined;
+        dirty = false;
         sending = undefined;
       }
     };
-    this.send = () => {
+    this.send = (): Promise<boolean> => {
+      nextBatch ??= Promise.withResolvers<boolean>();
+      const pending = nextBatch.promise;
       if (sending) {
         dirty = true;
       } else {
-        sending = send();
+        sending = run();
       }
-      return sending;
+      return pending;
     };
     try {
       watch.start(async (change) => {
@@ -490,10 +571,42 @@ export class StatusWorker {
     return null;
   }
 
+  private async publishSignInUrl(
+    adapter: DurableMcpAdapter,
+    serverName: string,
+    attempt: SignIn,
+    url: string,
+    markCompletionStarted: () => void,
+  ): Promise<{ readonly authorizationUrl: string }> {
+    const send = this.send;
+    if (!send) {
+      throw new Error(messages("offline"));
+    }
+    attempt.authorizationUrl = url;
+    const sending = send();
+    // Start waiting for the callback before publishing can yield, so cancellation always reaches completion cleanup.
+    markCompletionStarted();
+    const completion = this.finishSignIn(adapter, serverName, attempt);
+    completion.catch((error: unknown) => reportError("MCP sign-in", error));
+    const delivered = await sending;
+    const invalidated =
+      !delivered ||
+      attempt.abort.signal.aborted ||
+      send !== this.send ||
+      (this.signingIn.get(serverName) === attempt &&
+        !this.currentSignIn(adapter, serverName, attempt));
+    if (invalidated) {
+      throw new Error(messages("signInFailed"));
+    }
+    // The action returns immediately. Completion belongs to the adapter, not to the tab or the RPC.
+    return { authorizationUrl: url };
+  }
+
   private async finishSignIn(
     adapter: DurableMcpAdapter,
     name: string,
     attempt: SignIn,
+    propagateError = false,
   ): Promise<void> {
     const context = withAbortSignal(attempt.abort.signal, BACKGROUND_CONTEXT);
     try {
@@ -520,6 +633,9 @@ export class StatusWorker {
     } catch (error) {
       if (!attempt.abort.signal.aborted && this.currentSignIn(adapter, name, attempt)) {
         this.failed.set(name, errorDiagnostic(error));
+      }
+      if (propagateError) {
+        throw error;
       }
     } finally {
       this.releaseSignIn(name, attempt);

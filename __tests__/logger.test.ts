@@ -177,11 +177,7 @@ describe("Logger", () => {
         expect(msg).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
       }
 
-      expect(notify).toHaveBeenNthCalledWith(
-        1,
-        "[MCP-UI:WARN] MCP: refused skill bad 2J",
-        "warning",
-      );
+      expect(notify).toHaveBeenNthCalledWith(1, "[MCP-UI:WARN] MCP: refused skill bad", "warning");
       expect(notify).toHaveBeenNthCalledWith(2, "Config issue: warn", "warning");
       expect(notify).toHaveBeenNthCalledWith(3, "Failure: tail", "error");
       expect(notify).toHaveBeenNthCalledWith(

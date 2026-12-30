@@ -85,20 +85,21 @@ export default defineFacet((host) => {
   serveAdapterSettings(host);
   host.serve(board, ({ session }, self) => {
     const last = self.writable<Static<typeof reported> | null>(null);
-    const live = self.derive([last, host.references(McpAdapterReport)], ([value, references]) =>
-      value !== null &&
+    const reports = host.references(McpAdapterReport);
+    const hasIncarnation = (references: typeof reports.value, incarnation: string): boolean =>
       references.some(
-        ({ params, incarnation }) =>
-          params.session === session && incarnation === value.incarnation,
-      )
-        ? value
-        : null,
+        ({ params, incarnation: active }) => params.session === session && active === incarnation,
+      );
+    const live = self.derive([last, reports], ([value, references]) =>
+      value !== null && hasIncarnation(references, value.incarnation) ? value : null,
     );
     return {
       status: self.derive([live], ([value]) => value?.status ?? null),
       signInLinks: self.derive([live], ([value]) => (value?.status ? value.signInLinks : {})),
       put: async (value) => {
-        last.set(value);
+        if (hasIncarnation(reports.value, value.incarnation)) {
+          last.set(value);
+        }
         return null;
       },
     };
@@ -171,15 +172,19 @@ export default defineFacet((host) => {
           registration.receiver.close();
         }
       }
+      const lifetimeAborted = (): boolean => lifetime.signal.aborted;
       return {
         beginReturn: async ({ expectedState }, context) => {
           context.abortSignal?.throwIfAborted();
+          if (lifetimeAborted()) {
+            return { available: false };
+          }
           const server = runtime.value.host;
           const receiver = server.usableRegistry(OAuthReturnReceiver)?.value;
           const addresses = server.usableRegistry(PublicAddresses)?.value;
           const origin = addresses
             ?.map((address) => (address.kind === "host" ? address.origin : address.base))
-            .find((base) => base.startsWith("https://") && new URL(base).pathname === "/");
+            .find((base) => base.startsWith("https://") && URL.parse(base)?.pathname === "/");
           if (receiver === undefined || origin === undefined) {
             return { available: false };
           }
@@ -192,6 +197,10 @@ export default defineFacet((host) => {
             receiver: handle,
             expiry: setTimeout(cancel, unclaimedMs, registrationId).unref(),
           });
+          if (lifetimeAborted()) {
+            cancel(registrationId);
+            return { available: false };
+          }
           if (context.abortSignal?.aborted === true) {
             cancel(registrationId);
             context.abortSignal.throwIfAborted();

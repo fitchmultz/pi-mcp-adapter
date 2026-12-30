@@ -13,19 +13,28 @@ import {
   ActionRow,
   componentOf,
   Components,
+  ConfirmSheet,
   ErrorLine,
   InputRow,
   PickRow,
   RowHeading,
   RowList,
   RowNote,
+  RowSheet,
+  SwitchRow,
   useHeld,
   ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
 import { JSDOM } from "jsdom";
 import { act, createElement, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { McpAdapterSettingsKind, SETTINGS_UI_READ } from "../../roam/settings-contract.ts";
+import {
+  McpAdapterSettingsKind,
+  type PublicMcpServer,
+  type RemoveServerInput,
+  SETTINGS_UI_READ,
+  type UpsertServerInput,
+} from "../../roam/settings-contract.ts";
 import { McpAdapterSettings, McpAdapterSettingsMake } from "../../roam/settings-ui.tsx";
 
 describe("Roam native MCP adapter settings UI", () => {
@@ -54,9 +63,18 @@ describe("Roam native MCP adapter settings UI", () => {
     const thing = ids.thing("thing-settings-ui", McpAdapterSettingsKind);
     const person = ids.person("person-settings-ui");
     const dropdownSave = Promise.withResolvers<{ readonly revision: number }>();
+    const idleOnlySave = Promise.withResolvers<{ readonly revision: number }>();
     const configureMock = vi.fn<() => Promise<{ readonly revision: number }>>(
       () => dropdownSave.promise,
     );
+    const upsertMock = vi.fn<(input: UpsertServerInput) => Promise<null>>(async () => null);
+    const removeMock = vi.fn<(input: RemoveServerInput) => Promise<null>>(async () => null);
+    const legacy: PublicMcpServer = {
+      kind: "http",
+      url: "https://legacy.test/mcp",
+      hasBearerToken: false,
+      secretHeaderNames: [],
+    };
     const errors: unknown[] = [];
     const host = createHost({
       address: Server(),
@@ -71,6 +89,7 @@ describe("Roam native MCP adapter settings UI", () => {
           readonly revision: number;
         }) => void)
       | undefined;
+    let updateServer: ((next: PublicMcpServer) => void) | undefined;
     const page = chordFacet((app, self) => {
       app.serve(Components, {
         compose: (table, ctx) =>
@@ -85,7 +104,24 @@ describe("Roam native MCP adapter settings UI", () => {
         componentOf(RowNote, ({ children, data }) => createElement("p", data, children)),
         componentOf(RowList, ({ children, data }) => createElement("ul", data, children)),
         componentOf(ErrorLine, ({ text }) => createElement("div", { role: "alert" }, text)),
-        componentOf(ValueRow, ({ label, data }) => createElement("li", data, label)),
+        componentOf(ValueRow, ({ label, data, onChoose }) =>
+          createElement("button", { ...data, onClick: onChoose, type: "button" }, label),
+        ),
+        componentOf(RowSheet, ({ children, onClose }) =>
+          createElement("div", null, children({ close: onClose, rename: () => undefined })),
+        ),
+        componentOf(ConfirmSheet, ({ act: label, onConfirm }) =>
+          createElement(
+            "button",
+            {
+              "data-confirm-remove": "",
+              onClick: () => onConfirm(context),
+              type: "button",
+            },
+            label,
+          ),
+        ),
+        componentOf(SwitchRow, ({ label }) => createElement("div", null, label)),
         componentOf(ActionRow, ({ label, data, onChoose, disabled }) =>
           createElement("button", { ...data, disabled, onClick: onChoose, type: "button" }, label),
         ),
@@ -120,6 +156,8 @@ describe("Roam native MCP adapter settings UI", () => {
           const idleTimeout = object.writable<number | null>(10);
           const requestTimeoutMs = object.writable<number | null>(30000);
           const revision = object.writable<number>(1);
+          const servers = object.writable<Record<string, PublicMcpServer>>({ legacy });
+          updateServer = (next) => servers.set({ legacy: next });
           pushServerState = (next) => {
             idleTimeout.set(next.idleTimeout);
             requestTimeoutMs.set(next.requestTimeoutMs);
@@ -139,12 +177,12 @@ describe("Roam native MCP adapter settings UI", () => {
             traceEnabled: () => constant(null),
             idleTimeout: () => object.derive([idleTimeout], ([value]) => value),
             requestTimeoutMs: () => object.derive([requestTimeoutMs], ([value]) => value),
-            servers: () => constant({}),
+            servers: () => object.derive([servers], ([value]) => value),
             secretsRevision: () => constant(""),
             revision: () => object.derive([revision], ([value]) => value),
             configure: () => configureMock(),
-            upsertServer: async () => null,
-            removeServer: async () => null,
+            upsertServer: upsertMock,
+            removeServer: removeMock,
           };
         },
         {
@@ -244,12 +282,12 @@ describe("Roam native MCP adapter settings UI", () => {
       expect(idleInput.value).toBe("15");
       expect(container.querySelector("[data-mcp-save-limits]")).not.toBeNull();
 
-      // Revert back to "10" while the dropdown save is STILL in flight:
+      // R09-10: Revert to the same numeric value with leading zeros while the dropdown save is in flight.
       // because limitsPending is false, returning to "10" clears both dirty UI and the dirty sequence marker.
       await act(async () => {
-        typeIntoInput(idleInput, "10");
+        typeIntoInput(idleInput, "010");
       });
-      expect(idleInput.value).toBe("10");
+      expect(idleInput.value).toBe("010");
       expect(container.querySelector("[data-mcp-save-limits]")).toBeNull();
 
       // Resolve the dropdown save AND push an external remote update idleTimeout: 25 (revision: 2).
@@ -268,7 +306,6 @@ describe("Roam native MCP adapter settings UI", () => {
 
       // Second scenario: save ONLY idleTimeout (`25 -> 15`) while editing the OTHER limit (`requestTimeoutMs: 30000 -> 45000 -> 30000`).
       // Because pending state is tracked per submitted field, reverting requestTimeoutMs clears its dirty marker cleanly!
-      const idleOnlySave = Promise.withResolvers<{ readonly revision: number }>();
       configureMock.mockImplementationOnce(() => idleOnlySave.promise);
 
       const requestInput = container.querySelector<HTMLInputElement>(
@@ -322,6 +359,34 @@ describe("Roam native MCP adapter settings UI", () => {
       });
       expect(requestInput.value).toBe("60000");
 
+      // R09-16: A legacy server has no revision, but a sheet opened against it must
+      // send its original revision for both edits and removal after a replacement appears.
+      const click = async (selector: string): Promise<void> => {
+        const target = container.querySelector<HTMLButtonElement>(selector);
+        assert(target !== null);
+        await act(async () => target.click());
+      };
+      const row = '[data-mcp-configured-server="legacy"]';
+      await click(row);
+      await click("[data-mcp-save-server]");
+      expect(upsertMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          previousName: "legacy",
+          expectedServerRevision: 0,
+        }),
+        expect.anything(),
+      );
+      await click(row);
+      await act(async () =>
+        updateServer?.({ ...legacy, url: "https://replacement.test/mcp", revision: 9 }),
+      );
+      await click('[data-mcp-remove-server="legacy"]');
+      await click("[data-confirm-remove]");
+      expect(removeMock).toHaveBeenCalledWith(
+        { name: "legacy", expectedServerRevision: 0 },
+        expect.anything(),
+      );
+
       // Non-consumed Roam toggles must NOT be exposed in the Roam Global Settings UI.
       expect(container.querySelector('[data-mcp-setting="freezeDirectTools"]')).toBeNull();
       expect(container.querySelector('[data-mcp-setting="autoAuth"]')).toBeNull();
@@ -330,6 +395,8 @@ describe("Roam native MCP adapter settings UI", () => {
     } finally {
       await act(async () => {
         root.unmount();
+        dropdownSave.resolve({ revision: 2 });
+        idleOnlySave.resolve({ revision: 4 });
       });
       await host.close(context);
       await setImmediate();
@@ -469,6 +536,14 @@ describe("Roam native MCP adapter settings UI", () => {
       await act(async () => {
         typeIntoInput(idleInput, "15");
       });
+      expect(states.at(-1)?.kind).toBe("ready");
+      const requestInput = container.querySelector<HTMLInputElement>(
+        'input[data-mcp-setting="requestTimeoutMs"]',
+      );
+      assert(requestInput !== null);
+      await act(async () => typeIntoInput(requestInput, "2147483648"));
+      expect(states.at(-1)?.kind).toBe("missing");
+      await act(async () => typeIntoInput(requestInput, "2147483647"));
       expect(states.at(-1)?.kind).toBe("ready");
       expect(renderCount).toBeLessThan(20);
       expect(errors).toEqual([]);
