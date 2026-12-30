@@ -5,12 +5,12 @@ export type UiToolVisibility = "model" | "app";
 export function extractUiToolVisibility(
   meta: Record<string, unknown> | undefined,
 ): UiToolVisibility[] | undefined {
-  if (!meta) {
+  if (!meta || !Object.hasOwn(meta, "ui") || meta.ui === undefined) {
     return undefined;
   }
   const ui = meta.ui;
   if (!isUiJsonObject(ui)) {
-    return undefined;
+    return [];
   }
   const visibility: unknown = ui.visibility;
   if (visibility === undefined) {

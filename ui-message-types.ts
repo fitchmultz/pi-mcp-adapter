@@ -231,6 +231,5 @@ function textFromUiBlock(block: unknown): string {
 }
 
 function textFromUiValue(value: unknown): string {
-  const text = String(value);
-  return value === null || value === undefined ? "" : text;
+  return typeof value === "string" ? value : "";
 }

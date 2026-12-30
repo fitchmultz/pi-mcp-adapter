@@ -16,6 +16,8 @@ import {
 import { isUiJsonObject } from "./ui-json.ts";
 import { sendJson } from "./ui-http.ts";
 import { isSafeOpenLinkUrl } from "./ui-link-url.ts";
+import { sliceWholeCodePoints } from "./mcp-output-values.ts";
+import { sanitizeTerminalText } from "./utils.ts";
 import type { logger } from "./logger.ts";
 
 const MAX_CONTEXT_UPDATES = 20;
@@ -116,9 +118,12 @@ export class UiProxyRoutes {
       sendJson(res, 200, { ok: true, result: { approved: true } });
       return;
     }
-    const approved = Boolean(isUiJsonObject(params) ? params.approved : undefined);
-    this.options.consentManager.registerDecision(this.options.serverName, approved);
-    sendJson(res, 200, { ok: true, result: { approved } });
+    if (!isUiJsonObject(params) || typeof params.approved !== "boolean") {
+      sendJson(res, 400, { ok: false, error: "Invalid consent params" });
+      return;
+    }
+    this.options.consentManager.registerDecision(this.options.serverName, params.approved);
+    sendJson(res, 200, { ok: true, result: { approved: params.approved } });
   }
 
   private async message(params: unknown, res: ServerResponse): Promise<void> {
@@ -130,7 +135,7 @@ export class UiProxyRoutes {
     await this.options.onMessage?.(params);
     if (warning !== undefined && warning !== "") {
       this.log.warn(warning);
-      this.options.state?.ui?.notify(warning, "warning");
+      this.options.state?.ui?.notify(sanitizeTerminalText(warning), "warning");
     }
     sendJson(res, 200, {
       ok: true,
@@ -203,7 +208,7 @@ export class UiProxyRoutes {
       sendJson(res, 400, { ok: false, error: "Invalid UI error params" });
       return;
     }
-    const message = params.message.trim().slice(0, MAX_HOST_ERROR_CHARS);
+    const message = sliceWholeCodePoints(params.message.trim(), MAX_HOST_ERROR_CHARS);
     if (message === "") {
       sendJson(res, 400, { ok: false, error: "Invalid UI error params" });
       return;
@@ -212,11 +217,13 @@ export class UiProxyRoutes {
     const warning = this.history.append("notifications", `UI host error: ${message}`);
     if (warning !== undefined && warning !== "") {
       this.log.warn(warning);
-      this.options.state?.ui?.notify(warning, "warning");
+      this.options.state?.ui?.notify(sanitizeTerminalText(warning), "warning");
     }
     this.log.warn("UI host error reported", { message });
     this.options.state?.ui?.notify(
-      `MCP UI error for ${this.options.toolName} (${this.options.serverName}): ${message}`,
+      sanitizeTerminalText(
+        `MCP UI error for ${this.options.toolName} (${this.options.serverName}): ${message}`,
+      ),
       "warning",
     );
     this.options.onError?.(message);

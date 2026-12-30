@@ -7,6 +7,7 @@ import {
   isUiIntentMessage,
   type UiMessageParams,
 } from "./ui-message-types.ts";
+import { sanitizeTerminalText } from "./utils.ts";
 
 type UiModelContextMessage = NonNullable<BeforeAgentStartEventResult["message"]> & {
   content: string;
@@ -81,7 +82,10 @@ export class UiSessionEvents {
       params.message !== undefined &&
       params.message !== ""
     ) {
-      this.state.ui?.notify(`[${this.request.serverName}] ${params.message}`, "info");
+      this.state.ui?.notify(
+        sanitizeTerminalText(`[${this.request.serverName}] ${params.message}`),
+        "info",
+      );
     }
   }
 

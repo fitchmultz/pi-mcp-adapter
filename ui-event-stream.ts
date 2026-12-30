@@ -195,11 +195,21 @@ export class UiEventStream {
     this.flushClient(client);
   }
 
+  private parseLastEventId(lastEventId: string | undefined): number | undefined {
+    if (lastEventId === undefined || !/^\d+$/.test(lastEventId)) {
+      return undefined;
+    }
+    const parsed = Number(lastEventId);
+    if (!Number.isSafeInteger(parsed) || parsed >= this.nextId) {
+      return undefined;
+    }
+    return parsed;
+  }
+
   private replayPlan(lastEventId: string | undefined): ReplayPlan {
-    const parsedLastId =
-      lastEventId !== undefined && lastEventId !== "" ? Number(lastEventId) : Number.NaN;
+    const parsedLastId = this.parseLastEventId(lastEventId);
     const input = this.toolInput?.event;
-    if (Number.isFinite(parsedLastId)) {
+    if (parsedLastId !== undefined) {
       if (!this.isContiguousAfter(parsedLastId)) {
         return this.recoveryPlan(parsedLastId, input);
       }
@@ -279,7 +289,8 @@ export class UiEventStream {
   }
 
   private recoveryPlan(parsedLastId: number, input: UiEvent | undefined): ReplayPlan {
-    const snapshotIndex = this.latestSnapshotIndex();
+    const minimumId = this.replayBoundaryId === undefined ? 0 : this.replayBoundaryId + 1;
+    const snapshotIndex = this.latestSnapshotIndex(minimumId);
     if (snapshotIndex >= 0) {
       const entry = this.eventLog[snapshotIndex];
       const entries = this.eventLog.slice(snapshotIndex);
@@ -287,7 +298,7 @@ export class UiEventStream {
         return this.chainPlan(entries, input, parsedLastId);
       }
     }
-    return this.awaitCheckpointPlan(input, parsedLastId);
+    return this.awaitCheckpointPlan(input, parsedLastId, minimumId);
   }
 
   private chainPlan(

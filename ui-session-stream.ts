@@ -74,6 +74,7 @@ export class UiSessionStream {
   private readonly handle: UiServerHandle;
   private readonly reused: boolean;
   private active = true;
+  private superseded = false;
   private sequence = 0;
 
   constructor(
@@ -112,6 +113,15 @@ export class UiSessionStream {
     }
   }
 
+  supersede(): void {
+    this.superseded = true;
+    this.deactivate();
+  }
+
+  isSuperseded(): boolean {
+    return this.superseded;
+  }
+
   isActive(): boolean {
     return this.active && this.state.uiServer === this.handle;
   }
@@ -140,7 +150,7 @@ export class UiSessionStream {
       sendToolCancelled: (reason) => this.cancel(reason),
       close: (reason) => {
         this.deactivate();
-        if (!this.reused) {
+        if (!this.reused && !this.superseded) {
           this.handle.close(reason);
         }
       },

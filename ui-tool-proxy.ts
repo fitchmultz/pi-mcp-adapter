@@ -56,26 +56,9 @@ export class UiToolProxy {
   }
 
   async call(params: unknown, res: ServerResponse, isOpen: () => boolean): Promise<void> {
-    const options = this.options;
-    const consentPolicy = resolveUiToolConsent(this.config, options.serverName);
-    if (consentPolicy === "never") {
-      sendJson(res, 403, {
-        ok: false,
-        error: uiToolConsentDeniedMessage(options.serverName),
-        code: "consent_denied",
-      });
+    if (!this.verifyConsent(res)) {
       return;
     }
-    if (options.consentManager.requiresDecision(options.serverName, consentPolicy)) {
-      const response = {
-        ok: false,
-        error: uiToolConsentRequiredMessage(options.serverName),
-        code: "consent_required",
-      };
-      sendJson(res, 403, response);
-      return;
-    }
-    options.consentManager.ensureApproved(options.serverName, consentPolicy);
     const args = parseToolCall(params);
     if (!args) {
       sendJson(res, 400, { ok: false, error: "Invalid tools/call params" });
@@ -90,7 +73,7 @@ export class UiToolProxy {
       sendJson(res, 403, { ok: false, error: `MCP tool "${args.name}" is not callable by apps` });
       return;
     }
-    const { manager, serverName } = options;
+    const { manager, serverName } = this.options;
     let activeConnection: ServerConnection | undefined = connection;
     const releaseActive = (): void => {
       if (activeConnection !== undefined) {
@@ -114,27 +97,67 @@ export class UiToolProxy {
         this.sendApprovalFailure(res, args.name, approval.reason);
         return;
       }
+      if (!this.verifyConsent(res) || !this.verifyConnectionActive(connection, res)) {
+        return;
+      }
+      if (!this.toolMeta(connection, args.name)) {
+        sendJson(res, 403, { ok: false, error: `MCP tool "${args.name}" is not callable by apps` });
+        return;
+      }
       await this.execute(connection, args, res, releaseActive);
     } finally {
       releaseActive();
     }
   }
 
+  private verifyConsent(res: ServerResponse): boolean {
+    const options = this.options;
+    const consentPolicy = resolveUiToolConsent(this.config, options.serverName);
+    if (consentPolicy === "never") {
+      sendJson(res, 403, {
+        ok: false,
+        error: uiToolConsentDeniedMessage(options.serverName),
+        code: "consent_denied",
+      });
+      return false;
+    }
+    if (options.consentManager.requiresDecision(options.serverName, consentPolicy)) {
+      const response = {
+        ok: false,
+        error: uiToolConsentRequiredMessage(options.serverName),
+        code: "consent_required",
+      };
+      sendJson(res, 403, response);
+      return false;
+    }
+    options.consentManager.ensureApproved(options.serverName, consentPolicy);
+    return true;
+  }
+
+  private verifyConnectionActive(connection: ServerConnection, res: ServerResponse): boolean {
+    const serverName = this.options.serverName;
+    if (connection.status !== "connected") {
+      sendJson(res, 503, { ok: false, error: `Server "${serverName}" is not connected` });
+      return false;
+    }
+    if (
+      isServerDisabled(this.config?.mcpServers[serverName]) ||
+      isServerDisabled(connection.definition)
+    ) {
+      sendJson(res, 503, { ok: false, error: `Server "${serverName}" is disabled` });
+      return false;
+    }
+    return true;
+  }
+
   private connection(res: ServerResponse): ServerConnection | undefined {
     const options = this.options;
     const connection = options.manager.getConnection(options.serverName);
-    if (!connection || connection.status !== "connected") {
+    if (!connection) {
       sendJson(res, 503, { ok: false, error: `Server "${options.serverName}" is not connected` });
       return undefined;
     }
-    if (
-      isServerDisabled(this.config?.mcpServers[options.serverName]) ||
-      isServerDisabled(connection.definition)
-    ) {
-      sendJson(res, 503, { ok: false, error: `Server "${options.serverName}" is disabled` });
-      return undefined;
-    }
-    return connection;
+    return this.verifyConnectionActive(connection, res) ? connection : undefined;
   }
 
   private toolMeta(connection: ServerConnection, name: string): ToolMetadata | undefined {
@@ -260,5 +283,11 @@ function parseToolCall(params: unknown): UiToolCall | undefined {
   if (!isUiJsonObject(params) || typeof params.name !== "string" || params.name.trim() === "") {
     return undefined;
   }
-  return { name: params.name, arguments: isUiJsonObject(params.arguments) ? params.arguments : {} };
+  if (params.arguments === undefined) {
+    return { name: params.name, arguments: {} };
+  }
+  if (!isUiJsonObject(params.arguments)) {
+    return undefined;
+  }
+  return { name: params.name, arguments: params.arguments };
 }

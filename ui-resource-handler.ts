@@ -124,7 +124,7 @@ export class UiResourceHandler {
         `Invalid UI resource "${uri}": unsupported MIME type "${mimeType}" (expected text/html or ${RESOURCE_MIME_TYPE})`,
       );
     }
-    const html = toHtml(content);
+    const html = toHtml(content, uri);
     if (html.trim() === "") {
       log.warn("Resource content is empty");
       throw new Error(`Invalid UI resource "${uri}": content is empty`);
@@ -176,9 +176,26 @@ function isHtmlMimeType(mimeType: string): boolean {
   return normalized.startsWith("text/html") || normalized === RESOURCE_MIME_TYPE.toLowerCase();
 }
 
-function toHtml(content: ResourceContent): string {
+const CANONICAL_BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+function toHtml(content: ResourceContent, uri: string): string {
   if ("text" in content) {
     return content.text;
   }
-  return Buffer.from(content.blob, "base64").toString("utf-8");
+  const normalized = content.blob.replace(/[\t\n\f\r ]+/g, "");
+  if (normalized === "") {
+    return "";
+  }
+  if (!CANONICAL_BASE64_PATTERN.test(normalized)) {
+    throw new Error(`Invalid UI resource "${uri}": invalid base64 content`);
+  }
+  const bytes = Buffer.from(normalized, "base64");
+  if (bytes.toString("base64") !== normalized) {
+    throw new Error(`Invalid UI resource "${uri}": invalid base64 content`);
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (error) {
+    throw new Error(`Invalid UI resource "${uri}": invalid UTF-8 content`, { cause: error });
+  }
 }

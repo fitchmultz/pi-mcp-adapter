@@ -39,17 +39,34 @@ const MAX_COMPLETED_SESSIONS = 10;
 interface UiViewerBinding {
   launchError: string | undefined;
   pending: Promise<UiViewerOpenResult> | undefined;
+  abort: AbortController;
 }
 
 const viewerBindings = new WeakMap<UiServerHandle, UiViewerBinding>();
+const activeStreams = new WeakMap<UiServerHandle, UiSessionStream>();
 
 function viewerBinding(handle: UiServerHandle): UiViewerBinding {
   let binding = viewerBindings.get(handle);
   if (binding === undefined) {
-    binding = { launchError: undefined, pending: undefined };
+    binding = { launchError: undefined, pending: undefined, abort: new AbortController() };
     viewerBindings.set(handle, binding);
   }
   return binding;
+}
+
+function abortViewerBinding(handle: UiServerHandle, reason: string): void {
+  const binding = viewerBindings.get(handle);
+  if (binding !== undefined && !binding.abort.signal.aborted) {
+    binding.abort.abort(new Error(reason));
+  }
+}
+
+function activateStream(handle: UiServerHandle, stream: UiSessionStream): void {
+  const previous = activeStreams.get(handle);
+  if (previous !== undefined && previous !== stream) {
+    previous.supersede();
+  }
+  activeStreams.set(handle, stream);
 }
 
 function viewerErrorFor(handle: UiServerHandle): string | undefined {
@@ -198,6 +215,7 @@ class UiSession {
       ...identity,
       reused: true,
     });
+    activateStream(existing, stream);
     existing.beginReplayBoundary?.({
       toolArgs: request.streamMode === "stream-first" ? {} : request.toolArgs,
       streamHostContext: uiStreamHostContext(request.streamMode, identity.streamId),
@@ -217,6 +235,9 @@ class UiSession {
       return stream.runtime(viewer, () => viewerErrorFor(existing));
     } catch (error) {
       stream.deactivate();
+      if (activeStreams.get(existing) === stream) {
+        activeStreams.delete(existing);
+      }
       throw error;
     }
   }
@@ -260,10 +281,7 @@ class UiSession {
     closeUiWindow(handle);
     const attachmentsBeforeLaunch = handle.getViewerAttachmentCount?.();
     try {
-      const result = await this.launchViewer(handle);
-      if (result.launchError === undefined && attachmentsBeforeLaunch !== undefined) {
-        handle.resetViewerConnectionState?.(attachmentsBeforeLaunch);
-      }
+      const result = await this.launchViewer(handle, attachmentsBeforeLaunch);
       return result.viewer;
     } catch (error) {
       if (!this.signal.aborted) {
@@ -273,24 +291,38 @@ class UiSession {
     }
   }
 
-  private launchViewer(handle: UiServerHandle): Promise<UiViewerOpenResult> {
+  private launchViewer(
+    handle: UiServerHandle,
+    attachmentsBeforeLaunch?: number,
+  ): Promise<UiViewerOpenResult> {
     const binding = viewerBinding(handle);
     if (binding.pending !== undefined) {
       return abortable(binding.pending, this.signal);
     }
+    const handleSignal =
+      combineAbortSignals(this.state.owner.signal, binding.abort.signal) ?? binding.abort.signal;
     const launch = abortable(
       openUiViewer({
         state: this.state,
         request: this.request,
         handle,
-        signal: this.signal,
-        isActive: () => this.state.uiServer === handle,
+        signal: handleSignal,
+        isActive: () => {
+          if (this.state.uiServer !== handle) {
+            abortViewerBinding(handle, "MCP UI session was replaced");
+            return false;
+          }
+          return true;
+        },
       }),
-      this.signal,
+      handleSignal,
     )
       .then((result) => {
         binding.launchError = result.launchError;
         handle.viewer = result.viewer;
+        if (result.launchError === undefined && attachmentsBeforeLaunch !== undefined) {
+          handle.resetViewerConnectionState?.(attachmentsBeforeLaunch);
+        }
         return result;
       })
       .finally(() => {
@@ -298,8 +330,9 @@ class UiSession {
           binding.pending = undefined;
         }
       });
+    launch.catch(() => undefined);
     binding.pending = launch;
-    return launch;
+    return abortable(launch, this.signal);
   }
 
   private async open(): Promise<UiSessionRuntime | null> {
@@ -343,6 +376,7 @@ class UiSession {
     this.state.pendingUiModelContext = undefined;
     const stream = new UiSessionStream(state, request, handle, { ...identity, reused: false });
     this.stream = stream;
+    activateStream(handle, stream);
     stream.register();
     this.state.uiServer = handle;
     try {
@@ -354,12 +388,16 @@ class UiSession {
       state.owner.throwIfInactive();
       return stream.runtime(viewer.viewer, () => viewerErrorFor(handle));
     } catch (error) {
-      try {
-        handle.close("viewer_failed");
-      } finally {
-        if (state.uiServer === handle) {
-          state.uiServer = null;
-          closeUiWindow(handle);
+      stream.deactivate();
+      if (!stream.isSuperseded()) {
+        try {
+          handle.close("viewer_failed");
+        } finally {
+          abortViewerBinding(handle, "UI viewer launch failed");
+          if (state.uiServer === handle) {
+            state.uiServer = null;
+            closeUiWindow(handle);
+          }
         }
       }
       throw error;
@@ -369,6 +407,7 @@ class UiSession {
   private replaceExisting(): void {
     const existing = this.state.uiServer;
     if (existing) {
+      abortViewerBinding(existing, "MCP UI session was replaced");
       existing.close("replaced");
       this.state.uiServer = null;
       closeUiWindow(existing);
@@ -392,6 +431,11 @@ class UiSession {
   private complete(reason: string): void {
     this.stream?.deactivate();
     const handle = this.handle;
+    if (handle) {
+      activeStreams.get(handle)?.deactivate();
+      activeStreams.delete(handle);
+      abortViewerBinding(handle, "UI session is closed");
+    }
     if (!handle || this.state.uiServer !== handle) {
       return;
     }
