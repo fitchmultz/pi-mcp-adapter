@@ -18,6 +18,33 @@ function errorMessage(error) {
   return;
 }
 
+/**
+ * @param {unknown} value
+ * @returns {value is Pick<typeof import("@napi-rs/keyring"), "Entry">}
+ */
+function isKeyringEntryModule(value) {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("Entry" in value) ||
+    typeof value.Entry !== "function"
+  ) {
+    return false;
+  }
+  /** @type {unknown} */
+  const prototype = value.Entry.prototype;
+  return (
+    typeof prototype === "object" &&
+    prototype !== null &&
+    "getPassword" in prototype &&
+    typeof prototype.getPassword === "function" &&
+    "setPassword" in prototype &&
+    typeof prototype.setPassword === "function" &&
+    "deleteCredential" in prototype &&
+    typeof prototype.deleteCredential === "function"
+  );
+}
+
 function loadKeyringEntryClass() {
   try {
     return require("@napi-rs/keyring").Entry;
@@ -27,10 +54,14 @@ function loadKeyringEntryClass() {
     for (const suffix of suffixes) {
       try {
         const packageJsonPath = requireFromHere.resolve(`@napi-rs/keyring-${suffix}/package.json`);
-        return /** @type {Pick<typeof import("@napi-rs/keyring"), "Entry">} */ (
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-018: the resolved native binary exports the published Entry declaration.
-          requireFromHere(path.join(path.dirname(packageJsonPath), `keyring.${suffix}.node`))
-        ).Entry;
+        /** @type {unknown} */
+        const binding = requireFromHere(
+          path.join(path.dirname(packageJsonPath), `keyring.${suffix}.node`),
+        );
+        if (isKeyringEntryModule(binding)) {
+          return binding.Entry;
+        }
+        lastError = new Error(`@napi-rs/keyring-${suffix} does not export the native Entry class`);
       } catch (error) {
         lastError = error;
       }

@@ -26,7 +26,7 @@ function resultRef(value: unknown): string {
 async function deliveryText(
   result: Awaited<ReturnType<typeof executeUiMessages>>,
 ): Promise<string> {
-  const ref = result.details.resultRef;
+  const ref = result.details["resultRef"];
   return typeof ref === "string" ? await readFile(ref, "utf8") : firstText(result);
 }
 
@@ -70,10 +70,10 @@ describe("executeUiMessages", () => {
           executeUiMessages(state),
           executeUiMessages(state),
         ]);
-        expect([delivered.details.sessions, empty.details.sessions]).toEqual([1, 0]);
-        expect(delivered.details.cleared).toBe(true);
+        expect([delivered.details["sessions"], empty.details["sessions"]]).toEqual([1, 0]);
+        expect(delivered.details["cleared"]).toBe(true);
         expect(firstText(empty)).toBe("No UI session messages available.");
-        const ref = delivered.details.resultRef;
+        const ref = delivered.details["resultRef"];
         expect(typeof ref === "string").toBe(mode === "paged");
         const text = await deliveryText(delivered);
         expect(text).toContain("deliver once");
@@ -112,7 +112,7 @@ describe("executeUiMessages", () => {
         state.completedUiSessions.push(completedSession(createState(["arrived during I/O"])));
         const next = executeUiMessages(state);
         const [delivered, arrived] = await Promise.all([first, next]);
-        expect([delivered.details.sessions, arrived.details.sessions]).toEqual([1, 1]);
+        expect([delivered.details["sessions"], arrived.details["sessions"]]).toEqual([1, 1]);
         expect(await deliveryText(delivered)).toContain("first session");
         expect(await deliveryText(delivered)).not.toContain("arrived during I/O");
         expect(await deliveryText(arrived)).toContain("arrived during I/O");
@@ -163,10 +163,11 @@ describe("executeUiMessages", () => {
       expect(state.completedUiSessions).toHaveLength(1);
       await writeFile(historyRef, original);
       const recovered = await executeUiMessages(state);
-      expect(recovered.details.cleared).toBe(true);
+      expect(recovered.details["cleared"]).toBe(true);
       const delivered =
-        typeof recovered.details.resultRef === "string" && recovered.details.resultRef.length > 0
-          ? await readFile(resultRef(recovered.details.resultRef), "utf8")
+        typeof recovered.details["resultRef"] === "string" &&
+        recovered.details["resultRef"].length > 0
+          ? await readFile(resultRef(recovered.details["resultRef"]), "utf8")
           : recovered.content
               .filter((block) => block.type === "text")
               .map((block) => block.text)
@@ -230,16 +231,16 @@ describe("executeUiMessages", () => {
       expect(state.completedUiSessions).toHaveLength(1);
       state.outputDirectory = root;
       const delivered = await executeUiMessages(state);
-      expect(delivered.details.cleared).toBe(true);
+      expect(delivered.details["cleared"]).toBe(true);
       expect(state.completedUiSessions).toEqual([]);
-      const ref = resultRef(delivered.details.resultRef);
+      const ref = resultRef(delivered.details["resultRef"]);
       const full = await readFile(ref, "utf8");
       expect(full.match(/\n- event-/g)).toHaveLength(eventCount);
       expect(full).toContain(`event-${eventCount - 1} `);
       const page = await readMcpResult({ ref, limit: 500 }, { outputDirectory: root });
       expect(page.details).toMatchObject({ nextOffset: 500 });
       expect(page.content[0]).toEqual({ type: "text", text: full.slice(0, 500) });
-      expect(delivered.details.historyRefs).toEqual([history.messages.historyRef]);
+      expect(delivered.details["historyRefs"]).toEqual([history.messages.historyRef]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -256,7 +257,7 @@ describe("executeUiMessages", () => {
       const state = createState([]);
       completedSession(state).messages = history.messages;
       const recovered = await executeUiMessages(state);
-      expect(recovered.details.prompts).toEqual(["recover me"]);
+      expect(recovered.details["prompts"]).toEqual(["recover me"]);
       expect(firstText(recovered)).toContain("History persistence warning");
       expect(state.completedUiSessions).toEqual([]);
     } finally {

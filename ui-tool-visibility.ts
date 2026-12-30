@@ -8,11 +8,11 @@ export function extractUiToolVisibility(
   if (!meta) {
     return undefined;
   }
-  const ui = meta.ui;
+  const ui = meta["ui"];
   if (!isUiJsonObject(ui)) {
     return undefined;
   }
-  const visibility: unknown = ui.visibility;
+  const visibility: unknown = ui["visibility"];
   if (visibility === undefined) {
     return undefined;
   }

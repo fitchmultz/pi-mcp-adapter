@@ -106,7 +106,7 @@ describe.runIf(process.platform !== "win32")("npm launch boundary", () => {
       });
       const env = {
         ...process.env,
-        PATH: [pathBin, process.env.PATH].join(delimiter),
+        PATH: [pathBin, process.env["PATH"]].join(delimiter),
         npm_config_cache: join(cwd, "cache"),
         npm_config_offline: "true",
       };
@@ -212,7 +212,7 @@ describe.runIf(process.platform !== "win32")("npm launch boundary", () => {
     const args = ["-y", `${pkg}@2.0.0`];
     const find = (cwd: string, env?: NodeJS.ProcessEnv) =>
       resolveNpxBinary("npx", args, undefined, { cwd, env });
-    const env = { PATH: process.env.PATH, HOME: root };
+    const env = { PATH: process.env["PATH"], HOME: root };
     await expect(find(cwdA, env)).resolves.toMatchObject({ binPath: a });
     await expect(find(cwdB, env)).resolves.toMatchObject({ binPath: b });
     writeFileSync(join(cwdA, ".npmrc"), `cache=${cacheB}\n`);
@@ -302,8 +302,8 @@ describe.runIf(process.platform !== "win32")("npm launch boundary", () => {
       const { root, program, ready, stopped } = npmTree();
       const env =
         phase === "npm config"
-          ? { PATH: process.env.PATH }
-          : { PATH: process.env.PATH, npm_config_cache: join(root, "empty") };
+          ? { PATH: process.env["PATH"] }
+          : { PATH: process.env["PATH"], npm_config_cache: join(root, "empty") };
       const controller = new AbortController();
       const settled = resolveNpxBinary(
         program,

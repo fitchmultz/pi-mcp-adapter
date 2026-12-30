@@ -270,6 +270,6 @@ describe("review regressions: scoped original-name description", () => {
         inputSchema: { properties: { [name]: { type: "string" } } },
       });
     }
-    expect(executeDescribe(state, "a_b").details.error).toBe("ambiguous_tool");
+    expect(executeDescribe(state, "a_b").details["error"]).toBe("ambiguous_tool");
   });
 });

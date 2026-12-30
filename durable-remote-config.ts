@@ -385,7 +385,7 @@ export function parseConfigTextStrict(
   if (!isConfigObject(parsed)) {
     throw new Error(`Invalid MCP config in "${filePath}": MCP config root must be a JSON object`);
   }
-  const rawServers = parsed.mcpServers;
+  const rawServers = parsed["mcpServers"];
   let normalizedObj: Record<string, unknown> = parsed;
   if (isConfigObject(rawServers)) {
     const mcpServers: Record<string, unknown> = {};
@@ -447,14 +447,14 @@ export async function resolveRemotePath(
   throwIfAborted(context.abortSignal);
   if (Array.isArray(pathOrParts)) {
     const path = posix.join(...pathOrParts);
-    const joinFn = rec?.joinPath;
+    const joinFn = rec?.["joinPath"];
     if (!isEnvJoinFn(joinFn)) {
       return path;
     }
     const result = await joinFn.call(env, pathOrParts, context);
     return unwrapEnvResult(result, "resolve", path, context) ?? path;
   }
-  const absFn = rec?.absolutePath;
+  const absFn = rec?.["absolutePath"];
   if (!isEnvStringFn(absFn)) {
     return pathOrParts;
   }
@@ -578,11 +578,11 @@ async function resolveRemoteProjectCwds(
 
 function formatEnvFailure(error: unknown): string {
   const err = asObjectRecord(error);
-  if (typeof err?.message === "string" && err.message !== "") {
-    return err.message;
+  if (typeof err?.["message"] === "string" && err["message"] !== "") {
+    return err["message"];
   }
-  if (typeof err?.code === "string" && err.code !== "") {
-    return err.code;
+  if (typeof err?.["code"] === "string" && err["code"] !== "") {
+    return err["code"];
   }
   if (typeof error === "string" && error !== "") {
     return error;
@@ -598,13 +598,13 @@ function unwrapEnvResult(
 ): string | undefined {
   throwIfAborted(context.abortSignal);
   const result = asObjectRecord(raw);
-  if (result?.ok === true && typeof result.value === "string") {
-    return result.value;
+  if (result?.["ok"] === true && typeof result["value"] === "string") {
+    return result["value"];
   }
-  if (result?.ok !== false) {
+  if (result?.["ok"] !== false) {
     return undefined;
   }
-  const code = asObjectRecord(result.error)?.code;
+  const code = asObjectRecord(result["error"])?.["code"];
   if (code === "aborted") {
     throw new DOMException("Aborted", "AbortError");
   }
@@ -612,7 +612,7 @@ function unwrapEnvResult(
     return undefined;
   }
   throw new Error(
-    `Failed to ${operation} remote MCP config "${path}": ${formatEnvFailure(result.error)}`,
+    `Failed to ${operation} remote MCP config "${path}": ${formatEnvFailure(result["error"])}`,
   );
 }
 
@@ -629,7 +629,7 @@ export async function readEnvFile(
     throwIfAborted(signal);
     return text;
   }
-  const readFn = asObjectRecord(env)?.readTextFile;
+  const readFn = asObjectRecord(env)?.["readTextFile"];
   if (!isEnvStringFn(readFn)) {
     return undefined;
   }
@@ -648,11 +648,11 @@ async function probeEnvResult(
 }
 
 function envFailureCode(result: Record<string, unknown>): unknown {
-  return asObjectRecord(result.error)?.code;
+  return asObjectRecord(result["error"])?.["code"];
 }
 
 function throwIfEnvAborted(result: Record<string, unknown>): void {
-  if (result.ok === false && envFailureCode(result) === "aborted") {
+  if (result["ok"] === false && envFailureCode(result) === "aborted") {
     throw new DOMException("Aborted", "AbortError");
   }
 }
@@ -663,15 +663,15 @@ async function remoteExistsViaStat(
   path: string,
   context: DurableContext,
 ): Promise<boolean | undefined> {
-  const existsFn = rec?.exists;
+  const existsFn = rec?.["exists"];
   if (!isEnvStringFn(existsFn)) {
     return undefined;
   }
   const result = await probeEnvResult(existsFn, env, path, context);
-  if (result?.ok === true && typeof result.value === "boolean") {
-    return result.value;
+  if (result?.["ok"] === true && typeof result["value"] === "boolean") {
+    return result["value"];
   }
-  if (result?.ok !== false) {
+  if (result?.["ok"] !== false) {
     return undefined;
   }
   throwIfEnvAborted(result);
@@ -684,15 +684,15 @@ async function remoteExistsViaRead(
   path: string,
   context: DurableContext,
 ): Promise<boolean | undefined> {
-  const readFn = rec?.readTextFile;
+  const readFn = rec?.["readTextFile"];
   if (!isEnvStringFn(readFn)) {
     return undefined;
   }
   const result = await probeEnvResult(readFn, env, path, context);
-  if (result?.ok === true) {
+  if (result?.["ok"] === true) {
     return true;
   }
-  if (result?.ok !== false) {
+  if (result?.["ok"] !== false) {
     return undefined;
   }
   throwIfEnvAborted(result);
@@ -733,7 +733,7 @@ async function remoteMarkerExists(
     if (isAbortError(error)) {
       throw error;
     }
-    const code = asObjectRecord(error)?.code;
+    const code = asObjectRecord(error)?.["code"];
     return code === "is_directory" || code === "EISDIR";
   }
   if (markerText !== undefined) {

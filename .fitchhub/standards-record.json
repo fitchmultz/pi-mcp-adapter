@@ -1,0 +1,39 @@
+{
+  "$schema": "https://fitchhub.com/standards/waivers.schema.json",
+  "standards": [
+    {
+      "slug": "agent-baseline",
+      "version": "v1.8",
+      "url": "https://fitchhub.com/standards/agent-baseline/v1.8.md"
+    },
+    {
+      "slug": "oxlint-oxfmt",
+      "version": "v6.4",
+      "url": "https://fitchhub.com/standards/oxlint-oxfmt/v6.4.md"
+    }
+  ],
+  "waivers": [
+    {
+      "id": "tsconfig-root-skiplibcheck",
+      "rule": "oxlint-oxfmt §4.2 / agent-baseline §3 (skipLibCheck: false)",
+      "scope": "tsconfig.json",
+      "approvedBy": "standards-audit-primitives-update",
+      "approvedAt": "2026-12-30",
+      "expiresOn": "2027-06-30",
+      "reason": "Root tsconfig.json includes roam/ and tests that import @earendil-works/chord and @earendil-works/pi-roam, whose published .d.ts files currently emit 172 errors under skipLibCheck: false (169 exactOptionalPropertyTypes TS2344 mismatches plus 3 missing ws TS7016 declarations); zero errors occur in repository source.",
+      "compensatingCheck": "tsconfig.build.json, tsconfig.declarations.json (all owned .d.* files), examples/interactive-visualizer/tsconfig.json, and both packed-tarball consumer checks in scripts/check-consumer-types.mjs all enforce skipLibCheck: false.",
+      "removalCommand": "node -e 'const { spawnSync } = require(\"node:child_process\"); const fs = require(\"node:fs\"); if (!fs.existsSync(\"scripts/tsc.mjs\")) process.exit(2); const r = spawnSync(process.execPath, [\"scripts/tsc.mjs\", \"--noEmit\", \"--skipLibCheck\", \"false\", \"-p\", \"tsconfig.json\"], { stdio: \"ignore\" }); if (r.error || r.signal) process.exit(2); process.exit(r.status === 0 ? 0 : 1);'"
+    },
+    {
+      "id": "fitchhub-workflow-main-ref",
+      "rule": "agent-baseline §8 (SHA pinning on secret-bearing or OIDC reusable workflow callers)",
+      "scope": ".github/workflows",
+      "approvedBy": "standards-audit-primitives-update",
+      "approvedAt": "2026-12-30",
+      "expiresOn": "2027-06-30",
+      "reason": "First-party fitchmultz/.github/.github/workflows/*.yml@main release callers must remain at @main to preserve automationRef parity with ci.yml and release-coverage.mjs across the release fleet; pinning to a raw SHA breaks PR qualification receipt reuse when shared automation advances.",
+      "compensatingCheck": "Every third-party GitHub Action in .github/workflows/*.yml is strictly pinned to a 40-character commit SHA (enforced by scripts/check-policy.mjs), and first-party reusable workflows check out exact job.workflow_sha or resolved automation-ref."
+    }
+  ],
+  "sizeOverrides": []
+}

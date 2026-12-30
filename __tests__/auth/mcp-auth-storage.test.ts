@@ -56,12 +56,12 @@ exec "$@"
   );
   copyFileSync(new URL("../fixtures/file-keyring.cjs", import.meta.url), helperPath);
 
-  process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = "keyrevoked";
-  process.env.PI_MCP_ADAPTER_TEST_LINUX_KEYRING_RECOVERY = "1";
-  process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_KEYCTL = keyctlPath;
-  process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_NODE = process.execPath;
-  process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER = helperPath;
-  process.env.PI_MCP_ADAPTER_FAKE_KEYRING_STORE = storePath;
+  process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = "keyrevoked";
+  process.env["PI_MCP_ADAPTER_TEST_LINUX_KEYRING_RECOVERY"] = "1";
+  process.env["PI_MCP_ADAPTER_KEYRING_RECOVERY_KEYCTL"] = keyctlPath;
+  process.env["PI_MCP_ADAPTER_KEYRING_RECOVERY_NODE"] = process.execPath;
+  process.env["PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER"] = helperPath;
+  process.env["PI_MCP_ADAPTER_FAKE_KEYRING_STORE"] = storePath;
   return { harnessDir, storePath };
 }
 
@@ -502,8 +502,8 @@ describe("Android OAuth storage with Termux:API", () => {
   });
 
   it("regenerates a missing keystore alias on write even when a stale .v1 file remains", async () => {
-    const previousHome = process.env.HOME;
-    process.env.HOME = home;
+    const previousHome = process.env["HOME"];
+    process.env["HOME"] = home;
     try {
       const store = androidKeystoreStore(
         "fitch-mcp-adapter.oauth",
@@ -525,9 +525,9 @@ describe("Android OAuth storage with Termux:API", () => {
       );
     } finally {
       if (previousHome === undefined) {
-        delete process.env.HOME;
+        delete process.env["HOME"];
       } else {
-        process.env.HOME = previousHome;
+        process.env["HOME"] = previousHome;
       }
     }
   });
@@ -675,14 +675,14 @@ describe("OAuth credential-store diagnostics", () => {
 
 describe("mcp-auth storage paths", () => {
   const originalEnv = {
-    PI_MCP_ADAPTER_TEST_AUTH_STORE: process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE,
+    PI_MCP_ADAPTER_TEST_AUTH_STORE: process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"],
     PI_MCP_ADAPTER_TEST_LINUX_KEYRING_RECOVERY:
-      process.env.PI_MCP_ADAPTER_TEST_LINUX_KEYRING_RECOVERY,
-    PI_MCP_ADAPTER_KEYRING_RECOVERY_KEYCTL: process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_KEYCTL,
-    PI_MCP_ADAPTER_KEYRING_RECOVERY_NODE: process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_NODE,
-    PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER: process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER,
-    PI_MCP_ADAPTER_FAKE_KEYRING_STORE: process.env.PI_MCP_ADAPTER_FAKE_KEYRING_STORE,
-    PI_MCP_ADAPTER_FAKE_KEYRING_FAIL: process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL,
+      process.env["PI_MCP_ADAPTER_TEST_LINUX_KEYRING_RECOVERY"],
+    PI_MCP_ADAPTER_KEYRING_RECOVERY_KEYCTL: process.env["PI_MCP_ADAPTER_KEYRING_RECOVERY_KEYCTL"],
+    PI_MCP_ADAPTER_KEYRING_RECOVERY_NODE: process.env["PI_MCP_ADAPTER_KEYRING_RECOVERY_NODE"],
+    PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER: process.env["PI_MCP_ADAPTER_KEYRING_RECOVERY_HELPER"],
+    PI_MCP_ADAPTER_FAKE_KEYRING_STORE: process.env["PI_MCP_ADAPTER_FAKE_KEYRING_STORE"],
+    PI_MCP_ADAPTER_FAKE_KEYRING_FAIL: process.env["PI_MCP_ADAPTER_FAKE_KEYRING_FAIL"],
   };
 
   afterEach(() => {
@@ -809,7 +809,7 @@ describe("mcp-auth storage paths", () => {
       await saveAuthEntry(identity, entry);
       const before = readRecoveryStore(storePath);
       const chunk = z.string().parse(Object.keys(before).find((key) => key.endsWith(".1")));
-      process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL = `write:${chunk}`;
+      process.env["PI_MCP_ADAPTER_FAKE_KEYRING_FAIL"] = `write:${chunk}`;
       await expect(saveAuthEntry(identity, entry)).rejects.toThrow(OAuthCredentialStoreError);
       expect(readRecoveryStore(storePath)).toEqual(before);
       expect((await getAuthEntry(identity))?.tokens).toEqual(entry.tokens);
@@ -821,12 +821,12 @@ describe("mcp-auth storage paths", () => {
       const chunk = z
         .string()
         .parse(Object.keys(readRecoveryStore(storePath)).find((key) => key.endsWith(".1")));
-      process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL = `remove:${chunk}`;
+      process.env["PI_MCP_ADAPTER_FAKE_KEYRING_FAIL"] = `remove:${chunk}`;
       await saveAuthEntry(identity, { tokens: { accessToken: "replacement" } });
       expect((await getAuthEntry(identity))?.tokens?.accessToken).toBe("replacement");
       expect(readRecoveryStore(storePath)[chunk]).toBeDefined();
 
-      delete process.env.PI_MCP_ADAPTER_FAKE_KEYRING_FAIL;
+      delete process.env["PI_MCP_ADAPTER_FAKE_KEYRING_FAIL"];
       await clearAllCredentials(identity);
       expect(readRecoveryStore(storePath)).toEqual({});
     });
@@ -881,7 +881,7 @@ describe("mcp-auth storage paths", () => {
 
     it("runs keyctl recovery asynchronously without blocking the event loop", async () => {
       const marker = join(harnessDir, "event-loop-ticked");
-      const keyctlPath = process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_KEYCTL;
+      const keyctlPath = process.env["PI_MCP_ADAPTER_KEYRING_RECOVERY_KEYCTL"];
       expect(keyctlPath).toBeDefined();
       writeFileSync(
         z.string().parse(keyctlPath),
@@ -937,10 +937,10 @@ exec "$@"
     const storePath = join(harnessDir, "store.json");
     writeFileSync(keyctlPath, "#!/usr/bin/env bash\nexit 99\n", { mode: 0o755 });
 
-    process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = "unavailable";
-    process.env.PI_MCP_ADAPTER_TEST_LINUX_KEYRING_RECOVERY = "1";
-    process.env.PI_MCP_ADAPTER_KEYRING_RECOVERY_KEYCTL = keyctlPath;
-    process.env.PI_MCP_ADAPTER_FAKE_KEYRING_STORE = storePath;
+    process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = "unavailable";
+    process.env["PI_MCP_ADAPTER_TEST_LINUX_KEYRING_RECOVERY"] = "1";
+    process.env["PI_MCP_ADAPTER_KEYRING_RECOVERY_KEYCTL"] = keyctlPath;
+    process.env["PI_MCP_ADAPTER_FAKE_KEYRING_STORE"] = storePath;
 
     await expect(
       getAuthEntry({ serverName: "generic-unavailable", serverUrl: "https://example.com/mcp" }),

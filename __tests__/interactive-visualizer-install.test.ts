@@ -41,9 +41,9 @@ function fixture(configuredAgentDir?: string) {
   mkdirSync(home);
   mkdirSync(cwd);
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
-  delete env.PI_CODING_AGENT_DIR;
+  delete env["PI_CODING_AGENT_DIR"];
   if (configuredAgentDir !== undefined) {
-    env.PI_CODING_AGENT_DIR = configuredAgentDir.replace("$ROOT", root);
+    env["PI_CODING_AGENT_DIR"] = configuredAgentDir.replace("$ROOT", root);
   }
   return {
     root,

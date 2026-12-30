@@ -330,13 +330,13 @@ describe("SDK subpath packaging guarantees", () => {
       "utf8",
     );
 
-    const prevHome = process.env.HOME;
-    const prevAgent = process.env.PI_CODING_AGENT_DIR;
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    const prevHome = process.env["HOME"];
+    const prevAgent = process.env["PI_CODING_AGENT_DIR"];
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
     try {
       const config = loadMcpConfig(undefined, project);
-      expect(config.mcpServers.docs?.url).toBe("https://docs.example.com/mcp");
+      expect(config.mcpServers["docs"]?.url).toBe("https://docs.example.com/mcp");
       const summary = getMcpDiscoverySummary(undefined, project);
       expect(
         summary.sources.some(
@@ -348,14 +348,14 @@ describe("SDK subpath packaging guarantees", () => {
       expect(provenance?.path).toBe(join(project, ".pi", "fitch-mcp-adapter", "mcp.json"));
     } finally {
       if (prevHome === undefined) {
-        delete process.env.HOME;
+        delete process.env["HOME"];
       } else {
-        process.env.HOME = prevHome;
+        process.env["HOME"] = prevHome;
       }
       if (prevAgent === undefined) {
-        delete process.env.PI_CODING_AGENT_DIR;
+        delete process.env["PI_CODING_AGENT_DIR"];
       } else {
-        process.env.PI_CODING_AGENT_DIR = prevAgent;
+        process.env["PI_CODING_AGENT_DIR"] = prevAgent;
       }
     }
   });

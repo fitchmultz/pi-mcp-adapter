@@ -698,8 +698,8 @@ describe("R16 panels, setup, dialog, approval, inspection, and doctor hardening"
       })),
       resources: [],
     });
-    const mixedDef = config.mcpServers.mixed;
-    const allDirectDef = config.mcpServers.allDirectWithOverride;
+    const mixedDef = config.mcpServers["mixed"];
+    const allDirectDef = config.mcpServers["allDirectWithOverride"];
     assert.ok(mixedDef && allDirectDef);
     const cache = {
       version: 1 as const,
@@ -1022,7 +1022,7 @@ describe("R16 panels, setup, dialog, approval, inspection, and doctor hardening"
         },
       },
     };
-    const def = config.mcpServers.mixed;
+    const def = config.mcpServers["mixed"];
     assert.ok(def);
     const cache = {
       version: 1 as const,

@@ -148,20 +148,22 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     const result = await executeAuthStart(f.state, f.name, controller.signal);
     controller.abort(new Error("tool finished"));
     expect(hasPendingAuth(f.name, f.runtime)).toBe(true);
-    const url = result.details.authorizationUrl;
+    const url = result.details["authorizationUrl"];
     assert(typeof url === "string");
     const callback = await f.authorize(url);
-    expect((await executeAuthComplete(f.state, f.name, callback)).details.authenticated).toBe(true);
+    expect((await executeAuthComplete(f.state, f.name, callback)).details["authenticated"]).toBe(
+      true,
+    );
     expect(f.exchanges).toHaveLength(1);
   });
 
   it("completes a captured manual callback only on explicit auth-complete without exposing callback secrets", async () => {
     const f = await fixture();
     const started = await executeAuthStart(f.state, f.name);
-    const authorizationUrl = started.details.authorizationUrl;
+    const authorizationUrl = started.details["authorizationUrl"];
     assert(typeof authorizationUrl === "string");
     const early = await executeAuthComplete(f.state, f.name);
-    expect(early.details.error).toBe("auth_complete_failed");
+    expect(early.details["error"]).toBe("auth_complete_failed");
     expect(resultText(early)).toContain("No OAuth callback received yet");
     expect(resultText(early)).toContain("redirectUrl");
     expect(hasPendingAuth(f.name, f.runtime)).toBe(true);
@@ -182,7 +184,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       "completion cancelled",
     );
     const completed = await executeAuthComplete(f.state, f.name);
-    expect(completed.details.authenticated).toBe(true);
+    expect(completed.details["authenticated"]).toBe(true);
     expect(f.exchanges).toHaveLength(1);
     expect(requireValue(f.exchanges[0]).get("code")).toBe(callback.searchParams.get("code"));
     expect((await f.stored())?.tokens?.issuer).toBe(f.origin);
@@ -194,7 +196,9 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       expect(JSON.stringify(completed)).not.toContain(secret);
     }
     expect(hasPendingAuth(f.name, f.runtime)).toBe(false);
-    expect((await executeAuthComplete(f.state, f.name)).details.error).toBe("auth_complete_failed");
+    expect((await executeAuthComplete(f.state, f.name)).details["error"]).toBe(
+      "auth_complete_failed",
+    );
     expect((await fetch(callback)).status).toBe(400);
     expect(f.exchanges).toHaveLength(1);
     expect(browser.open).not.toHaveBeenCalled();
@@ -245,15 +249,15 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     const response = await fetch(denied);
     expect(await response.text()).toContain("Authorization Failed");
     const result = await executeAuthComplete(f.state, f.name);
-    expect(result.details.error).toBe("auth_complete_failed");
-    expect(result.details.authenticated).toBeUndefined();
+    expect(result.details["error"]).toBe("auth_complete_failed");
+    expect(result.details["authenticated"]).toBeUndefined();
     expect(resultText(result)).toContain("denied or failed");
     expect(JSON.stringify(result)).not.toContain(callback.href);
     expect(JSON.stringify(result)).not.toContain(requireValue(callback.searchParams.get("code")));
     expect(f.exchanges).toHaveLength(0);
     expect(hasPendingAuth(f.name, f.runtime)).toBe(true);
     expect((await fetch(callback)).status).toBe(200);
-    expect((await executeAuthComplete(f.state, f.name)).details.authenticated).toBe(true);
+    expect((await executeAuthComplete(f.state, f.name)).details["authenticated"]).toBe(true);
   });
 
   it("lets pasted completion finish authentication already waiting for the browser", async () => {
@@ -646,8 +650,8 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       }
       expect(hasPendingAuth(a.name, a.runtime)).toBe(false);
       expect((await fetch(callbackA)).status).toBe(400);
-      expect((await executeAuthComplete(a.state, a.name)).details.authenticated).toBeUndefined();
-      expect((await executeAuthComplete(b.state, b.name)).details.authenticated).toBe(true);
+      expect((await executeAuthComplete(a.state, a.name)).details["authenticated"]).toBeUndefined();
+      expect((await executeAuthComplete(b.state, b.name)).details["authenticated"]).toBe(true);
       expect(a.exchanges).toHaveLength(0);
       expect(b.exchanges).toHaveLength(1);
     },
@@ -814,11 +818,11 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
 
   it("preserves accepted work for automatic auth handoff", async () => {
     const { f, old, close, effect } = await startAcceptedEffect();
-    expect((await f.call()).details.error).toBeUndefined();
+    expect((await f.call()).details["error"]).toBeUndefined();
     expect(close).not.toHaveBeenCalled();
     expect(f.manager.inFlightCount(old)).toBe(1);
     f.controls.releaseEffect();
-    expect((await effect).details.error).toBeUndefined();
+    expect((await effect).details["error"]).toBeUndefined();
     await expect.poll(() => close.mock.calls.length).toBe(1);
     expect(f.manager.inFlightCount(old)).toBe(0);
     expect(f.controls.effectCount).toBe(1);
@@ -831,7 +835,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     expect(close).not.toHaveBeenCalled();
     expect(f.manager.inFlightCount(old)).toBe(1);
     f.controls.releaseEffect();
-    expect((await effect).details.error).toBeUndefined();
+    expect((await effect).details["error"]).toBeUndefined();
     await expect.poll(() => close.mock.calls.length).toBe(1);
     expect(f.manager.inFlightCount(old)).toBe(0);
     expect(f.controls.effectCount).toBe(1);
@@ -907,12 +911,12 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       }
       const details = z.record(z.string(), z.unknown()).parse((await effect).details);
       expect(closedBeforeRelease).toBe(afterAuth ? 0 : 1);
-      expect(details.error).toBe(afterAuth ? undefined : "ambiguous_outcome");
+      expect(details["error"]).toBe(afterAuth ? undefined : "ambiguous_outcome");
       const recovery =
-        details.recovery === undefined
+        details["recovery"] === undefined
           ? undefined
-          : z.record(z.string(), z.unknown()).parse(details.recovery);
-      expect(recovery?.action).toBe(afterAuth ? undefined : "readback");
+          : z.record(z.string(), z.unknown()).parse(details["recovery"]);
+      expect(recovery?.["action"]).toBe(afterAuth ? undefined : "readback");
       await expect.poll(() => close.mock.calls.length).toBe(1);
       expect(browser.open).toHaveBeenCalledTimes(afterAuth ? 1 : 0);
       expect(f.controls.effectCount).toBe(1);
@@ -934,7 +938,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     expect(requested).toEqual(["basic", "offline_access", "write"]);
     expect(scopes(requireValue(f.exchanges[0]).get("scope"))).toEqual(requested);
     expect(scopes(f.request()?.requestedScope)).toEqual(requested);
-    expect((await f.call()).details.error).toBeUndefined();
+    expect((await f.call()).details["error"]).toBeUndefined();
   });
 
   for (const era of ["legacy", "modern"] as const) {
@@ -956,7 +960,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
           f.definition,
           requireValue(f.manager.getConnection(f.name)),
         );
-        expect((await f.call()).details.error).toBeUndefined();
+        expect((await f.call()).details["error"]).toBeUndefined();
         expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(1);
       },
     );
@@ -969,13 +973,13 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
           f.controls.accessScope = "basic";
         }
         await f.connect();
-        expect((await f.call()).details.error).toBe("auth_required");
+        expect((await f.call()).details["error"]).toBe("auth_required");
         const { authorizationUrl } = await f.start();
         const callback = await f.authorize(authorizationUrl);
-        expect((await executeAuthComplete(f.state, f.name, callback)).details.authenticated).toBe(
-          true,
-        );
-        expect((await f.call()).details.error).toBeUndefined();
+        expect(
+          (await executeAuthComplete(f.state, f.name, callback)).details["authenticated"],
+        ).toBe(true);
+        expect((await f.call()).details["error"]).toBeUndefined();
         expect(f.requests.filter((r) => r.method === "tools/call")).toHaveLength(3);
         expect(f.authorizations).toHaveLength(1);
         expect(f.exchanges).toHaveLength(1);
@@ -985,7 +989,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
           f.definition,
           requireValue(f.manager.getConnection(f.name)),
         );
-        expect((await f.call()).details.error).toBeUndefined();
+        expect((await f.call()).details["error"]).toBeUndefined();
         expect(f.authorizations).toHaveLength(1);
         expect(f.exchanges).toHaveLength(1);
       },
@@ -1113,8 +1117,8 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       .poll(() => f.requests.filter((request) => request.method === "tools/call").length)
       .toBe(4);
     releaseBrowser();
-    expect((await late).details.error).toBeUndefined();
-    expect((await first).details.error).toBeUndefined();
+    expect((await late).details["error"]).toBeUndefined();
+    expect((await first).details["error"]).toBeUndefined();
     expect(browser.open).toHaveBeenCalledTimes(1);
     expect(f.exchanges).toHaveLength(1);
     expect(f.requests.filter((request) => request.method === "tools/call")).toHaveLength(6);
@@ -1156,7 +1160,7 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
       "write",
     ]);
     expect(f.definition.oauth.scope).toBe("configured");
-    expect((await f.call()).details.error).toBeUndefined();
+    expect((await f.call()).details["error"]).toBeUndefined();
   });
 
   it.each(["proxy", "direct"] as const)(
@@ -1240,13 +1244,15 @@ describe("OAuth permission recovery through native HTTP and production hosts", (
     const { authorizationUrl } = await f.start();
     const callback = await f.authorize(authorizationUrl);
     const requestsBeforeCompletion = f.requests.length;
-    expect((await executeAuthComplete(f.state, f.name, callback)).details.authenticated).toBe(true);
+    expect((await executeAuthComplete(f.state, f.name, callback)).details["authenticated"]).toBe(
+      true,
+    );
     expect(f.requests).toHaveLength(requestsBeforeCompletion);
     expect(f.manager.getConnection(f.name)).toBe(old);
     expect(old.status).toBe("closed");
     expect(close).not.toHaveBeenCalled();
     f.controls.releaseEffect();
-    expect((await effect).details.error).toBeUndefined();
+    expect((await effect).details["error"]).toBeUndefined();
     expect(f.controls.effectCount).toBe(1);
     expect(f.requests.filter((r) => r.name === "effect")).toHaveLength(1);
     await expect.poll(() => close.mock.calls.length).toBe(1);

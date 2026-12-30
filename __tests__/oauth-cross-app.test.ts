@@ -475,9 +475,9 @@ async function fixture(identity: "secret" | "public" | "private" | "private-cimd
     await manager.closeAll();
     await shutdownOAuth(runtime);
     const testName = expect.getState().currentTestName;
-    if (process.env.CAA_PROOF_FILE !== undefined) {
+    if (process.env["CAA_PROOF_FILE"] !== undefined) {
       appendFileSync(
-        process.env.CAA_PROOF_FILE,
+        process.env["CAA_PROOF_FILE"],
         `${JSON.stringify({
           test: testName,
           node: process.version,
@@ -662,8 +662,8 @@ it("keeps all IdP sources lazy and renews the user-managed token without another
   expect(provider.clientMetadata.client_name).toBe("Pi Coding Agent");
   await provider.clientInformation();
   expect(existsSync(marker)).toBe(false);
-  process.env.CAA_IDP = f.idp;
-  process.env.CAA_SECRET = "idp-secret";
+  process.env["CAA_IDP"] = f.idp;
+  process.env["CAA_SECRET"] = "idp-secret";
   try {
     const connection = await f.connect();
     f.expire();
@@ -677,8 +677,8 @@ it("keeps all IdP sources lazy and renews the user-managed token without another
     ).not.toBe(f.oauth.crossAppAccess.idToken);
     expect(f.exchanges).toHaveLength(2);
   } finally {
-    delete process.env.CAA_IDP;
-    delete process.env.CAA_SECRET;
+    delete process.env["CAA_IDP"];
+    delete process.env["CAA_SECRET"];
   }
 });
 
@@ -949,9 +949,9 @@ it.each(["idp-discovery", "idp-token", "mcp-token"] as const)(
         pendingNativeSends: sends.count(),
       };
       const testName = expect.getState().currentTestName;
-      if (process.env.CAA_PROOF_FILE !== undefined) {
+      if (process.env["CAA_PROOF_FILE"] !== undefined) {
         appendFileSync(
-          process.env.CAA_PROOF_FILE,
+          process.env["CAA_PROOF_FILE"],
           `${JSON.stringify({ test: testName, outcome })}\n`,
         );
       }
@@ -1018,9 +1018,9 @@ it.each([
         pendingNativeSends: sends.count(),
       };
       const testName = expect.getState().currentTestName;
-      if (process.env.CAA_PROOF_FILE !== undefined) {
+      if (process.env["CAA_PROOF_FILE"] !== undefined) {
         appendFileSync(
-          process.env.CAA_PROOF_FILE,
+          process.env["CAA_PROOF_FILE"],
           `${JSON.stringify({ test: testName, outcome })}\n`,
         );
       }
@@ -1370,7 +1370,7 @@ it.each(["proxy", "direct"])(
     f.rejectResource(false);
     const result = await callHost(f, stateFor(f), host);
     expect(JSON.stringify(result)).toContain("enterprise tool");
-    expect(result.details.error).toBeUndefined();
+    expect(result.details["error"]).toBeUndefined();
     expect(f.exchanges).toHaveLength(2);
     expect(browser.open).not.toHaveBeenCalled();
     expect(hasPendingAuth(f.name, f.runtime)).toBe(false);
@@ -1406,8 +1406,8 @@ it("runs explicit proxy auth-start and public IdP authentication through the sam
   const f = await fixture();
   delete f.oauth.crossAppAccess.clientSecret;
   const result = await executeAuthStart(stateFor(f), f.name);
-  expect(result.details.error).toBeUndefined();
-  expect(result.details.authenticated).toBe(true);
+  expect(result.details["error"]).toBeUndefined();
+  expect(result.details["authenticated"]).toBe(true);
   expect(f.idpRequests.find((r) => r.form !== undefined)?.form?.has("client_secret")).toBe(false);
   expect(f.exchanges).toHaveLength(1);
   expect(browser.open).not.toHaveBeenCalled();

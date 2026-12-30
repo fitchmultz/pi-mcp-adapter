@@ -157,7 +157,7 @@ async function sample(dist: string) {
   const beforeLoad = performance.now();
   const cache = metadataCache.loadMetadataCache(true, config);
   const load = performance.now() - beforeLoad;
-  assert(cache?.servers.server0);
+  assert(cache?.servers["server0"]);
   const catalogHost = await createTestExtensionContext("builtin");
   const loader = toolLoader.createToolLoader(catalogHost.api, {
     getState: () => null,
@@ -173,7 +173,7 @@ async function sample(dist: string) {
   await catalogHost.dispose();
   const saves: number[] = [];
   for (let i = 0; i < 6; i++) {
-    const entry = { ...cache.servers.server0, instructions: `refresh ${i}` };
+    const entry = { ...cache.servers["server0"], instructions: `refresh ${i}` };
     const beforeSave = performance.now();
     const result = metadataCache.saveMetadataCache({ version: 2, servers: { server0: entry } });
     saves.push(performance.now() - beforeSave);

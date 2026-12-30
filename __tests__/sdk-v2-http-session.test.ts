@@ -340,7 +340,7 @@ describe("published SDK v2 session over real local HTTP", () => {
   it("preserves native annotations through cached metadata, direct tools and gateway describe", async () => {
     const f = await fixture();
     const { state, connection } = await f.connect({ directTools: true });
-    const definition = requireValue(state.config.mcpServers.local);
+    const definition = requireValue(state.config.mcpServers["local"]);
     const entry = {
       configHash: computeServerHash(definition),
       tools: serializeTools(connection.tools),
@@ -387,18 +387,18 @@ describe("published SDK v2 session over real local HTTP", () => {
       return;
     });
     const root = await mkdtemp(
-      join(process.env.PI_MCP_NATIVE_TEST_ROOT ?? tmpdir(), "mcp-stable-prompt-"),
+      join(process.env["PI_MCP_NATIVE_TEST_ROOT"] ?? tmpdir(), "mcp-stable-prompt-"),
     );
     const agentDir = join(root, "agent");
     await mkdir(agentDir);
     const previousEnv = {
-      HOME: process.env.HOME,
-      PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
-      MCP_DIRECT_TOOLS: process.env.MCP_DIRECT_TOOLS,
+      HOME: process.env["HOME"],
+      PI_CODING_AGENT_DIR: process.env["PI_CODING_AGENT_DIR"],
+      MCP_DIRECT_TOOLS: process.env["MCP_DIRECT_TOOLS"],
     };
-    process.env.HOME = root;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.MCP_DIRECT_TOOLS;
+    process.env["HOME"] = root;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    delete process.env["MCP_DIRECT_TOOLS"];
     cleanups.unshift(async () => {
       for (const [key, value] of Object.entries(previousEnv)) {
         if (value === undefined) {
@@ -521,7 +521,7 @@ describe("published SDK v2 session over real local HTTP", () => {
       outputs.every(
         (message) =>
           !message.isError &&
-          z.record(z.string(), z.unknown()).parse(message.details ?? {}).error === undefined,
+          z.record(z.string(), z.unknown()).parse(message.details ?? {})["error"] === undefined,
       ),
     ).toBe(true);
     expect(JSON.stringify(requireValue(outputs[1]).content)).toContain("Read the original data");
@@ -637,18 +637,18 @@ describe("published SDK v2 session over real local HTTP", () => {
 
   it("awaits native Pi factory checkpoints and capture across Jiti without replaying completed effects", async () => {
     const root = await mkdtemp(
-      join(process.env.PI_MCP_NATIVE_TEST_ROOT ?? tmpdir(), "mcp-native-capture-"),
+      join(process.env["PI_MCP_NATIVE_TEST_ROOT"] ?? tmpdir(), "mcp-native-capture-"),
     );
     const agentDir = join(root, "agent");
     await mkdir(agentDir);
     const previousEnv = {
-      HOME: process.env.HOME,
-      PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
-      MCP_DIRECT_TOOLS: process.env.MCP_DIRECT_TOOLS,
+      HOME: process.env["HOME"],
+      PI_CODING_AGENT_DIR: process.env["PI_CODING_AGENT_DIR"],
+      MCP_DIRECT_TOOLS: process.env["MCP_DIRECT_TOOLS"],
     };
-    process.env.HOME = root;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.MCP_DIRECT_TOOLS;
+    process.env["HOME"] = root;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    delete process.env["MCP_DIRECT_TOOLS"];
     cleanups.unshift(async () => {
       for (const [key, value] of Object.entries(previousEnv)) {
         if (value === undefined) {
@@ -708,7 +708,7 @@ describe("published SDK v2 session over real local HTTP", () => {
           return true;
         }
         if (e.body.method === "tools/call") {
-          const value = z.string().parse(e.body.params.arguments.value);
+          const value = z.string().parse(e.body.params.arguments["value"]);
           if (e.body.params.name !== "readback") {
             receipts.set(value, { id: `resource-${++effects}`, value });
           }
@@ -1034,7 +1034,7 @@ describe("published SDK v2 session over real local HTTP", () => {
     );
     await expect.poll(() => captures.length).toBe(stoppedCaptureCount + 1);
     controller.abort(new Error("Stop"));
-    expect((await stopped).details.error).toBe("aborted");
+    expect((await stopped).details["error"]).toBe("aborted");
     expect(effects).toBe(3);
     mode = "pass";
     const proxy = await execute("mcp", "proxy-outer", {
@@ -1042,7 +1042,7 @@ describe("published SDK v2 session over real local HTTP", () => {
       tool: "mcp__local__echo",
       args: { value: "proxy" },
     });
-    expect(proxy.details.error).toBeUndefined();
+    expect(proxy.details["error"]).toBeUndefined();
     expect(requireValue(captures.at(-1)).event).toMatchObject({
       phase: "after",
       toolCallId: "proxy-outer",
@@ -1075,7 +1075,7 @@ describe("published SDK v2 session over real local HTTP", () => {
       args: intent.args,
     });
     expect(
-      z.object({ structuredContent: z.unknown() }).parse(readback.details.mcpResult)
+      z.object({ structuredContent: z.unknown() }).parse(readback.details["mcpResult"])
         .structuredContent,
     ).toEqual({
       id: "resource-5",
@@ -1144,7 +1144,7 @@ describe("published SDK v2 session over real local HTTP", () => {
         const invocation = entryCall(entry, name, args);
         const output = await execute(invocation.name, id, invocation.arguments);
         expect(
-          output.details.error,
+          output.details["error"],
           JSON.stringify({ id, details: output.details }),
         ).toBeUndefined();
         expect(checkpoints).toHaveLength(beforeCount + 1);

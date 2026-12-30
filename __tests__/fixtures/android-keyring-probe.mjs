@@ -158,14 +158,14 @@ if (mode === "working") {
   const binding = require("@napi-rs/keyring-android-arm64");
   assert(typeof binding === "object" && binding !== null && "failure" in binding);
   binding.failure = new Error("Synthetic credential store locked");
-  receipt.androidRuntimeFailure = await checkFailures(binding.failure);
+  receipt["androidRuntimeFailure"] = await checkFailures(binding.failure);
   Object.defineProperty(process, "platform", { value: "darwin" });
-  receipt.nonAndroidRuntimeFailure = await checkFailures(binding.failure);
+  receipt["nonAndroidRuntimeFailure"] = await checkFailures(binding.failure);
 } else {
-  receipt.emptyStore = await checkFailures();
+  receipt["emptyStore"] = await checkFailures();
   assert.equal(fs.existsSync(legacyDir), false);
-  receipt.unavailable = await checkFailures();
+  receipt["unavailable"] = await checkFailures();
   assert.equal(fs.existsSync(legacyDir), false);
 }
-receipt.passed = true;
+receipt["passed"] = true;
 console.log(JSON.stringify(receipt));

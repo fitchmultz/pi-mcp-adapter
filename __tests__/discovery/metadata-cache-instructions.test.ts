@@ -17,19 +17,19 @@ import { McpServerManager } from "../../server-manager.ts";
 import { createTestState } from "../test-state.ts";
 
 describe("metadata cache instructions", () => {
-  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
   let dir: string;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "pi-mcp-cache-"));
-    process.env.PI_CODING_AGENT_DIR = dir;
+    process.env["PI_CODING_AGENT_DIR"] = dir;
   });
 
   afterEach(() => {
     if (originalAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
     }
     rmSync(dir, { recursive: true, force: true });
   });
@@ -70,9 +70,9 @@ describe("metadata cache instructions", () => {
       .object({ version: z.number(), servers: z.record(z.string(), z.unknown()) })
       .parse(JSON.parse(readFileSync(path, "utf8")));
     expect(stored.version).toBe(2);
-    expect(stored.servers.modern).toEqual(modern);
+    expect(stored.servers["modern"]).toEqual(modern);
     expect(loadMetadataCache()?.servers).toEqual({ modern });
-    const modernEntry = loadMetadataCache()?.servers.modern;
+    const modernEntry = loadMetadataCache()?.servers["modern"];
     assert.ok(modernEntry);
     expect(reconstructToolMetadata("modern", modernEntry, "server", {})).toEqual([]);
   });
@@ -88,7 +88,7 @@ describe("metadata cache instructions", () => {
 
     saveMetadataCache({ version: 1, servers: { demo: entry } });
 
-    expect(loadMetadataCache()?.servers.demo?.instructions).toBe(
+    expect(loadMetadataCache()?.servers["demo"]?.instructions).toBe(
       "The available skills are listed in this server's instructions.",
     );
   });
@@ -110,7 +110,7 @@ describe("metadata cache instructions", () => {
       const connection = await manager.connect("demo", definition);
       expect(connection.instructions).toBeUndefined();
       updateMetadataCache(state, "demo");
-      const entry = loadMetadataCache()?.servers.demo;
+      const entry = loadMetadataCache()?.servers["demo"];
       assert.ok(entry);
       expect("instructions" in entry).toBe(false);
     } finally {

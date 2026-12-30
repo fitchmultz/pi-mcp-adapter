@@ -12,7 +12,7 @@ server.server.setRequestHandler("tools/list", async () => ({
   ],
 }));
 server.server.setRequestHandler("tools/call", async ({ params }) => {
-  const text = params.arguments?.text;
+  const text = params.arguments?.["text"];
   return {
     content: [{ type: "text", text: String(text) }],
     structuredContent: { echo: text },

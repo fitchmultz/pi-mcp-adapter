@@ -160,7 +160,7 @@ function withoutWorkerLocalFields(
   }
   const localTransport = configuredTransportFields(localDefinition);
   if (localTransport.length > 0 || localDefinition.socket === null) {
-    delete inherited.socket;
+    delete inherited["socket"];
   }
   return inherited;
 }
@@ -276,26 +276,26 @@ export function normalizeNativeServerRecord(raw: unknown): unknown {
     return raw;
   }
   const normalized: Record<string, unknown> = { ...raw };
-  if (typeof normalized.enabled === "boolean") {
-    normalized.disabled ??= !normalized.enabled;
-    delete normalized.enabled;
+  if (typeof normalized["enabled"] === "boolean") {
+    normalized["disabled"] ??= !normalized["enabled"];
+    delete normalized["enabled"];
   }
   const native = nativeTimeoutProtocol(normalized);
   if (native.protocolVersion !== undefined) {
-    delete normalized.protocol;
-    normalized.protocolVersion ??= native.protocolVersion;
+    delete normalized["protocol"];
+    normalized["protocolVersion"] ??= native.protocolVersion;
   }
   if (native.requestTimeoutMs !== undefined) {
-    delete normalized.timeout;
-    normalized.requestTimeoutMs ??= native.requestTimeoutMs;
+    delete normalized["timeout"];
+    normalized["requestTimeoutMs"] ??= native.requestTimeoutMs;
   }
-  const fallbackExposure = resolveNativeExposureValue(normalized.exposure);
-  if (fallbackExposure !== undefined || isConfigObject(normalized.toolExposure)) {
-    const toolExposure = normalizeToolExposureMap(normalized.toolExposure, fallbackExposure);
+  const fallbackExposure = resolveNativeExposureValue(normalized["exposure"]);
+  if (fallbackExposure !== undefined || isConfigObject(normalized["toolExposure"])) {
+    const toolExposure = normalizeToolExposureMap(normalized["toolExposure"], fallbackExposure);
     if (toolExposure !== undefined) {
-      normalized.toolExposure = toolExposure;
+      normalized["toolExposure"] = toolExposure;
       if (fallbackExposure !== undefined) {
-        delete normalized.exposure;
+        delete normalized["exposure"];
       }
     }
   }

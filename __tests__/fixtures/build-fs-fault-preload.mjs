@@ -9,7 +9,7 @@ const originalRm = fsPromises.rm;
 const faults = {
   "stale-rm"() {
     fsPromises.rm = async (path, options) => {
-      if (basename(String(path)) === process.env.LOCKED_STAGING_NAME) {
+      if (basename(String(path)) === process.env["LOCKED_STAGING_NAME"]) {
         throw new Error("synthetic stale-staging lock");
       }
       return originalRm(path, options);
@@ -39,7 +39,7 @@ const faults = {
       fs.writeFileSync(join(dist, "winner.txt"), "published");
       fs.writeFileSync(join(dist, "index.js"), "winner");
       // Shared fixture: only pi-mcp-adapter supplies dist-relative runtime assets.
-      for (const asset of (process.env.BUILD_SWAP_RUNTIME_ASSETS ?? "")
+      for (const asset of (process.env["BUILD_SWAP_RUNTIME_ASSETS"] ?? "")
         .split(",")
         .filter(Boolean)) {
         fs.copyFileSync(join(cwd, asset), join(dist, asset));
@@ -73,7 +73,7 @@ const faults = {
   },
 };
 
-const faultName = process.env.BUILD_SWAP_FAULT;
+const faultName = process.env["BUILD_SWAP_FAULT"];
 if (faultName !== undefined && faultName !== "" && !Object.hasOwn(faults, faultName)) {
   throw new Error(`unknown build-swap fault: ${faultName}`);
 }

@@ -80,10 +80,10 @@ function parseToolExposure(raw: unknown): Record<string, McpExposure> | null | u
 }
 
 function validateScalarBaseFields(raw: Record<string, unknown>, ctx: NativeEntryContext): boolean {
-  if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
+  if (raw["enabled"] !== undefined && typeof raw["enabled"] !== "boolean") {
     return warnNativeEntryFalse(ctx, "enabled must be a boolean");
   }
-  if (raw.description !== undefined && typeof raw.description !== "string") {
+  if (raw["description"] !== undefined && typeof raw["description"] !== "string") {
     return warnNativeEntryFalse(ctx, "description must be a string");
   }
   const { timeout } = raw;
@@ -99,11 +99,11 @@ function validateScalarBaseFields(raw: Record<string, unknown>, ctx: NativeEntry
 function pickScalarBaseFields(
   raw: Record<string, unknown>,
 ): Pick<NativeBaseFields, "description" | "enabled" | "timeout"> {
-  const description = typeof raw.description === "string" ? raw.description.trim() : "";
+  const description = typeof raw["description"] === "string" ? raw["description"].trim() : "";
   return {
     ...(description !== "" ? { description } : {}),
-    ...(typeof raw.enabled === "boolean" ? { enabled: raw.enabled } : {}),
-    ...(typeof raw.timeout === "number" ? { timeout: raw.timeout } : {}),
+    ...(typeof raw["enabled"] === "boolean" ? { enabled: raw["enabled"] } : {}),
+    ...(typeof raw["timeout"] === "number" ? { timeout: raw["timeout"] } : {}),
   };
 }
 
@@ -114,11 +114,11 @@ function parseBaseFields(
   if (!validateScalarBaseFields(raw, ctx)) {
     return null;
   }
-  const exposure = raw.exposure === undefined ? undefined : resolveExposure(raw.exposure);
-  if (raw.exposure !== undefined && exposure === undefined) {
+  const exposure = raw["exposure"] === undefined ? undefined : resolveExposure(raw["exposure"]);
+  if (raw["exposure"] !== undefined && exposure === undefined) {
     return warnNativeEntry(ctx, "unsupported exposure value");
   }
-  const toolExposure = parseToolExposure(raw.toolExposure);
+  const toolExposure = parseToolExposure(raw["toolExposure"]);
   if (toolExposure === null) {
     return warnNativeEntry(ctx, "toolExposure must map tool names to valid exposures");
   }
@@ -190,13 +190,13 @@ function mapOverrideEntry(
 }
 
 function validateHttpFields(raw: Record<string, unknown>, ctx: NativeEntryContext): boolean {
-  if (typeof raw.command === "string" && raw.command.trim() !== "") {
+  if (typeof raw["command"] === "string" && raw["command"].trim() !== "") {
     return warnNativeEntryFalse(ctx, 'cannot set both "url" and "command"');
   }
-  if (typeof raw.url !== "string" || !isValidHttpUrl(raw.url)) {
+  if (typeof raw["url"] !== "string" || !isValidHttpUrl(raw["url"])) {
     return warnNativeEntryFalse(ctx, "url must be an http or https URL");
   }
-  if (raw.headers !== undefined && !isStringRecord(raw.headers)) {
+  if (raw["headers"] !== undefined && !isStringRecord(raw["headers"])) {
     return warnNativeEntryFalse(ctx, "headers must map names to strings");
   }
   return true;
@@ -220,15 +220,15 @@ function shouldEnableNativeOAuth(
 }
 
 function mapHttpEntry(raw: Record<string, unknown>, ctx: NativeEntryContext): ServerEntry | null {
-  if (!validateHttpFields(raw, ctx) || typeof raw.url !== "string") {
+  if (!validateHttpFields(raw, ctx) || typeof raw["url"] !== "string") {
     return null;
   }
-  const oauth = mapNativeOAuth(raw.oauth, ctx);
+  const oauth = mapNativeOAuth(raw["oauth"], ctx);
   if (oauth === null) {
     return null;
   }
-  const entry: ServerEntry = { url: raw.url };
-  const headers = isStringRecord(raw.headers) ? { ...raw.headers } : undefined;
+  const entry: ServerEntry = { url: raw["url"] };
+  const headers = isStringRecord(raw["headers"]) ? { ...raw["headers"] } : undefined;
   if (headers !== undefined) {
     entry.headers = headers;
   }
@@ -242,16 +242,16 @@ function mapHttpEntry(raw: Record<string, unknown>, ctx: NativeEntryContext): Se
 }
 
 function validateStdioFields(raw: Record<string, unknown>, ctx: NativeEntryContext): boolean {
-  if (typeof raw.command !== "string" || raw.command.trim() === "") {
+  if (typeof raw["command"] !== "string" || raw["command"].trim() === "") {
     return warnNativeEntryFalse(ctx, "command must be a non-empty string");
   }
-  if (raw.args !== undefined && !isStringArray(raw.args)) {
+  if (raw["args"] !== undefined && !isStringArray(raw["args"])) {
     return warnNativeEntryFalse(ctx, "args must be an array of strings");
   }
-  if (raw.env !== undefined && !isStringRecord(raw.env)) {
+  if (raw["env"] !== undefined && !isStringRecord(raw["env"])) {
     return warnNativeEntryFalse(ctx, "env must map names to strings");
   }
-  if (raw.cwd !== undefined && typeof raw.cwd !== "string") {
+  if (raw["cwd"] !== undefined && typeof raw["cwd"] !== "string") {
     return warnNativeEntryFalse(ctx, "cwd must be a string");
   }
   return true;
@@ -263,20 +263,20 @@ function mapStdioEntry(
   projectCwd: string,
   expandLocalPaths: boolean,
 ): ServerEntry | null {
-  if (!validateStdioFields(raw, ctx) || typeof raw.command !== "string") {
+  if (!validateStdioFields(raw, ctx) || typeof raw["command"] !== "string") {
     return null;
   }
   const entry: ServerEntry = {
-    command: expandLocalPaths ? expandHomePath(raw.command) : raw.command,
+    command: expandLocalPaths ? expandHomePath(raw["command"]) : raw["command"],
   };
-  if (isStringArray(raw.args)) {
-    entry.args = expandLocalPaths ? raw.args.map(expandHomePath) : [...raw.args];
+  if (isStringArray(raw["args"])) {
+    entry.args = expandLocalPaths ? raw["args"].map(expandHomePath) : [...raw["args"]];
   }
-  if (isStringRecord(raw.env)) {
-    entry.env = { ...raw.env };
+  if (isStringRecord(raw["env"])) {
+    entry.env = { ...raw["env"] };
   }
-  if (typeof raw.cwd === "string") {
-    entry.cwd = expandLocalPaths ? resolveNativeCwd(raw.cwd, projectCwd) : raw.cwd;
+  if (typeof raw["cwd"] === "string") {
+    entry.cwd = expandLocalPaths ? resolveNativeCwd(raw["cwd"], projectCwd) : raw["cwd"];
   }
   return entry;
 }
@@ -359,7 +359,7 @@ function mapDefinitionEntry(
   if (!transport) {
     return null;
   }
-  const protocolVersion = mapNativeProtocol(raw.protocol, transport, ctx);
+  const protocolVersion = mapNativeProtocol(raw["protocol"], transport, ctx);
   if (protocolVersion === null) {
     return null;
   }
@@ -405,7 +405,7 @@ function mapNativeServerEntry(
       `uses adapter-only fields (${adapterKeys.join(", ")}); move adapter-format configs to ${options.adapterConfigHint}`,
     );
   }
-  if (raw.command === undefined && raw.url === undefined && raw.type === undefined) {
+  if (raw["command"] === undefined && raw["url"] === undefined && raw["type"] === undefined) {
     if (!options.allowOverrides) {
       return warnNativeEntry(ctx, 'needs either "command" (stdio) or "url" (streamable HTTP)');
     }
@@ -496,16 +496,16 @@ function mapParsedNativePiConfig(
     );
     return null;
   }
-  if (raw.mcpServers === undefined) {
+  if (raw["mcpServers"] === undefined) {
     return { config: { mcpServers: {} }, replacedServers: new Set() };
   }
-  if (!isConfigObject(raw.mcpServers)) {
+  if (!isConfigObject(raw["mcpServers"])) {
     writeTerminalWarn(
       `Failed to load native Pi MCP config from ${filePath}: mcpServers must be an object`,
     );
     return null;
   }
-  return collectNativeServerEntries(raw.mcpServers, filePath, options);
+  return collectNativeServerEntries(raw["mcpServers"], filePath, options);
 }
 
 function readNativePiConfigFile(

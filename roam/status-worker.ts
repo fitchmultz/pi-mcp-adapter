@@ -41,9 +41,9 @@ function signInDiagnostic(result: DurableToolExecutionResult): string | undefine
     details !== null &&
     !Array.isArray(details) &&
     "message" in details &&
-    typeof details.message === "string"
+    typeof details["message"] === "string"
   ) {
-    return sanitizeDiagnostic(details.message);
+    return sanitizeDiagnostic(details["message"]);
   }
   return undefined;
 }
@@ -94,12 +94,12 @@ function authorizationUrl(details: DurableToolExecutionResult["details"]): strin
     typeof details === "object" &&
     details !== null &&
     "authorizationUrl" in details &&
-    typeof details.authorizationUrl === "string"
+    typeof details["authorizationUrl"] === "string"
   ) {
-    if (details.authorizationUrl === "") {
+    if (details["authorizationUrl"] === "") {
       return "";
     }
-    const url = new URL(details.authorizationUrl);
+    const url = new URL(details["authorizationUrl"]);
     if (url.protocol === "https:" || url.protocol === "http:") {
       return url.href;
     }

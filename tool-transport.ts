@@ -286,7 +286,7 @@ function isToolFetchFailure(error: unknown, init: RequestInit | undefined): erro
 
 function hasProtocolErrorBody(error: SdkHttpError): boolean {
   try {
-    const body: unknown = JSON.parse(String(error.data.text));
+    const body: unknown = JSON.parse(String(error.data["text"]));
     return (
       typeof body === "object" &&
       body !== null &&
@@ -315,13 +315,11 @@ class ToolTransportObserver {
     const onmessage = this.transport.onmessage;
     // Second layer of transport-callback patching, after connection-http and before
     // mcp-trace; every wrapper calls the previous handler and none are restored.
-    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: preserve native Transport delivery and the previous receiver.
     this.transport.onmessage = (message, extra) => {
       this.receive(message);
       onmessage?.(message, extra);
     };
     const onerror = this.transport.onerror;
-    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: native Transport exposes a callback, not EventTarget.
     this.transport.onerror = (error) => {
       const pending = toolSend.getStore();
       // Reader failures precede SDK reporting; earlier parser errors are not retryable.

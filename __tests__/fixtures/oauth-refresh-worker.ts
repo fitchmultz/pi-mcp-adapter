@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 process.dlopen = () => {
   throw new Error("Native credential access forbidden in oauth-refresh-worker");
 };
-delete process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
+delete process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
 
 const bindingPath = fileURLToPath(new URL("./android-keyring-test-binding.cjs", import.meta.url));
 registerHooks({

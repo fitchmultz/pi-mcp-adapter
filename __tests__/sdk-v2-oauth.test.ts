@@ -226,7 +226,7 @@ describe("published SDK OAuth compatibility over local HTTP", () => {
     const call = await f.connect(true);
     expect(f.tokenRequests).toHaveLength(1); // A valid stored token needs no refresh or fresh consent.
     f.expire();
-    expect((await call()).details.error).toBeUndefined();
+    expect((await call()).details["error"]).toBeUndefined();
     expect(requireValue(f.tokenRequests[1]).get("grant_type")).toBe("refresh_token");
   });
 
@@ -251,7 +251,7 @@ describe("published SDK OAuth compatibility over local HTTP", () => {
     f.expire();
     f.changeIssuer();
     const output = await call();
-    expect(output.details.error).toBe("call_failed");
+    expect(output.details["error"]).toBe("call_failed");
     expect(output.content[0]).toHaveProperty("text", expect.stringContaining("issuer changed"));
     expect(f.tokenRequests).toHaveLength(1);
     expect(f.toolCalls()).toBe(1);
@@ -281,7 +281,7 @@ describe("published SDK OAuth compatibility over local HTTP", () => {
     const call = await f.connect();
     f.expire();
     f.failTokenEndpoint();
-    expect((await call()).details.error).toBe("call_failed");
+    expect((await call()).details["error"]).toBe("call_failed");
     expect(f.toolCalls()).toBe(1);
     expect(f.tokenRequests).toHaveLength(2);
   });

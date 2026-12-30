@@ -75,7 +75,8 @@ export function createBranchRemovalLookup(
 
 /** Fitch Pi also reports deselections that haven't reached the branch history yet. */
 export function isDeactivated(tool: ToolInfo): boolean {
-  return Reflect.get(tool, "deactivated") === true;
+  const value: unknown = "deactivated" in tool ? tool.deactivated : undefined;
+  return value === true;
 }
 
 /** A deliberate deselection settles the decision; a missing discovery tool can register later. */

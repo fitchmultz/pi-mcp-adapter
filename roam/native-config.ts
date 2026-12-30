@@ -20,17 +20,22 @@ const MAX_REQUEST_TIMEOUT_MS = 2_147_483_647;
 
 export function nativeTimeoutProtocol(entry: Record<string, unknown>): NativeTimeoutProtocol {
   let requestTimeoutMs: number | undefined;
-  if (typeof entry.timeout === "number" && Number.isFinite(entry.timeout) && entry.timeout > 0) {
+  if (
+    typeof entry["timeout"] === "number" &&
+    Number.isFinite(entry["timeout"]) &&
+    entry["timeout"] > 0
+  ) {
     requestTimeoutMs = Math.min(
       MAX_REQUEST_TIMEOUT_MS,
-      Math.max(1, Math.round(entry.timeout * 1000)),
+      Math.max(1, Math.round(entry["timeout"] * 1000)),
     );
   }
   let protocolVersion: NonNullable<ServerEntry["protocolVersion"]> | undefined;
-  if (entry.protocol === "auto") {
-    protocolVersion = typeof entry.command === "string" && entry.command !== "" ? "legacy" : "auto";
-  } else if (entry.protocol === "2026-07-28") {
-    protocolVersion = entry.protocol;
+  if (entry["protocol"] === "auto") {
+    protocolVersion =
+      typeof entry["command"] === "string" && entry["command"] !== "" ? "legacy" : "auto";
+  } else if (entry["protocol"] === "2026-07-28") {
+    protocolVersion = entry["protocol"];
   }
   return {
     ...(requestTimeoutMs !== undefined ? { requestTimeoutMs } : {}),

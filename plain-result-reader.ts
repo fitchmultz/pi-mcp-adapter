@@ -143,9 +143,48 @@ class SparseIndex {
 }
 
 /** Native appends certified while one snapshot is open. Unhashed prefixes or replacement characters prevent caching. */
-class AppendProgress extends SparseIndex {
+class AppendProgress {
+  private readonly index: SparseIndex;
   cacheable = true;
-  prefixPending = false;
+  private prefixPending: boolean;
+
+  constructor(revision: BigIntStats, base: SparseIndex, prefixPending: boolean) {
+    this.index = new SparseIndex(
+      revision,
+      { bytes: Number(revision.size), characters: 0 },
+      base.stride,
+      base.hasher.copy(),
+    );
+    this.prefixPending = prefixPending;
+  }
+
+  matchesRevision(revision: BigIntStats): boolean {
+    return sameRevision(this.index.revision, revision);
+  }
+
+  append(after: BigIntStats, text: string): void {
+    this.index.extend(after, text);
+    if (this.prefixPending || text.includes("\ufffd")) {
+      this.cacheable = false;
+    }
+  }
+
+  resetPrefix(stride: number): void {
+    this.index.hasher = createHash("sha256");
+    this.index.stride = stride;
+    this.prefixPending = true;
+    if (this.index.total > 0) {
+      this.cacheable = false;
+    }
+  }
+
+  hashPrefix(raw: Buffer): void {
+    this.index.hasher.update(raw);
+  }
+
+  mergeInto(base: SparseIndex): SparseIndex {
+    return base.withAppends(this.index);
+  }
 }
 
 function remember(ref: string, index: SparseIndex): void {
@@ -196,12 +235,8 @@ function certifyAppend(pending: PendingAppend, after: BigIntStats, text: string)
     remember(key, next);
   }
   for (const progress of readers.get(key) ?? []) {
-    if (!sameRevision(progress.revision, before)) {
-      continue;
-    }
-    progress.extend(after, text);
-    if (progress.prefixPending || text.includes("\ufffd")) {
-      progress.cacheable = false;
+    if (progress.matchesRevision(before)) {
+      progress.append(after, text);
     }
   }
 }
@@ -365,13 +400,7 @@ class SnapshotRead {
     this.valid = matched;
     this.index = matched ? cached : this.fresh;
     // Append characters stay relative until the cold scan knows the opened prefix's total.
-    this.progress = new AppendProgress(
-      this.revision,
-      { bytes: Number(this.revision.size), characters: 0 },
-      this.index.stride,
-      this.index.hasher.copy(),
-    );
-    this.progress.prefixPending = !matched;
+    this.progress = new AppendProgress(this.revision, this.index, !matched);
     this.active = readers.get(ref) ?? new Set<AppendProgress>();
     this.active.add(this.progress);
     readers.set(ref, this.active);
@@ -382,12 +411,7 @@ class SnapshotRead {
     indexes.delete(this.ref);
     this.valid = false;
     this.index = this.fresh;
-    this.progress.hasher = createHash("sha256");
-    this.progress.stride = this.fresh.stride;
-    this.progress.prefixPending = true;
-    if (this.progress.total > 0) {
-      this.progress.cacheable = false;
-    }
+    this.progress.resetPrefix(this.fresh.stride);
   }
 
   /** Reads one page of the opened prefix; a cold scan also indexes and hashes that prefix. */
@@ -465,7 +489,7 @@ class SnapshotRead {
     if (this.valid) {
       return;
     }
-    this.progress.hasher.update(raw);
+    this.progress.hashPrefix(raw);
     this.index.checkpoint({ bytes: this.position, characters: this.total });
     // Invalid/incomplete UTF8 can re-decode differently after append. Scan afresh next time.
     if (invalidEncodingPossible) {
@@ -477,7 +501,7 @@ class SnapshotRead {
   /** Publishes the read synchronously with its release; undefined means the snapshot changed. */
   complete(page: string): ReadPage | undefined {
     // Only native appends certified during this read may advance this snapshot. External edits still invalidate.
-    if (!sameRevision(this.progress.revision, statSync(this.ref, { bigint: true }))) {
+    if (!this.progress.matchesRevision(statSync(this.ref, { bigint: true }))) {
       return undefined;
     }
     if (!this.valid) {
@@ -485,7 +509,7 @@ class SnapshotRead {
     }
     // Serve the opened prefix; retain append checkpoints for the next read.
     if (this.cacheable && this.progress.cacheable) {
-      remember(this.ref, this.index.withAppends(this.progress));
+      remember(this.ref, this.progress.mergeInto(this.index));
     }
     return { page, total: this.index.total };
   }

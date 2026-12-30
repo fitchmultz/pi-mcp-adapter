@@ -186,7 +186,7 @@ async function dispatchGateway(
       signal,
       onUpdate,
     });
-    const failed = Boolean(discovery.details.error);
+    const failed = Boolean(discovery.details["error"]);
     if (failed) {
       return discovery;
     }
@@ -205,7 +205,7 @@ async function dispatchGateway(
         limit: params.limit,
         offset: params.offset,
       });
-      if (result.details.error === undefined) {
+      if (result.details["error"] === undefined) {
         context.sync();
       }
       return present(ready, result);

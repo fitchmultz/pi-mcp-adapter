@@ -15,27 +15,27 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 describe("onboarding state", () => {
-  const originalHome = process.env.HOME;
-  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const originalHome = process.env["HOME"];
+  const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
   let home: string;
 
   beforeEach(() => {
-    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env["PI_CODING_AGENT_DIR"];
     home = mkdtempSync(join(tmpdir(), "pi-mcp-onboarding-home-"));
-    process.env.HOME = home;
+    process.env["HOME"] = home;
     vi.resetModules();
   });
 
   afterEach(() => {
     if (originalHome === undefined) {
-      delete process.env.HOME;
+      delete process.env["HOME"];
     } else {
-      process.env.HOME = originalHome;
+      process.env["HOME"] = originalHome;
     }
     if (originalAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
     }
     rmSync(home, { recursive: true, force: true });
   });

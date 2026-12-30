@@ -45,7 +45,7 @@ function resolveViewerPreference(
   config: McpConfig | undefined,
   serverName: string,
 ): string | undefined {
-  const envValue = process.env.MCP_UI_VIEWER?.trim().toLowerCase();
+  const envValue = process.env["MCP_UI_VIEWER"]?.trim().toLowerCase();
   if (envValue !== undefined && envValue !== "") {
     return envValue === "auto" ? undefined : envValue;
   }
@@ -82,7 +82,7 @@ export async function openUiViewer(context: ViewerContext): Promise<UiViewerOpen
 class UiViewer {
   private readonly context: ViewerContext;
   private readonly remoteByEnv =
-    Boolean(process.env.SSH_CONNECTION) || Boolean(process.env.SSH_TTY);
+    Boolean(process.env["SSH_CONNECTION"]) || Boolean(process.env["SSH_TTY"]);
   private readonly preference: string | undefined;
   private readonly log: ReturnType<typeof logger.child>;
 

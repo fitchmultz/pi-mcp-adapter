@@ -421,11 +421,11 @@ function addAffixes(content: ContentBlock[], prefix: string, suffix: string): Co
 
 /** Content blocks from a raw result's content/contents members. */
 function resultContent(record: Recordish | undefined): unknown[] {
-  if (isUnknownArray(record?.content)) {
-    return record.content;
+  if (isUnknownArray(record?.["content"])) {
+    return record["content"];
   }
-  if (isUnknownArray(record?.contents)) {
-    return record.contents.map((resource) => ({ type: "resource", resource }));
+  if (isUnknownArray(record?.["contents"])) {
+    return record["contents"].map((resource) => ({ type: "resource", resource }));
   }
   return [];
 }
@@ -442,15 +442,15 @@ async function audioPayloadFile(
   index: number,
   options: McpOutputGuardOptions,
 ): Promise<McpPayloadFile | undefined> {
-  if (typeof item.data !== "string") {
+  if (typeof item["data"] !== "string") {
     return undefined;
   }
-  const extension = deriveBinaryExtension(item.mimeType);
+  const extension = deriveBinaryExtension(item["mimeType"]);
   return {
     index,
     kind: "audio",
-    ...payloadFileFields(item.mimeType),
-    ...(await saveArtifact("payload", Buffer.from(item.data, "base64"), {
+    ...payloadFileFields(item["mimeType"]),
+    ...(await saveArtifact("payload", Buffer.from(item["data"], "base64"), {
       outputDirectory: options.outputDirectory,
       extension,
     })),
@@ -462,7 +462,7 @@ async function resourcePayloadFile(
   index: number,
   options: McpOutputGuardOptions,
 ): Promise<McpPayloadFile | undefined> {
-  const resource = asObjectRecord(item.resource);
+  const resource = asObjectRecord(item["resource"]);
   const classified = classifyResourceBlob(resource);
   if (classified?.kind !== "binary") {
     return undefined;
@@ -470,7 +470,7 @@ async function resourcePayloadFile(
   return {
     index,
     kind: "resource",
-    ...payloadFileFields(item.mimeType ?? resource?.mimeType, resource?.uri),
+    ...payloadFileFields(item["mimeType"] ?? resource?.["mimeType"], resource?.["uri"]),
     ...(await saveArtifact("payload", classified.bytes, {
       outputDirectory: options.outputDirectory,
       extension: classified.extension,
@@ -485,10 +485,10 @@ async function payloadFileFor(
   options: McpOutputGuardOptions,
 ): Promise<McpPayloadFile | undefined> {
   const item = asObjectRecord(block);
-  if (item?.type === "audio") {
+  if (item?.["type"] === "audio") {
     return audioPayloadFile(item, index, options);
   }
-  if (item?.type === "resource") {
+  if (item?.["type"] === "resource") {
     return resourcePayloadFile(item, index, options);
   }
   return undefined;
@@ -505,7 +505,7 @@ function retentionRequired(record: Recordish | undefined, content: unknown[]): b
   return content.some((block) => {
     const item = asObjectRecord(block);
     return (
-      item?.type !== "text" || Object.keys(item).some((key) => key !== "type" && key !== "text")
+      item?.["type"] !== "text" || Object.keys(item).some((key) => key !== "type" && key !== "text")
     );
   });
 }

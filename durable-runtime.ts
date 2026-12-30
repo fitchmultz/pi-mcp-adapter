@@ -14,7 +14,6 @@ import {
   DurableScopedPoolStore,
   reconcileBaseAndScopedPools,
   settleCleanup,
-  type ListingScope,
 } from "./durable-pools.ts";
 import {
   buildDurableServerInfo,
@@ -22,26 +21,15 @@ import {
   createStaleGenerationError,
   DurableCatalogState,
   DurablePublicationHub,
-  formatDurableConnectOutcome,
-  formatDurablePoolError,
-  formatDurablePromptsPayload,
-  formatDurableResourcesPayload,
-  normalizeDurableTransportStatus,
   selectDurableRefreshTargets,
   toDurableConnectionSummary,
   type DurablePromptSnapshot,
 } from "./durable-prompt.ts";
 import {
   buildDurableExtension,
-  resolveDurableAliases,
-  buildDurableNamespaceName,
   dispatchDurableGatewayAction,
-  durableTextResult,
-  guardDurableListingResult,
   isDurableToolSchemaDeclarable,
   normalizeDurableInputSchema,
-  readDurableSavedResult,
-  unavailableDurableListingServer,
   withResolvedOutputSchema,
   type DurableGatewayHost,
   type DurableGatewayTarget,
@@ -64,6 +52,8 @@ import type {
   DurableToolExecutionResult,
 } from "./durable-types.ts";
 import * as Scopes from "./durable-runtime-scopes.ts";
+import { DurableCatalogOperations } from "./durable-runtime-ops.ts";
+import { durableTextResult, readDurableSavedResult } from "./durable-results.ts";
 import type { McpLifecycleManager } from "./lifecycle.ts";
 import { shutdownOAuth, type McpOAuthRuntime } from "./mcp-oauth-runtime.ts";
 import {
@@ -94,6 +84,7 @@ export class DurableMcpRuntime
   private readonly connectionObserver: DurableConnectionObserver;
   private readonly scopes: Scopes.DurableScopeCoordinator;
   private readonly catalog = new DurableCatalogState();
+  private readonly catalogOperations: DurableCatalogOperations;
   private readonly hub: DurablePublicationHub;
   private readonly outputDirectory: string;
   private readonly ownsOutputDirectory: boolean;
@@ -192,6 +183,24 @@ export class DurableMcpRuntime
           ignoreContextAbort,
         ),
       catalog: this.catalog,
+    });
+    this.catalogOperations = new DurableCatalogOperations({
+      scopes: this.scopes,
+      catalog: this.catalog,
+      outputDirectory: this.outputDirectory,
+      ownsOutputDirectory: this.ownsOutputDirectory,
+      resolveServerNamespace: options.resolveServerNamespace,
+      getConfig: () => this.config,
+      connectScopedServer: (name, env, context, signal, forceReconnect, onFailure) =>
+        this.connectAndSyncServer(
+          name,
+          env,
+          context,
+          signal,
+          this.currentGeneration,
+          forceReconnect,
+          onFailure,
+        ),
     });
     this.manager.setConnectionStateListener((serverName) => {
       this.connectionObserver.handlePoolConnectionChanged({
@@ -558,7 +567,7 @@ export class DurableMcpRuntime
   }
 
   getServerCatalogViews(): readonly DurableServerCatalogView[] {
-    return this.buildViewsForScope(this.config, undefined);
+    return this.catalogOperations.buildViews(this.config, undefined);
   }
 
   async getScopedCatalogViews(
@@ -567,7 +576,7 @@ export class DurableMcpRuntime
     signal: AbortSignal | undefined,
   ): Promise<readonly DurableServerCatalogView[]> {
     const scope = await this.scopes.resolveListingScope(undefined, env, context, signal);
-    return this.buildViewsForScope(scope.config, scope);
+    return this.catalogOperations.buildViews(scope.config, scope);
   }
 
   getPromptSnapshot(): DurablePromptSnapshot {
@@ -612,27 +621,15 @@ export class DurableMcpRuntime
     return this.runToolOp(target.context, (s) => dispatchDurableGatewayAction(this, target, s));
   }
   executeListResources(target: DurableResourceListTarget): Promise<DurableToolExecutionResult> {
-    return this.executeResourceListing(target, false);
+    return this.runToolOp(target.context, (signal) =>
+      this.catalogOperations.listResourceTarget(target, signal, false),
+    );
   }
   executeListResourceTemplates(
     target: DurableResourceListTarget,
   ): Promise<DurableToolExecutionResult> {
-    return this.executeResourceListing(target, true);
-  }
-  private executeResourceListing(
-    target: DurableResourceListTarget,
-    templatesOnly: boolean,
-  ): Promise<DurableToolExecutionResult> {
-    return this.runToolOp(target.context, (s) =>
-      this.listResources(
-        target.server,
-        target.api.env,
-        target.context,
-        s,
-        templatesOnly,
-        target.limit,
-        target.offset,
-      ),
+    return this.runToolOp(target.context, (signal) =>
+      this.catalogOperations.listResourceTarget(target, signal, true),
     );
   }
   executeReadResource(target: DurableResourceReadTarget): Promise<DurableToolExecutionResult> {
@@ -641,27 +638,13 @@ export class DurableMcpRuntime
     );
   }
 
-  async ensureToolsDiscovered(
+  ensureToolsDiscovered(
     server: string | undefined,
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
   ): Promise<void> {
-    const scope = await this.scopes.resolveListingScope(server, env, context, signal);
-    const targets =
-      server !== undefined && server !== "" ? [server] : Object.keys(scope.config.mcpServers);
-    await Promise.allSettled(
-      targets.map(async (name) => {
-        if (scope.pool === undefined && this.catalog.toolMetadata.has(name)) {
-          return;
-        }
-        const def = scope.config.mcpServers[name];
-        if (def && !isServerDisabled(def)) {
-          const gen = this.currentGeneration;
-          await this.connectAndSyncServer(name, env, context, signal, gen, false);
-        }
-      }),
-    );
+    return this.catalogOperations.ensureToolsDiscovered(server, env, context, signal);
   }
 
   readSavedResult(args: Record<string, unknown>): Promise<DurableToolExecutionResult> {
@@ -673,7 +656,7 @@ export class DurableMcpRuntime
     );
   }
 
-  async listResources(
+  listResources(
     server: string | undefined,
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
@@ -682,35 +665,14 @@ export class DurableMcpRuntime
     limit: number,
     offset: number,
   ): Promise<DurableToolExecutionResult> {
-    const scope = await this.scopes.resolveListingScope(server, env, context, signal);
-    if (server !== undefined) {
-      const def = scope.config.mcpServers[server];
-      if (!def || isServerDisabled(def)) {
-        return unavailableDurableListingServer(server);
-      }
-      if (def.exposeResources !== false) {
-        await this.connectAndSyncServer(
-          server,
-          env,
-          context,
-          signal,
-          this.currentGeneration,
-          false,
-        );
-      }
-    }
-    await this.scopes.refreshListingCatalogs(scope, server, signal, "resources");
-    return guardDurableListingResult(
-      formatDurableResourcesPayload(
-        this.buildViewsForScope(scope.config, scope),
-        server,
-        templatesOnly,
-        limit,
-        offset,
-      ),
-      scope.config.settings ?? this.config.settings,
-      this.outputDirectory,
-      this.ownsOutputDirectory,
+    return this.catalogOperations.listResources(
+      server,
+      env,
+      context,
+      signal,
+      templatesOnly,
+      limit,
+      offset,
     );
   }
 
@@ -724,7 +686,7 @@ export class DurableMcpRuntime
     return this.scopes.readResource(server, uri, env, context, signal);
   }
 
-  async listPrompts(
+  listPrompts(
     server: string | undefined,
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
@@ -732,34 +694,7 @@ export class DurableMcpRuntime
     limit: number,
     offset: number,
   ): Promise<DurableToolExecutionResult> {
-    const scope = await this.scopes.resolveListingScope(server, env, context, signal);
-    if (server !== undefined) {
-      const def = scope.config.mcpServers[server];
-      if (!def || isServerDisabled(def)) {
-        return unavailableDurableListingServer(server);
-      }
-      const gen = this.currentGeneration;
-      await this.connectAndSyncServer(server, env, context, signal, gen, false);
-    }
-    await this.scopes.refreshListingCatalogs(scope, server, signal, "prompts");
-    return guardDurableListingResult(
-      formatDurablePromptsPayload(
-        scope.config,
-        server,
-        (name) => {
-          const conn = this.scopes.getScopeConnection(scope, name);
-          if (conn?.status === "connected") {
-            return conn.prompts;
-          }
-          return scope.pool ? [] : (this.catalog.promptMetadata.get(name) ?? []);
-        },
-        limit,
-        offset,
-      ),
-      scope.config.settings ?? this.config.settings,
-      this.outputDirectory,
-      this.ownsOutputDirectory,
-    );
+    return this.catalogOperations.listPrompts(server, env, context, signal, limit, offset);
   }
 
   getPrompt(
@@ -773,46 +708,14 @@ export class DurableMcpRuntime
     return this.scopes.getPrompt(server, promptName, rawArgs, env, context, signal);
   }
 
-  async connectServer(
+  connectServer(
     server: string,
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
     forceReconnect: boolean,
   ): Promise<DurableToolExecutionResult> {
-    if (server === "") {
-      return durableTextResult(
-        `${forceReconnect ? "reconnect" : "connect"} requires "server".`,
-        { error: "missing_server" },
-        true,
-      );
-    }
-    const scope = await this.scopes.resolveListingScope(server, env, context, signal);
-    const def = scope.config.mcpServers[server];
-    if (!def || isServerDisabled(def)) {
-      return formatDurablePoolError(server, def, scope.pool !== undefined);
-    }
-    let attemptFailure: string | undefined;
-    const conn = await this.connectAndSyncServer(
-      server,
-      env,
-      context,
-      signal,
-      this.currentGeneration,
-      forceReconnect,
-      (message) => {
-        attemptFailure = message;
-      },
-    );
-    const live = conn?.status === "connected";
-    return formatDurableConnectOutcome({
-      server,
-      forceReconnect,
-      status: normalizeDurableTransportStatus(conn?.status),
-      toolCount: live ? conn.tools.length : 0,
-      resourceCount: live && def.exposeResources !== false ? conn.resources.length : 0,
-      failureMessage: attemptFailure,
-    });
+    return this.catalogOperations.connectServer(server, env, context, signal, forceReconnect);
   }
 
   authStart(
@@ -833,22 +736,6 @@ export class DurableMcpRuntime
     waitForCallback = false,
   ): Promise<DurableToolExecutionResult> {
     return this.scopes.authComplete(server, input, env, context, signal, waitForCallback);
-  }
-
-  private buildViewsForScope(
-    config: McpConfig,
-    scope: ListingScope | undefined,
-  ): readonly DurableServerCatalogView[] {
-    return this.catalog.buildViews({
-      config,
-      useCache: scope === undefined || scope.isBaseWorkspace,
-      fallbackToolPrefix: this.globalToolPrefix,
-      resolveAlias: resolveDurableAliases(config.mcpServers, this.options.resolveServerNamespace),
-      buildNamespaceName: buildDurableNamespaceName,
-      getConnection: (name) =>
-        toDurableConnectionSummary(this.scopes.getScopeConnection(scope, name)),
-      wrap: (entry) => entry,
-    });
   }
 
   private async runToolOp(

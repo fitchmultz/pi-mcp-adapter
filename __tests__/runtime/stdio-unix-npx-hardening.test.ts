@@ -597,7 +597,7 @@ it("R01-13 isolates concurrent npm exec calls with different registry environmen
   const startNpm = vi.fn<
     (command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => ChildProcess
   >((_, __, { env }) => {
-    return env.npm_config_registry === denied ? deniedChild : allowedChild;
+    return env["npm_config_registry"] === denied ? deniedChild : allowedChild;
   });
   vi.doMock("cross-spawn", () => ({ spawn: startNpm }));
   const { resolveNpxBinary } = await import("../../npx-resolver.ts");
@@ -614,7 +614,7 @@ it("R01-13 isolates concurrent npm exec calls with different registry environmen
       startNpm.mock.calls.map(([command, [action], { env }]) => [
         command,
         action,
-        env.npm_config_registry,
+        env["npm_config_registry"],
       ]),
     ).toEqual([
       ["npm", "exec", denied],

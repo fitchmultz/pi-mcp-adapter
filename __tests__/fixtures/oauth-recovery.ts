@@ -151,8 +151,8 @@ function bindRecoveryFixture(
               undefined,
               native.runner.createToolContext("call", state.owner.signal),
             );
-      return result.details.error !== undefined
-        ? { ok: false, error: { code: result.details.error } }
+      return result.details["error"] !== undefined
+        ? { ok: false, error: { code: result.details["error"] } }
         : { ok: true, data: { content: result.content } };
     },
     request: () => getOAuthRequest(name, definition.url, runtime),

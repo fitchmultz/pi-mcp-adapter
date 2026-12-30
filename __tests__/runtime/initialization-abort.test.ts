@@ -24,7 +24,7 @@ let pending: Promise<unknown>[] = [];
 let calls: string[] = [];
 let discoveries: number;
 let pendingBinding: Promise<void> | undefined;
-const originalDirectTools = process.env.MCP_DIRECT_TOOLS;
+const originalDirectTools = process.env["MCP_DIRECT_TOOLS"];
 
 async function start(options: { pendingDirectToolStartup?: boolean } = {}) {
   root = await mkdtemp(join(tmpdir(), "pi-mcp-init-abort-"));
@@ -32,7 +32,7 @@ async function start(options: { pendingDirectToolStartup?: boolean } = {}) {
   await mkdir(join(agentDir, "fitch-mcp-adapter"), { recursive: true });
   vi.stubEnv("HOME", root);
   vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
-  delete process.env.MCP_DIRECT_TOOLS;
+  delete process.env["MCP_DIRECT_TOOLS"];
   pending = [];
   calls = [];
   discoveries = 0;
@@ -162,9 +162,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   if (originalDirectTools === undefined) {
-    delete process.env.MCP_DIRECT_TOOLS;
+    delete process.env["MCP_DIRECT_TOOLS"];
   } else {
-    process.env.MCP_DIRECT_TOOLS = originalDirectTools;
+    process.env["MCP_DIRECT_TOOLS"] = originalDirectTools;
   }
   await rm(root, { recursive: true, force: true });
 });

@@ -9,6 +9,8 @@ const qualityBeforeTypecheck = [npmCheck("format:check"), npmCheck("lint")];
 const qualityAfterTypecheck = [
   npmCheck("check:directives"),
   npmCheck("check:policy"),
+  npmCheck("check:size"),
+  npmCheck("check:waivers"),
   npmCheck("lint:shell"),
   npmCheck("check:cache-schema"),
   npmCheck("check:browser"),

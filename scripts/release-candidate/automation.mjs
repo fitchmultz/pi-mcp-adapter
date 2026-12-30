@@ -57,18 +57,18 @@ export function readIdentity(value) {
   const identity = readObject(value);
   return {
     original: identity,
-    directory: readText(identity.directory),
-    packageDir: readText(identity.packageDir),
-    packageDirs: readStringMap(identity.packageDirs),
-    version: readText(identity.version),
-    index: readText(identity.index),
-    cli: readText(identity.cli),
-    indexSha256: readText(identity.indexSha256),
-    cliSha256: readText(identity.cliSha256),
-    runtimeLockSha256: readText(identity.runtimeLockSha256),
-    runtimeGraphSha256: readText(identity.runtimeGraphSha256),
-    cohort: identity.cohort,
-    companions: identity.companions,
+    directory: readText(identity["directory"]),
+    packageDir: readText(identity["packageDir"]),
+    packageDirs: readStringMap(identity["packageDirs"]),
+    version: readText(identity["version"]),
+    index: readText(identity["index"]),
+    cli: readText(identity["cli"]),
+    indexSha256: readText(identity["indexSha256"]),
+    cliSha256: readText(identity["cliSha256"]),
+    runtimeLockSha256: readText(identity["runtimeLockSha256"]),
+    runtimeGraphSha256: readText(identity["runtimeGraphSha256"]),
+    cohort: identity["cohort"],
+    companions: identity["companions"],
   };
 }
 
@@ -84,13 +84,13 @@ export async function loadAutomation(automation) {
   );
   const hosts = readObject(await import(pathToFileURL(join(automation, "scripts/hosts.mjs")).href));
   return {
-    isolatedEnvironment: readFunction(common.isolatedEnvironment),
-    readJson: readFunction(common.readJson),
-    run: readFunction(common.run),
-    sha256: readFunction(common.sha256),
-    writeJson: readFunction(common.writeJson),
-    hostIdentity: readFunction(hosts.hostIdentity),
-    prepareHost: readFunction(hosts.prepareHost),
-    selectDevelopmentHost: readFunction(hosts.selectDevelopmentHost),
+    isolatedEnvironment: readFunction(common["isolatedEnvironment"]),
+    readJson: readFunction(common["readJson"]),
+    run: readFunction(common["run"]),
+    sha256: readFunction(common["sha256"]),
+    writeJson: readFunction(common["writeJson"]),
+    hostIdentity: readFunction(hosts["hostIdentity"]),
+    prepareHost: readFunction(hosts["prepareHost"]),
+    selectDevelopmentHost: readFunction(hosts["selectDevelopmentHost"]),
   };
 }

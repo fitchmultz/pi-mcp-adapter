@@ -3,7 +3,7 @@ import { VERSION, getPackageDir, type ExtensionAPI } from "@earendil-works/pi-co
 import type { CliObservation } from "./compat-consumer-results.mjs";
 
 export default function observeConsumer(pi: ExtensionAPI): void {
-  const marker = process.env.PI_COMPAT_OBSERVATION;
+  const marker = process.env["PI_COMPAT_OBSERVATION"];
   if (marker === undefined || marker === "") {
     throw new Error("compat-cli-observer: PI_COMPAT_OBSERVATION is required");
   }

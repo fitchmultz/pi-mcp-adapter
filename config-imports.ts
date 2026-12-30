@@ -134,7 +134,7 @@ export function parseJsonConfig(raw: string): unknown {
   return JSON.parse(stripJsonComments(text, { trailingCommas: true }));
 }
 function isTomlParser(value: unknown): value is Pick<typeof Toml, "parse"> {
-  return isConfigObject(value) && typeof value.parse === "function";
+  return isConfigObject(value) && typeof value["parse"] === "function";
 }
 
 function readImportedConfig(path: string): unknown {
@@ -197,10 +197,10 @@ function loadOpenCodeConfig(
         continue;
       }
       projectRoot = importedProjectRoot("opencode", path, cwd);
-      if (!isConfigObject(value.mcp)) {
+      if (!isConfigObject(value["mcp"])) {
         continue;
       }
-      for (const name of Object.keys(value.mcp)) {
+      for (const name of Object.keys(value["mcp"])) {
         projectServers.add(name);
       }
     } catch (error) {
@@ -361,52 +361,52 @@ function importedServers(config: Record<string, unknown>, kind: ImportKind): unk
   switch (kind) {
     case "claude-desktop":
     case "claude-code":
-      return config.mcpServers;
+      return config["mcpServers"];
     case "codex":
-      return config.mcp_servers ?? config.mcpServers;
+      return config["mcp_servers"] ?? config["mcpServers"];
     case "cursor":
     case "windsurf":
-      return config.mcpServers ?? config["mcp-servers"];
+      return config["mcpServers"] ?? config["mcp-servers"];
     case "vscode":
-      return isConfigObject(config.servers)
-        ? config.servers
-        : (config.mcpServers ?? config["mcp-servers"]);
+      return isConfigObject(config["servers"])
+        ? config["servers"]
+        : (config["mcpServers"] ?? config["mcp-servers"]);
     case "opencode":
-      return config.mcp;
+      return config["mcp"];
   }
 }
 
 function mapCodexEntry(entry: Record<string, unknown>): Record<string, unknown> {
   const mapped = { ...entry };
-  if (typeof mapped.bearer_token_env_var === "string" && mapped.bearer_token_env_var !== "") {
-    mapped.bearerTokenEnv = mapped.bearer_token_env_var;
-    mapped.auth = "bearer";
+  if (typeof mapped["bearer_token_env_var"] === "string" && mapped["bearer_token_env_var"] !== "") {
+    mapped["bearerTokenEnv"] = mapped["bearer_token_env_var"];
+    mapped["auth"] = "bearer";
   }
-  if (isConfigObject(mapped.http_headers)) {
-    mapped.headers = {
-      ...(isConfigObject(mapped.headers) ? mapped.headers : {}),
-      ...mapped.http_headers,
+  if (isConfigObject(mapped["http_headers"])) {
+    mapped["headers"] = {
+      ...(isConfigObject(mapped["headers"]) ? mapped["headers"] : {}),
+      ...mapped["http_headers"],
     };
   }
-  if (isConfigObject(mapped.env_http_headers)) {
-    const headers = { ...(isConfigObject(mapped.headers) ? mapped.headers : {}) };
-    for (const [header, envVar] of Object.entries(mapped.env_http_headers)) {
+  if (isConfigObject(mapped["env_http_headers"])) {
+    const headers = { ...(isConfigObject(mapped["headers"]) ? mapped["headers"] : {}) };
+    for (const [header, envVar] of Object.entries(mapped["env_http_headers"])) {
       if (typeof envVar === "string" && getOwnRecordValue(headers, header) === undefined) {
         setOwnRecordValue(headers, header, `$env:${envVar}`);
       }
     }
-    mapped.headers = headers;
+    mapped["headers"] = headers;
   }
-  delete mapped.bearer_token_env_var;
-  delete mapped.http_headers;
-  delete mapped.env_http_headers;
+  delete mapped["bearer_token_env_var"];
+  delete mapped["http_headers"];
+  delete mapped["env_http_headers"];
   return mapped;
 }
 
 function invalidImportedEntryMessage(raw: unknown, kind: ImportKind, name: string): string {
-  if (kind === "codex" && isConfigObject(raw) && raw.auth === "chatgpt") {
+  if (kind === "codex" && isConfigObject(raw) && raw["auth"] === "chatgpt") {
     const hasBearer =
-      typeof raw.bearer_token_env_var === "string" && raw.bearer_token_env_var !== "";
+      typeof raw["bearer_token_env_var"] === "string" && raw["bearer_token_env_var"] !== "";
     if (!hasBearer) {
       return `Skipped ${kind} server entry "${name}": auth "chatgpt" uses a ChatGPT session and is not supported by Fitch MCP Adapter; use OAuth or bearer_token_env_var instead`;
     }
@@ -423,7 +423,7 @@ function collectExtractedServer(input: {
   errors: McpConfigValidationError[] | undefined;
 }): void {
   const { mapped, name, raw, kind, filePath, errors } = input;
-  if (kind === "opencode" && isConfigObject(raw) && raw.enabled === false) {
+  if (kind === "opencode" && isConfigObject(raw) && raw["enabled"] === false) {
     return;
   }
   const entry = kind === "opencode" ? mapOpenCodeEntry(raw) : mapImportedEntry(raw, kind);

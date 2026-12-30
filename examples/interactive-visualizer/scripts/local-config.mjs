@@ -1,4 +1,4 @@
-import { readFile, writeFile, rename, chmod, unlink } from "node:fs/promises";
+import { open, readFile, rename, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import {
   applyEdits,
@@ -31,7 +31,7 @@ export function isMissingFileError(error) {
 }
 
 function getAgentDir() {
-  const configured = process.env.PI_CODING_AGENT_DIR?.trim() ?? "";
+  const configured = process.env["PI_CODING_AGENT_DIR"]?.trim() ?? "";
   if (configured === "") {
     return path.join(homedir(), ".pi", "agent");
   }
@@ -120,7 +120,13 @@ export async function mutateConfig(operation) {
     database.exec("BEGIN EXCLUSIVE");
     await operation(targetPath);
   } finally {
-    database.close();
+    try {
+      if (database.isTransaction) {
+        database.exec("ROLLBACK");
+      }
+    } finally {
+      database.close();
+    }
   }
 }
 
@@ -203,6 +209,27 @@ function updatedConfig(source, entry) {
   return applyEdits(text, edits);
 }
 
+/** @param {string} directory */
+async function syncDirectory(directory) {
+  try {
+    const handle = await open(directory, "r");
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !("code" in error) ||
+      typeof error.code !== "string" ||
+      !["EINVAL", "EPERM", "EISDIR", "EBADF", "ENOTSUP", "EOPNOTSUPP"].includes(error.code)
+    ) {
+      throw error;
+    }
+  }
+}
+
 /**
  * @param {string} targetPath
  * @param {ConfigSource | undefined} source
@@ -215,12 +242,15 @@ export async function writeConfig(targetPath, source, entry) {
   }
   const mode = source ? statSync(targetPath).mode & 0o7777 : 0o600;
   const tmpPath = `${targetPath}.${randomUUID()}.tmp`;
+  const handle = await open(tmpPath, "wx", mode);
   try {
-    await writeFile(tmpPath, updated.endsWith("\n") ? updated : `${updated}\n`, {
-      mode,
-      flag: "wx",
-    });
-    await chmod(tmpPath, mode);
+    try {
+      await handle.writeFile(updated.endsWith("\n") ? updated : `${updated}\n`);
+      await handle.chmod(mode);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await rename(tmpPath, targetPath);
   } catch (error) {
     try {
@@ -230,6 +260,7 @@ export async function writeConfig(targetPath, source, entry) {
     }
     throw error;
   }
+  await syncDirectory(path.dirname(targetPath));
 }
 
 /** @param {unknown} error @returns {string} */

@@ -69,10 +69,10 @@ async function waitFor(predicate: () => boolean, timeoutMs = 8000): Promise<void
 }
 
 describe("Pi host parity reconcile (MCP-212)", () => {
-  const originalHome = process.env.HOME;
-  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const originalHome = process.env["HOME"];
+  const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
   const originalCwd = process.cwd();
-  const originalDirectTools = process.env.MCP_DIRECT_TOOLS;
+  const originalDirectTools = process.env["MCP_DIRECT_TOOLS"];
   const tempRoots: string[] = [];
 
   function createWorkspace(): { root: string; home: string; agentDir: string; project: string } {
@@ -83,9 +83,9 @@ describe("Pi host parity reconcile (MCP-212)", () => {
     const project = join(root, "project");
     mkdirSync(agentDir, { recursive: true });
     mkdirSync(project, { recursive: true });
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
-    delete process.env.MCP_DIRECT_TOOLS;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    delete process.env["MCP_DIRECT_TOOLS"];
     return { root, home, agentDir, project };
   }
 
@@ -97,19 +97,19 @@ describe("Pi host parity reconcile (MCP-212)", () => {
     vi.restoreAllMocks();
     process.chdir(originalCwd);
     if (originalHome === undefined) {
-      delete process.env.HOME;
+      delete process.env["HOME"];
     } else {
-      process.env.HOME = originalHome;
+      process.env["HOME"] = originalHome;
     }
     if (originalAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
     }
     if (originalDirectTools === undefined) {
-      delete process.env.MCP_DIRECT_TOOLS;
+      delete process.env["MCP_DIRECT_TOOLS"];
     } else {
-      process.env.MCP_DIRECT_TOOLS = originalDirectTools;
+      process.env["MCP_DIRECT_TOOLS"] = originalDirectTools;
     }
     for (const root of tempRoots.splice(0)) {
       rmSync(root, { recursive: true, force: true });
@@ -145,15 +145,15 @@ describe("Pi host parity reconcile (MCP-212)", () => {
     );
 
     const fromNested = loadMcpConfig(undefined, nested);
-    expect(fromNested.mcpServers.repoShared).toEqual({
+    expect(fromNested.mcpServers["repoShared"]).toEqual({
       command: "repo-shared",
       cwd: resolve(repo, "scripts"),
     });
-    expect(fromNested.mcpServers.repoNative).toEqual({
+    expect(fromNested.mcpServers["repoNative"]).toEqual({
       command: "repo-native",
       cwd: resolve(repo, "scripts"),
     });
-    expect(fromNested.mcpServers.repoPi).toEqual({
+    expect(fromNested.mcpServers["repoPi"]).toEqual({
       command: "repo-pi",
       cwd: resolve(repo, "tools"),
     });
@@ -165,13 +165,13 @@ describe("Pi host parity reconcile (MCP-212)", () => {
       },
     });
     const fromOverride = loadMcpConfig(undefined, nested);
-    expect(fromOverride.mcpServers.cwdOverride).toEqual({ command: "cwd-only" });
-    expect(fromOverride.mcpServers.repoShared).toBeUndefined();
+    expect(fromOverride.mcpServers["cwdOverride"]).toEqual({ command: "cwd-only" });
+    expect(fromOverride.mcpServers["repoShared"]).toBeUndefined();
 
     // Nested git repository stops the walk and does not inherit the outer repo's .mcp.json.
     const nestedRepo = join(repo, "subrepo");
     mkdirSync(join(nestedRepo, ".git"), { recursive: true });
-    expect(loadMcpConfig(undefined, nestedRepo).mcpServers.repoShared).toBeUndefined();
+    expect(loadMcpConfig(undefined, nestedRepo).mcpServers["repoShared"]).toBeUndefined();
 
     // Home directory boundary prevents picking up ~/.mcp.json from ~/scratch/sub.
     writeJson(join(home, ".mcp.json"), {
@@ -179,7 +179,7 @@ describe("Pi host parity reconcile (MCP-212)", () => {
     });
     const homeChild = join(home, "scratch", "sub");
     mkdirSync(homeChild, { recursive: true });
-    expect(loadMcpConfig(undefined, homeChild).mcpServers.homeLeak).toBeUndefined();
+    expect(loadMcpConfig(undefined, homeChild).mcpServers["homeLeak"]).toBeUndefined();
 
     // Outside any Git repository, ancestor configs (e.g., /tmp/.mcp.json) are never read or targeted.
     const nonGitOuter = join(root, "non-git-outer");
@@ -188,7 +188,7 @@ describe("Pi host parity reconcile (MCP-212)", () => {
     writeJson(join(nonGitOuter, ".mcp.json"), {
       mcpServers: { outerLeak: { command: "should-not-load" } },
     });
-    expect(loadMcpConfig(undefined, nonGitNested).mcpServers.outerLeak).toBeUndefined();
+    expect(loadMcpConfig(undefined, nonGitNested).mcpServers["outerLeak"]).toBeUndefined();
     expect(getProjectConfigPath(nonGitNested)).toBe(resolve(nonGitNested, ".mcp.json"));
     expect(getProjectPiConfigPath(nonGitNested)).toBe(
       resolve(nonGitNested, ".pi", "fitch-mcp-adapter", "mcp.json"),
@@ -528,23 +528,23 @@ describe("Pi host parity reconcile (MCP-212)", () => {
         () => host.api.getActiveTools().includes("mcp__proj_a__noop") && runtime.directToolsFrozen,
       );
       const beforeA = await host.handlers.emitBeforeAgentStart({ cwd: projectA });
-      expect(beforeA.systemPromptOptions.sections.mcp_servers).toContain("proj-a");
-      expect(beforeA.systemPromptOptions.sections.mcp_servers).not.toContain("proj-b");
+      expect(beforeA.systemPromptOptions.sections["mcp_servers"]).toContain("proj-a");
+      expect(beforeA.systemPromptOptions.sections["mcp_servers"]).not.toContain("proj-b");
 
       const syncToolSurface = vi.spyOn(runtime, "syncToolSurface");
       const beforeB = await host.handlers.emitBeforeAgentStart({ cwd: projectB });
       await waitFor(() => host.api.getActiveTools().includes("mcp__proj_b__noop"));
       expect(host.api.getActiveTools()).not.toContain("mcp__proj_a__noop");
-      expect(beforeB.systemPromptOptions.sections.mcp_servers).toContain("proj-b");
-      expect(beforeB.systemPromptOptions.sections.mcp_servers).not.toContain("proj-a");
+      expect(beforeB.systemPromptOptions.sections["mcp_servers"]).toContain("proj-b");
+      expect(beforeB.systemPromptOptions.sections["mcp_servers"]).not.toContain("proj-a");
       expect(syncToolSurface).toHaveBeenCalled();
       syncToolSurface.mockClear();
       const beforeNested = await host.handlers.emitBeforeAgentStart({ cwd: nestedB });
       expect(runtime.state?.cwd).toBe(nestedB);
       expect(syncToolSurface).not.toHaveBeenCalled();
       expect(host.api.getActiveTools()).toContain("mcp__proj_b__noop");
-      expect(beforeNested.systemPromptOptions.sections.mcp_servers).toBe(
-        beforeB.systemPromptOptions.sections.mcp_servers,
+      expect(beforeNested.systemPromptOptions.sections["mcp_servers"]).toBe(
+        beforeB.systemPromptOptions.sections["mcp_servers"],
       );
       expect(runtime.directToolsFrozen).toBe(true);
 
@@ -564,8 +564,8 @@ describe("Pi host parity reconcile (MCP-212)", () => {
       await host.runner.emit({ type: "mcp_servers_change", servers: [] });
       await waitFor(() => host.api.getActiveTools().includes("mcp__proj_c__noop"));
       const beforeC = await host.handlers.emitBeforeAgentStart({ cwd: projectB });
-      expect(beforeC.systemPromptOptions.sections.mcp_servers).toContain("proj-b");
-      expect(beforeC.systemPromptOptions.sections.mcp_servers).toContain("proj-c");
+      expect(beforeC.systemPromptOptions.sections["mcp_servers"]).toContain("proj-b");
+      expect(beforeC.systemPromptOptions.sections["mcp_servers"]).toContain("proj-c");
       expect(runtime.directToolsFrozen).toBe(true);
     } finally {
       await host.dispose();
@@ -1285,7 +1285,7 @@ describe("Pi host parity reconcile (MCP-212)", () => {
       await host.handlers.get("session_start")({}, { cwd: project });
       await waitFor(() => runtime.state?.manager.getConnection("beta")?.status === "connected");
       const state = requireValue(runtime.state);
-      await state.manager.connect("alpha", requireValue(state.config.mcpServers.alpha));
+      await state.manager.connect("alpha", requireValue(state.config.mcpServers["alpha"]));
       const runnerErrors: ExtensionError[] = [];
       host.runner.onError((error) => {
         runnerErrors.push(error);
@@ -1308,7 +1308,7 @@ describe("Pi host parity reconcile (MCP-212)", () => {
       let closeSpy = failNextBetaClose();
       await host.runner.emit({ type: "mcp_servers_change", servers: [] });
       expect(runnerErrors.some((entry) => entry.error.includes("beta close boom"))).toBe(true);
-      expect(state.config.mcpServers.alpha?.env?.MARK).toBe("1");
+      expect(state.config.mcpServers["alpha"]?.env?.["MARK"]).toBe("1");
       closeSpy.mockRestore();
       await host.handlers.emitBeforeAgentStart({ cwd: project });
       await waitFor(
@@ -1316,8 +1316,8 @@ describe("Pi host parity reconcile (MCP-212)", () => {
           state.manager.getConnection("alpha")?.status === "connected" &&
           state.manager.getConnection("beta")?.status === "connected",
       );
-      expect(state.manager.getConnection("alpha")?.definition.env?.MARK).toBe("2");
-      expect(state.manager.getConnection("beta")?.definition.env?.MARK).toBe("2");
+      expect(state.manager.getConnection("alpha")?.definition.env?.["MARK"]).toBe("2");
+      expect(state.manager.getConnection("beta")?.definition.env?.["MARK"]).toBe("2");
 
       // Phase 2: aborted MARK 2 -> 3 reverted to MARK 2 forces "update" transitions -> shouldConnectInPlace reconnects both.
       writeMark("3");
@@ -1331,9 +1331,9 @@ describe("Pi host parity reconcile (MCP-212)", () => {
           state.manager.getConnection("alpha")?.status === "connected" &&
           state.manager.getConnection("beta")?.status === "connected",
       );
-      expect(state.config.mcpServers.alpha?.env?.MARK).toBe("2");
-      expect(state.manager.getConnection("alpha")?.definition.env?.MARK).toBe("2");
-      expect(state.manager.getConnection("beta")?.definition.env?.MARK).toBe("2");
+      expect(state.config.mcpServers["alpha"]?.env?.["MARK"]).toBe("2");
+      expect(state.manager.getConnection("alpha")?.definition.env?.["MARK"]).toBe("2");
+      expect(state.manager.getConnection("beta")?.definition.env?.["MARK"]).toBe("2");
     } finally {
       await host.dispose();
     }
@@ -1471,7 +1471,7 @@ describe("Pi host parity reconcile (MCP-212)", () => {
       );
 
       const loaded = loadFresh(undefined, project, { includeProject: true }, baseConfig);
-      expect(loaded.mcpServers.shared).toEqual({
+      expect(loaded.mcpServers["shared"]).toEqual({
         command: "cursor-cmd",
         args: ["--from-cursor"],
         description: "Project override",

@@ -292,8 +292,8 @@ describe("transport seams", () => {
             cwd: expected,
             definition,
           });
-          expect(input.env.CUSTOM).toBe("resolved");
-          expect(input.env.HOST_TEST).toBe("resolved");
+          expect(input.env["CUSTOM"]).toBe("resolved");
+          expect(input.env["HOST_TEST"]).toBe("resolved");
           expect(input.envOverrides).toEqual({ CUSTOM: "resolved" });
           expect(input.signal?.aborted).toBe(false);
           input.onStderr?.("remote stderr");
@@ -692,7 +692,7 @@ describe("configuration lifetimes", () => {
         resources: [],
       };
       saveMetadataCache({ version: 1, servers: { demo: entry } });
-      const frozen = loadMetadataCache()?.servers.demo;
+      const frozen = loadMetadataCache()?.servers["demo"];
       assert(frozen && Object.isFrozen(frozen));
       expect(isServerCacheUsable(frozen, definition)).toBe(true);
       vi.stubEnv("CACHE_SCOPE", "two");

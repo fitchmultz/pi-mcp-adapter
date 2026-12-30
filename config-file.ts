@@ -1,17 +1,12 @@
 import {
   existsSync,
   readFileSync,
-  writeFileSync,
   mkdirSync,
   statSync,
-  chmodSync,
-  renameSync,
   realpathSync,
-  unlinkSync,
   lstatSync,
   readlinkSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
 import { dirname, relative, resolve } from "node:path";
 import {
   applyEdits,
@@ -22,6 +17,7 @@ import {
   type Edit,
   type JSONPath,
 } from "jsonc-parser";
+import { writeFileAtomicSync } from "./atomic-file-write.ts";
 import { parseJsonConfig } from "./config-imports.ts";
 import { isConfigObject } from "./config-validation.ts";
 import type { ConfigWritePreview } from "./config-contracts.ts";
@@ -318,47 +314,21 @@ export function writeRawConfigUpdate(
 export function writeRawConfigText(filePath: string, text: string): void {
   const targetPath = resolveConfigWriteTarget(filePath);
   mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
-  const existingMode = existsSync(targetPath) ? statSync(targetPath).mode & 0o7777 : undefined;
-  const targetMode = existingMode ?? 0o600;
-  const tmpPath = `${targetPath}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(tmpPath, text, {
-      encoding: "utf-8",
-      mode: targetMode,
-      flag: "wx",
-    });
-    if (process.platform !== "win32") {
-      chmodSync(tmpPath, targetMode);
-    }
-    renameSync(tmpPath, targetPath);
-  } catch (error) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // Preserve the original write or rename error.
-    }
-    throw error;
-  }
+  const mode = existsSync(targetPath) ? statSync(targetPath).mode & 0o7777 : 0o600;
+  writeFileAtomicSync(targetPath, text, { mode });
 }
 
 /** Scaffold a new file without replacing a config created since setup discovery. */
 export function createRawConfigObject(filePath: string, raw: Record<string, unknown>): void {
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
-  writeFileSync(filePath, serializeRawConfig(raw), {
-    encoding: "utf-8",
-    mode: 0o600,
-    flag: "wx",
-  });
-  if (process.platform !== "win32") {
-    chmodSync(filePath, 0o600);
-  }
+  writeFileAtomicSync(filePath, serializeRawConfig(raw), { exclusive: true });
 }
 
 export function getServersObject(
   raw: Record<string, unknown>,
   filePath: string,
 ): Record<string, unknown> {
-  const selected = raw.mcpServers;
+  const selected = raw["mcpServers"];
   const existing = selected === undefined ? {} : selected;
   if (!isConfigObject(existing)) {
     throw new Error(`Invalid MCP config at ${filePath}: mcpServers must be an object`);

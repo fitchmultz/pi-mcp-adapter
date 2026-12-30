@@ -208,7 +208,7 @@ it("does not apply a toggle queued for the previous session to its replacement",
     release.resolve(undefined);
   }
   await expect(toggle).resolves.toEqual({ applied: false });
-  expect(host.runtime.config.mcpServers.demo?.disabled).not.toBe(true);
+  expect(host.runtime.config.mcpServers["demo"]?.disabled).not.toBe(true);
 });
 
 it.each([false, true])(

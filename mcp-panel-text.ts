@@ -55,6 +55,11 @@ export function fg(code: string, text: string): string {
   return `\x1b[${code}m${text}\x1b[0m`;
 }
 
+function fallbackColor(code: string, text: string): string {
+  const noColor = process.env["NO_COLOR"];
+  return noColor !== undefined && noColor !== "" ? text : fg(code, text);
+}
+
 const RAINBOW_COLORS = [
   "38;2;178;129;214",
   "38;2;215;135;175",
@@ -72,7 +77,7 @@ export function rainbowProgress(filled: number, total: number): string {
     if (color === undefined || color.length === 0) {
       continue;
     }
-    dots.push(fg(color, i < filled ? "●" : "○"));
+    dots.push(fallbackColor(color, i < filled ? "●" : "○"));
   }
   return dots.join(" ");
 }
@@ -122,14 +127,14 @@ export function createPanelStyler(theme?: PanelThemeInput): PanelStyler {
   return {
     border: (text) => fg(DEFAULT_THEME.border, text),
     title: (text) => fg(DEFAULT_THEME.title, text),
-    selected: (text) => fg(DEFAULT_THEME.selected, text),
-    direct: (text) => fg(DEFAULT_THEME.direct, text),
-    needsAuth: (text) => fg(DEFAULT_THEME.needsAuth, text),
+    selected: (text) => fallbackColor(DEFAULT_THEME.selected, text),
+    direct: (text) => fallbackColor(DEFAULT_THEME.direct, text),
+    needsAuth: (text) => fallbackColor(DEFAULT_THEME.needsAuth, text),
     placeholder: (text) => fg(DEFAULT_THEME.placeholder, text),
     description: (text) => fg(DEFAULT_THEME.description, text),
     hint: (text) => fg(DEFAULT_THEME.hint, text),
-    confirm: (text) => fg(DEFAULT_THEME.confirm, text),
-    cancel: (text) => fg(DEFAULT_THEME.cancel, text),
+    confirm: (text) => fallbackColor(DEFAULT_THEME.confirm, text),
+    cancel: (text) => fallbackColor(DEFAULT_THEME.cancel, text),
     bold: (text) => `\x1b[1m${text}\x1b[22m`,
     italic: (text) => `\x1b[3m${text}\x1b[23m`,
     inverse: (text) => `\x1b[7m${text}\x1b[27m`,

@@ -24,11 +24,11 @@ import {
 import { normalizeDirectToolInputSchema } from "../../utils.ts";
 
 const originalHashEnv = {
-  MCP_HASH_CWD: process.env.MCP_HASH_CWD,
-  MCP_HASH_ENV: process.env.MCP_HASH_ENV,
-  MCP_HASH_HEADER: process.env.MCP_HASH_HEADER,
-  MCP_HASH_TOKEN: process.env.MCP_HASH_TOKEN,
-  MCP_HASH_URL: process.env.MCP_HASH_URL,
+  MCP_HASH_CWD: process.env["MCP_HASH_CWD"],
+  MCP_HASH_ENV: process.env["MCP_HASH_ENV"],
+  MCP_HASH_HEADER: process.env["MCP_HASH_HEADER"],
+  MCP_HASH_TOKEN: process.env["MCP_HASH_TOKEN"],
+  MCP_HASH_URL: process.env["MCP_HASH_URL"],
 };
 
 afterEach(() => {
@@ -71,10 +71,10 @@ describe("buildProxyDescription", () => {
 
 describe("metadata cache hashing", () => {
   it("hashes interpolated URLs", () => {
-    process.env.MCP_HASH_URL = "https://one.example.test/mcp";
+    process.env["MCP_HASH_URL"] = "https://one.example.test/mcp";
     const first = computeServerHash({ url: "${MCP_HASH_URL}" });
 
-    process.env.MCP_HASH_URL = "https://two.example.test/mcp";
+    process.env["MCP_HASH_URL"] = "https://two.example.test/mcp";
     const second = computeServerHash({ url: "${MCP_HASH_URL}" });
 
     expect(first).not.toBe(second);
@@ -84,7 +84,7 @@ describe("metadata cache hashing", () => {
   });
 
   it("does not hash URL placeholders with missing environment variables", () => {
-    delete process.env.MCP_HASH_URL;
+    delete process.env["MCP_HASH_URL"];
 
     expect(() => computeServerHash({ url: "https://${MCP_HASH_URL}/mcp" })).toThrow(
       "Missing environment variable in MCP server URL: MCP_HASH_URL",
@@ -92,7 +92,7 @@ describe("metadata cache hashing", () => {
   });
 
   it("treats cached URL placeholders with missing environment variables as cache misses", () => {
-    delete process.env.MCP_HASH_URL;
+    delete process.env["MCP_HASH_URL"];
 
     expect(
       isServerCacheValid(
@@ -108,7 +108,7 @@ describe("metadata cache hashing", () => {
   });
 
   it("skips cached direct tools when URL placeholders are missing", async () => {
-    delete process.env.MCP_HASH_URL;
+    delete process.env["MCP_HASH_URL"];
 
     const config: McpConfig = {
       settings: { directTools: true },
@@ -132,10 +132,10 @@ describe("metadata cache hashing", () => {
   });
 
   it("hashes interpolated cwd", () => {
-    process.env.MCP_HASH_CWD = "/tmp/mcp-one";
+    process.env["MCP_HASH_CWD"] = "/tmp/mcp-one";
     const first = computeServerHash({ command: "node", cwd: "${MCP_HASH_CWD}/server" });
 
-    process.env.MCP_HASH_CWD = "/tmp/mcp-two";
+    process.env["MCP_HASH_CWD"] = "/tmp/mcp-two";
     const second = computeServerHash({ command: "node", cwd: "${MCP_HASH_CWD}/server" });
 
     expect(first).not.toBe(second);
@@ -145,10 +145,10 @@ describe("metadata cache hashing", () => {
   });
 
   it("hashes interpolated env values", () => {
-    process.env.MCP_HASH_ENV = "/tmp/data-one";
+    process.env["MCP_HASH_ENV"] = "/tmp/data-one";
     const first = computeServerHash({ command: "node", env: { DATA_DIR: "${MCP_HASH_ENV}" } });
 
-    process.env.MCP_HASH_ENV = "/tmp/data-two";
+    process.env["MCP_HASH_ENV"] = "/tmp/data-two";
     const second = computeServerHash({ command: "node", env: { DATA_DIR: "${MCP_HASH_ENV}" } });
 
     expect(first).not.toBe(second);
@@ -158,13 +158,13 @@ describe("metadata cache hashing", () => {
   });
 
   it("hashes interpolated header values", () => {
-    process.env.MCP_HASH_HEADER = "header-one";
+    process.env["MCP_HASH_HEADER"] = "header-one";
     const first = computeServerHash({
       url: "https://example.test/mcp",
       headers: { "x-root": "$env:MCP_HASH_HEADER" },
     });
 
-    process.env.MCP_HASH_HEADER = "header-two";
+    process.env["MCP_HASH_HEADER"] = "header-two";
     const second = computeServerHash({
       url: "https://example.test/mcp",
       headers: { "x-root": "$env:MCP_HASH_HEADER" },
@@ -188,14 +188,14 @@ describe("metadata cache hashing", () => {
   });
 
   it("hashes the effective bearerTokenEnv value", () => {
-    process.env.MCP_HASH_TOKEN = "token-one";
+    process.env["MCP_HASH_TOKEN"] = "token-one";
     const first = computeServerHash({
       url: "https://example.test/mcp",
       auth: "bearer",
       bearerTokenEnv: "MCP_HASH_TOKEN",
     });
 
-    process.env.MCP_HASH_TOKEN = "token-two";
+    process.env["MCP_HASH_TOKEN"] = "token-two";
     const second = computeServerHash({
       url: "https://example.test/mcp",
       auth: "bearer",
@@ -220,14 +220,14 @@ describe("metadata cache hashing", () => {
   });
 
   it("hashes interpolated bearerToken values", () => {
-    process.env.MCP_HASH_TOKEN = "token-one";
+    process.env["MCP_HASH_TOKEN"] = "token-one";
     const first = computeServerHash({
       url: "https://example.test/mcp",
       auth: "bearer",
       bearerToken: "${MCP_HASH_TOKEN}",
     });
 
-    process.env.MCP_HASH_TOKEN = "token-two";
+    process.env["MCP_HASH_TOKEN"] = "token-two";
     const second = computeServerHash({
       url: "https://example.test/mcp",
       auth: "bearer",
@@ -256,7 +256,7 @@ describe("metadata cache hashing", () => {
       auth: "bearer" as const,
       bearerToken: "${MCP_HASH_TOKEN}",
     };
-    process.env.MCP_HASH_TOKEN = "token-one";
+    process.env["MCP_HASH_TOKEN"] = "token-one";
     const entry = {
       configHash: computeServerHash(definition),
       cachedAt: Date.now(),
@@ -266,7 +266,7 @@ describe("metadata cache hashing", () => {
 
     expect(isServerCacheValid(entry, definition)).toBe(true);
 
-    process.env.MCP_HASH_TOKEN = "token-two";
+    process.env["MCP_HASH_TOKEN"] = "token-two";
 
     expect(isServerCacheValid(entry, definition)).toBe(false);
   });
@@ -767,14 +767,14 @@ describe("excludeTools filtering", () => {
     expect(computeServerHash(base)).not.toBe(computeServerHash(changedScope));
     expect(computeServerHash(base)).not.toBe(computeServerHash(disabledOAuth));
 
-    process.env.MCP_HASH_TOKEN = "secret-one";
+    process.env["MCP_HASH_TOKEN"] = "secret-one";
     const envSecret: ServerEntry = {
       url: "https://mcp.example.com",
       auth: "oauth",
       oauth: { clientId: "client-a", clientSecret: "${MCP_HASH_TOKEN}" },
     };
     const firstHash = computeServerHash(envSecret);
-    process.env.MCP_HASH_TOKEN = "secret-two";
+    process.env["MCP_HASH_TOKEN"] = "secret-two";
     expect(computeServerHash(envSecret)).not.toBe(firstHash);
   });
 });

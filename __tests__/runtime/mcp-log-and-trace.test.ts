@@ -16,7 +16,7 @@ import {
 } from "../../mcp-trace.ts";
 import { createTestState } from "../test-state.ts";
 
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
 
 async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -27,16 +27,16 @@ async function makeTempDir(prefix: string): Promise<string> {
 afterEach(() => {
   vi.restoreAllMocks();
   if (originalAgentDir === undefined) {
-    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env["PI_CODING_AGENT_DIR"];
   } else {
-    process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+    process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
   }
 });
 
 describe("MCP server logging (mcp.log) and trace telemetry (mcp-trace)", () => {
   it("writes server notifications/message entries to <agentDir>/mcp.log via real SDK transport", async () => {
     const agentDir = await makeTempDir("pi-mcp-log-agent-");
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
 
     const server = new McpServer(
       { name: "log-demo", version: "1" },

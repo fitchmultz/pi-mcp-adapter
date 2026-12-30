@@ -117,16 +117,16 @@ describe("skills, cache, and startup hardening", () => {
       const save = () => (mode === "sync" ? updates.save(state) : updates.saveAsync(state));
       await save();
       const saved = loadMetadataCache()?.servers;
-      expect.soft(saved?.current?.tools[0]?.name).toBe("newer");
+      expect.soft(saved?.["current"]?.tools[0]?.name).toBe("newer");
       expect.soft(saved?.["new-config"]?.configHash).toBe(computeServerHash(definition));
       expect.soft(saved?.["new-auth"]?.authContextHash).toBe("changed-auth");
       expect([...updates.entries.keys()]).toEqual(["current"]);
-      expect(loadLiveMetadataCache(state)?.servers.current?.tools[0]?.name).toBe("newer");
+      expect(loadLiveMetadataCache(state)?.servers["current"]?.tools[0]?.name).toBe("newer");
       // A later accepted update can supersede the still-pending rejected entry.
       connection.toolsFetchedAt = at + 20;
       updateMetadataCache(state, "current");
       expect(updates.entries.size).toBe(0);
-      expect(loadMetadataCache()?.servers.current?.tools[0]?.name).toBe("older");
+      expect(loadMetadataCache()?.servers["current"]?.tools[0]?.name).toBe("older");
     },
   );
 
@@ -162,7 +162,7 @@ describe("skills, cache, and startup hardening", () => {
     Object.assign(connection, pending, { toolsFetchedAt: at + 100, skillDiscoveryFailed: false });
     updateMetadataCache(state, "demo");
     expect(getMetadataCacheUpdates(state).entries.get("demo")).toMatchObject(pending);
-    expect(loadMetadataCache()?.servers.demo).toMatchObject(disk);
+    expect(loadMetadataCache()?.servers["demo"]).toMatchObject(disk);
 
     // The next tool refresh succeeds while the other catalogs need their last good data.
     Object.assign(connection, {
@@ -175,7 +175,7 @@ describe("skills, cache, and startup hardening", () => {
       skillDiscoveryFailed: true,
     });
     updateMetadataCache(state, "demo");
-    expect(loadMetadataCache()?.servers.demo).toMatchObject({
+    expect(loadMetadataCache()?.servers["demo"]).toMatchObject({
       ...disk,
       tools: [tool("latest")],
       toolsFetchedAt: at + 250,
@@ -218,7 +218,7 @@ describe("skills, cache, and startup hardening", () => {
       expect.soft(statSync(target).mode & 0o777).toBe(0o644);
       expect(statSync(path).mode & 0o777).toBe(0o600);
       expect(existsSync(staging)).toBe(false);
-      expect(loadMetadataCache()?.servers.demo?.configHash).toBe(computeServerHash(definition));
+      expect(loadMetadataCache()?.servers["demo"]?.configHash).toBe(computeServerHash(definition));
     },
   );
 
@@ -308,7 +308,7 @@ describe("skills, cache, and startup hardening", () => {
           : bootstrapDirectTools(state, ["demo"], startup);
       try {
         await gate.started;
-        state.config.mcpServers.demo =
+        state.config.mcpServers["demo"] =
           policy === "boot"
             ? { ...before, url: `${wire.url}?replacement=1` }
             : { ...before, headers: { "x-synthetic-auth": "new" } };
@@ -318,7 +318,7 @@ describe("skills, cache, and startup hardening", () => {
       await done;
       expect.soft(notified).not.toHaveBeenCalled();
       expect.soft(state.toolMetadata.has("demo")).toBe(false);
-      expect(loadMetadataCache()?.servers.demo).toBeUndefined();
+      expect(loadMetadataCache()?.servers["demo"]).toBeUndefined();
     },
   );
 
@@ -348,7 +348,7 @@ describe("skills, cache, and startup hardening", () => {
           controller.abort();
         }
         if (exit === "superseded") {
-          delete state.config.mcpServers.demo;
+          delete state.config.mcpServers["demo"];
         }
       } finally {
         gate.release();
@@ -388,7 +388,7 @@ describe("skills, cache, and startup hardening", () => {
       lifecycle: "lazy-keep-alive" as const,
     };
     vi.stubEnv("R18_MISSING_URL", undefined);
-    state.config.mcpServers.bad = changed;
+    state.config.mcpServers["bad"] = changed;
     const notified = vi.fn<NonNullable<typeof state.onToolMetadataUpdated>>();
     state.onToolMetadataUpdated = notified;
     const keepAlive = vi.spyOn(state.lifecycle, "markKeepAlive");
@@ -405,7 +405,7 @@ describe("skills, cache, and startup hardening", () => {
     expect.soft(notified).toHaveBeenCalledWith("bad", "test");
     expect.soft(keepAlive).toHaveBeenCalledWith("bad", changed);
     expect.soft(() => flushMetadataCache(state)).not.toThrow();
-    expect(loadMetadataCache()?.servers.good?.tools[0]?.name).toBe("echo");
+    expect(loadMetadataCache()?.servers["good"]?.tools[0]?.name).toBe("echo");
   });
 
   it("R18-11: timestamp-only flushes persist and bundle-only changes rematerialize skills", async () => {
@@ -423,7 +423,7 @@ describe("skills, cache, and startup hardening", () => {
     updateMetadataCache(state, "demo");
     connection.toolsFetchedAt = at + 1;
     flushMetadataCache(state);
-    expect.soft(loadMetadataCache()?.servers.demo?.toolsFetchedAt).toBe(at + 1);
+    expect.soft(loadMetadataCache()?.servers["demo"]?.toolsFetchedAt).toBe(at + 1);
     connection.verifiedSkillBundles = [bundle("after")];
     updateServerMetadata(state, "demo");
     expect(getActiveSkillPaths(state).map((path) => path.split("/").at(-1))).toEqual(["after"]);
@@ -499,17 +499,17 @@ describe("skills, cache, and startup hardening", () => {
     syncAllStateSkills(state);
     const path = getActiveSkillPaths(state)[0];
     assert.ok(path !== undefined);
-    state.config.mcpServers.demo = { ...wire.definition, headers: { "x-test": "new" } };
+    state.config.mcpServers["demo"] = { ...wire.definition, headers: { "x-test": "new" } };
     syncAllStateSkills(state);
     expect.soft(getActiveSkillPaths(state)).toEqual([]);
     expect.soft(existsSync(path)).toBe(false);
-    connection.definition = state.config.mcpServers.demo;
+    connection.definition = state.config.mcpServers["demo"];
     connection.verifiedSkillBundles = [bundle("after")];
     syncAllStateSkills(state);
     expect(getActiveSkillPaths(state).map((dir) => dir.split("/").at(-1))).toEqual(["after"]);
 
     const latest = { ...wire.definition, headers: { "x-test": "latest" } };
-    state.config.mcpServers.demo = latest;
+    state.config.mcpServers["demo"] = latest;
     connection.definition = latest;
     connection.verifiedSkillBundles = [bundle("latest")];
     syncAllStateSkills(state);

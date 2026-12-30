@@ -116,7 +116,7 @@ describe("MCP failure state", () => {
         const connection = await Promise.race([ready.promise, pending]);
         expect(connection).toMatchObject({ status: "connected" });
         if (change === "disabled") {
-          state.config.mcpServers.demo = { ...wire.definition, disabled: true };
+          state.config.mcpServers["demo"] = { ...wire.definition, disabled: true };
         } else if (change === "disconnected") {
           await state.manager.close("demo");
         } else {
@@ -143,7 +143,7 @@ describe("MCP failure state", () => {
       if (change === "removed") {
         state.config = { mcpServers: {} };
       } else {
-        state.config.mcpServers.demo = { command: "node", disabled: true };
+        state.config.mcpServers["demo"] = { command: "node", disabled: true };
       }
       pending.reject(new Error("handshake ended"));
       await expect(connecting).resolves.toBe(false);

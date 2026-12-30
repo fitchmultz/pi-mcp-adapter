@@ -1,22 +1,10 @@
 # Quality exceptions
 
-`quality-exceptions.json` binds each inline `oxlint-disable-next-line` directive to its exact file, rule, AST scope, and operation (`scripts/check-directives.mjs`), while `scripts/check-policy.mjs` verifies the scoped `QX-017` rule configuration.
+[`quality-exceptions.json`](../quality-exceptions.json) binds nine inline `oxlint-disable-next-line` directives to their exact files, rules, AST scopes, and operations. `scripts/check-directives.mjs` verifies those sites, and `scripts/check-policy.mjs` verifies the scoped `QX-017` rule configuration. Standing baseline waivers live in [`.fitchhub/standards-record.json`](../.fitchhub/standards-record.json).
 
 ## QX-032: Copy Pi's native context without reading its getters
 
-`Object.defineProperties({}, Object.getOwnPropertyDescriptors(ctx))` in `host-contract.ts` preserves non-enumerable methods without invoking `executionCwd` getters prematurely, and TypeScript's `defineProperties` signature returns `{}` without a narrowing cast.
-
-## QX-026: Validate URL bytes with the native constructor
-
-`new URL(resolved)` in `utils.ts:resolveServerUrl` preserves Node's native `TypeError` (`ERR_INVALID_URL` and `input`) as `cause` while returning `resolved` unchanged without `href` canonicalization; `URL.canParse` / `URL.parse` discard the native error object.
-
-## QX-030: Preserve the standalone bridge's callback surface
-
-`__tests__/fixtures/app-bridge-bundle-probe.ts` exercises `AppBridge.onmessage` (a request setter, not an `EventTarget` event) and legacy `oninitialized` / `onsizechange` getter/setter identity on the generated standalone bundle.
-
-## QX-031: Keep native coercion in the raw echo fixture
-
-`String(request.params.arguments?.value ?? "")` in `__tests__/fixtures/mcp-code-server.mjs` intentionally returns JavaScript's native string coercion alongside raw `structuredContent` in the test echo fixture.
+`defineContextProperties` in `host-contract.ts` copies the native context's own descriptors and applies overrides without reading guarded getters or dropping non-enumerable methods. TypeScript's `Object.defineProperties` return type describes only the empty target, so the helper asserts the preserved context type once.
 
 ## QX-7001: Keep the JSON Schema `then` keyword in the raw catalog descriptor
 
@@ -26,29 +14,13 @@
 
 `__tests__/fixtures/oauth-cross-app-stdio.ts` and `__tests__/runtime/fixtures/elicitation-server.mjs` read `getClientCapabilities()` on legacy `initialize`-negotiated stdio connections where per-request capability envelopes are `undefined`.
 
-## QX-009: Forward a stored persistence failure
+## QX-016: Retain the original token reader for a receiver-preserving delay spy
 
-`McpTraceWriter.flush` in `mcp-trace.ts` rethrows `this.persistenceError` verbatim in strict mode so `Error` subtypes, causes, and non-`Error` rejection values survive without wrapping.
-
-## QX-010: Observe native MCP callbacks
-
-MCP SDK `Client` / `Protocol` and `Transport` expose `onerror`, `onclose`, and `onmessage` callback slots rather than `EventTarget.addEventListener` in `connection-*.ts`, `tool-transport.ts`, and transport lifetime tests.
-
-## QX-013: Preserve the primary native keyring load failure
-
-`loadKeyringEntryClass` in `keyring-store.ts` attaches the primary package loader failure as `{ cause: loaderError }` when the secondary `.node` binary fallback also fails so operator diagnostics retain the primary cause chain.
-
-## QX-016: Retain original methods for receiver-preserving delay spies
-
-`__tests__/runtime/callback-http-lifetime.test.ts` captures `McpOAuthProvider.prototype.tokens`, `saveTokens`, and `Response.prototype.json` once and invokes them via `.apply(this, args)` / `.call(this)` inside delay spies without resetting Vitest spy call history.
+`__tests__/runtime/callback-http-lifetime.test.ts` captures `McpOAuthProvider.prototype.tokens` and forwards it with the active provider as the receiver. The spy stays installed across token reads so it can delay the specific read triggered by the initialized notification.
 
 ## QX-017: Preserve the supported MCP sampling bridge
 
 `.oxlintrc.json` allows the five SEP-2577-deprecated sampling types (`CreateMessageRequest`, `CreateMessageResult`, `ModelPreferences`, `SamplingMessage`, `SamplingMessageContentBlock`) from `@modelcontextprotocol/client` only in `sampling-handler.ts` and `__tests__/runtime/sampling-handler.test.ts` while the 12-month protocol window remains supported.
-
-## QX-018: Type the enumerated native keyring binary fallback loads
-
-Node's ESM loader cannot `import()` `.node` addons directly, so `keyring-store.ts:loadKeyringNativeBindingFallback` and `mcp-keyring-helper.cjs:loadKeyringEntryClass` type `createRequire` loads of resolved `@napi-rs/keyring` platform binaries against its published declarations.
 
 ## QX-024: Retain supported native SDK operations
 

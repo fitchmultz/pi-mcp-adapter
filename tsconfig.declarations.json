@@ -3,7 +3,7 @@
     "target": "ES2024",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2024"],
+    "lib": ["ES2025", "ESNext.Disposable"],
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "strict": true,
@@ -14,15 +14,18 @@
     "noImplicitOverride": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "allowUnusedLabels": false,
+    "allowUnreachableCode": false,
     "noUncheckedSideEffectImports": true,
     "forceConsistentCasingInFileNames": true,
+    "isolatedDeclarations": false,
     "skipLibCheck": false,
     "noEmit": true,
     "noCheck": false,
     "types": ["node"]
   },
   "include": [
-    "cli.d.ts",
     "npm-normalize-package-bin.d.ts",
     "roam/css.d.ts",
     "__tests__/fixtures/android-keyring-binding.d.cts"

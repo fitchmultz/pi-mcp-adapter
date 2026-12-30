@@ -108,8 +108,8 @@ function isPrivateKeyJwt(value: unknown): value is OAuthPrivateKeyJwtConfig {
     return false;
   }
   return (
-    privateKeyJwtFields.privateKey(value.privateKey) &&
-    privateKeyJwtFields.algorithm(value.algorithm) &&
+    privateKeyJwtFields.privateKey(value["privateKey"]) &&
+    privateKeyJwtFields.algorithm(value["algorithm"]) &&
     matchesOptionalFields(value, {
       audience: privateKeyJwtFields.audience,
       lifetimeSeconds: privateKeyJwtFields.lifetimeSeconds,
@@ -130,9 +130,9 @@ function isCrossAppAccess(value: unknown): value is OAuthCrossAppAccessConfig {
     return false;
   }
   return (
-    crossAppAccessFields.idpUrl(value.idpUrl) &&
-    crossAppAccessFields.clientId(value.clientId) &&
-    crossAppAccessFields.idToken(value.idToken) &&
+    crossAppAccessFields.idpUrl(value["idpUrl"]) &&
+    crossAppAccessFields.clientId(value["clientId"]) &&
+    crossAppAccessFields.idToken(value["idToken"]) &&
     matchesOptionalFields(value, {
       clientSecret: crossAppAccessFields.clientSecret,
     } satisfies OptionalFields<Pick<OAuthCrossAppAccessConfig, "clientSecret">>)

@@ -71,7 +71,7 @@ async function runBuild(cwd: string, env: Record<string, string> = {}, nodeArgs:
       cwd,
       env: {
         ...process.env,
-        PATH: `${join(cwd, "bin")}${delimiter}${String(process.env.PATH)}`,
+        PATH: `${join(cwd, "bin")}${delimiter}${String(process.env["PATH"])}`,
         ...env,
       },
     });

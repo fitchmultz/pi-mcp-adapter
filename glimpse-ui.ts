@@ -33,7 +33,7 @@ export async function isGlimpseAvailable(): Promise<boolean> {
 }
 
 async function resolveGlimpseBinaryPath(): Promise<string | null> {
-  const override = process.env.GLIMPSE_BINARY;
+  const override = process.env["GLIMPSE_BINARY"];
   if (override !== undefined && override !== "" && (await fileExists(override))) {
     return override;
   }

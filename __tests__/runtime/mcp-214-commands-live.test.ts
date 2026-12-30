@@ -10,8 +10,8 @@ import { requireValue, type createLifecycleHost } from "../fixtures/extension-li
 
 const tempDirs: string[] = [];
 const cleanups: Array<() => Promise<void>> = [];
-const originalHome = process.env.HOME;
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const originalHome = process.env["HOME"];
+const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
 
 function makeWorkspace(prefix: string): { home: string; project: string } {
   const root = mkdtempSync(join(tmpdir(), prefix));
@@ -20,8 +20,8 @@ function makeWorkspace(prefix: string): { home: string; project: string } {
   const project = join(root, "project");
   mkdirSync(join(home, ".pi", "agent"), { recursive: true });
   mkdirSync(project, { recursive: true });
-  process.env.HOME = home;
-  process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
+  process.env["HOME"] = home;
+  process.env["PI_CODING_AGENT_DIR"] = join(home, ".pi", "agent");
   return { home, project };
 }
 
@@ -139,14 +139,14 @@ afterEach(async () => {
     rmSync(dir, { recursive: true, force: true });
   }
   if (originalHome === undefined) {
-    delete process.env.HOME;
+    delete process.env["HOME"];
   } else {
-    process.env.HOME = originalHome;
+    process.env["HOME"] = originalHome;
   }
   if (originalAgentDir === undefined) {
-    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env["PI_CODING_AGENT_DIR"];
   } else {
-    process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+    process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
   }
 });
 
@@ -350,7 +350,7 @@ describe("MCP-214 commands routing, live enable/disable, and doctor observabilit
       const { loadMcpConfig } = await import("../../config.ts");
       const { computeServerHash } = await import("../../metadata-cache.ts");
       const resolvedGlobalDemo = requireValue(
-        loadMcpConfig(undefined, project, { includeProject: false }).mcpServers.demo,
+        loadMcpConfig(undefined, project, { includeProject: false }).mcpServers["demo"],
       );
       writeJson(join(adapter, "mcp-cache.json"), {
         version: 2,
@@ -429,8 +429,8 @@ describe("MCP-214 commands routing, live enable/disable, and doctor observabilit
   });
 
   it("checks doctor OAuth Unix-second expiry, excludes native Pi configs when disabled, and sanitizes untrusted blocked names", async () => {
-    const prevAuthStore = process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
-    process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = "memory";
+    const prevAuthStore = process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
+    process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = "memory";
     try {
       const { home, project, host, ui } = await bootWorkspaceHost("pi-mcp-214-doctor-sec-");
       const { saveAuthEntry } = await import("../../mcp-auth.ts");
@@ -523,9 +523,9 @@ describe("MCP-214 commands routing, live enable/disable, and doctor observabilit
       expect(excludedDoctorOut).not.toContain("mcp.json — error");
     } finally {
       if (prevAuthStore === undefined) {
-        delete process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
+        delete process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
       } else {
-        process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = prevAuthStore;
+        process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = prevAuthStore;
       }
     }
   });

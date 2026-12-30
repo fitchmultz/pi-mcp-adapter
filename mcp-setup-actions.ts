@@ -28,7 +28,7 @@ function readConfiguredServerNames(filePath: string | undefined): ReadonlySet<st
   }
   try {
     const raw = readRawConfigObject(filePath);
-    const servers = raw.mcpServers;
+    const servers = raw["mcpServers"];
     if (servers === null || typeof servers !== "object" || Array.isArray(servers)) {
       return new Set();
     }

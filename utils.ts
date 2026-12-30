@@ -27,8 +27,11 @@ function readAdapterVersion(): string {
   try {
     const raw: unknown = JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
     const manifest = asObjectRecord(raw);
-    if (manifest?.name === "@fitchmultz/pi-mcp-adapter" && typeof manifest.version === "string") {
-      return manifest.version;
+    if (
+      manifest?.["name"] === "@fitchmultz/pi-mcp-adapter" &&
+      typeof manifest["version"] === "string"
+    ) {
+      return manifest["version"];
     }
   } catch {
     // Standalone copies without a readable package manifest use the fallback.
@@ -193,7 +196,7 @@ function terminateWindowsTree(proc: ChildProcess, pid: number): void {
   if (proc.exitCode !== null || proc.signalCode !== null) {
     return;
   }
-  const systemRoot = process.env.SystemRoot;
+  const systemRoot = process.env["SystemRoot"];
   const killChild = () => signalChildProcess(proc, "SIGKILL", false);
   if (systemRoot === undefined || !/^[A-Za-z]:[\\/]/.test(systemRoot)) {
     killChild();
@@ -470,7 +473,6 @@ export function resolveServerUrl(definition: Pick<ServerEntry, "url">): string |
 
   const resolved = interpolateEnvVars(configuredUrl);
   try {
-    // oxlint-disable-next-line eslint/no-new -- QX-026: preserve native URL errors without canonicalizing the returned bytes.
     new URL(resolved);
   } catch (error) {
     throw new Error(`Invalid MCP server URL after environment interpolation: ${resolved}`, {
@@ -597,17 +599,17 @@ export function normalizeDirectToolInputSchema(schema: unknown): Record<string, 
   }
   const snapshot = snapshotSchema(record);
   if (
-    snapshot.type !== undefined &&
-    (snapshot.type !== "object" || snapshot.properties !== undefined)
+    snapshot["type"] !== undefined &&
+    (snapshot["type"] !== "object" || snapshot["properties"] !== undefined)
   ) {
     return snapshot;
   }
   const cloned = { ...snapshot };
-  if (cloned.type === undefined) {
-    cloned.type = "object";
+  if (cloned["type"] === undefined) {
+    cloned["type"] = "object";
   }
-  if (cloned.properties === undefined && cloned.type === "object") {
-    cloned.properties = {};
+  if (cloned["properties"] === undefined && cloned["type"] === "object") {
+    cloned["properties"] = {};
   }
   return cloned;
 }
@@ -639,7 +641,7 @@ export function formatMcpStatus(
 export function extractToolUiStreamMode(
   toolMeta: Record<string, unknown> | undefined,
 ): "eager" | "stream-first" | undefined {
-  const uiMeta = toolMeta?.ui;
+  const uiMeta = toolMeta?.["ui"];
   const record = asObjectRecord(uiMeta);
   if (!record) {
     return undefined;

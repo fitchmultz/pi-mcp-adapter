@@ -141,15 +141,15 @@ describe("interactive visualizer", () => {
       expect(frames[0]?.result.structuredContent).toMatchObject({
         "pi-mcp-adapter/stream": { frameType: "patch", phase: "structure", status: "ok" },
       });
-      expect(frames[0]?.result.structuredContent?.svg).toContain("You find a locked door");
-      expect(frames[0]?.result.structuredContent?.svg).not.toContain('data-choice="pick"');
-      expect(frames[1]?.result.structuredContent?.svg).toContain('data-choice="pick"');
+      expect(frames[0]?.result.structuredContent?.["svg"]).toContain("You find a locked door");
+      expect(frames[0]?.result.structuredContent?.["svg"]).not.toContain('data-choice="pick"');
+      expect(frames[1]?.result.structuredContent?.["svg"]).toContain('data-choice="pick"');
       expect(frames[5]?.result.structuredContent).toMatchObject({
         "pi-mcp-adapter/stream": { frameType: "final", phase: "settled", status: "ok" },
       });
-      expect(frames[5]?.result.structuredContent?.svg).toContain('data-choice="hide"');
+      expect(frames[5]?.result.structuredContent?.["svg"]).toContain('data-choice="hide"');
       expect(result.structuredContent).toEqual({
-        svg: frames[5]?.result.structuredContent?.svg,
+        svg: frames[5]?.result.structuredContent?.["svg"],
       });
       assertAccessibleAdventureLayout(svgFromFrame(frames[5]));
       expect(result.content).toEqual([

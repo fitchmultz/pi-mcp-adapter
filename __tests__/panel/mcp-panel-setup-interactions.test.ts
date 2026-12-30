@@ -62,8 +62,8 @@ function readSavedServers(filePath: string): Record<string, unknown> {
     return {};
   }
   const raw: unknown = JSON.parse(readFileSync(filePath, "utf8"));
-  if (isRecord(raw) && isRecord(raw.mcpServers)) {
-    return raw.mcpServers;
+  if (isRecord(raw) && isRecord(raw["mcpServers"])) {
+    return raw["mcpServers"];
   }
   return {};
 }

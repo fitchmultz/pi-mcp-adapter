@@ -23,8 +23,8 @@ import {
 } from "./config-validation.ts";
 
 function readImportsList(raw: Record<string, unknown>): string[] {
-  return isUnknownArray(raw.imports)
-    ? raw.imports.filter((value): value is string => typeof value === "string")
+  return isUnknownArray(raw["imports"])
+    ? raw["imports"].filter((value): value is string => typeof value === "string")
     : [];
 }
 
@@ -43,7 +43,7 @@ function compatibilityImportsUpdate(
   if (added.length === 0) {
     return { added, nextRaw: raw, edits: [] };
   }
-  const rawImports = isUnknownArray(raw.imports) ? raw.imports : undefined;
+  const rawImports = isUnknownArray(raw["imports"]) ? raw["imports"] : undefined;
   let merged: unknown[];
   const edits: RawConfigEdit[] = [];
   if (rawImports !== undefined) {

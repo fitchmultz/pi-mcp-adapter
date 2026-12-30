@@ -29,13 +29,13 @@ async function harness(
   const agentDir = join(root, "agent");
   await mkdir(agentDir);
   const env = {
-    HOME: process.env.HOME,
-    PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
-    MCP_DIRECT_TOOLS: process.env.MCP_DIRECT_TOOLS,
+    HOME: process.env["HOME"],
+    PI_CODING_AGENT_DIR: process.env["PI_CODING_AGENT_DIR"],
+    MCP_DIRECT_TOOLS: process.env["MCP_DIRECT_TOOLS"],
   };
-  process.env.HOME = root;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  delete process.env.MCP_DIRECT_TOOLS;
+  process.env["HOME"] = root;
+  process.env["PI_CODING_AGENT_DIR"] = agentDir;
+  delete process.env["MCP_DIRECT_TOOLS"];
   cleanups.push(async () => {
     for (const [key, value] of Object.entries(env)) {
       if (value === undefined) {
@@ -168,7 +168,7 @@ describe("lazy MCP gateways through real Pi SDK", () => {
     }
     vi.stubEnv("MCP_UI_VIEWER", "browser");
     vi.stubEnv("BROWSER", "");
-    vi.stubEnv("PATH", `${stubBin}${delimiter}${process.env.PATH ?? ""}`);
+    vi.stubEnv("PATH", `${stubBin}${delimiter}${process.env["PATH"] ?? ""}`);
     onTestFinished(async () => {
       vi.unstubAllEnvs();
       await rm(stubBin, { recursive: true, force: true });
@@ -262,7 +262,7 @@ describe("lazy MCP gateways through real Pi SDK", () => {
     }
     vi.stubEnv("MCP_UI_VIEWER", "browser");
     vi.stubEnv("BROWSER", "");
-    vi.stubEnv("PATH", `${stubBin}${delimiter}${process.env.PATH ?? ""}`);
+    vi.stubEnv("PATH", `${stubBin}${delimiter}${process.env["PATH"] ?? ""}`);
     onTestFinished(async () => {
       vi.unstubAllEnvs();
       await rm(stubBin, { recursive: true, force: true });
@@ -351,9 +351,9 @@ describe("lazy MCP gateways through real Pi SDK", () => {
     const output = requireValue(launch);
     expect(output.isError).toBe(false);
     const details = JSONObjectSchema.parse(output.details);
-    expect(details.uiOpen).toBeUndefined();
-    expect(details.uiViewer).toBeUndefined();
-    expect(details.uiUrl).toBeUndefined();
+    expect(details["uiOpen"]).toBeUndefined();
+    expect(details["uiViewer"]).toBeUndefined();
+    expect(details["uiUrl"]).toBeUndefined();
     const text = output.content
       .map((entry) => (entry.type === "text" ? entry.text : ""))
       .join("\n");
@@ -390,7 +390,7 @@ describe("lazy MCP gateways through real Pi SDK", () => {
     const result = await h.request([{ name: "mcp", arguments: { action: "status" } }]);
     const output = requireValue(result[0]);
     expect(output.isError).toBe(false);
-    expect(JSONObjectSchema.parse(output.details).error).toBeUndefined();
+    expect(JSONObjectSchema.parse(output.details)["error"]).toBeUndefined();
     await h.session.reload();
     expect(h.active()).toEqual(["mcp"]);
   }, 20_000);

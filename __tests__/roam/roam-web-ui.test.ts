@@ -427,8 +427,8 @@ describe("live status pane", () => {
           settled = true;
         });
         firstStart.catch(() => undefined);
-        await until(links, (value) => typeof value.work === "string", context);
-        const firstUrl = links.value.work;
+        await until(links, (value) => typeof value["work"] === "string", context);
+        const firstUrl = links.value["work"];
         assert(firstUrl !== undefined);
         expect(settled).toBe(false);
         expect(row()?.signingIn).toBe(true);
@@ -485,8 +485,8 @@ describe("live status pane", () => {
         const links = board.signInLinks;
         assert(links);
         const start = board.startSignIn(target, context);
-        await until(links, (value) => typeof value.work === "string", context);
-        const firstUrl = links.value.work;
+        await until(links, (value) => typeof value["work"] === "string", context);
+        const firstUrl = links.value["work"];
         assert(firstUrl !== undefined);
         const response = await fetch(firstUrl, { redirect: "manual" });
         const location = response.headers.get("location");
@@ -626,7 +626,7 @@ describe("live status pane", () => {
           const start = board.startSignIn;
           const click = async (): Promise<URL> => {
             const { authorizationUrl } = await start(target, context);
-            expect(board.signInLinks?.value.work).toBe(authorizationUrl);
+            expect(board.signInLinks?.value["work"]).toBe(authorizationUrl);
             const response = await fetch(authorizationUrl, { redirect: "manual" });
             const location = response.headers.get("location");
             assert(location !== null);

@@ -119,7 +119,14 @@ async function* diskMessages(messages: UiSessionMessages): AsyncGenerator<Histor
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
-      const record: unknown = JSON.parse(line);
+      let record: unknown;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        throw new Error(
+          `UI history contains invalid JSON at line ${count + 1}; accepted messages remain pending recovery`,
+        );
+      }
       assertHistoryRecord(record);
       count++;
       yield record;

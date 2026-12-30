@@ -35,17 +35,25 @@ function buildTemplateRepository(): string {
   const root = mkdtempSync(join(tmpdir(), "adapter-policy-template-"));
   execFileSync("git", ["init", "-q"], { cwd: root });
   for (const file of [
+    ".gitattributes",
     ".gitignore",
+    ".ignore",
     ".oxlintrc.json",
     ".oxfmtrc.json",
     "package.json",
     "tsconfig.json",
     "tsconfig.build.json",
     "tsconfig.declarations.json",
+    "npm-normalize-package-bin.d.ts",
+    "roam/css.d.ts",
     "examples/interactive-visualizer/tsconfig.json",
     "docs/quality-exceptions.md",
     "scripts/check-policy.mjs",
+    "scripts/policy-workflow-checks.mjs",
     "scripts/check-directives.mjs",
+    "scripts/check-size.sh",
+    "scripts/check-waivers.mjs",
+    "scripts/check-lockfile-registry.mjs",
     "scripts/quality-exceptions.mjs",
     "scripts/check.mjs",
     "scripts/run-checks.mjs",
@@ -71,7 +79,22 @@ function buildTemplateRepository(): string {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(source, file), destination);
   }
-  write(root, "cli.d.ts", "export declare const version: string;\n");
+  const sourceRecord = recordSchema.parse(
+    JSON.parse(readFileSync(join(source, ".fitchhub/standards-record.json"), "utf8")),
+  );
+  const templateWaivers = z
+    .array(recordSchema)
+    .parse(sourceRecord["waivers"])
+    .filter(
+      (waiver) =>
+        waiver["removalCommand"] === undefined || waiver["id"] === "tsconfig-root-skiplibcheck",
+    )
+    .map(({ removalCommand: _removalCommand, ...waiver }) => waiver);
+  write(
+    root,
+    ".fitchhub/standards-record.json",
+    `${JSON.stringify({ ...sourceRecord, waivers: templateWaivers }, null, 2)}\n`,
+  );
   write(
     root,
     "__tests__/fixtures/android-keyring-binding.d.cts",
@@ -83,6 +106,7 @@ function buildTemplateRepository(): string {
   execFileSync(process.execPath, [resolve("node_modules/oxfmt/bin/oxfmt"), "--write", "."], {
     cwd: root,
   });
+  execFileSync("git", ["add", "-A"], { cwd: root });
   return root;
 }
 
@@ -197,6 +221,8 @@ describe("quality policy", () => {
       expect(result.stdout).toContain("[check] format:check: exit 1");
       expect(result.stdout).toContain("[check] check:policy: exit 1");
       expect(result.stdout).toContain("[check] check:directives: exit 0");
+      expect(result.stdout).toContain("[check] check:size: exit 0");
+      expect(result.stdout).toContain("[check] check:waivers: exit 0");
       expect(result.stdout).toContain("[check] lint:shell: exit 0");
       expect(result.stdout).toContain("[check] interactive-visualizer: exit 0");
       expect(result.stdout).toContain("[check] declarations: exit 0");
@@ -324,7 +350,7 @@ describe("quality policy", () => {
       "formatter exclusion",
       (root: string) =>
         updateJson(root, ".oxfmtrc.json", (config) => {
-          const patterns = z.array(z.string()).parse(config.ignorePatterns);
+          const patterns = z.array(z.string()).parse(config["ignorePatterns"]);
           return { ...config, ignorePatterns: [...patterns, "**/*.ts"] };
         }),
       "Unclassified formatter ignore pattern",
@@ -333,7 +359,7 @@ describe("quality policy", () => {
       "compiler strictness",
       (root: string) =>
         updateJson(root, "tsconfig.json", (config) => {
-          const options = recordSchema.parse(config.compilerOptions);
+          const options = recordSchema.parse(config["compilerOptions"]);
           return { ...config, compilerOptions: { ...options, strict: false } };
         }),
       "compilerOptions.strict",
@@ -342,7 +368,7 @@ describe("quality policy", () => {
       "build compiler strictness",
       (root: string) =>
         updateJson(root, "tsconfig.build.json", (config) => {
-          const options = recordSchema.parse(config.compilerOptions);
+          const options = recordSchema.parse(config["compilerOptions"]);
           return { ...config, compilerOptions: { ...options, noUncheckedIndexedAccess: false } };
         }),
       "tsconfig.build.json compilerOptions.noUncheckedIndexedAccess",
@@ -351,7 +377,7 @@ describe("quality policy", () => {
       "reduced native lint scope",
       (root: string) =>
         updateJson(root, "package.json", (config) => {
-          const scripts = recordSchema.parse(config.scripts);
+          const scripts = recordSchema.parse(config["scripts"]);
           return { ...config, scripts: { ...scripts, lint: "oxlint --deny-warnings scripts" } };
         }),
       "Required acceptance script lint",
@@ -360,7 +386,7 @@ describe("quality policy", () => {
       "short-circuiting tests",
       (root: string) =>
         updateJson(root, "package.json", (config) => {
-          const scripts = recordSchema.parse(config.scripts);
+          const scripts = recordSchema.parse(config["scripts"]);
           return { ...config, scripts: { ...scripts, test: "vitest run && npm run test:oauth" } };
         }),
       "Required acceptance script test",
@@ -371,7 +397,7 @@ describe("quality policy", () => {
         const file = join(root, ".github/workflows/ci.yml");
         writeFileSync(
           file,
-          readFileSync(file, "utf8").replace("npm run check:quality", "npm run lint:quality"),
+          readFileSync(file, "utf8").replace("npm run check:quality", "npm run lint:agent"),
         );
       },
       "Required independent CI step is missing or changed",
@@ -413,7 +439,7 @@ describe("quality policy", () => {
       "checked JavaScript",
       (root: string) =>
         updateJson(root, "examples/interactive-visualizer/tsconfig.json", (config) => {
-          const options = recordSchema.parse(config.compilerOptions);
+          const options = recordSchema.parse(config["compilerOptions"]);
           return { ...config, compilerOptions: { ...options, checkJs: false } };
         }),
       "compilerOptions.checkJs",
@@ -422,7 +448,7 @@ describe("quality policy", () => {
       "unchecked declarations",
       (root: string) =>
         updateJson(root, "tsconfig.declarations.json", (config) => {
-          const options = recordSchema.parse(config.compilerOptions);
+          const options = recordSchema.parse(config["compilerOptions"]);
           return { ...config, compilerOptions: { ...options, skipLibCheck: true } };
         }),
       "compilerOptions.skipLibCheck",
@@ -467,8 +493,8 @@ describe("quality policy", () => {
       "removed TypeScript compiler dependency",
       (root: string) =>
         updateJson(root, "package.json", (config) => {
-          const devDependencies = recordSchema.parse(config.devDependencies);
-          delete devDependencies.typescript;
+          const devDependencies = recordSchema.parse(config["devDependencies"]);
+          delete devDependencies["typescript"];
           return { ...config, devDependencies };
         }),
       "Canonical TypeScript compiler devDependency is missing",
@@ -477,8 +503,8 @@ describe("quality policy", () => {
       "removed tsrs lint backend",
       (root: string) =>
         updateJson(root, "package.json", (config) => {
-          const devDependencies = recordSchema.parse(config.devDependencies);
-          delete devDependencies.tsrs;
+          const devDependencies = recordSchema.parse(config["devDependencies"]);
+          delete devDependencies["tsrs"];
           return { ...config, devDependencies };
         }),
       "Type-aware lint backend devDependency tsrs is missing",
@@ -487,7 +513,7 @@ describe("quality policy", () => {
       "legacy backend alongside tsrs",
       (root: string) =>
         updateJson(root, "package.json", (config) => {
-          const devDependencies = recordSchema.parse(config.devDependencies);
+          const devDependencies = recordSchema.parse(config["devDependencies"]);
           return {
             ...config,
             devDependencies: { ...devDependencies, "oxlint-tsgolint": "7.0.2007" },
@@ -522,6 +548,165 @@ describe("quality policy", () => {
       },
       "CI workflow must not download unverified lockfile-lint via npx -y",
     ],
+    [
+      "missing standards record",
+      (root: string) => {
+        rmSync(join(root, ".fitchhub/standards-record.json"));
+      },
+      "Missing .fitchhub/standards-record.json",
+    ],
+    [
+      "stale standards record version",
+      (root: string) =>
+        updateJson(root, ".fitchhub/standards-record.json", (config) => {
+          const standards = z.array(recordSchema).parse(config["standards"]);
+          for (const entry of standards) {
+            if (entry["slug"] === "agent-baseline") {
+              entry["version"] = "v1.7";
+            }
+          }
+          return { ...config, standards };
+        }),
+      "Standards record must pin agent-baseline v1.8",
+    ],
+    [
+      "enabled Oxlint typeCheck",
+      (root: string) => {
+        const file = ".oxlintrc.json";
+        write(
+          root,
+          file,
+          readFileSync(join(root, file), "utf8").replace('"typeCheck": false', '"typeCheck": true'),
+        );
+      },
+      "Oxlint options.typeCheck",
+    ],
+    [
+      "build skipLibCheck enabled",
+      (root: string) =>
+        updateJson(root, "tsconfig.build.json", (config) => {
+          const options = recordSchema.parse(config["compilerOptions"]);
+          return { ...config, compilerOptions: { ...options, skipLibCheck: true } };
+        }),
+      "tsconfig.build.json compilerOptions.skipLibCheck",
+    ],
+    [
+      "toolchain below v6.4 minimum",
+      (root: string) =>
+        updateJson(root, "package.json", (config) => {
+          const devDependencies = recordSchema.parse(config["devDependencies"]);
+          return { ...config, devDependencies: { ...devDependencies, oxlint: "1.99.0" } };
+        }),
+      "below required minimum 1.100.0",
+    ],
+    [
+      "unpinned third-party action SHA",
+      (root: string) => {
+        const file = join(root, ".github/workflows/ci.yml");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace(
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "actions/checkout@v7",
+          ),
+        );
+      },
+      "must pin external action to a 40-character commit SHA: actions/checkout@v7",
+    ],
+    [
+      "uncovered secret-bearing first-party main ref",
+      (root: string) =>
+        updateJson(root, ".fitchhub/standards-record.json", (config) => ({
+          ...config,
+          waivers: z
+            .array(recordSchema)
+            .parse(config["waivers"])
+            .filter((waiver) => waiver["id"] !== "fitchhub-workflow-main-ref"),
+        })),
+      "uses unpinned first-party ref without a standing waiver",
+    ],
+    [
+      "first-party workflow branch ref without secrets",
+      (root: string) =>
+        write(
+          root,
+          ".github/workflows/probe.yml",
+          "name: Probe\non: push\njobs:\n  probe:\n    \"uses\" :\n      'fitchmultz/.github/.github/workflows/resolve-hosts.yml@branch'\n",
+        ),
+      "must pin first-party ref to a 40-character commit SHA",
+    ],
+    [
+      "service image without a digest",
+      (root: string) =>
+        write(
+          root,
+          ".github/workflows/probe.yml",
+          'name: Probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    services:\n      db:\n        "image" : postgres:18\n    steps:\n      - run: true\n',
+        ),
+      "must pin container image to a SHA-256 digest: postgres:18",
+    ],
+    [
+      "root skipLibCheck without its standing waiver",
+      (root: string) =>
+        updateJson(root, ".fitchhub/standards-record.json", (config) => ({
+          ...config,
+          waivers: z
+            .array(recordSchema)
+            .parse(config["waivers"])
+            .filter((waiver) => waiver["id"] !== "tsconfig-root-skiplibcheck"),
+        })),
+      "tsconfig.json compilerOptions.skipLibCheck requires a standing waiver",
+    ],
+    [
+      "unauthorized size exemption in .gitattributes",
+      (root: string) => appendFileSync(join(root, ".gitattributes"), "example.ts size-exempt\n"),
+      "Unclassified .gitattributes entry: example.ts size-exempt",
+    ],
+    [
+      "nested .gitattributes",
+      (root: string) => write(root, "nested/.gitattributes", "*.ts linguist-generated\n"),
+      "Nested .gitattributes is not permitted: nested/.gitattributes",
+    ],
+    [
+      "oversized inline shell heredoc in CI workflow",
+      (root: string) => {
+        const file = join(root, ".github/workflows/ci.yml");
+        const body = Array.from({ length: 16 }, (_, index) => `          line-${index + 1}`).join(
+          "\n",
+        );
+        writeFileSync(
+          file,
+          `${readFileSync(file, "utf8")}\n      - name: Oversized heredoc\n        run: |\n          cat <<'EOF'\n${body}\n          EOF\n`,
+        );
+      },
+      "Inline shell heredoc in .github/workflows/ci.yml:",
+    ],
+    [
+      "oversized second heredoc with an escaped delimiter",
+      (root: string) => {
+        const body = Array.from({ length: 16 }, (_, index) => `line-${index + 1}`).join("\n");
+        write(
+          root,
+          "scripts/probe.sh",
+          `cat <<FIRST <<\\EOF # <<IGNORED\none\nFIRST\n${body}\nEOF\n`,
+        );
+      },
+      "Inline shell heredoc in scripts/probe.sh:1 has 16 lines (limit 15)",
+    ],
+    [
+      "missing lockfile registry check in CI",
+      (root: string) => {
+        const file = join(root, ".github/workflows/ci.yml");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace(
+            "run: node scripts/check-lockfile-registry.mjs",
+            "run: true",
+          ),
+        );
+      },
+      "Required independent CI step is missing or changed: run: node scripts/check-lockfile-registry.mjs",
+    ],
   ])("rejects %s", { timeout: SUBPROCESS_TEST_TIMEOUT_MS }, async (_name, mutate, diagnostic) => {
     const root = repository();
     mutate(root);
@@ -529,6 +714,37 @@ describe("quality policy", () => {
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain(diagnostic);
   });
+
+  it(
+    "accepts image digest pins and ignores shell shifts, herestrings, quotes, and comments",
+    { timeout: SUBPROCESS_TEST_TIMEOUT_MS },
+    async () => {
+      const root = repository();
+      const digest = "a".repeat(64);
+      write(
+        root,
+        ".github/workflows/probe.yml",
+        `name: Probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    container:\n      image: "node@sha256:${digest}"\n    services:\n      db:\n        image: postgres@sha256:${digest}\n    steps:\n      - 'uses' : "docker://alpine@sha256:${digest}"\n`,
+      );
+      write(
+        root,
+        "scripts/probe.sh",
+        [
+          "shift=1",
+          "value=$((2 << (shift + 1)))",
+          'echo "$value" \'<<SINGLE\' "<<DOUBLE"',
+          "cat <<<HERESTRING # <<COMMENT",
+          "cat <<'END-DOC' # <<IGNORED",
+          "text",
+          "END-DOC",
+          ...Array.from({ length: 16 }, () => "true"),
+          "",
+        ].join("\n"),
+      );
+      const result = await check(root);
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
 
   it(
     "allows the supported native sampling types in allowed files",
@@ -608,6 +824,71 @@ describe("quality policy", () => {
       write(root, "example.ts", 'export { value } from "./uncovered/feature.ts";\n');
       const result = await check(root);
       expect(result.status, result.stderr).toBe(0);
+    },
+  );
+
+  it.each([
+    [
+      "expired waiver",
+      {
+        id: "expired-test-waiver",
+        rule: "test-rule",
+        scope: "tsconfig.json",
+        approvedBy: "test",
+        approvedAt: "2020-01-01",
+        expiresOn: "2020-01-02",
+        reason: "test",
+        compensatingCheck: "test",
+      },
+      "Waiver expired-test-waiver expired on 2020-01-02",
+    ],
+    [
+      "stale waiver whose removalCommand exits 0",
+      {
+        id: "stale-test-waiver",
+        rule: "test-rule",
+        scope: "tsconfig.json",
+        approvedBy: "test",
+        approvedAt: "2026-12-30",
+        expiresOn: "2027-06-30",
+        reason: "test",
+        compensatingCheck: "test",
+        removalCommand: "exit 0",
+      },
+      "Waiver stale-test-waiver is stale: removalCommand exited 0.",
+    ],
+    [
+      "broken waiver probe exiting non-0/non-1",
+      {
+        id: "broken-test-waiver",
+        rule: "test-rule",
+        scope: "tsconfig.json",
+        approvedBy: "test",
+        approvedAt: "2026-12-30",
+        expiresOn: "2027-06-30",
+        reason: "test",
+        compensatingCheck: "test",
+        removalCommand: "exit 2",
+      },
+      "Waiver broken-test-waiver: broken removalCommand exited 2; expected exit 1 while active.",
+    ],
+  ])(
+    "check-waivers --probe rejects %s",
+    { timeout: SUBPROCESS_TEST_TIMEOUT_MS },
+    async (_name, waiver, diagnostic) => {
+      const root = repository();
+      updateJson(root, ".fitchhub/standards-record.json", (config) => ({
+        ...config,
+        waivers: [waiver],
+      }));
+      const result = await runNode(root, [
+        resolve(root, "scripts/check-waivers.mjs"),
+        "--root",
+        root,
+        "--probe",
+      ]);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain(diagnostic);
     },
   );
 });

@@ -2,9 +2,8 @@
  * Tests for mcp-auth-flow.ts - OAuth flow using MCP SDK
  */
 
-import { describe, it, beforeAll, afterAll } from "vitest";
-import assert from "node:assert";
-import { existsSync, rmSync, mkdirSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -15,11 +14,11 @@ const TEST_DIR = join(tmpdir(), `mcp-oauth-test-${randomBytes(4).toString("hex")
 import {
   authenticate,
   createOAuthRuntime,
-  startAuth,
-  removeAuth,
-  supportsOAuth,
   extractOAuthConfig,
+  removeAuth,
   shutdownOAuth,
+  startAuth,
+  supportsOAuth,
 } from "../../mcp-auth-flow.ts";
 import {
   clearPendingAuth,
@@ -67,7 +66,7 @@ describe("mcp-auth-flow", () => {
       const definition: ServerEntry = {
         url: "https://api.example.com/mcp",
       };
-      assert.strictEqual(supportsOAuth(definition), true);
+      expect(supportsOAuth(definition)).toBe(true);
     });
 
     it("should return false for bearer auth", () => {
@@ -75,7 +74,7 @@ describe("mcp-auth-flow", () => {
         url: "https://api.example.com/mcp",
         auth: "bearer",
       };
-      assert.strictEqual(supportsOAuth(definition), false);
+      expect(supportsOAuth(definition)).toBe(false);
     });
 
     it("should return false for implicit OAuth when custom headers are configured", () => {
@@ -83,7 +82,7 @@ describe("mcp-auth-flow", () => {
         url: "https://api.example.com/mcp",
         headers: { "X-Goog-Api-Key": "api-key" },
       };
-      assert.strictEqual(supportsOAuth(definition), false);
+      expect(supportsOAuth(definition)).toBe(false);
     });
 
     it("should return true for explicit OAuth even when custom headers are configured", () => {
@@ -92,7 +91,7 @@ describe("mcp-auth-flow", () => {
         auth: "oauth",
         headers: { "X-Tenant": "tenant-id" },
       };
-      assert.strictEqual(supportsOAuth(definition), true);
+      expect(supportsOAuth(definition)).toBe(true);
     });
 
     it("should return false for stdio server", () => {
@@ -100,12 +99,12 @@ describe("mcp-auth-flow", () => {
         command: "npx",
         args: ["-y", "@example/mcp-server"],
       };
-      assert.strictEqual(supportsOAuth(definition), false);
+      expect(supportsOAuth(definition)).toBe(false);
     });
 
     it("should return false when no URL", () => {
       const definition: ServerEntry = {};
-      assert.strictEqual(supportsOAuth(definition), false);
+      expect(supportsOAuth(definition)).toBe(false);
     });
   });
 
@@ -121,121 +120,107 @@ describe("mcp-auth-flow", () => {
         { runtime },
       );
 
-      assert.strictEqual(
+      expect(
         await getAuthEntry({ serverName: "remove-test", serverUrl: "https://api.example.com/mcp" }),
-        undefined,
-      );
+      ).toBeUndefined();
     });
   });
 
   describe("authenticate / completeAuth", () => {
     it("should throw if no server URL provided", async () => {
-      await assert.rejects(
-        async () => await authenticate("no-url-test", "", undefined, { runtime }),
+      await expect(authenticate("no-url-test", "", undefined, { runtime })).rejects.toThrow(
         /Invalid URL/,
       );
     });
 
     it("should reject malformed OAuth redirectUri values", async () => {
-      await assert.rejects(
-        async () =>
-          await startAuth(
-            "bad-redirect",
-            "https://api.example.com/mcp",
-            {
-              url: "https://api.example.com/mcp",
-              auth: "oauth",
-              oauth: { redirectUri: "not a url" },
-            },
-            { runtime },
-          ),
-        /Invalid OAuth redirectUri/,
-      );
+      await expect(
+        startAuth(
+          "bad-redirect",
+          "https://api.example.com/mcp",
+          {
+            url: "https://api.example.com/mcp",
+            auth: "oauth",
+            oauth: { redirectUri: "not a url" },
+          },
+          { runtime },
+        ),
+      ).rejects.toThrow(/Invalid OAuth redirectUri/);
     });
 
     it("should reject non-local OAuth redirectUri values", async () => {
-      await assert.rejects(
-        async () =>
-          await startAuth(
-            "remote-redirect",
-            "https://api.example.com/mcp",
-            {
-              url: "https://api.example.com/mcp",
-              auth: "oauth",
-              oauth: { redirectUri: "https://example.com:3118/callback" },
-            },
-            { runtime },
-          ),
-        /localhost or loopback/,
-      );
+      await expect(
+        startAuth(
+          "remote-redirect",
+          "https://api.example.com/mcp",
+          {
+            url: "https://api.example.com/mcp",
+            auth: "oauth",
+            oauth: { redirectUri: "https://example.com:3118/callback" },
+          },
+          { runtime },
+        ),
+      ).rejects.toThrow(/localhost or loopback/);
     });
 
     it("should reject OAuth redirectUri values without an explicit port", async () => {
-      await assert.rejects(
-        async () =>
-          await startAuth(
-            "no-port-redirect",
-            "https://api.example.com/mcp",
-            {
-              url: "https://api.example.com/mcp",
-              auth: "oauth",
-              oauth: { redirectUri: "http://localhost/callback" },
-            },
-            { runtime },
-          ),
-        /explicit numeric port/,
-      );
+      await expect(
+        startAuth(
+          "no-port-redirect",
+          "https://api.example.com/mcp",
+          {
+            url: "https://api.example.com/mcp",
+            auth: "oauth",
+            oauth: { redirectUri: "http://localhost/callback" },
+          },
+          { runtime },
+        ),
+      ).rejects.toThrow(/explicit numeric port/);
     });
 
     it("should reject blank OAuth redirectUri values", async () => {
-      await assert.rejects(
-        async () =>
-          await startAuth(
-            "blank-redirect",
-            "https://api.example.com/mcp",
-            {
-              url: "https://api.example.com/mcp",
-              auth: "oauth",
-              oauth: { redirectUri: "  " },
-            },
-            { runtime },
-          ),
-        /redirectUri must not be empty/,
-      );
+      await expect(
+        startAuth(
+          "blank-redirect",
+          "https://api.example.com/mcp",
+          {
+            url: "https://api.example.com/mcp",
+            auth: "oauth",
+            oauth: { redirectUri: "  " },
+          },
+          { runtime },
+        ),
+      ).rejects.toThrow(/redirectUri must not be empty/);
     });
 
     it("should reject OAuth redirectUri values with fragments", async () => {
-      await assert.rejects(
-        async () =>
-          await startAuth(
-            "fragment-redirect",
-            "https://api.example.com/mcp",
-            {
-              url: "https://api.example.com/mcp",
-              auth: "oauth",
-              oauth: { redirectUri: "http://localhost:3118/callback#fragment" },
-            },
-            { runtime },
-          ),
-        /redirectUri must not include a fragment/,
-      );
+      await expect(
+        startAuth(
+          "fragment-redirect",
+          "https://api.example.com/mcp",
+          {
+            url: "https://api.example.com/mcp",
+            auth: "oauth",
+            oauth: { redirectUri: "http://localhost:3118/callback#fragment" },
+          },
+          { runtime },
+        ),
+      ).rejects.toThrow(/redirectUri must not include a fragment/);
     });
 
     it("should reject OAuth redirectUri values with username or password", async () => {
-      await assert.rejects(
-        async () =>
-          await startAuth(
-            "credential-redirect",
-            "https://api.example.com/mcp",
-            {
-              url: "https://api.example.com/mcp",
-              auth: "oauth",
-              oauth: { redirectUri: "http://user:pass@localhost:3118/callback" },
-            },
-            { runtime },
-          ),
-        /redirectUri must not include username or password/,
-      );
+      await expect(
+        startAuth(
+          "credential-redirect",
+          "https://api.example.com/mcp",
+          {
+            url: "https://api.example.com/mcp",
+            auth: "oauth",
+            oauth: { redirectUri: "http://user:pass@localhost:3118/callback" },
+          },
+          { runtime },
+        ),
+      ).rejects.toThrow(/redirectUri must not include username or password/);
     });
 
     it("should trim OAuth redirectUri and client metadata values", () => {
@@ -250,10 +235,10 @@ describe("mcp-auth-flow", () => {
         },
       });
 
-      assert.strictEqual(config.redirectUri, "http://localhost:3118/callback");
-      assert.strictEqual(config.clientName, "Custom MCP");
-      assert.strictEqual(config.clientUri, "https://example.com/custom");
-      assert.deepStrictEqual(config.authorizationParams, { prompt: "consent" });
+      expect(config.redirectUri).toBe("http://localhost:3118/callback");
+      expect(config.clientName).toBe("Custom MCP");
+      expect(config.clientUri).toBe("https://example.com/custom");
+      expect(config.authorizationParams).toStrictEqual({ prompt: "consent" });
     });
 
     it("rejects ASCII control characters and whitespace-padded dot segments in clientMetadataUrl", () => {
@@ -267,37 +252,34 @@ describe("mcp-auth-flow", () => {
         "   https://example.com/%2e%2e/client.json",
         "   https://user@example.com/client.json",
       ]) {
-        assert.throws(
-          () => validateOAuthClientMetadataUrl(invalid),
+        expect(() => validateOAuthClientMetadataUrl(invalid)).toThrow(
           /OAuth clientMetadataUrl must be an HTTPS URL/,
         );
       }
-      validateOAuthClientMetadataUrl("  https://example.com/client.json  ");
-      assert.ok(true);
+      expect(() =>
+        validateOAuthClientMetadataUrl("  https://example.com/client.json  "),
+      ).not.toThrow();
     });
 
     it("preserves explicit HTTP port 80 while still rejecting portless loopback URLs", () => {
-      assert.deepStrictEqual(parseOAuthRedirectUri("http://127.0.0.1:80/callback"), {
+      expect(parseOAuthRedirectUri("http://127.0.0.1:80/callback")).toStrictEqual({
         port: 80,
         callbackHost: "127.0.0.1",
         callbackPath: "/callback",
       });
-      assert.deepStrictEqual(parseOAuthRedirectUri("http://localhost:80/custom"), {
+      expect(parseOAuthRedirectUri("http://localhost:80/custom")).toStrictEqual({
         port: 80,
         callbackHost: "localhost",
         callbackPath: "/custom",
       });
-      assert.strictEqual(parseOAuthCallbackUrl("http://[::1]:80/callback").port, 80);
-      assert.throws(
-        () => parseOAuthRedirectUri("http://localhost/callback"),
+      expect(parseOAuthCallbackUrl("http://[::1]:80/callback").port).toBe(80);
+      expect(() => parseOAuthRedirectUri("http://localhost/callback")).toThrow(
         /explicit numeric port/,
       );
-      assert.throws(
-        () => parseOAuthRedirectUri("http://localhost:/callback"),
+      expect(() => parseOAuthRedirectUri("http://localhost:/callback")).toThrow(
         /explicit numeric port/,
       );
-      assert.throws(
-        () => parseOAuthRedirectUri("http://localhost/callback:80"),
+      expect(() => parseOAuthRedirectUri("http://localhost/callback:80")).toThrow(
         /explicit numeric port/,
       );
     });
@@ -329,11 +311,11 @@ describe("mcp-auth-flow", () => {
       await new Promise<void>((resolve) => {
         setTimeout(resolve, 25);
       });
-      assert.strictEqual(secondSettled, false);
+      expect(secondSettled).toBe(false);
 
       releaseStart?.();
       await Promise.all([first, trackedSecond]);
-      assert.strictEqual(secondSettled, true);
+      expect(secondSettled).toBe(true);
     });
 
     it("clears stored oauthState in clearPendingAuth only when it still matches the released state", async () => {
@@ -345,10 +327,10 @@ describe("mcp-auth-flow", () => {
       await saveAuthEntry(identity, { oauthState: "newer-flow-state" });
 
       await clearPendingAuth(scopedRuntime, identity, "older-flow-state");
-      assert.strictEqual(await getOAuthState(identity), "newer-flow-state");
+      expect(await getOAuthState(identity)).toBe("newer-flow-state");
 
       await clearPendingAuth(scopedRuntime, identity, "newer-flow-state");
-      assert.strictEqual(await getOAuthState(identity), undefined);
+      expect(await getOAuthState(identity)).toBeUndefined();
 
       await shutdownOAuth(scopedRuntime);
     });

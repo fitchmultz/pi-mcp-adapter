@@ -88,7 +88,7 @@ async function expiredState() {
   });
   const connect = vi.spyOn(state.manager, "connect");
   const callTool = vi.spyOn(stale.client, "callTool");
-  state.config.mcpServers.demo = {
+  state.config.mcpServers["demo"] = {
     ...definition,
     auth: "oauth",
     oauth: { grantType: "client_credentials" },
@@ -139,7 +139,7 @@ describe("proxy and direct tool call parity", () => {
       await started.promise;
       controller.abort(new Error("user cancelled auth"));
       const output = await pending;
-      expect(output.details.error).toBe("aborted");
+      expect(output.details["error"]).toBe("aborted");
       expect(firstText(output)).not.toContain("Expected parameters:");
       expect(authSignal?.aborted).toBe(true);
       authentication.resolve("authenticated");
@@ -175,8 +175,8 @@ describe("proxy and direct tool call parity", () => {
       undefined,
       host.runner.createToolContext("call-1", directFixture.state.owner.signal),
     );
-    expect(direct.details.mcpResult).toEqual(MCP_RESULT);
-    expect(proxy.details.mcpResult).toEqual(MCP_RESULT);
+    expect(direct.details["mcpResult"]).toEqual(MCP_RESULT);
+    expect(proxy.details["mcpResult"]).toEqual(MCP_RESULT);
     const resultRef: unknown = expect.any(String);
     expect(proxy.details).toEqual({ mode: "call", ...direct.details, resultRef });
     expect(direct.content).toEqual(proxy.content);
@@ -202,8 +202,8 @@ describe("proxy and direct tool call parity", () => {
       },
     });
     const result = await executeCall(state, { toolName: "mcp__demo__echo", args: { x: 1 } });
-    expect(result.details.error).toBeUndefined();
-    expect(result.details.mcpResult).toEqual(MCP_RESULT);
+    expect(result.details["error"]).toBeUndefined();
+    expect(result.details["mcpResult"]).toEqual(MCP_RESULT);
   });
 
   it.each([

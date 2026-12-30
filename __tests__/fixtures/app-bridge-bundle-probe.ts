@@ -31,7 +31,6 @@ function probeBridge(): void {
   bridge.oncalltool = oncalltool;
   assert.equal(bridge.oncalltool, oncalltool, "oncalltool");
   const onmessage: NonNullable<AppBridge["onmessage"]> = async () => ({});
-  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-030: ui/message is a request callback, not an event.
   bridge.onmessage = onmessage;
   assert.equal(bridge.onmessage, onmessage, "onmessage");
   const onupdatemodelcontext: NonNullable<AppBridge["onupdatemodelcontext"]> = async () => ({});
@@ -48,20 +47,16 @@ function probeBridge(): void {
   const onopenlink: NonNullable<AppBridge["onopenlink"]> = async () => ({});
   bridge.onopenlink = onopenlink;
   assert.equal(bridge.onopenlink, onopenlink, "onopenlink");
-  const oninitialized: NonNullable<AppBridge["oninitialized"]> = () => {
+  const onInitialized = () => {
     // Only callback registration is under test.
   };
-  // oxlint-disable-next-line typescript/no-deprecated -- QX-030: retain the standalone bundle callback contract.
-  bridge.oninitialized = oninitialized;
-  // oxlint-disable-next-line typescript/no-deprecated -- QX-030: verify the original callback identity.
-  assert.equal(bridge.oninitialized, oninitialized, "oninitialized");
-  const onsizechange: NonNullable<AppBridge["onsizechange"]> = () => {
+  bridge.addEventListener("initialized", onInitialized);
+  bridge.removeEventListener("initialized", onInitialized);
+  const onSizeChange = () => {
     // Only callback registration is under test.
   };
-  // oxlint-disable-next-line typescript/no-deprecated -- QX-030: retain the standalone bundle callback contract.
-  bridge.onsizechange = onsizechange;
-  // oxlint-disable-next-line typescript/no-deprecated -- QX-030: verify the original callback identity.
-  assert.equal(bridge.onsizechange, onsizechange, "onsizechange");
+  bridge.addEventListener("sizechange", onSizeChange);
+  bridge.removeEventListener("sizechange", onSizeChange);
 }
 
 probeBridge();

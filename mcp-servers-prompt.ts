@@ -141,7 +141,7 @@ function extractUnknownSearchTokens(content: ToolResultEvent["content"]): string
 }
 
 function extractQueryTokens(input: unknown): string[] {
-  const query = asObjectRecord(input)?.query;
+  const query = asObjectRecord(input)?.["query"];
   if (typeof query !== "string" || query.trim() === "") {
     return [];
   }
@@ -157,15 +157,15 @@ function resolveSearchCandidates(
     return unknownTokens;
   }
   const hasLoadedOrInline =
-    (isStringArray(details.loaded) && details.loaded.length > 0) ||
-    (isStringArray(details.inline) && details.inline.length > 0);
+    (isStringArray(details["loaded"]) && details["loaded"].length > 0) ||
+    (isStringArray(details["inline"]) && details["inline"].length > 0);
   // On Fitch Pi, match only tokens from the explicit unknown-name line (not inactive notOffered tools).
   // On official Pi (which only returns details.loaded and omits Fitch Pi's active/listed/unavailable
   // fields), inspect query tokens when nothing matched.
   if (
-    details.unavailable === undefined &&
-    details.active === undefined &&
-    details.listed === undefined &&
+    details["unavailable"] === undefined &&
+    details["active"] === undefined &&
+    details["listed"] === undefined &&
     !hasLoadedOrInline
   ) {
     return extractQueryTokens(event.input);

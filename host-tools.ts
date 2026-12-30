@@ -94,7 +94,7 @@ export class McpHostTools {
   private readonly hydratePrint:
     | ((ctx: ExtensionContext, signal?: AbortSignal) => Promise<void>)
     | undefined;
-  private readonly envRaw = process.env.MCP_DIRECT_TOOLS;
+  private readonly envRaw = process.env["MCP_DIRECT_TOOLS"];
   private readonly envDirectToolOverride = parseEnvDirectToolOverride(this.envRaw);
   private readonly withdrawals = new Map<string, () => void>();
   private readonly hidden = new Set<string>();

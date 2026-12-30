@@ -385,7 +385,7 @@ class ToolCallRuntime {
       "result" in context &&
       !fitsDetailsLimit(context.result, this.outputGuardOptions.detailsMaxBytes)
     ) {
-      const structuredContent = asObjectRecord(context.result)?.structuredContent;
+      const structuredContent = asObjectRecord(context.result)?.["structuredContent"];
       const recoveryResult = { omitted: true, structuredContent };
       // Keep small structured receipts available even when rendered output spills to disk.
       context.result =

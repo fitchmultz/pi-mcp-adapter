@@ -88,8 +88,8 @@ describe("MCP Skills (SEP-2640) integration", () => {
   beforeAll(() => {
     initTheme();
   });
-  const originalHome = process.env.HOME;
-  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const originalHome = process.env["HOME"];
+  const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
   const tempRoots: string[] = [];
   const cleanups: Array<() => Promise<void>> = [];
 
@@ -101,8 +101,8 @@ describe("MCP Skills (SEP-2640) integration", () => {
     const project = join(root, "project");
     mkdirSync(agentDir, { recursive: true });
     mkdirSync(project, { recursive: true });
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
     return { root, home, agentDir, project };
   }
 
@@ -195,14 +195,14 @@ describe("MCP Skills (SEP-2640) integration", () => {
       await cleanup();
     }
     if (originalHome === undefined) {
-      delete process.env.HOME;
+      delete process.env["HOME"];
     } else {
-      process.env.HOME = originalHome;
+      process.env["HOME"] = originalHome;
     }
     if (originalAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
     }
     for (const root of tempRoots.splice(0)) {
       rmSync(root, { recursive: true, force: true });
@@ -465,7 +465,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
     expect(firstHost.reloadSpy).toHaveBeenCalledTimes(1);
 
     const cache = requireValue(loadMetadataCache(true));
-    expect(cache.servers.lazySkills?.skills?.map((s) => s.name).sort()).toEqual([
+    expect(cache.servers["lazySkills"]?.skills?.map((s) => s.name).sort()).toEqual([
       "alpha-skill",
       "beta-skill",
     ]);
@@ -650,7 +650,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
     await host.start();
     await host.discover();
     expect(listSkillDirNames(ws.agentDir)).toEqual(["v1-skill"]);
-    expect(loadMetadataCache(true)?.servers.live?.skills?.map((entry) => entry.name)).toEqual([
+    expect(loadMetadataCache(true)?.servers["live"]?.skills?.map((entry) => entry.name)).toEqual([
       "v1-skill",
     ]);
 
@@ -677,7 +677,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
       .toBeGreaterThanOrEqual(2);
     await delay(80);
     expect(listSkillDirNames(ws.agentDir)).toEqual(["v1-skill"]);
-    expect(loadMetadataCache(true)?.servers.live?.skills?.map((entry) => entry.name)).toEqual([
+    expect(loadMetadataCache(true)?.servers["live"]?.skills?.map((entry) => entry.name)).toEqual([
       "v1-skill",
     ]);
   });
@@ -724,7 +724,7 @@ describe("MCP Skills (SEP-2640) integration", () => {
     await expect.poll(async () => (await readStats()).completed).toBeGreaterThanOrEqual(3);
     await delay(80);
     expect(listSkillDirNames(ws.agentDir)).toEqual(["v3-skill"]);
-    expect(loadMetadataCache(true)?.servers.live?.skills?.map((entry) => entry.name)).toEqual([
+    expect(loadMetadataCache(true)?.servers["live"]?.skills?.map((entry) => entry.name)).toEqual([
       "v3-skill",
     ]);
   });
@@ -873,20 +873,22 @@ describe("MCP Skills (SEP-2640) integration", () => {
     const firstHost = await mountAdapter({ cwd: ws.project, trusted: true });
     await firstHost.start();
     await firstHost.discover();
-    expect(loadMetadataCache(true)?.servers.ctrl?.skills?.map((s) => s.name)).toEqual(["v1-skill"]);
+    expect(loadMetadataCache(true)?.servers["ctrl"]?.skills?.map((s) => s.name)).toEqual([
+      "v1-skill",
+    ]);
     await firstHost.fixture.runner.emit({ type: "session_shutdown", reason: "quit" });
 
-    process.env.PI_MCP_TEST_FAIL_SKILLS_LIST = "1";
+    process.env["PI_MCP_TEST_FAIL_SKILLS_LIST"] = "1";
     try {
       const secondHost = await mountAdapter({ cwd: ws.project, trusted: true });
       await secondHost.start();
       await secondHost.discover();
       expect(secondHost.statuses.at(-1)?.connectedCount).toBe(1);
-      expect(loadMetadataCache(true)?.servers.ctrl?.skills?.map((s) => s.name)).toEqual([
+      expect(loadMetadataCache(true)?.servers["ctrl"]?.skills?.map((s) => s.name)).toEqual([
         "v1-skill",
       ]);
     } finally {
-      delete process.env.PI_MCP_TEST_FAIL_SKILLS_LIST;
+      delete process.env["PI_MCP_TEST_FAIL_SKILLS_LIST"];
     }
   });
 

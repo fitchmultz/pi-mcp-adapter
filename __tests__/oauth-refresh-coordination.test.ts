@@ -148,10 +148,10 @@ class RefreshTestServer {
         ? `refresh-${this.#tokenSequence}`
         : this.config.activeRefreshToken;
       this.config.activeRefreshToken = nextRefresh;
-      payload.refresh_token = nextRefresh;
+      payload["refresh_token"] = nextRefresh;
     }
     if (!this.config.omitScope) {
-      payload.scope = "read write";
+      payload["scope"] = "read write";
     }
     machineJson(res, payload);
   }
@@ -181,7 +181,7 @@ class RefreshTestServer {
     }
     const label =
       body.method === "tools/call" && body.params !== undefined && "arguments" in body.params
-        ? JSON.stringify(body.params.arguments)
+        ? JSON.stringify(body.params["arguments"])
         : "ok";
     machineJson(res, {
       jsonrpc: "2.0",
@@ -325,7 +325,7 @@ describe("OAuth refresh coordination and MCP-204 recovery", () => {
   const seededIdentities: Array<{ serverName: string; serverUrl: string }> = [];
 
   beforeEach(() => {
-    process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = "memory";
+    process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = "memory";
   });
 
   afterEach(async () => {
@@ -571,7 +571,7 @@ describe("OAuth refresh coordination and MCP-204 recovery", () => {
         FITCH_MCP_OAUTH_DIR: join(home, "oauth"),
         PI_MCP_ADAPTER_FAKE_NATIVE_KEYRING: keyringFile,
       };
-      delete env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
+      delete env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
 
       const now = Math.floor(Date.now() / 1000);
       await seedFakeKeyring(
@@ -781,7 +781,7 @@ describe("OAuth refresh coordination and MCP-204 recovery", () => {
         FITCH_MCP_OAUTH_DIR: join(home, "oauth"),
         PI_MCP_ADAPTER_FAKE_NATIVE_KEYRING: keyringFile,
       };
-      delete env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
+      delete env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
 
       await seedFakeKeyring(
         env,

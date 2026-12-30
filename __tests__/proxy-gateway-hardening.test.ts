@@ -88,13 +88,17 @@ it.each(["constructor", "toString", "__proto__", "removed"])(
     });
     const connect = vi.spyOn(state.manager, "connect");
     expect(
-      (await executeCall(state, { toolName: "tool", serverOverride: name })).details.error,
+      (await executeCall(state, { toolName: "tool", serverOverride: name })).details["error"],
     ).toBe("server_not_found");
-    expect((await executeCall(state, { toolName: "tool" })).details.error).toBe("tool_not_found");
-    expect((await prepareMcpConnection(state, name)).error?.details.error).toBe("server_not_found");
-    expect((await executeConnect(state, { serverName: name })).details.error).toBe("not_found");
-    expect((await executeAuthStart(state, name)).details.error).toBe("not_found");
-    expect((await executeAuthComplete(state, name)).details.error).toBe("not_found");
+    expect((await executeCall(state, { toolName: "tool" })).details["error"]).toBe(
+      "tool_not_found",
+    );
+    expect((await prepareMcpConnection(state, name)).error?.details["error"]).toBe(
+      "server_not_found",
+    );
+    expect((await executeConnect(state, { serverName: name })).details["error"]).toBe("not_found");
+    expect((await executeAuthStart(state, name)).details["error"]).toBe("not_found");
+    expect((await executeAuthComplete(state, name)).details["error"]).toBe("not_found");
     expect(connect).not.toHaveBeenCalled();
   },
 );
@@ -198,7 +202,7 @@ it("R04-06 uses callback mode only when no own auth input key is present", async
   const inherited = {};
   Object.setPrototypeOf(inherited, { code: "inherited" });
   for (const input of [{}, "{}", inherited]) {
-    expect((await run({ ...args, args: input })).details.authenticated).toBe(true);
+    expect((await run({ ...args, args: input })).details["authenticated"]).toBe(true);
   }
   expect(complete.mock.calls.map(([, input]) => input)).toEqual([undefined, undefined, undefined]);
   await run({ ...args, args: { code: "explicit" } });
@@ -241,7 +245,7 @@ it.each(["inline", "oversized"])(
         result: large ? { omitted: true } : { structuredContent },
       },
     });
-    const ref = result.details.resultRef;
+    const ref = result.details["resultRef"];
     assert.ok(typeof ref === "string");
     expect(await readFile(ref, "utf8")).toContain(structuredContent.data);
     expect(JSON.stringify(result.details).includes(structuredContent.data)).toBe(!large);
@@ -260,7 +264,7 @@ it("R04-08 preserves the primary protocol error if after-capture also fails", as
     new ProtocolError(ProtocolErrorCode.InvalidParams, "provider rejected input"),
   );
   const result = await executeCall(state, call);
-  expect(result.details.error).toBe("call_failed");
+  expect(result.details["error"]).toBe("call_failed");
   expect(firstText(result)).toContain("provider rejected input");
   expect(firstText(result)).not.toContain("retained outcome");
 });
@@ -298,7 +302,7 @@ it.each(["abort", "before capture fails"])(
     expect(opened).toBe(true);
     expect(dispatch).not.toHaveBeenCalled();
     expect(state.uiServer).toBeNull();
-    expect(result.details.error).toBe(reason === "abort" ? "aborted" : "call_capture_failed");
+    expect(result.details["error"]).toBe(reason === "abort" ? "aborted" : "call_capture_failed");
   },
 );
 
@@ -317,7 +321,7 @@ it("R04-10 includes the request timeout hint for an unwrapped interrupted SDK ti
     }),
   );
   const result = await executeCall(state, call);
-  expect(result.details.error).toBe("ambiguous_outcome");
+  expect(result.details["error"]).toBe("ambiguous_outcome");
   expect(firstText(result)).toContain("timed out after 3500ms");
   expect(firstText(result)).toContain("requestTimeoutMs");
 });
@@ -331,7 +335,7 @@ it("R04-11 displays expected parameters when only stderr mentions the output sch
   });
   const result = await executeCall(state, call);
   expect(firstText(result)).toContain("Expected parameters:");
-  expect(result.details.stderr).toContain("output schema");
+  expect(result.details["stderr"]).toContain("output schema");
 });
 
 it("R04-12 renders validation hints and UI status on errors with rendered-only diagnostics", async () => {
@@ -361,12 +365,12 @@ it("R04-13 points to the persistence error when truncated diagnostics cannot be 
   state.config.settings = { outputGuard: { maxBytes: 160 } };
   vi.spyOn(connection.client, "callTool").mockRejectedValue(new Error("failed ".repeat(100)));
   const result = await executeCall(state, call);
-  expect(result.details.message).toBe("output truncated; see outputGuard.writeError");
-  expect(result.details.outputGuard).toHaveProperty(
+  expect(result.details["message"]).toBe("output truncated; see outputGuard.writeError");
+  expect(result.details["outputGuard"]).toHaveProperty(
     "writeError",
     expect.stringContaining("EEXIST"),
   );
-  expect(result.details.outputGuard).not.toHaveProperty("fullOutputPath");
+  expect(result.details["outputGuard"]).not.toHaveProperty("fullOutputPath");
 });
 
 it("R04-14 an aborted auto-auth caller cannot cancel another waiter for the same flow", async () => {
@@ -440,7 +444,7 @@ it.each(["start", "complete"])(
 
 async function oauthRecoveryFixture() {
   const { state, connection } = await proxyRuntimeState();
-  state.config.mcpServers.demo = oauthDefinition;
+  state.config.mcpServers["demo"] = oauthDefinition;
   state.config.settings = { autoAuth: true };
   const prepared = await prepareMcpConnection(state, "demo");
   assert.ok(prepared.connection);
@@ -467,7 +471,7 @@ it.each(["replaced", "closed", "disabled"] as const)(
     const fresh = outcome === "closed" ? { ...connection, status: "closed" as const } : connection;
     if (outcome === "disabled") {
       state.onToolMetadataUpdated = () => {
-        state.config.mcpServers.demo = { ...oauthDefinition, disabled: true };
+        state.config.mcpServers["demo"] = { ...oauthDefinition, disabled: true };
       };
     }
     const connect = vi.spyOn(state.manager, "connect").mockImplementation(async () => {
@@ -522,7 +526,7 @@ it.each(["connected", "needs-auth"] as const)(
     vi.spyOn(state.manager, "hasFreshOAuthCredentials").mockResolvedValue(false);
     const replacement = { ...connection, status };
     const reconnect = vi.spyOn(state.manager, "reconnect").mockImplementation(async () => {
-      state.config.mcpServers.demo = { ...oauthDefinition, disabled: true };
+      state.config.mcpServers["demo"] = { ...oauthDefinition, disabled: true };
       current.mockReturnValue(replacement);
       return replacement;
     });
@@ -540,7 +544,7 @@ it("R04-17 rejects closed connections without publishing a catalog or syncing th
   const notify = vi.fn<NonNullable<McpExtensionState["onToolMetadataUpdated"]>>();
   state.onToolMetadataUpdated = notify;
   const result = await run({ action: "connect", server: "demo" });
-  expect(result.details.error).toBe("connect_failed");
+  expect(result.details["error"]).toBe("connect_failed");
   expect(state.toolMetadata.has("demo")).toBe(false);
   expect(notify).not.toHaveBeenCalled();
   expect(adapter.syncToolSurface).not.toHaveBeenCalled();
@@ -584,12 +588,12 @@ it.each(["connect", "call"] as const)(
     const definition = connection.definition;
     const reconnect = vi.spyOn(state.manager, "reconnect");
     for (const disabled of [false, true]) {
-      state.config.mcpServers.demo = definition;
+      state.config.mcpServers["demo"] = definition;
       const change = () => {
         if (disabled) {
-          state.config.mcpServers.demo = { ...definition, disabled: true };
+          state.config.mcpServers["demo"] = { ...definition, disabled: true };
         } else {
-          delete state.config.mcpServers.demo;
+          delete state.config.mcpServers["demo"];
         }
       };
       reconnect.mockImplementation(async () => {
@@ -600,7 +604,9 @@ it.each(["connect", "call"] as const)(
         state.staleCachedServers?.add("demo");
         state.onToolMetadataUpdated = change;
       }
-      expect((await run())?.details.error).toBe(disabled ? "server_disabled" : "server_not_found");
+      expect((await run())?.details["error"]).toBe(
+        disabled ? "server_disabled" : "server_not_found",
+      );
     }
   },
 );
@@ -625,7 +631,7 @@ it("R04-19 drops obsolete non-auth explanations from needs-auth status", async (
   const auth = executeStatus(state);
   expect(firstText(auth)).toContain("needs auth");
   expect(firstText(auth)).not.toContain("previous DNS failure");
-  expect(auth.details.servers).toMatchObject([{ name: "demo", status: "needs-auth" }]);
+  expect(auth.details["servers"]).toMatchObject([{ name: "demo", status: "needs-auth" }]);
 });
 
 it("R04-19 falls back from an empty failure to closed stderr for status and backoff", async () => {

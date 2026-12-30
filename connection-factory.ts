@@ -634,7 +634,6 @@ class ConnectionSetup {
       connection.instructions = instructions;
     }
     // Track closure during discovery, for this client's connection only.
-    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: native Client exposes a callback, not EventTarget.
     this.client.onclose = () => {
       if (connection.status !== "closed" && factory.lifecycle.getConnection(name) === connection) {
         factory.callbacks.recordStderrTail(name, this.stderr.getTail());

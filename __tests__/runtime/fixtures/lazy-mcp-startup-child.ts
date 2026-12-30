@@ -26,11 +26,11 @@ function loadedModules(pattern: RegExp): string[] {
 const sdkModules = () => loadedModules(/(?:\/|%2[fF])@modelcontextprotocol(?:\/|%2[fF])/);
 const zodModules = () => loadedModules(/(?:\/|%2[fF])zod(?:\/|%2[fF])/);
 
-const agentDir = process.env.PI_CODING_AGENT_DIR;
-const configPath = process.env.MCP_CHILD_CONFIG;
-const projectDir = process.env.MCP_CHILD_PROJECT_DIR;
-const adapterPath = process.env.MCP_CHILD_ADAPTER_PATH;
-const eventsPath = process.env.MCP_STARTUP_FIXTURE_EVENTS;
+const agentDir = process.env["PI_CODING_AGENT_DIR"];
+const configPath = process.env["MCP_CHILD_CONFIG"];
+const projectDir = process.env["MCP_CHILD_PROJECT_DIR"];
+const adapterPath = process.env["MCP_CHILD_ADAPTER_PATH"];
+const eventsPath = process.env["MCP_STARTUP_FIXTURE_EVENTS"];
 if (
   agentDir === undefined ||
   agentDir === "" ||

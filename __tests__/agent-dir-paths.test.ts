@@ -4,27 +4,27 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 describe("Pi agent dir paths", () => {
-  const originalHome = process.env.HOME;
-  const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const originalHome = process.env["HOME"];
+  const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
 
   beforeEach(() => {
     vi.resetModules();
   });
 
   afterEach(() => {
-    process.env.HOME = originalHome;
+    process.env["HOME"] = originalHome;
     if (originalAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
     }
   });
 
   it("uses PI_CODING_AGENT_DIR for Pi-owned config and state files", async () => {
     const home = mkdtempSync(join(tmpdir(), "pi-mcp-agent-dir-home-"));
     const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-agent-dir-"));
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
 
     const { getAgentDir } = await import("../agent-dir.ts");
     const { getPiGlobalConfigPath } = await import("../config.ts");
@@ -49,8 +49,8 @@ describe("Pi agent dir paths", () => {
 
   it("expands tilde in PI_CODING_AGENT_DIR", async () => {
     const home = mkdtempSync(join(tmpdir(), "pi-mcp-agent-dir-home-"));
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = "~/custom-pi-agent";
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = "~/custom-pi-agent";
 
     const { getAgentDir } = await import("../agent-dir.ts");
 
@@ -60,8 +60,8 @@ describe("Pi agent dir paths", () => {
   it("isolates createTestExtensionContext from user ~/.pi/agent when PI_CODING_AGENT_DIR is unset and preserves stubEnv cleanup", async () => {
     const home = mkdtempSync(join(tmpdir(), "pi-mcp-agent-dir-home-"));
     const explicitDir = mkdtempSync(join(tmpdir(), "pi-mcp-agent-dir-explicit-"));
-    process.env.HOME = home;
-    delete process.env.PI_CODING_AGENT_DIR;
+    process.env["HOME"] = home;
+    delete process.env["PI_CODING_AGENT_DIR"];
 
     const { getAgentDir } = await import("../agent-dir.ts");
     const { getMetadataCachePath, saveMetadataCache } = await import("../metadata-cache.ts");
@@ -77,14 +77,14 @@ describe("Pi agent dir paths", () => {
       false,
     );
     await isolated.dispose();
-    expect(process.env.PI_CODING_AGENT_DIR).toBeUndefined();
+    expect(process.env["PI_CODING_AGENT_DIR"]).toBeUndefined();
     expect(existsSync(isolatedCachePath)).toBe(false);
 
-    process.env.PI_CODING_AGENT_DIR = explicitDir;
+    process.env["PI_CODING_AGENT_DIR"] = explicitDir;
     const preserved = await createTestExtensionContext();
     expect(getMetadataCachePath()).toBe(join(explicitDir, "fitch-mcp-adapter", "mcp-cache.json"));
     await preserved.dispose();
-    expect(process.env.PI_CODING_AGENT_DIR).toBe(explicitDir);
+    expect(process.env["PI_CODING_AGENT_DIR"]).toBe(explicitDir);
 
     const activation = await createActivationFixture();
     const activationDir = activation.directory;

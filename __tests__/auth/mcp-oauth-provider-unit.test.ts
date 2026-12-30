@@ -2,9 +2,8 @@
  * Tests for mcp-oauth-provider.ts - OAuth provider implementation
  */
 
-import { describe, it, beforeAll, afterAll } from "vitest";
-import assert from "node:assert";
-import { existsSync, rmSync, mkdirSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -78,12 +77,12 @@ describe("McpOAuthProvider", () => {
   describe("redirectUrl", () => {
     it("should return the correct redirect URL", () => {
       const provider = createProvider();
-      assert.strictEqual(provider.redirectUrl, "http://localhost:19876/callback");
+      expect(provider.redirectUrl).toBe("http://localhost:19876/callback");
     });
 
     it("should use a configured redirect URI", () => {
       const provider = createProvider({ redirectUri: "http://localhost:3118/slack/callback" });
-      assert.strictEqual(provider.redirectUrl, "http://localhost:3118/slack/callback");
+      expect(provider.redirectUrl).toBe("http://localhost:3118/slack/callback");
     });
 
     it("should snapshot generated redirect URI at construction", () => {
@@ -97,8 +96,8 @@ describe("McpOAuthProvider", () => {
         setOAuthCallbackPort(52345);
         setOAuthCallbackPath("/changed/callback");
 
-        assert.strictEqual(provider.redirectUrl, "http://localhost:41234/snapshot/callback");
-        assert.deepStrictEqual(provider.clientMetadata.redirect_uris, [
+        expect(provider.redirectUrl).toBe("http://localhost:41234/snapshot/callback");
+        expect(provider.clientMetadata.redirect_uris).toStrictEqual([
           "http://localhost:41234/snapshot/callback",
         ]);
       } finally {
@@ -113,19 +112,19 @@ describe("McpOAuthProvider", () => {
       const provider = createProvider();
       const metadata = provider.clientMetadata;
 
-      assert.deepStrictEqual(metadata.redirect_uris, ["http://localhost:19876/callback"]);
-      assert.strictEqual(metadata.client_name, "Pi Coding Agent");
-      assert.strictEqual(metadata.client_uri, "https://github.com/fitchmultz/pi-mcp-adapter");
-      assert.deepStrictEqual(metadata.grant_types, ["authorization_code", "refresh_token"]);
-      assert.deepStrictEqual(metadata.response_types, ["code"]);
-      assert.strictEqual(metadata.token_endpoint_auth_method, "none");
+      expect(metadata.redirect_uris).toStrictEqual(["http://localhost:19876/callback"]);
+      expect(metadata.client_name).toBe("Pi Coding Agent");
+      expect(metadata.client_uri).toBe("https://github.com/fitchmultz/pi-mcp-adapter");
+      expect(metadata.grant_types).toStrictEqual(["authorization_code", "refresh_token"]);
+      expect(metadata.response_types).toStrictEqual(["code"]);
+      expect(metadata.token_endpoint_auth_method).toBe("none");
     });
 
     it("should return correct metadata for confidential client", () => {
       const provider = createProvider({ clientSecret: "secret" });
       const metadata = provider.clientMetadata;
 
-      assert.strictEqual(metadata.token_endpoint_auth_method, "client_secret_post");
+      expect(metadata.token_endpoint_auth_method).toBe("client_secret_post");
     });
 
     it("should use configured redirect URI and client metadata", () => {
@@ -136,9 +135,9 @@ describe("McpOAuthProvider", () => {
       });
       const metadata = provider.clientMetadata;
 
-      assert.deepStrictEqual(metadata.redirect_uris, ["http://localhost:3118/slack/callback"]);
-      assert.strictEqual(metadata.client_name, "Slack MCP");
-      assert.strictEqual(metadata.client_uri, "https://example.com/slack-mcp");
+      expect(metadata.redirect_uris).toStrictEqual(["http://localhost:3118/slack/callback"]);
+      expect(metadata.client_name).toBe("Slack MCP");
+      expect(metadata.client_uri).toBe("https://example.com/slack-mcp");
     });
 
     it("should use configured client name for client_credentials", () => {
@@ -148,9 +147,9 @@ describe("McpOAuthProvider", () => {
       });
       const metadata = provider.clientMetadata;
 
-      assert.strictEqual(metadata.client_name, "Service MCP");
-      assert.deepStrictEqual(metadata.redirect_uris, []);
-      assert.deepStrictEqual(metadata.grant_types, ["client_credentials"]);
+      expect(metadata.client_name).toBe("Service MCP");
+      expect(metadata.redirect_uris).toStrictEqual([]);
+      expect(metadata.grant_types).toStrictEqual(["client_credentials"]);
     });
   });
 
@@ -159,8 +158,8 @@ describe("McpOAuthProvider", () => {
       const provider = createProvider({ clientId: "config-client", clientSecret: "config-secret" });
       const info = await provider.clientInformation();
 
-      assert.strictEqual(info?.client_id, "config-client");
-      assert.strictEqual(info.client_secret, "config-secret");
+      expect(info?.client_id).toBe("config-client");
+      expect(info?.client_secret).toBe("config-secret");
     });
 
     it("should return stored client info when no config", async () => {
@@ -181,8 +180,8 @@ describe("McpOAuthProvider", () => {
       );
 
       const info = await provider.clientInformation();
-      assert.strictEqual(info?.client_id, "stored-client");
-      assert.strictEqual(info.client_secret, "stored-secret");
+      expect(info?.client_id).toBe("stored-client");
+      expect(info?.client_secret).toBe("stored-secret");
     });
 
     it("should return undefined when URL doesn't match", async () => {
@@ -202,7 +201,7 @@ describe("McpOAuthProvider", () => {
       );
 
       const info = await provider.clientInformation();
-      assert.strictEqual(info, undefined);
+      expect(info).toBeUndefined();
     });
 
     it("should return undefined when client secret expired", async () => {
@@ -222,7 +221,7 @@ describe("McpOAuthProvider", () => {
       );
 
       const info = await provider.clientInformation();
-      assert.strictEqual(info, undefined);
+      expect(info).toBeUndefined();
     });
 
     it("should not serve a config-pre-registered stub when no config clientId is present", async () => {
@@ -241,7 +240,7 @@ describe("McpOAuthProvider", () => {
         },
       );
 
-      assert.strictEqual(await provider.clientInformation(), undefined);
+      expect(await provider.clientInformation()).toBeUndefined();
     });
 
     it("should not serve a legacy unmarked {clientId, issuer} stub when no config clientId is present", async () => {
@@ -257,7 +256,7 @@ describe("McpOAuthProvider", () => {
         },
       );
 
-      assert.strictEqual(await provider.clientInformation(), undefined);
+      expect(await provider.clientInformation()).toBeUndefined();
     });
 
     it("should still serve a dynamically-registered public client (no secret) with registration metadata", async () => {
@@ -275,8 +274,8 @@ describe("McpOAuthProvider", () => {
       );
 
       const info = await provider.clientInformation();
-      assert.strictEqual(info?.client_id, "public-client");
-      assert.strictEqual(info.client_secret, undefined);
+      expect(info?.client_id).toBe("public-client");
+      expect(info?.client_secret).toBeUndefined();
     });
 
     it("should prefer config over stored", async () => {
@@ -295,7 +294,7 @@ describe("McpOAuthProvider", () => {
       );
 
       const info = await provider.clientInformation();
-      assert.strictEqual(info?.client_id, "config-client");
+      expect(info?.client_id).toBe("config-client");
     });
   });
 
@@ -314,12 +313,11 @@ describe("McpOAuthProvider", () => {
       await provider.saveClientInformation(info);
 
       const storedInfo = await provider.clientInformation();
-      assert.strictEqual(storedInfo?.client_id, "new-client");
-      assert.strictEqual(storedInfo.client_secret, "new-secret");
-      assert.deepStrictEqual(
+      expect(storedInfo?.client_id).toBe("new-client");
+      expect(storedInfo?.client_secret).toBe("new-secret");
+      expect(
         (await getAuthForUrl({ serverName, serverUrl }))?.clientInfo?.redirectUris,
-        ["http://localhost:3118/callback"],
-      );
+      ).toStrictEqual(["http://localhost:3118/callback"]);
     });
 
     it("should save the current redirect URL when registration omits redirect_uris", async () => {
@@ -339,11 +337,10 @@ describe("McpOAuthProvider", () => {
         client_secret: "fallback-secret",
       });
 
-      assert.deepStrictEqual(
+      expect(
         (await getAuthForUrl({ serverName: "redirect-fallback", serverUrl }))?.clientInfo
           ?.redirectUris,
-        ["http://localhost:3118/custom"],
-      );
+      ).toStrictEqual(["http://localhost:3118/custom"]);
     });
 
     it("should return stored dynamic client info even when redirect URIs are stale", async () => {
@@ -370,8 +367,8 @@ describe("McpOAuthProvider", () => {
       );
 
       const info = await provider.clientInformation();
-      assert.strictEqual(info?.client_id, "stored-client");
-      assert.strictEqual(info.client_secret, "stored-secret");
+      expect(info?.client_id).toBe("stored-client");
+      expect(info?.client_secret).toBe("stored-secret");
     });
   });
 
@@ -389,9 +386,9 @@ describe("McpOAuthProvider", () => {
       await provider.saveTokens(tokens);
       const stored = await provider.tokens();
 
-      assert.strictEqual(stored?.access_token, "access-123");
-      assert.strictEqual(stored.refresh_token, "refresh-456");
-      assert.strictEqual(stored.scope, "read write");
+      expect(stored?.access_token).toBe("access-123");
+      expect(stored?.refresh_token).toBe("refresh-456");
+      expect(stored?.scope).toBe("read write");
     });
 
     it("should calculate expires_in from stored expiresAt", async () => {
@@ -404,9 +401,9 @@ describe("McpOAuthProvider", () => {
       });
 
       const stored = await provider.tokens();
-      assert.ok(stored?.expires_in !== undefined);
-      assert.ok(stored.expires_in > 0);
-      assert.ok(stored.expires_in <= 3600);
+      expect(stored?.expires_in).toBeDefined();
+      expect(stored?.expires_in).toBeGreaterThan(0);
+      expect(stored?.expires_in).toBeLessThanOrEqual(3600);
     });
 
     it("should return undefined when URL doesn't match", async () => {
@@ -425,7 +422,7 @@ describe("McpOAuthProvider", () => {
       );
 
       const stored = await provider.tokens();
-      assert.strictEqual(stored, undefined);
+      expect(stored).toBeUndefined();
     });
 
     it("should preserve stored refreshToken and scope when a same-issuer refresh omits them", async () => {
@@ -453,10 +450,10 @@ describe("McpOAuthProvider", () => {
       );
 
       const stored = (await getAuthForUrl({ serverName, serverUrl }))?.tokens;
-      assert.strictEqual(stored?.accessToken, "access-2");
-      assert.strictEqual(stored.refreshToken, "refresh-1");
-      assert.strictEqual(stored.scope, "read write");
-      assert.strictEqual(stored.issuer, "https://auth.example.com");
+      expect(stored?.accessToken).toBe("access-2");
+      expect(stored?.refreshToken).toBe("refresh-1");
+      expect(stored?.scope).toBe("read write");
+      expect(stored?.issuer).toBe("https://auth.example.com");
     });
 
     it("should not preserve refreshToken across a different issuer", async () => {
@@ -482,10 +479,10 @@ describe("McpOAuthProvider", () => {
       );
 
       const stored = (await getAuthForUrl({ serverName, serverUrl }))?.tokens;
-      assert.strictEqual(stored?.accessToken, "access-2");
-      assert.strictEqual(stored.refreshToken, undefined);
-      assert.strictEqual(stored.scope, undefined);
-      assert.strictEqual(stored.issuer, "https://auth-b.example.com");
+      expect(stored?.accessToken).toBe("access-2");
+      expect(stored?.refreshToken).toBeUndefined();
+      expect(stored?.scope).toBeUndefined();
+      expect(stored?.issuer).toBe("https://auth-b.example.com");
     });
 
     it("stamps issuer on legacy tokens while preserving legacy catalogGrantId", async () => {
@@ -497,11 +494,11 @@ describe("McpOAuthProvider", () => {
       const provider = createProvider();
       const loaded = await provider.tokens({ issuer: "https://auth.example.com" });
 
-      assert.strictEqual(loaded?.access_token, "legacy-access");
-      assert.strictEqual(loaded.issuer, "https://auth.example.com");
+      expect(loaded?.access_token).toBe("legacy-access");
+      expect(loaded?.issuer).toBe("https://auth.example.com");
       const persisted = (await getAuthForUrl({ serverName, serverUrl }))?.tokens;
-      assert.strictEqual(persisted?.issuer, "https://auth.example.com");
-      assert.strictEqual(persisted.catalogGrantId, expectedGrantId);
+      expect(persisted?.issuer).toBe("https://auth.example.com");
+      expect(persisted?.catalogGrantId).toBe(expectedGrantId);
     });
 
     it("does not clobber a replacement stored client when stamping an in-flight client's issuer", async () => {
@@ -528,11 +525,11 @@ describe("McpOAuthProvider", () => {
       );
 
       const info = await provider.clientInformation({ issuer: "https://auth.example.com" });
-      assert.strictEqual(info?.client_id, "flow-client");
-      assert.strictEqual(info.issuer, "https://auth.example.com");
+      expect(info?.client_id).toBe("flow-client");
+      expect(info?.issuer).toBe("https://auth.example.com");
       const persisted = (await getAuthForUrl({ serverName: scopedName, serverUrl }))?.clientInfo;
-      assert.strictEqual(persisted?.clientId, "other-session-client");
-      assert.strictEqual(persisted.issuer, undefined);
+      expect(persisted?.clientId).toBe("other-session-client");
+      expect(persisted?.issuer).toBeUndefined();
     });
   });
 
@@ -554,7 +551,7 @@ describe("McpOAuthProvider", () => {
 
       await provider.redirectToAuthorization(testUrl);
 
-      assert.strictEqual(redirectCaptured, testUrl);
+      expect(redirectCaptured).toBe(testUrl);
     });
 
     it("should throw UnauthorizedError when no flow is in progress", async () => {
@@ -569,11 +566,14 @@ describe("McpOAuthProvider", () => {
         },
       });
 
-      await assert.rejects(
-        async () => provider.redirectToAuthorization(new URL("https://example.com/auth")),
-        (err: unknown) =>
-          err instanceof UnauthorizedError && /Re-authentication required/.test(err.message),
-      );
+      const error: unknown = await provider
+        .redirectToAuthorization(new URL("https://example.com/auth"))
+        .then(
+          () => undefined,
+          (err: unknown) => err,
+        );
+      expect(error).toBeInstanceOf(UnauthorizedError);
+      expect(error instanceof Error ? error.message : "").toMatch(/Re-authentication required/);
     });
 
     it("should ignore OAuth state saved for a different server URL before redirecting", async () => {
@@ -596,12 +596,15 @@ describe("McpOAuthProvider", () => {
         },
       );
 
-      await assert.rejects(
-        async () => provider.redirectToAuthorization(new URL("https://example.com/auth")),
-        (err: unknown) =>
-          err instanceof UnauthorizedError && /Re-authentication required/.test(err.message),
-      );
-      assert.strictEqual(redirected, false);
+      const error: unknown = await provider
+        .redirectToAuthorization(new URL("https://example.com/auth"))
+        .then(
+          () => undefined,
+          (err: unknown) => err,
+        );
+      expect(error).toBeInstanceOf(UnauthorizedError);
+      expect(error instanceof Error ? error.message : "").toMatch(/Re-authentication required/);
+      expect(redirected).toBe(false);
     });
   });
 
@@ -621,11 +624,8 @@ describe("McpOAuthProvider", () => {
       await provider.saveCodeVerifier("verifier-abc-123");
 
       const verifier = await provider.codeVerifier();
-      assert.strictEqual(verifier, "verifier-abc-123");
-      assert.strictEqual(
-        await getAuthForUrl({ serverName: "code-verifier-test", serverUrl }),
-        undefined,
-      );
+      expect(verifier).toBe("verifier-abc-123");
+      expect(await getAuthForUrl({ serverName: "code-verifier-test", serverUrl })).toBeUndefined();
     });
 
     it("should throw when no code verifier", async () => {
@@ -640,7 +640,7 @@ describe("McpOAuthProvider", () => {
         },
       });
 
-      await assert.rejects(async () => provider.codeVerifier(), /No code verifier saved/);
+      await expect(provider.codeVerifier()).rejects.toThrow(/No code verifier saved/);
     });
 
     it("should ignore code verifiers saved for a different server URL", async () => {
@@ -662,7 +662,7 @@ describe("McpOAuthProvider", () => {
         },
       );
 
-      await assert.rejects(async () => provider.codeVerifier(), /No code verifier saved/);
+      await expect(provider.codeVerifier()).rejects.toThrow(/No code verifier saved/);
     });
   });
 
@@ -682,11 +682,8 @@ describe("McpOAuthProvider", () => {
       await provider.saveState("state-xyz-789");
 
       const state = await provider.state();
-      assert.strictEqual(state, "state-xyz-789");
-      assert.strictEqual(
-        await getAuthForUrl({ serverName: "state-test-save", serverUrl }),
-        undefined,
-      );
+      expect(state).toBe("state-xyz-789");
+      expect(await getAuthForUrl({ serverName: "state-test-save", serverUrl })).toBeUndefined();
     });
 
     it("should throw UnauthorizedError when no state is saved", async () => {
@@ -701,11 +698,12 @@ describe("McpOAuthProvider", () => {
         },
       });
 
-      await assert.rejects(
-        async () => provider.state(),
-        (err: unknown) =>
-          err instanceof UnauthorizedError && /Re-authentication required/.test(err.message),
+      const error: unknown = await provider.state().then(
+        () => undefined,
+        (err: unknown) => err,
       );
+      expect(error).toBeInstanceOf(UnauthorizedError);
+      expect(error instanceof Error ? error.message : "").toMatch(/Re-authentication required/);
     });
 
     it("should ignore OAuth state saved for a different server URL", async () => {
@@ -727,11 +725,12 @@ describe("McpOAuthProvider", () => {
         },
       );
 
-      await assert.rejects(
-        async () => provider.state(),
-        (err: unknown) =>
-          err instanceof UnauthorizedError && /Re-authentication required/.test(err.message),
+      const error: unknown = await provider.state().then(
+        () => undefined,
+        (err: unknown) => err,
       );
+      expect(error).toBeInstanceOf(UnauthorizedError);
+      expect(error instanceof Error ? error.message : "").toMatch(/Re-authentication required/);
     });
   });
 
@@ -751,8 +750,8 @@ describe("McpOAuthProvider", () => {
 
       await provider.invalidateCredentials("all");
 
-      assert.strictEqual(await provider.tokens(), undefined);
-      assert.strictEqual(await provider.clientInformation(), undefined);
+      expect(await provider.tokens()).toBeUndefined();
+      expect(await provider.clientInformation()).toBeUndefined();
     });
 
     it("should only remove tokens when type is 'tokens'", async () => {
@@ -773,9 +772,9 @@ describe("McpOAuthProvider", () => {
 
       await provider.invalidateCredentials("tokens");
 
-      assert.strictEqual(await provider.tokens(), undefined);
+      expect(await provider.tokens()).toBeUndefined();
       const clientInfo = await provider.clientInformation();
-      assert.strictEqual(clientInfo?.client_id, "client");
+      expect(clientInfo?.client_id).toBe("client");
     });
 
     it("should only remove client info when type is 'client'", async () => {
@@ -797,8 +796,8 @@ describe("McpOAuthProvider", () => {
       await provider.invalidateCredentials("client");
 
       const tokens = await provider.tokens();
-      assert.strictEqual(tokens?.access_token, "token");
-      assert.strictEqual(await provider.clientInformation(), undefined);
+      expect(tokens?.access_token).toBe("token");
+      expect(await provider.clientInformation()).toBeUndefined();
     });
 
     it("should not wipe newer tokens when invalidateCredentials('tokens') runs after another session refreshed", async () => {
@@ -812,7 +811,7 @@ describe("McpOAuthProvider", () => {
         refresh_token: "stale-refresh",
         expires_in: 3600,
       });
-      assert.strictEqual((await staleProvider.tokens())?.access_token, "stale-access");
+      expect((await staleProvider.tokens())?.access_token).toBe("stale-access");
 
       // Simulate another session rotating tokens in storage before staleProvider invalidates.
       await freshProvider.saveTokens({
@@ -825,19 +824,19 @@ describe("McpOAuthProvider", () => {
       await staleProvider.invalidateCredentials("tokens");
 
       const stored = (await getAuthForUrl({ serverName, serverUrl }))?.tokens;
-      assert.strictEqual(stored?.accessToken, "fresh-access");
-      assert.strictEqual(stored.refreshToken, "fresh-refresh");
-      assert.strictEqual((await staleProvider.tokens())?.access_token, "fresh-access");
+      expect(stored?.accessToken).toBe("fresh-access");
+      expect(stored?.refreshToken).toBe("fresh-refresh");
+      expect((await staleProvider.tokens())?.access_token).toBe("fresh-access");
     });
 
     it("clears the in-memory PKCE code verifier when type is 'verifier'", async () => {
       const provider = createProvider();
       await provider.saveCodeVerifier("in-memory-verifier-123");
-      assert.strictEqual(await provider.codeVerifier(), "in-memory-verifier-123");
+      expect(await provider.codeVerifier()).toBe("in-memory-verifier-123");
 
       await provider.invalidateCredentials("verifier");
 
-      await assert.rejects(async () => provider.codeVerifier(), /No code verifier saved/);
+      await expect(provider.codeVerifier()).rejects.toThrow(/No code verifier saved/);
     });
   });
 });

@@ -2,7 +2,14 @@
 // Run from a development checkout against a separate production-only install.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,6 +48,11 @@ try {
     ],
     { cwd: consumer, stdio: "inherit" },
   );
+  const hostAgentDir = realpathSync(join(repo, "node_modules/@earendil-works/pi-coding-agent"));
+  const hostNodeTypes = resolve(hostAgentDir, "../../@types/node/index.d.ts");
+  const nodeTypesPath = existsSync(hostNodeTypes)
+    ? hostNodeTypes
+    : join(repo, "node_modules/@types/node/index.d.ts");
   copyFileSync(
     join(repo, "__tests__/fixtures/published-types-consumer.test-d.mts"),
     join(consumer, "consumer.mts"),
@@ -51,6 +63,7 @@ try {
       // Keep the repository's existing strict NodeNext compiler settings.
       extends: join(repo, "tsconfig.json"),
       compilerOptions: {
+        skipLibCheck: false,
         // Only host SDK aliases, as supplied by Pi. No adapter or typebox alias.
         paths: Object.fromEntries(
           ["pi-ai", "pi-coding-agent", "pi-tui"].map((name) => [
@@ -63,7 +76,7 @@ try {
         typeRoots: [],
       },
       include: [],
-      files: ["consumer.mts", join(repo, "node_modules/@types/node/index.d.ts")],
+      files: ["consumer.mts", nodeTypesPath],
     }),
   );
   execFileSync(

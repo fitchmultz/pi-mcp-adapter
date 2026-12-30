@@ -69,13 +69,13 @@ async function buildControlledServer(): Promise<McpServer> {
     entries.set(name, { skill, text });
   }
   let readGate = Promise.withResolvers<undefined>();
-  if (process.env.PI_MCP_TEST_PAUSE_SKILL_READ !== "1") {
+  if (process.env["PI_MCP_TEST_PAUSE_SKILL_READ"] !== "1") {
     readGate.resolve(undefined);
   }
   let waitingReads = 0;
   let tamperReference = false;
   let currentName = "v1-skill";
-  let failList = process.env.PI_MCP_TEST_FAIL_SKILLS_LIST === "1";
+  let failList = process.env["PI_MCP_TEST_FAIL_SKILLS_LIST"] === "1";
   let failTemplates = false;
   let listDelayMs = 0;
   let started = 0;

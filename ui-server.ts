@@ -443,7 +443,7 @@ class UiHttpServer {
     }
     if (pathname === "/proxy/ui/complete") {
       const reason =
-        isUiJsonObject(params) && typeof params.reason === "string" ? params.reason : "done";
+        isUiJsonObject(params) && typeof params["reason"] === "string" ? params["reason"] : "done";
       try {
         this.markCompleted(reason);
         sendJson(res, 200, { ok: true, result: {} });

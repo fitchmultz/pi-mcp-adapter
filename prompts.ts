@@ -206,11 +206,12 @@ function notifyConnectionFailure(
   prepared: Extract<PreparedMcpConnection, { error: unknown }>,
   ctx: ExtensionContext,
 ): void {
-  const errorCode = prepared.error.details.error;
+  const errorCode = prepared.error.details["error"];
   if (errorCode === "auth_required") {
     const message =
-      state.config.settings?.autoAuth === true && typeof prepared.error.details.message === "string"
-        ? prepared.error.details.message
+      state.config.settings?.autoAuth === true &&
+      typeof prepared.error.details["message"] === "string"
+        ? prepared.error.details["message"]
         : `MCP server "${serverName}" needs authentication. Run /mcp-auth ${serverName}.`;
     notifyPromptError(ctx, message);
     return;

@@ -96,7 +96,7 @@ export function isPiRuntimeActive(pi: ExtensionAPI): boolean {
 
 function parseExecutionCwdResult(result: unknown, defaultCwd: string): string {
   const reply = asObjectRecord(result);
-  const error = reply?.error;
+  const error = reply?.["error"];
   if (error instanceof Error) {
     throw error;
   }
@@ -105,7 +105,7 @@ function parseExecutionCwdResult(result: unknown, defaultCwd: string): string {
       typeof error === "string" ? error : "Could not resolve the execution directory",
     );
   }
-  const cwd = reply?.cwd;
+  const cwd = reply?.["cwd"];
   return typeof cwd === "string" && isAbsolute(cwd) && !cwd.includes("\0") ? cwd : defaultCwd;
 }
 
@@ -154,16 +154,22 @@ export function withResolvedExecutionCwd<T extends ExtensionContext>(
       pi?.getSettings?.().defaultProjectTrust === "always");
   // Copy descriptors without reading getters. On Fitch Pi, reading executionCwd
   // would emit another request, so use this invocation's snapshot for it too.
+  return defineContextProperties(ctx, {
+    cwd: { value: cwd, enumerable: true },
+    ...("executionCwd" in ctx ? { executionCwd: { value: cwd, enumerable: true } } : {}),
+    isProjectTrusted: { value: () => projectTrusted, enumerable: true },
+    [executionCwdSnapshot]: { value: true, enumerable: true },
+  });
+}
+
+function defineContextProperties<T extends ExtensionContext>(
+  ctx: T,
+  overrides: PropertyDescriptorMap,
+): T {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-032: defineProperties preserves the native context's own descriptors, but its return type only describes the empty target.
   return Object.defineProperties(
     {},
-    {
-      ...Object.getOwnPropertyDescriptors(ctx),
-      cwd: { value: cwd, enumerable: true },
-      ...("executionCwd" in ctx ? { executionCwd: { value: cwd, enumerable: true } } : {}),
-      isProjectTrusted: { value: () => projectTrusted, enumerable: true },
-      [executionCwdSnapshot]: { value: true, enumerable: true },
-    },
+    { ...Object.getOwnPropertyDescriptors(ctx), ...overrides },
   ) as T;
 }
 
@@ -176,21 +182,25 @@ type ContextOverrides = {
 export function cloneHostContext(
   ctx: ExtensionContext,
   overrides: ContextOverrides,
-): ExtensionContext;
-export function cloneHostContext(ctx: ExtensionContext, overrides: ContextOverrides): object {
-  const descriptors = Object.getOwnPropertyDescriptors(ctx);
+): ExtensionContext {
+  const descriptors: PropertyDescriptorMap = {};
   if ("ui" in overrides) {
-    descriptors.ui = { value: overrides.ui, enumerable: true, configurable: true, writable: true };
+    descriptors["ui"] = {
+      value: overrides.ui,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    };
   }
   if ("signal" in overrides) {
-    descriptors.signal = {
+    descriptors["signal"] = {
       value: overrides.signal,
       enumerable: true,
       configurable: true,
       writable: true,
     };
   }
-  return Object.defineProperties({}, descriptors);
+  return defineContextProperties(ctx, descriptors);
 }
 
 /**

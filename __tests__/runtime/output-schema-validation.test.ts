@@ -80,9 +80,9 @@ describe("MCP output schema validation", () => {
       { type: "text", text: name },
       { type: "text", text: JSON.stringify({ values: ["ok", 1] }, null, 2) },
     ]);
-    const ref = result.details.resultRef;
+    const ref = result.details["resultRef"];
     assert.ok(typeof ref === "string");
-    const structured = path === "direct" ? result.structuredContent : result.details.mcpResult;
+    const structured = path === "direct" ? result.structuredContent : result.details["mcpResult"];
     expect(structured).toEqual({
       content: [{ type: "text", text: name }],
       structuredContent: { values: ["ok", 1] },

@@ -432,7 +432,7 @@ async function appendCredentialHealthSection(
   state: McpExtensionState,
   targetServer: string | undefined,
 ): Promise<void> {
-  const testStore = process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE ?? "";
+  const testStore = process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] ?? "";
   const storeMode = isProcessLocalAuthStore()
     ? `process-local (${sanitizeCommandText(testStore)})`
     : "OS keyring";

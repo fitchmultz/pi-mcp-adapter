@@ -236,7 +236,7 @@ function allowsTool(context: MetadataContext, name: string): boolean {
 function readUiResourceUri(tool: McpTool, failedTools: string[]): string | undefined {
   try {
     // Read cached MCP Apps metadata without loading the SDK client.
-    const uri = asObjectRecord(tool._meta?.ui)?.resourceUri;
+    const uri = asObjectRecord(tool._meta?.["ui"])?.["resourceUri"];
     const resourceUri = uri === undefined ? tool._meta?.["ui/resourceUri"] : uri;
     if (typeof resourceUri === "string" && resourceUri.startsWith("ui://")) {
       return resourceUri;

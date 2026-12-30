@@ -4,6 +4,7 @@ import {
   constants,
   fchmodSync,
   fstatSync,
+  fsyncSync,
   chmodSync,
   lstatSync,
   mkdirSync,
@@ -16,11 +17,9 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { chmod, lstat, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
-import { dirname, isAbsolute, resolve } from "node:path";
-import { hasCwdSafeSshArgs, isSshBinary } from "./stdio-cwd.ts";
+import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getMetadataCachePath } from "./agent-dir.ts";
-import { isGlobalServerDefinition } from "./config-server-scope.ts";
 import { getOwnRecordValue, setOwnRecordValue } from "./config-validation.ts";
 import {
   StorageLockBusyError,
@@ -28,7 +27,6 @@ import {
   withStorageLock,
   type AsyncStorageLockOptions,
 } from "./storage-lock.ts";
-import { hash } from "node:crypto";
 import {
   type McpConfig,
   type MetadataCache,
@@ -44,8 +42,6 @@ import { hasDirectToolExposure, parseDirectToolSelectors } from "./tool-names.ts
 import { CACHE_VERSION } from "./metadata-cache-constants.ts";
 import {
   CACHE_MAX_AGE_MS,
-  isCacheEntry,
-  isParsedCacheEntry,
   readCacheEnvelope,
   reconstructPromptMetadata,
   serializePrompts,
@@ -57,13 +53,23 @@ import {
 import { freezeMetadata } from "./metadata-freeze.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import {
-  getMissingEnvVars,
-  interpolateEnvRecord,
-  interpolateSecretExpression,
-  resolveBearerToken,
-  resolveConfigPath,
-  resolveServerUrl,
-} from "./utils.ts";
+  buildConfigProjection,
+  isFrozenCacheEntry,
+  isServerCacheUsable,
+  isServerCacheValid,
+  isValidatedParsedCacheEntry,
+  matchesProjection,
+  type ConfigProjection,
+} from "./metadata-cache-identity.ts";
+
+export {
+  bindServerWorkingDirectories,
+  computeServerHash,
+  getServerDefaultCwd,
+  isServerCacheUsable,
+  isServerCacheValid,
+  normalizeHashValue,
+} from "./metadata-cache-identity.ts";
 
 type RawCacheEnvelope = { version: number; servers: Record<string, unknown> };
 type CacheSnapshot = { path: string; revision: string } & (
@@ -73,7 +79,6 @@ type CacheSnapshot = { path: string; revision: string } & (
 let snapshot: CacheSnapshot | undefined;
 // Only private JSON.parse results enter this map. Caller-owned descriptors can mutate.
 const serializedEntries = new WeakMap<object, string>();
-const validatedFrozenEntries = new WeakSet<object>();
 const toolProjections = new WeakMap<ServerCacheEntry, { key: string; metadata: ToolMetadata[] }>();
 
 function cacheFileIdentity(statInfo: BigIntStats): string {
@@ -82,81 +87,6 @@ function cacheFileIdentity(statInfo: BigIntStats): string {
 
 function cacheRevision(statInfo: BigIntStats): string {
   return `${cacheFileIdentity(statInfo)}:${statInfo.ctimeNs}`;
-}
-
-function isFrozenCacheEntry(entry: unknown): entry is ServerCacheEntry {
-  return typeof entry === "object" && entry !== null && validatedFrozenEntries.has(entry);
-}
-
-function isValidatedCacheEntry(entry: unknown): entry is ServerCacheEntry {
-  return isFrozenCacheEntry(entry) || isCacheEntry(entry);
-}
-
-/** Only for cache-owned JSON.parse results, never for caller-owned entries. */
-function isValidatedParsedCacheEntry(entry: unknown): entry is ServerCacheEntry {
-  if (isFrozenCacheEntry(entry)) {
-    return true;
-  }
-  if (isParsedCacheEntry(entry) && freezeMetadata(entry)) {
-    validatedFrozenEntries.add(entry);
-    return true;
-  }
-  return false;
-}
-
-function serverHashCandidates(definition: ServerEntry): readonly string[] | undefined {
-  try {
-    const identity = serverHashIdentity(definition);
-    const defaultCwd = getServerDefaultCwd(definition);
-    const portable = usesPortableStdioCache(definition);
-    const primary = currentServerHash(identity, definition, portable ? undefined : defaultCwd);
-    if (!portable) {
-      return [primary];
-    }
-    const legacy = currentServerHash(identity, definition, defaultCwd);
-    return legacy === primary ? [primary] : [primary, legacy];
-  } catch {
-    return undefined;
-  }
-}
-
-interface ConfigProjection {
-  readonly key: string;
-  readonly hashes: ReadonlyMap<string, readonly string[]>;
-}
-
-function buildConfigProjection(config: McpConfig): ConfigProjection {
-  const entries: Array<readonly [string, readonly string[] | null]> = [];
-  const hashes = new Map<string, readonly string[]>();
-  const sorted = Object.entries(config.mcpServers).sort(([left], [right]) =>
-    left < right ? -1 : Number(left > right),
-  );
-  for (const [name, definition] of sorted) {
-    if (isServerDisabled(definition)) {
-      continue;
-    }
-    const candidates = serverHashCandidates(definition);
-    entries.push([name, candidates ?? null]);
-    if (candidates !== undefined) {
-      hashes.set(name, candidates);
-    }
-  }
-  return {
-    key: hash("sha256", JSON.stringify(entries), "hex"),
-    hashes,
-  };
-}
-
-function matchesProjection(
-  hashes: ReadonlyMap<string, readonly string[]>,
-  name: string,
-  entry: unknown,
-): boolean {
-  const candidates = hashes.get(name);
-  const hashValue = asObjectRecord(entry)?.configHash;
-  return (
-    candidates !== undefined && typeof hashValue === "string" && candidates.includes(hashValue)
-  );
 }
 
 function projectFrozenEnvelope(
@@ -359,7 +289,7 @@ function prepareCacheSave(options: {
     return { plan: undefined, savedEntries };
   }
   for (const [name, entry] of Object.entries(incoming)) {
-    if (entry === getOwnRecordValue(existingServers, name) && validatedFrozenEntries.has(entry)) {
+    if (entry === getOwnRecordValue(existingServers, name) && isFrozenCacheEntry(entry)) {
       continue;
     }
     setOwnRecordValue(servers, name, snapshotIncomingEntry(entry));
@@ -555,7 +485,7 @@ function mergeCacheServers(options: {
     if (protectedServers.has(name)) {
       continue;
     }
-    const cachedAt = asObjectRecord(entry)?.cachedAt;
+    const cachedAt = asObjectRecord(entry)?.["cachedAt"];
     if (typeof cachedAt === "number" && cachedAt > now && isValidatedParsedCacheEntry(entry)) {
       delete servers[name];
       pruned = true;
@@ -568,8 +498,8 @@ function matchesFreshEntry(existing: unknown, incoming: ServerCacheEntry, now: n
   const record = asObjectRecord(existing);
   if (
     !record ||
-    record.configHash !== incoming.configHash ||
-    record.instructions !== incoming.instructions ||
+    record["configHash"] !== incoming.configHash ||
+    record["instructions"] !== incoming.instructions ||
     !isValidatedParsedCacheEntry(existing) ||
     existing.cachedAt > now
   ) {
@@ -589,7 +519,7 @@ function openCacheStageSync(tmpPath: string): number {
   try {
     return openSync(tmpPath, CACHE_STAGE_FLAGS, 0o600);
   } catch (error) {
-    if (asObjectRecord(error)?.code !== "EEXIST") {
+    if (asObjectRecord(error)?.["code"] !== "EEXIST") {
       throw error;
     }
     unlinkSync(tmpPath);
@@ -601,7 +531,7 @@ async function openCacheStage(tmpPath: string): ReturnType<typeof open> {
   try {
     return await open(tmpPath, CACHE_STAGE_FLAGS, 0o600);
   } catch (error) {
-    if (asObjectRecord(error)?.code !== "EEXIST") {
+    if (asObjectRecord(error)?.["code"] !== "EEXIST") {
       throw error;
     }
     await unlink(tmpPath);
@@ -609,13 +539,58 @@ async function openCacheStage(tmpPath: string): ReturnType<typeof open> {
   }
 }
 
+function isUnsupportedDirectorySync(error: unknown): boolean {
+  const code = asObjectRecord(error)?.["code"];
+  return (
+    code === "EINVAL" ||
+    code === "EPERM" ||
+    code === "EBADF" ||
+    code === "EISDIR" ||
+    code === "ENOTSUP" ||
+    code === "EOPNOTSUPP"
+  );
+}
+
+function syncCacheDirectorySync(directory: string): void {
+  try {
+    const fd = openSync(directory, "r");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    if (!isUnsupportedDirectorySync(error)) {
+      throw error;
+    }
+  }
+}
+
+async function syncCacheDirectory(directory: string): Promise<void> {
+  try {
+    const handle = await open(directory, "r");
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (!isUnsupportedDirectorySync(error)) {
+      throw error;
+    }
+  }
+}
+
 function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
+  const directory = dirname(cachePath);
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
   const fd = openCacheStageSync(tmpPath);
   try {
     try {
       fchmodSync(fd, 0o600);
       writeFileSync(fd, plan.serialized, "utf-8");
+      fsyncSync(fd);
+      syncCacheDirectorySync(directory);
       renameSync(tmpPath, cachePath);
     } catch (error) {
       try {
@@ -625,6 +600,7 @@ function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
       }
       throw error;
     }
+    syncCacheDirectorySync(directory);
     // Read the renamed file's own revision even if another writer replaces the path.
     const revision = cacheRevision(fstatSync(fd, { bigint: true }));
     snapshot = {
@@ -640,12 +616,15 @@ function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
 }
 
 async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan): Promise<string> {
+  const directory = dirname(cachePath);
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
   const handle = await openCacheStage(tmpPath);
   try {
     try {
       await handle.chmod(0o600);
       await handle.writeFile(plan.serialized, "utf-8");
+      await handle.sync();
+      await syncCacheDirectory(directory);
       await rename(tmpPath, cachePath);
     } catch (error) {
       try {
@@ -655,6 +634,7 @@ async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan):
       }
       throw error;
     }
+    await syncCacheDirectory(directory);
     const revision = cacheRevision(await handle.stat({ bigint: true }));
     snapshot = {
       path: cachePath,
@@ -666,274 +646,6 @@ async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan):
   } finally {
     await handle.close();
   }
-}
-
-export function normalizeHashValue(value: unknown): unknown {
-  if (typeof value === "string") {
-    return interpolateSecretExpression(value);
-  }
-  if (Array.isArray(value)) {
-    return value.map(normalizeHashValue);
-  }
-  const record = asObjectRecord(value);
-  if (record !== undefined) {
-    return Object.fromEntries(
-      Object.entries(record).map(([key, entry]) => [key, normalizeHashValue(entry)]),
-    );
-  }
-  return value;
-}
-
-const defaultStdioDirectories = new WeakMap<ServerEntry, string>();
-
-export function getServerDefaultCwd(definition: ServerEntry): string {
-  return defaultStdioDirectories.get(definition) ?? process.cwd();
-}
-
-/** Record the transport's default cwd without turning it into an explicit config override. */
-export function bindServerWorkingDirectories(config: McpConfig, cwd: string): McpConfig {
-  for (const definition of Object.values(config.mcpServers)) {
-    if (
-      typeof definition.command === "string" &&
-      definition.command !== "" &&
-      !isAbsolute(resolveConfigPath(definition.cwd) ?? "")
-    ) {
-      defaultStdioDirectories.set(definition, cwd);
-    }
-  }
-  return config;
-}
-
-function serverHashIdentity(definition: ServerEntry) {
-  // Hash only fields that affect server identity and tool/resource output.
-  // Exclude lifecycle, idleTimeout, requestTimeoutMs, debug — those are runtime behavior settings
-  // that don't change which tools a server exposes.
-  return {
-    command: definition.command,
-    args: definition.args,
-    socket: resolveConfigPath(definition.socket),
-    env: interpolateEnvRecord(definition.env),
-    url: resolveServerUrl(definition),
-    headers: interpolateEnvRecord(definition.headers),
-    auth: definition.auth,
-    oauth: normalizeHashValue(definition.oauth),
-    bearerToken: resolveBearerToken(definition),
-    bearerTokenEnv: definition.bearerTokenEnv,
-    exposeResources: definition.exposeResources,
-    exposeSkills: definition.exposeSkills,
-    includeTools: definition.includeTools,
-    excludeTools: definition.excludeTools,
-    ...(definition.toolExposure !== undefined
-      ? { toolExposure: Object.entries(definition.toolExposure) }
-      : {}),
-  };
-}
-
-function hashServerIdentity(identity: ReturnType<typeof serverHashIdentity>): string {
-  return hash("sha256", stableStringify(identity), "hex");
-}
-
-function isRelativeStdioPath(value: string): boolean {
-  // Direct stdio launches have no shell to expand "~". SSH interprets its own arguments below.
-  return (
-    !isAbsolute(value) &&
-    !URL.canParse(value) &&
-    !/^@[^/]+\/[^/]+$/.test(value) &&
-    (value === "." || value === ".." || /[\\/]|\.(?:[cm]?[jt]s|py|sh)$/i.test(value))
-  );
-}
-
-function usesPortableStdioCache(definition: ServerEntry): boolean {
-  const { command, args, cwd } = definition;
-  return (
-    typeof command === "string" &&
-    command !== "" &&
-    cwd === undefined &&
-    isGlobalServerDefinition(definition) &&
-    !isRelativeStdioPath(command) &&
-    (isSshBinary(command)
-      ? hasCwdSafeSshArgs(args ?? [], definition.env)
-      : args?.some((arg) => {
-          if (!arg.startsWith("-")) {
-            return isRelativeStdioPath(arg);
-          }
-          const equals = arg.indexOf("=");
-          return equals !== -1 && isRelativeStdioPath(arg.slice(equals + 1));
-        }) !== true)
-  );
-}
-
-function effectiveStdioCwd(
-  definition: ServerEntry,
-  defaultCwd: string | undefined,
-): string | undefined {
-  if (typeof definition.command !== "string" || definition.command === "") {
-    return resolveConfigPath(definition.cwd);
-  }
-  if (definition.cwd !== undefined && getMissingEnvVars(definition.cwd).length > 0) {
-    return definition.cwd;
-  }
-  const configured = resolveConfigPath(definition.cwd);
-  if (configured === undefined || configured === "") {
-    return defaultCwd;
-  }
-  return isAbsolute(configured) || defaultCwd === undefined
-    ? configured
-    : resolve(defaultCwd, configured);
-}
-
-function currentServerHash(
-  identity: ReturnType<typeof serverHashIdentity>,
-  definition: ServerEntry,
-  defaultCwd: string | undefined,
-): string {
-  const currentIdentity = {
-    ...identity,
-    cwd: effectiveStdioCwd(definition, defaultCwd),
-    protocolVersion: definition.protocolVersion,
-  };
-  return hashServerIdentity(currentIdentity);
-}
-
-export function computeServerHash(
-  definition: ServerEntry,
-  defaultCwd = getServerDefaultCwd(definition),
-): string {
-  return currentServerHash(
-    serverHashIdentity(definition),
-    definition,
-    usesPortableStdioCache(definition) ? undefined : defaultCwd,
-  );
-}
-
-function matchesServerHash(configHash: string, definition: ServerEntry): boolean {
-  try {
-    const identity = serverHashIdentity(definition);
-    const defaultCwd = getServerDefaultCwd(definition);
-    const portable = usesPortableStdioCache(definition);
-    return (
-      configHash === currentServerHash(identity, definition, portable ? undefined : defaultCwd) ||
-      // Accept the previous cwd-scoped identity in its original workspace until discovery rewrites it.
-      (portable && configHash === currentServerHash(identity, definition, defaultCwd))
-    );
-  } catch {
-    return false;
-  }
-}
-
-function matchesServerHashWithAge(
-  entry: ServerCacheEntry,
-  definition: ServerEntry,
-  maxAgeMs: number,
-): boolean {
-  const age = Date.now() - entry.cachedAt;
-  return (
-    age >= 0 &&
-    (maxAgeMs <= 0 || age <= maxAgeMs) &&
-    matchesServerHash(entry.configHash, definition)
-  );
-}
-
-export function isServerCacheValid(
-  entry: unknown,
-  definition: ServerEntry,
-  maxAgeMs: number = CACHE_MAX_AGE_MS,
-): boolean {
-  return isValidatedCacheEntry(entry) && matchesServerHashWithAge(entry, definition, maxAgeMs);
-}
-
-interface UsableCacheMemoEntry {
-  readonly fields: readonly unknown[];
-  readonly usable: boolean;
-}
-
-const usableCacheMemo = new WeakMap<ServerCacheEntry, WeakMap<ServerEntry, UsableCacheMemoEntry>>();
-
-function hasDynamicExpression(value: unknown): boolean {
-  if (typeof value === "string") {
-    return value.includes("${") || value.includes("$env:") || value.includes("{env:");
-  }
-  if (Array.isArray(value)) {
-    return value.some(hasDynamicExpression);
-  }
-  const record = asObjectRecord(value);
-  return record !== undefined && Object.values(record).some(hasDynamicExpression);
-}
-
-function usableDefinitionFields(d: ServerEntry, defaultCwd: string): readonly unknown[] {
-  return [
-    defaultCwd,
-    isGlobalServerDefinition(d),
-    d.command,
-    d.args,
-    d.socket,
-    d.env,
-    d.cwd,
-    d.url,
-    d.headers,
-    d.auth,
-    d.oauth,
-    d.bearerToken,
-    d.exposeResources,
-    d.exposeSkills,
-    d.includeTools,
-    d.excludeTools,
-    d.toolExposure === undefined ? undefined : Object.entries(d.toolExposure),
-    d.protocolVersion,
-  ];
-}
-
-function isMemoizableDefinition(definition: ServerEntry): boolean {
-  return (
-    !(typeof definition.command === "string" && isSshBinary(definition.command)) &&
-    definition.bearerTokenEnv === undefined &&
-    definition.cwd?.startsWith("~") !== true &&
-    definition.socket?.startsWith("~") !== true &&
-    ![
-      definition.url,
-      definition.cwd,
-      definition.socket,
-      definition.env,
-      definition.headers,
-      definition.oauth,
-      definition.bearerToken,
-    ].some(hasDynamicExpression)
-  );
-}
-
-function canMemoizeUsable(entry: ServerCacheEntry, definition: ServerEntry): boolean {
-  return (
-    Object.isFrozen(entry) &&
-    validatedFrozenEntries.has(entry) &&
-    entry.cachedAt <= Date.now() &&
-    isMemoizableDefinition(definition)
-  );
-}
-
-/**
- * Age-expired v2 metadata can seed deferred discovery.
- * Pins and prior protocol negotiation require a fresh, exact current identity.
- */
-export function isServerCacheUsable(entry: unknown, definition: ServerEntry): boolean {
-  if (isServerDisabled(definition) || !isValidatedCacheEntry(entry)) {
-    return false;
-  }
-  if (!canMemoizeUsable(entry, definition)) {
-    return matchesServerHashWithAge(entry, definition, 0);
-  }
-  const fields = usableDefinitionFields(definition, getServerDefaultCwd(definition));
-  const byDef = usableCacheMemo.get(entry);
-  const cached = byDef?.get(definition);
-  if (cached && isDeepStrictEqual(cached.fields, fields)) {
-    return cached.usable;
-  }
-  const usable = matchesServerHashWithAge(entry, definition, 0);
-  const nextMap = byDef ?? new WeakMap<ServerEntry, UsableCacheMemoEntry>();
-  nextMap.set(definition, { fields: structuredClone(fields), usable });
-  if (!byDef) {
-    usableCacheMemo.set(entry, nextMap);
-  }
-  return usable;
 }
 
 function existingFromSnapshot(path: string, revision: string): ExistingCacheForSave | undefined {
@@ -1050,7 +762,7 @@ export function reconstructToolMetadata(
     definition.disabled,
   ]);
   const previous = toolProjections.get(entry);
-  if (validatedFrozenEntries.has(entry) && previous?.key === key) {
+  if (isFrozenCacheEntry(entry) && previous?.key === key) {
     return previous.metadata;
   }
   const metadata = buildToolMetadata({
@@ -1060,7 +772,7 @@ export function reconstructToolMetadata(
     serverName,
     prefix: effectivePrefix,
   }).metadata;
-  if (validatedFrozenEntries.has(entry) && freezeMetadata(metadata)) {
+  if (isFrozenCacheEntry(entry) && freezeMetadata(metadata)) {
     toolProjections.set(entry, { key, metadata });
   }
   return metadata;
@@ -1074,17 +786,3 @@ export {
   serializeSkills,
   serializeTools,
 };
-
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== "object") {
-    const serialized: unknown = JSON.stringify(value);
-    return typeof serialized === "string" ? serialized : "undefined";
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((v) => stableStringify(v)).join(",")}]`;
-  }
-  const entries = Object.entries(asObjectRecord(value) ?? {}).sort(([left], [right]) =>
-    left < right ? -1 : Number(left > right),
-  );
-  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(",")}}`;
-}

@@ -85,7 +85,7 @@ export async function parseBody(
       sendJson(res, 400, { ok: false, error: "Invalid request body" });
       return null;
     }
-    return { token: body.token, params: body.params ?? {} };
+    return { token: body["token"], params: body["params"] ?? {} };
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) {
       sendOversizedBodyResponse(req, res, error.message);

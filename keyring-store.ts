@@ -156,8 +156,8 @@ function createKeyRevokedTestError(): Error {
 }
 
 async function termuxKeystoreCommand(): Promise<string | undefined> {
-  const prefix = process.env.PREFIX ?? "";
-  const customBinding = process.env.NAPI_RS_NATIVE_LIBRARY_PATH ?? "";
+  const prefix = process.env["PREFIX"] ?? "";
+  const customBinding = process.env["NAPI_RS_NATIVE_LIBRARY_PATH"] ?? "";
   if (process.platform !== "android" || customBinding !== "" || !isAbsolute(prefix)) {
     return undefined;
   }
@@ -199,41 +199,66 @@ async function loadKeyringEntryClass(): Promise<KeyringEntryConstructor> {
     const mod = await import("@napi-rs/keyring");
     return mod.AsyncEntry;
   } catch (loaderError) {
-    try {
-      return loadKeyringNativeBindingFallback(process.platform, process.arch).AsyncEntry;
-    } catch (fallbackError) {
-      // oxlint-disable-next-line eslint/preserve-caught-error -- QX-013: retain the primary loader cause and include fallback detail in the message.
-      throw new Error(
-        `Failed to load @napi-rs/keyring; absolute-path native binding fallback also failed: ${formatErrorMessage(fallbackError)}`,
-        {
-          cause: loaderError,
-        },
-      );
+    const fallback = tryLoadKeyringNativeBindingFallback(process.platform, process.arch);
+    if (fallback.ok) {
+      return fallback.value.AsyncEntry;
     }
+    throw new Error(
+      `Failed to load @napi-rs/keyring; absolute-path native binding fallback also failed: ${formatErrorMessage(fallback.error)}`,
+      { cause: loaderError },
+    );
   }
 }
 
-function loadKeyringNativeBindingFallback(
+function isKeyringModule(value: unknown): value is KeyringModule {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("AsyncEntry" in value) ||
+    typeof value.AsyncEntry !== "function"
+  ) {
+    return false;
+  }
+  const prototype: unknown = value.AsyncEntry.prototype;
+  return (
+    typeof prototype === "object" &&
+    prototype !== null &&
+    "getPassword" in prototype &&
+    typeof prototype.getPassword === "function" &&
+    "setPassword" in prototype &&
+    typeof prototype.setPassword === "function" &&
+    "deleteCredential" in prototype &&
+    typeof prototype.deleteCredential === "function"
+  );
+}
+
+function tryLoadKeyringNativeBindingFallback(
   platform: NodeJS.Platform,
   arch: NodeJS.Architecture,
-): KeyringModule {
+): { ok: true; value: KeyringModule } | { ok: false; error: unknown } {
   const targets = getKeyringNativeBindingTargets(platform, arch);
   if (targets.length === 0) {
-    throw new Error(`Unsupported @napi-rs/keyring native binding target: ${platform}-${arch}`);
+    return {
+      ok: false,
+      error: new Error(`Unsupported @napi-rs/keyring native binding target: ${platform}-${arch}`),
+    };
   }
 
   let lastError: unknown;
   for (const target of targets) {
     try {
       const packageJsonPath = require.resolve(`${target.packageName}/package.json`);
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-018: this resolved platform binding exports the published native AsyncEntry class.
-      return require(join(dirname(packageJsonPath), target.bindingFile)) as KeyringModule;
+      const binding: unknown = require(join(dirname(packageJsonPath), target.bindingFile));
+      if (isKeyringModule(binding)) {
+        return { ok: true, value: binding };
+      }
+      lastError = new Error(`${target.packageName} does not export the native AsyncEntry class`);
     } catch (error) {
       lastError = error;
     }
   }
 
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  return { ok: false, error: lastError };
 }
 
 function getKeyringNativeBindingTargets(

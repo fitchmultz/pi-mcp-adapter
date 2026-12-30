@@ -380,8 +380,8 @@ describe("MCP status failure reasons", () => {
 
   it("respects disabled native Pi discovery when /mcp tools explains an unavailable target", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-mcp-tools-native-pi-"));
-    const previousHome = process.env.HOME;
-    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const previousHome = process.env["HOME"];
+    const previousAgentDir = process.env["PI_CODING_AGENT_DIR"];
     try {
       const home = join(root, "home");
       const agentDir = join(home, ".pi", "agent");
@@ -403,8 +403,8 @@ describe("MCP status failure reasons", () => {
         JSON.stringify({ mcpServers: { blockedSrv: { command: "node" } } }),
         "utf-8",
       );
-      process.env.HOME = home;
-      process.env.PI_CODING_AGENT_DIR = agentDir;
+      process.env["HOME"] = home;
+      process.env["PI_CODING_AGENT_DIR"] = agentDir;
       const ctx = { ...host.context, cwd: project, isProjectTrusted: () => false };
 
       const disabled = createTestState({
@@ -456,24 +456,24 @@ describe("MCP status failure reasons", () => {
       );
     } finally {
       if (previousHome === undefined) {
-        delete process.env.HOME;
+        delete process.env["HOME"];
       } else {
-        process.env.HOME = previousHome;
+        process.env["HOME"] = previousHome;
       }
       if (previousAgentDir === undefined) {
-        delete process.env.PI_CODING_AGENT_DIR;
+        delete process.env["PI_CODING_AGENT_DIR"];
       } else {
-        process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+        process.env["PI_CODING_AGENT_DIR"] = previousAgentDir;
       }
       rmSync(root, { recursive: true, force: true });
     }
   });
 
   it("checks only the credentials used by each HTTP auth mode", async () => {
-    const previous = process.env.PI_MCP_DOCTOR_MISSING_TOKEN;
-    const previousEmpty = process.env.PI_MCP_DOCTOR_EMPTY_TOKEN;
-    delete process.env.PI_MCP_DOCTOR_MISSING_TOKEN;
-    process.env.PI_MCP_DOCTOR_EMPTY_TOKEN = "";
+    const previous = process.env["PI_MCP_DOCTOR_MISSING_TOKEN"];
+    const previousEmpty = process.env["PI_MCP_DOCTOR_EMPTY_TOKEN"];
+    delete process.env["PI_MCP_DOCTOR_MISSING_TOKEN"];
+    process.env["PI_MCP_DOCTOR_EMPTY_TOKEN"] = "";
     try {
       const state = createTestState({
         programmaticConfig: true,
@@ -555,12 +555,12 @@ describe("MCP status failure reasons", () => {
       expect(output).not.toContain("secret-");
     } finally {
       if (previous !== undefined) {
-        process.env.PI_MCP_DOCTOR_MISSING_TOKEN = previous;
+        process.env["PI_MCP_DOCTOR_MISSING_TOKEN"] = previous;
       }
       if (previousEmpty === undefined) {
-        delete process.env.PI_MCP_DOCTOR_EMPTY_TOKEN;
+        delete process.env["PI_MCP_DOCTOR_EMPTY_TOKEN"];
       } else {
-        process.env.PI_MCP_DOCTOR_EMPTY_TOKEN = previousEmpty;
+        process.env["PI_MCP_DOCTOR_EMPTY_TOKEN"] = previousEmpty;
       }
     }
   });

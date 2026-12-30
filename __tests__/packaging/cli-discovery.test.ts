@@ -29,9 +29,9 @@ function isolatedEnv(
     PI_CODING_AGENT_DIR: agentDir,
     ...extra,
   };
-  delete env.XDG_CONFIG_HOME;
-  delete env.CLAUDE_CONFIG_DIR;
-  delete env.CODEX_HOME;
+  delete env["XDG_CONFIG_HOME"];
+  delete env["CLAUDE_CONFIG_DIR"];
+  delete env["CODEX_HOME"];
   return env;
 }
 

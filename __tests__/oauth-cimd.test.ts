@@ -114,9 +114,9 @@ it.each([undefined, false])(
   async (capability) => {
     const f = await fixture({ clientMetadataUrl: "https://opaque.example/registration/1" });
     if (capability === undefined) {
-      delete f.metadata.client_id_metadata_document_supported;
+      delete f.metadata["client_id_metadata_document_supported"];
     } else {
-      f.metadata.client_id_metadata_document_supported = capability;
+      f.metadata["client_id_metadata_document_supported"] = capability;
     }
     expect(await f.login()).toBe("authenticated");
     expect((await f.stored())?.clientInfo?.registrationType).toBeUndefined();
@@ -335,7 +335,7 @@ it("keeps stored client and token issuer guards after CIMD port reuse", async ()
   await f.login();
   const before = await f.stored();
   await f.restart();
-  f.metadata.issuer = `${f.origin}/changed`;
+  f.metadata["issuer"] = `${f.origin}/changed`;
   await expect(f.start()).rejects.toThrow("issuer changed");
   expect(f.exchanges).toHaveLength(1);
   expect(await f.stored()).toEqual(before);
@@ -465,7 +465,7 @@ it("round-trips custom noninteractive CIMD as a real client_id, not a legacy con
 
 it('enforces clientRegistration: "cimd" without falling back to DCR when the AS lacks CIMD support', async () => {
   const f = await fixture({ clientRegistration: "cimd" });
-  f.metadata.client_id_metadata_document_supported = false;
+  f.metadata["client_id_metadata_document_supported"] = false;
   await expect(f.login()).rejects.toThrow(/does not support Client ID Metadata Documents/i);
   expect(f.registrations).toHaveLength(0);
   expect(f.authorizations).toHaveLength(0);

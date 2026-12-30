@@ -87,13 +87,13 @@ describe("proxy discovery", () => {
     expect(compact).not.toContain('"inputSchema"');
     const text = firstText(executeSearch(state, { query: "unique lookup", includeSchemas: true }));
     const searched = parsedRecord(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
-    expect(searched.inputSchema).toEqual(tool.inputSchema);
-    expect(searched.outputSchema).toEqual(tool.outputSchema);
+    expect(searched["inputSchema"]).toEqual(tool.inputSchema);
+    expect(searched["outputSchema"]).toEqual(tool.outputSchema);
   });
 
   it("reports partial catalog coverage and keeps resources out of the tool inventory", () => {
     const state = createState();
-    state.config.mcpServers.unknown = { command: "not-started" };
+    state.config.mcpServers["unknown"] = { command: "not-started" };
     const metadata = state.toolMetadata.get("demo");
     assert.ok(metadata);
     metadata.push({
@@ -108,8 +108,8 @@ describe("proxy discovery", () => {
       coverage: { complete: false, unknownServers: ["unknown"] },
     });
     expect(firstText(search)).toContain("Catalog is incomplete");
-    expect(executeList(state, "demo").details.count).toBe(2);
-    expect(executeStatus(state).details.totalTools).toBe(2);
+    expect(executeList(state, "demo").details["count"]).toBe(2);
+    expect(executeStatus(state).details["totalTools"]).toBe(2);
   });
 
   it("searches MCP tools only", () => {
@@ -248,7 +248,7 @@ describe("proxy discovery", () => {
 
   it("scopes prefix-mangled suggestions to the matching server", () => {
     const state = createState();
-    state.config.mcpServers.noise = { command: "npx", args: ["noise"] };
+    state.config.mcpServers["noise"] = { command: "npx", args: ["noise"] };
     state.toolMetadata.set("noise", [
       {
         name: "noise_search",
@@ -284,12 +284,12 @@ describe("proxy discovery", () => {
 
   it("prefers the explicit server's original tool name over another server's exact name", async () => {
     const state = createState();
-    state.config.mcpServers.noise = { command: "noise", toolPrefix: "none" };
+    state.config.mcpServers["noise"] = { command: "noise", toolPrefix: "none" };
     state.toolMetadata.set("noise", [
       { name: "search", originalName: "search", description: "Search noise" },
     ]);
 
-    const definition = state.config.mcpServers.demo;
+    const definition = state.config.mcpServers["demo"];
     assert.ok(definition);
     const connection = await proxyRuntimeConnection(definition);
     const callTool = vi.spyOn(connection.client, "callTool");
@@ -305,7 +305,7 @@ describe("proxy discovery", () => {
 
   it("normalizes the explicit server's original tool name before redirecting", async () => {
     const state = createState();
-    state.config.mcpServers.noise = { command: "noise", toolPrefix: "none" };
+    state.config.mcpServers["noise"] = { command: "noise", toolPrefix: "none" };
     state.toolMetadata.set("demo", [
       { name: "demo_list_issues", originalName: "list_issues", description: "List demo issues" },
     ]);
@@ -321,7 +321,7 @@ describe("proxy discovery", () => {
 
   it("suggests unprefixed tools when an explicit server is provided", async () => {
     const state = createState();
-    const definition = state.config.mcpServers.demo;
+    const definition = state.config.mcpServers["demo"];
     assert.ok(definition);
     definition.toolPrefix = "none";
     state.toolMetadata.set("demo", [
@@ -335,8 +335,8 @@ describe("proxy discovery", () => {
 
   it("recovers from an explicit server that does not own the tool", async () => {
     const state = createState();
-    state.config.mcpServers.gh = { command: "gh" };
-    state.config.mcpServers.slack = { command: "slack" };
+    state.config.mcpServers["gh"] = { command: "gh" };
+    state.config.mcpServers["slack"] = { command: "slack" };
     state.toolMetadata = new Map([
       ["gh", [{ name: "gh_list_issues", originalName: "list_issues", description: "List issues" }]],
       [
@@ -503,7 +503,7 @@ describe("proxy discovery", () => {
     expect(text).not.toContain("secret");
 
     // Explicit connect bypasses backoff immediately.
-    const definition = state.config.mcpServers.demo;
+    const definition = state.config.mcpServers["demo"];
     assert.ok(definition);
     const liveConnection = await proxyRuntimeConnection(definition);
     vi.spyOn(state.manager, "connect").mockResolvedValueOnce(liveConnection);
@@ -556,7 +556,7 @@ describe("proxy discovery", () => {
     expect(afterClear.details).toMatchObject({
       servers: [expect.objectContaining({ name: "demo", status: "cached" })],
     });
-    const servers = afterClear.details.servers;
+    const servers = afterClear.details["servers"];
     assert.ok(Array.isArray(servers));
     expect(servers[0]).not.toHaveProperty("failureMessage");
   });

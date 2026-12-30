@@ -265,7 +265,7 @@ describe("McpServerManager HTTP bearer auth", () => {
   });
 
   it("fails closed when URL placeholders are missing", async () => {
-    delete process.env.MCP_TEST_URL;
+    delete process.env["MCP_TEST_URL"];
     await expect(manager.connect("remote", { url: "https://${MCP_TEST_URL}/mcp" })).rejects.toThrow(
       "Missing environment variable in MCP server URL: MCP_TEST_URL",
     );
@@ -318,7 +318,7 @@ describe("McpServerManager HTTP bearer auth", () => {
   });
 
   it("fails before connecting when explicit bearer environment variables are missing", async () => {
-    delete process.env.MCP_TEST_MISSING_BEARER;
+    delete process.env["MCP_TEST_MISSING_BEARER"];
     await expect(
       manager.connect("token", {
         url,
@@ -359,7 +359,7 @@ describe("McpServerManager HTTP bearer auth", () => {
   });
 
   it("preserves an explicit Authorization header when bearer env resolution is unset", async () => {
-    delete process.env.MCP_TEST_MISSING_BEARER;
+    delete process.env["MCP_TEST_MISSING_BEARER"];
     await manager.connect("remote", {
       url,
       auth: "bearer",
@@ -371,7 +371,7 @@ describe("McpServerManager HTTP bearer auth", () => {
   });
 
   it("does not interpolate a partial bearer token over an explicit Authorization header", async () => {
-    delete process.env.MCP_TEST_MISSING_BEARER;
+    delete process.env["MCP_TEST_MISSING_BEARER"];
     await manager.connect("remote-partial", {
       url,
       auth: "bearer",

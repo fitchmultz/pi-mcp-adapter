@@ -290,7 +290,7 @@ describe("lazy startup boundary (M4)", () => {
       expect(startSettled).toBe(true);
       expect(beforeSettled).toBe(true);
       expect(initializeMcp).toHaveBeenCalledTimes(1);
-      expect(beforeResult.systemPromptOptions.sections.mcp_servers).toContain("docs");
+      expect(beforeResult.systemPromptOptions.sections["mcp_servers"]).toContain("docs");
     } finally {
       importGate.resolve(undefined);
       await host.dispose();
@@ -537,8 +537,8 @@ describe("lazy startup boundary (M4)", () => {
       expect(secondStartSettled).toBe(true);
       expect(beforeSettled).toBe(true);
       expect(initializeMcp).toHaveBeenCalledTimes(2);
-      expect(beforeResult.systemPromptOptions.sections.mcp_servers).toContain("two");
-      expect(beforeResult.systemPromptOptions.sections.mcp_servers).not.toContain("one");
+      expect(beforeResult.systemPromptOptions.sections["mcp_servers"]).toContain("two");
+      expect(beforeResult.systemPromptOptions.sections["mcp_servers"]).not.toContain("one");
     } finally {
       stopGate.resolve(undefined);
       await host.dispose();

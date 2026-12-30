@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-assert.equal(process.env.PREFIX, process.env.HOME);
+assert.equal(process.env["PREFIX"], process.env["HOME"]);
 Object.defineProperty(process, "platform", { value: "android" });
 Object.defineProperty(process, "arch", { value: "arm64" });
 process.dlopen = () => {

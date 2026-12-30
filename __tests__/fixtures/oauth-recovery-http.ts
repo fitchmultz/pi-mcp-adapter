@@ -376,7 +376,7 @@ export class OAuthRecoveryHttp {
 
   #mcp(body: JSONRPCRequest, request: IncomingMessage, response: ServerResponse): void {
     const method = body.method;
-    const paramName = body.params?.name;
+    const paramName = body.params?.["name"];
     let name = typeof paramName === "string" ? paramName : undefined;
     if (method === "tools/call") {
       name = CallToolRequestSchema.parse(body).params.name;

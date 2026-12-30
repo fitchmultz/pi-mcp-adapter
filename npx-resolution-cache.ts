@@ -22,8 +22,8 @@ function readEntries(path: string): Record<string, unknown> {
   try {
     const raw: unknown = JSON.parse(readFileSync(path, "utf-8"));
     const envelope = asObjectRecord(raw);
-    const entries = asObjectRecord(envelope?.entries);
-    if (envelope?.version === CACHE_VERSION && entries && !Array.isArray(envelope.entries)) {
+    const entries = asObjectRecord(envelope?.["entries"]);
+    if (envelope?.["version"] === CACHE_VERSION && entries && !Array.isArray(envelope["entries"])) {
       return entries;
     }
   } catch (error) {
@@ -55,22 +55,22 @@ function parseEntry(raw: unknown): NpxCacheEntry | undefined {
   const entry = asObjectRecord(raw);
   if (
     !entry ||
-    typeof entry.resolvedBin !== "string" ||
-    typeof entry.resolvedAt !== "number" ||
-    !Number.isFinite(entry.resolvedAt) ||
-    entry.resolvedAt < 0 ||
-    typeof entry.packageDir !== "string"
+    typeof entry["resolvedBin"] !== "string" ||
+    typeof entry["resolvedAt"] !== "number" ||
+    !Number.isFinite(entry["resolvedAt"]) ||
+    entry["resolvedAt"] < 0 ||
+    typeof entry["packageDir"] !== "string"
   ) {
     return undefined;
   }
-  if (entry.packageVersion !== undefined && typeof entry.packageVersion !== "string") {
+  if (entry["packageVersion"] !== undefined && typeof entry["packageVersion"] !== "string") {
     return undefined;
   }
   return {
-    resolvedBin: entry.resolvedBin,
-    resolvedAt: entry.resolvedAt,
-    packageDir: entry.packageDir,
-    ...(entry.packageVersion !== undefined ? { packageVersion: entry.packageVersion } : {}),
+    resolvedBin: entry["resolvedBin"],
+    resolvedAt: entry["resolvedAt"],
+    packageDir: entry["packageDir"],
+    ...(entry["packageVersion"] !== undefined ? { packageVersion: entry["packageVersion"] } : {}),
   };
 }
 

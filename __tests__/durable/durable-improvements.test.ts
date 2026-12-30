@@ -150,7 +150,7 @@ async function startSimpleHttpMcpServer(options?: {
       } else if (msg.method === "resources/templates/list") {
         result = { resourceTemplates: [] };
       } else if (msg.method === "resources/read") {
-        result = { contents: [{ uri: msg.params?.uri, text: "doc-body" }] };
+        result = { contents: [{ uri: msg.params?.["uri"], text: "doc-body" }] };
       } else {
         res.writeHead(200, { "content-type": "application/json" }).end(
           JSON.stringify({
@@ -255,7 +255,7 @@ describe("WS-12 durable runtime improvements", () => {
     expect(result.diagnostics).toBeUndefined();
     expect(result.structuredOutput).toEqual(payload);
     const details = asObjectRecord(result.details);
-    expect(typeof details?.resultRef).toBe("string");
+    expect(typeof details?.["resultRef"]).toBe("string");
     expect(result.output?.[0]?.type).toBe("text");
     const preview = result.output?.[0]?.type === "text" ? result.output[0].text : "";
     expect(preview.length).toBeLessThan(JSON.stringify(payload, null, 2).length);
@@ -650,7 +650,7 @@ describe("WS-12 durable runtime improvements", () => {
       const toolNoProxy = findTool(withoutProxy.extension, "mcp__authsrv__whoami");
       const resNoProxy = await toolNoProxy.execute({}, makeToolApi(), BACKGROUND_CONTEXT);
       expect(resNoProxy.isError).toBe(true);
-      expect(asObjectRecord(resNoProxy.details)?.error).toBe("auth_required");
+      expect(asObjectRecord(resNoProxy.details)?.["error"]).toBe("auth_required");
       const textNoProxy = resNoProxy.output?.[0]?.type === "text" ? resNoProxy.output[0].text : "";
       expect(textNoProxy).toContain("requires OAuth authentication");
       expect(textNoProxy).not.toContain('mcp({ action: "auth-start"');
@@ -691,7 +691,7 @@ describe("WS-12 durable runtime improvements", () => {
       BACKGROUND_CONTEXT,
     );
     expect(missingRes.isError).toBe(true);
-    expect(asObjectRecord(missingRes.details)?.error).toBe("auth_start_failed");
+    expect(asObjectRecord(missingRes.details)?.["error"]).toBe("auth_start_failed");
 
     const badRes = await mcp.execute(
       { action: "auth-start", server: "badUrl" },
@@ -699,7 +699,7 @@ describe("WS-12 durable runtime improvements", () => {
       BACKGROUND_CONTEXT,
     );
     expect(badRes.isError).toBe(true);
-    expect(asObjectRecord(badRes.details)?.error).toBe("auth_start_failed");
+    expect(asObjectRecord(badRes.details)?.["error"]).toBe("auth_start_failed");
   });
 
   it("WS12-10 propagates caller abort from refresh() instead of resolving silently", async () => {
@@ -768,7 +768,7 @@ describe("WS-12 durable runtime improvements", () => {
       BACKGROUND_CONTEXT,
     );
     expect(callerRes.isError).toBeUndefined();
-    const callerRef = asObjectRecord(callerRes.details)?.resultRef;
+    const callerRef = asObjectRecord(callerRes.details)?.["resultRef"];
     assert(typeof callerRef === "string");
     expect(dirname(callerRef).startsWith(callerDir)).toBe(true);
     expect(basename(dirname(callerRef))).toMatch(/^pi-mcp-output-/);
@@ -798,7 +798,7 @@ describe("WS-12 durable runtime improvements", () => {
       BACKGROUND_CONTEXT,
     );
     expect(ownedRes.isError).toBeUndefined();
-    const ownedRef = asObjectRecord(ownedRes.details)?.resultRef;
+    const ownedRef = asObjectRecord(ownedRes.details)?.["resultRef"];
     assert(typeof ownedRef === "string");
     expect(dirname(ownedRef).startsWith(defaultOutputsDir)).toBe(true);
     expect(lstatSync(defaultOutputsDir).mode & 0o777).toBe(0o700);
@@ -847,11 +847,11 @@ describe("WS-12 durable runtime improvements", () => {
       "/remote/.mcp.json",
       {},
     );
-    expect(parsedStrict.mcpServers.onlyMap?.toolExposure).toEqual({
+    expect(parsedStrict.mcpServers["onlyMap"]?.toolExposure).toEqual({
       foo: "codemode",
       bar: "direct",
     });
-    expect(parsedStrict.mcpServers.withTop?.toolExposure).toEqual({
+    expect(parsedStrict.mcpServers["withTop"]?.toolExposure).toEqual({
       baz: "codemode",
       "*": "codemode",
     });

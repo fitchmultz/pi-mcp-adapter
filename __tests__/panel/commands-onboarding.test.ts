@@ -152,7 +152,7 @@ describe("commands onboarding", () => {
       ctx: { ...host.context, cwd: process.cwd() },
     });
     expect(mocks.createMcpPanel).toHaveBeenCalledTimes(1);
-    expect(observedCache?.servers.docs?.tools.map((tool) => tool.name)).toEqual(["search"]);
+    expect(observedCache?.servers["docs"]?.tools.map((tool) => tool.name)).toEqual(["search"]);
   });
 
   it("opens setup mode when no MCP servers are configured", async () => {
@@ -317,7 +317,7 @@ describe("commands onboarding", () => {
         "Direct tools updated for this session.",
         "info",
       );
-      expect(loadMcpConfig().mcpServers.inherited).toEqual({
+      expect(loadMcpConfig().mcpServers["inherited"]).toEqual({
         ...source.mcpServers.inherited,
         directTools: true,
       });
@@ -336,12 +336,12 @@ describe("commands onboarding", () => {
         changes.set("inherited", selection === false ? false : [...selection]);
         await expect(save()).resolves.toEqual({ configChanged: false });
         expect(readJson(piPath)).toHaveProperty("mcpServers.inherited", { directTools: selection });
-        expect(loadMcpConfig().mcpServers.inherited).toEqual({
+        expect(loadMcpConfig().mcpServers["inherited"]).toEqual({
           ...source.mcpServers.inherited,
           directTools: selection,
         });
       }
-      expect(loadMcpConfig().mcpServers.customized).toEqual({
+      expect(loadMcpConfig().mcpServers["customized"]).toEqual({
         ...source.mcpServers.customized,
         excludeTools: ["admin"],
         directTools: false,
@@ -377,7 +377,7 @@ describe("commands onboarding", () => {
     "reports logout failure without a resolvable URL: %s",
     async (url) => {
       vi.stubEnv("FITCH_MISSING_LOGOUT_HOST", "");
-      delete process.env.FITCH_MISSING_LOGOUT_HOST;
+      delete process.env["FITCH_MISSING_LOGOUT_HOST"];
       vi.stubEnv("FITCH_MCP_OAUTH_DIR", temporaryDirectory("pi-mcp-unresolved-logout-"));
       const { getAuthEntry, saveAuthEntry } = await import("../../mcp-auth.ts");
       const { logoutServer } = await import("../../commands.ts");
@@ -510,7 +510,7 @@ describe("commands onboarding", () => {
     await expect(callbacks.reconnect("notion")).resolves.toBe(true);
     expect(close).toHaveBeenCalledWith("notion", "reconnect");
     const signal: unknown = expect.any(AbortSignal);
-    expect(connect).toHaveBeenCalledWith("notion", state.config.mcpServers.notion, signal);
+    expect(connect).toHaveBeenCalledWith("notion", state.config.mcpServers["notion"], signal);
     expect(state.failureTracker.has("notion")).toBe(false);
     expect(state.toolMetadata.get("notion")?.[0]?.name).toBe("mcp__notion__search");
     expect(callbacks.getConnectionStatus("notion")).toBe("connected");

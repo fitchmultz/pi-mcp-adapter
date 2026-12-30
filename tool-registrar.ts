@@ -21,8 +21,8 @@ function nonEmptyString(value: unknown): string | undefined {
 function renderResource(value: unknown): ContentBlock {
   const resource = asObjectRecord(value);
   const resourceUri = stringProperty(resource, "uri", "(no URI)");
-  if (typeof resource?.text === "string") {
-    return { type: "text", text: `[Resource: ${resourceUri}]\n${resource.text}` };
+  if (typeof resource?.["text"] === "string") {
+    return { type: "text", text: `[Resource: ${resourceUri}]\n${resource["text"]}` };
   }
   const classified = classifyResourceBlob(resource);
   if (classified?.kind === "image") {
@@ -31,7 +31,8 @@ function renderResource(value: unknown): ContentBlock {
   if (classified?.kind === "text") {
     return { type: "text", text: `[Resource: ${resourceUri}]\n${classified.text}` };
   }
-  const fallback = resource?.blob !== undefined ? "[Binary content; not rendered]" : "(no content)";
+  const fallback =
+    resource?.["blob"] !== undefined ? "[Binary content; not rendered]" : "(no content)";
   return { type: "text", text: `[Resource: ${resourceUri}]\n${fallback}` };
 }
 
@@ -40,9 +41,9 @@ function renderResourceLink(block: Record<string, unknown> | undefined): Content
   const linkUri = stringProperty(block, "uri", "(no URI)");
   const lines = [`[Resource Link: ${linkName}]`, `URI: ${linkUri}`];
   const labeledFields: Array<[string, unknown]> = [
-    ["Title", block?.title],
-    ["Description", block?.description],
-    ["MIME type", block?.mimeType],
+    ["Title", block?.["title"]],
+    ["Description", block?.["description"]],
+    ["MIME type", block?.["mimeType"]],
   ];
   for (const [label, rawValue] of labeledFields) {
     const value = nonEmptyString(rawValue);
@@ -50,7 +51,7 @@ function renderResourceLink(block: Record<string, unknown> | undefined): Content
       lines.push(`${label}: ${value}`);
     }
   }
-  const size = block?.size;
+  const size = block?.["size"];
   if (typeof size === "number" && Number.isFinite(size) && size >= 0) {
     lines.push(`Size: ${size} bytes`);
   }
@@ -59,7 +60,7 @@ function renderResourceLink(block: Record<string, unknown> | undefined): Content
 
 function renderContent(value: unknown): ContentBlock {
   const block = asObjectRecord(value);
-  switch (block?.type) {
+  switch (block?.["type"]) {
     case "text":
       return { type: "text", text: stringProperty(block, "text", "") };
     case "image":
@@ -69,7 +70,7 @@ function renderContent(value: unknown): ContentBlock {
         mimeType: stringProperty(block, "mimeType", "image/png"),
       };
     case "resource":
-      return renderResource(block.resource);
+      return renderResource(block["resource"]);
     case "resource_link":
       return renderResourceLink(block);
     case "audio":
@@ -114,29 +115,32 @@ function textRepresentsStructuredContent(text: string, structuredContent: unknow
  * already serializes an equal JSON value.
  */
 export function resolveMcpResultContent(result: Record<string, unknown>): ContentBlock[] {
-  const blocks = isUnknownArray(result.content) ? result.content.map(renderContent) : [];
-  if (result.structuredContent === undefined) {
+  const blocks = isUnknownArray(result["content"]) ? result["content"].map(renderContent) : [];
+  if (result["structuredContent"] === undefined) {
     return blocks;
   }
   if (!hasVisibleContent(blocks)) {
-    return [{ type: "text", text: stringifyStructuredContent(result.structuredContent) }];
+    return [{ type: "text", text: stringifyStructuredContent(result["structuredContent"]) }];
   }
   if (
     blocks.some(
       (block) =>
         block.type === "text" &&
-        textRepresentsStructuredContent(block.text, result.structuredContent),
+        textRepresentsStructuredContent(block.text, result["structuredContent"]),
     )
   ) {
     return blocks;
   }
-  return [...blocks, { type: "text", text: stringifyStructuredContent(result.structuredContent) }];
+  return [
+    ...blocks,
+    { type: "text", text: stringifyStructuredContent(result["structuredContent"]) },
+  ];
 }
 
 function renderResourceContent(resource: unknown): unknown {
   const record = asObjectRecord(resource);
-  if (typeof record?.text === "string") {
-    return { type: "text", text: record.text };
+  if (typeof record?.["text"] === "string") {
+    return { type: "text", text: record["text"] };
   }
   const classified = classifyResourceBlob(record);
   if (classified?.kind === "image") {
@@ -154,10 +158,10 @@ export function renderMcpResultContent(
   payloadFiles: McpPayloadFile[] = [],
 ): ContentBlock[] {
   let content: unknown[] = [];
-  if (isUnknownArray(result.contents)) {
-    content = result.contents.map(renderResourceContent);
-  } else if (isUnknownArray(result.content)) {
-    content = result.content;
+  if (isUnknownArray(result["contents"])) {
+    content = result["contents"].map(renderResourceContent);
+  } else if (isUnknownArray(result["content"])) {
+    content = result["content"];
   }
   const rendered = content.map((block, index) => {
     const payload = payloadFiles.find((candidate) => candidate.index === index);

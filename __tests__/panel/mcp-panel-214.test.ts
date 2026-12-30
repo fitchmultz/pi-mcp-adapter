@@ -10,8 +10,8 @@ import { computeServerHash, type MetadataCache } from "../../metadata-cache.ts";
 import type { McpConfig, McpPanelCallbacks, McpPanelResult } from "../../types.ts";
 
 const tempDirs: string[] = [];
-const originalHome = process.env.HOME;
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const originalHome = process.env["HOME"];
+const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
 
 function stripAnsi(input: string): string {
   return input.replace(/\x1b\[[0-9;]*m/g, "");
@@ -37,14 +37,14 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   }
   if (originalHome === undefined) {
-    delete process.env.HOME;
+    delete process.env["HOME"];
   } else {
-    process.env.HOME = originalHome;
+    process.env["HOME"] = originalHome;
   }
   if (originalAgentDir === undefined) {
-    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env["PI_CODING_AGENT_DIR"];
   } else {
-    process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+    process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
   }
 });
 
@@ -61,9 +61,9 @@ function createPanelCallbacks(overrides: Partial<McpPanelCallbacks> = {}): McpPa
 
 function createSampleCache(config: McpConfig): MetadataCache {
   const servers: MetadataCache["servers"] = {};
-  const docs = config.mcpServers.docs;
+  const docs = config.mcpServers["docs"];
   if (docs) {
-    servers.docs = {
+    servers["docs"] = {
       configHash: computeServerHash(docs),
       cachedAt: Date.now(),
       tools: [
@@ -77,9 +77,9 @@ function createSampleCache(config: McpConfig): MetadataCache {
       resources: [],
     };
   }
-  const locked = config.mcpServers.locked;
+  const locked = config.mcpServers["locked"];
   if (locked) {
-    servers.locked = {
+    servers["locked"] = {
       configHash: computeServerHash(locked),
       cachedAt: Date.now(),
       tools: [
@@ -169,12 +169,12 @@ describe("MCP-214 panel polish and single-pass open", () => {
   });
 
   it("maps real callback statuses for disabled, needs-auth, failed, and idle servers without inventing blocked", async () => {
-    const prevAuthStore = process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
-    process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = "memory";
+    const prevAuthStore = process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
+    process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = "memory";
     try {
       const home = makeTempDir("pi-mcp-panel-cb-home-");
-      process.env.HOME = home;
-      process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
+      process.env["HOME"] = home;
+      process.env["PI_CODING_AGENT_DIR"] = join(home, ".pi", "agent");
 
       const { buildMcpPanelCallbacks } = await import("../../mcp-panel-callbacks.ts");
       const { createTestExtensionContext } = await import("../test-extension-context.ts");
@@ -203,9 +203,9 @@ describe("MCP-214 panel polish and single-pass open", () => {
       await host.dispose();
     } finally {
       if (prevAuthStore === undefined) {
-        delete process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
+        delete process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
       } else {
-        process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = prevAuthStore;
+        process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = prevAuthStore;
       }
     }
   });
@@ -480,8 +480,8 @@ describe("MCP-214 panel polish and single-pass open", () => {
   it("reads each config file only once when opening /mcp", async () => {
     const home = makeTempDir("pi-mcp-open-home-");
     const project = makeTempDir("pi-mcp-open-proj-");
-    process.env.HOME = home;
-    process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
+    process.env["HOME"] = home;
+    process.env["PI_CODING_AGENT_DIR"] = join(home, ".pi", "agent");
 
     const sharedPath = join(project, ".mcp.json");
     const piPath = join(project, ".pi", "fitch-mcp-adapter", "mcp.json");

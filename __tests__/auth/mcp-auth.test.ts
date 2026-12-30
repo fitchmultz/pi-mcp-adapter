@@ -2,29 +2,28 @@
  * Tests for mcp-auth.ts - Auth storage module
  */
 
-import { describe, it } from "vitest";
-import assert from "node:assert";
+import { describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import {
+  clearAllCredentials,
+  clearClientInfo,
+  clearCodeVerifier,
+  clearOAuthState,
+  clearOAuthStateIfMatching,
+  clearTokens,
   getAuthEntry,
   getAuthForUrl,
   getAuthStorageRevision,
-  saveAuthEntry,
-  removeAuthEntry,
-  updateTokens,
-  updateClientInfo,
-  stampTokenIssuerIfMatching,
-  stampClientIssuerIfMatching,
-  clearCodeVerifier,
   getOAuthState,
-  clearOAuthState,
-  clearOAuthStateIfMatching,
-  clearAllCredentials,
-  clearClientInfo,
-  clearTokens,
+  removeAuthEntry,
+  saveAuthEntry,
+  stampClientIssuerIfMatching,
+  stampTokenIssuerIfMatching,
+  updateClientInfo,
+  updateTokens,
   type AuthEntry,
 } from "../../mcp-auth.ts";
 import { catalogGrantId } from "../../auth-record-types.ts";
@@ -102,14 +101,14 @@ describe("mcp-auth", () => {
         }
       `;
       const env = { ...process.env };
-      delete env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
-      delete env.PREFIX;
+      delete env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
+      delete env["PREFIX"];
       const result = await promisify(execFile)(
         process.execPath,
         ["--input-type=module", "-e", script],
         { cwd: fileURLToPath(new URL("../..", import.meta.url)), env, timeout: 10_000 },
       );
-      assert.strictEqual(result.stderr, "");
+      expect(result.stderr).toBe("");
     });
 
     it("resolves Linux arm and riscv64 native bindings in the fallback table", async () => {
@@ -156,14 +155,14 @@ describe("mcp-auth", () => {
           }
         `;
         const env = { ...process.env };
-        delete env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
-        delete env.PREFIX;
+        delete env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
+        delete env["PREFIX"];
         const result = await promisify(execFile)(
           process.execPath,
           ["--input-type=module", "-e", script],
           { cwd: fileURLToPath(new URL("../..", import.meta.url)), env, timeout: 10_000 },
         );
-        assert.strictEqual(result.stderr, "");
+        expect(result.stderr).toBe("");
       }
     });
   });
@@ -174,26 +173,24 @@ describe("mcp-auth", () => {
         serverName: "non-existent",
         serverUrl: "https://api.example.com",
       });
-      assert.strictEqual(entry, undefined);
+      expect(entry).toBeUndefined();
     });
 
     it("should fail closed when the secure credential store is unavailable", async () => {
-      const previous = process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
-      process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = "unavailable";
+      const previous = process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
+      process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = "unavailable";
       try {
-        await assert.rejects(
-          async () =>
-            getAuthEntry({
-              serverName: "secure-store-unavailable",
-              serverUrl: "https://api.example.com",
-            }),
-          /Failed to read OAuth credentials.*OS secure credential store/,
-        );
+        await expect(
+          getAuthEntry({
+            serverName: "secure-store-unavailable",
+            serverUrl: "https://api.example.com",
+          }),
+        ).rejects.toThrow(/Failed to read OAuth credentials.*OS secure credential store/);
       } finally {
         if (previous === undefined) {
-          delete process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE;
+          delete process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"];
         } else {
-          process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE = previous;
+          process.env["PI_MCP_ADAPTER_TEST_AUTH_STORE"] = previous;
         }
       }
     });
@@ -214,13 +211,13 @@ describe("mcp-auth", () => {
         { serverName: "test-server", serverUrl: "https://api.example.com" },
         entry,
       );
-      assert.strictEqual(entry.serverUrl, undefined);
+      expect(entry.serverUrl).toBeUndefined();
       const retrieved = await getAuthEntry({
         serverName: "test-server",
         serverUrl: "https://api.example.com",
       });
 
-      assert.deepStrictEqual(retrieved, { ...entry, serverUrl: "https://api.example.com" });
+      expect(retrieved).toStrictEqual({ ...entry, serverUrl: "https://api.example.com" });
     });
 
     it("should update existing entries", async () => {
@@ -246,7 +243,7 @@ describe("mcp-auth", () => {
         serverUrl: "https://api.example.com",
       });
 
-      assert.strictEqual(retrieved?.tokens?.accessToken, "token2");
+      expect(retrieved?.tokens?.accessToken).toBe("token2");
     });
   });
 
@@ -266,7 +263,7 @@ describe("mcp-auth", () => {
         serverUrl: "https://api.example.com",
       });
 
-      assert.deepStrictEqual(retrieved, entry);
+      expect(retrieved).toStrictEqual(entry);
     });
 
     it("should return undefined when URL doesn't match", async () => {
@@ -284,7 +281,7 @@ describe("mcp-auth", () => {
         serverUrl: "https://different.com",
       });
 
-      assert.strictEqual(retrieved, undefined);
+      expect(retrieved).toBeUndefined();
     });
 
     it("stores the URL from identity even when the supplied record omits it", async () => {
@@ -301,7 +298,7 @@ describe("mcp-auth", () => {
         serverUrl: "https://api.example.com",
       });
 
-      assert.strictEqual(retrieved?.serverUrl, "https://api.example.com");
+      expect(retrieved?.serverUrl).toBe("https://api.example.com");
     });
   });
 
@@ -321,7 +318,7 @@ describe("mcp-auth", () => {
         serverUrl: "https://api.example.com",
       });
 
-      assert.strictEqual(retrieved, undefined);
+      expect(retrieved).toBeUndefined();
     });
   });
 
@@ -341,7 +338,7 @@ describe("mcp-auth", () => {
         serverName: "test-server",
         serverUrl: "https://api.example.com",
       });
-      assert.strictEqual(entry?.tokens?.accessToken, "new-token");
+      expect(entry?.tokens?.accessToken).toBe("new-token");
     });
 
     it("should preserve existing client info", async () => {
@@ -358,8 +355,8 @@ describe("mcp-auth", () => {
         serverName: "test-server",
         serverUrl: "https://api.example.com",
       });
-      assert.strictEqual(entry?.clientInfo?.clientId, "client-123");
-      assert.strictEqual(entry.tokens?.accessToken, "token");
+      expect(entry?.clientInfo?.clientId).toBe("client-123");
+      expect(entry?.tokens?.accessToken).toBe("token");
     });
 
     it("keeps old URL credentials separate when saving tokens for a new URL", async () => {
@@ -379,23 +376,22 @@ describe("mcp-auth", () => {
         { accessToken: "new-token" },
       );
 
-      assert.strictEqual(
+      expect(
         (
           await getAuthForUrl({
             serverName: "token-url-change",
             serverUrl: "https://old.example.com/mcp",
           })
         )?.tokens?.accessToken,
-        "old-token",
-      );
+      ).toBe("old-token");
       const newEntry = await getAuthForUrl({
         serverName: "token-url-change",
         serverUrl: "https://new.example.com/mcp",
       });
-      assert.strictEqual(newEntry?.tokens?.accessToken, "new-token");
-      assert.strictEqual(newEntry.clientInfo, undefined);
-      assert.strictEqual(newEntry.codeVerifier, undefined);
-      assert.strictEqual(newEntry.oauthState, undefined);
+      expect(newEntry?.tokens?.accessToken).toBe("new-token");
+      expect(newEntry?.clientInfo).toBeUndefined();
+      expect(newEntry?.codeVerifier).toBeUndefined();
+      expect(newEntry?.oauthState).toBeUndefined();
     });
 
     it("should clear legacy URL-bound auth state when saving tokens with a server URL", async () => {
@@ -418,10 +414,10 @@ describe("mcp-auth", () => {
         serverName: "token-legacy-url-change",
         serverUrl: "https://new.example.com/mcp",
       });
-      assert.strictEqual(newEntry?.tokens?.accessToken, "new-token");
-      assert.strictEqual(newEntry.clientInfo, undefined);
-      assert.strictEqual(newEntry.codeVerifier, undefined);
-      assert.strictEqual(newEntry.oauthState, undefined);
+      expect(newEntry?.tokens?.accessToken).toBe("new-token");
+      expect(newEntry?.clientInfo).toBeUndefined();
+      expect(newEntry?.codeVerifier).toBeUndefined();
+      expect(newEntry?.oauthState).toBeUndefined();
     });
   });
 
@@ -441,8 +437,8 @@ describe("mcp-auth", () => {
         serverName: "test-server",
         serverUrl: "https://api.example.com",
       });
-      assert.strictEqual(entry?.clientInfo?.clientId, "client-123");
-      assert.strictEqual(entry.clientInfo.clientSecret, "secret");
+      expect(entry?.clientInfo?.clientId).toBe("client-123");
+      expect(entry?.clientInfo?.clientSecret).toBe("secret");
     });
 
     it("keeps old URL credentials separate when saving client info for a new URL", async () => {
@@ -462,23 +458,22 @@ describe("mcp-auth", () => {
         { clientId: "new-client" },
       );
 
-      assert.strictEqual(
+      expect(
         (
           await getAuthForUrl({
             serverName: "url-change",
             serverUrl: "https://old.example.com/mcp",
           })
         )?.tokens?.accessToken,
-        "old-token",
-      );
+      ).toBe("old-token");
       const newEntry = await getAuthForUrl({
         serverName: "url-change",
         serverUrl: "https://new.example.com/mcp",
       });
-      assert.strictEqual(newEntry?.clientInfo?.clientId, "new-client");
-      assert.strictEqual(newEntry.tokens, undefined);
-      assert.strictEqual(newEntry.codeVerifier, undefined);
-      assert.strictEqual(newEntry.oauthState, undefined);
+      expect(newEntry?.clientInfo?.clientId).toBe("new-client");
+      expect(newEntry?.tokens).toBeUndefined();
+      expect(newEntry?.codeVerifier).toBeUndefined();
+      expect(newEntry?.oauthState).toBeUndefined();
     });
 
     it("should clear stale verifier and state when legacy client info gains a server URL", async () => {
@@ -501,10 +496,10 @@ describe("mcp-auth", () => {
         serverName: "legacy-url-change",
         serverUrl: "https://new.example.com/mcp",
       });
-      assert.strictEqual(newEntry?.clientInfo?.clientId, "new-client");
-      assert.strictEqual(newEntry.tokens, undefined);
-      assert.strictEqual(newEntry.codeVerifier, undefined);
-      assert.strictEqual(newEntry.oauthState, undefined);
+      expect(newEntry?.clientInfo?.clientId).toBe("new-client");
+      expect(newEntry?.tokens).toBeUndefined();
+      expect(newEntry?.codeVerifier).toBeUndefined();
+      expect(newEntry?.oauthState).toBeUndefined();
     });
   });
 
@@ -515,11 +510,10 @@ describe("mcp-auth", () => {
         { codeVerifier: "verifier-123" },
       );
       await clearCodeVerifier({ serverName: "test-server", serverUrl: "https://api.example.com" });
-      assert.strictEqual(
+      expect(
         (await getAuthEntry({ serverName: "test-server", serverUrl: "https://api.example.com" }))
           ?.codeVerifier,
-        undefined,
-      );
+      ).toBeUndefined();
     });
 
     it("clears OAuth state", async () => {
@@ -527,15 +521,13 @@ describe("mcp-auth", () => {
         { serverName: "test-server", serverUrl: "https://api.example.com" },
         { oauthState: "state-abc-123" },
       );
-      assert.strictEqual(
+      expect(
         await getOAuthState({ serverName: "test-server", serverUrl: "https://api.example.com" }),
-        "state-abc-123",
-      );
+      ).toBe("state-abc-123");
       await clearOAuthState({ serverName: "test-server", serverUrl: "https://api.example.com" });
-      assert.strictEqual(
+      expect(
         await getOAuthState({ serverName: "test-server", serverUrl: "https://api.example.com" }),
-        undefined,
-      );
+      ).toBeUndefined();
     });
   });
 
@@ -555,10 +547,9 @@ describe("mcp-auth", () => {
         serverUrl: "https://api.example.com",
       });
 
-      assert.strictEqual(
+      expect(
         await getAuthEntry({ serverName: "test-server", serverUrl: "https://api.example.com" }),
-        undefined,
-      );
+      ).toBeUndefined();
     });
   });
 
@@ -579,8 +570,8 @@ describe("mcp-auth", () => {
         serverName: "test-server",
         serverUrl: "https://api.example.com",
       });
-      assert.strictEqual(entry?.clientInfo, undefined);
-      assert.strictEqual(entry?.tokens?.accessToken, "token");
+      expect(entry?.clientInfo).toBeUndefined();
+      expect(entry?.tokens?.accessToken).toBe("token");
     });
   });
 
@@ -601,8 +592,8 @@ describe("mcp-auth", () => {
         serverName: "test-server",
         serverUrl: "https://api.example.com",
       });
-      assert.strictEqual(entry?.tokens, undefined);
-      assert.strictEqual(entry?.clientInfo?.clientId, "client");
+      expect(entry?.tokens).toBeUndefined();
+      expect(entry?.clientInfo?.clientId).toBe("client");
     });
 
     it("skips storage writes and revision bumps when clearing an absent field", async () => {
@@ -614,12 +605,12 @@ describe("mcp-auth", () => {
       await clearOAuthState(identity);
       await clearClientInfo(identity);
 
-      assert.strictEqual(getAuthStorageRevision(identity), revisionBefore);
+      expect(getAuthStorageRevision(identity)).toBe(revisionBefore);
 
       await clearTokens(identity);
-      assert.strictEqual(getAuthStorageRevision(identity), revisionBefore + 1);
+      expect(getAuthStorageRevision(identity)).toBe(revisionBefore + 1);
       await clearTokens(identity);
-      assert.strictEqual(getAuthStorageRevision(identity), revisionBefore + 1);
+      expect(getAuthStorageRevision(identity)).toBe(revisionBefore + 1);
     });
   });
 
@@ -635,8 +626,8 @@ describe("mcp-auth", () => {
         { accessToken: "legacy-access", refreshToken: "legacy-refresh" },
         "https://auth.example.com",
       );
-      assert.strictEqual(stamped?.issuer, "https://auth.example.com");
-      assert.strictEqual(stamped.catalogGrantId, expectedGrantId);
+      expect(stamped?.issuer).toBe("https://auth.example.com");
+      expect(stamped?.catalogGrantId).toBe(expectedGrantId);
 
       // Already stamped: must not overwrite issuer.
       const unchanged = await stampTokenIssuerIfMatching(
@@ -644,7 +635,7 @@ describe("mcp-auth", () => {
         { accessToken: "legacy-access", refreshToken: "legacy-refresh" },
         "https://other.example.com",
       );
-      assert.strictEqual(unchanged?.issuer, "https://auth.example.com");
+      expect(unchanged?.issuer).toBe("https://auth.example.com");
 
       // Concurrent rotation: mismatched snapshot returns newer tokens unchanged.
       await saveAuthEntry(identity, {
@@ -655,8 +646,8 @@ describe("mcp-auth", () => {
         { accessToken: "legacy-access", refreshToken: "legacy-refresh" },
         "https://auth.example.com",
       );
-      assert.strictEqual(rotated?.accessToken, "rotated-access");
-      assert.strictEqual(rotated.issuer, undefined);
+      expect(rotated?.accessToken).toBe("rotated-access");
+      expect(rotated?.issuer).toBeUndefined();
 
       // Logged out: returns undefined without resurrecting credentials.
       await clearAllCredentials(identity);
@@ -665,8 +656,8 @@ describe("mcp-auth", () => {
         { accessToken: "rotated-access", refreshToken: "rotated-refresh" },
         "https://auth.example.com",
       );
-      assert.strictEqual(afterLogout, undefined);
-      assert.strictEqual(await getAuthEntry(identity), undefined);
+      expect(afterLogout).toBeUndefined();
+      expect(await getAuthEntry(identity)).toBeUndefined();
     });
 
     it("stamps client issuer only when clientId matches and issuer is unset", async () => {
@@ -675,38 +666,28 @@ describe("mcp-auth", () => {
         clientInfo: { clientId: "client-a", redirectUris: ["http://localhost:19876/callback"] },
       });
 
-      assert.strictEqual(
+      expect(
         await stampClientIssuerIfMatching(identity, "client-other", "https://auth.example.com"),
-        false,
-      );
-      assert.strictEqual((await getAuthEntry(identity))?.clientInfo?.issuer, undefined);
+      ).toBe(false);
+      expect((await getAuthEntry(identity))?.clientInfo?.issuer).toBeUndefined();
 
-      assert.strictEqual(
+      expect(
         await stampClientIssuerIfMatching(identity, "client-a", "https://auth.example.com"),
-        true,
-      );
-      assert.strictEqual(
-        (await getAuthEntry(identity))?.clientInfo?.issuer,
-        "https://auth.example.com",
-      );
+      ).toBe(true);
+      expect((await getAuthEntry(identity))?.clientInfo?.issuer).toBe("https://auth.example.com");
 
       // Already stamped: refuses to overwrite.
-      assert.strictEqual(
+      expect(
         await stampClientIssuerIfMatching(identity, "client-a", "https://other.example.com"),
-        false,
-      );
-      assert.strictEqual(
-        (await getAuthEntry(identity))?.clientInfo?.issuer,
-        "https://auth.example.com",
-      );
+      ).toBe(false);
+      expect((await getAuthEntry(identity))?.clientInfo?.issuer).toBe("https://auth.example.com");
 
       // Removed entry: refuses to resurrect.
       await clearAllCredentials(identity);
-      assert.strictEqual(
+      expect(
         await stampClientIssuerIfMatching(identity, "client-a", "https://auth.example.com"),
-        false,
-      );
-      assert.strictEqual(await getAuthEntry(identity), undefined);
+      ).toBe(false);
+      expect(await getAuthEntry(identity)).toBeUndefined();
     });
 
     it("clears OAuth state only when it matches expectedState", async () => {
@@ -717,13 +698,13 @@ describe("mcp-auth", () => {
       });
       const revBefore = getAuthStorageRevision(identity);
 
-      assert.strictEqual(await clearOAuthStateIfMatching(identity, "state-stale"), false);
-      assert.strictEqual(getAuthStorageRevision(identity), revBefore);
-      assert.strictEqual(await getOAuthState(identity), "state-current");
+      expect(await clearOAuthStateIfMatching(identity, "state-stale")).toBe(false);
+      expect(getAuthStorageRevision(identity)).toBe(revBefore);
+      expect(await getOAuthState(identity)).toBe("state-current");
 
-      assert.strictEqual(await clearOAuthStateIfMatching(identity, "state-current"), true);
-      assert.strictEqual(await getOAuthState(identity), undefined);
-      assert.strictEqual((await getAuthEntry(identity))?.tokens?.accessToken, "keep-token");
+      expect(await clearOAuthStateIfMatching(identity, "state-current")).toBe(true);
+      expect(await getOAuthState(identity)).toBeUndefined();
+      expect((await getAuthEntry(identity))?.tokens?.accessToken).toBe("keep-token");
     });
   });
 });

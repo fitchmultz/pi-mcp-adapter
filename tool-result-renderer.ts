@@ -450,10 +450,10 @@ function collectCollapsedResultLines(
 export function formatMcpToolResultIdentity(
   details: McpToolResultDetails | undefined,
 ): string | null {
-  if (details?.mode !== "call") {
+  if (details?.["mode"] !== "call") {
     return null;
   }
-  const server = typeof details.server === "string" ? details.server : details.hintServer;
+  const server = typeof details["server"] === "string" ? details["server"] : details["hintServer"];
   if (typeof server !== "string" || server === "") {
     return null;
   }
@@ -461,14 +461,14 @@ export function formatMcpToolResultIdentity(
   if (safeServer === "") {
     return null;
   }
-  if (typeof details.tool === "string") {
-    return `MCP ${safeServer}/${sanitizeTerminalText(details.tool)}`;
+  if (typeof details["tool"] === "string") {
+    return `MCP ${safeServer}/${sanitizeTerminalText(details["tool"])}`;
   }
-  if (typeof details.resourceUri === "string") {
-    return `MCP ${safeServer} resource ${sanitizeTerminalText(details.resourceUri)}`;
+  if (typeof details["resourceUri"] === "string") {
+    return `MCP ${safeServer} resource ${sanitizeTerminalText(details["resourceUri"])}`;
   }
-  if (typeof details.requestedTool === "string") {
-    return `MCP ${safeServer}/${sanitizeTerminalText(details.requestedTool)}`;
+  if (typeof details["requestedTool"] === "string") {
+    return `MCP ${safeServer}/${sanitizeTerminalText(details["requestedTool"])}`;
   }
   return null;
 }
@@ -514,7 +514,7 @@ export function renderMcpToolResult(
   }
 
   const details = asObjectRecord(result.details) ?? {};
-  const hasErrorDetails = Boolean(details.error);
+  const hasErrorDetails = Boolean(details["error"]);
   const expanded = options.expanded || context?.isError === true || hasErrorDetails;
   const display = formatMcpToolResultLines(result, expanded);
   const identity = formatMcpToolResultIdentity(details);

@@ -11,6 +11,7 @@ import {
 import { dirname, join, resolve, sep } from "node:path";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "./agent-dir.ts";
+import { syncDirectorySync } from "./atomic-file-write.ts";
 import { logger } from "./logger.ts";
 import type { VerifiedSkillBundle } from "./mcp-skills.ts";
 import type { SkillMetadata } from "./types.ts";
@@ -118,6 +119,8 @@ export function getServerSkillsDir(
 
 function swapDirectoryIntoPlace(stageDir: string, serverDir: string): void {
   chmodSync(stageDir, DIR_MODE);
+  syncDirectorySync(stageDir);
+  const parent = dirname(serverDir);
   const backupDir = `${serverDir}.old-${randomUUID()}`;
   let movedExisting = false;
   try {
@@ -134,12 +137,14 @@ function swapDirectoryIntoPlace(stageDir: string, serverDir: string): void {
     if (movedExisting) {
       try {
         renameSync(backupDir, serverDir);
+        syncDirectorySync(parent);
       } catch {
         // Ignore rollback errors after original rename failure.
       }
     }
     throw error;
   }
+  syncDirectorySync(parent);
   if (movedExisting) {
     safeRemovePath(backupDir);
   }
@@ -152,10 +157,18 @@ function materializeSingleSkill(
 ): SkillMetadata | null {
   const skillDir = assertWithinParent(serverStageDir, join(serverStageDir, bundle.dirName));
   ensurePrivateDir(skillDir);
+  const dirsToSync = new Set<string>([skillDir]);
   for (const file of bundle.files) {
     const filePath = assertWithinParent(skillDir, join(skillDir, ...file.relativeSegments));
-    mkdirSync(dirname(filePath), { recursive: true, mode: DIR_MODE });
-    writeFileSync(filePath, file.content, { mode: FILE_MODE, flag: "wx" });
+    const parent = dirname(filePath);
+    mkdirSync(parent, { recursive: true, mode: DIR_MODE });
+    writeFileSync(filePath, file.content, { flag: "wx", mode: FILE_MODE, flush: true });
+    if (process.platform !== "win32") {
+      chmodSync(filePath, FILE_MODE);
+    }
+    for (let dir = parent; dir !== skillDir; dir = dirname(dir)) {
+      dirsToSync.add(dir);
+    }
   }
   const loaded = loadSkillsFromDir({ dir: skillDir, source: "mcp" });
   if (loaded.skills.length !== 1 || loaded.skills[0]?.name !== bundle.dirName) {
@@ -164,6 +177,9 @@ function materializeSingleSkill(
       `MCP: skipped skill "${bundle.dirName}" from ${serverName} — rejected by Pi skill loader`,
     );
     return null;
+  }
+  for (const dir of [...dirsToSync].sort((a, b) => b.length - a.length)) {
+    syncDirectorySync(dir);
   }
   const { description, disableModelInvocation } = loaded.skills[0];
   return { ...bundle.metadata, description, disableModelInvocation };

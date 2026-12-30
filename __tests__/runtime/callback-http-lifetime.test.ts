@@ -306,7 +306,6 @@ it.each(["sampling", "elicitation"] as const)(
     const transport = requireValue(state.manager.getConnection(f.name)).transport;
     const receive = transport.onmessage;
     let cancellationDispatched = false;
-    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- QX-010: native SDK Transport has only callback slots, not EventTarget listeners.
     transport.onmessage = (message, extra) => {
       receive?.(message, extra);
       if ("method" in message && message.method === "notifications/cancelled") {
@@ -360,14 +359,15 @@ it.each(["sampling", "elicitation"] as const)(
     });
     await entered.promise;
     controller.abort(new Error("synthetic modern cancellation"));
-    expect((await call).details.error).toBe("aborted");
+    expect((await call).details["error"]).toBe("aborted");
     gate.resolve();
     await state.manager.close(f.name);
     expect(f.calls()).toBe(1); // cancelled input continuation was not dispatched after the late answer
     f.finishInput();
     expect(
-      (await executeCall(state, { toolName: "echo", args: {}, serverOverride: f.name })).details
-        .error,
+      (await executeCall(state, { toolName: "echo", args: {}, serverOverride: f.name })).details[
+        "error"
+      ],
     ).toBeUndefined();
     expect(f.calls()).toBe(2);
   },
@@ -494,16 +494,13 @@ it.each([false, true])(
     const gate: PromiseWithResolvers<void> = Promise.withResolvers();
     let entered = false;
     cleanups.push(async () => gate.resolve());
-    const originalSaveTokens =
-      // oxlint-disable-next-line typescript/unbound-method -- QX-016: forward this native method with the actual provider receiver via apply below.
-      McpOAuthProvider.prototype.saveTokens;
-    vi.spyOn(McpOAuthProvider.prototype, "saveTokens").mockImplementation(async function (
+    vi.spyOn(McpOAuthProvider.prototype, "saveTokens").mockImplementationOnce(async function (
       this: McpOAuthProvider,
       ...args
     ) {
       entered = true;
       await gate.promise;
-      return originalSaveTokens.apply(this, args);
+      return this.saveTokens(...args);
     });
     f.rejectNextGet();
     f.endStream();
@@ -526,21 +523,22 @@ it("owns a background auth response body after fetch headers have arrived", asyn
   const f = await wire({ oauth: true, inbound: true });
   const state = await runtime(f.config);
   await expect.poll(f.streamReady).toBe(true);
-  const originalJson =
-    // oxlint-disable-next-line typescript/unbound-method -- QX-016: forward this native method with the actual Response receiver via call below.
-    Response.prototype.json;
+  const fetchResponse = globalThis.fetch.bind(globalThis);
   const gate: PromiseWithResolvers<void> = Promise.withResolvers();
   let entered = false;
   cleanups.push(async () => gate.resolve());
-  vi.spyOn(Response.prototype, "json").mockImplementation(async function (
-    this: Response,
-  ): Promise<unknown> {
-    if (this.url === f.origin + "/token") {
-      entered = true;
-      await gate.promise;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (...args) => {
+    const response = await fetchResponse(...args);
+    if (response.url === f.origin + "/token") {
+      const readJson = response.json.bind(response);
+      response.json = async (): Promise<unknown> => {
+        entered = true;
+        await gate.promise;
+        const body: unknown = await readJson();
+        return body;
+      };
     }
-    const body: unknown = await originalJson.call(this);
-    return body;
+    return response;
   });
   f.rejectNextGet();
   f.endStream();

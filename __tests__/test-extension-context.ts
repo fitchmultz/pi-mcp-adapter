@@ -26,16 +26,16 @@ export async function createTestExtensionContext(
   dispose: () => Promise<void>;
 }> {
   const directory = await mkdtemp(join(tmpdir(), "pi-mcp-test-context-"));
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousAgentDir = process.env["PI_CODING_AGENT_DIR"];
   const ownsAgentDir = previousAgentDir === undefined;
   const restoreAgentDir = () => {
-    if (!ownsAgentDir || process.env.PI_CODING_AGENT_DIR !== directory) {
+    if (!ownsAgentDir || process.env["PI_CODING_AGENT_DIR"] !== directory) {
       return;
     }
-    delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env["PI_CODING_AGENT_DIR"];
   };
   if (ownsAgentDir) {
-    process.env.PI_CODING_AGENT_DIR = directory;
+    process.env["PI_CODING_AGENT_DIR"] = directory;
   }
   try {
     const settingsManager = SettingsManager.inMemory();

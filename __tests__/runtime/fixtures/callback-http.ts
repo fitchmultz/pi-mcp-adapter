@@ -285,7 +285,7 @@ export async function createCallbackHttpFixture(
         };
       case "tools/call":
         callCount++;
-        if (input !== undefined && body.params?.inputResponses === undefined) {
+        if (input !== undefined && body.params?.["inputResponses"] === undefined) {
           return {
             resultType: "input_required",
             requestState: "synthetic-state",

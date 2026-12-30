@@ -218,15 +218,15 @@ export function validateOAuthPrivateKeyJwt(config: McpOAuthConfig): void {
 }
 
 function validateJwtKey(jwt: Record<string, unknown>): void {
-  const key = jwt.privateKey;
+  const key = jwt["privateKey"];
   const validKey = typeof key === "string" ? key.trim() !== "" : isRecord(key);
   if (!validKey) {
     throw new Error("OAuth privateKeyJwt.privateKey must be a nonempty string or JWK object");
   }
   if (
-    typeof jwt.algorithm !== "string" ||
-    jwt.algorithm.trim() === "" ||
-    /^(?:HS|none$)/i.test(jwt.algorithm)
+    typeof jwt["algorithm"] !== "string" ||
+    jwt["algorithm"].trim() === "" ||
+    /^(?:HS|none$)/i.test(jwt["algorithm"])
   ) {
     throw new Error("OAuth privateKeyJwt.algorithm must be an asymmetric JOSE algorithm");
   }
@@ -234,20 +234,20 @@ function validateJwtKey(jwt: Record<string, unknown>): void {
 
 function validateJwtOptions(jwt: Record<string, unknown>): void {
   if (
-    jwt.audience !== undefined &&
-    (typeof jwt.audience !== "string" || jwt.audience.trim() === "")
+    jwt["audience"] !== undefined &&
+    (typeof jwt["audience"] !== "string" || jwt["audience"].trim() === "")
   ) {
     throw new Error("OAuth privateKeyJwt.audience must be a nonempty string");
   }
   if (
-    jwt.lifetimeSeconds !== undefined &&
-    (typeof jwt.lifetimeSeconds !== "number" ||
-      !Number.isSafeInteger(jwt.lifetimeSeconds) ||
-      jwt.lifetimeSeconds <= 0)
+    jwt["lifetimeSeconds"] !== undefined &&
+    (typeof jwt["lifetimeSeconds"] !== "number" ||
+      !Number.isSafeInteger(jwt["lifetimeSeconds"]) ||
+      jwt["lifetimeSeconds"] <= 0)
   ) {
     throw new Error("OAuth privateKeyJwt.lifetimeSeconds must be a positive integer");
   }
-  if (jwt.claims !== undefined && !isRecord(jwt.claims)) {
+  if (jwt["claims"] !== undefined && !isRecord(jwt["claims"])) {
     throw new Error("OAuth privateKeyJwt.claims must be an object");
   }
 }

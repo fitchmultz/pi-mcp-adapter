@@ -408,7 +408,7 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
     const connection = state.manager.getConnection("demo");
     assert.ok(connection);
     const original = connection.tools;
-    expect(loadMetadataCache()?.servers.demo).toMatchObject({
+    expect(loadMetadataCache()?.servers["demo"]).toMatchObject({
       toolsTtlMs: 0,
       toolsCacheScope: "public",
       toolsFetchedAt: connection.toolsFetchedAt,
@@ -434,14 +434,14 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
     catalog.scope = "private";
     await state.manager.refreshCatalogs("demo");
     expect(connection.tools).toBe(original);
-    expect(loadMetadataCache()?.servers.demo?.toolsCacheScope).toBe("private");
+    expect(loadMetadataCache()?.servers["demo"]?.toolsCacheScope).toBe("private");
     expect(updated).toHaveBeenCalledTimes(1);
     updated.mockClear();
     harness.toolNames = ["added"];
     await state.manager.refreshCatalogs("demo");
     expect(updated).toHaveBeenCalledTimes(1);
     expect(state.manager.getConnection("demo")).toBe(connection);
-    expect(loadMetadataCache()?.servers.demo?.tools[0]?.name).toBe("added");
+    expect(loadMetadataCache()?.servers["demo"]?.tools[0]?.name).toBe("added");
     expect(harness.methods.filter((method) => method === "server/discover")).toHaveLength(1);
   });
 
@@ -842,7 +842,7 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
         serverOverride: server,
         args: {},
       });
-      expect(call.details.error).toBeUndefined();
+      expect(call.details["error"]).toBeUndefined();
       expect(harness.methods.filter((method) => method === "tools/call")).toHaveLength(1);
     },
   );
@@ -928,7 +928,7 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
         toolName,
         args: { new: "value" },
       });
-      expect(result.details.error).toBeUndefined();
+      expect(result.details["error"]).toBeUndefined();
       expect(state.manager.getConnection("demo")).toBe(connection);
       expect(harness.methods.filter((method) => method === "tools/list")).toHaveLength(2);
       expect(harness.methods.filter((method) => method === "tools/call")).toHaveLength(1);
@@ -951,12 +951,12 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
         toolName: "new_tool",
         args: { [key]: "value" },
       });
-    expect((await call("old")).details.error).toBeUndefined();
+    expect((await call("old")).details["error"]).toBeUndefined();
     catalog.required = "new";
-    expect((await call("new")).details.error).toBeUndefined();
+    expect((await call("new")).details["error"]).toBeUndefined();
     expect(harness.methods.filter((method) => method === "tools/call")).toHaveLength(2);
     expect(harness.methods.filter((method) => method === "tools/list")).toHaveLength(3);
-    const entry = loadMetadataCache()?.servers.demo;
+    const entry = loadMetadataCache()?.servers["demo"];
     assert.ok(entry?.toolsFetchedAt !== undefined);
     const now = entry.toolsFetchedAt + 100;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
@@ -974,7 +974,7 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
     const revision = getMetadataCacheDiskRevision();
     clock.mockReturnValue(now - 200);
     flushMetadataCache(state);
-    expect(loadMetadataCache()?.servers.demo?.tools[0]?.name).toBe("peer");
+    expect(loadMetadataCache()?.servers["demo"]?.tools[0]?.name).toBe("peer");
     expect(getMetadataCacheDiskRevision()).toBe(revision);
   });
 
@@ -1077,7 +1077,7 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
     };
     const session1 = await host.initialize({ config });
     expect(session1.manager.getConnection("cachedSrv")?.priorDiscovery?.kind).toBe("modern");
-    expect(loadMetadataCache()?.servers.cachedSrv?.priorDiscovery?.kind).toBe("modern");
+    expect(loadMetadataCache()?.servers["cachedSrv"]?.priorDiscovery?.kind).toBe("modern");
     const discoverAfterSession1 = harness.methods.filter(
       (method) => method === "server/discover",
     ).length;

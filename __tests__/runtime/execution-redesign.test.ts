@@ -100,7 +100,7 @@ describe("MCP execution redesign", () => {
   it("only uses the no-file path for fully visible plain-text results", async () => {
     const { state, setResult, directory } = await fixture();
     expect(
-      (await executeCall(state, { toolName: "mcp__demo__echo", args: {} })).details.resultRef,
+      (await executeCall(state, { toolName: "mcp__demo__echo", args: {} })).details["resultRef"],
     ).toBeUndefined();
     const raw: CallToolResult = {
       content: [{ type: "text", text: "done" }],
@@ -109,9 +109,9 @@ describe("MCP execution redesign", () => {
     };
     setResult(raw);
     const result = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
-    assert.ok(typeof result.details.resultRef === "string");
+    assert.ok(typeof result.details["resultRef"] === "string");
     const readback = await output.readMcpResult(
-      { ref: result.details.resultRef, path: "/_meta/receipt" },
+      { ref: result.details["resultRef"], path: "/_meta/receipt" },
       { outputDirectory: directory },
     );
     expect(text(readback)).toBe("saved-42");
@@ -130,10 +130,10 @@ describe("MCP execution redesign", () => {
     };
     const { state, directory } = await fixture(raw);
     const result = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
-    expect(result.details.resultRef).toEqual(expect.any(String));
-    assert.ok(typeof result.details.resultRef === "string");
+    expect(result.details["resultRef"]).toEqual(expect.any(String));
+    assert.ok(typeof result.details["resultRef"] === "string");
     const readback = await output.readMcpResult(
-      { ref: result.details.resultRef, path: "/content/0/_meta/receipt" },
+      { ref: result.details["resultRef"], path: "/content/0/_meta/receipt" },
       { outputDirectory: directory },
     );
     expect(text(readback)).toBe("block-42");
@@ -161,7 +161,7 @@ describe("MCP execution redesign", () => {
     };
     const { state } = await fixture(raw);
     const result = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
-    const files = z.array(z.object({ path: z.string() })).parse(result.details.payloadFiles);
+    const files = z.array(z.object({ path: z.string() })).parse(result.details["payloadFiles"]);
     expect(await Promise.all(files.map((file) => readFile(file.path, "utf8")))).toEqual([
       "audio bytes",
       "blob bytes",
@@ -181,9 +181,9 @@ describe("MCP execution redesign", () => {
     };
     const { state, directory } = await fixture(raw);
     const result = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
-    assert.ok(typeof result.details.resultRef === "string");
+    assert.ok(typeof result.details["resultRef"] === "string");
     const input = {
-      ref: result.details.resultRef,
+      ref: result.details["resultRef"],
       path: "/structuredContent/a~1b/~0key",
       fields: ["id"],
       limit: 7,
@@ -254,13 +254,13 @@ describe("MCP execution redesign", () => {
       server: "demo",
       uri: "test://notes",
     });
-    expect(read.details.error).toBeUndefined();
+    expect(read.details["error"]).toBeUndefined();
     expect(text(read)).toContain("notes");
     expect(
-      (await executeCall(state, { toolName: "mcp__demo__read_notes" })).details.error,
+      (await executeCall(state, { toolName: "mcp__demo__read_notes" })).details["error"],
     ).toBeUndefined();
     for (const toolFilter of [{ excludeTools: ["read_notes"] }, { includeTools: ["echo"] }]) {
-      state.config.mcpServers.demo = { command: "fixture", ...toolFilter };
+      state.config.mcpServers["demo"] = { command: "fixture", ...toolFilter };
       expect(
         (await resources.executeResourceList(state, { server: "demo" })).details,
       ).toMatchObject({
@@ -268,17 +268,18 @@ describe("MCP execution redesign", () => {
       });
       expect(
         (await resources.executeResourceRead(state, { server: "demo", uri: "test://notes" }))
-          .details.error,
+          .details["error"],
       ).toBeUndefined();
     }
-    state.config.mcpServers.demo = { command: "fixture", exposeResources: false };
+    state.config.mcpServers["demo"] = { command: "fixture", exposeResources: false };
     expect((await resources.executeResourceList(state, { server: "demo" })).details).toMatchObject({
       total: 0,
       resourceTemplates: [],
     });
     expect(
-      (await resources.executeResourceRead(state, { server: "demo", uri: "test://notes" })).details
-        .error,
+      (await resources.executeResourceRead(state, { server: "demo", uri: "test://notes" })).details[
+        "error"
+      ],
     ).toBe("resources_disabled");
     expect(readResource).toHaveBeenCalledTimes(4);
   });
@@ -292,9 +293,9 @@ describe("MCP execution redesign", () => {
     state.toolMetadata.set("demo", [
       { name: "demo_a_b", originalName: "a.b", description: "stale single alias" },
     ]);
-    expect((await executeCall(state, { toolName: "mcp__demo__a_b", args: {} })).details.error).toBe(
-      "ambiguous_tool",
-    );
+    expect(
+      (await executeCall(state, { toolName: "mcp__demo__a_b", args: {} })).details["error"],
+    ).toBe("ambiguous_tool");
     expect(callTool).not.toHaveBeenCalled();
   });
 
@@ -307,12 +308,13 @@ describe("MCP execution redesign", () => {
     expect((await resources.executeResourceList(state, { server: "demo" })).details).toMatchObject({
       total: 2,
     });
-    expect((await executeCall(state, { toolName: "mcp__demo__read_notes" })).details.error).toBe(
+    expect((await executeCall(state, { toolName: "mcp__demo__read_notes" })).details["error"]).toBe(
       "ambiguous_tool",
     );
     expect(
-      (await resources.executeResourceRead(state, { server: "demo", uri: "test://two" })).details
-        .error,
+      (await resources.executeResourceRead(state, { server: "demo", uri: "test://two" })).details[
+        "error"
+      ],
     ).toBeUndefined();
     expect(readResource).toHaveBeenCalledWith({ uri: "test://two" }, expect.anything());
   });
@@ -337,12 +339,12 @@ describe("MCP execution redesign", () => {
 
   it("does not dispatch an ambiguous unscoped name", async () => {
     const { state, callTool } = await fixture();
-    state.config.mcpServers.other = { command: "fixture" };
+    state.config.mcpServers["other"] = { command: "fixture" };
     state.toolMetadata.set("other", [
       { name: "mcp__demo__echo", originalName: "different", description: "Other" },
     ]);
     expect(
-      (await executeCall(state, { toolName: "mcp__demo__echo", args: {} })).details.error,
+      (await executeCall(state, { toolName: "mcp__demo__echo", args: {} })).details["error"],
     ).toBe("ambiguous_tool");
     expect(callTool).not.toHaveBeenCalled();
   });
@@ -364,7 +366,7 @@ describe("MCP execution redesign", () => {
           undefined,
           host.runner.createToolContext("id", state.owner.signal),
         )
-      ).details.error,
+      ).details["error"],
     ).toBe("tool_not_found");
     expect(callTool).not.toHaveBeenCalled();
   });
@@ -376,7 +378,7 @@ describe("MCP execution redesign", () => {
     };
     const { state, callTool, directory } = await fixture(raw);
     const result = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
-    const ref = result.details.resultRef;
+    const ref = result.details["resultRef"];
     expect(ref).toEqual(expect.any(String));
     assert.ok(typeof ref === "string");
     expect(text(result)).not.toContain("[MCP result saved:");
@@ -417,8 +419,9 @@ describe("MCP execution redesign", () => {
     expect(onToolCall.mock.calls.map((call) => call[0].phase)).toEqual(["before", "after"]);
     state.config.settings = { approveTools: ["read_notes"] };
     expect(
-      (await resources.executeResourceRead(state, { server: "demo", uri: "test://notes" })).details
-        .error,
+      (await resources.executeResourceRead(state, { server: "demo", uri: "test://notes" })).details[
+        "error"
+      ],
     ).toBe("approval_required");
     expect(readResource).toHaveBeenCalledTimes(1);
   });
@@ -495,7 +498,7 @@ describe("MCP execution redesign", () => {
       server: "demo",
     });
     expect(described.details).toMatchObject({ mode: "describe", server: "demo" });
-    expect(described.details.error).toBeUndefined();
+    expect(described.details["error"]).toBeUndefined();
     expect(JSON.parse(text(described))).toMatchObject({
       server: "demo",
       path: "mcp__demo__read_notes",
@@ -542,14 +545,14 @@ describe("MCP execution redesign", () => {
   it("skips redundant metadata recomputation on repeated calls and refreshes when catalog changes", async () => {
     const { state, connection, callTool } = await fixture();
     const firstCall = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
-    expect(firstCall.details.error).toBeUndefined();
+    expect(firstCall.details["error"]).toBeUndefined();
     const firstMetadata = state.toolMetadata.get("demo");
     assert.ok(firstMetadata !== undefined);
 
     const setSpy = vi.spyOn(state.toolMetadata, "set");
     const promptSpy = vi.spyOn(state.promptMetadata, "set");
     const secondCall = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
-    expect(secondCall.details.error).toBeUndefined();
+    expect(secondCall.details["error"]).toBeUndefined();
     expect(state.toolMetadata.get("demo")).toBe(firstMetadata);
     expect(setSpy).not.toHaveBeenCalled();
     expect(promptSpy).not.toHaveBeenCalled();
@@ -560,7 +563,7 @@ describe("MCP execution redesign", () => {
       { name: "echo", description: "Updated echo", inputSchema: { type: "object" } },
     ];
     const thirdCall = await executeCall(state, { toolName: "mcp__demo__echo", args: {} });
-    expect(thirdCall.details.error).toBeUndefined();
+    expect(thirdCall.details["error"]).toBeUndefined();
     expect(setSpy).toHaveBeenCalledTimes(1);
     expect(state.toolMetadata.get("demo")?.[0]?.description).toBe("Updated echo");
   });

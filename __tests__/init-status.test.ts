@@ -22,7 +22,7 @@ function createState(settings: Partial<McpSettings> = {}) {
 async function connectedState(settings: Partial<McpSettings> = {}) {
   const wire = await host.wire();
   const state = createState(settings);
-  state.config.mcpServers.demo = wire.definition;
+  state.config.mcpServers["demo"] = wire.definition;
   const connection = await state.manager.connect("demo", wire.definition);
   return { state, connection };
 }
@@ -76,7 +76,7 @@ describe("updateStatusBar", () => {
   it("removes the icon while preserving themed connected and disabled suffixes", async () => {
     host.foreground.mockImplementation((_color, text) => `styled:${text}`);
     const { state } = await connectedState({ showStatusIcon: false, mcpFooterStatus: "full" });
-    state.config.mcpServers.disabled = { command: "disabled", disabled: true };
+    state.config.mcpServers["disabled"] = { command: "disabled", disabled: true };
 
     updateStatusBar(state);
 

@@ -2,7 +2,7 @@ import readline from "node:readline";
 import { appendFileSync } from "node:fs";
 import { JSONRPCNotificationSchema, JSONRPCRequestSchema } from "@modelcontextprotocol/core";
 
-const pidsPath = process.env.MCP_HANDSHAKE_PIDS;
+const pidsPath = process.env["MCP_HANDSHAKE_PIDS"];
 if (pidsPath !== undefined && pidsPath !== "") {
   appendFileSync(pidsPath, `${process.pid}\n`);
 }
@@ -35,14 +35,14 @@ lines.on("line", (line) => {
   }
   const request = parsed.data;
   if (request.method === "server/discover") {
-    if (process.env.MCP_EXIT_ON_DISCOVER === "1") {
+    if (process.env["MCP_EXIT_ON_DISCOVER"] === "1") {
       process.exit(0);
     }
     reject(request.id, "server/discover is not supported");
     return;
   }
   if (request.method === "initialize") {
-    const requestPath = process.env.MCP_HANDSHAKE_REQUEST;
+    const requestPath = process.env["MCP_HANDSHAKE_REQUEST"];
     if (requestPath !== undefined && requestPath !== "") {
       appendFileSync(requestPath, JSON.stringify(request));
     }

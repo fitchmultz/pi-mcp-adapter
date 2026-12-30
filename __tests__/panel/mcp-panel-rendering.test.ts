@@ -80,7 +80,7 @@ function createFailedPanel(
 }
 
 function createCache(config: McpConfig): MetadataCache {
-  const atlassian = config.mcpServers.atlassian;
+  const atlassian = config.mcpServers["atlassian"];
   if (atlassian === undefined) {
     throw new Error("Expected atlassian server in panel test config");
   }

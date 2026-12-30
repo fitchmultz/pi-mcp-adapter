@@ -173,14 +173,14 @@ export function prepareGatewayArguments(input: unknown): Record<string, unknown>
     throw new Error(`Unknown MCP action: ${String(action)}`);
   }
   const result: Record<string, unknown> = { ...value };
-  if (result.args === null) {
-    delete result.args;
-  } else if (result.args !== undefined) {
-    const parsedArgs = parseArgs(result.args);
+  if (result["args"] === null) {
+    delete result["args"];
+  } else if (result["args"] !== undefined) {
+    const parsedArgs = parseArgs(result["args"]);
     if (parsedArgs === undefined) {
-      delete result.args;
+      delete result["args"];
     } else {
-      result.args = parsedArgs;
+      result["args"] = parsedArgs;
     }
   }
   validateGatewayConstraints(result, action);
@@ -222,8 +222,8 @@ function validatePageLimit(
 ): void {
   if (
     pagedActions.has(action) &&
-    typeof result.limit === "number" &&
-    result.limit > MAX_PAGE_SIZE
+    typeof result["limit"] === "number" &&
+    result["limit"] > MAX_PAGE_SIZE
   ) {
     throw new Error(`${action} limit must be at most ${MAX_PAGE_SIZE}`);
   }
@@ -234,7 +234,7 @@ function isPresent(value: unknown): boolean {
 }
 
 function validateFormat(result: Record<string, unknown>, action: GatewayArguments["action"]): void {
-  if (isPresent(result.format) && action !== "call" && action !== "read-result") {
+  if (isPresent(result["format"]) && action !== "call" && action !== "read-result") {
     throw new Error('format is only supported for "call" and "read-result" actions');
   }
 }
@@ -243,16 +243,16 @@ function validateReadAll(
   result: Record<string, unknown>,
   action: GatewayArguments["action"],
 ): void {
-  if (result.readAll !== true) {
+  if (result["readAll"] !== true) {
     return;
   }
   if (action !== "read-result") {
     throw new Error('readAll is only supported for the "read-result" action');
   }
-  if (result.format !== "structured") {
+  if (result["format"] !== "structured") {
     throw new Error('readAll requires format: "structured"');
   }
-  if (isPresent(result.offset) || isPresent(result.limit)) {
+  if (isPresent(result["offset"]) || isPresent(result["limit"])) {
     throw new Error("readAll cannot be combined with offset or limit");
   }
 }

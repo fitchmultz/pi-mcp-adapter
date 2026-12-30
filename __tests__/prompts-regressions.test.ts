@@ -64,20 +64,20 @@ describe("MCP prompt regressions", () => {
     });
     return { context: { ...host.commandContext, hasUI: true, ui }, notify, sendUserMessage };
   }
-  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const oldAgentDir = process.env["PI_CODING_AGENT_DIR"];
 
   beforeEach(() => {
     agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-prompt-regression-"));
-    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env["PI_CODING_AGENT_DIR"] = agentDir;
   });
 
   afterEach(async () => {
     await Promise.all(managers.splice(0).map((manager) => manager.closeAll()));
     vi.restoreAllMocks();
     if (oldAgentDir === undefined) {
-      delete process.env.PI_CODING_AGENT_DIR;
+      delete process.env["PI_CODING_AGENT_DIR"];
     } else {
-      process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+      process.env["PI_CODING_AGENT_DIR"] = oldAgentDir;
     }
     rmSync(agentDir, { recursive: true, force: true });
   });

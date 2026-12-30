@@ -118,12 +118,12 @@ export class UiProxyRoutes {
       sendJson(res, 200, { ok: true, result: { approved: true } });
       return;
     }
-    if (!isUiJsonObject(params) || typeof params.approved !== "boolean") {
+    if (!isUiJsonObject(params) || typeof params["approved"] !== "boolean") {
       sendJson(res, 400, { ok: false, error: "Invalid consent params" });
       return;
     }
-    this.options.consentManager.registerDecision(this.options.serverName, params.approved);
-    sendJson(res, 200, { ok: true, result: { approved: params.approved } });
+    this.options.consentManager.registerDecision(this.options.serverName, params["approved"]);
+    sendJson(res, 200, { ok: true, result: { approved: params["approved"] } });
   }
 
   private async message(params: unknown, res: ServerResponse): Promise<void> {
@@ -204,11 +204,11 @@ export class UiProxyRoutes {
   }
 
   private hostError(params: unknown, res: ServerResponse): void {
-    if (!isUiJsonObject(params) || typeof params.message !== "string") {
+    if (!isUiJsonObject(params) || typeof params["message"] !== "string") {
       sendJson(res, 400, { ok: false, error: "Invalid UI error params" });
       return;
     }
-    const message = sliceWholeCodePoints(params.message.trim(), MAX_HOST_ERROR_CHARS);
+    const message = sliceWholeCodePoints(params["message"].trim(), MAX_HOST_ERROR_CHARS);
     if (message === "") {
       sendJson(res, 400, { ok: false, error: "Invalid UI error params" });
       return;
@@ -235,7 +235,7 @@ export class UiProxyRoutes {
   }
 
   private displayMode(params: unknown, res: ServerResponse): void {
-    const requested = isUiJsonObject(params) ? params.mode : undefined;
+    const requested = isUiJsonObject(params) ? params["mode"] : undefined;
     const available = this.hostContext.availableDisplayModes ?? ["inline"];
     if (
       (requested === "inline" || requested === "fullscreen" || requested === "pip") &&
@@ -249,15 +249,15 @@ export class UiProxyRoutes {
   }
 
   private async openLink(params: unknown, res: ServerResponse): Promise<void> {
-    if (!isUiJsonObject(params) || typeof params.url !== "string" || params.url === "") {
+    if (!isUiJsonObject(params) || typeof params["url"] !== "string" || params["url"] === "") {
       sendJson(res, 400, { ok: false, error: "Invalid open-link params" });
       return;
     }
-    if (!isSafeOpenLinkUrl(params.url)) {
+    if (!isSafeOpenLinkUrl(params["url"])) {
       sendJson(res, 200, { ok: true, result: { isError: true } });
       return;
     }
-    if (params.openOnHost !== true) {
+    if (params["openOnHost"] !== true) {
       sendJson(res, 200, { ok: true, result: {} });
       return;
     }
@@ -269,7 +269,7 @@ export class UiProxyRoutes {
       return;
     }
     try {
-      await openBrowser(params.url);
+      await openBrowser(params["url"]);
       sendJson(res, 200, { ok: true, result: {} });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

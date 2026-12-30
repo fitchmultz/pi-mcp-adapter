@@ -340,9 +340,9 @@ async function fixture(config: SigningFixtureConfig = {}, pair = key()) {
   const stored = () => getAuthForUrl({ serverName: name, serverUrl: definition.url });
   cleanups.push(async () => {
     const testName = expect.getState().currentTestName;
-    if (process.env.JWT_PROOF_FILE !== undefined) {
+    if (process.env["JWT_PROOF_FILE"] !== undefined) {
       appendFileSync(
-        process.env.JWT_PROOF_FILE,
+        process.env["JWT_PROOF_FILE"],
         `${JSON.stringify({
           test: testName,
           node: process.version,
@@ -480,7 +480,7 @@ it.each(["ES256", "RS256", "PS256", "EdDSA", "Ed25519"])(
   "authenticates native %s signatures then uses the MCP tool",
   async (algorithm) => {
     const pair = key(algorithm);
-    pair.jwk.kid = "fixture-kid";
+    pair.jwk["kid"] = "fixture-kid";
     const f = await fixture(
       {
         privateKeyJwt: { privateKey: algorithm.startsWith("Ed") ? pair.jwk : pair.pem, algorithm },
@@ -574,11 +574,11 @@ it.each(["${JWT_TEST_KEY}", "$env:JWT_TEST_KEY", "{env:JWT_TEST_KEY}"])(
     );
     const provider = f.provider();
     expect(extractOAuthConfig(f.definition).privateKeyJwt?.privateKey).toBe(source);
-    process.env.JWT_TEST_KEY = JSON.stringify(pair.jwk);
+    process.env["JWT_TEST_KEY"] = JSON.stringify(pair.jwk);
     try {
       expect(await auth(provider, { serverUrl: f.definition.url })).toBe("AUTHORIZED");
     } finally {
-      delete process.env.JWT_TEST_KEY;
+      delete process.env["JWT_TEST_KEY"];
     }
   },
 );
@@ -903,9 +903,9 @@ it.each([
       await signing.finish();
       signing.restore();
       const testName = expect.getState().currentTestName;
-      if (process.env.JWT_PROOF_FILE !== undefined) {
+      if (process.env["JWT_PROOF_FILE"] !== undefined) {
         appendFileSync(
-          process.env.JWT_PROOF_FILE,
+          process.env["JWT_PROOF_FILE"],
           `${JSON.stringify({
             test: testName,
             cancellation: mode,

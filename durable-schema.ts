@@ -2,7 +2,7 @@ import { asObjectRecord } from "./mcp-output-values.ts";
 
 export function normalizeDurableInputSchema(schema: unknown): Record<string, unknown> {
   const record = Array.isArray(schema) ? {} : (asObjectRecord(schema) ?? {});
-  return { properties: {}, ...record, type: record.type ?? "object" };
+  return { properties: {}, ...record, type: record["type"] ?? "object" };
 }
 
 export function isDurableToolSchemaDeclarable(schema: unknown): boolean {
