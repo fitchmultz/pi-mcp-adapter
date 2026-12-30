@@ -195,7 +195,8 @@ function isStringScalar(node) {
  */
 function verifyWorkflow(file, content, waivers) {
   const lineCounter = new LineCounter();
-  const document = parseDocument(content, { lineCounter, prettyErrors: false });
+  // Workflow command and image fields are text, including plain scalars such as `container: 123`.
+  const document = parseDocument(content, { schema: "failsafe", lineCounter, prettyErrors: false });
   const error = document.errors[0];
   if (error !== undefined) {
     throw new Error(
@@ -275,8 +276,10 @@ function isBashShell(shell) {
   if (!isStringScalar(shell) || shell.value.includes("${{")) {
     return true;
   }
-  const command = posix.basename(shell.value.trim().split(/\s+/u)[0] ?? "");
-  return command === "bash" || command === "sh";
+  const [command = "", ...args] = shell.value.trim().split(/\s+/u);
+  /** @param {string} word */
+  const isBashCommand = (word) => ["bash", "sh"].includes(posix.basename(word));
+  return isBashCommand(command) || (posix.basename(command) === "env" && args.some(isBashCommand));
 }
 
 /**

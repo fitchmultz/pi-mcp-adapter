@@ -676,6 +676,16 @@ describe("quality policy", () => {
       "Workflow .github/workflows/probe.yml:6 must pin container image to a SHA-256 digest: postgres:18",
     ],
     [
+      "plain numeric container image without a digest",
+      (root: string) =>
+        write(
+          root,
+          ".github/workflows/probe.yml",
+          "name: Probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    container: 123\n    steps: [{run: true}]\n",
+        ),
+      "Workflow .github/workflows/probe.yml:6 must pin container image to a SHA-256 digest: 123",
+    ],
+    [
       "unwaived OIDC permissions in a flow mapping",
       (root: string) => {
         write(
@@ -742,7 +752,7 @@ describe("quality policy", () => {
       "Inline shell heredoc in scripts/probe.sh:1 has 16 lines (limit 15)",
     ],
     [
-      "oversized quoted heredoc in a continued shell command inside a workflow",
+      "oversized quoted heredoc in a continued workflow command with an env-wrapped shell",
       (root: string) =>
         write(
           root,
@@ -754,7 +764,8 @@ describe("quality policy", () => {
             "  probe:",
             "    runs-on: ubuntu-latest",
             "    steps:",
-            "      - run: |",
+            "      - shell: /usr/bin/env bash {0}",
+            "        run: |",
             '          output="$(cat \\',
             "            <<'END'-DOC",
             ...Array.from({ length: 16 }, (_, index) => `          line-${index + 1}`),
@@ -763,7 +774,7 @@ describe("quality policy", () => {
             "",
           ].join("\n"),
         ),
-      "Inline shell heredoc in .github/workflows/probe.yml:9 has 16 lines (limit 15)",
+      "Inline shell heredoc in .github/workflows/probe.yml:10 has 16 lines (limit 15)",
     ],
     [
       "oversized heredoc in a quoted run scalar",
