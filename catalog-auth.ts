@@ -2,8 +2,28 @@ import { hash } from "node:crypto";
 import { catalogGrantId, type StoredTokens } from "./auth-record-types.ts";
 import type { ServerCacheEntry, ServerDefinition } from "./types.ts";
 import { freezeMetadata } from "./metadata-freeze.ts";
-import { hasServerUrl, interpolateEnvRecord, resolveBearerToken, supportsOAuth } from "./utils.ts";
+import {
+  getMissingEnvVars,
+  hasServerUrl,
+  interpolateEnvRecord,
+  isCommandSecret,
+  resolveBearerToken,
+  supportsOAuth,
+} from "./utils.ts";
 import { safeResolveServerUrl } from "./prior-discovery.ts";
+import { isLiteralBearerToken, isLiteralRecordKey } from "./literal-secrets.ts";
+
+function hasUnresolvedCatalogAuth(definition: ServerDefinition): boolean {
+  const { headers, bearerToken } = definition;
+  return (
+    (isCommandSecret(bearerToken) && !isLiteralBearerToken(definition)) ||
+    Object.entries(headers ?? {}).some(
+      ([key, value]) =>
+        !isLiteralRecordKey(headers, key) &&
+        (isCommandSecret(value) || getMissingEnvVars(value).length > 0),
+    )
+  );
+}
 
 /** Bind private catalogs to the credentials used for discovery, never their plaintext. */
 export function catalogAuthHash(
@@ -12,11 +32,11 @@ export function catalogAuthHash(
   tokens?: StoredTokens,
 ): string | undefined {
   const serverUrl = safeResolveServerUrl(definition);
-  if (serverUrl === undefined) {
+  if (serverUrl === undefined || hasUnresolvedCatalogAuth(definition)) {
     return undefined;
   }
   const headers = Object.entries(interpolateEnvRecord(definition.headers) ?? {}).toSorted(
-    ([a], [b]) => a.localeCompare(b),
+    ([a], [b]) => (a < b ? -1 : Number(a > b)),
   );
   const bearer = resolveBearerToken(definition);
   if (
@@ -100,7 +120,11 @@ export function sharedCatalogEntry(
   if (supportsOAuth(definition)) {
     return entry.authContextHash === undefined ? undefined : publicTools(entry);
   }
-  return entry.authContextHash === catalogAuthHash(name, definition) ? entry : publicTools(entry);
+  const currentHash = catalogAuthHash(name, definition);
+  return entry.authContextHash === currentHash &&
+    (currentHash !== undefined || !hasUnresolvedCatalogAuth(definition))
+    ? entry
+    : publicTools(entry);
 }
 
 export async function verifiedCatalogEntry(

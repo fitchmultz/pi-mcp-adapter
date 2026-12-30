@@ -1,4 +1,5 @@
 import type * as keyring from "@napi-rs/keyring";
+import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { access, constants } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
@@ -37,6 +38,21 @@ export function getAuthLockDir(): string {
   return join(homedir(), ".fitch-mcp-adapter", "locks");
 }
 
+function ensureAuthLockDirectory(path: string, onlyIfOwned = false): void {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  const stats = lstatSync(path);
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error(`OAuth credential lock directory must be a regular directory: ${path}`);
+  }
+  if (
+    process.platform !== "win32" &&
+    (!onlyIfOwned || stats.uid === process.getuid?.()) &&
+    (stats.mode & 0o7777) !== 0o700
+  ) {
+    chmodSync(path, 0o700);
+  }
+}
+
 /** Each URL-scoped credential account uses its own OS-user SQLite lock. */
 export async function withAuthSecretLock<T>(
   service: string,
@@ -49,14 +65,19 @@ export async function withAuthSecretLock<T>(
     return await operation();
   }
   const key = hash("sha256", JSON.stringify([service, account]), "hex");
-  const lockPath = join(getAuthLockDir(), `${key}.sqlite`);
-  const acquisition = { entered: false };
+  const lockDir = getAuthLockDir();
+  const lockPath = join(lockDir, `${key}.sqlite`);
+  const run = { entered: false, completed: false };
   try {
+    ensureAuthLockDirectory(dirname(lockDir), true);
+    ensureAuthLockDirectory(lockDir);
     return await withAsyncStorageLock(
       lockPath,
       async () => {
-        acquisition.entered = true;
-        return await operation();
+        run.entered = true;
+        const result = await operation();
+        run.completed = true;
+        return result;
       },
       {
         mode: action === "read" ? "read" : "write",
@@ -66,11 +87,13 @@ export async function withAuthSecretLock<T>(
       },
     );
   } catch (error) {
-    if (acquisition.entered) {
+    if (run.entered && !(run.completed && error instanceof AggregateError)) {
       throw error;
     }
     throw new OAuthCredentialStoreError(
-      "Failed to acquire the shared OAuth credential lock",
+      run.completed
+        ? "Failed to release the shared OAuth credential lock"
+        : "Failed to acquire the shared OAuth credential lock",
       action,
       error,
     );

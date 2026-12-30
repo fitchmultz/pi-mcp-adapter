@@ -23,6 +23,7 @@ import {
   type ElicitationUIContext,
 } from "./elicitation-form-dialog.ts";
 import { promptDialogSelect } from "./dialog-prompt.ts";
+import { setOwnRecordValue } from "./config-validation.ts";
 export { coerceAndValidateFormValues, type ElicitationValue } from "./elicitation-form-values.ts";
 export type { ElicitationUIContext } from "./elicitation-form-dialog.ts";
 
@@ -114,7 +115,7 @@ export async function handleFormElicitation(
     if (!("value" in value)) {
       return { action: "cancel" };
     }
-    values[name] = value.value;
+    setOwnRecordValue(values, name, value.value);
   }
 
   while (true) {
@@ -129,7 +130,7 @@ export async function handleFormElicitation(
       return { action: "cancel" };
     }
     if (edit.kind === "edit") {
-      values[edit.name] = edit.value;
+      setOwnRecordValue(values, edit.name, edit.value);
     }
   }
 }
@@ -197,7 +198,7 @@ async function editFormField(
   const value = await collectValidField(
     ui,
     params,
-    { name, schema, current: values[name] },
+    { name, schema, current: Object.hasOwn(values, name) ? values[name] : undefined },
     signal,
   );
   if (!("value" in value)) {
@@ -211,7 +212,8 @@ function reviewRows(
   content: Record<string, string | number | boolean | string[]>,
 ): string[] {
   return properties.map(([name, schema]) => {
-    return `${fieldDisplayName(name, schema)}: ${sanitizeTerminalDisplayText(formatReviewValue(schema, content[name]))}`;
+    const value = Object.hasOwn(content, name) ? content[name] : undefined;
+    return `${fieldDisplayName(name, schema)}: ${sanitizeTerminalDisplayText(formatReviewValue(schema, value))}`;
   });
 }
 
@@ -277,7 +279,7 @@ function urlDialogBody(
     message,
     "",
     `Host: ${parsed.host}`,
-    `Full URL: ${sanitizeTerminalText(params.url)}`,
+    `Full URL: ${sanitizeTerminalText(parsed.href)}`,
     "",
     failure === undefined
       ? "Open this URL in your browser?"
@@ -320,7 +322,7 @@ export async function handleUrlElicitation(
     if (decision !== "Open" && decision !== "Retry") {
       continue;
     }
-    const launch = await openElicitationBrowser(options, params.url);
+    const launch = await openElicitationBrowser(options, parsed.href);
     if (launch.ok) {
       if (aborted()) {
         return { action: "cancel" };

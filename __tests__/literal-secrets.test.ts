@@ -46,4 +46,27 @@ describe("literal secret provenance", () => {
     expect(isLiteralBearerToken(partial)).toBe(true);
     expect(getLiteralRecordKeys(partial.headers)).toEqual(new Set(["X-Key"]));
   });
+
+  it("merges literal header and environment keys when both use one record", () => {
+    const record = { Header: "!literal", Env: "${LITERAL}" };
+    const entry = { headers: record, env: record };
+    setLiteralSecretFields(entry, { headers: ["Header"], env: ["Env"] });
+    expect(getLiteralRecordKeys(record)).toEqual(new Set(["Header", "Env"]));
+
+    setLiteralSecretFields(entry, { headers: ["Header"] });
+    expect(getLiteralRecordKeys(record)).toEqual(new Set(["Header"]));
+  });
+
+  it("does not clear provenance on shared records it never registered", () => {
+    const owner = makeEntry();
+    setLiteralSecretFields(owner, { headers: ["X-Key"], env: ["API_KEY"] });
+    const borrower = { ...owner };
+    setLiteralSecretFields(borrower, { bearerToken: true });
+    expect(getLiteralRecordKeys(owner.headers)).toEqual(new Set(["X-Key"]));
+    expect(getLiteralRecordKeys(owner.env)).toEqual(new Set(["API_KEY"]));
+
+    copyLiteralSecretFields(borrower, makeEntry());
+    expect(getLiteralRecordKeys(owner.headers)).toEqual(new Set(["X-Key"]));
+    expect(getLiteralRecordKeys(owner.env)).toEqual(new Set(["API_KEY"]));
+  });
 });

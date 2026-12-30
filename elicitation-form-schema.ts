@@ -1,6 +1,26 @@
 import type { ElicitRequestFormParams, JsonSchemaType } from "@modelcontextprotocol/client";
 export type FormProperty = ElicitRequestFormParams["requestedSchema"]["properties"][string];
 
+export function stringOneOf(
+  schema: Extract<FormProperty, { type: "string" }>,
+): Extract<FormProperty, { oneOf: unknown }>["oneOf"] | undefined {
+  if (!("oneOf" in schema)) {
+    return undefined;
+  }
+  const oneOf: Extract<FormProperty, { oneOf: unknown }>["oneOf"] | undefined = schema.oneOf;
+  return oneOf;
+}
+
+export function stringEnum(
+  schema: Extract<FormProperty, { type: "string" }>,
+): readonly string[] | undefined {
+  if (!("enum" in schema)) {
+    return undefined;
+  }
+  const values: readonly string[] | undefined = schema.enum;
+  return values;
+}
+
 // SDK elicitation schemas allow explicitly undefined optional fields; the validator's
 // JSON Schema interface represents absent values by omission.
 export function validationProperty(schema: FormProperty): JsonSchemaType {
@@ -38,13 +58,15 @@ export function validationProperty(schema: FormProperty): JsonSchemaType {
 }
 
 function stringConstraints(schema: Extract<FormProperty, { type: "string" }>): JsonSchemaType {
-  if ("oneOf" in schema) {
-    return { type: "string", oneOf: schema.oneOf };
+  const oneOf = stringOneOf(schema);
+  if (oneOf !== undefined) {
+    return { type: "string", oneOf };
   }
-  if ("enum" in schema) {
+  const enumValues = stringEnum(schema);
+  if (enumValues !== undefined) {
     return {
       type: "string",
-      enum: schema.enum,
+      enum: enumValues,
       ...("enumNames" in schema && schema.enumNames !== undefined
         ? { enumNames: schema.enumNames }
         : {}),
@@ -52,8 +74,12 @@ function stringConstraints(schema: Extract<FormProperty, { type: "string" }>): J
   }
   return {
     type: "string",
-    ...(schema.minLength !== undefined ? { minLength: schema.minLength } : {}),
-    ...(schema.maxLength !== undefined ? { maxLength: schema.maxLength } : {}),
-    ...(schema.format !== undefined ? { format: schema.format } : {}),
+    ...("minLength" in schema && schema.minLength !== undefined
+      ? { minLength: schema.minLength }
+      : {}),
+    ...("maxLength" in schema && schema.maxLength !== undefined
+      ? { maxLength: schema.maxLength }
+      : {}),
+    ...("format" in schema && schema.format !== undefined ? { format: schema.format } : {}),
   };
 }

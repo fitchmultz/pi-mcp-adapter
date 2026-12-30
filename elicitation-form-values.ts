@@ -2,11 +2,38 @@ import type { ElicitRequestFormParams, JsonSchemaType } from "@modelcontextproto
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
 
 import { sanitizeTerminalText } from "./utils.ts";
-import { validationProperty, type FormProperty } from "./elicitation-form-schema.ts";
+import { setOwnRecordValue } from "./config-validation.ts";
+import {
+  stringEnum,
+  stringOneOf,
+  validationProperty,
+  type FormProperty,
+} from "./elicitation-form-schema.ts";
 
 export type ElicitationValue = string | number | boolean | string[] | undefined;
 export type { FormProperty } from "./elicitation-form-schema.ts";
 type ProvidedValue = Exclude<ElicitationValue, undefined>;
+
+function hasSchemaId(value: unknown, seen = new WeakSet<object>()): boolean {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  if (seen.has(value)) {
+    return false;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => hasSchemaId(item, seen));
+  }
+  if (Object.hasOwn(value, "$id")) {
+    return true;
+  }
+  return Object.values(value).some((entry) => hasSchemaId(entry, seen));
+}
+
+function toNullPrototypeObject(source: Record<string, ProvidedValue>): unknown {
+  return { __proto__: null, ...source };
+}
 
 function characterCount(value: string): number {
   return Array.from(value).length;
@@ -17,7 +44,10 @@ function stringValue(
   schema: Extract<FormProperty, { type: "string" }>,
   value: ProvidedValue,
 ): string {
-  const result = String(value);
+  if (typeof value !== "string") {
+    throw new Error(`Elicitation field ${name} must be a string`);
+  }
+  const result = value;
   const length = characterCount(result);
   if ("minLength" in schema && schema.minLength !== undefined && length < schema.minLength) {
     throw new Error(`Elicitation field ${name} is shorter than minimum length ${schema.minLength}`);
@@ -34,10 +64,12 @@ function validateStringChoices(
   schema: Extract<FormProperty, { type: "string" }>,
   result: string,
 ): void {
-  if ("enum" in schema && !schema.enum.includes(result)) {
+  const enumValues = stringEnum(schema);
+  if (enumValues !== undefined && !enumValues.includes(result)) {
     throw new Error(`Elicitation field ${name} is not an allowed value`);
   }
-  if ("oneOf" in schema && !schema.oneOf.some((option) => option.const === result)) {
+  const oneOf = stringOneOf(schema);
+  if (oneOf !== undefined && !oneOf.some((option) => option.const === result)) {
     throw new Error(`Elicitation field ${name} is not an allowed value`);
   }
 }
@@ -47,6 +79,9 @@ function numberValue(
   schema: Extract<FormProperty, { type: "number" | "integer" }>,
   value: ProvidedValue,
 ): number {
+  if (typeof value !== "number" && typeof value !== "string") {
+    throw new Error(`Elicitation field ${name} must be a number`);
+  }
   if (typeof value === "string" && value.trim() === "") {
     throw new Error(`Elicitation field ${name} must be a number`);
   }
@@ -74,6 +109,19 @@ function validateNumberRange(
   }
 }
 
+function booleanValue(name: string, value: ProvidedValue): boolean {
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (value === "true") {
+    return true;
+  }
+  if (value === "false") {
+    return false;
+  }
+  throw new Error(`Elicitation field ${name} must be a boolean`);
+}
+
 function arrayValue(
   name: string,
   schema: Extract<FormProperty, { type: "array" }>,
@@ -82,8 +130,15 @@ function arrayValue(
   if (!Array.isArray(value)) {
     throw new Error(`Elicitation field ${name} must be a list`);
   }
+  const rawItems: readonly unknown[] = value;
+  const result: string[] = [];
+  for (const item of rawItems) {
+    if (typeof item !== "string") {
+      throw new Error(`Elicitation field ${name} must contain only string selections`);
+    }
+    result.push(item);
+  }
   const allowed = new Set(extractMultiSelectOptions(schema).map((option) => option.value));
-  const result = value.map(String);
   if (schema.minItems !== undefined && result.length < schema.minItems) {
     throw new Error(`Elicitation field ${name} has fewer than ${schema.minItems} selections`);
   }
@@ -104,7 +159,7 @@ function coerceValue(name: string, schema: FormProperty, value: ProvidedValue): 
     case "integer":
       return numberValue(name, schema, value);
     case "boolean":
-      return typeof value === "boolean" ? value : value === "true";
+      return booleanValue(name, value);
     case "array":
       return arrayValue(name, schema, value);
   }
@@ -119,18 +174,19 @@ export function coerceAndValidateFormValues(
   const output: Record<string, ProvidedValue> = {};
   const required = new Set(params.requestedSchema.required ?? []);
   for (const [name, schema] of Object.entries(params.requestedSchema.properties)) {
-    const value = values[name];
+    const value = Object.hasOwn(values, name) ? values[name] : undefined;
     if (value === undefined) {
       if (required.has(name)) {
         throw new Error(`Missing required elicitation field: ${name}`);
       }
       continue;
     }
-    output[name] = coerceValue(name, schema, value);
+    setOwnRecordValue(output, name, coerceValue(name, schema, value));
   }
   const { required: requiredFields, ...requestedSchema } = params.requestedSchema;
+  const rootEntries = Object.entries(requestedSchema).filter(([, value]) => value !== undefined);
   const schema: JsonSchemaType = {
-    ...requestedSchema,
+    ...Object.fromEntries(rootEntries),
     properties: Object.fromEntries(
       Object.entries(params.requestedSchema.properties).map(([name, property]) => [
         name,
@@ -139,7 +195,8 @@ export function coerceAndValidateFormValues(
     ),
     ...(requiredFields !== undefined ? { required: requiredFields } : {}),
   };
-  const validation = sharedSchemaValidator.getValidator(schema)(output);
+  const validator = hasSchemaId(schema) ? new AjvJsonSchemaValidator() : sharedSchemaValidator;
+  const validation = validator.getValidator(schema)(toNullPrototypeObject(output));
   if (!validation.valid) {
     throw new Error(`Invalid elicitation response: ${validation.errorMessage}`);
   }

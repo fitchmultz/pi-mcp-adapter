@@ -1,4 +1,5 @@
 import type { PromptMetadata } from "./types.ts";
+import { setOwnRecordValue } from "./config-validation.ts";
 
 export interface ResolvedPromptArgs {
   ok: boolean;
@@ -49,13 +50,13 @@ export function parsePromptTokens(tokens: readonly ScannedArgToken[]): {
   for (const token of tokens) {
     if (token.equalsIndex > 0) {
       const key = token.value.slice(0, token.equalsIndex).trim();
-      const value = stripQuotes(token.value.slice(token.equalsIndex + 1).trim());
+      const value = token.value.slice(token.equalsIndex + 1);
       if (key !== "") {
-        named[key] = value;
+        setOwnRecordValue(named, key, value);
         continue;
       }
     }
-    positional.push(stripQuotes(token.value));
+    positional.push(token.value);
   }
 
   return { positional, named };
@@ -66,6 +67,7 @@ class PromptArgTokenizer {
   private current = "";
   private tokenStart = 0;
   private inToken = false;
+  private sawQuote = false;
   private equalsIndex = -1;
   private rawEqualsOffset = -1;
   private quote: '"' | "'" | null = null;
@@ -80,7 +82,7 @@ class PromptArgTokenizer {
 
   private flushToken(): void {
     if (this.inToken) {
-      if (this.current.length > 0) {
+      if (this.current.length > 0 || this.sawQuote) {
         this.tokens.push({
           value: this.current,
           start: this.tokenStart,
@@ -90,6 +92,7 @@ class PromptArgTokenizer {
       }
       this.current = "";
       this.inToken = false;
+      this.sawQuote = false;
       this.equalsIndex = -1;
       this.rawEqualsOffset = -1;
     }
@@ -107,10 +110,11 @@ class PromptArgTokenizer {
       return;
     }
     if (this.quote !== null) {
-      this.current += char;
       if (char === this.quote) {
         this.quote = null;
+        return;
       }
+      this.current += char;
       return;
     }
     this.stepUnquoted(index, char);
@@ -120,7 +124,7 @@ class PromptArgTokenizer {
     if (isQuote(char)) {
       this.startToken(index);
       this.quote = char;
-      this.current += char;
+      this.sawQuote = true;
       return;
     }
     if (/\s/.test(char)) {
@@ -194,29 +198,6 @@ function isQuote(value: string): value is "'" | '"' {
   return value === "'" || value === '"';
 }
 
-export function stripQuotes(value: string): string {
-  if (
-    value.length >= 2 &&
-    (value.startsWith('"') || value.startsWith("'")) &&
-    value.endsWith(value.charAt(0))
-  ) {
-    return value.slice(1, -1);
-  }
-  return value;
-}
-
-/** Strip matching quotes or an unclosed leading quote from a partial token. */
-export function unquotePartial(value: string): string {
-  const stripped = stripQuotes(value);
-  if (stripped !== value) {
-    return stripped;
-  }
-  if (value.startsWith('"') || value.startsWith("'")) {
-    return value.slice(1);
-  }
-  return value;
-}
-
 /**
  * Map positional and named arguments onto the prompt's declared argument
  * list. Named arguments win over positional when both target the same slot.
@@ -232,9 +213,11 @@ export function resolvePromptArgs(
   const declared = metadata.arguments;
   let positionalIndex = 0;
   for (const argDef of declared) {
-    const value = parsed.named[argDef.name] ?? parsed.positional[positionalIndex++];
+    const value = Object.hasOwn(parsed.named, argDef.name)
+      ? parsed.named[argDef.name]
+      : parsed.positional[positionalIndex++];
     if (value !== undefined && value !== "") {
-      args[argDef.name] = value;
+      setOwnRecordValue(args, argDef.name, value);
     }
   }
 
@@ -247,13 +230,13 @@ export function resolvePromptArgs(
   // permissive schemas still receive them. The MCP spec allows arbitrary
   // string key/values in `prompts/get` params.arguments.
   for (const [key, value] of Object.entries(parsed.named)) {
-    if (!(key in args)) {
-      args[key] = value;
+    if (!Object.hasOwn(args, key)) {
+      setOwnRecordValue(args, key, value);
     }
   }
 
   const missing = declared.filter(
-    (a) => a.required === true && (args[a.name] === undefined || args[a.name] === ""),
+    (a) => a.required === true && (!Object.hasOwn(args, a.name) || args[a.name] === ""),
   );
   if (missing.length > 0) {
     return { ok: false, error: buildUsageMessage(metadata, missing) };

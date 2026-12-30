@@ -62,24 +62,26 @@ function getNativeBindingSuffixes(platform, arch) {
   return [];
 }
 
+const MAX_REQUEST_BYTES = 1024 * 1024;
+
 /** @returns {Promise<string>} */
-function readStdin() {
-  return new Promise((resolve, reject) => {
-    let input = "";
-    process.stdin.setEncoding("utf8");
-    process.stdin.on(
-      "data",
-      /** @param {string} chunk */ (chunk) => {
-        input += chunk;
-        if (input.length > 1024 * 1024) {
-          reject(new Error("request too large"));
-          process.stdin.destroy();
-        }
-      },
-    );
-    process.stdin.on("error", reject);
-    process.stdin.on("end", () => resolve(input));
-  });
+async function readStdin() {
+  /** @type {Buffer[]} */
+  const chunks = [];
+  let byteLength = 0;
+
+  for await (const chunk of process.stdin) {
+    if (!Buffer.isBuffer(chunk)) {
+      throw new Error("unexpected stdin chunk type");
+    }
+    byteLength += chunk.byteLength;
+    if (byteLength > MAX_REQUEST_BYTES) {
+      throw new Error("request too large");
+    }
+    chunks.push(chunk);
+  }
+
+  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, byteLength));
 }
 
 /** @param {unknown} response */

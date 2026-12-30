@@ -42,12 +42,12 @@ export type StoredTokens = Zod.infer<AuthRecordSchemas["tokens"]>;
 
 /** Older credentials have no grant ID. Carry their initial binding through refresh rotation. */
 export function catalogGrantId(tokens: StoredTokens): string {
-  return (
-    tokens.catalogGrantId ??
-    (tokens.refreshToken !== undefined && tokens.refreshToken !== ""
-      ? hash("sha256", tokens.refreshToken)
-      : hash("sha256", `legacy-access:${tokens.accessToken}`))
-  );
+  if (tokens.catalogGrantId !== undefined && tokens.catalogGrantId !== "") {
+    return tokens.catalogGrantId;
+  }
+  return tokens.refreshToken !== undefined && tokens.refreshToken !== ""
+    ? hash("sha256", tokens.refreshToken)
+    : hash("sha256", `legacy-access:${tokens.accessToken}`);
 }
 export type StoredClientInfo = Zod.infer<AuthRecordSchemas["clientInfo"]>;
 export type AuthEntry = Zod.infer<AuthRecordSchemas["entry"]>;
@@ -77,5 +77,9 @@ export function isTokenExpired(
   tokens: { readonly expiresAt?: number | undefined },
   nowSeconds = Date.now() / 1000,
 ): boolean {
-  return tokens.expiresAt !== undefined && tokens.expiresAt !== 0 && tokens.expiresAt <= nowSeconds;
+  return (
+    tokens.expiresAt !== undefined &&
+    (!Number.isFinite(tokens.expiresAt) ||
+      (tokens.expiresAt !== 0 && tokens.expiresAt <= nowSeconds))
+  );
 }

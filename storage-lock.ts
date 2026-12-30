@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, constants, mkdirSync, openSync, statSync } from "node:fs";
+import { chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,21 +12,30 @@ export class StorageLockBusyError extends Error {
 }
 
 function ensurePrivateLockFile(lockPath: string): void {
-  let stats = statSync(lockPath, { throwIfNoEntry: false });
+  let stats = lstatSync(lockPath, { throwIfNoEntry: false });
   if (stats === undefined) {
     // Closing a descriptor on an existing inode can release this process's SQLite locks.
+    const noFollow =
+      process.platform !== "win32" && "O_NOFOLLOW" in constants ? constants.O_NOFOLLOW : 0;
     try {
       closeSync(
-        openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600),
+        openSync(
+          lockPath,
+          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | noFollow,
+          0o600,
+        ),
       );
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
         throw error;
       }
     }
-    stats = statSync(lockPath);
+    stats = lstatSync(lockPath);
   }
-  if (process.platform === "win32" || (stats.mode & 0o777) !== 0o600) {
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    throw new Error(`Storage lock path must be a regular file: ${lockPath}`);
+  }
+  if ((stats.mode & 0o7777) !== 0o600) {
     chmodSync(lockPath, 0o600);
   }
 }
@@ -130,17 +139,15 @@ async function waitForStorageLock(
   let pollMs = options.initialPollMs ?? DEFAULT_ASYNC_LOCK_INITIAL_POLL_MS;
   for (;;) {
     options.signal?.throwIfAborted();
+    let remainingMs: number;
     try {
       acquireStorageLock(database, lockPath, mode);
       return;
     } catch (error) {
-      if (!(error instanceof StorageLockBusyError) || performance.now() >= deadline) {
+      remainingMs = deadline - performance.now();
+      if (!(error instanceof StorageLockBusyError) || remainingMs <= 0) {
         throw error;
       }
-    }
-    const remainingMs = deadline - performance.now();
-    if (remainingMs <= 0) {
-      throw new StorageLockBusyError(lockPath, new Error("Storage lock wait timeout elapsed"));
     }
     // Small random jitter spreads wakeups when several processes contend on the same lock.
     const jitter = Math.floor(Math.random() * 15);

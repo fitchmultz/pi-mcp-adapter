@@ -1,5 +1,5 @@
 import { sanitizeTerminalDisplayText, sanitizeTerminalText, truncateAtWord } from "./utils.ts";
-import { throwIfAborted } from "./abort.ts";
+import { abortable, throwIfAborted } from "./abort.ts";
 import { combineAbortSignals } from "./runtime-owner.ts";
 import {
   ProtocolError,
@@ -181,27 +181,30 @@ export async function handleSamplingRequest<TModel extends SamplingModel = Sampl
   );
   throwIfAborted(signal);
 
-  const result = await options.modelRegistry.complete(
-    model,
-    {
-      ...(params.systemPrompt !== undefined ? { systemPrompt: params.systemPrompt } : {}),
-      messages,
-    },
-    samplingCompletionOptions(model, params, signal),
+  const result = await abortable(
+    options.modelRegistry.complete(
+      model,
+      {
+        ...(params.systemPrompt !== undefined ? { systemPrompt: params.systemPrompt } : {}),
+        messages,
+      },
+      samplingCompletionOptions(model, params, signal),
+    ),
+    signal,
   );
 
   if (result.stopReason !== "error" && result.stopReason !== "aborted") {
     options.recordUsage?.({
       kind: "mcp_sampling",
       provider: result.provider,
-      model: result.responseModel ?? result.model,
+      model: effectiveModel(result),
       usage: result.usage,
       note: options.serverName,
     });
   }
 
-  const converted = convertAssistantResult(result);
   throwIfAborted(signal);
+  const converted = convertAssistantResult(result);
   await confirmSampling(
     options,
     "Return MCP sampling response",
@@ -239,6 +242,21 @@ function validateSamplingFeatures(params: CreateMessageRequest["params"]): void 
     throw new ProtocolError(
       ProtocolErrorCode.InvalidParams,
       "MCP sampling stop sequences are not supported",
+    );
+  }
+  if (!Number.isSafeInteger(params.maxTokens) || params.maxTokens <= 0) {
+    throw new ProtocolError(
+      ProtocolErrorCode.InvalidParams,
+      "MCP sampling maxTokens must be a positive integer",
+    );
+  }
+  if (
+    params.temperature !== undefined &&
+    (!Number.isFinite(params.temperature) || params.temperature < 0)
+  ) {
+    throw new ProtocolError(
+      ProtocolErrorCode.InvalidParams,
+      "MCP sampling temperature must be a finite non-negative number",
     );
   }
 }
@@ -413,7 +431,13 @@ function samplingCandidates<TModel extends SamplingModel>(
   const candidates: TModel[] = [];
   const availableModels = options.modelRegistry.getAvailable();
   const currentModel = options.getCurrentModel();
-  const basePool = currentModel ? [currentModel, ...availableModels] : [...availableModels];
+  const basePool: TModel[] = [];
+  if (currentModel) {
+    addSamplingCandidate(basePool, currentModel);
+  }
+  for (const model of availableModels) {
+    addSamplingCandidate(basePool, model);
+  }
   const bounds = computePreferenceBounds(basePool);
 
   for (const hint of modelPreferences?.hints ?? []) {
@@ -421,9 +445,7 @@ function samplingCandidates<TModel extends SamplingModel>(
     if (normalizedHint === "") {
       continue;
     }
-    const hintMatches = availableModels.filter((model) =>
-      matchesSamplingHint(model, normalizedHint),
-    );
+    const hintMatches = basePool.filter((model) => matchesSamplingHint(model, normalizedHint));
     for (const model of sortByModelPreferences(hintMatches, modelPreferences, bounds)) {
       addSamplingCandidate(candidates, model);
     }
@@ -445,7 +467,7 @@ async function resolveSamplingModel<TModel extends SamplingModel>(
   const signal = options.getSignal();
   for (const model of candidates) {
     throwIfAborted(signal);
-    const auth = await options.modelRegistry.getApiKeyAndHeaders(model);
+    const auth = await abortable(options.modelRegistry.getApiKeyAndHeaders(model), signal);
     throwIfAborted(signal);
     if (!auth.ok) {
       errors.push(`${model.provider}/${model.id}: ${auth.error}`);
@@ -494,7 +516,10 @@ async function confirmSampling<TModel extends SamplingModel>(
     );
   }
   const signal = options.getSignal();
-  const approved = await options.ui.confirm(title, message, signal ? { signal } : undefined);
+  const approved = await abortable(
+    options.ui.confirm(title, message, signal ? { signal } : undefined),
+    signal,
+  );
   throwIfAborted(signal);
   if (!approved) {
     throw new ProtocolError(ProtocolErrorCode.InvalidRequest, "MCP sampling request was declined");
@@ -583,9 +608,15 @@ function convertAssistantResult(message: SamplingCompletionResult): CreateMessag
   return {
     role: "assistant",
     content: { type: "text", text },
-    model: `${message.provider}/${message.responseModel ?? message.model}`,
+    model: `${message.provider}/${effectiveModel(message)}`,
     stopReason: mapStopReason(message.stopReason),
   };
+}
+
+function effectiveModel(result: SamplingCompletionResult): string {
+  return result.responseModel !== undefined && result.responseModel !== ""
+    ? result.responseModel
+    : result.model;
 }
 
 function mapStopReason(

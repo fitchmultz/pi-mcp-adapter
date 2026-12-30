@@ -11,7 +11,7 @@ export function formatPromptResult(result: GetPromptResult): string {
   const lines: string[] = [];
   for (const message of result.messages) {
     const text = extractMessageText(message);
-    if (text === "") {
+    if (text.trim() === "") {
       continue;
     }
     if (message.role === "user" && result.messages.length === 1) {
@@ -66,7 +66,7 @@ function appendRoleText(
   text: string,
   singleMessage: boolean,
 ): void {
-  if (text === "") {
+  if (text.trim() === "") {
     return;
   }
   pendingText.push(singleMessage && role === "user" ? text : `[${role}] ${text}`);
@@ -100,7 +100,8 @@ function renderPromptMessageBlock(message: PromptMessage): ContentBlock | null {
 
 function renderPromptImage(data: string, mimeType: string): ContentBlock {
   const normalizedMimeType = normalizeMimeType(mimeType);
-  if (data !== "" && normalizedMimeType !== undefined && isImageMimeType(normalizedMimeType)) {
+  const hasData = data.trim() !== "";
+  if (hasData && normalizedMimeType !== undefined && isImageMimeType(normalizedMimeType)) {
     return {
       type: "image",
       data,
@@ -109,7 +110,7 @@ function renderPromptImage(data: string, mimeType: string): ContentBlock {
   }
   return {
     type: "text",
-    text: `[image ${mimeType}${data !== "" ? " (embedded)" : ""}]`,
+    text: `[image ${mimeType}${hasData ? " (embedded)" : ""}]`,
   };
 }
 
@@ -117,13 +118,19 @@ function renderPromptResource(
   resource: Extract<PromptMessage["content"], { type: "resource" }>["resource"],
 ): ContentBlock {
   if ("text" in resource && typeof resource.text === "string") {
-    return { type: "text", text: `[resource ${resource.uri}]\n${resource.text}` };
+    return {
+      type: "text",
+      text:
+        resource.text.trim() !== ""
+          ? `[resource ${resource.uri}]\n${resource.text}`
+          : `[resource ${resource.uri}]`,
+    };
   }
   const classified = classifyResourceBlob(resource);
-  if (classified?.kind === "image") {
+  if (classified?.kind === "image" && classified.data.trim() !== "") {
     return { type: "image", data: classified.data, mimeType: classified.mimeType };
   }
-  if (classified?.kind === "text") {
+  if (classified?.kind === "text" && classified.text.trim() !== "") {
     return { type: "text", text: `[resource ${resource.uri}]\n${classified.text}` };
   }
   return { type: "text", text: `[resource ${resource.uri}]` };
@@ -154,14 +161,16 @@ function extractMessageText(message: PromptMessage): string {
   const content = message.content;
   switch (content.type) {
     case "text":
-      return content.text;
+      return content.text.trim() !== "" ? content.text : "";
     case "resource": {
       const resource = content.resource;
       if ("text" in resource && typeof resource.text === "string") {
-        return `[resource ${resource.uri}]\n${resource.text}`;
+        return resource.text.trim() !== ""
+          ? `[resource ${resource.uri}]\n${resource.text}`
+          : `[resource ${resource.uri}]`;
       }
       const classified = classifyResourceBlob(resource);
-      if (classified?.kind === "text") {
+      if (classified?.kind === "text" && classified.text.trim() !== "") {
         return `[resource ${resource.uri}]\n${classified.text}`;
       }
       return `[resource ${resource.uri}]`;
@@ -169,7 +178,7 @@ function extractMessageText(message: PromptMessage): string {
     case "resource_link":
       return formatPromptResourceLink(content);
     case "image":
-      return `[image ${content.mimeType}${content.data !== "" ? " (embedded)" : ""}]`;
+      return `[image ${content.mimeType}${content.data.trim() !== "" ? " (embedded)" : ""}]`;
     case "audio":
       return `[audio ${content.mimeType}]`;
     default:

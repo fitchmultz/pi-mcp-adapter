@@ -6,6 +6,7 @@ import fs, {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import fsPromises from "node:fs/promises";
@@ -214,6 +215,27 @@ describe("synchronous storage locking", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "rejects non-file lock paths without changing their targets",
+    async () => {
+      const target = join(root, "real.sqlite");
+      const link = join(root, "link.sqlite");
+      withStorageLock(target, () => {});
+      fs.chmodSync(target, 0o644);
+      symlinkSync(target, link);
+      const operation = vi.fn<() => Promise<void>>(() => Promise.resolve());
+      await expect(withAsyncStorageLock(link, operation, { timeoutMs: 0 })).rejects.toThrow(
+        "Storage lock path must be a regular file",
+      );
+      expect(statSync(target).mode & 0o777).toBe(0o644);
+      expect(() => withStorageLock(root, operation)).toThrow(
+        "Storage lock path must be a regular file",
+      );
+      expect(statSync(root).mode & 0o777).toBe(0o700);
+      expect(operation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "leaves a private SQLite inode untouched across acquisitions",
     async () => {
       const path = join(root, "private.sqlite");
@@ -222,7 +244,11 @@ describe("synchronous storage locking", () => {
       syncBuiltinESMExports();
       try {
         withStorageLock(path, () => expect(statSync(path).mode & 0o777).toBe(0o600));
-        const exclusive = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+        const exclusive =
+          fs.constants.O_CREAT |
+          fs.constants.O_EXCL |
+          fs.constants.O_WRONLY |
+          ("O_NOFOLLOW" in fs.constants ? fs.constants.O_NOFOLLOW : 0);
         expect(open).toHaveBeenCalledExactlyOnceWith(path, exclusive, 0o600);
         open.mockClear();
         const inode = statSync(path).ino;
@@ -231,7 +257,7 @@ describe("synchronous storage locking", () => {
         expect(chmod).not.toHaveBeenCalled();
 
         // Another participant may create the lock after the initial missing-file stat.
-        const stat = vi.spyOn(fs, "statSync").mockReturnValueOnce(undefined);
+        const stat = vi.spyOn(fs, "lstatSync").mockReturnValueOnce(undefined);
         syncBuiltinESMExports();
         try {
           await withAsyncStorageLock(path, () => Promise.resolve(), { timeoutMs: 0 });
@@ -295,6 +321,27 @@ describe("synchronous storage locking", () => {
       }
       expect(performance.now() - startedAt).toBeGreaterThanOrEqual(40);
       expect(operation).not.toHaveBeenCalled();
+    } finally {
+      worker.child.kill("SIGKILL");
+      await worker.exited;
+    }
+  });
+
+  it("preserves the SQLite cause when the deadline passes during a busy acquisition", async () => {
+    const path = join(root, "deadline.sqlite");
+    const worker = startWorker("lock", path);
+    try {
+      await worker.ready;
+      vi.spyOn(performance, "now")
+        .mockReturnValueOnce(0)
+        .mockReturnValueOnce(9)
+        .mockReturnValue(11);
+      await expect(
+        withAsyncStorageLock(path, () => Promise.resolve(), { timeoutMs: 10 }),
+      ).rejects.toMatchObject({
+        name: "StorageLockBusyError",
+        cause: { code: "ERR_SQLITE_ERROR", errcode: 5 },
+      });
     } finally {
       worker.child.kill("SIGKILL");
       await worker.exited;
@@ -548,7 +595,8 @@ describe("cache read/merge/write exclusion", () => {
       );
       expect(state.toolMetadata.has("last")).toBe(true);
       const pending = getMetadataCacheUpdates(state);
-      expect([...pending.entries.keys()]).toEqual(["first", "last"]);
+      expect([...pending.entries.keys()].sort()).toEqual(["first", "last"]);
+      await pending.saveAsync(state);
       await state.manager.close("first");
       worker.child.stdin.end("x");
       expect(await worker.exited, worker.stderr()).toEqual([0, null]);

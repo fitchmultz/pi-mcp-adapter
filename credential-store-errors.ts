@@ -1,3 +1,5 @@
+import { StorageLockBusyError } from "./storage-lock.ts";
+
 export class AndroidKeystoreRecordError extends Error {
   constructor() {
     super(
@@ -92,13 +94,24 @@ function isMacKeychainInteractionDenied(error: unknown): boolean {
 }
 
 export function formatOAuthCredentialStoreUnavailable(error: OAuthCredentialStoreError): string {
-  if (causeChainContains(error, /database is locked|SQLITE_BUSY/)) {
+  if (
+    error.cause instanceof StorageLockBusyError ||
+    causeChainContains(error.cause, /database is locked|SQLITE_BUSY/)
+  ) {
     return "OAuth credential storage is busy in another process. Retry after its operation finishes.";
+  }
+  if (
+    causeChainContains(
+      error.cause,
+      /Missing OAuth credential chunk |OAuth credential chunk digest mismatch /,
+    )
+  ) {
+    return "OAuth credential record is incomplete or corrupted. Run /mcp logout <server> and sign in again.";
   }
   if (error.cause instanceof AndroidKeystoreRecordError || isAndroidStorageFailure(error.cause)) {
     return error.message;
   }
-  if (isNativeKeyringLoaderFailure(error)) {
+  if (isNativeKeyringLoaderFailure(error.cause)) {
     return `OAuth credential store unavailable. ${nativeKeyringLoaderGuidance}`;
   }
   if (isMacKeychainInteractionDenied(error.cause)) {
@@ -106,7 +119,7 @@ export function formatOAuthCredentialStoreUnavailable(error: OAuthCredentialStor
   }
   if (
     process.platform === "linux" &&
-    causeChainContains(error, /key\s*(?:has been\s*)?revoked|keyrevoked/i)
+    causeChainContains(error.cause, /key\s*(?:has been\s*)?revoked|keyrevoked/i)
   ) {
     return "OAuth credential store unavailable: the Linux session keyring may be revoked. Start Pi from a fresh login/keyring session and retry.";
   }

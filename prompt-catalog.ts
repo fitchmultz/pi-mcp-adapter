@@ -23,7 +23,9 @@ export function resolveCachedPrompts(
   const specs: PromptMetadata[] = [];
 
   for (const [serverName, entry] of Object.entries(cache.servers)) {
-    const definition = config.mcpServers[serverName];
+    const definition = Object.hasOwn(config.mcpServers, serverName)
+      ? config.mcpServers[serverName]
+      : undefined;
     if (!definition || entry.prompts === undefined || !isServerCacheUsable(entry, definition)) {
       continue;
     }

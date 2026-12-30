@@ -23,51 +23,66 @@ const literalSecretFields = new WeakMap<
 >();
 const literalRecordKeys = new WeakMap<Readonly<Record<string, string>>, ReadonlySet<string>>();
 
+function updateLiteralRecordKeys(
+  record: Readonly<Record<string, string>> | undefined,
+  keys: ReadonlySet<string> | undefined,
+  previous: ReadonlySet<string> | undefined,
+): void {
+  if (record === undefined) {
+    return;
+  }
+  if (keys !== undefined) {
+    literalRecordKeys.set(record, keys);
+  } else if (previous !== undefined) {
+    literalRecordKeys.delete(record);
+  }
+}
+
 function syncLiteralRecordKeys(
   entry: ServerEntry,
   fields: StoredLiteralSecretFields | undefined,
+  previous: StoredLiteralSecretFields | undefined,
 ): void {
-  if (entry.headers !== undefined) {
-    literalRecordKeys.delete(entry.headers);
+  const headers = fields?.headers;
+  const env = fields?.env;
+  if (entry.headers === entry.env) {
+    const keys = headers && env ? new Set([...headers, ...env]) : (headers ?? env);
+    updateLiteralRecordKeys(entry.headers, keys, previous?.headers ?? previous?.env);
+    return;
   }
-  if (entry.env !== undefined) {
-    literalRecordKeys.delete(entry.env);
-  }
-  if (entry.headers !== undefined && fields?.headers !== undefined) {
-    literalRecordKeys.set(entry.headers, fields.headers);
-  }
-  if (entry.env !== undefined && fields?.env !== undefined) {
-    literalRecordKeys.set(entry.env, fields.env);
-  }
+  updateLiteralRecordKeys(entry.headers, headers, previous?.headers);
+  updateLiteralRecordKeys(entry.env, env, previous?.env);
 }
 
 export function setLiteralSecretFields(
   entry: ServerEntry,
   fields: LiteralSecretFields,
 ): ServerEntry {
+  const previous = literalSecretFields.get(entry);
   const headers =
     fields.headers !== undefined && fields.headers.length > 0 ? new Set(fields.headers) : undefined;
   const env = fields.env !== undefined && fields.env.length > 0 ? new Set(fields.env) : undefined;
   const bearerToken = fields.bearerToken === true;
   if (!bearerToken && headers === undefined && env === undefined) {
     literalSecretFields.delete(entry);
-    syncLiteralRecordKeys(entry, undefined);
+    syncLiteralRecordKeys(entry, undefined, previous);
     return entry;
   }
   const stored: StoredLiteralSecretFields = { bearerToken, headers, env };
   literalSecretFields.set(entry, stored);
-  syncLiteralRecordKeys(entry, stored);
+  syncLiteralRecordKeys(entry, stored, previous);
   return entry;
 }
 
 export function copyLiteralSecretFields(target: ServerEntry, source: ServerEntry): void {
+  const previous = literalSecretFields.get(target);
   const literal = literalSecretFields.get(source);
   if (literal === undefined) {
     literalSecretFields.delete(target);
   } else {
     literalSecretFields.set(target, literal);
   }
-  syncLiteralRecordKeys(target, literal);
+  syncLiteralRecordKeys(target, literal, previous);
 }
 
 export function isLiteralBearerToken(entry: Pick<ServerEntry, "bearerToken">): boolean {
