@@ -1994,4 +1994,59 @@ describe("host-runtime hardening R14-01..R14-20", () => {
     await changedEligibility.controller.ensureHydrated(ctxInside);
     expect(changedEligibility.freezeSpy).not.toHaveBeenCalled();
   });
+
+  it("Review-4: session_shutdown for reload preserves loaded MCP tools in Pi active tool list", async () => {
+    const dir = await makeTempDir("pi-mcp-r14-reload-");
+    const agentDir = join(dir, "agent");
+    const projectDir = join(dir, "project");
+    await mkdir(agentDir, { recursive: true });
+    await mkdir(projectDir, { recursive: true });
+    vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+
+    const fixtureServer = resolve("__tests__/fixtures/tools-only-server.mjs");
+    const serverDef: ServerEntry = {
+      command: process.execPath,
+      args: [fixtureServer],
+      cwd: projectDir,
+      lifecycle: "eager",
+    };
+
+    const host = await createTestExtensionContext("builtin");
+    onTestFinished(() => host.dispose());
+    const runtime = new McpHostRuntime(host.api, {
+      config: { mcpServers: { local: serverDef } },
+    });
+    runtime.install();
+
+    const startHandler = requireValue(
+      host.resourceLoader
+        .getExtensions()
+        .extensions.flatMap((ext) => ext.handlers.get("session_start") ?? [])[0],
+    );
+    const shutdownHandler = requireValue(
+      host.resourceLoader
+        .getExtensions()
+        .extensions.flatMap((ext) => ext.handlers.get("session_shutdown") ?? [])[0],
+    );
+
+    await startHandler(
+      { type: "session_start", reason: "startup" },
+      { ...host.context, cwd: projectDir },
+    );
+    await runtime.getToolState();
+    await vi.waitFor(() => {
+      expect(host.api.getAllTools().some((tool) => tool.name === "mcp__local__noop")).toBe(true);
+    });
+
+    // Simulate Pi activating a deferred MCP tool (as tool_search / branch navigation does).
+    host.api.setActiveTools([...host.api.getActiveTools(), "mcp__local__noop"]);
+    expect(host.api.getActiveTools()).toContain("mcp__local__noop");
+
+    // Reload shutdown must NOT strip Pi-owned active tools before Pi reloads extensions.
+    await shutdownHandler(
+      { type: "session_shutdown", reason: "reload" },
+      { ...host.context, cwd: projectDir },
+    );
+    expect(host.api.getActiveTools()).toContain("mcp__local__noop");
+  });
 });

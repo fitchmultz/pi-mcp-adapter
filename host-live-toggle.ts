@@ -651,14 +651,6 @@ export function createHostServices(input: {
       modules.skillsTracker?.reset();
       prompts.clear();
       workingSession.reset();
-      if (isPiRuntimeActive(pi)) {
-        toolLoader.sync({ mcpServers: {} }, null, null, (registeredPins) =>
-          startupGatewayTool
-            ? tools.syncGateways({ mcpServers: {} }, null, registeredPins)
-            : undefined,
-        );
-        toolLoader.settlePins();
-      }
     },
     reconcileSession: (args) =>
       runLiveSessionReconcile({
