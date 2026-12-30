@@ -408,22 +408,22 @@ export async function executeConnect(
     saveConnectedMetadata(state, serverName, authenticated.connection, current.definition);
     return executeList(state, serverName, limit, offset);
   } catch (error) {
-    if (!state.owner.isActive() || isAbortError(error, ownedSignal)) {
-      throw error;
-    }
-    const current = connectionDefinition(state, serverName, "connect");
-    if (current.error) {
-      return current.error;
-    }
+    const aborted = isAbortError(error, ownedSignal);
     const message = error instanceof Error ? error.message : String(error);
-    recordFailure(state, serverName, message);
+    if (!aborted && state.owner.isActive()) {
+      const current = connectionDefinition(state, serverName, "connect");
+      if (current.error) {
+        return current.error;
+      }
+      recordFailure(state, serverName, message);
+    }
     return {
       content: [
         { type: "text" as const, text: `Failed to connect to "${serverName}": ${message}` },
       ],
       details: {
         mode: "connect",
-        error: "connect_failed",
+        error: aborted ? "aborted" : "connect_failed",
         server: serverName,
         message,
       },

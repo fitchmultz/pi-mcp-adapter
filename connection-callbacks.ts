@@ -828,28 +828,25 @@ export class ConnectionCallbacks {
   ): Promise<void> {
     const { client } = connection;
     const signal = combineAbortSignals(this.lifecycle.runtimeSignal, connection.backgroundSignal);
-    try {
-      if (connection.pendingResources === undefined) {
-        const resources = await this.fetchResourcesForRefresh(serverName, client, signal);
-        if (
-          resources === undefined ||
-          !this.isCurrentStaleResources(serverName, connection, generation)
-        ) {
-          return;
-        }
-        connection.pendingResources = resources;
-      }
-      const templates = await this.fetchTemplatesForListChanged(serverName, client, signal);
-      if (templates !== undefined) {
-        this.commitRefreshedResourceTemplates({ serverName, connection, generation, templates });
-      }
-    } finally {
+    if (connection.pendingResources === undefined) {
+      const resources = await this.fetchResourcesForRefresh(serverName, client, signal);
       if (
-        connection.resourceTemplatesGeneration === generation &&
-        connection.skillDiscoveryFailed === undefined
+        resources === undefined ||
+        !this.isCurrentStaleResources(serverName, connection, generation)
       ) {
-        this.refreshSkills(serverName, connection);
+        return;
       }
+      connection.pendingResources = resources;
+    }
+    const templates = await this.fetchTemplatesForListChanged(serverName, client, signal);
+    if (templates !== undefined) {
+      this.commitRefreshedResourceTemplates({ serverName, connection, generation, templates });
+    }
+    if (
+      connection.resourceTemplatesGeneration === generation &&
+      connection.skillDiscoveryFailed === undefined
+    ) {
+      this.refreshSkills(serverName, connection);
     }
   }
 

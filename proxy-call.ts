@@ -72,17 +72,17 @@ export async function executeCall(
   const { toolName, args: rawArgs, signal } = request;
   const ownedSignal = combineAbortSignals(state.owner.signal, signal);
   throwIfAborted(ownedSignal);
-  const trimmedServer =
+  const serverOverride =
     typeof request.serverOverride === "string"
-      ? request.serverOverride.trim()
+      ? normalizeServerTarget(request.serverOverride)
       : request.serverOverride;
-  const invalid = invalidCallRequest(toolName, trimmedServer);
+  const invalid = invalidCallRequest(toolName, serverOverride);
   if (invalid) {
     return invalid;
   }
   const input = {
     ...request,
-    serverOverride: normalizeServerTarget(trimmedServer),
+    serverOverride,
     identity: request.identity ?? {},
     options: request.options ?? {},
   };

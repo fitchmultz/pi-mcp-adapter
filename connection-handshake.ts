@@ -39,9 +39,15 @@ export async function closeFailedConnectionSetup(
   const results = abortCleanupFailed
     ? []
     : await Promise.allSettled([abortCleanup ?? Promise.resolve().then(() => client.close())]);
-  await drainClientCallbacks(client);
-  releaseWhenSettled(client);
-  return cleanupFailures(results);
+  const failures = cleanupFailures(results);
+  try {
+    await drainClientCallbacks(client);
+  } catch (error) {
+    failures.push(error);
+  } finally {
+    releaseWhenSettled(client);
+  }
+  return failures;
 }
 
 export class ConnectionHandshake {

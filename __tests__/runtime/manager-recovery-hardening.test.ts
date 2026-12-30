@@ -667,43 +667,6 @@ describe("manager and session recovery hardening (R03-01..R03-17)", () => {
     ).toHaveLength(2);
   });
 
-  it("R03-09: refreshStagedResources still runs skill rediscovery when fetchResourcesForRefresh fails", async () => {
-    const manager = createManager();
-    let failResources = false;
-    const peer = createInMemoryPeer({
-      capabilities: {
-        tools: {},
-        resources: { listChanged: true },
-      },
-      onRequest: (method) => {
-        if (method === "resources/list" && failResources) {
-          throw new Error("transient resources/list outage");
-        }
-        return defaultPeerReply(method, {
-          tools: {},
-          resources: { listChanged: true },
-        });
-      },
-    });
-    cleanups.push(peer.close);
-    manager.setTransportHooks({ createStdioTransport: () => peer.clientTransport });
-
-    const connection = await manager.connect("demo", stdioDef);
-    expect(connection.skillDiscoveryFailed).toBe(false);
-
-    // Trigger resources/list_changed while resources/list fails -> invalidates catalog with pendingResources = undefined
-    // and clears skillDiscoveryFailed.
-    failResources = true;
-    await peer.notify("notifications/resources/list_changed", {});
-    await expect.poll(() => connection.resourceTemplatesStale).toBe(true);
-    expect(connection.pendingResources).toBeUndefined();
-    expect(connection.skillDiscoveryFailed).toBeUndefined();
-
-    // Refreshing while resources/list still fails must still run skill rediscovery.
-    await manager.refreshStaleResourceCatalogs("demo");
-    expect(connection.skillDiscoveryFailed).toBe(false);
-  });
-
   it("R03-10: createClient does not claim client into disposal when handler registration throws", async () => {
     const manager = createManager();
     const ui = createMockUi();

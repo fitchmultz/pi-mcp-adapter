@@ -380,13 +380,11 @@ export async function executeGateway(
   throwIfAborted(signal);
   const ctx = withResolvedExecutionCwd(pi, rawCtx);
   const params = parseGatewayArguments(prepareGatewayArguments(rawParams));
-  if (params.action !== "call") {
-    const target = normalizeServerTarget(params.server);
-    if (target === undefined) {
-      delete params.server;
-    } else {
-      params.server = target;
-    }
+  const target = normalizeServerTarget(params.server);
+  if (target === undefined) {
+    delete params.server;
+  } else {
+    params.server = target;
   }
   const ready = await prepareGatewayState(host, options, {
     id: toolCallId,

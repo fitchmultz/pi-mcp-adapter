@@ -151,6 +151,8 @@ it("R04-03 preserves null-prototype arguments and omits undefined object propert
 
 it.each([
   [{ action: "list", server: " \t" }, "list requires server"],
+  [{ action: "connect", server: " \t" }, "connect requires server"],
+  [{ action: "describe", tool: " \t" }, "describe requires tool"],
   [{ action: "call", tool: " \t" }, "call requires tool"],
   [{ action: "get-prompt", server: "demo", prompt: " \t" }, "get-prompt requires prompt"],
   [{ action: "read-resource", server: "demo", uri: " \t" }, "read-resource requires uri"],
@@ -178,30 +180,6 @@ it("R04-04 retains whitespace queries as unfiltered searches", async () => {
     details: { mode: "search" },
   });
 });
-
-it.each(["", " \t"])(
-  "R04-05 rejects explicit blank server %j on both call entry points",
-  async (server) => {
-    const { state, connection } = await proxyRuntimeState();
-    state.outputDirectory = await outputDirectory();
-    const { run } = await gateway(state);
-    const dispatch = vi.spyOn(connection.client, "callTool");
-    const bare = await executeCall(state, { toolName: "mcp__demo__tool", serverOverride: server });
-    expect(bare.details.error).toBe("invalid_arguments");
-    const throughGateway = await run({
-      action: "call",
-      tool: "mcp__demo__tool",
-      server,
-      format: "structured",
-    });
-    expect(throughGateway).toMatchObject({
-      isError: true,
-      details: { error: "invalid_arguments" },
-      structuredContent: { isError: true },
-    });
-    expect(dispatch).not.toHaveBeenCalled();
-  },
-);
 
 it("R04-06 uses callback mode only when no own auth input key is present", async () => {
   const complete = vi.spyOn(authFlow, "completeAuthFromInput").mockResolvedValue("authenticated");
@@ -568,27 +546,32 @@ it("R04-17 rejects closed connections without publishing a catalog or syncing th
   expect(adapter.syncToolSurface).not.toHaveBeenCalled();
 });
 
-it.each(["caller", "owner"])("R04-17 rethrows %s cancellation during connect", async (cancel) => {
-  const { state, connection } = await proxyRuntimeState();
-  const { host } = await gateway(state);
-  state.ui = host.context.ui;
-  state.config.settings = { showStatusIcon: false, mcpFooterStatus: "off" };
-  const status = vi.spyOn(state.ui, "setStatus");
-  const controller = new AbortController();
-  vi.spyOn(state.manager, "reconnect").mockImplementation(async () => {
-    if (cancel === "owner") {
-      await state.owner.stop("owner cancelled");
-    } else {
-      controller.abort(new Error("caller cancelled"));
-    }
-    return connection;
-  });
-  await expect(
-    executeConnect(state, { serverName: "demo", signal: controller.signal }),
-  ).rejects.toThrow(`${cancel} cancelled`);
-  expect(state.failureMessages.has("demo")).toBe(false);
-  expect(status).toHaveBeenCalledTimes(cancel === "owner" ? 1 : 2);
-});
+it.each(["caller", "owner"])(
+  "R04-17 reports %s cancellation without recording a failure",
+  async (cancel) => {
+    const { state, connection } = await proxyRuntimeState();
+    const { host } = await gateway(state);
+    state.ui = host.context.ui;
+    state.config.settings = { showStatusIcon: false, mcpFooterStatus: "off" };
+    const status = vi.spyOn(state.ui, "setStatus");
+    const controller = new AbortController();
+    vi.spyOn(state.manager, "reconnect").mockImplementation(async () => {
+      if (cancel === "owner") {
+        await state.owner.stop("owner cancelled");
+      } else {
+        controller.abort(new Error("caller cancelled"));
+      }
+      return connection;
+    });
+    await expect(
+      executeConnect(state, { serverName: "demo", signal: controller.signal }),
+    ).resolves.toMatchObject({
+      details: { error: "aborted", message: `${cancel} cancelled` },
+    });
+    expect(state.failureMessages.has("demo")).toBe(false);
+    expect(status).toHaveBeenCalledTimes(cancel === "owner" ? 1 : 2);
+  },
+);
 
 it.each(["connect", "call"] as const)(
   "R04-18 %s uses the current config after awaited connection work",

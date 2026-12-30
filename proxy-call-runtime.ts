@@ -26,6 +26,7 @@ import {
   resolveMcpOutputGuardOptions,
   formatMcpResultReference,
 } from "./mcp-output-guard.ts";
+import { asObjectRecord } from "./mcp-output-values.ts";
 import {
   appendStderrTail,
   createNoProgressBudget,
@@ -384,7 +385,14 @@ class ToolCallRuntime {
       "result" in context &&
       !fitsDetailsLimit(context.result, this.outputGuardOptions.detailsMaxBytes)
     ) {
-      context.result = retained.mcpResult;
+      const structuredContent = asObjectRecord(context.result)?.structuredContent;
+      const recoveryResult = { omitted: true, structuredContent };
+      // Keep small structured receipts available even when rendered output spills to disk.
+      context.result =
+        structuredContent !== undefined &&
+        fitsDetailsLimit(recoveryResult, this.outputGuardOptions.detailsMaxBytes)
+          ? recoveryResult
+          : retained.mcpResult;
     }
     return {
       content: [

@@ -676,73 +676,15 @@ class ConnectionSetup {
     return captured;
   }
 
-  private async runFailedSetupCleanup(
-    transport: Transport,
-    failure: unknown,
-    finalizeClient: (client: ManagedClient) => void,
-  ): Promise<unknown[]> {
-    const abortCleanup = ConnectionHandshake.cleanup(transport);
-    const abortCleanupFailed =
-      failure instanceof AggregateError &&
-      failure.message === "MCP connection abort cleanup failed";
-    const observedCloseFailures: unknown[] = [];
-    let closeAttempt: Promise<unknown> | undefined;
-    const recordCloseFailure = (promise: Promise<unknown>): void => {
-      closeAttempt = promise.then(
-        () => undefined,
-        (closeError: unknown) => {
-          observedCloseFailures.push(closeError);
-        },
-      );
-    };
-    const targetClient = this.client;
-    const ownClose = Object.getOwnPropertyDescriptor(targetClient, "close");
-    let wrappedClose = false;
-    if (!abortCleanupFailed) {
-      if (abortCleanup) {
-        recordCloseFailure(abortCleanup);
-      } else {
-        const closeClient = targetClient.close.bind(targetClient);
-        targetClient.close = () => {
-          const closing = Promise.resolve().then(() => closeClient());
-          recordCloseFailure(closing);
-          return closing;
-        };
-        wrappedClose = true;
-      }
-    }
-    try {
-      return await closeFailedConnectionSetup(targetClient, transport, failure, finalizeClient);
-    } catch (cleanupError) {
-      await closeAttempt;
-      finalizeClient(targetClient);
-      return [...observedCloseFailures, cleanupError];
-    } finally {
-      if (wrappedClose) {
-        if (ownClose) {
-          Object.defineProperty(targetClient, "close", ownClose);
-        } else {
-          Reflect.deleteProperty(targetClient, "close");
-        }
-      }
-    }
-  }
-
   private async failSetup(failure: unknown, transport: Transport): Promise<ServerConnection> {
     const { factory, runtime, definition } = this.options;
     // Stdio has no HTTP-style rejection status. A child can reject its
     // environment simply by exiting before initialization completes.
     this.options.stdioSecrets?.invalidate();
-    let released = false;
-    const finalizeClient = (client: ManagedClient) => {
-      if (released) {
-        return;
-      }
-      released = true;
+    const failures = await closeFailedConnectionSetup(this.client, transport, failure, (client) => {
       this.cleanupDiagnostics();
       factory.lifecycle.disposal.releaseWhenSettled(client);
-    };
-    const failures = await this.runFailedSetupCleanup(transport, failure, finalizeClient);
+    });
     if (runtime.isOAuthChallenge(failure) && supportsOAuth(definition) && failures.length === 0) {
       const connection = this.connection(transport, "needs-auth");
       factory.recordNeedsAuth(connection, this.client.oauthProvider?.lastObservedTokenSnapshot);
