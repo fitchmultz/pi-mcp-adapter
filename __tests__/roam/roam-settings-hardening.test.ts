@@ -31,10 +31,17 @@ describe("Roam settings boundary validation", () => {
     { env: { " ": "value" } },
     { env: { "KEY\u0000": "value" } },
     { env: { KEY: "" } },
-    { env: { KEY: "value\u007f" } },
+    { env: { KEY: "value\u0000" } },
   ])("R09-04 rejects semantically invalid decrypted vault maps: %j", (payload) => {
     const bytes = new TextEncoder().encode(JSON.stringify(payload));
     expect(() => decodeSecretPayload(bytes)).toThrow(InvalidSecretPayloadError);
+  });
+
+  it("R09-04 allows multiline credentials (e.g. PEM keys) in secret env maps", () => {
+    const pem =
+      "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBK\n-----END PRIVATE KEY-----\n";
+    const bytes = new TextEncoder().encode(JSON.stringify({ env: { PEM_KEY: pem } }));
+    expect(decodeSecretPayload(bytes)).toEqual({ env: { PEM_KEY: pem } });
   });
 
   it.each(["\r", "\n", "\u0000", "\t", "\u007f"])(

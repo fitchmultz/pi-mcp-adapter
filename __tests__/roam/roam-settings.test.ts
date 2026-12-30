@@ -682,6 +682,30 @@ describe("Roam native MCP adapter settings", () => {
       env: { API_TOKEN: "stdio-secret-token", api_token: "lowercase-env-token" },
     });
 
+    // Multiline credentials (such as PEM private keys) must remain valid in secretEnv through worker resolution.
+    const multilinePem = "-----BEGIN PRIVATE KEY-----\nline1\n-----END PRIVATE KEY-----\n";
+    await upsertAsAdmin({
+      name: "local-stdio",
+      previousName: "local-stdio",
+      server: {
+        kind: "stdio",
+        command: "npx",
+        args: ["-y", "@example/mcp"],
+        cwd: "/tmp",
+        env: { LOG_LEVEL: "info" },
+        secretEnv: { PEM_KEY: multilinePem },
+      },
+    });
+    const multilineEnv = await readAsWorker();
+    expect(multilineEnv.unavailable).toEqual([]);
+    expect(multilineEnv.secrets["local-stdio"]).toEqual({
+      env: {
+        API_TOKEN: "stdio-secret-token",
+        api_token: "lowercase-env-token",
+        PEM_KEY: multilinePem,
+      },
+    });
+
     await removeAsAdmin("acme-http", "local-stdio");
   });
 

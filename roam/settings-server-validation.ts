@@ -106,8 +106,11 @@ function validateEntryValue(
   if (secret && value === "") {
     throw invalid("args", `Enter a value for ${label} "${key}".`);
   }
-  if ((secret || header) && hasControlCharacters(value)) {
+  if (header && hasControlCharacters(value)) {
     throw invalid("args", `The value for ${label} "${key}" cannot contain control characters.`);
+  }
+  if (!header && value.includes("\0")) {
+    throw invalid("args", `The value for ${label} "${key}" cannot contain NUL characters.`);
   }
 }
 
