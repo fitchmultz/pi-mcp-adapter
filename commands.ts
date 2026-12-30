@@ -35,6 +35,7 @@ import { supportsOAuth } from "./utils.ts";
 import type { SetupPanelCallbacks } from "./mcp-setup-contract.ts";
 import {
   buildPanelNotices,
+  sanitizeCommandText,
   showStatus,
   withFallbackServerProvenance,
 } from "./mcp-inspection-commands.ts";
@@ -183,6 +184,9 @@ export async function openMcpSetup(input: {
   });
 
   const { createMcpSetupPanel } = await import("./mcp-setup-panel.ts");
+  if (!state.owner.isActive()) {
+    return { configChanged: false };
+  }
   return ctx.ui.custom<PanelFlowResult>(
     (tui, theme, keybindings, done) =>
       createMcpSetupPanel({
@@ -250,6 +254,9 @@ async function launchMcpPanelOverlay(input: {
   const { ctx, config, cache, provenance, noticeLines, state, onDirectToolsConfigChanged } = input;
   const { createMcpPanel, buildMcpPanelCallbacks } = await loadPanel();
   const callbacks = await buildMcpPanelCallbacks(state, config, ctx);
+  if (!state.owner.isActive()) {
+    return false;
+  }
   let configChanged = false;
   await ctx.ui.custom<McpPanelResult>(
     (tui, theme, keybindings, done) =>
@@ -345,7 +352,7 @@ export async function openMcpPanel(input: {
     state,
     onDirectToolsConfigChanged,
   });
-  if (sharedConfigHintShown) {
+  if (sharedConfigHintShown && state.owner.isActive()) {
     markSharedConfigHintShown();
   }
   return { configChanged };
@@ -387,7 +394,7 @@ export async function openMcpAuthPanel(
   if (oauthServers.length === 0) {
     const disabledOAuthServers = serverEntries
       .filter(([, definition]) => isServerDisabled(definition) && supportsOAuth(definition))
-      .map(([serverName]) => serverName);
+      .map(([serverName]) => sanitizeCommandText(serverName));
     if (disabledOAuthServers.length > 0) {
       const enableCommands = disabledOAuthServers
         .map((serverName) => `/mcp enable ${serverName}`)
@@ -412,6 +419,9 @@ export async function openMcpAuthPanel(
   );
   const { createMcpPanel, buildMcpPanelCallbacks } = await loadPanel();
   const callbacks = await buildMcpPanelCallbacks(state, config, ctx);
+  if (!state.owner.isActive()) {
+    return { configChanged: false };
+  }
 
   return ctx.ui.custom<PanelFlowResult>(
     (tui, theme, keybindings, done) =>

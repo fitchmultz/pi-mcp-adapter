@@ -7,6 +7,7 @@ import { buildToolMetadata, isUiResourceUri, preserveResolvedToolNames } from ".
 import {
   computeServerHash,
   getMetadataCacheDiskRevision,
+  isOlderCacheEntry,
   isServerCacheUsable,
   loadMetadataCache,
   saveMetadataCache,
@@ -25,6 +26,7 @@ import { cleanupServerSkills, syncConnectedServerSkills } from "./mcp-skills-sto
 import { logger } from "./logger.ts";
 import { getFailureBackoffMap } from "./server-status.ts";
 import { CACHE_VERSION } from "./metadata-cache-constants.ts";
+import { getOwnRecordValue } from "./config-validation.ts";
 
 export function clearFailure(state: McpExtensionState, serverName: string): void {
   state.failureTracker.delete(serverName);
@@ -39,7 +41,7 @@ export function clearFailure(state: McpExtensionState, serverName: string): void
   entries?.delete(serverName);
 }
 export function markKeepAliveAfterConnect(state: McpExtensionState, serverName: string): void {
-  const definition = state.config.mcpServers[serverName];
+  const definition = getOwnRecordValue(state.config.mcpServers, serverName);
   if (!definition || isServerDisabled(definition)) {
     return;
   }
@@ -54,7 +56,7 @@ export function updateServerMetadata(state: McpExtensionState, serverName: strin
     return;
   }
 
-  const definition = state.config.mcpServers[serverName];
+  const definition = getOwnRecordValue(state.config.mcpServers, serverName);
   if (!definition) {
     return;
   }
@@ -111,6 +113,7 @@ function syncServerInstructions(
 
 const CATALOG_SNAPSHOT_KEYS = [
   "tools",
+  "toolsFetchedAt",
   "toolsTtlMs",
   "toolsCacheScope",
   "authContextHash",
@@ -120,6 +123,7 @@ const CATALOG_SNAPSHOT_KEYS = [
   "promptDiscoveryFailed",
   "skillDiscoveryFailed",
   "skills",
+  "verifiedSkillBundles",
   "instructions",
   "priorDiscovery",
 ] as const;
@@ -157,6 +161,7 @@ function captureConnectionCatalog(connection: ServerConnection): ConnectionCatal
   return {
     connection,
     tools: connection.tools,
+    toolsFetchedAt: connection.toolsFetchedAt,
     toolsTtlMs: connection.toolsTtlMs,
     toolsCacheScope: connection.toolsCacheScope,
     authContextHash: connection.authContextHash,
@@ -166,6 +171,7 @@ function captureConnectionCatalog(connection: ServerConnection): ConnectionCatal
     promptDiscoveryFailed: connection.promptDiscoveryFailed,
     skillDiscoveryFailed: connection.skillDiscoveryFailed,
     skills: connection.skills,
+    verifiedSkillBundles: connection.verifiedSkillBundles,
     instructions: connection.instructions,
     priorDiscovery: connection.priorDiscovery,
   };
@@ -463,7 +469,9 @@ export class MetadataCacheUpdates {
     this.lastSavedDiskRevision = outputRevision;
     const recordSnapshot = outputRevision !== undefined;
     for (const [name, entry] of batchEntries) {
-      this.commitSavedEntry(name, entry, batchSnapshots.get(name), recordSnapshot);
+      if (revisions?.savedEntries.has(name) === true) {
+        this.commitSavedEntry(name, entry, batchSnapshots.get(name), recordSnapshot);
+      }
     }
   }
 
@@ -517,9 +525,19 @@ export class MetadataCacheUpdates {
 
   private async runAsyncSave(state: Readonly<McpExtensionState>): Promise<void> {
     let busy = false;
+    // Freshness rejections remain pending, but only new entries should extend this drain.
+    const attempted = new Map<string, ServerCacheEntry>();
     try {
-      while (this.entries.size > 0) {
-        const batchEntries = [...this.entries.entries()];
+      while (true) {
+        const batchEntries = [...this.entries].filter(
+          ([name, entry]) => attempted.get(name) !== entry,
+        );
+        if (batchEntries.length === 0) {
+          return;
+        }
+        for (const [name, entry] of batchEntries) {
+          attempted.set(name, entry);
+        }
         const batchSnapshots = new Map(this.pendingSnapshots);
         const servers = Object.fromEntries(batchEntries);
         this.existing = undefined;
@@ -580,14 +598,19 @@ export function loadLiveMetadataCache(state: Readonly<McpExtensionState>): Metad
   }
   const servers = new Map<string, ServerCacheEntry>();
   for (const [name, entry] of Object.entries(cache?.servers ?? {})) {
-    const definition = state.config.mcpServers[name];
+    const definition = getOwnRecordValue(state.config.mcpServers, name);
     if (definition && isServerCacheUsable(entry, definition)) {
       servers.set(name, entry);
     }
   }
   for (const [name, entry] of entries) {
-    const definition = state.config.mcpServers[name];
-    if (definition && isServerCacheUsable(entry, definition)) {
+    const definition = getOwnRecordValue(state.config.mcpServers, name);
+    const current = servers.get(name);
+    if (
+      definition &&
+      !isOlderCacheEntry(entry, current) &&
+      isServerCacheUsable(entry, definition)
+    ) {
       servers.set(name, entry);
     }
   }
@@ -611,13 +634,19 @@ export function collectMetadataCacheUpdate(
     return;
   }
 
-  const definition = state.config.mcpServers[serverName];
+  const definition = getOwnRecordValue(state.config.mcpServers, serverName);
   if (!definition || isServerDisabled(definition)) {
     return;
   }
 
   const exposeSkillsGlobal = state.config.settings?.exposeSkills !== false;
-  const configHash = computeServerHash(definition);
+  let configHash: string;
+  try {
+    configHash = computeServerHash(definition);
+  } catch (error) {
+    logger.debug(`MCP: skipping metadata cache update for ${serverName}: ${String(error)}`);
+    return;
+  }
   updates.entries.set(
     serverName,
     cacheEntry(
@@ -625,8 +654,18 @@ export function collectMetadataCacheUpdate(
         connection,
         definition,
         configHash,
-        getExistingEntry: () =>
-          updates.entries.get(serverName) ?? updates.getExisting(state)?.servers[serverName],
+        getExistingEntry: () => {
+          const pending = updates.entries.get(serverName);
+          if (pending !== undefined && pending.toolsFetchedAt === undefined) {
+            // A timestamp-less entry cannot be rejected on freshness.
+            return pending;
+          }
+          const existing = updates.getExisting(state);
+          const diskEntry = existing ? getOwnRecordValue(existing.servers, serverName) : undefined;
+          return pending !== undefined && !isOlderCacheEntry(pending, diskEntry)
+            ? pending
+            : diskEntry;
+        },
         exposeSkillsGlobal,
       },
       options,
@@ -796,7 +835,7 @@ export function flushMetadataCache(state: McpExtensionState): void {
       if (connection.status !== "connected") {
         continue;
       }
-      const definition = state.config.mcpServers[name];
+      const definition = getOwnRecordValue(state.config.mcpServers, name);
       if (
         diskUnchanged &&
         definition &&

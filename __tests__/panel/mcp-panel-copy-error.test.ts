@@ -133,4 +133,34 @@ describe("mcp-panel failure copy", () => {
       }
     },
   );
+
+  it("updates failureMessage on reconnect rejection so ctrl+y copies the fresh error instead of stale or null", async () => {
+    const { createMcpPanel } = await import("../../mcp-panel.ts");
+    const panel = createMcpPanel({
+      config: { mcpServers: { demo: { command: "node" } } },
+      cache: null,
+      provenance: new Map(),
+      callbacks: {
+        reconnect: async () => {
+          throw new Error("fresh reconnect socket reset");
+        },
+        canAuthenticate: () => false,
+        authenticate: async () => ({ ok: false }),
+        getConnectionStatus: () => "failed",
+        getFailureMessage: () => null,
+        refreshCacheAfterReconnect: () => null,
+      },
+      tui: { requestRender: noop },
+      done: noop,
+    });
+    try {
+      panel.handleInput("\x12"); // ctrl+r
+      await flush();
+      panel.handleInput("\x19"); // ctrl+y
+      await flush();
+      expect(mocks.copyToClipboard).toHaveBeenCalledWith("fresh reconnect socket reset");
+    } finally {
+      panel.dispose();
+    }
+  });
 });

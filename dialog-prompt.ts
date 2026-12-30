@@ -389,6 +389,9 @@ class DialogPromptComponent implements DialogComponent {
   }
   private resolveAction(data: string): DialogAction | undefined {
     const { api, keybindings } = this.core;
+    if (api.matchesKey(data, "ctrl+c")) {
+      return { kind: "cancel" };
+    }
     if (keybindings !== undefined && typeof keybindings.matches === "function") {
       for (const [binding, action] of CONFIGURED_SELECT_ACTIONS) {
         if (keybindings.matches(data, binding)) {
@@ -402,7 +405,6 @@ class DialogPromptComponent implements DialogComponent {
     }
     const defaults: readonly (readonly [DialogTuiKeyId, DialogAction])[] = [
       [api.Key.escape, { kind: "cancel" }],
-      ["ctrl+c", { kind: "cancel" }],
       [api.Key.enter, { kind: "confirm" }],
       [api.Key.pageDown, { kind: "page", delta: 1 }],
       [api.Key.pageUp, { kind: "page", delta: -1 }],

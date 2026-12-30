@@ -1,6 +1,7 @@
 // metadata-cache.ts - Persistent MCP metadata cache
 import {
   closeSync,
+  constants,
   fchmodSync,
   fstatSync,
   chmodSync,
@@ -20,6 +21,7 @@ import { hasCwdSafeSshArgs, isSshBinary } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
 import { getMetadataCachePath } from "./agent-dir.ts";
 import { isGlobalServerDefinition } from "./config-server-scope.ts";
+import { getOwnRecordValue, setOwnRecordValue } from "./config-validation.ts";
 import {
   StorageLockBusyError,
   withAsyncStorageLock,
@@ -272,6 +274,11 @@ interface CacheWritePlan {
   rawEnvelope: RawCacheEnvelope;
 }
 
+interface CacheSavePreparation {
+  plan: CacheWritePlan | undefined;
+  savedEntries: ReadonlySet<string>;
+}
+
 function serializeEntry(entry: unknown): string {
   if (entry === null || typeof entry !== "object") {
     return JSON.stringify(entry);
@@ -294,23 +301,36 @@ function snapshotIncomingEntry(entry: ServerCacheEntry): unknown {
   return copy;
 }
 
-function prepareCacheWritePlan(options: {
+export function isOlderCacheEntry(
+  incoming: ServerCacheEntry,
+  current: ServerCacheEntry | undefined,
+): boolean {
+  return (
+    current !== undefined &&
+    incoming.toolsFetchedAt !== undefined &&
+    current.configHash === incoming.configHash &&
+    current.authContextHash === incoming.authContextHash &&
+    (current.toolsFetchedAt ?? current.cachedAt) > incoming.toolsFetchedAt
+  );
+}
+
+function prepareCacheSave(options: {
   cachePath: string;
   existing: ExistingCacheForSave | undefined;
   incoming: MetadataCache["servers"];
   selectedServers: Iterable<string>;
-}): CacheWritePlan | undefined {
+}): CacheSavePreparation {
   const { cachePath, existing, selectedServers } = options;
   const existingServers = existing?.envelope.servers ?? {};
   const now = Date.now();
   // Check under the writer lock: another session may have published while our save was queued.
   const incoming = Object.fromEntries(
     Object.entries(options.incoming).filter(([name, entry]) => {
-      const current = existingServers[name];
+      const current = getOwnRecordValue(existingServers, name);
       return (
         entry.toolsFetchedAt === undefined ||
         !isValidatedParsedCacheEntry(current) ||
-        (current.toolsFetchedAt ?? current.cachedAt) <= entry.toolsFetchedAt
+        !isOlderCacheEntry(entry, current)
       );
     }),
   );
@@ -320,11 +340,12 @@ function prepareCacheWritePlan(options: {
     selectedServers,
     now,
   });
+  const savedEntries = new Set(Object.keys(incoming));
   if (
     existing &&
     !pruned &&
     Object.entries(incoming).every(([name, entry]) =>
-      matchesFreshEntry(existingServers[name], entry, now),
+      matchesFreshEntry(getOwnRecordValue(existingServers, name), entry, now),
     )
   ) {
     if (snapshot?.path !== cachePath || snapshot.revision !== existing.revision) {
@@ -335,26 +356,30 @@ function prepareCacheWritePlan(options: {
         rawEnvelope: existing.envelope,
       };
     }
-    return undefined;
+    return { plan: undefined, savedEntries };
   }
   for (const [name, entry] of Object.entries(incoming)) {
-    if (entry === existingServers[name] && validatedFrozenEntries.has(entry)) {
+    if (entry === getOwnRecordValue(existingServers, name) && validatedFrozenEntries.has(entry)) {
       continue;
     }
-    servers[name] = snapshotIncomingEntry(entry);
+    setOwnRecordValue(servers, name, snapshotIncomingEntry(entry));
   }
   const members = Object.entries(servers).map(
     ([name, entry]) => `${JSON.stringify(name)}:${serializeEntry(entry)}`,
   );
   return {
-    serialized: `{"version":${CACHE_VERSION},"servers":{${members.join(",")}}}`,
-    rawEnvelope: { version: CACHE_VERSION, servers },
+    plan: {
+      serialized: `{"version":${CACHE_VERSION},"servers":{${members.join(",")}}}`,
+      rawEnvelope: { version: CACHE_VERSION, servers },
+    },
+    savedEntries,
   };
 }
 
 export interface MetadataCacheSaveRevisions {
   readonly inputRevision: string | undefined;
   readonly outputRevision: string | undefined;
+  readonly savedEntries: ReadonlySet<string>;
 }
 
 export interface SaveMetadataCacheAsyncOptions extends Partial<AsyncStorageLockOptions> {
@@ -445,14 +470,14 @@ export function saveMetadataCache(
     let revisions: MetadataCacheSaveRevisions | undefined;
     withStorageLock(`${cachePath}.lock.sqlite`, () => {
       const existing = readCacheForSave(cachePath);
-      const plan = prepareCacheWritePlan({
+      const { plan, savedEntries } = prepareCacheSave({
         cachePath,
         existing,
         incoming: cache.servers,
         selectedServers,
       });
       const outputRevision = plan ? writeCacheSnapshot(cachePath, plan) : existing?.revision;
-      revisions = { inputRevision: existing?.revision, outputRevision };
+      revisions = { inputRevision: existing?.revision, outputRevision, savedEntries };
     });
     if (revisions) {
       onSave?.(revisions);
@@ -491,7 +516,7 @@ export async function saveMetadataCacheAsync(
       `${cachePath}.lock.sqlite`,
       async () => {
         const existing = await readCacheForSaveAsync(cachePath);
-        const plan = prepareCacheWritePlan({
+        const { plan, savedEntries } = prepareCacheSave({
           cachePath,
           existing,
           incoming: cache.servers,
@@ -500,7 +525,7 @@ export async function saveMetadataCacheAsync(
         const outputRevision = plan
           ? await writeCacheSnapshotAsync(cachePath, plan)
           : existing?.revision;
-        revisions = { inputRevision: existing?.revision, outputRevision };
+        revisions = { inputRevision: existing?.revision, outputRevision, savedEntries };
       },
       lockOptions,
     );
@@ -557,9 +582,36 @@ function matchesFreshEntry(existing: unknown, incoming: ServerCacheEntry, now: n
   );
 }
 
+const NO_FOLLOW = Object.hasOwn(constants, "O_NOFOLLOW") ? constants.O_NOFOLLOW : 0;
+const CACHE_STAGE_FLAGS = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | NO_FOLLOW;
+
+function openCacheStageSync(tmpPath: string): number {
+  try {
+    return openSync(tmpPath, CACHE_STAGE_FLAGS, 0o600);
+  } catch (error) {
+    if (asObjectRecord(error)?.code !== "EEXIST") {
+      throw error;
+    }
+    unlinkSync(tmpPath);
+    return openSync(tmpPath, CACHE_STAGE_FLAGS, 0o600);
+  }
+}
+
+async function openCacheStage(tmpPath: string): ReturnType<typeof open> {
+  try {
+    return await open(tmpPath, CACHE_STAGE_FLAGS, 0o600);
+  } catch (error) {
+    if (asObjectRecord(error)?.code !== "EEXIST") {
+      throw error;
+    }
+    await unlink(tmpPath);
+    return open(tmpPath, CACHE_STAGE_FLAGS, 0o600);
+  }
+}
+
 function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
-  const fd = openSync(tmpPath, "w", 0o600);
+  const fd = openCacheStageSync(tmpPath);
   try {
     try {
       fchmodSync(fd, 0o600);
@@ -589,7 +641,7 @@ function writeCacheSnapshot(cachePath: string, plan: CacheWritePlan): string {
 
 async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan): Promise<string> {
   const tmpPath = `${cachePath}.${process.pid}.tmp`;
-  const handle = await open(tmpPath, "w", 0o600);
+  const handle = await openCacheStage(tmpPath);
   try {
     try {
       await handle.chmod(0o600);
@@ -616,7 +668,7 @@ async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan):
   }
 }
 
-function normalizeHashValue(value: unknown): unknown {
+export function normalizeHashValue(value: unknown): unknown {
   if (typeof value === "string") {
     return interpolateSecretExpression(value);
   }
@@ -811,6 +863,7 @@ function hasDynamicExpression(value: unknown): boolean {
 function usableDefinitionFields(d: ServerEntry, defaultCwd: string): readonly unknown[] {
   return [
     defaultCwd,
+    isGlobalServerDefinition(d),
     d.command,
     d.args,
     d.socket,
@@ -825,7 +878,7 @@ function usableDefinitionFields(d: ServerEntry, defaultCwd: string): readonly un
     d.exposeSkills,
     d.includeTools,
     d.excludeTools,
-    d.toolExposure,
+    d.toolExposure === undefined ? undefined : Object.entries(d.toolExposure),
     d.protocolVersion,
   ];
 }
@@ -834,6 +887,8 @@ function isMemoizableDefinition(definition: ServerEntry): boolean {
   return (
     !(typeof definition.command === "string" && isSshBinary(definition.command)) &&
     definition.bearerTokenEnv === undefined &&
+    definition.cwd?.startsWith("~") !== true &&
+    definition.socket?.startsWith("~") !== true &&
     ![
       definition.url,
       definition.cwd,
@@ -844,10 +899,6 @@ function isMemoizableDefinition(definition: ServerEntry): boolean {
       definition.bearerToken,
     ].some(hasDynamicExpression)
   );
-}
-
-function fieldsEqual(left: readonly unknown[], right: readonly unknown[]): boolean {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
 function canMemoizeUsable(entry: ServerCacheEntry, definition: ServerEntry): boolean {
@@ -873,12 +924,12 @@ export function isServerCacheUsable(entry: unknown, definition: ServerEntry): bo
   const fields = usableDefinitionFields(definition, getServerDefaultCwd(definition));
   const byDef = usableCacheMemo.get(entry);
   const cached = byDef?.get(definition);
-  if (cached && fieldsEqual(cached.fields, fields)) {
+  if (cached && isDeepStrictEqual(cached.fields, fields)) {
     return cached.usable;
   }
   const usable = matchesServerHashWithAge(entry, definition, 0);
   const nextMap = byDef ?? new WeakMap<ServerEntry, UsableCacheMemoEntry>();
-  nextMap.set(definition, { fields, usable });
+  nextMap.set(definition, { fields: structuredClone(fields), usable });
   if (!byDef) {
     usableCacheMemo.set(entry, nextMap);
   }
@@ -948,7 +999,7 @@ export function getMissingConfiguredDirectToolServers(
       continue;
     }
 
-    const serverCache = cache?.servers[serverName];
+    const serverCache = cache ? getOwnRecordValue(cache.servers, serverName) : undefined;
     if (!canDeferDirectToolBootstrap(serverCache, definition)) {
       missing.push(serverName);
     }

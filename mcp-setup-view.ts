@@ -17,12 +17,12 @@ import {
   allocateRowGroups,
   createPanelStyler,
   sanitizeDisplayText,
+  sanitizePathText,
   sanitizeRowContent,
   type PanelStyler,
 } from "./mcp-panel-text.ts";
 import type { PanelKeys } from "./panel-keys.ts";
 
-const MIN_PANEL_WIDTH = 24;
 const COMPACT_WIDTH = 60;
 export const COMPACT_ACTION_ROWS = 7;
 const DESKTOP_PREVIEW_WIDTH = 74;
@@ -81,6 +81,7 @@ export class SetupView {
   private readonly preview: SetupPreview;
   private readonly state: SetupViewState;
   private readonly itemRows = new Map<number, number>();
+  private panelW = 1;
   constructor(state: SetupViewState) {
     this.state = state;
     this.preview = new SetupPreview(state);
@@ -89,8 +90,9 @@ export class SetupView {
   render(width: number): SetupViewResult {
     this.itemRows.clear();
     const totalBudget = this.totalRowBudget();
-    const panelW = Math.max(MIN_PANEL_WIDTH, width);
-    const innerW = panelW - 2;
+    const panelW = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+    this.panelW = panelW;
+    const innerW = Math.max(0, panelW - 2);
     const contentW = this.contentWidth(innerW);
     const screen = this.prepareScreen(innerW);
     const errors = this.configErrorLines(contentW);
@@ -99,10 +101,11 @@ export class SetupView {
     const fullHeader = this.renderHeaderLines(innerW, contentW, feedback);
     const compactTitle = this.padLine(this.s.title("MCP setup"), innerW);
     const fullHints = this.hintLines(this.screenHint(screen.kind), innerW);
-    const bottom = this.s.border(`└${"─".repeat(innerW)}┘`);
+    const bottom = this.horizontalBorder("└", "┘", innerW);
     let header: string[];
     let footer: string[];
     let bodyBudget: number | undefined;
+    let scrollErrors = false;
     if (totalBudget === undefined) {
       header = fullHeader;
       footer = [...fullHints, bottom];
@@ -113,7 +116,7 @@ export class SetupView {
         header = fullHeader;
         footer = [...fullHints, bottom];
       } else {
-        const scrollErrors = errors.length > 0 && feedback.length + 1 + minBodyRows > totalBudget;
+        scrollErrors = errors.length > 0 && feedback.length + 1 + minBodyRows > totalBudget;
         if (scrollErrors) {
           screen.previewLines = [...errors, ...screen.previewLines];
           minBodyRows = this.minimumBodyRows(screen);
@@ -140,7 +143,7 @@ export class SetupView {
       }
       bodyBudget = Math.max(0, totalBudget - header.length - footer.length);
     }
-    const body = this.renderScreenBody(screen, innerW, bodyBudget, header.length);
+    const body = this.renderScreenBody(screen, innerW, bodyBudget, header.length, scrollErrors);
     return {
       lines: [...header, ...body.lines, ...footer],
       itemRows: this.itemRows,
@@ -225,22 +228,28 @@ export class SetupView {
     return this.shortcutHint("select");
   }
 
+  private horizontalBorder(left: string, right: string, innerW: number): string {
+    if (this.panelW < 4) {
+      return this.s.border("─".repeat(this.panelW));
+    }
+    return this.s.border(`${left}${"─".repeat(innerW)}${right}`);
+  }
+
   private renderHeaderLines(innerW: number, contentW: number, feedback: string[]): string[] {
     const lines: string[] = [];
-    const border = "─".repeat(innerW);
-    lines.push(this.s.border(`┌${border}┐`));
+    lines.push(this.horizontalBorder("┌", "┐", innerW));
     lines.push(this.padLine(this.s.title("MCP setup"), innerW));
     lines.push(...feedback);
     const summary = this.discoverySummary();
     const summaryStyle = summary.tone === "warning" ? this.s.needsAuth : this.s.hint;
-    for (const line of wrapText(summary.text, contentW)) {
+    for (const line of wrapText(sanitizeDisplayText(summary.text), contentW)) {
       lines.push(this.padLine(summaryStyle(line), innerW));
     }
-    for (const line of wrapText(this.secondarySummaryLine(), contentW)) {
+    for (const line of wrapText(sanitizeDisplayText(this.secondarySummaryLine()), contentW)) {
       lines.push(this.padLine(this.s.description(line), innerW));
     }
     lines.push(this.padLine("", innerW));
-    lines.push(this.s.border(`├${border}┤`));
+    lines.push(this.horizontalBorder("├", "┤", innerW));
     return lines;
   }
 
@@ -286,7 +295,7 @@ export class SetupView {
       muted: this.s.hint,
     };
     const tone = tones[this.state.notice.tone];
-    for (const line of wrapText(this.state.notice.text, contentW)) {
+    for (const line of wrapText(sanitizeDisplayText(this.state.notice.text), contentW)) {
       lines.push(this.padLine(tone(line), innerW));
     }
     return lines;
@@ -302,6 +311,7 @@ export class SetupView {
     innerW: number,
     bodyBudget: number | undefined,
     rowOffset: number,
+    scrollErrors: boolean,
   ): ScreenRenderResult {
     const lines: string[] = [];
     let previewInfo: PreviewRenderInfo = { scroll: 0, maxScroll: 0, pageStep: 1 };
@@ -339,6 +349,7 @@ export class SetupView {
         innerW,
         lines,
         rowOffset,
+        scrollErrors,
       );
     }
     return { lines, pageSize, ...previewInfo };
@@ -363,6 +374,7 @@ export class SetupView {
       }
       this.renderActionRows({
         actions: screen.actions,
+        cursor: screen.cursor,
         start: range.start,
         end: range.end,
         innerW,
@@ -382,6 +394,7 @@ export class SetupView {
     }
     this.renderActionRows({
       actions: screen.actions,
+      cursor: screen.cursor,
       start: windowState.range.start,
       end: windowState.range.end,
       innerW,
@@ -525,7 +538,12 @@ export class SetupView {
     const selected = this.state.selectedImports.has(kind) ? "[x]" : "[ ]";
     const cursorLabel = index === cursor ? this.s.selected("›") : " ";
     this.itemRows.set(rowOffset + lines.length, index);
-    lines.push(this.padLine(`${cursorLabel} ${selected} ${kind}  ${path ?? ""}`, innerW));
+    lines.push(
+      this.padLine(
+        `${cursorLabel} ${selected} ${sanitizeDisplayText(kind)}  ${sanitizePathText(path)}`,
+        innerW,
+      ),
+    );
   }
 
   private renderPathRow(
@@ -541,7 +559,7 @@ export class SetupView {
     }
     const cursorLabel = index === cursor ? this.s.selected("›") : " ";
     this.itemRows.set(rowOffset + lines.length, index);
-    lines.push(this.padLine(`${cursorLabel} ${path}`, innerW));
+    lines.push(this.padLine(`${cursorLabel} ${sanitizePathText(path)}`, innerW));
   }
 
   private renderPreviewBlock(
@@ -550,6 +568,7 @@ export class SetupView {
     innerW: number,
     lines: string[],
     rowOffset: number,
+    scrollErrors: boolean,
   ): PreviewRenderInfo {
     if (previewLines.length === 0 || rows <= 0) {
       return { scroll: 0, maxScroll: 0, pageStep: 1 };
@@ -570,7 +589,7 @@ export class SetupView {
     const visibleHint = hint !== null && rows >= 2 ? hint : null;
     const usable = Math.max(1, rows - (visibleHint !== null ? 1 : 0));
     const maxScroll = Math.max(0, previewLines.length - usable);
-    const firstChange = firstChangedPreviewLine(previewLines);
+    const firstChange = scrollErrors ? -1 : firstChangedPreviewLine(previewLines);
     const autoScroll = firstChange >= 0 ? Math.max(0, firstChange - Math.floor(usable / 2)) : 0;
     const requested = this.state.previewScroll ?? autoScroll;
     const scroll = Math.max(0, Math.min(maxScroll, requested));
@@ -620,6 +639,7 @@ export class SetupView {
 
   private renderActionRows(input: {
     actions: Action[];
+    cursor: number;
     start: number;
     end: number;
     innerW: number;
@@ -627,7 +647,16 @@ export class SetupView {
     includeHeadings?: boolean;
     rowOffset: number;
   }): void {
-    const { actions, start, end, innerW, lines, includeHeadings = true, rowOffset } = input;
+    const {
+      actions,
+      cursor: selectedIndex,
+      start,
+      end,
+      innerW,
+      lines,
+      includeHeadings = true,
+      rowOffset,
+    } = input;
     for (let index = start; index < end; index++) {
       const action = actions[index];
       if (!action) {
@@ -640,13 +669,17 @@ export class SetupView {
       ) {
         lines.push(this.padLine(this.s.title("Add a known server"), innerW));
       }
-      const selected = index === this.state.actionCursor;
+      const selected = index === selectedIndex;
       const cursor = selected ? this.s.selected("›") : " ";
-      const label =
+      const rawLabel =
         action.id === "add-known-server" && !includeHeadings ? `Add ${action.label}` : action.label;
+      const label = sanitizePathText(rawLabel);
       this.itemRows.set(rowOffset + lines.length, index);
       lines.push(
-        this.padLine(`${cursor} ${truncateToWidth(label, this.contentWidth(innerW) - 2)}`, innerW),
+        this.padLine(
+          `${cursor} ${truncateToWidth(label, Math.max(1, this.contentWidth(innerW) - 2))}`,
+          innerW,
+        ),
       );
     }
   }
@@ -685,7 +718,7 @@ export class SetupView {
   private secondarySummaryLine(): string {
     const hostNote =
       this.state.discovery.hostConfigs.length > 0
-        ? ` Host discovery is ${this.state.discovery.hostConfigDiscovery}; ${this.state.discovery.hostConfigs.length} host source${this.state.discovery.hostConfigs.length === 1 ? "" : "s"} detected.`
+        ? ` Host discovery is ${sanitizeDisplayText(this.state.discovery.hostConfigDiscovery)}; ${this.state.discovery.hostConfigs.length} host source${this.state.discovery.hostConfigs.length === 1 ? "" : "s"} detected.`
         : "";
     const conflictNote =
       this.state.discovery.conflicts.length > 0
@@ -693,19 +726,23 @@ export class SetupView {
         : "";
     const actions = this.state.actions;
     if (!this.state.discovery.hasAnyConfig) {
-      return `${this.firstRunGuidance(actions)}${hostNote}${conflictNote}`;
+      return sanitizeDisplayText(`${this.firstRunGuidance(actions)}${hostNote}${conflictNote}`);
     }
     if (this.state.discovery.totalServerCount === 0 && this.state.discovery.imports.length > 0) {
       const available = actions
         .filter((action) => action.id === "adopt-imports" || action.id === "open-paths")
-        .map((action) => action.label);
+        .map((action) => sanitizeDisplayText(action.label));
       const guidance =
         available.length > 0
           ? `Choose ${available.join(" or ")}.`
           : "Inspect the detected config files.";
-      return `Detected ${this.state.discovery.imports.length} compatibility import source${this.state.discovery.imports.length === 1 ? "" : "s"}. ${guidance}${hostNote}${conflictNote}`;
+      return sanitizeDisplayText(
+        `Detected ${this.state.discovery.imports.length} compatibility import source${this.state.discovery.imports.length === 1 ? "" : "s"}. ${guidance}${hostNote}${conflictNote}`,
+      );
     }
-    return `Shared MCP files are preferred. Pi-owned files are only for compatibility imports and adapter-specific overrides.${hostNote}${conflictNote}`;
+    return sanitizeDisplayText(
+      `Shared MCP files are preferred. Pi-owned files are only for compatibility imports and adapter-specific overrides.${hostNote}${conflictNote}`,
+    );
   }
 
   private firstRunGuidance(actions: Action[]): string {
@@ -773,9 +810,13 @@ export class SetupView {
   }
 
   private padLine(text: string, innerW: number): string {
-    const inset = 2;
+    const sanitized = sanitizeRowContent(text);
+    if (this.panelW < 4) {
+      return truncateToWidth(sanitized, this.panelW, this.panelW > 1 ? "…" : "", true);
+    }
+    const inset = innerW <= 4 ? 0 : 2;
     const contentW = Math.max(0, innerW - inset * 2);
-    const fitted = truncateToWidth(sanitizeRowContent(text), contentW, "…", true);
+    const fitted = truncateToWidth(sanitized, contentW, contentW > 1 ? "…" : "", true);
     const plainWidth = visibleWidth(fitted);
     const padding = Math.max(0, contentW - plainWidth);
     return `│${" ".repeat(inset)}${fitted}${" ".repeat(padding)}${" ".repeat(inset)}│`;

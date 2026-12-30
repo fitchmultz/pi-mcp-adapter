@@ -108,9 +108,12 @@ export class McpSetupPanel implements Component {
     if (index >= 0) {
       this.actionCursor = index;
     } else {
-      this.actionCursor = Math.min(this.actionCursor, this.actions.length - 1);
+      this.actionCursor = Math.max(0, Math.min(this.actionCursor, this.actions.length - 1));
       this.resetPreviewScroll();
     }
+    this.importCursor = Math.max(0, Math.min(this.importCursor, next.imports.length - 1));
+    this.pathCursor = Math.max(0, Math.min(this.pathCursor, getDetectedPaths(next).length - 1));
+    this.renderedItems = undefined;
     const available = new Set(next.imports.map((entry) => entry.kind));
     for (const kind of this.selectedImports) {
       if (!available.has(kind)) {
@@ -209,6 +212,7 @@ export class McpSetupPanel implements Component {
 
   private changeScreen(screen: Screen): void {
     this.screen = screen;
+    this.renderedItems = undefined;
     this.renderedPageSize = undefined;
     this.renderedPreviewRange = undefined;
     this.resetPreviewScroll();
@@ -230,6 +234,9 @@ export class McpSetupPanel implements Component {
 
     if (this.keys.back(data)) {
       if (this.screen === "imports" || this.screen === "paths") {
+        if (this.busy) {
+          return;
+        }
         this.changeScreen("actions");
         this.tui.requestRender();
         return;
@@ -260,17 +267,24 @@ export class McpSetupPanel implements Component {
       return;
     }
     if (event.type === "wheel") {
-      if (
-        this.renderedPreviewRange !== undefined &&
-        event.y >= this.renderedPreviewRange.start &&
-        event.y < this.renderedPreviewRange.end &&
-        this.previewMaxScroll > 0
-      ) {
-        return this.scrollPreview(event.wheelDelta);
-      }
-      return this.handleWheel(event.wheelDelta);
+      return this.handleMouseWheel(event);
     }
+    return this.handleMouseClick(event);
+  }
 
+  private handleMouseWheel(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (
+      this.renderedPreviewRange !== undefined &&
+      event.y >= this.renderedPreviewRange.start &&
+      event.y < this.renderedPreviewRange.end &&
+      this.previewMaxScroll > 0
+    ) {
+      return this.scrollPreview(event.wheelDelta);
+    }
+    return this.handleWheel(event.wheelDelta);
+  }
+
+  private handleMouseClick(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (
       this.busy ||
       this.renderedItems?.screen !== this.screen ||
@@ -280,7 +294,8 @@ export class McpSetupPanel implements Component {
       return undefined;
     }
     const index = this.renderedItems.itemRows.get(event.y);
-    if (index === undefined) {
+    const active = this.activeList();
+    if (index === undefined || index < 0 || index >= active.count) {
       return undefined;
     }
     this.resetInactivityTimeout();
@@ -288,7 +303,7 @@ export class McpSetupPanel implements Component {
       // Pi dispatches a component click after the component handles the press.
       return { handled: true, render: false };
     }
-    return { handled: true, focus: true, render: this.selectItem(this.activeList().cursor, index) };
+    return { handled: true, focus: true, render: this.selectItem(active.cursor, index) };
   }
 
   private handleWheel(wheelDelta: number | undefined): TuiMouseEventResult | undefined {
@@ -446,6 +461,9 @@ export class McpSetupPanel implements Component {
       }
       this.runBusy(async () => {
         await this.callbacks.openPath(selected);
+        if (this.closed) {
+          return;
+        }
         this.notice = { text: `Opened ${selected}`, tone: "success" };
       }).catch((error: unknown) => this.reportError(error));
     }
@@ -458,7 +476,7 @@ export class McpSetupPanel implements Component {
     pageSize: number,
   ): number | undefined {
     if (this.keys.selectUp(data)) {
-      return Math.max(0, cursor - 1);
+      return Math.max(0, Math.min(count - 1, cursor - 1));
     }
     if (this.keys.selectDown(data)) {
       return Math.max(0, Math.min(count - 1, cursor + 1));
@@ -487,6 +505,9 @@ export class McpSetupPanel implements Component {
     if (action.id === "scaffold-project") {
       await this.runBusy(async () => {
         const result = await this.callbacks.scaffoldProjectConfig();
+        if (this.closed) {
+          return;
+        }
         this.callbacks.markSetupCompleted();
         this.refreshDiscoveryAfterWrite();
         this.notice = {
@@ -499,6 +520,9 @@ export class McpSetupPanel implements Component {
     if (action.id === "add-repoprompt") {
       await this.runBusy(async () => {
         const result = await this.callbacks.addRepoPrompt();
+        if (this.closed) {
+          return;
+        }
         this.callbacks.markSetupCompleted();
         this.refreshDiscoveryAfterWrite();
         this.notice = {
@@ -512,6 +536,9 @@ export class McpSetupPanel implements Component {
       const preset = action.preset;
       await this.runBusy(async () => {
         const result = await this.callbacks.addKnownServer(preset);
+        if (this.closed) {
+          return;
+        }
         this.callbacks.markSetupCompleted();
         this.refreshDiscoveryAfterWrite();
         this.notice = {
@@ -538,6 +565,9 @@ export class McpSetupPanel implements Component {
 
     await this.runBusy(async () => {
       const result = await this.callbacks.adoptImports(selected);
+      if (this.closed) {
+        return;
+      }
       this.callbacks.markSetupCompleted();
       this.notice =
         result.added.length > 0
@@ -556,6 +586,9 @@ export class McpSetupPanel implements Component {
   }
 
   private reportError(error: unknown): void {
+    if (this.closed) {
+      return;
+    }
     this.notice = { text: error instanceof Error ? error.message : String(error), tone: "warning" };
     this.tui.requestRender();
   }
@@ -568,14 +601,17 @@ export class McpSetupPanel implements Component {
     try {
       await fn();
     } catch (error) {
+      if (this.closed) {
+        return;
+      }
       this.notice = {
         text: error instanceof Error ? error.message : String(error),
         tone: "warning",
       };
     } finally {
       this.busy = false;
-      this.resetInactivityTimeout();
       if (!this.closed) {
+        this.resetInactivityTimeout();
         this.tui.requestRender();
       }
     }

@@ -70,9 +70,10 @@ export function findUnavailableServerTarget(input: {
       message: `Server "${sanitizeCommandText(targetServer)}" is blocked in ${sanitizeTerminalText(blocked.sourcePath)}: ${sanitizeTerminalText(blocked.reason)}`,
     };
   }
-  const invalid = [...(snapshot?.errors ?? []), ...(state.configErrors ?? [])].find(
+  const matchingErrors = [...(snapshot?.errors ?? []), ...(state.configErrors ?? [])].filter(
     (error) => error.serverName === targetServer,
   );
+  const invalid = matchingErrors.find((error) => error.severity === "error") ?? matchingErrors[0];
   if (invalid !== undefined) {
     return {
       kind: "invalid",
@@ -416,7 +417,10 @@ function collectDiscoveredServerTools(
       if (hasFilter && serverName !== targetServer) {
         return false;
       }
-      return !isServerDisabled(state.config.mcpServers[serverName]);
+      return (
+        Object.hasOwn(state.config.mcpServers, serverName) &&
+        !isServerDisabled(state.config.mcpServers[serverName])
+      );
     })
     .map(([serverName, metadata]) => {
       const tools = metadata

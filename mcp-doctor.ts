@@ -114,16 +114,11 @@ type AuthorizationHeaderStatus =
   | { readonly kind: "missing"; readonly missingEnvVars: readonly string[] }
   | { readonly kind: "absent" };
 
-function inspectAuthorizationHeader(
+function inspectSingleAuthorizationHeader(
   headers: Record<string, string> | undefined,
+  key: string,
+  authorization: string,
 ): AuthorizationHeaderStatus {
-  const entry = Object.entries(headers ?? {}).find(
-    ([key]) => key.toLowerCase() === "authorization",
-  );
-  if (entry === undefined) {
-    return { kind: "absent" };
-  }
-  const [key, authorization] = entry;
   if (isLiteralRecordKey(headers, key)) {
     const trimmed = authorization.trim();
     return trimmed.length === 0 || trimmed.toLowerCase() === "bearer"
@@ -140,6 +135,30 @@ function inspectAuthorizationHeader(
   return interpolated.length === 0 || interpolated.toLowerCase() === "bearer"
     ? { kind: "absent" }
     : { kind: "configured" };
+}
+
+function inspectAuthorizationHeader(
+  headers: Record<string, string> | undefined,
+): AuthorizationHeaderStatus {
+  const missingEnvVars = new Set<string>();
+  for (const [key, authorization] of Object.entries(headers ?? {})) {
+    if (key.toLowerCase() !== "authorization") {
+      continue;
+    }
+    const status = inspectSingleAuthorizationHeader(headers, key, authorization);
+    if (status.kind === "configured") {
+      return status;
+    }
+    if (status.kind === "missing") {
+      for (const envVar of status.missingEnvVars) {
+        missingEnvVars.add(envVar);
+      }
+    }
+  }
+  if (missingEnvVars.size > 0) {
+    return { kind: "missing", missingEnvVars: [...missingEnvVars] };
+  }
+  return { kind: "absent" };
 }
 
 function formatBearerCredentialStatus(displayName: string, entry: ServerEntry): string {
@@ -442,10 +461,10 @@ function hasDoctorFailures(
   if (hasStateErrors || hasSnapshotErrors) {
     return true;
   }
-  return Object.keys(state.config.mcpServers)
-    .filter((name) => matchesTargetServer(name, targetServer))
+  return Object.entries(state.config.mcpServers)
+    .filter(([name, entry]) => !isServerDisabled(entry) && matchesTargetServer(name, targetServer))
     .some(
-      (name) =>
+      ([name]) =>
         failureAgeSeconds(
           state.failureTracker.get(name),
           Date.now(),

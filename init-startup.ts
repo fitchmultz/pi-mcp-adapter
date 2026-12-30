@@ -44,6 +44,8 @@ import {
   getEffectiveIdleTimeoutMinutes,
 } from "./init-status.ts";
 import type { McpServerManager, ServerConnection } from "./server-manager.ts";
+import { connectionFingerprint } from "./config-server-scope.ts";
+import { getOwnRecordValue } from "./config-validation.ts";
 
 export function configureRequests(
   manager: McpServerManager,
@@ -148,8 +150,12 @@ export function currentStartupDefinition(
   if (state.manager.getCloseGeneration(request.name) !== request.closeGeneration) {
     return undefined;
   }
-  const current = state.config.mcpServers[request.name];
-  if (!current || isServerDisabled(current)) {
+  const current = getOwnRecordValue(state.config.mcpServers, request.name);
+  if (
+    !current ||
+    isServerDisabled(current) ||
+    !isDeepStrictEqual(connectionFingerprint(request.definition), connectionFingerprint(current))
+  ) {
     return undefined;
   }
   if (request.policy === "boot") {
@@ -177,7 +183,7 @@ function sharedCatalogCache(state: McpExtensionState): MetadataCache | null {
     return null;
   }
   const servers = Object.entries(disk.servers).flatMap(([name, entry]) => {
-    const definition = state.config.mcpServers[name];
+    const definition = getOwnRecordValue(state.config.mcpServers, name);
     const shared = definition && sharedCatalogEntry(name, definition, entry);
     return shared ? [[name, shared] as const] : [];
   });
@@ -194,7 +200,7 @@ export function registerServers(
   const prefix = config.settings?.toolPrefix;
   for (const [name, definition] of serverEntries) {
     registerLifecycle(state, name, definition);
-    const cachedEntry = cache?.servers[name];
+    const cachedEntry = cache ? getOwnRecordValue(cache.servers, name) : undefined;
     restoreCachedMetadata(state, { name, definition, prefix, cachedEntry });
     if (
       cachedEntry?.priorDiscovery !== undefined &&
@@ -563,7 +569,7 @@ export async function bootstrapDirectTools(
         : undefined;
     const tasks: DirectToolTask[] = missingCacheServers.map((name) => ({
       name,
-      definition: state.config.mcpServers[name],
+      definition: getOwnRecordValue(state.config.mcpServers, name),
       closeGeneration: state.manager.getCloseGeneration(name),
       policy: attempt === "retry" || missing?.has(name) === true ? "pin" : "restore",
     }));
@@ -678,7 +684,7 @@ export function bindLifecycle(state: McpExtensionState, runtimeSignal?: AbortSig
       return;
     }
     const connection = state.manager.getConnection(serverName);
-    const definition = state.config.mcpServers[serverName];
+    const definition = getOwnRecordValue(state.config.mcpServers, serverName);
     if (connection?.status === "connected" && definition && !isServerDisabled(definition)) {
       applyConnectionMetadata(state, {
         serverName,

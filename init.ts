@@ -26,6 +26,7 @@ import { publishMcpStatusSnapshot } from "./mcp-status.ts";
 import { formatTerminalError } from "./utils.ts";
 import { logger } from "./logger.ts";
 import { getMetadataCacheUpdates } from "./init-metadata.ts";
+import { updateStatusBar } from "./init-status.ts";
 
 async function flushPendingCache(state: McpExtensionState): Promise<void> {
   const updates = getMetadataCacheUpdates(state);
@@ -147,6 +148,6 @@ export async function initializeMcp(
     return state;
   }
   bindLifecycle(state, owner.signal);
-  publishMcpStatusSnapshot(state);
+  updateStatusBar(state);
   return state;
 }

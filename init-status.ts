@@ -8,6 +8,7 @@ import { formatMcpStatus, sanitizeTerminalText } from "./utils.ts";
 import { logger } from "./logger.ts";
 import { throwIfAborted } from "./abort.ts";
 import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
+import { getOwnRecordValue } from "./config-validation.ts";
 import {
   ensureFailureBackoffMap,
   failureAgeSeconds,
@@ -106,7 +107,7 @@ async function canReconnectNeedsAuth(
   serverName: string,
   connection: ServerConnection,
 ): Promise<NonNullable<McpExtensionState["config"]["mcpServers"][string]> | undefined> {
-  const definition = state.config.mcpServers[serverName];
+  const definition = getOwnRecordValue(state.config.mcpServers, serverName);
   if (
     !definition ||
     isServerDisabled(definition) ||
@@ -122,7 +123,7 @@ function refreshConnectedServer(
   serverName: string,
   connection: ServerConnection,
 ): void {
-  const definition = state.config.mcpServers[serverName];
+  const definition = getOwnRecordValue(state.config.mcpServers, serverName);
   if (
     state.staleCachedServers?.has(serverName) === true &&
     definition &&
@@ -169,7 +170,7 @@ export async function lazyConnect(
     return false;
   }
 
-  const definition = state.config.mcpServers[serverName];
+  const definition = getOwnRecordValue(state.config.mcpServers, serverName);
   if (!definition || isServerDisabled(definition)) {
     return false;
   }
@@ -178,7 +179,7 @@ export async function lazyConnect(
 }
 
 function activeServerDefinition(state: McpExtensionState, serverName: string) {
-  const current = state.config.mcpServers[serverName];
+  const current = getOwnRecordValue(state.config.mcpServers, serverName);
   return state.owner.isActive() && current && !isServerDisabled(current) ? current : undefined;
 }
 
@@ -219,7 +220,6 @@ async function connectLazyServer(
       definition: current,
       reason: "lazy-connect",
     });
-    updateStatusBar(state);
     return true;
   } catch (error) {
     if (isAbortError(error, ownedSignal)) {
@@ -229,9 +229,12 @@ async function connectLazyServer(
     logger.debug(`MCP: lazy connect failed for ${serverName}: ${sanitizeTerminalText(message)}`);
     if (activeServerDefinition(state, serverName)) {
       recordFailure(state, serverName, message);
-      updateStatusBar(state);
     }
     return false;
+  } finally {
+    if (state.owner.isActive()) {
+      updateStatusBar(state);
+    }
   }
 }
 
@@ -239,7 +242,7 @@ export function getEffectiveIdleTimeoutMinutes(
   state: McpExtensionState,
   serverName: string,
 ): number {
-  const definition = state.config.mcpServers[serverName];
+  const definition = getOwnRecordValue(state.config.mcpServers, serverName);
   if (!definition) {
     return typeof state.config.settings?.idleTimeout === "number"
       ? state.config.settings.idleTimeout

@@ -1,5 +1,3 @@
-import { asObjectRecord } from "./mcp-output-values.ts";
-
 // Object.isFrozen only describes the root, not its nested properties or arrays.
 const frozenMetadata = new WeakSet<object>();
 
@@ -13,28 +11,36 @@ export function snapshotSchema(schema: Record<string, unknown>): Record<string, 
 }
 
 export function freezeMetadata(value: unknown): boolean {
-  const record = asObjectRecord(value);
-  if (!record) {
+  const stack = [value];
+  const seen = new Set<object>();
+  const toFreeze: object[] = [];
+  while (stack.length > 0) {
+    const current = stack.pop();
     // A valid JSON number such as 1e999 can still overflow in JavaScript.
-    return typeof value !== "number" || Number.isFinite(value);
-  }
-  if (isFrozenMetadata(record)) {
-    return true;
-  }
-  if (Array.isArray(record)) {
-    for (const child of record) {
-      if (!freezeMetadata(child)) {
+    if (typeof current === "number" && !Number.isFinite(current)) {
+      return false;
+    }
+    if (
+      typeof current !== "object" ||
+      current === null ||
+      isFrozenMetadata(current) ||
+      seen.has(current)
+    ) {
+      continue;
+    }
+    seen.add(current);
+    toFreeze.push(current);
+    for (const key of Reflect.ownKeys(current)) {
+      const descriptor = Object.getOwnPropertyDescriptor(current, key);
+      if (!descriptor || !Object.hasOwn(descriptor, "value")) {
         return false;
       }
-    }
-  } else {
-    for (const key in record) {
-      if (Object.hasOwn(record, key) && !freezeMetadata(record[key])) {
-        return false;
-      }
+      stack.push(descriptor.value);
     }
   }
-  Object.freeze(record);
-  frozenMetadata.add(record);
+  for (const current of toFreeze) {
+    Object.freeze(current);
+    frozenMetadata.add(current);
+  }
   return true;
 }

@@ -16,6 +16,7 @@ import {
 import { estimateToolTokens } from "./tool-metadata.ts";
 import { matchesFuzzy } from "./mcp-panel-text.ts";
 import { isMcpToolDemoted } from "./mcp-tool-demotion.ts";
+import { resolveToolExposure } from "./tool-names.ts";
 
 /** The panel adds its local reconnect transition to the reported connection status. */
 type ConnectionStatus = McpPanelConnectionStatus | "connecting";
@@ -25,6 +26,7 @@ export interface ToolState {
   description: string;
   isDirect: boolean;
   wasDirect: boolean;
+  exposureLocked: boolean;
   estimatedTokens: number;
 }
 
@@ -82,14 +84,19 @@ export class PanelServer {
       .filter((tool) => tool.resourceUri === undefined)
       .map((tool) => {
         const previous = existingState.get(tool.originalName);
-        const pinned =
-          this.data.toolFilter === true ||
-          (Array.isArray(this.data.toolFilter) && this.data.toolFilter.includes(tool.originalName));
+        const exposure = resolveToolExposure(tool.originalName, this.data.definition.toolExposure);
+        const exposureLocked = exposure !== undefined;
+        const pinned = exposureLocked
+          ? exposure === "direct"
+          : this.data.toolFilter === true ||
+            (Array.isArray(this.data.toolFilter) &&
+              this.data.toolFilter.includes(tool.originalName));
         return {
           name: tool.originalName,
           description: tool.description,
-          isDirect: previous?.isDirect ?? pinned,
-          wasDirect: previous?.wasDirect ?? pinned,
+          isDirect: exposureLocked ? pinned : (previous?.isDirect ?? pinned),
+          wasDirect: exposureLocked ? pinned : (previous?.wasDirect ?? pinned),
+          exposureLocked,
           estimatedTokens: estimateToolTokens(tool),
         };
       });

@@ -258,7 +258,17 @@ function syncSingleServerSkillState(input: {
     return;
   }
   if (connection?.status === "connected") {
-    if (!maps.metadata.has(name)) {
+    if (
+      !matchesServerSkillConfig(definition, {
+        configHash: computeSafeServerHash(connection.definition),
+        bundles: [],
+      })
+    ) {
+      cleanupServerSkills(state, name);
+    } else if (
+      !maps.metadata.has(name) ||
+      !matchesServerSkillConfig(definition, maps.synced.get(name))
+    ) {
       syncConnectedServerSkills(state, name, connection);
     }
     return;
@@ -327,7 +337,7 @@ export function reconcileLiveSkillDiscovery(state: McpExtensionState): void {
 
 async function awaitPromiseWithGrace(
   promise: Promise<unknown> | null,
-  waitMs = STARTUP_SKILLS_DISCOVERY_WAIT_MS,
+  waitMs: number,
 ): Promise<void> {
   if (!promise) {
     return;
@@ -372,14 +382,27 @@ export interface HostSkillsStateSnapshot {
   readonly hasReloadSkills?: boolean;
 }
 
-async function waitForStartupSkills(readHostState: () => HostSkillsStateSnapshot): Promise<void> {
+async function waitForStartupSkills(
+  readHostState: () => HostSkillsStateSnapshot,
+  shouldWait: () => boolean,
+): Promise<void> {
   await readHostState().initPromise;
+  if (!shouldWait()) {
+    return;
+  }
   const { state } = readHostState();
-  if (state) {
+  if (state && state.config.settings?.exposeSkills !== false) {
     const names = Object.entries(state.config.mcpServers)
-      .filter(([, definition]) => !isServerDisabled(definition) && startsAtBoot(definition))
+      .filter(
+        ([, definition]) =>
+          !isServerDisabled(definition) &&
+          definition.exposeSkills !== false &&
+          startsAtBoot(definition),
+      )
       .map(([name]) => name);
-    await state.manager.waitForSkills(names);
+    if (names.length > 0) {
+      await state.manager.waitForSkills(names);
+    }
   }
 }
 
@@ -397,6 +420,7 @@ function syncTrustContextFromState(
 }
 
 export class HostSkillsTracker {
+  private generation = 0;
   private discovered = false;
   private deliveredFingerprint = "";
   private pendingReload = false;
@@ -410,6 +434,7 @@ export class HostSkillsTracker {
   }
 
   reset(): void {
+    this.generation += 1;
     this.discovered = false;
     this.deliveredFingerprint = "";
     this.pendingReload = false;
@@ -421,15 +446,30 @@ export class HostSkillsTracker {
     readHostState: () => HostSkillsStateSnapshot;
     ctx: ExtensionContext;
   }): Promise<ResourcesDiscoverResult | undefined> {
-    await awaitPromiseWithGrace(input.readHostState().startPromise, this.startupDiscoveryWaitMs);
+    const generation = this.generation;
+    const deadline = performance.now() + this.startupDiscoveryWaitMs;
+    const context = { projectTrusted: input.ctx.isProjectTrusted(), cwd: input.ctx.cwd };
+    const isCurrent = () => this.generation === generation;
+    const remainingMs = () => deadline - performance.now();
+    await awaitPromiseWithGrace(input.readHostState().startPromise, remainingMs());
+    if (!isCurrent()) {
+      return undefined;
+    }
     const startup = input.readHostState();
-    if (canAnyStartupServerExposeSkills(startup.state, startup.config, startup.hasReloadSkills)) {
+    const remaining = remainingMs();
+    if (
+      remaining > 0 &&
+      canAnyStartupServerExposeSkills(startup.state, startup.config, startup.hasReloadSkills)
+    ) {
       await awaitPromiseWithGrace(
-        waitForStartupSkills(input.readHostState),
-        this.startupDiscoveryWaitMs,
+        waitForStartupSkills(input.readHostState, () => isCurrent() && remainingMs() > 0),
+        remaining,
       );
     }
-    this.activeContext = { projectTrusted: input.ctx.isProjectTrusted(), cwd: input.ctx.cwd };
+    if (!isCurrent()) {
+      return undefined;
+    }
+    this.activeContext = context;
     const state = input.readHostState().state;
     if (!state) {
       this.discovered = true;
