@@ -33,7 +33,7 @@ export async function verifiedCatalogCache(
   const entries = await Promise.all(
     Object.entries(config.mcpServers).map(async ([name, definition]) => {
       const entry = cache.servers[name];
-      if (!entry || !isServerCacheUsable(entry, definition)) {
+      if (isServerDisabled(definition) || !entry || !isServerCacheUsable(entry, definition)) {
         return;
       }
       const verified = await verifiedCatalogEntry(name, definition, entry);
@@ -146,6 +146,8 @@ function restoreCachedResources(
       ? cachedEntry.resources.filter((resource) => !isUiResourceUri(resource.uri)).length
       : 0;
     state.resourceCounts.set(name, count);
+  } else {
+    state.resourceCounts.delete(name);
   }
   if (Array.isArray(cachedEntry.resourceTemplates)) {
     state.resourceTemplates.set(

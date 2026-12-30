@@ -1,7 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { abortable } from "./abort.ts";
-import { isGlobalServerDefinition } from "./config-server-scope.ts";
+import {
+  isGlobalServerDefinition,
+  serverDefinitionsEqual,
+  serverToolExposureOrderEqual,
+} from "./config-server-scope.ts";
 import type { McpAdapterHost } from "./host-contract.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
@@ -63,6 +67,9 @@ export class HostReconcileCoordinator {
       await runReconcile({
         interruptedServers: this.interruptedServers,
         onReconcileInterrupted: (name, wasConnected) => {
+          if (!isStillCurrent()) {
+            return;
+          }
           const prior = this.interruptedServers.get(name) === true;
           this.interruptedServers.set(name, prior || wasConnected);
         },
@@ -119,21 +126,31 @@ export function canPreserveFrozenTools(
   previous: FrozenToolsSnapshot,
   next: FrozenToolsSnapshot,
 ): boolean {
-  return (
-    wasFrozen &&
-    next.config.settings?.freezeDirectTools === true &&
-    next.cacheEnabled === previous.cacheEnabled &&
-    next.configPath === previous.configPath &&
-    isDeepStrictEqual(next.config, previous.config) &&
-    Object.entries(next.config.mcpServers).every(([name, definition]) => {
-      const prev = previous.config.mcpServers[name];
-      return (
-        prev !== undefined &&
-        getServerDefaultCwd(definition) === getServerDefaultCwd(prev) &&
-        isGlobalServerDefinition(definition) === isGlobalServerDefinition(prev)
-      );
-    })
-  );
+  if (
+    !wasFrozen ||
+    next.config.settings?.freezeDirectTools !== true ||
+    next.cacheEnabled !== previous.cacheEnabled ||
+    next.configPath !== previous.configPath ||
+    !isDeepStrictEqual(next.config.settings, previous.config.settings) ||
+    !isDeepStrictEqual(next.config.imports, previous.config.imports) ||
+    !isDeepStrictEqual(next.config.configErrors, previous.config.configErrors)
+  ) {
+    return false;
+  }
+  const nextEntries = Object.entries(next.config.mcpServers);
+  if (nextEntries.length !== Object.keys(previous.config.mcpServers).length) {
+    return false;
+  }
+  return nextEntries.every(([name, definition]) => {
+    const prev = previous.config.mcpServers[name];
+    return (
+      prev !== undefined &&
+      serverDefinitionsEqual(definition, prev) &&
+      serverToolExposureOrderEqual(definition, prev) &&
+      getServerDefaultCwd(definition) === getServerDefaultCwd(prev) &&
+      isGlobalServerDefinition(definition) === isGlobalServerDefinition(prev)
+    );
+  });
 }
 
 /**
@@ -209,9 +226,9 @@ export class HostSession {
   }
 
   /** Synchronous rebuilds may use verified startup entries or shareable disk metadata. */
-  surfaceCache(config: McpConfig, enabled: boolean): MetadataCache | null {
+  surfaceCache(config: McpConfig, enabled: boolean, agentDir?: string): MetadataCache | null {
     const startup = this.startupCache;
-    const disk = loadMetadataCache(enabled, config, this.state?.agentDir);
+    const disk = loadMetadataCache(enabled, config, agentDir ?? this.state?.agentDir);
     if (!disk) {
       return startup;
     }
@@ -260,13 +277,14 @@ export class HostSession {
   /** Retry the same revision when a connection, credentials or config blocked adoption. */
   async adoptDiskCatalog(
     fallback: McpConfig,
+    agentDir?: string,
   ): Promise<{ changed: boolean; complete: boolean } | undefined> {
     const owner = this.owner;
     if (!this.canAdoptCatalog(owner)) {
       return;
     }
     const config = this.catalogConfig(fallback);
-    const disk = loadMetadataCache(true, config, this.state?.agentDir);
+    const disk = loadMetadataCache(true, config, agentDir ?? this.state?.agentDir);
     if (!disk) {
       return { changed: false, complete: true };
     }

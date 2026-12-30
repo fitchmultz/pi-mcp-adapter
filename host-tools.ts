@@ -1,4 +1,8 @@
-import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
 import {
   withResolvedExecutionCwd,
@@ -32,11 +36,22 @@ async function executeGateway(
   pi: ExtensionAPI,
   host: McpAdapterHost,
   options: McpAdapterOptions,
+  hydratePrint: ((ctx: ExtensionContext, signal?: AbortSignal) => Promise<void>) | undefined,
   args: Parameters<HostToolExecute<Record<string, unknown>>>,
 ) {
   const [id, params, signal, onUpdate, rawCtx] = args;
   throwIfAborted(signal);
+  if (host.isActiveHost?.(rawCtx.sessionManager) === false) {
+    return {
+      content: [{ type: "text" as const, text: "Duplicate MCP adapter instance is inactive." }],
+      details: { error: "inactive_duplicate" },
+      isError: true,
+    };
+  }
   const ctx = withResolvedExecutionCwd(pi, rawCtx);
+  if (hydratePrint) {
+    await hydratePrint(ctx, signal);
+  }
   const gateway = await abortable(import("./host-gateway.ts"), signal);
   return gateway.executeGateway(pi, host, options, [id, params, signal, onUpdate, ctx]);
 }
@@ -76,15 +91,24 @@ export class McpHostTools {
   private readonly pi: ExtensionAPI;
   private readonly host: McpAdapterHost;
   private readonly options: McpAdapterOptions;
+  private readonly hydratePrint:
+    | ((ctx: ExtensionContext, signal?: AbortSignal) => Promise<void>)
+    | undefined;
   private readonly envRaw = process.env.MCP_DIRECT_TOOLS;
   private readonly envDirectToolOverride = parseEnvDirectToolOverride(this.envRaw);
   private readonly withdrawals = new Map<string, () => void>();
   private readonly hidden = new Set<string>();
 
-  constructor(pi: ExtensionAPI, host: McpAdapterHost, options: McpAdapterOptions) {
+  constructor(
+    pi: ExtensionAPI,
+    host: McpAdapterHost,
+    options: McpAdapterOptions,
+    hydratePrint?: (ctx: ExtensionContext, signal?: AbortSignal) => Promise<void>,
+  ) {
     this.pi = pi;
     this.host = host;
     this.options = options;
+    this.hydratePrint = hydratePrint;
   }
 
   adoptStartupGateway(startupDefinition: ToolDefinition<TSchema, Record<string, unknown>>): void {
@@ -127,7 +151,7 @@ export class McpHostTools {
 
   private registerProxyTool(): void {
     const beforeExecute = this.options.beforeExecute;
-    const { pi, host, options } = this;
+    const { pi, host, options, hydratePrint } = this;
     const execute: HostToolExecute<Record<string, unknown>> = async function executeMcpGateway(
       toolCallId,
       rawParams,
@@ -135,7 +159,13 @@ export class McpHostTools {
       onUpdate,
       ctx,
     ) {
-      return executeGateway(pi, host, options, [toolCallId, rawParams, signal, onUpdate, ctx]);
+      return executeGateway(pi, host, options, hydratePrint, [
+        toolCallId,
+        rawParams,
+        signal,
+        onUpdate,
+        ctx,
+      ]);
     };
     this.registerHostTool({
       ...(beforeExecute ? { executionMode: "sequential" as const } : {}),

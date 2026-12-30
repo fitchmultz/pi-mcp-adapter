@@ -1,5 +1,5 @@
 import { resolveOutputDirectory } from "./mcp-output-directory.ts";
-import { getAgentDir } from "./agent-dir.ts";
+import { sessionAgentDir } from "./host-config-resolve.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { McpExtensionState, McpInitializationOptions } from "./state.ts";
 export type { McpInitializationOptions } from "./state.ts";
@@ -200,8 +200,11 @@ export function createInitialState(
     hasPendingAuth(serverName, oauthRuntime),
   );
   const configErrors = copyConfigErrors(config);
+  const agentDir = options.agentDir ?? sessionAgentDir(ctx.sessionManager);
+  const metadataCacheEnabled =
+    options.metadataCacheEnabled ?? isMetadataCacheEnabled(cwd, ctx.isProjectTrusted(), agentDir);
   const state: McpExtensionState = {
-    agentDir: getAgentDir(),
+    agentDir,
     configRevision: 0,
     serverRevisions: new Map(),
     owner,
@@ -227,7 +230,7 @@ export function createInitialState(
       ? { outputDirectory: resolveOutputDirectory(options.outputDirectory) }
       : {}),
     oauthRuntime,
-    metadataCacheEnabled: metadataCacheAllowed(ctx),
+    metadataCacheEnabled,
     uiResourceHandler: new UiResourceHandler(manager, config),
     consentManager: new ConsentManager(),
     uiServer: null,
@@ -243,8 +246,4 @@ export function createInitialState(
   configureRequests(manager, ctx, state);
   bindRuntime(state, options.oauthRuntime === undefined);
   return state;
-}
-
-function metadataCacheAllowed(ctx: ExtensionContext): boolean {
-  return isMetadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted());
 }

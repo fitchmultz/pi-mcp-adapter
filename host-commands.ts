@@ -1,4 +1,5 @@
 import type {
+  BeforeAgentStartEvent,
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
@@ -18,15 +19,27 @@ import {
 import { mcpReadPageSchema, mcpScriptOutputSchema } from "./mcp-script-output.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
+  CLAIM_HOST_EVENT,
   cloneHostContext,
+  isBuiltinMcpActive,
+  isPiRuntimeActive,
+  supportsWorkingSessionSave,
   withResolvedExecutionCwd,
   type McpAdapterHost,
   type nativePiConfigOptions as NativePiConfigOptionsType,
 } from "./host-contract.ts";
+import type { HostRuntimeServices } from "./host-live-toggle.ts";
 import type { McpAdapterOptions } from "./host-types.ts";
+import type { WorkingSessionCoordinator } from "./host-working-session.ts";
+import { logger } from "./logger.ts";
 import type { createOwnedUi as CreateOwnedUiType, McpRuntimeOwner } from "./runtime-owner.ts";
-import { renderMcpProxyToolCall, renderMcpToolResult } from "./tool-result-renderer.ts";
-import type { ServerEntry } from "./types.ts";
+import type { createToolLoader } from "./tool-loader.ts";
+import {
+  renderMcpProxyToolCall,
+  renderMcpToolResult,
+  resolvePreSessionToolRenderers,
+} from "./tool-result-renderer.ts";
+import type { McpConfig, ServerEntry } from "./types.ts";
 
 const MCP_SUBCOMMANDS: AutocompleteItem[] = [
   { value: "reconnect", label: "reconnect", description: "Reconnect servers" },
@@ -62,7 +75,7 @@ type Command = {
   state: McpExtensionState;
   ctx: ExtensionContext;
   original: ExtensionCommandContext;
-  owner: McpRuntimeOwner | null;
+  owner: McpRuntimeOwner;
   rest: string;
   target: string | undefined;
 };
@@ -210,11 +223,13 @@ export class McpHostCommands {
       import("./commands.ts"),
       import("./host-contract.ts"),
     ]);
-    const ctx = snapshotContext(resolvedCtx, owner, createOwnedUi);
-    const state = await this.commandState(owner, ctx);
+    const initialCtx = snapshotContext(resolvedCtx, owner, createOwnedUi);
+    const state = await this.commandState(owner, initialCtx);
     if (!state) {
       return;
     }
+    const ctx =
+      state.owner === owner ? initialCtx : snapshotContext(resolvedCtx, state.owner, createOwnedUi);
     const trimmed = args.trim();
     const separator = trimmed.search(/\s/);
     const subcommand = separator === -1 ? trimmed : trimmed.slice(0, separator);
@@ -235,14 +250,14 @@ export class McpHostCommands {
         await commands.showStatus(state, ctx);
         break;
       case "reconnect":
-        owner?.throwIfInactive();
+        command.owner.throwIfInactive();
         await commands.reconnectServers(state, ctx, command.target);
-        state.owner.throwIfInactive();
+        command.owner.throwIfInactive();
         if (this.host.directToolsFrozen) {
           this.host.syncToolSurface();
         }
         if (this.host.consumePendingSkillReload?.() === true) {
-          owner?.throwIfInactive();
+          command.owner.throwIfInactive();
           await original.reload();
         }
         break;
@@ -289,7 +304,7 @@ export class McpHostCommands {
     { state, ctx, owner, original }: Command,
     commands: typeof CommandsMod,
   ): Promise<void> {
-    owner?.throwIfInactive();
+    owner.throwIfInactive();
     if (!ctx.hasUI) {
       return;
     }
@@ -308,7 +323,7 @@ export class McpHostCommands {
       configOverridePath: this.host.configPath,
     });
     if (result.configChanged || this.host.consumePendingSkillReload?.() === true) {
-      owner?.throwIfInactive();
+      owner.throwIfInactive();
       await original.reload();
     }
   }
@@ -321,7 +336,7 @@ export class McpHostCommands {
       this.notify(ctx, "Usage: /mcp logout <server>", "error");
       return;
     }
-    owner?.throwIfInactive();
+    owner.throwIfInactive();
     await commands.logoutServer(rest, state, ctx);
   }
 
@@ -335,10 +350,10 @@ export class McpHostCommands {
     }
   }
 
-  private async disabledOverrideTarget(): Promise<
-    string | { readonly path?: string | undefined; readonly includeNativePi?: boolean } | undefined
-  > {
-    const { isBuiltinMcpActive } = await import("./host-contract.ts");
+  private disabledOverrideTarget():
+    | string
+    | { readonly path?: string | undefined; readonly includeNativePi?: boolean }
+    | undefined {
     return isBuiltinMcpActive(this.pi)
       ? { path: this.host.configPath, includeNativePi: false }
       : this.host.configPath;
@@ -369,19 +384,17 @@ export class McpHostCommands {
       this.notify(ctx, `Usage: /mcp ${subcommand} <server>`, "error");
       return;
     }
-    if (!state.config.mcpServers[rest]) {
+    if (!Object.hasOwn(state.config.mcpServers, rest)) {
       this.notify(ctx, `Server "${rest}" not found in effective config`, "error");
       return;
     }
-    owner?.throwIfInactive();
-    const [{ writeProjectServerDisabledOverride }, target] = await Promise.all([
-      import("./config.ts"),
-      this.disabledOverrideTarget(),
-    ]);
-    owner?.throwIfInactive();
+    owner.throwIfInactive();
+    const { writeProjectServerDisabledOverride } = await import("./config.ts");
+    const target = this.disabledOverrideTarget();
+    owner.throwIfInactive();
     const result = writeProjectServerDisabledOverride(target, ctx.cwd, rest, disabled);
     const live = await this.host.setServerDisabled(rest, disabled, ctx);
-    owner?.throwIfInactive();
+    owner.throwIfInactive();
     this.notifyDisabledOutcome(ctx, { server: rest, disabled, persisted: result, live });
   }
 
@@ -440,7 +453,7 @@ export class McpHostCommands {
   }
 
   private async reload({ ctx, owner, original }: Command): Promise<void> {
-    owner?.throwIfInactive();
+    owner.throwIfInactive();
     if (typeof original.reload === "function") {
       await original.reload();
       return;
@@ -456,7 +469,7 @@ export class McpHostCommands {
       await commands.showStatus(state, ctx);
       return;
     }
-    owner?.throwIfInactive();
+    owner.throwIfInactive();
     if (this.host.programmaticConfig) {
       ctx.ui.notify(
         "MCP status is shown from the in-memory SDK config; configuration discovery is unavailable.",
@@ -476,7 +489,7 @@ export class McpHostCommands {
       },
     });
     if (result.configChanged || this.host.consumePendingSkillReload?.() === true) {
-      owner?.throwIfInactive();
+      owner.throwIfInactive();
       await original.reload();
     }
   }
@@ -517,14 +530,16 @@ export class McpHostCommands {
       import("./commands.ts"),
       import("./host-contract.ts"),
     ]);
-    const ctx = snapshotContext(resolvedCtx, owner, createOwnedUi);
-    if (serverName.length === 0 && !ctx.hasUI) {
+    const initialCtx = snapshotContext(resolvedCtx, owner, createOwnedUi);
+    if (serverName.length === 0 && !initialCtx.hasUI) {
       return;
     }
-    const state = await this.commandState(owner, ctx);
+    const state = await this.commandState(owner, initialCtx);
     if (!state) {
       return;
     }
+    const ctx =
+      state.owner === owner ? initialCtx : snapshotContext(resolvedCtx, state.owner, createOwnedUi);
     if (serverName.length === 0) {
       await this.openAuthPanel(state, ctx, commands, nativePiConfigOptions);
       return;
@@ -542,6 +557,201 @@ export class McpHostCommands {
       await commands.reconnectServer(state, ctx, serverName, true);
     }
   }
+}
+
+export type DeferredSaveAction =
+  | "settlePins"
+  | "toolSync"
+  | "deferredSync"
+  | "activateToolSearch"
+  | "promptSync";
+
+/** Defers tool/prompt surface publications while a working-session save is active. */
+export class DeferredSurfaceQueue {
+  private readonly activeSignals = new Set<AbortSignal>();
+  private readonly pendingActions = new Set<DeferredSaveAction>();
+
+  defer(action: DeferredSaveAction): boolean {
+    if (this.activeSignals.size === 0) {
+      return false;
+    }
+    this.pendingActions.add(action);
+    return true;
+  }
+
+  addAction(action: DeferredSaveAction): void {
+    this.pendingActions.add(action);
+  }
+
+  clear(): void {
+    this.activeSignals.clear();
+    this.pendingActions.clear();
+  }
+
+  trackSaveSignal(
+    signal: AbortSignal,
+    onFlush: (actions: ReadonlySet<DeferredSaveAction>) => void,
+  ): void {
+    if (signal.aborted) {
+      return;
+    }
+    this.activeSignals.add(signal);
+    signal.addEventListener(
+      "abort",
+      () => {
+        if (
+          this.activeSignals.delete(signal) &&
+          this.activeSignals.size === 0 &&
+          this.pendingActions.size > 0
+        ) {
+          const actions = new Set(this.pendingActions);
+          this.pendingActions.clear();
+          onFlush(actions);
+        }
+      },
+      { once: true },
+    );
+  }
+}
+
+export function flushDeferredSurface(
+  actions: ReadonlySet<DeferredSaveAction>,
+  handlers: {
+    readonly syncTools: () => void;
+    readonly settlePins: () => void;
+    readonly activateDiscovery: () => void;
+    readonly syncDeferred: () => void;
+    readonly syncPrompts: () => void;
+  },
+): void {
+  if (actions.has("toolSync")) {
+    handlers.syncTools();
+    if (actions.has("settlePins")) {
+      handlers.settlePins();
+    }
+    handlers.activateDiscovery();
+  } else {
+    if (actions.has("settlePins")) {
+      handlers.settlePins();
+    }
+    if (actions.has("deferredSync")) {
+      handlers.syncDeferred();
+    } else if (actions.has("activateToolSearch")) {
+      handlers.activateDiscovery();
+    }
+  }
+  if (actions.has("promptSync")) {
+    handlers.syncPrompts();
+  }
+}
+
+export function registerWorkingSessionSaveHook(input: {
+  readonly pi: ExtensionAPI;
+  readonly isActiveHost: (sessionManager: ExtensionContext["sessionManager"]) => boolean;
+  readonly getWorkingSession: () => WorkingSessionCoordinator | undefined;
+  readonly getToolLoader: () => ReturnType<typeof createToolLoader> | undefined;
+  readonly getState: () => McpExtensionState | null;
+  readonly hasPendingAuth: () => boolean;
+  readonly saveQueue: DeferredSurfaceQueue;
+  readonly onFlush: (actions: ReadonlySet<DeferredSaveAction>) => void;
+}): void {
+  const pi: Partial<Pick<ExtensionAPI, "on">> = input.pi;
+  if (!supportsWorkingSessionSave(pi)) {
+    return;
+  }
+  pi.on("working_session_save", (event, ctx) => {
+    if (!input.isActiveHost(ctx.sessionManager)) {
+      return { blockers: [] };
+    }
+    const workingSession = input.getWorkingSession();
+    const toolLoader = input.getToolLoader();
+    if (workingSession && toolLoader) {
+      workingSession.saveToolOwners(event, ctx.sessionManager, input.pi, toolLoader);
+    }
+    const blockers =
+      workingSession?.collectBlockers(input.getState(), input.hasPendingAuth()) ?? [];
+    // One save can span module loading and cached-to-live activation.
+    // Keep its pending publications with the host for that entire interval.
+    input.saveQueue.trackSaveSignal(event.signal, input.onFlush);
+    return { blockers };
+  });
+}
+
+/** Claims exclusive MCP adapter ownership on an ExtensionAPI event bus and sessionManager. */
+export function claimAdapterHost(input: {
+  readonly pi: ExtensionAPI;
+  readonly owner: object;
+  readonly isDisposed: () => boolean;
+  readonly getSessionManager: () => ExtensionContext["sessionManager"] | undefined;
+  readonly sessionManager?: ExtensionContext["sessionManager"] | undefined;
+  readonly existingRelease: (() => void) | undefined;
+  readonly onClaimed: () => void;
+}): { readonly claimed: boolean; readonly release: (() => void) | undefined } {
+  const probe = {
+    claimed: false,
+    owner: input.owner,
+    events: input.pi.events,
+    sessionManager: input.sessionManager,
+  };
+  const host: { events?: Partial<ExtensionAPI["events"]> } = input.pi;
+  host.events?.emit?.(CLAIM_HOST_EVENT, probe);
+  if (probe.claimed) {
+    logger.warn("MCP adapter already installed on this host; skipping duplicate registration.");
+    return { claimed: false, release: input.existingRelease };
+  }
+  input.onClaimed();
+  const release =
+    input.existingRelease ??
+    host.events?.on?.(CLAIM_HOST_EVENT, (request) => {
+      if (
+        input.isDisposed() ||
+        typeof request !== "object" ||
+        request === null ||
+        !("claimed" in request) ||
+        ("owner" in request && request.owner === input.owner) ||
+        !isPiRuntimeActive(input.pi)
+      ) {
+        return;
+      }
+      const currentSession = input.getSessionManager();
+      const sameApi = "events" in request && request.events === input.pi.events;
+      const sameSession =
+        currentSession !== undefined &&
+        "sessionManager" in request &&
+        request.sessionManager === currentSession;
+      if (sameApi || sameSession) {
+        request.claimed = true;
+      }
+    });
+  return { claimed: true, release };
+}
+
+export function registerFallbackMcpToolRenderer(input: {
+  readonly pi: ExtensionAPI;
+  readonly isDisposed: () => boolean;
+  readonly getConfig: () => McpConfig;
+  readonly isCacheEnabled: () => boolean;
+  readonly resolveWithModules: (
+    toolName: string,
+    config: McpConfig,
+    cacheEnabled: boolean,
+  ) => ReturnType<typeof resolvePreSessionToolRenderers> | null;
+}): void {
+  if (typeof input.pi.registerToolRenderer !== "function") {
+    return;
+  }
+  input.pi.registerToolRenderer((toolName, next) => {
+    if (input.isDisposed()) {
+      return next();
+    }
+    const resolved = next();
+    if (resolved !== undefined) {
+      return resolved;
+    }
+    const config = input.getConfig();
+    const loaded = input.resolveWithModules(toolName, config, input.isCacheEnabled());
+    return loaded !== null ? loaded : resolvePreSessionToolRenderers(toolName, config);
+  });
 }
 
 export function createStartupGatewayTool(input: {
@@ -585,4 +795,49 @@ export function createStartupGatewayTool(input: {
       return { ...result, ...toolErrorOverride(result.details) };
     },
   };
+}
+
+export async function runBeforeAgentServices(input: {
+  readonly event: BeforeAgentStartEvent;
+  readonly resolvedCtx: ExtensionContext;
+  readonly pi: ExtensionAPI;
+  readonly services: HostRuntimeServices | null;
+  readonly state: McpExtensionState | null;
+  readonly fallbackConfig: McpConfig;
+  readonly envRaw: string | undefined;
+  readonly frozen: boolean;
+  readonly isCurrentGeneration: () => boolean;
+  readonly syncDiscoveredTools: () => void;
+}): Promise<boolean> {
+  const { services } = input;
+  if (!services) {
+    return true;
+  }
+  if (
+    input.envRaw !== "__none__" &&
+    (services.session.hasCatalog || services.session.pendingInitialization !== null)
+  ) {
+    await services.workingSession.recoverSavedMcpTools(input.state, input.resolvedCtx, {
+      config: input.state?.config ?? input.fallbackConfig,
+      activate: () => services.session.awaitReadyState(),
+      pi: input.pi,
+      serverForTool: services.toolLoader.serverForTool,
+      syncToolSurface: input.syncDiscoveredTools,
+    });
+    if (!input.isCurrentGeneration()) {
+      return false;
+    }
+  }
+  services.toolLoader.warnIfCodemodeUnavailable();
+  services.serversPrompt.applyBeforeAgentStart(input.event, {
+    state: input.state,
+    fallbackConfig: input.fallbackConfig,
+    startupCache: services.session.startupCache,
+    frozen: input.frozen,
+    builtinActive: isBuiltinMcpActive(input.pi),
+    pi: input.pi,
+    codemodeNamespaces: services.toolLoader.codemodeNamespaces,
+    isCodemodeReachable: services.toolLoader.isCodemodeReachable,
+  });
+  return true;
 }

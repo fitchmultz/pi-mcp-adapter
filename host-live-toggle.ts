@@ -6,7 +6,11 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { TUnsafe } from "typebox";
-import type { ResolvedHostConfig } from "./host-config-resolve.ts";
+import {
+  explicitSessionAgentDir,
+  sessionAgentDir,
+  type ResolvedHostConfig,
+} from "./host-config-resolve.ts";
 import { removedToolsOnBranch } from "./tool-branch.ts";
 import * as ConfigMod from "./config.ts";
 import * as HostRegisteredServersMod from "./host-registered-servers.ts";
@@ -79,15 +83,16 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
   const isStillCurrent = () =>
     input.session.isLiveOwner(owner) && input.session.currentState === state;
   const current = input.getSnapshot();
+  const resolvedAgentDir = explicitSessionAgentDir(input.ctx.sessionManager) ?? state.agentDir;
   const staged = stageHostReconcile({
-    agentDir: state.agentDir,
+    agentDir: resolvedAgentDir,
     pi: input.pi,
     ctx: input.ctx,
     options: input.options,
     sessionConfig: input.sessionConfig,
     runtimeCwd: current.runtimeCwd,
     cwdChanged: input.cwdChanged,
-    directToolsFrozen: current.directToolsFrozen,
+    directToolsFrozen: current.directToolsFrozen && resolvedAgentDir === state.agentDir,
     previous: {
       config: current.config,
       configPath: current.configPath,
@@ -148,6 +153,7 @@ export interface LiveDisableToggleContext {
   readonly envRaw: string | undefined;
   readonly envDirectToolOverride: string[] | undefined;
   readonly initModule: typeof Init | undefined;
+  readonly applyConfig: (nextConfig: McpConfig) => void;
   readonly applySurface: (nextConfig: McpConfig, state: McpExtensionState) => void;
   readonly refreshSurface: () => void;
 }
@@ -185,33 +191,45 @@ async function applyDisabledReconcile(
   MetadataCacheMod.bindServerWorkingDirectories(nextConfig, cwd);
   let applied = false;
   let result: ReconcileSessionResult | undefined;
+  const isStillCurrent = () =>
+    input.session.isLiveOwner(owner) && input.session.currentState === state;
   await input.reconcile.execute(
     async (hooks) => {
       const { reconcileSessionState } = await import("./host-reconcile.ts");
-      if (!input.session.isLiveOwner(owner) || input.session.currentState !== state) {
+      if (!isStillCurrent()) {
         return;
       }
+      const resolvedAgentDir = explicitSessionAgentDir(input.ctx.sessionManager) ?? state.agentDir;
+      const cacheEnabled =
+        resolvedAgentDir !== state.agentDir
+          ? ConfigMod.isMetadataCacheEnabled(cwd, input.ctx.isProjectTrusted(), resolvedAgentDir)
+          : state.metadataCacheEnabled;
       result = await reconcileSessionState({
         state,
         ctx: input.ctx,
         previousConfig,
         nextConfig,
         cwd,
-        cacheEnabled: state.metadataCacheEnabled,
+        cacheEnabled,
         cwdChanged: false,
         toggledServer: input.serverName,
         envRaw: input.envRaw,
         envDirectToolOverride: input.envDirectToolOverride,
         owner,
         ...hooks,
+        onConfigApplied: () => {
+          if (!isStillCurrent()) {
+            return;
+          }
+          applied = true;
+          input.applyConfig(nextConfig);
+        },
       });
     },
     () => {
-      applied = true;
-      state.config = nextConfig;
       input.applySurface(nextConfig, state);
     },
-    () => input.session.isLiveOwner(owner) && input.session.currentState === state,
+    isStillCurrent,
   );
   return { applied, result };
 }
@@ -359,7 +377,15 @@ function launchHostInitialization(
     modules.skillsTracker ??= new init.HostSkillsTracker();
     oauthRuntime = init.createOAuthRuntime(owner.signal);
     input.applyPatch({ oauthRuntime });
+    const agentDir = sessionAgentDir(ctx.sessionManager);
+    const metadataCacheEnabled = modules.config.isMetadataCacheEnabled(
+      ctx.cwd,
+      ctx.isProjectTrusted(),
+      agentDir,
+    );
     return init.initializeMcp(input.pi, ctx, owner, {
+      agentDir,
+      metadataCacheEnabled,
       catalogPublished: input.deferred,
       catalogCache: input.startupCache,
       catalogCacheVerified: !input.deferred,
@@ -375,22 +401,32 @@ function launchHostInitialization(
       }),
     });
   };
-  const promise = modules.init
-    ? initialize(modules.init)
-    : import("./init-catalog.ts").then(initialize);
-  session.initialize(generation, promise, input.startupCache);
-  return promise
-    .then(async (state) => {
-      const init = modules.init ?? (await import("./init-catalog.ts"));
-      if (session.currentOwner === owner && !isPiRuntimeActive(input.pi)) {
-        await input.onInvalidated();
-        return;
-      }
-      if (!session.owns(owner, generation)) {
-        await init.stopStaleInitState(state, init.flushMetadataCache);
-        return;
-      }
-      session.ready(state);
+  let initPromise: Promise<McpExtensionState>;
+  try {
+    initPromise = modules.init
+      ? Promise.resolve(initialize(modules.init))
+      : import("./init-catalog.ts").then(initialize);
+  } catch (error) {
+    initPromise = Promise.reject(error);
+    if (!input.deferred) {
+      void initPromise.catch(() => undefined);
+      session.initialize(generation, initPromise, input.startupCache);
+      throw error;
+    }
+  }
+  const readyPromise = initPromise.then(async (state) => {
+    const init = modules.init ?? (await import("./init-catalog.ts"));
+    if (session.currentOwner === owner && !isPiRuntimeActive(input.pi)) {
+      await init.stopStaleInitState(state, init.flushMetadataCache);
+      await input.onInvalidated();
+      throw new Error("Pi runtime invalidated during MCP startup");
+    }
+    if (!session.owns(owner, generation)) {
+      await init.stopStaleInitState(state, init.flushMetadataCache);
+      throw new Error("MCP session replaced during initialization");
+    }
+    session.ready(state);
+    try {
       init.bindHostMetadataUpdates(input);
       if (input.deferred && input.isFrozen()) {
         // Pins were frozen before live state existed. Reconcile the deferred
@@ -401,9 +437,22 @@ function launchHostInitialization(
           input.syncDeferred();
         }
       }
-      return completeHostInitialization({ ...input, init });
-    })
-    .catch((error: unknown) =>
+      await completeHostInitialization({ ...input, init });
+    } catch (error) {
+      await rejectHostInitialization({
+        session,
+        owner,
+        generation,
+        oauthRuntime,
+        error,
+      });
+    }
+    return state;
+  });
+  session.initialize(generation, readyPromise, input.startupCache);
+  return readyPromise.then(
+    () => undefined,
+    (error: unknown) =>
       rejectHostInitialization({
         session,
         owner,
@@ -411,7 +460,7 @@ function launchHostInitialization(
         oauthRuntime,
         error,
       }),
-    );
+  );
 }
 
 export interface LoadedHostModules {
@@ -509,6 +558,7 @@ export function createHostServices(input: {
   readonly options: McpAdapterOptions;
   readonly modules: LoadedHostModules;
   readonly getSessionManager: () => ExtensionContext["sessionManager"] | undefined;
+  readonly hydratePrint: (ctx: ExtensionContext, signal?: AbortSignal) => Promise<void>;
   readonly startupGatewayTool: ToolDefinition<
     TUnsafe<Record<string, unknown>>,
     Record<string, unknown>
@@ -523,6 +573,7 @@ export function createHostServices(input: {
     options,
     modules,
     getSessionManager,
+    hydratePrint,
     startupGatewayTool,
     sessionConfig,
     envRaw,
@@ -530,7 +581,7 @@ export function createHostServices(input: {
   } = input;
   const session = new modules.hostSession.HostSession();
   const reconcile = new modules.hostSession.HostReconcileCoordinator();
-  const tools = new modules.hostTools.McpHostTools(pi, host, options);
+  const tools = new modules.hostTools.McpHostTools(pi, host, options, hydratePrint);
   if (startupGatewayTool) {
     tools.adoptStartupGateway(startupGatewayTool);
   }
@@ -564,6 +615,10 @@ export function createHostServices(input: {
       tools.syncGateways(config, cache, registeredPins),
     );
   };
+  const agentDir = () =>
+    explicitSessionAgentDir(getSessionManager()) ??
+    session.currentState?.agentDir ??
+    sessionAgentDir(getSessionManager());
   return {
     session,
     toolLoader,
@@ -582,9 +637,9 @@ export function createHostServices(input: {
     tools,
     syncToolsSurface,
     syncToolsForState: (config, cacheEnabled) =>
-      syncToolsSurface(config, session.surfaceCache(config, cacheEnabled)),
+      syncToolsSurface(config, session.surfaceCache(config, cacheEnabled, agentDir())),
     syncDeferredCatalog: (config, cacheEnabled) => {
-      const cache = session.surfaceCache(config, cacheEnabled);
+      const cache = session.surfaceCache(config, cacheEnabled, agentDir());
       toolLoader.syncDeferred(config, cache, directOverride, (registeredPins) =>
         tools.syncGateways(config, cache, registeredPins),
       );
@@ -701,7 +756,12 @@ async function resolveBootstrapConfig(input: {
         configPath: preResolved.configPath,
       }
     : modules.registeredServers.resolveHostConfig(input);
-  const cacheEnabled = modules.config.isMetadataCacheEnabled(ctx.cwd, ctx.isProjectTrusted());
+  const agentDir = sessionAgentDir(ctx.sessionManager);
+  const cacheEnabled = modules.config.isMetadataCacheEnabled(
+    ctx.cwd,
+    ctx.isProjectTrusted(),
+    agentDir,
+  );
   const directToolsFrozen = modules.hostSession.canPreserveFrozenTools(wasFrozen, previous, {
     config: resolved.config,
     configPath: resolved.configPath,
@@ -714,7 +774,7 @@ async function resolveBootstrapConfig(input: {
     directToolsFrozen,
     loaded: await verifiedCatalogCache(
       resolved.config,
-      modules.metadataCache.loadMetadataCache(cacheEnabled, resolved.config),
+      modules.metadataCache.loadMetadataCache(cacheEnabled, resolved.config, agentDir),
     ),
   };
 }

@@ -1,8 +1,9 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { TUnsafe } from "typebox";
 import type { McpExtensionState } from "./state.ts";
-import type { McpAdapterHost } from "./host-contract.ts";
+import { cloneHostContext, type McpAdapterHost } from "./host-contract.ts";
 import { abortable, throwIfAborted } from "./abort.ts";
+import { isAbortError, isSessionCancellation } from "./runtime-owner.ts";
 import {
   getMissingConfiguredDirectToolServers,
   parseDirectToolSelectors,
@@ -93,6 +94,17 @@ function initializationFailureResult(message: string): ReturnType<typeof nativeM
   });
 }
 
+function isLifecycleCancellation(error: unknown, signal: AbortSignal | undefined): boolean {
+  return (
+    isAbortError(error, signal) ||
+    isSessionCancellation(error) ||
+    (error instanceof Error &&
+      (error.message === "MCP session replaced during initialization" ||
+        error.message === "MCP extension session shutdown" ||
+        error.message === "Pi runtime invalidated during MCP startup"))
+  );
+}
+
 async function resolveDirectToolState(
   getState: () => McpExtensionState | null,
   getInitPromise: () => Promise<McpExtensionState> | null,
@@ -106,6 +118,9 @@ async function resolveDirectToolState(
       state = await abortable(initPromise, signal);
     } catch (error) {
       throwIfAborted(signal);
+      if (isLifecycleCancellation(error, signal)) {
+        throw error;
+      }
       const stored = getFailureMessage?.() ?? null;
       const message = stored ?? (error instanceof Error ? error.message : String(error));
       return initializationFailureResult(message);
@@ -150,9 +165,17 @@ export function createDirectToolExecutor(
     if ("content" in ready) {
       return ready;
     }
+    const ensureCurrentState = () => {
+      ready.owner.throwIfInactive();
+      const current = getState();
+      if (ready !== current || ready.owner !== current.owner) {
+        throw new Error("MCP session replaced");
+      }
+    };
+    ensureCurrentState();
 
     const { executeCall } = await import("./proxy-call.ts");
-    ready.owner.throwIfInactive();
+    ensureCurrentState();
     const result = await executeCall(ready, {
       toolName: originalName,
       args: params,
@@ -162,7 +185,11 @@ export function createDirectToolExecutor(
       identity: { toolCallId },
       beforeDispatch: beforeExecute
         ? (callSignal, operation) =>
-            beforeExecute(toolCallId, { ...resolvedCtx, signal: callSignal }, operation)
+            beforeExecute(
+              toolCallId,
+              cloneHostContext(resolvedCtx, { signal: callSignal }),
+              operation,
+            )
         : undefined,
       options: {
         exactOriginalName: true,

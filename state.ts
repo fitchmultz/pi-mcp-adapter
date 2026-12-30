@@ -48,6 +48,8 @@ export type SendMessageFn = (
 ) => void;
 
 export type McpInitializationOptions = McpAdapterOptions & {
+  agentDir?: string;
+  metadataCacheEnabled?: boolean;
   oauthRuntime?: McpOAuthRuntime;
   statusEvents?: McpExtensionState["statusEvents"];
   resolvedConfig?: McpConfig;
