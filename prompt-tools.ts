@@ -52,10 +52,12 @@ export async function fetchPromptWithRecovery(
   return withSessionRecovery(recovery, serverName, (connection) => {
     const call =
       state.manager.getConnection(serverName) === connection
-        ? state.manager.getPrompt(serverName, promptName, promptArgs, signal)
-        : connection.client.getPrompt(
-            { name: promptName, ...(promptArgs ? { arguments: promptArgs } : {}) },
-            state.manager.getRequestOptions(serverName, signal),
+        ? state.manager.getPrompt(serverName, promptName, promptArgs, ownedSignal)
+        : state.manager.withInFlight(serverName, connection, () =>
+            connection.client.getPrompt(
+              { name: promptName, ...(promptArgs ? { arguments: promptArgs } : {}) },
+              state.manager.getRequestOptions(serverName, ownedSignal),
+            ),
           );
     return ownedSignal ? abortable(call, ownedSignal) : call;
   });
@@ -111,7 +113,9 @@ async function executeServerPromptList(
     signal: AbortSignal | undefined;
   },
 ): Promise<ProxyToolResult> {
-  const definition = state.config.mcpServers[server];
+  const definition = Object.hasOwn(state.config.mcpServers, server)
+    ? state.config.mcpServers[server]
+    : undefined;
   if (!definition || isServerDisabled(definition)) {
     return unavailablePromptResult("prompts", server, definition !== undefined);
   }
@@ -154,7 +158,9 @@ export async function executeGetPrompt(
 ): Promise<ProxyToolResult> {
   const ownedSignal = combineAbortSignals(state.owner.signal, signal);
   throwIfAborted(ownedSignal);
-  const definition = state.config.mcpServers[server];
+  const definition = Object.hasOwn(state.config.mcpServers, server)
+    ? state.config.mcpServers[server]
+    : undefined;
   if (!definition || isServerDisabled(definition)) {
     return unavailablePromptResult("get-prompt", server, definition !== undefined, prompt);
   }
@@ -278,7 +284,12 @@ function parseGatewayPromptArgs(
         },
       };
     }
-    result[key] = value;
+    Object.defineProperty(result, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return { ok: true, args: result };
 }
@@ -297,7 +308,7 @@ function findMissingPromptArgs(
   }
   return metadata.arguments
     .filter(
-      (arg) => arg.required === true && (args[arg.name] === undefined || args[arg.name] === ""),
+      (arg) => arg.required === true && (!Object.hasOwn(args, arg.name) || args[arg.name] === ""),
     )
     .map((arg) => arg.name);
 }

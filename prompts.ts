@@ -41,7 +41,9 @@ function resolveActivePromptTarget(
     );
     return undefined;
   }
-  const definition = state.config.mcpServers[active.serverName];
+  const definition = Object.hasOwn(state.config.mcpServers, active.serverName)
+    ? state.config.mcpServers[active.serverName]
+    : undefined;
   if (!definition || isServerDisabled(definition)) {
     notifyPromptError(
       ctx,
@@ -50,6 +52,35 @@ function resolveActivePromptTarget(
     return undefined;
   }
   return active;
+}
+
+function isPromptAborted(
+  state: McpExtensionState,
+  ctx: ExtensionContext,
+  error?: unknown,
+): boolean {
+  return (
+    !state.owner.isActive() ||
+    ctx.signal?.aborted === true ||
+    isSessionCancellation(error) ||
+    isAbortError(error, state.owner.signal)
+  );
+}
+
+async function preparePromptConnection(
+  state: McpExtensionState,
+  serverName: string,
+  ctx: ExtensionContext,
+): Promise<PreparedMcpConnection | undefined> {
+  const { prepareMcpConnection } = await import("./proxy-connection.ts");
+  try {
+    return await prepareMcpConnection(state, serverName, ctx.signal);
+  } catch (error) {
+    if (isPromptAborted(state, ctx, error)) {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 export function createPromptCommand(
@@ -79,8 +110,10 @@ export function createPromptCommand(
     if (!active) {
       return undefined;
     }
-    const { prepareMcpConnection } = await import("./proxy-connection.ts");
-    const prepared = await prepareMcpConnection(state, active.serverName, ctx.signal);
+    const prepared = await preparePromptConnection(state, active.serverName, ctx);
+    if (!prepared) {
+      return undefined;
+    }
     if (prepared.error) {
       notifyConnectionFailure(state, active.serverName, prepared, ctx);
       return undefined;
@@ -93,7 +126,7 @@ export function createPromptCommand(
       ctx,
       recoverAuthConnection: prepared.recoverAuthConnection,
     });
-    if (!result) {
+    if (!result || !state.owner.isActive() || ctx.signal?.aborted === true) {
       return undefined;
     }
     const content = formatPromptContent(result);
@@ -105,10 +138,11 @@ export function createPromptCommand(
   };
   return {
     description: buildCommandDescription(metadata),
-    getArgumentCompletions: createPromptArgumentCompleter(getState, metadata),
+    getArgumentCompletions: createPromptArgumentCompleter(getState, metadata, resolveActive),
     handler: async (args: string, ctx: ExtensionCommandContext): Promise<void> => {
       const content = await fetchContent(args, ctx);
-      if (!content) {
+      const state = getState();
+      if (!content || !state || !state.owner.isActive() || ctx.signal?.aborted === true) {
         return;
       }
       deliverPromptContent(pi, content);
@@ -148,12 +182,14 @@ function deliverPromptContent(pi: ExtensionAPI, content: ContentBlock[]): void {
 }
 
 function notifyEmptyPromptContent(ctx: ExtensionContext, metadata: PromptMetadata): void {
-  const message = `MCP prompt "${metadata.originalName}" returned no text content.`;
+  const message = sanitizeTerminalText(
+    `MCP prompt "${metadata.originalName}" returned no text content.`,
+  );
   if (ctx.hasUI) {
     ctx.ui.notify(message, "warning");
     return;
   }
-  writeTerminalError(sanitizeTerminalText(message));
+  writeTerminalError(message);
 }
 
 function notifyPromptError(ctx: ExtensionContext, message: string): void {
@@ -214,7 +250,10 @@ function preparePromptArguments(
     notifyPromptError(ctx, resolved.error ?? "Invalid prompt arguments");
     return undefined;
   }
-  if (!state.config.mcpServers[metadata.serverName]) {
+  if (
+    !Object.hasOwn(state.config.mcpServers, metadata.serverName) ||
+    isServerDisabled(state.config.mcpServers[metadata.serverName])
+  ) {
     notifyPromptError(
       ctx,
       `MCP prompt "${live.originalName}" is no longer configured. Run /mcp reconnect to refresh.`,

@@ -6,6 +6,7 @@ import {
   type McpToolCallIdentity,
   type McpResource,
   type McpResourceTemplate,
+  type ServerDefinition,
 } from "./types.ts";
 import { executeCall, prepareMcpConnection } from "./proxy-modes.ts";
 import { paginate } from "./search-ranking.ts";
@@ -30,16 +31,12 @@ export async function executeResourceList(
   },
 ): Promise<ProxyToolResult> {
   throwIfAborted(combineAbortSignals(state.owner.signal, signal));
-  const definition = state.config.mcpServers[server];
+  const definition = resolveResourceServerDefinition(state, server);
   if (!definition || isServerDisabled(definition)) {
     return unavailableResourceList(server, definition !== undefined);
   }
   if (definition.exposeResources === false) {
-    const empty = { ...paginate<McpResource>([], offset, limit), resourceTemplates: [] };
-    return {
-      content: [{ type: "text" as const, text: JSON.stringify({ server, ...empty }, null, 2) }],
-      details: { mode: "resources", server, ...empty },
-    };
+    return emptyResourceList(server, offset, limit);
   }
   if (needsResourceDiscovery(state, server)) {
     const prepared = await prepareMcpConnection(state, server, signal, onUpdate);
@@ -50,6 +47,13 @@ export async function executeResourceList(
       };
     }
     await refreshStaleResourceTemplates(state, server, signal);
+    const currentDefinition = resolveResourceServerDefinition(state, server);
+    if (!currentDefinition || isServerDisabled(currentDefinition)) {
+      return unavailableResourceList(server, currentDefinition !== undefined);
+    }
+    if (currentDefinition.exposeResources === false) {
+      return emptyResourceList(server, offset, limit);
+    }
   }
   const page = paginate(listExposedResources(state, server), offset, limit);
   const resourceTemplates = listExposedResourceTemplates(state, server);
@@ -61,6 +65,23 @@ export async function executeResourceList(
       },
     ],
     details: { mode: "resources", server, ...page, resourceTemplates },
+  };
+}
+
+function resolveResourceServerDefinition(
+  state: McpExtensionState,
+  server: string,
+): ServerDefinition | undefined {
+  return Object.hasOwn(state.config.mcpServers, server)
+    ? state.config.mcpServers[server]
+    : undefined;
+}
+
+function emptyResourceList(server: string, offset: number, limit: number): ProxyToolResult {
+  const empty = { ...paginate<McpResource>([], offset, limit), resourceTemplates: [] };
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify({ server, ...empty }, null, 2) }],
+    details: { mode: "resources", server, ...empty },
   };
 }
 

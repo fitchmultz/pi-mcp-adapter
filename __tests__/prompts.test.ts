@@ -314,7 +314,7 @@ describe("createPromptCommand handler", () => {
     const command = createPromptCommand(host.api, () => state, meta());
     await command.handler("ai", context);
 
-    expect(getPrompt).toHaveBeenCalledWith("demo", "brief", { topic: "ai" }, undefined);
+    expect(getPrompt).toHaveBeenCalledWith("demo", "brief", { topic: "ai" }, state.owner.signal);
     expect(sendUserMessage).toHaveBeenCalledWith("Brief for ai");
   });
 

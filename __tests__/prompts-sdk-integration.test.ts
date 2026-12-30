@@ -176,7 +176,12 @@ describe("prompts with the real MCP SDK", () => {
     const command = createPromptCommand(host.api, () => state, brief);
     await command.handler("server-error", context);
 
-    expect(getPrompt).toHaveBeenCalledWith("real", "brief", { topic: "server-error" }, undefined);
+    expect(getPrompt).toHaveBeenCalledWith(
+      "real",
+      "brief",
+      { topic: "server-error" },
+      state.owner.signal,
+    );
     expect(sendUserMessage).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledWith(
       expect.stringContaining('MCP prompt "brief" failed:'),

@@ -5,12 +5,16 @@ import { isServerDisabled, type PromptMetadata } from "./types.ts";
 import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import { logger } from "./logger.ts";
 import { abortable } from "./abort.ts";
-import {
-  parsePromptTokens,
-  type ScannedArgToken,
-  splitActiveArgument,
-  unquotePartial,
-} from "./prompt-args.ts";
+import { parsePromptTokens, type ScannedArgToken, splitActiveArgument } from "./prompt-args.ts";
+
+function defineOwnProperty(target: Record<string, string>, key: string, value: string): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
 
 interface CompletionTarget {
   name: string;
@@ -28,6 +32,7 @@ interface CompletionTarget {
 export function createPromptArgumentCompleter(
   getState: () => McpExtensionState | null,
   metadata: PromptMetadata,
+  resolveActive?: () => PromptMetadata | undefined,
 ): (argumentPrefix: string) => Promise<AutocompleteItem[] | null> {
   let activeController: AbortController | undefined;
 
@@ -36,7 +41,7 @@ export function createPromptArgumentCompleter(
     activeController = undefined;
 
     const state = getState();
-    const live = resolveCompletablePrompt(state, metadata);
+    const live = resolveCompletablePrompt(state, metadata, resolveActive);
     const target = live ? resolveCompletionTarget(live, argumentPrefix) : null;
     if (!state || !live || !target) {
       return null;
@@ -88,14 +93,20 @@ async function fetchCompletionItems(
         const call =
           state.manager.getConnection(live.serverName) === connection
             ? state.manager.complete(live.serverName, params, signal)
-            : connection.client.complete(
-                params,
-                state.manager.getRequestOptions(live.serverName, signal),
+            : state.manager.withInFlight(live.serverName, connection, () =>
+                connection.client.complete(
+                  params,
+                  state.manager.getRequestOptions(live.serverName, signal),
+                ),
               );
         return abortable(call, signal);
       },
     );
-    if (controller.signal.aborted || result.completion.values.length === 0) {
+    if (
+      controller.signal.aborted ||
+      signal?.aborted === true ||
+      result.completion.values.length === 0
+    ) {
       return null;
     }
     return result.completion.values.map((candidate) => ({
@@ -118,7 +129,9 @@ async function fetchCompletionItems(
 }
 
 function supportsLiveCompletions(state: McpExtensionState, serverName: string): boolean {
-  const definition = state.config.mcpServers[serverName];
+  const definition = Object.hasOwn(state.config.mcpServers, serverName)
+    ? state.config.mcpServers[serverName]
+    : undefined;
   if (!definition || isServerDisabled(definition)) {
     return false;
   }
@@ -132,17 +145,22 @@ function supportsLiveCompletions(state: McpExtensionState, serverName: string): 
 function resolveCompletablePrompt(
   state: McpExtensionState | null,
   metadata: PromptMetadata,
+  resolveActive: (() => PromptMetadata | undefined) | undefined,
 ): PromptMetadata | undefined {
-  if (!state || !supportsLiveCompletions(state, metadata.serverName)) {
+  if (!state) {
+    return undefined;
+  }
+  const active = resolveActive ? resolveActive() : metadata;
+  if (!active || !supportsLiveCompletions(state, active.serverName)) {
     return undefined;
   }
   const live = state.promptMetadata
-    .get(metadata.serverName)
-    ?.find((prompt) => prompt.originalName === metadata.originalName);
-  if (state.promptMetadataLive.has(metadata.serverName) && !live) {
+    .get(active.serverName)
+    ?.find((prompt) => prompt.originalName === active.originalName);
+  if (state.promptMetadataLive.has(active.serverName) && !live) {
     return undefined;
   }
-  return live ?? metadata;
+  return live ?? active;
 }
 
 export function resolveCompletionTarget(
@@ -158,19 +176,19 @@ export function resolveCompletionTarget(
     }
     return {
       name,
-      value: unquotePartial(split.activeValue.slice(split.activeEqualsIndex + 1)),
+      value: split.activeValue.slice(split.activeEqualsIndex + 1),
       replacementPrefix: `${split.prefixBeforeActive}${split.activeToken.slice(0, split.activeRawEqualsOffset + 1)}`,
       isNamed: true,
       contextArgs,
     };
   }
-  const nextDeclared = metadata.arguments.find((arg) => !(arg.name in contextArgs));
+  const nextDeclared = metadata.arguments.find((arg) => !Object.hasOwn(contextArgs, arg.name));
   if (!nextDeclared) {
     return null;
   }
   return {
     name: nextDeclared.name,
-    value: unquotePartial(split.activeValue),
+    value: split.activeValue,
     replacementPrefix: split.prefixBeforeActive,
     isNamed: false,
     contextArgs,
@@ -185,14 +203,16 @@ function resolvePriorContextArgs(
   const resolved: Record<string, string> = {};
   let positionalIndex = 0;
   for (const argDef of metadata.arguments) {
-    const value = parsed.named[argDef.name] ?? parsed.positional[positionalIndex++];
+    const value = Object.hasOwn(parsed.named, argDef.name)
+      ? parsed.named[argDef.name]
+      : parsed.positional[positionalIndex++];
     if (value !== undefined && value !== "") {
-      resolved[argDef.name] = value;
+      defineOwnProperty(resolved, argDef.name, value);
     }
   }
   for (const [key, value] of Object.entries(parsed.named)) {
-    if (!(key in resolved) && value !== "") {
-      resolved[key] = value;
+    if (!Object.hasOwn(resolved, key) && value !== "") {
+      defineOwnProperty(resolved, key, value);
     }
   }
   return resolved;

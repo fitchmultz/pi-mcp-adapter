@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
-  existsSync,
+  chmodSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   writeFileSync,
@@ -27,29 +28,56 @@ export function getOnboardingStatePath(): string {
   return getAdapterPath("mcp-onboarding.json");
 }
 
-export function loadOnboardingState(): McpOnboardingState {
-  const path = getOnboardingStatePath();
-  if (!existsSync(path)) {
+function parseOnboardingState(content: string): McpOnboardingState {
+  const raw: unknown = JSON.parse(content);
+  if (raw === null || typeof raw !== "object") {
     return { ...DEFAULT_STATE };
   }
+  return {
+    version: 1,
+    sharedConfigHintShown: "sharedConfigHintShown" in raw && raw.sharedConfigHintShown === true,
+    setupCompleted: "setupCompleted" in raw && raw.setupCompleted === true,
+  };
+}
 
+function isErrnoCode(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
+}
+
+export function loadOnboardingState(): McpOnboardingState {
+  const path = getOnboardingStatePath();
   try {
-    const raw: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    if (raw === null || typeof raw !== "object") {
-      return { ...DEFAULT_STATE };
-    }
-    return {
-      version: 1,
-      sharedConfigHintShown: "sharedConfigHintShown" in raw && raw.sharedConfigHintShown === true,
-      setupCompleted: "setupCompleted" in raw && raw.setupCompleted === true,
-    };
+    return parseOnboardingState(readFileSync(path, "utf-8"));
   } catch {
     return { ...DEFAULT_STATE };
   }
 }
 
+function readOnboardingStateForUpdate(path: string): McpOnboardingState {
+  try {
+    return parseOnboardingState(readFileSync(path, "utf-8"));
+  } catch (error) {
+    if (isErrnoCode(error, "ENOENT") || error instanceof SyntaxError) {
+      return { ...DEFAULT_STATE };
+    }
+    throw error;
+  }
+}
+
+function tightenDirectoryPermissions(dir: string): void {
+  if (process.platform === "win32") {
+    return;
+  }
+  const stats = lstatSync(dir);
+  if (!stats.isSymbolicLink() && stats.isDirectory() && (stats.mode & 0o777) !== 0o700) {
+    chmodSync(dir, 0o700);
+  }
+}
+
 function writeOnboardingState(path: string, state: McpOnboardingState): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  tightenDirectoryPermissions(dir);
   const tmpPath = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, {
@@ -57,6 +85,9 @@ function writeOnboardingState(path: string, state: McpOnboardingState): void {
       mode: 0o600,
       flag: "wx",
     });
+    if (process.platform !== "win32") {
+      chmodSync(tmpPath, 0o600);
+    }
     renameSync(tmpPath, path);
   } catch (error) {
     try {
@@ -73,7 +104,7 @@ export function updateOnboardingState(
 ): McpOnboardingState {
   const path = getOnboardingStatePath();
   return withStorageLock(`${path}.lock.sqlite`, () => {
-    const next = updater(loadOnboardingState());
+    const next = updater(readOnboardingStateForUpdate(path));
     writeOnboardingState(path, next);
     return next;
   });

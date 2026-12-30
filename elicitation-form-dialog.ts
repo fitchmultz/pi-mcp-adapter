@@ -1,4 +1,5 @@
 import { sanitizeTerminalText } from "./utils.ts";
+import { abortable } from "./abort.ts";
 import type { ElicitRequestFormParams } from "@modelcontextprotocol/client";
 import {
   promptDialogMultiSelect,
@@ -6,6 +7,7 @@ import {
   type DialogTui,
   type DialogUI,
 } from "./dialog-prompt.ts";
+import { stringEnum, stringOneOf } from "./elicitation-form-schema.ts";
 import {
   coerceAndValidateFormValues,
   humanizeName,
@@ -184,12 +186,14 @@ function choiceDisplayForValue(
     const option = extractMultiSelectOptions(schema).find((entry) => entry.value === value);
     return option?.display ?? value;
   }
-  if ("oneOf" in schema) {
-    const option = schema.oneOf.find((entry) => entry.const === value);
+  const oneOf = stringOneOf(schema);
+  if (oneOf !== undefined) {
+    const option = oneOf.find((entry) => entry.const === value);
     return option === undefined ? value : formatChoice(option.const, option.title);
   }
-  if ("enum" in schema) {
-    const index = schema.enum.indexOf(value);
+  const enumValues = stringEnum(schema);
+  if (enumValues !== undefined) {
+    const index = enumValues.indexOf(value);
     const title = "enumNames" in schema && index >= 0 ? schema.enumNames?.[index] : undefined;
     return formatChoice(value, title);
   }
@@ -272,24 +276,27 @@ async function selectFieldAction(
 async function collectEnum(
   ui: ElicitationUIContext,
   title: string,
-  schema: Extract<FormProperty, { enum: string[] } | { oneOf: unknown }>,
+  schema: Extract<FormProperty, { type: "string" }>,
   required: boolean,
   current: ElicitationValue | undefined,
   signal?: AbortSignal,
 ): Promise<FieldResult> {
-  const choices =
-    "oneOf" in schema
-      ? schema.oneOf.map((option) => ({
-          value: option.const,
-          display: formatChoice(option.const, option.title),
-        }))
-      : schema.enum.map((value, index) => ({
-          value,
-          display: formatChoice(
-            value,
-            "enumNames" in schema ? schema.enumNames?.[index] : undefined,
-          ),
-        }));
+  const oneOf = stringOneOf(schema);
+  const enumValues = stringEnum(schema);
+  let choices: Array<{ value: string; display: string }>;
+  if (oneOf !== undefined) {
+    choices = oneOf.map((option) => ({
+      value: option.const,
+      display: formatChoice(option.const, option.title),
+    }));
+  } else if (enumValues !== undefined) {
+    choices = enumValues.map((value, index) => ({
+      value,
+      display: formatChoice(value, "enumNames" in schema ? schema.enumNames?.[index] : undefined),
+    }));
+  } else {
+    choices = [];
+  }
   const entries = choices.map((choice) => ({
     value: choice.value,
     label: choice.display,
@@ -390,8 +397,20 @@ async function collectText(
       return entered === undefined ? { cancelled: true } : { cancelled: false, value: entered };
     }
   }
-  const entered = await ui.input(title, prefill);
-  return entered === undefined ? { cancelled: true } : { cancelled: false, value: entered };
+  const isAborted = (): boolean => signal?.aborted === true;
+  if (isAborted()) {
+    return { cancelled: true };
+  }
+  try {
+    const inputPromise = signal ? ui.input(title, prefill, { signal }) : ui.input(title, prefill);
+    const entered = await abortable(inputPromise, signal);
+    return entered === undefined ? { cancelled: true } : { cancelled: false, value: entered };
+  } catch (error) {
+    if (isAborted()) {
+      return { cancelled: true };
+    }
+    throw error;
+  }
 }
 
 type PrefilledDialogResult = { supported: false } | { supported: true; value: string | undefined };
@@ -432,7 +451,14 @@ async function promptPrefilledWithCustom(
   if (ui.custom === undefined) {
     return { supported: false };
   }
+  const isAborted = (): boolean => signal?.aborted === true;
+  if (isAborted()) {
+    return { supported: true, value: undefined };
+  }
   const ExtensionInputComponent = await loadExtensionInputComponent();
+  if (isAborted()) {
+    return { supported: true, value: undefined };
+  }
   if (ExtensionInputComponent === undefined) {
     return { supported: false };
   }
@@ -465,7 +491,7 @@ async function promptPrefilledWithCustom(
       component.dispose = () => finish(undefined);
       if (signal !== undefined) {
         if (signal.aborted) {
-          finish(undefined);
+          queueMicrotask(onAbort);
         } else {
           signal.addEventListener("abort", onAbort, { once: true });
         }
@@ -489,7 +515,10 @@ async function collectField(
   const { name, schema, current } = field;
   const required = params.requestedSchema.required?.includes(name) === true;
   const title = fieldTitle(name, schema, required);
-  if (schema.type === "string" && ("enum" in schema || "oneOf" in schema)) {
+  if (
+    schema.type === "string" &&
+    (stringEnum(schema) !== undefined || stringOneOf(schema) !== undefined)
+  ) {
     return collectEnum(ui, title, schema, required, current, signal);
   }
   if (schema.type === "boolean") {
