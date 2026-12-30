@@ -17,6 +17,7 @@ import {
   allocateRowGroups,
   createPanelStyler,
   sanitizeDisplayText,
+  sanitizeRowContent,
   type PanelStyler,
 } from "./mcp-panel-text.ts";
 import type { PanelKeys } from "./panel-keys.ts";
@@ -774,7 +775,7 @@ export class SetupView {
   private padLine(text: string, innerW: number): string {
     const inset = 2;
     const contentW = Math.max(0, innerW - inset * 2);
-    const fitted = truncateToWidth(text, contentW, "…", true);
+    const fitted = truncateToWidth(sanitizeRowContent(text), contentW, "…", true);
     const plainWidth = visibleWidth(fitted);
     const padding = Math.max(0, contentW - plainWidth);
     return `│${" ".repeat(inset)}${fitted}${" ".repeat(padding)}${" ".repeat(inset)}│`;

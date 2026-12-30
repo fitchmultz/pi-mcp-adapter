@@ -2,16 +2,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Context, ContextKey } from "@earendil-works/chord/context";
-import {
-  cloneMcpConfig,
-  getServerProvenance,
-  loadMcpConfig,
-  loadMcpConfigWithBase,
-} from "./config.ts";
+import { cloneMcpConfig, mergeConfigLayers } from "./config-snapshot.ts";
 import { mergeConfigs, pruneOrphanOverrideEntries } from "./config-merge.ts";
+import type { NativeServerPolicy } from "./config-native-pi-exposure.ts";
+import { setOwnRecordValue } from "./config-validation.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
 import { isServerDisabled } from "./config-protocol.ts";
-import { isAbortError } from "./runtime-owner.ts";
+import { combineAbortSignals, isAbortError } from "./runtime-owner.ts";
 import { resolveServerUrl } from "./utils.ts";
 import {
   applyRemoteGlobalLayers,
@@ -91,79 +88,9 @@ export interface DurableLoadedConfigBundle {
 
 export type DurableConfigDiscovery = typeof DEFAULT_CONFIG_DISCOVERY;
 
-export type {
-  DurableConfigScope,
-  DurableContentBlock,
-  DurableContext,
-  DurableExecutionEnv,
-  DurableExtension,
-  DurableImageContent,
-  DurableJsonObject,
-  DurableJsonValue,
-  DurableMcpAdapter,
-  DurableMcpAdapterOptions,
-  DurableMcpPhase,
-  DurableMcpSettingsOverlay,
-  DurableOAuthCallbackHandler,
-  DurableOAuthReturnRegistration,
-  DurableOAuthReturnResult,
-  DurablePromptInput,
-  DurablePromptSection,
-  DurableRegistry,
-  DurableServerInfo,
-  DurableStdioTransportInput,
-  DurableTextContent,
-  DurableToolControl,
-  DurableToolDiagnostic,
-  DurableToolExecutionApi,
-  DurableToolExecutionResult,
-  DurableToolNamespace,
-  DurableToolRegistration,
-  DurableTransportHooks,
-} from "./durable-types.ts";
+export type * from "./durable-types.ts";
 
-const BARE_SERVER_KEYS = new Set(["url", "command", "args", "description"]);
-const NON_EMPTY_OBJECT_KEYS = new Set(["headers", "env", "toolExposure"]);
-const NON_EMPTY_ARRAY_KEYS = new Set(["includeTools", "excludeTools"]);
-const NON_EMPTY_STRING_KEYS = new Set(["socket", "cwd", "bearerToken", "bearerTokenEnv"]);
-const TRUE_ONLY_FLAG_KEYS = new Set(["disabled", "debug", "retryOnTransportFailure"]);
-
-function isInterpolatedUrl(url: unknown): boolean {
-  return typeof url === "string" && (url.includes("${") || url.trim().startsWith("!"));
-}
-
-function isAdapterSpecificField(key: string, value: unknown): boolean {
-  if (BARE_SERVER_KEYS.has(key) || value === undefined) {
-    return false;
-  }
-  if (NON_EMPTY_OBJECT_KEYS.has(key)) {
-    const rec = asObjectRecord(value);
-    return rec !== undefined && Object.keys(rec).length > 0;
-  }
-  if (NON_EMPTY_ARRAY_KEYS.has(key)) {
-    return Array.isArray(value) && value.length > 0;
-  }
-  if (NON_EMPTY_STRING_KEYS.has(key)) {
-    return typeof value === "string" && value.trim() !== "";
-  }
-  if (TRUE_ONLY_FLAG_KEYS.has(key)) {
-    return value === true;
-  }
-  return value !== null;
-}
-
-/** True whenever a server entry uses any adapter-specific feature beyond bare `{ url }` or `{ command, args }`. */
-export function hasAdapterSpecificServerConfig(definition: ServerEntry): boolean {
-  if (isInterpolatedUrl(definition.url)) {
-    return true;
-  }
-  for (const [key, value] of Object.entries(definition)) {
-    if (isAdapterSpecificField(key, value)) {
-      return true;
-    }
-  }
-  return false;
-}
+export { hasAdapterSpecificServerConfig } from "./durable-remote-native.ts";
 
 function readLocalRoamMachineConfig(): {
   readonly config: McpConfig;
@@ -243,11 +170,16 @@ function fallbackMissingChordContext(abortSignal: AbortSignal | undefined): Cont
   });
 }
 
-function forwardMissingChordContext(parent: Context, signal: AbortSignal | undefined): Context {
-  const parentSignal = parent.abortSignal;
-  let abortSignal = parentSignal;
-  if (signal !== undefined) {
-    abortSignal = parentSignal === undefined ? signal : AbortSignal.any([parentSignal, signal]);
+function forwardMissingChordContext(
+  parent: Context,
+  abortSignal: AbortSignal | undefined,
+): Context {
+  function value<T>(key: ContextKey<T>): T | undefined;
+  function value(key: ContextKey<unknown>): unknown {
+    if (typeof key.token === "symbol" && key.token.description === "chord.abortSignal") {
+      return abortSignal;
+    }
+    return parent.value(key);
   }
   return {
     get abortSignal() {
@@ -256,36 +188,58 @@ function forwardMissingChordContext(parent: Context, signal: AbortSignal | undef
     get telemetry() {
       return parent.telemetry;
     },
-    value(key) {
-      return parent.value(key);
-    },
+    value,
     toString() {
       return parent.toString();
     },
   };
 }
 
+function resolveChordEnvAbortSignal(
+  context: DurableContext | undefined,
+  signal: AbortSignal | undefined,
+  ignoreContextAbort: boolean,
+): AbortSignal | undefined {
+  if (ignoreContextAbort) {
+    return signal;
+  }
+  if (context?.abortSignal === signal) {
+    return signal;
+  }
+  return combineAbortSignals(context?.abortSignal, signal);
+}
+
 async function toChordEnvContext(
   context: DurableContext | undefined,
   signal: AbortSignal | undefined,
+  ignoreContextAbort = false,
 ): Promise<DurableContext> {
   const parent = isChordContext(context) ? context : undefined;
-  if (parent && (signal === undefined || signal === parent.abortSignal)) {
-    return parent;
+  if (parent) {
+    const canReuseParent = ignoreContextAbort
+      ? parent.abortSignal === undefined && signal === undefined
+      : signal === undefined || signal === parent.abortSignal;
+    if (canReuseParent) {
+      return parent;
+    }
   }
-  const abortSignal = signal ?? context?.abortSignal;
+  const abortSignal = resolveChordEnvAbortSignal(context, signal, ignoreContextAbort);
   const chord = await import("@earendil-works/chord/context").catch((error: unknown) => {
     if (asObjectRecord(error)?.code !== "ERR_MODULE_NOT_FOUND") {
       throw error;
     }
   });
   if (!chord) {
-    if (parent) {
-      return forwardMissingChordContext(parent, signal);
-    }
-    return fallbackMissingChordContext(abortSignal);
+    return parent
+      ? forwardMissingChordContext(parent, abortSignal)
+      : fallbackMissingChordContext(abortSignal);
   }
-  const base = parent ?? chord.BACKGROUND_CONTEXT;
+  let base: Context;
+  if (parent) {
+    base = ignoreContextAbort ? chord.withoutAbortSignal(parent) : parent;
+  } else {
+    base = chord.BACKGROUND_CONTEXT;
+  }
   return abortSignal === undefined ? base : chord.withAbortSignal(abortSignal, base);
 }
 
@@ -305,7 +259,7 @@ function filterManagedConfig(
     if (!shouldManageServer(serverName, definition, sourcePath, allDefinitions, scope)) {
       continue;
     }
-    mcpServers[serverName] = definition;
+    setOwnRecordValue(mcpServers, serverName, definition);
     if (sourcePath !== undefined) {
       provenance.set(serverName, sourcePath);
     }
@@ -399,19 +353,23 @@ function loadLocal(
   const loadOpts = buildLocalLoadOptions(trusted, includeNativePi, overlay);
   const roamGlobal =
     options.configPath === undefined && includeNativePi ? readLocalRoamMachineConfig() : null;
-  const loaded = roamGlobal
-    ? loadMcpConfigWithBase(undefined, cwd, loadOpts, roamGlobal.config, {
-        baseConfigProvenance: roamGlobal.provenance,
-      })
-    : loadMcpConfig(options.configPath, cwd, loadOpts);
+  const merged = mergeConfigLayers({
+    overridePath: options.configPath,
+    cwd,
+    loadOptions: loadOpts,
+    ...(roamGlobal !== null
+      ? { baseConfig: roamGlobal.config, baseConfigProvenance: roamGlobal.provenance }
+      : {}),
+    collectProvenance: true,
+  });
   const provenance = collectLocalProvenance({
-    loaded,
-    rawProvenance: getServerProvenance(options.configPath, cwd, loadOpts),
+    loaded: merged.config,
+    rawProvenance: merged.provenance,
     roamGlobal,
     cwd,
   });
   return finalizeLoadedBundle({
-    bundle: { config: loaded, provenance },
+    bundle: { config: merged.config, provenance },
     overlay,
     shouldManageServer: options.shouldManageServer,
     scope,
@@ -501,6 +459,7 @@ async function loadRemote(input: {
   for (const [name, entry] of worker.provenance) {
     provenance.set(name, resolve(cwd, entry.path));
   }
+  const nativePolicies = new Map<string, NativeServerPolicy>();
   const mergedRemoteGlobals = await applyRemoteGlobalLayers({
     remoteMachine,
     rawLayers: rawRemoteGlobals,
@@ -514,6 +473,7 @@ async function loadRemote(input: {
     },
     provenance,
     remoteSources,
+    nativePolicies,
     readFile,
     mergeGlobalLayer,
   });
@@ -525,6 +485,7 @@ async function loadRemote(input: {
       base: merged,
       provenance,
       remoteSources,
+      nativePolicies,
       options,
       cwd,
       env,
@@ -633,15 +594,15 @@ async function runDurableAuthStart(options: {
       true,
     );
   }
-  const serverUrl = resolveServerUrl(definition);
-  if (serverUrl === undefined || serverUrl === "" || !supportsOAuth(definition)) {
-    return durableTextResult(
-      `Server "${server}" does not support OAuth.`,
-      { error: "oauth_not_supported", server },
-      true,
-    );
-  }
   try {
+    const serverUrl = resolveServerUrl(definition);
+    if (serverUrl === undefined || serverUrl === "" || !supportsOAuth(definition)) {
+      return durableTextResult(
+        `Server "${server}" does not support OAuth.`,
+        { error: "oauth_not_supported", server },
+        true,
+      );
+    }
     const { startAuth } = await import("./mcp-auth-flow.ts");
     const started = await startAuth(server, serverUrl, definition, {
       runtime: oauthRuntime,
@@ -791,6 +752,7 @@ async function invokePoolToolCall(input: {
   readonly signal: AbortSignal | undefined;
   readonly settings: McpSettings | undefined;
   readonly outputDirectory: string;
+  readonly ownsOutputDirectory?: boolean;
 }): Promise<DurableToolExecutionResult> {
   const {
     manager,
@@ -801,6 +763,7 @@ async function invokePoolToolCall(input: {
     signal,
     settings,
     outputDirectory,
+    ownsOutputDirectory = false,
   } = input;
   const prefix = resolveToolPrefix(definition, config.settings?.toolPrefix ?? globalToolPrefix);
   if (!isServerToolAllowed(target.toolName, target.serverName, prefix, definition)) {
@@ -838,6 +801,7 @@ async function invokePoolToolCall(input: {
       raw,
       settings,
       outputDirectory,
+      ownsOutputDirectory,
     });
   } catch (error) {
     if (isAbortError(error, signal)) {
@@ -859,11 +823,27 @@ async function invokePoolResourceRead(input: {
   readonly signal: AbortSignal | undefined;
   readonly settings: McpSettings | undefined;
   readonly outputDirectory: string;
+  readonly ownsOutputDirectory?: boolean;
 }): Promise<DurableToolExecutionResult> {
-  const { manager, server, uri, signal, settings, outputDirectory } = input;
+  const {
+    manager,
+    server,
+    uri,
+    signal,
+    settings,
+    outputDirectory,
+    ownsOutputDirectory = false,
+  } = input;
   try {
     const raw = await manager.readResource(server, uri, signal);
-    return await formatDurableResourceOutcome({ server, uri, raw, settings, outputDirectory });
+    return await formatDurableResourceOutcome({
+      server,
+      uri,
+      raw,
+      settings,
+      outputDirectory,
+      ownsOutputDirectory,
+    });
   } catch (error) {
     if (isAbortError(error, signal)) {
       throw error;
@@ -945,6 +925,7 @@ async function loadScopeBundle(input: {
   readonly trusted: boolean;
   readonly context: DurableContext | undefined;
   readonly signal: AbortSignal | undefined;
+  readonly ignoreContextAbort?: boolean;
 }): Promise<DurableLoadedConfigBundle> {
   if (input.env !== undefined && isRemoteEnv(input.env, input.options)) {
     return loadRemote({
@@ -952,7 +933,7 @@ async function loadScopeBundle(input: {
       cwd: input.cwd,
       env: input.env,
       trusted: input.trusted,
-      context: await toChordEnvContext(input.context, input.signal),
+      context: await toChordEnvContext(input.context, input.signal, input.ignoreContextAbort),
     });
   }
   return loadLocal(input.options, input.cwd, input.trusted, input.env?.id);

@@ -37,6 +37,48 @@ afterEach(async () => {
 });
 
 describe("authenticateServer", () => {
+  it("does not mistake inherited Object properties for auth or logout targets", async () => {
+    const state = createTestState({ programmaticConfig: true, config: { mcpServers: {} } });
+    const missing = { ok: false, message: 'Server "constructor" not found in config' };
+    await expect(
+      authenticateServer({
+        serverName: "constructor",
+        config: state.config,
+        ctx: host.context,
+        runtime: state.oauthRuntime,
+        state,
+      }),
+    ).resolves.toEqual(missing);
+    await expect(logoutServer("constructor", state, host.context)).resolves.toEqual(missing);
+    expect(mocks.authenticate).not.toHaveBeenCalled();
+    expect(mocks.removeAuth).not.toHaveBeenCalled();
+  });
+
+  it("keeps the server and OAuth errors on a single notification line", async () => {
+    const name = "docs\x1b[2J\nserver";
+    mocks.authenticate.mockRejectedValueOnce(
+      new Error("OAuth denied\x1b]0;forged title\x07\nby server"),
+    );
+    const state = createTestState({
+      config: { mcpServers: { [name]: { url: "https://example.test/mcp", auth: "oauth" } } },
+    });
+    await authenticateServer({
+      serverName: name,
+      config: state.config,
+      ctx: host.context,
+      runtime: state.oauthRuntime,
+    });
+
+    expect(host.context.ui.setStatus).toHaveBeenCalledWith(
+      "mcp-auth",
+      "Authenticating docs server...",
+    );
+    expect(host.context.ui.notify).toHaveBeenCalledExactlyOnceWith(
+      'Failed to authenticate "docs server": OAuth denied by server',
+      "error",
+    );
+  });
+
   it("does not open an empty auth panel for disabled-only OAuth config", async () => {
     const { ui } = host.context;
     const custom = vi.spyOn(ui, "custom");

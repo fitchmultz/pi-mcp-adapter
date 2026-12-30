@@ -377,11 +377,12 @@ export async function guardDurableListingResult(
   result: DurableToolExecutionResult,
   settings: McpConfig["settings"],
   outputDirectory: string,
+  ownsOutputDirectory = false,
 ): Promise<DurableToolExecutionResult> {
   if (result.isError === true) {
     return result;
   }
-  const outputDir = ensurePrivateOutputDirectory(outputDirectory);
+  const outputDir = ensurePrivateOutputDirectory(outputDirectory, ownsOutputDirectory);
   const guarded = await guardMcpOutput(
     result.output ?? [],
     resolveMcpOutputGuardOptions(settings, outputDir),

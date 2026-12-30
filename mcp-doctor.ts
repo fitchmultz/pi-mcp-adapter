@@ -26,7 +26,7 @@ import {
   sanitizeTerminalText,
 } from "./utils.ts";
 import { resolveConfiguredCallbackPort } from "./connection-stdio.ts";
-import { findUnavailableServerTarget } from "./mcp-inspection-commands.ts";
+import { findUnavailableServerTarget, sanitizeCommandText } from "./mcp-inspection-commands.ts";
 
 export interface DoctorOptions {
   readonly configOverridePath?: string | undefined;
@@ -231,7 +231,7 @@ function appendProvenanceSection(
   for (const name of serverNames) {
     const prov = snapshot.provenance.get(name);
     if (!prov) {
-      const source = snapshot.config.mcpServers[name]
+      const source = Object.hasOwn(snapshot.config.mcpServers, name)
         ? "in-memory config (no file source)"
         : "unavailable (not in file snapshot)";
       lines.push(`  • ${sanitizeTerminalText(name)}: ${source}`);
@@ -313,7 +313,7 @@ function formatDoctorServerLine(
       metadata === undefined ? " (undiscovered)" : ` (${tools} tool${tools === 1 ? "" : "s"})`;
   }
   const transport = sanitizeTerminalText(formatTransportSummary(entry));
-  return `  ${info.statusIcon} ${name}: ${info.status}${suffix} [${transport}]`;
+  return `  ${info.statusIcon} ${sanitizeCommandText(name)}: ${info.status}${suffix} [${transport}]`;
 }
 
 function matchesTargetServer(name: string, targetServer: string | undefined): boolean {
@@ -325,23 +325,20 @@ function appendRecentStderrSection(
   state: McpExtensionState,
   configuredNames: readonly string[],
 ): void {
-  const stderrEntries = configuredNames
-    .map((name) => ({ name, tail: readServerStderrTail(state, name) }))
-    .filter((entry) => entry.tail.trim().length > 0);
+  const hasContent = (line: string): boolean => line.length > 0;
+  const stderrEntries = configuredNames.flatMap((name) => {
+    const sanitized = readServerStderrTail(state, name)
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map(sanitizeTerminalText);
+    const first = sanitized.findIndex(hasContent);
+    return first === -1
+      ? []
+      : [{ name, tail: sanitized.slice(first, sanitized.findLastIndex(hasContent) + 1) }];
+  });
   lines.push(stderrEntries.length === 0 ? "Recent Stderr: none" : "Recent Stderr:");
   for (const { name, tail } of stderrEntries) {
-    const rawLines = tail.replace(/\r\n?/g, "\n").split("\n");
-    if (rawLines.length > 1 && rawLines[rawLines.length - 1] === "") {
-      rawLines.pop();
-    }
-    while (rawLines.length > 0 && (rawLines[0] ?? "").trim() === "") {
-      rawLines.shift();
-    }
-    const sanitizedLines = rawLines.map((line) => sanitizeTerminalText(line));
-    while (sanitizedLines.length > 0 && (sanitizedLines[sanitizedLines.length - 1] ?? "") === "") {
-      sanitizedLines.pop();
-    }
-    const indented = sanitizedLines.map((line) => `    ${line}`).join("\n");
+    const indented = tail.map((line) => `    ${line}`).join("\n");
     lines.push(`  • ${sanitizeTerminalText(name)}:\n${indented}`);
   }
 }
@@ -357,7 +354,8 @@ function appendServerAndStderrSections(
   );
   const blocked = (snapshot?.blockedServers ?? []).filter(
     (entry) =>
-      !(entry.name in state.config.mcpServers) && matchesTargetServer(entry.name, targetServer),
+      !Object.hasOwn(state.config.mcpServers, entry.name) &&
+      matchesTargetServer(entry.name, targetServer),
   );
 
   lines.push("Servers:");
@@ -377,7 +375,9 @@ function appendServerAndStderrSections(
   }
 
   const logPath = getDefaultMcpLogPath();
-  lines.push(`Server Log: ${logPath} (${existsSync(logPath) ? "present" : "not created"})`);
+  lines.push(
+    `Server Log: ${sanitizeCommandText(logPath)} (${existsSync(logPath) ? "present" : "not created"})`,
+  );
   appendRecentStderrSection(lines, state, configuredNames);
 }
 
@@ -414,7 +414,9 @@ async function appendCredentialHealthSection(
   targetServer: string | undefined,
 ): Promise<void> {
   const testStore = process.env.PI_MCP_ADAPTER_TEST_AUTH_STORE ?? "";
-  const storeMode = isProcessLocalAuthStore() ? `process-local (${testStore})` : "OS keyring";
+  const storeMode = isProcessLocalAuthStore()
+    ? `process-local (${sanitizeCommandText(testStore)})`
+    : "OS keyring";
   lines.push(`OAuth / Keyring Health (${storeMode}):`);
   const urlServers = Object.entries(state.config.mcpServers).filter(
     ([name, entry]) => !isServerDisabled(entry) && matchesTargetServer(name, targetServer),
@@ -466,19 +468,23 @@ export async function showDoctor(
       ? undefined
       : inspectMcpConfigSnapshot(options.configOverridePath ?? state.configPath, ctx.cwd, {
           ...options.discoveryOptions,
+          ...(options.discoveryOptions?.includeNativePi === undefined &&
+          state.includeNativePi === false
+            ? { includeNativePi: false }
+            : {}),
           includeProject: ctx.isProjectTrusted(),
         });
   if (
     targetServer !== undefined &&
     targetServer.length > 0 &&
-    !state.config.mcpServers[targetServer]
+    !Object.hasOwn(state.config.mcpServers, targetServer)
   ) {
     const unavailable = findUnavailableServerTarget({ state, ctx, targetServer, snapshot });
     if (unavailable !== undefined) {
       ctx.ui.notify(unavailable.message, unavailable.level);
       return;
     }
-    ctx.ui.notify(`Server "${targetServer}" not found in config`, "error");
+    ctx.ui.notify(`Server "${sanitizeCommandText(targetServer)}" not found in config`, "error");
     return;
   }
 

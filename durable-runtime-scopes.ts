@@ -16,10 +16,12 @@ import {
 import {
   createStaleGenerationError,
   durableFailure,
+  formatDurableFailureReason,
+  toDurableConnectionSummary,
   type DurableCatalogState,
   type DurableFailureRecord,
 } from "./durable-prompt.ts";
-import { durableTextResult } from "./durable-tools.ts";
+import { durableTextResult, type DurableScopedStatus } from "./durable-tools.ts";
 import type {
   DurableContext,
   DurableExecutionEnv,
@@ -47,6 +49,9 @@ export interface DurableScopeHost {
   readonly options: DurableMcpAdapterOptions;
   readonly discovery: DurableConfigDiscovery;
   readonly connectionObserver: DurableConnectionObserver;
+  readonly outputDirectory: string;
+  readonly ownsOutputDirectory: boolean;
+  readonly ownerSignal: AbortSignal;
   readonly getBaseCwd: () => string;
   readonly getActiveEnv: () => DurableExecutionEnv | undefined;
   readonly getConfig: () => McpConfig;
@@ -55,13 +60,15 @@ export interface DurableScopeHost {
   readonly getOAuthRuntime: () => McpOAuthRuntime;
   readonly getCurrentGeneration: () => number;
   readonly getGenerationSignal: () => AbortSignal;
-  readonly isMetadataCacheEnabled: (env: DurableExecutionEnv | undefined) => boolean;
+  readonly isMetadataCacheEnabled: (env: DurableExecutionEnv | undefined, cwd: string) => boolean;
+  readonly isGatewayToolIncluded: () => boolean;
   readonly isGenerationCurrent: (gen: number) => boolean;
   readonly loadConfigFor: (
     cwd: string,
     env: DurableExecutionEnv | undefined,
     context: DurableContext | undefined,
     signal: AbortSignal | undefined,
+    ignoreContextAbort?: boolean,
   ) => Promise<DurableLoadedConfigBundle>;
   readonly catalog: DurableCatalogState;
 }
@@ -73,6 +80,29 @@ export class DurableScopeCoordinator {
 
   constructor(host: DurableScopeHost) {
     this.host = host;
+  }
+
+  async getScopedStatus(
+    env: DurableExecutionEnv | undefined,
+    context: DurableContext,
+    signal: AbortSignal | undefined,
+  ): Promise<DurableScopedStatus> {
+    const scope = await this.resolveListingScope(undefined, env, context, signal);
+    const snapshot = this.host.catalog.buildStatusSnapshot(
+      scope.config,
+      (name) => toDurableConnectionSummary(this.getScopeConnection(scope, name)),
+      scope.isBaseWorkspace ? undefined : (name) => this.getFailure(scope, name),
+    );
+    const errors = new Map<string, string>();
+    for (const { name, status } of snapshot.servers) {
+      if (status === "failed" || status === "needs-auth") {
+        const message = formatDurableFailureReason(this.getFailure(scope, name)?.message);
+        if (message !== undefined) {
+          errors.set(name, message);
+        }
+      }
+    }
+    return { snapshot, errors };
   }
 
   getFailure(scope: ListingScope, name: string): DurableFailureRecord | undefined {
@@ -109,7 +139,9 @@ export class DurableScopeCoordinator {
       baseServers: this.host.getConfig().mcpServers,
       definition,
       hasTransportHooks: this.host.options.resolveTransportHooks !== undefined,
-      isRemote: this.host.discovery.isRemoteEnv(env, this.host.options),
+      isRemote:
+        this.host.discovery.isRemoteEnv(env, this.host.options) ||
+        this.host.discovery.isRemoteEnv(this.host.getActiveEnv(), this.host.options),
       isCwdSensitive: this.host.discovery.isServerCwdSensitive,
     });
   }
@@ -123,7 +155,8 @@ export class DurableScopeCoordinator {
       serverName,
       scopedPools: this.host.scopedPools,
       findBase: (name) => this.findLiveConnection(name),
-      canReuseBaseLocal: (name, def) => this.canReuseBaseLocal(name, def, undefined),
+      canReuseBaseLocal: (name, def) =>
+        this.canReuseBaseLocal(name, def, scope ? { id: scope.envId, cwd: scope.cwd } : undefined),
     });
   }
 
@@ -145,8 +178,11 @@ export class DurableScopeCoordinator {
     context: DurableContext | undefined,
     signal: AbortSignal | undefined,
   ): Promise<ListingScope> {
-    throwIfAborted(signal);
+    const callerSignal =
+      signal === context?.abortSignal ? signal : combineAbortSignals(signal, context?.abortSignal);
+    throwIfAborted(callerSignal);
     const activeEnv = this.host.getActiveEnv();
+    const targetCwd = env !== undefined ? env.cwd : this.host.getBaseCwd();
     return this.host.scopedPools.resolveScope({
       baseCwd: this.host.getBaseCwd(),
       activeEnv,
@@ -156,12 +192,14 @@ export class DurableScopeCoordinator {
       options: this.host.options,
       config: this.host.getConfig(),
       generation: this.host.getGenerationSignal(),
+      callerSignal,
       canReuseBase: (name, def) => this.canReuseBaseLocal(name, def, env ?? activeEnv),
-      loadConfig: (cwd, target) => this.host.loadConfigFor(cwd, target, context, signal),
+      loadConfig: (cwd, target, flightSignal) =>
+        this.host.loadConfigFor(cwd, target, context, flightSignal, true),
       onMetadataChanged: (manager, name) =>
         this.host.connectionObserver.handleMetadataChanged(manager, name),
       seedPriorDiscovery: (manager, config) => {
-        if (this.host.isMetadataCacheEnabled(env ?? activeEnv)) {
+        if (this.host.isMetadataCacheEnabled(env ?? activeEnv, targetCwd)) {
           this.host.discovery.seedPriorDiscovery(manager, config);
         }
       },
@@ -235,7 +273,7 @@ export class DurableScopeCoordinator {
       serverName,
       signal,
       gen,
-      includeGatewayTool: this.host.options.includeGatewayTool !== false,
+      includeGatewayTool: this.host.isGatewayToolIncluded(),
       isGenerationCurrent: (g) => this.host.isGenerationCurrent(g),
       onFailure: (message) => this.recordFailure(pool, serverName, message),
     });
@@ -248,13 +286,31 @@ export class DurableScopeCoordinator {
     return fn(pool);
   }
 
+  getPrompt(
+    server: string,
+    promptName: string,
+    rawArgs: Record<string, unknown> | undefined,
+    env: DurableExecutionEnv | undefined,
+    context: DurableContext,
+    signal: AbortSignal | undefined,
+  ): Promise<DurableToolExecutionResult> {
+    return this.withConnectedPool(server, env, context, signal, (pool) =>
+      this.host.discovery.invokeGetPrompt({
+        manager: pool.manager,
+        server,
+        promptName,
+        rawArgs,
+        signal,
+      }),
+    );
+  }
+
   readResource(
     server: string,
     uri: string,
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
-    outputDirectory: string,
   ): Promise<DurableToolExecutionResult> {
     return this.withConnectedPool(
       server,
@@ -268,7 +324,8 @@ export class DurableScopeCoordinator {
           uri,
           signal,
           settings: pool.config.settings ?? this.host.getConfig().settings,
-          outputDirectory,
+          outputDirectory: this.host.outputDirectory,
+          ownsOutputDirectory: this.host.ownsOutputDirectory,
         }),
       (definition) =>
         definition.exposeResources === false
@@ -287,10 +344,12 @@ export class DurableScopeCoordinator {
     context: DurableContext | undefined,
     signal: AbortSignal | undefined,
   ): Promise<ResolvedPool | { readonly error: DurableToolExecutionResult }> {
-    throwIfAborted(signal);
+    const callerSignal =
+      signal === context?.abortSignal ? signal : combineAbortSignals(signal, context?.abortSignal);
+    throwIfAborted(callerSignal);
     const gen = this.host.getCurrentGeneration();
     const scope = await this.resolveListingScope(serverName, env, context, signal);
-    throwIfAborted(signal);
+    throwIfAborted(callerSignal);
     if (!this.host.isGenerationCurrent(gen)) {
       throw createStaleGenerationError();
     }
@@ -301,13 +360,31 @@ export class DurableScopeCoordinator {
     });
   }
 
+  async authStart(
+    server: string,
+    env: DurableExecutionEnv | undefined,
+    context: DurableContext,
+    signal: AbortSignal | undefined,
+  ): Promise<DurableToolExecutionResult> {
+    const pool = await this.resolvePoolFor(server, env, context, signal);
+    if (pool.error) {
+      return pool.error;
+    }
+    throwIfAborted(signal);
+    return this.host.discovery.runAuthStart({
+      server,
+      definition: pool.definition,
+      oauthRuntime: pool.oauthRuntime,
+      signal: combineAbortSignals(this.host.ownerSignal, context.abortSignal),
+    });
+  }
+
   async authComplete(
     server: string,
     input: string | undefined,
     env: DurableExecutionEnv | undefined,
     context: DurableContext,
     signal: AbortSignal | undefined,
-    ownerSignal: AbortSignal,
     waitForCallback = false,
   ): Promise<DurableToolExecutionResult> {
     const pool = await this.resolvePoolFor(
@@ -315,7 +392,7 @@ export class DurableScopeCoordinator {
       env,
       context,
       input === undefined && waitForCallback
-        ? combineAbortSignals(ownerSignal, this.host.getGenerationSignal())
+        ? combineAbortSignals(this.host.ownerSignal, this.host.getGenerationSignal())
         : signal,
     );
     if (pool.error) {
@@ -326,7 +403,7 @@ export class DurableScopeCoordinator {
       input,
       waitForCallback,
       oauthRuntime: pool.oauthRuntime,
-      signal: combineAbortSignals(ownerSignal, context.abortSignal),
+      signal: combineAbortSignals(this.host.ownerSignal, context.abortSignal),
       onAuthenticated: () => this.clearFailure(pool, server),
     });
   }

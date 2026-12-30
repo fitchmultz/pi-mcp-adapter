@@ -25,6 +25,7 @@ import {
   setOwnEntry,
   type NativeServerPolicy,
 } from "./config-native-pi-exposure.ts";
+import { copyLiteralSecretFields } from "./literal-secrets.ts";
 import { writeTerminalWarn } from "./logger.ts";
 import { NATIVE_OVERRIDE_KEYS } from "./roam/native-config.ts";
 
@@ -32,6 +33,7 @@ export interface LoadedNativePiConfig {
   readonly config: McpConfig;
   readonly replacedServers: ReadonlySet<string>;
   readonly nativePolicies?: ReadonlyMap<string, NativeServerPolicy>;
+  readonly policyOnlyOverrides?: ReadonlySet<string>;
 }
 
 type NativeBaseFields = {
@@ -153,7 +155,7 @@ function mapOverrideEntry(
   raw: Record<string, unknown>,
   ctx: NativeEntryContext,
   options: Pick<MapEntryOptions, "existingServers" | "nativePolicies">,
-): { readonly entry: ServerEntry; readonly replacesExisting: boolean } | null {
+): MappedNativeEntry | null {
   const extra = Object.keys(raw).filter((key) => !NATIVE_OVERRIDE_KEYS.has(key));
   if (extra.length > 0) {
     return warnNativeEntry(
@@ -174,12 +176,17 @@ function mapOverrideEntry(
   if (!base) {
     return null;
   }
-  return buildNativePolicyOverrideEntry({
+  const built = buildNativePolicyOverrideEntry({
     base,
-    existing: options.existingServers?.[ctx.serverName],
+    existing:
+      options.existingServers !== undefined &&
+      Object.hasOwn(options.existingServers, ctx.serverName)
+        ? options.existingServers[ctx.serverName]
+        : undefined,
     nativePolicy: options.nativePolicies?.get(ctx.serverName),
     resolveDisabled: resolveDisabledOverride,
   });
+  return { ...built, policyOnlyOverride: true };
 }
 
 function validateHttpFields(raw: Record<string, unknown>, ctx: NativeEntryContext): boolean {
@@ -317,6 +324,7 @@ interface MappedNativeEntry {
   readonly entry: ServerEntry;
   readonly replacesExisting: boolean;
   readonly policy?: NativeServerPolicy;
+  readonly policyOnlyOverride?: boolean;
 }
 
 function mapNativeProtocol(
@@ -444,10 +452,21 @@ function collectNativeServerEntries(
   const mcpServers: Record<string, ServerEntry> = {};
   const replacedServers = new Set<string>();
   const nativePolicies = new Map<string, NativeServerPolicy>();
+  const policyOnlyOverrides = new Set<string>();
   for (const [serverName, value] of Object.entries(rawServers)) {
     const mapped = mapNativeServerEntry(value, { filePath, serverName }, options);
     if (mapped === null) {
       continue;
+    }
+    if (mapped.policyOnlyOverride === true) {
+      policyOnlyOverrides.add(serverName);
+      const existing =
+        options.existingServers !== undefined && Object.hasOwn(options.existingServers, serverName)
+          ? options.existingServers[serverName]
+          : undefined;
+      if (mapped.replacesExisting && existing !== undefined) {
+        copyLiteralSecretFields(mapped.entry, existing);
+      }
     }
     setOwnEntry(mcpServers, serverName, mapped.entry);
     if (mapped.replacesExisting) {
@@ -461,6 +480,7 @@ function collectNativeServerEntries(
     config: { mcpServers },
     replacedServers,
     ...(nativePolicies.size > 0 ? { nativePolicies } : {}),
+    ...(policyOnlyOverrides.size > 0 ? { policyOnlyOverrides } : {}),
   };
 }
 
@@ -523,6 +543,34 @@ export function parseNativePiGlobalConfigText(
     ...(options?.expandLocalPaths !== undefined
       ? { expandLocalPaths: options.expandLocalPaths }
       : {}),
+  });
+}
+
+/**
+ * Parse and translate native Pi project `.pi/mcp.json` text (including remote files).
+ * Unsupported or invalid entries warn and are skipped individually so sibling servers remain usable.
+ */
+export function parseNativePiProjectConfigText(
+  rawText: string,
+  filePath: string,
+  cwd: string,
+  options?: {
+    readonly existingServers?: Readonly<Record<string, ServerEntry>> | undefined;
+    readonly nativePolicies?: ReadonlyMap<string, NativeServerPolicy> | undefined;
+    readonly expandLocalPaths?: boolean | undefined;
+  },
+): LoadedNativePiConfig | null {
+  const raw = parseNativeConfigText(rawText, filePath);
+  if (!raw) {
+    return null;
+  }
+  return mapParsedNativePiConfig(raw, filePath, {
+    cwd,
+    allowOverrides: true,
+    adapterConfigHint: ".pi/fitch-mcp-adapter/mcp.json",
+    existingServers: options?.existingServers,
+    nativePolicies: options?.nativePolicies,
+    expandLocalPaths: options?.expandLocalPaths ?? false,
   });
 }
 

@@ -215,6 +215,9 @@ export class McpSetupPanel implements Component {
   }
 
   handleInput(data: string): void {
+    if (this.closed) {
+      return;
+    }
     this.resetInactivityTimeout();
     if (!this.busy) {
       this.notice = null;
@@ -253,6 +256,9 @@ export class McpSetupPanel implements Component {
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (this.closed) {
+      return;
+    }
     if (event.type === "wheel") {
       if (
         this.renderedPreviewRange !== undefined &&
@@ -285,7 +291,10 @@ export class McpSetupPanel implements Component {
     return { handled: true, focus: true, render: this.selectItem(this.activeList().cursor, index) };
   }
 
-  private handleWheel(wheelDelta: number | undefined): TuiMouseEventResult {
+  private handleWheel(wheelDelta: number | undefined): TuiMouseEventResult | undefined {
+    if (this.closed) {
+      return;
+    }
     this.resetInactivityTimeout();
     if (this.busy || wheelDelta === undefined || wheelDelta === 0) {
       return { handled: true, render: false };
@@ -319,7 +328,10 @@ export class McpSetupPanel implements Component {
     return true;
   }
 
-  private scrollPreview(wheelDelta: number | undefined): TuiMouseEventResult {
+  private scrollPreview(wheelDelta: number | undefined): TuiMouseEventResult | undefined {
+    if (this.closed) {
+      return;
+    }
     this.resetInactivityTimeout();
     if (this.busy || wheelDelta === undefined || wheelDelta === 0 || this.previewMaxScroll <= 0) {
       return { handled: true, render: false };
@@ -449,7 +461,7 @@ export class McpSetupPanel implements Component {
       return Math.max(0, cursor - 1);
     }
     if (this.keys.selectDown(data)) {
-      return Math.min(count - 1, cursor + 1);
+      return Math.max(0, Math.min(count - 1, cursor + 1));
     }
     return this.keys.selectPage(data, cursor, count, pageSize);
   }
