@@ -993,7 +993,7 @@ describe("Roam native MCP adapter settings", () => {
       );
       await writeFile(
         join(projectDir, ".pi", "mcp.json"),
-        JSON.stringify({ mcpServers: { "native-pi-srv": { url: echoServer.url, auth: false } } }),
+        JSON.stringify({ mcpServers: { "native-pi-srv": { url: echoServer.url } } }),
       );
 
       let activeOverlay: DurableMcpSettingsOverlay | undefined = settingsToOverlay(
