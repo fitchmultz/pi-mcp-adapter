@@ -14,6 +14,22 @@ export function isConfigObject(value: unknown): value is Record<string, unknown>
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function getOwnRecordValue<T>(
+  record: Readonly<Record<string, T>>,
+  key: string,
+): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+export function setOwnRecordValue<T>(record: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 export function isUnknownArray(value: unknown): value is unknown[] {
   return Array.isArray(value);
 }
@@ -72,7 +88,9 @@ function matchesOptionalFields(
   value: Record<string, unknown>,
   fields: Record<string, (entry: unknown) => boolean>,
 ): boolean {
-  return Object.entries(fields).every(([key, check]) => !(key in value) || check(value[key]));
+  return Object.entries(fields).every(
+    ([key, check]) => !Object.hasOwn(value, key) || check(value[key]),
+  );
 }
 
 export const privateKeyJwtFields = {

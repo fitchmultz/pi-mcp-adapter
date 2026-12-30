@@ -21,7 +21,9 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { z } from "zod";
 import { PromptSchema, ResourceSchema, ToolSchema } from "@modelcontextprotocol/core";
+import * as cacheFormat from "../../metadata-cache-format.ts";
 import { projectMetadataCache } from "../../metadata-cache-format.ts";
+import { setGlobalServerDefinition } from "../../config-server-scope.ts";
 import { resolveHostConfig } from "../../host-registered-servers.ts";
 import { isCwdSensitiveStdioServer } from "../../host-reconcile.ts";
 import { hasCwdSafeSshArgs } from "../../stdio-cwd.ts";
@@ -35,7 +37,13 @@ import {
   saveMetadataCache,
   saveMetadataCacheAsync,
 } from "../../metadata-cache.ts";
-import { flushMetadataCache, updateMetadataCache } from "../../init-metadata.ts";
+import {
+  collectMetadataCacheUpdate,
+  flushMetadataCache,
+  getMetadataCacheUpdates,
+  loadLiveMetadataCache,
+  updateMetadataCache,
+} from "../../init-metadata.ts";
 import { createTestState } from "../test-state.ts";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import type { ServerConnection } from "../../server-manager.ts";
@@ -65,6 +73,28 @@ afterEach(() => {
 });
 
 describe("metadata cache lifetime", () => {
+  it.each([
+    ["SSH_AUTH_SOCK", ["host"]],
+    ["MCP_TEST_SSH_AGENT", ["-oIdentityAgent=$MCP_TEST_SSH_AGENT", "host"]],
+  ])("rechecks a frozen SSH catalog when %s changes its cwd dependency", (variable, args) => {
+    const ssh = setGlobalServerDefinition({ command: "ssh", args }, true);
+    try {
+      vi.stubEnv("SSH_AUTH_SOCK", undefined);
+      vi.stubEnv(variable, join(root, "agent.sock"));
+      const portable = { ...entry(), configHash: computeServerHash(ssh) };
+      saveMetadataCache({ version: 2, servers: { ssh: portable } });
+      const cached = loadMetadataCache()?.servers.ssh;
+      assert.ok(cached && Object.isFrozen(cached));
+      expect(isServerCacheUsable(cached, ssh)).toBe(true);
+      vi.stubEnv(variable, "./agent.sock");
+      expect(isServerCacheUsable(cached, ssh)).toBe(false);
+      vi.stubEnv(variable, join(root, "agent.sock"));
+      expect(isServerCacheUsable(cached, ssh)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("uses the last case-insensitive SSH agent environment override on Windows", () => {
     vi.stubGlobal("process", { ...process, platform: "win32" });
     try {
@@ -510,7 +540,13 @@ describe("metadata cache lifetime", () => {
       const { open } = fsPromises;
       const spy =
         mode === "sync"
-          ? vi.spyOn(fs, "openSync").mockImplementationOnce((path) => openSync(path, flags))
+          ? vi
+              .spyOn(fs, "openSync")
+              .mockImplementation((path, openMode, permissions) =>
+                String(path).endsWith(".tmp")
+                  ? openSync(path, flags)
+                  : openSync(path, openMode, permissions),
+              )
           : vi.spyOn(fsPromises, "open").mockImplementationOnce((path) => open(path, flags));
       syncBuiltinESMExports();
       try {
@@ -530,6 +566,30 @@ describe("metadata cache lifetime", () => {
       expect(stagingFiles()).toEqual([]);
     });
   }
+
+  it("uses the async filesystem rename only for an async cache write", async () => {
+    const path = getMetadataCachePath();
+    const tmpPath = `${path}.${process.pid}.tmp`;
+    const syncRename = vi.spyOn(fs, "renameSync");
+    const asyncRename = vi.spyOn(fsPromises, "rename");
+    syncBuiltinESMExports();
+    try {
+      expect(saveMetadataCache({ version: 2, servers: { demo: entry() } })).toBe("saved");
+      expect(syncRename).toHaveBeenCalledExactlyOnceWith(tmpPath, path);
+      expect(asyncRename).not.toHaveBeenCalled();
+      syncRename.mockClear();
+
+      const next = { ...entry(), instructions: "updated asynchronously" };
+      expect(await saveMetadataCacheAsync({ version: 2, servers: { demo: next } })).toBe("saved");
+      expect(asyncRename).toHaveBeenCalledExactlyOnceWith(tmpPath, path);
+      expect(syncRename).not.toHaveBeenCalled();
+      expect(loadMetadataCache()?.servers.demo).toEqual(next);
+    } finally {
+      syncRename.mockRestore();
+      asyncRename.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
 
   it("leaves fresh unchanged bytes on disk and fills a cold snapshot", () => {
     const path = getMetadataCachePath();
@@ -904,6 +964,97 @@ describe("metadata cache lifetime", () => {
       { name: "extra", inputSchema: { type: "object" } },
     ]);
     expect(Object.isFrozen(updatedV2)).toBe(false);
+  });
+
+  it("validates a private parsed entry once and keeps strict validation for caller objects", () => {
+    const current = { ...entry(), toolsFetchedAt: Date.now() };
+    const cache = { version: 2, servers: { demo: current } };
+    writeFileSync(getMetadataCachePath(), JSON.stringify(cache));
+    const parsed = vi.spyOn(cacheFormat, "isParsedCacheEntry");
+    const strict = vi.spyOn(cacheFormat, "isCacheEntry");
+    try {
+      expect(saveMetadataCache(cache)).toBe("saved");
+      const stored = loadMetadataCache()?.servers.demo;
+      expect(stored).toEqual(current);
+      expect(Object.isFrozen(stored?.tools)).toBe(true);
+      expect(parsed).toHaveBeenCalledTimes(1);
+      expect(strict).not.toHaveBeenCalled();
+      expect(isServerCacheUsable(current, definition)).toBe(true);
+      expect(strict).toHaveBeenCalledExactlyOnceWith(current);
+      expect(Object.isFrozen(current.tools)).toBe(false);
+    } finally {
+      parsed.mockRestore();
+      strict.mockRestore();
+    }
+  });
+
+  it("reuses the live config projection and reports v2 for a queued-only cache", () => {
+    const state = createTestState({
+      config: { mcpServers: { demo: definition } },
+      metadataCacheEnabled: true,
+    });
+    const pending = { ...entry(), instructions: "queued" };
+    getMetadataCacheUpdates(state).entries.set("demo", pending);
+    expect(loadLiveMetadataCache(state)).toEqual({ version: 2, servers: { demo: pending } });
+
+    writeFileSync(
+      getMetadataCachePath(),
+      JSON.stringify({ version: 2, servers: { demo: entry(), otherProject: entry() } }),
+    );
+    const projected = loadMetadataCache(true, state.config, state.agentDir);
+    expect(Object.keys(projected?.servers ?? {})).toEqual(["demo"]);
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect(loadLiveMetadataCache(state)?.servers).toEqual({ demo: pending });
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("looks up prior cache data only when a live catalog needs it and has no queued entry", async () => {
+    const state = createTestState({ config: { mcpServers: { demo: definition } } });
+    const connection: ServerConnection = {
+      client: new Client({ name: "cache-collection", version: "1" }),
+      transport: InMemoryTransport.createLinkedPair()[0],
+      definition,
+      tools: [],
+      resources: [{ name: "guide", uri: "docs://guide" }],
+      resourceTemplates: [{ name: "template", uriTemplate: "docs://{id}" }],
+      prompts: [],
+      skillDiscoveryFailed: false,
+      lastUsedAt: Date.now(),
+      status: "connected",
+    };
+    const getConnection = vi.spyOn(state.manager, "getConnection").mockReturnValue(connection);
+    const allConnections = vi.spyOn(state.manager, "getAllConnections");
+    const updates = getMetadataCacheUpdates(state);
+    const existing = vi.spyOn(updates, "getExisting");
+    try {
+      collectMetadataCacheUpdate(state, "demo", updates);
+      flushMetadataCache(state);
+      expect(updates.entries.size).toBe(0);
+      expect(getConnection).not.toHaveBeenCalled();
+      expect(allConnections).not.toHaveBeenCalled();
+
+      state.metadataCacheEnabled = true;
+      collectMetadataCacheUpdate(state, "demo", updates);
+      connection.resources = [];
+      connection.resourceTemplates = [];
+      collectMetadataCacheUpdate(state, "demo", updates);
+      expect(existing).not.toHaveBeenCalled();
+      const queued = updates.entries.get("demo");
+      expect(queued?.resources).toEqual([{ name: "guide", uri: "docs://guide" }]);
+      expect(queued?.resourceTemplates).toEqual([{ name: "template", uriTemplate: "docs://{id}" }]);
+
+      updates.save(state);
+      collectMetadataCacheUpdate(state, "demo", updates);
+      expect(existing).toHaveBeenCalledExactlyOnceWith(state);
+      expect(updates.entries.get("demo")?.resources).toEqual(queued?.resources);
+    } finally {
+      await state.owner.stop();
+      await state.manager.closeAll();
+    }
   });
 
   it("skips redundant flushMetadataCache disk writes when connected server metadata is unchanged", async () => {

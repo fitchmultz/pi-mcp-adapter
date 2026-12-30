@@ -16,6 +16,7 @@ import {
   crossAppAccessFields,
   crossAppAccessRequiredFields,
   FOOTER_STATUSES,
+  getOwnRecordValue,
   HOST_CONFIG_DISCOVERY_MODES,
   NATIVE_TOOL_EXPOSURES,
   OAUTH_CLIENT_REGISTRATION_MODES,
@@ -37,6 +38,7 @@ import {
   oauthFields,
   outputGuardFields,
   serverFields,
+  setOwnRecordValue,
   settingsFields,
   traceFields,
 } from "./config-validation.ts";
@@ -51,6 +53,8 @@ import {
 const TOP_LEVEL_KEYS = new Set(["mcpServers", "imports", "settings", "$schema", "extension"]);
 const SERVER_KEY_SET = new Set([...Object.keys(serverFields), "extension"]);
 const OAUTH_KEY_SET = new Set([...Object.keys(oauthFields), "extension"]);
+const PRIVATE_KEY_JWT_KEY_SET = new Set([...Object.keys(privateKeyJwtFields), "extension"]);
+const CROSS_APP_ACCESS_KEY_SET = new Set([...Object.keys(crossAppAccessFields), "extension"]);
 const SETTINGS_KEY_SET = new Set([...Object.keys(settingsFields), "extension"]);
 const OUTPUT_GUARD_KEY_SET = new Set(Object.keys(outputGuardFields));
 const TRACE_KEY_SET = new Set(Object.keys(traceFields));
@@ -180,16 +184,19 @@ function collectUnknownKeys(input: {
   filePath: string;
   errors: McpConfigValidationError[];
   serverName?: string;
+  fieldPrefix?: string;
+  targetLabel?: string;
 }): void {
   const { raw, allowed, scope, filePath, errors, serverName } = input;
   const hints = TYPO_HINTS[scope];
-  const targetLabel = formatTargetLabel(scope, serverName);
+  const targetLabel = input.targetLabel ?? formatTargetLabel(scope, serverName);
+  const fieldPrefix = input.fieldPrefix ?? (scope === "oauth" ? "oauth." : "");
   for (const key of Object.keys(raw)) {
     if (allowed.has(key)) {
       continue;
     }
-    const qualifiedField = scope === "oauth" ? `oauth.${key}` : key;
-    const hint = hints[key];
+    const qualifiedField = `${fieldPrefix}${key}`;
+    const hint = getOwnRecordValue(hints, key);
     errors.push({
       severity: "warning",
       kind: "unknown_key",
@@ -383,9 +390,9 @@ function validateNestedSettingsSection(input: {
   const valid: Record<string, unknown> = {};
   let retainedAny = false;
   for (const [key, value] of Object.entries(rawSection)) {
-    const validator = fields[key];
+    const validator = getOwnRecordValue(fields, key);
     if (!validator || validator(value)) {
-      valid[key] = value;
+      setOwnRecordValue(valid, key, value);
       retainedAny = true;
     } else {
       pushNumericOrFieldError(
@@ -434,9 +441,12 @@ function validateSettingEntry(input: {
     }
     return;
   }
-  const validator = (settingsFields as Record<string, (entry: unknown) => boolean>)[key];
+  const validator = getOwnRecordValue(
+    settingsFields as Record<string, (entry: unknown) => boolean>,
+    key,
+  );
   if (!validator || validator(value)) {
-    validated[key] = value;
+    setOwnRecordValue(validated, key, value);
   } else {
     pushNumericOrFieldError(errors, { filePath, scope: "setting", field: key }, value);
   }
@@ -552,6 +562,46 @@ function diagnoseOAuthSemantics(
   }
 }
 
+function collectOAuthUnknownKeys(
+  oauth: Record<string, unknown>,
+  serverName: string,
+  filePath: string,
+  errors: McpConfigValidationError[],
+): void {
+  collectUnknownKeys({
+    raw: oauth,
+    allowed: OAUTH_KEY_SET,
+    scope: "oauth",
+    filePath,
+    errors,
+    serverName,
+  });
+  if (isConfigObject(oauth.privateKeyJwt)) {
+    collectUnknownKeys({
+      raw: oauth.privateKeyJwt,
+      allowed: PRIVATE_KEY_JWT_KEY_SET,
+      scope: "oauth",
+      filePath,
+      errors,
+      serverName,
+      fieldPrefix: "oauth.privateKeyJwt.",
+      targetLabel: `server "${serverName}" oauth.privateKeyJwt`,
+    });
+  }
+  if (isConfigObject(oauth.crossAppAccess)) {
+    collectUnknownKeys({
+      raw: oauth.crossAppAccess,
+      allowed: CROSS_APP_ACCESS_KEY_SET,
+      scope: "oauth",
+      filePath,
+      errors,
+      serverName,
+      fieldPrefix: "oauth.crossAppAccess.",
+      targetLabel: `server "${serverName}" oauth.crossAppAccess`,
+    });
+  }
+}
+
 export function validateServerEntryWithDiagnostics(input: {
   name: string;
   entry: unknown;
@@ -595,14 +645,7 @@ export function validateServerEntryWithDiagnostics(input: {
     serverName: name,
   });
   if (isConfigObject(entry.oauth)) {
-    collectUnknownKeys({
-      raw: entry.oauth,
-      allowed: OAUTH_KEY_SET,
-      scope: "oauth",
-      filePath,
-      errors,
-      serverName: name,
-    });
+    collectOAuthUnknownKeys(entry.oauth, name, filePath, errors);
   }
   return entry;
 }
@@ -629,7 +672,7 @@ function extractValidatedServers(
   for (const [name, entry] of Object.entries(rawServers)) {
     const validated = validateServerEntryWithDiagnostics({ name, entry, filePath, errors });
     if (validated !== undefined) {
-      mcpServers[name] = validated;
+      setOwnRecordValue(mcpServers, name, validated);
     }
   }
   return mcpServers;

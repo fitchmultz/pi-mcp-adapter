@@ -1,7 +1,12 @@
 import type { McpConfig } from "./config-types.ts";
 import type { ServerDisabledOverrideResult } from "./config-contracts.ts";
 import { isServerDisabled } from "./config-protocol.ts";
-import { isConfigObject, recognizedImportKinds } from "./config-validation.ts";
+import {
+  getOwnRecordValue,
+  isConfigObject,
+  recognizedImportKinds,
+  setOwnRecordValue,
+} from "./config-validation.ts";
 import { getProjectPiConfigPath, type getConfigSources } from "./config-paths.ts";
 import { mergeConfigs, expandImports } from "./config-merge.ts";
 import { mergeConfigLayers } from "./config-snapshot.ts";
@@ -121,7 +126,7 @@ function updateProjectServerDisabledOverride(
   const source = readProjectOverrideSource(filePath);
   const raw = source.raw;
   const servers = getServersObject(raw, filePath);
-  const existing = servers[serverName];
+  const existing = getOwnRecordValue(servers, serverName);
   if (existing !== undefined && !isConfigObject(existing)) {
     throw new Error(
       `Failed to update project MCP override at ${filePath}: server "${serverName}" must be an object`,
@@ -131,7 +136,9 @@ function updateProjectServerDisabledOverride(
     ? { ...existing, disabled: true }
     : nextEnabledOverride(
         existing,
-        isServerDisabled(lowerPrecedenceConfig(overridePath, cwd, raw).mcpServers[serverName]),
+        isServerDisabled(
+          getOwnRecordValue(lowerPrecedenceConfig(overridePath, cwd, raw).mcpServers, serverName),
+        ),
       );
   if (
     (existing === undefined && Object.keys(next).length === 0) ||
@@ -143,7 +150,7 @@ function updateProjectServerDisabledOverride(
   if (Object.keys(next).length === 0) {
     delete nextServers[serverName];
   } else {
-    nextServers[serverName] = next;
+    setOwnRecordValue(nextServers, serverName, next);
   }
   const nextRaw = { ...raw, mcpServers: nextServers };
   if (JSON.stringify(raw) === JSON.stringify(nextRaw)) {

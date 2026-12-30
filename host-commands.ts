@@ -18,6 +18,7 @@ import {
 import { mcpReadPageSchema, mcpScriptOutputSchema } from "./mcp-script-output.ts";
 import type { McpExtensionState } from "./state.ts";
 import {
+  cloneHostContext,
   withResolvedExecutionCwd,
   type McpAdapterHost,
   type nativePiConfigOptions as NativePiConfigOptionsType,
@@ -79,11 +80,10 @@ function snapshotContext(
   // A stopped runtime has nothing left to fence: its UI calls must not become undefined, or a
   // failed session could not even report why it failed.
   const live = owner?.isActive() === true ? owner : null;
-  return {
-    ...ctx,
-    ui: live !== null && ctx.hasUI ? createOwnedUi(ctx.ui, live) : ctx.ui,
-    signal: live?.signal ?? ctx.signal,
-  };
+  return cloneHostContext(ctx, {
+    ...(live !== null && ctx.hasUI ? { ui: createOwnedUi(ctx.ui, live) } : {}),
+    ...(live !== null ? { signal: live.signal } : {}),
+  });
 }
 
 function configuredHost(

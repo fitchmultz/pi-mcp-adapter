@@ -1,4 +1,10 @@
-import { isConfigObject, isUnknownArray, isStringArray } from "./config-validation.ts";
+import {
+  getOwnRecordValue,
+  isConfigObject,
+  isStringArray,
+  isUnknownArray,
+  setOwnRecordValue,
+} from "./config-validation.ts";
 import type { ServerEntry } from "./config-types.ts";
 import { toStringRecord } from "./utils.ts";
 
@@ -57,7 +63,11 @@ export function mergeOpenCodeConfigs(
   const mergedMcp: Record<string, unknown> = isConfigObject(base.mcp) ? { ...base.mcp } : {};
   if (isConfigObject(next.mcp)) {
     for (const [name, entry] of Object.entries(next.mcp)) {
-      mergedMcp[name] = mergeOpenCodeEntry(mergedMcp[name], entry);
+      setOwnRecordValue(
+        mergedMcp,
+        name,
+        mergeOpenCodeEntry(getOwnRecordValue(mergedMcp, name), entry),
+      );
     }
   }
   return { ...base, ...next, mcp: mergedMcp };

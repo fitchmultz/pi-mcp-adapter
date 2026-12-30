@@ -67,6 +67,9 @@ export class HostReconcileCoordinator {
           this.interruptedServers.set(name, prior || wasConnected);
         },
         onSurfaceChanged: () => {
+          if (!isStillCurrent()) {
+            return;
+          }
           this.pendingRetry = false;
           this.interruptedServers.clear();
           onSurfaceChanged();
@@ -207,11 +210,12 @@ export class HostSession {
 
   /** Synchronous rebuilds may use verified startup entries or shareable disk metadata. */
   surfaceCache(config: McpConfig, enabled: boolean): MetadataCache | null {
+    const startup = this.startupCache;
     const disk = loadMetadataCache(enabled, config, this.state?.agentDir);
     if (!disk) {
-      return null;
+      return startup;
     }
-    const servers = { ...this.startupCache?.servers };
+    const servers = { ...startup?.servers };
     for (const [name, definition] of Object.entries(config.mcpServers)) {
       const entry = disk.servers[name];
       if (!entry || servers[name] || this.state?.toolMetadata.has(name) === true) {

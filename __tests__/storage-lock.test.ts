@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
+import fs, {
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -8,13 +8,16 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { StorageLockBusyError, withStorageLock } from "../storage-lock.ts";
+import { StorageLockBusyError, withAsyncStorageLock, withStorageLock } from "../storage-lock.ts";
+import * as metadataCache from "../metadata-cache.ts";
 import { getMetadataCachePath, loadMetadataCache, saveMetadataCache } from "../metadata-cache.ts";
 import { loadCacheEntry, saveCacheEntry } from "../npx-resolution-cache.ts";
 import {
@@ -210,6 +213,94 @@ describe("synchronous storage locking", () => {
     expect(statSync(join(root, "private")).mode & 0o777).toBe(0o700);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "leaves a private SQLite inode untouched across acquisitions",
+    async () => {
+      const path = join(root, "private.sqlite");
+      const chmod = vi.spyOn(fs, "chmodSync");
+      const open = vi.spyOn(fs, "openSync");
+      syncBuiltinESMExports();
+      try {
+        withStorageLock(path, () => expect(statSync(path).mode & 0o777).toBe(0o600));
+        const exclusive = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+        expect(open).toHaveBeenCalledExactlyOnceWith(path, exclusive, 0o600);
+        open.mockClear();
+        const inode = statSync(path).ino;
+        await withAsyncStorageLock(path, () => Promise.resolve(), { timeoutMs: 0 });
+        expect(open).not.toHaveBeenCalled();
+        expect(chmod).not.toHaveBeenCalled();
+
+        // Another participant may create the lock after the initial missing-file stat.
+        const stat = vi.spyOn(fs, "statSync").mockReturnValueOnce(undefined);
+        syncBuiltinESMExports();
+        try {
+          await withAsyncStorageLock(path, () => Promise.resolve(), { timeoutMs: 0 });
+          expect(open).toHaveBeenCalledExactlyOnceWith(path, exclusive, 0o600);
+          expect(open.mock.results[0]).toMatchObject({ type: "throw", value: { code: "EEXIST" } });
+          expect(chmod).not.toHaveBeenCalled();
+        } finally {
+          stat.mockRestore();
+          syncBuiltinESMExports();
+        }
+
+        fs.chmodSync(path, 0o644);
+        chmod.mockClear();
+        await withAsyncStorageLock(path, () => Promise.resolve(), { timeoutMs: 0 });
+        expect(chmod).toHaveBeenCalledExactlyOnceWith(path, 0o600);
+        expect(statSync(path).ino).toBe(inode);
+        expect(statSync(path).mode & 0o777).toBe(0o600);
+
+        const restrictivePath = join(root, "restrictive-umask.sqlite");
+        const previousUmask = process.umask(0o222);
+        chmod.mockClear();
+        try {
+          withStorageLock(restrictivePath, () =>
+            expect(statSync(restrictivePath).mode & 0o777).toBe(0o600),
+          );
+          expect(chmod).toHaveBeenCalledExactlyOnceWith(restrictivePath, 0o600);
+        } finally {
+          process.umask(previousUmask);
+        }
+      } finally {
+        open.mockRestore();
+        chmod.mockRestore();
+        syncBuiltinESMExports();
+      }
+    },
+  );
+
+  it("uses elapsed time for async contention and never waits on nonfinite timeouts", async () => {
+    const path = join(root, "async-lock.sqlite");
+    const worker = startWorker("lock", path);
+    try {
+      await worker.ready;
+      const operation = vi.fn<() => Promise<void>>(() => Promise.resolve());
+      const signal = AbortSignal.timeout(500);
+      for (const timeoutMs of [NaN, Infinity]) {
+        await expect(
+          withAsyncStorageLock(path, operation, { timeoutMs, signal }),
+        ).rejects.toBeInstanceOf(StorageLockBusyError);
+      }
+
+      const clock = vi.spyOn(Date, "now");
+      const now = Date.now();
+      clock.mockReturnValueOnce(now).mockReturnValue(now + 60_000);
+      const startedAt = performance.now();
+      try {
+        await expect(
+          withAsyncStorageLock(path, operation, { timeoutMs: 40, signal }),
+        ).rejects.toBeInstanceOf(StorageLockBusyError);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(performance.now() - startedAt).toBeGreaterThanOrEqual(40);
+      expect(operation).not.toHaveBeenCalled();
+    } finally {
+      worker.child.kill("SIGKILL");
+      await worker.exited;
+    }
+  });
+
   it("preserves the operation failure and releases after it throws", () => {
     const path = join(root, "lock.sqlite");
     const primary = new Error("operation failed");
@@ -326,6 +417,74 @@ describe("cache read/merge/write exclusion", () => {
     }
   });
 
+  it("persists a synchronous update delivered at the async save completion boundary", async () => {
+    const state = createTestState({ metadataCacheEnabled: true });
+    const pending = new MetadataCacheUpdates();
+    const record = cacheEntry();
+    pending.entries.set("initial", record);
+    const completed = Promise.withResolvers<"saved" | "busy" | "disabled">();
+    const written = Promise.withResolvers<"saved" | "busy" | "disabled">();
+    const actual = metadataCache.saveMetadataCacheAsync;
+    const write = vi
+      .spyOn(metadataCache, "saveMetadataCacheAsync")
+      .mockImplementationOnce((...args) => {
+        void actual(...args).then(written.resolve, written.reject);
+        return completed.promise;
+      });
+    try {
+      const saving = pending.saveAsync(state);
+      completed.resolve(await written.promise);
+      queueMicrotask(() => {
+        pending.entries.set("late", record);
+        pending.save(state);
+      });
+      await saving;
+      expect(loadMetadataCache()?.servers).toEqual({ initial: record, late: record });
+      expect(pending.entries.size).toBe(0);
+      expect(write).toHaveBeenCalledWith(
+        { version: 2, servers: { initial: record } },
+        true,
+        [],
+        expect.objectContaining({ agentDir: state.agentDir }),
+      );
+    } finally {
+      write.mockRestore();
+      await state.owner.stop();
+    }
+  });
+
+  it("drains an update requested during a failed async write while surfacing the failure", async () => {
+    const state = createTestState({ metadataCacheEnabled: true });
+    const pending = new MetadataCacheUpdates();
+    const record = cacheEntry();
+    pending.entries.set("initial", record);
+    const started = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const failure = new Error("async rename failed");
+    const rename = vi.spyOn(fsPromises, "rename").mockImplementationOnce(async () => {
+      started.resolve(undefined);
+      await release.promise;
+      throw failure;
+    });
+    syncBuiltinESMExports();
+    try {
+      const saving = pending.saveAsync(state);
+      const outcome = saving.catch((error: unknown) => error);
+      await Promise.race([started.promise, outcome]);
+      pending.entries.set("late", record);
+      pending.save(state);
+      release.resolve(undefined);
+      expect(await outcome).toBe(failure);
+      expect(loadMetadataCache()?.servers).toEqual({ initial: record, late: record });
+      expect(pending.entries.size).toBe(0);
+    } finally {
+      release.resolve(undefined);
+      rename.mockRestore();
+      syncBuiltinESMExports();
+      await state.owner.stop();
+    }
+  });
+
   it("retains pending metadata when busy and saves it at the next save boundary", async () => {
     const state = createTestState({ metadataCacheEnabled: true });
     const pending = new MetadataCacheUpdates();
@@ -338,6 +497,11 @@ describe("cache read/merge/write exclusion", () => {
       pending.save(state);
       expect(pending.entries.get("pending")).toEqual(record);
       expect(warning).toHaveBeenCalledWith(expect.stringContaining("metadata cache not saved"));
+      warning.mockClear();
+      const asyncSave = pending.saveAsync(state);
+      pending.save(state);
+      await asyncSave;
+      expect(warning).toHaveBeenCalledTimes(1);
       expect(loadMetadataCache()).toBeNull();
       worker.child.stdin.end("x");
       expect(await worker.exited, worker.stderr()).toEqual([0, null]);

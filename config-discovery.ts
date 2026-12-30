@@ -22,6 +22,7 @@ import {
   repoPromptBinaryCandidates,
   findProjectRoot,
   getProjectConfigPath,
+  isPathInsideProject,
   isProjectConfigSource,
 } from "./config-paths.ts";
 import type {
@@ -154,18 +155,20 @@ function buildSingleSourceReport(input: {
 
 function buildImportSourceReport(input: {
   imp: ImportConfigSummary;
+  cwd: string;
   errorPaths: ReadonlySet<string>;
   hostConfigDiscovery: HostConfigDiscovery | undefined;
   activeImportKinds: ReadonlySet<ImportKind> | undefined;
 }): ConfigSourceReport {
-  const { imp, errorPaths, hostConfigDiscovery, activeImportKinds } = input;
+  const { imp, cwd, errorPaths, hostConfigDiscovery, activeImportKinds } = input;
+  const scope = isPathInsideProject(imp.path, cwd) ? "project" : "global";
   if (errorPaths.has(imp.path)) {
     return {
       id: `import-${imp.kind}`,
       label: imp.kind,
       path: imp.path,
       kind: "import",
-      scope: "global",
+      scope,
       status: "error",
       serverCount: imp.serverCount,
       importKind: imp.kind,
@@ -177,7 +180,7 @@ function buildImportSourceReport(input: {
     label: imp.kind,
     path: imp.path,
     kind: "import",
-    scope: "global",
+    scope,
     status: active ? "loaded" : "excluded",
     serverCount: imp.serverCount,
     importKind: imp.kind,
@@ -191,6 +194,7 @@ export function buildSourceReports(input: {
   errors: readonly McpConfigValidationError[];
   blockedPaths: ReadonlyMap<string, string[]>;
   imports: readonly ImportConfigSummary[];
+  cwd: string;
   excludedReasons?: ReadonlyMap<string, string>;
   hostConfigDiscovery?: HostConfigDiscovery;
   activeImportKinds?: ReadonlySet<ImportKind>;
@@ -212,6 +216,7 @@ export function buildSourceReports(input: {
     reports.push(
       buildImportSourceReport({
         imp,
+        cwd: input.cwd,
         errorPaths,
         hostConfigDiscovery: input.hostConfigDiscovery,
         activeImportKinds: input.activeImportKinds,

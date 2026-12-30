@@ -339,4 +339,166 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
     expect(snapshot.config.mcpServers.disabledSrv).toBeUndefined();
     expect(snapshot.config.mcpServers.cursorSrv).toBeUndefined();
   });
+
+  it("handles Object.prototype key names in settings and unknown-key hints without crashing or leaking native function source", () => {
+    const raw: unknown = JSON.parse(`{
+      "hasOwnProperty": 1,
+      "settings": {
+        "__proto__": { "polluted": true },
+        "hasOwnProperty": "custom",
+        "toString": "ok",
+        "toolPrefix": "short",
+        "outputGuard": {
+          "__proto__": { "polluted": true },
+          "hasOwnProperty": 42,
+          "maxBytes": 2048
+        },
+        "trace": {
+          "__proto__": { "polluted": true },
+          "constructor": "custom",
+          "enabled": true
+        }
+      },
+      "mcpServers": {
+        "srv": {
+          "url": "https://example.test/mcp",
+          "hasOwnProperty": true
+        }
+      }
+    }`);
+
+    const result = validateConfigWithDiagnostics(raw, "/tmp/proto-settings.json");
+    const settings = result.config.settings;
+    expect(settings).toBeDefined();
+    expect(settings?.toolPrefix).toBe("short");
+    expect(Object.getPrototypeOf(settings)).toBe(Object.prototype);
+    expect(Object.hasOwn(settings ?? {}, "__proto__")).toBe(true);
+    expect(Object.hasOwn(settings ?? {}, "hasOwnProperty")).toBe(true);
+    const outputGuard = settings?.outputGuard;
+    if (typeof outputGuard !== "object") {
+      throw new Error("Expected outputGuard settings object");
+    }
+    expect(Object.getPrototypeOf(outputGuard)).toBe(Object.prototype);
+    expect(Object.hasOwn(outputGuard, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(settings?.trace)).toBe(Object.prototype);
+    expect(Object.hasOwn(settings?.trace ?? {}, "__proto__")).toBe(true);
+
+    const unknownWarnings = result.errors.filter((error) => error.kind === "unknown_key");
+    expect(unknownWarnings.length).toBeGreaterThanOrEqual(7);
+    for (const warning of unknownWarnings) {
+      expect(warning.message).not.toContain("[native code]");
+      expect(warning.message).not.toContain("function ");
+    }
+  });
+
+  it("reports unknown keys inside oauth.privateKeyJwt and oauth.crossAppAccess while allowing extension", () => {
+    const result = validateConfigWithDiagnostics(
+      {
+        mcpServers: {
+          jwtSrv: {
+            url: "https://jwt.example.test/mcp",
+            oauth: {
+              privateKeyJwt: {
+                privateKey: "key",
+                algorithm: "RS256",
+                lifetime: 60,
+                extension: { custom: true },
+              },
+            },
+          },
+          xaaSrv: {
+            url: "https://xaa.example.test/mcp",
+            oauth: {
+              crossAppAccess: {
+                idpUrl: "https://idp.example.test",
+                clientId: "client-id",
+                idToken: "id-token",
+                idpURL: "https://typo.example.test",
+                extension: { custom: true },
+              },
+            },
+          },
+        },
+      },
+      "/tmp/nested-oauth-typos.json",
+    );
+
+    expect(result.config.mcpServers.jwtSrv).toBeDefined();
+    expect(result.config.mcpServers.xaaSrv).toBeDefined();
+    const jwtWarning = result.errors.find(
+      (error) =>
+        error.severity === "warning" &&
+        error.kind === "unknown_key" &&
+        error.serverName === "jwtSrv" &&
+        error.field === "oauth.privateKeyJwt.lifetime",
+    );
+    expect(jwtWarning?.message).toContain('server "jwtSrv" oauth.privateKeyJwt');
+    const xaaWarning = result.errors.find(
+      (error) =>
+        error.severity === "warning" &&
+        error.kind === "unknown_key" &&
+        error.serverName === "xaaSrv" &&
+        error.field === "oauth.crossAppAccess.idpURL",
+    );
+    expect(xaaWarning?.message).toContain('server "xaaSrv" oauth.crossAppAccess');
+    expect(
+      result.errors.some(
+        (error) =>
+          error.kind === "unknown_key" &&
+          (error.field === "oauth.privateKeyJwt.extension" ||
+            error.field === "oauth.crossAppAccess.extension"),
+      ),
+    ).toBe(false);
+  });
+
+  it("reports project scope for project-local imports and global scope for user-global imports in source reports", async () => {
+    const home = makeTempDir("pi-mcp-import-scope-home-");
+    const project = makeTempDir("pi-mcp-import-scope-proj-");
+    process.env.HOME = home;
+    process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
+
+    const cursorPath = join(home, ".cursor", "mcp.json");
+    const vscodePath = join(project, ".vscode", "mcp.json");
+    const openCodePath = join(project, "opencode.json");
+    writeJsonFile(cursorPath, {
+      mcpServers: { cursorSrv: { command: "echo" } },
+    });
+    writeJsonFile(vscodePath, {
+      servers: { vscodeSrv: { command: "echo" } },
+    });
+    writeJsonFile(openCodePath, {
+      mcp: { openCodeSrv: { type: "local", command: ["echo"] } },
+    });
+    writeJsonFile(join(project, ".mcp.json"), {
+      imports: ["vscode", "opencode"],
+      mcpServers: {},
+    });
+
+    vi.resetModules();
+    const { inspectMcpConfigSnapshot } = await import("../config.ts");
+    const snapshot = inspectMcpConfigSnapshot(undefined, project, { includeProject: true });
+
+    expect(snapshot.sources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "import-cursor",
+          kind: "import",
+          importKind: "cursor",
+          scope: "global",
+        }),
+        expect.objectContaining({
+          id: "import-vscode",
+          kind: "import",
+          importKind: "vscode",
+          scope: "project",
+        }),
+        expect.objectContaining({
+          id: "import-opencode",
+          kind: "import",
+          importKind: "opencode",
+          scope: "project",
+        }),
+      ]),
+    );
+  });
 });

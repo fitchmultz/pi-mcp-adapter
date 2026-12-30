@@ -21,6 +21,7 @@ import {
 } from "./types.ts";
 import { asObjectRecord } from "./mcp-output-values.ts";
 import { cacheEntrySchema } from "./metadata-cache-validator.ts";
+import { CACHE_VERSION } from "./metadata-cache-constants.ts";
 
 export { CACHE_MAX_AGE_MS } from "./metadata-cache-constants.ts";
 
@@ -48,7 +49,7 @@ export function isCacheEntry(entry: unknown): entry is ServerCacheEntry {
 export function readCacheEnvelope(
   raw: unknown,
 ): { version: number; servers: Record<string, unknown> } | null {
-  if (!isRecord(raw) || raw.version !== 2 || !isRecord(raw.servers)) {
+  if (!isRecord(raw) || raw.version !== CACHE_VERSION || !isRecord(raw.servers)) {
     return null;
   }
   return { version: raw.version, servers: raw.servers };

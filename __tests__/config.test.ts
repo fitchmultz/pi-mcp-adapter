@@ -2076,6 +2076,181 @@ describe("config discovery", () => {
       vi.resetModules();
     }
   });
+
+  it("updates provenance when higher-precedence project imports override lower-precedence global servers", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pi-mcp-prov-override-home-"));
+    const project = mkdtempSync(join(tmpdir(), "pi-mcp-prov-override-proj-"));
+    process.env.HOME = home;
+    process.chdir(project);
+    const projectAdapterPath = join(project, ".pi", "fitch-mcp-adapter", "mcp.json");
+
+    writeJson(join(home, ".config", "mcp", "mcp.json"), {
+      mcpServers: {
+        shared: { url: "https://global.example.test/mcp" },
+        direct: { url: "https://global-direct.example.test/mcp" },
+      },
+    });
+    writeJson(join(project, ".vscode", "mcp.json"), {
+      servers: {
+        shared: { url: "https://vscode.example.test/mcp" },
+        direct: { url: "https://vscode-direct.example.test/mcp" },
+      },
+    });
+    writeJson(join(home, ".cursor", "mcp.json"), {
+      mcpServers: {
+        shared: { url: "https://cursor.example.test/mcp" },
+      },
+    });
+    writeJson(join(project, ".mcp.json"), {
+      imports: ["vscode", "cursor"],
+      mcpServers: {
+        direct: { url: "https://project-direct.example.test/mcp" },
+      },
+    });
+
+    const { getServerProvenance, loadMcpConfig } = await import("../config.ts");
+    const config = loadMcpConfig(undefined, project);
+    expect(config.mcpServers.shared?.url).toBe("https://vscode.example.test/mcp");
+    expect(config.mcpServers.direct?.url).toBe("https://project-direct.example.test/mcp");
+
+    const provenance = getServerProvenance(undefined, project);
+    expect(provenance.get("shared")).toEqual({
+      path: projectAdapterPath,
+      kind: "project",
+      importKind: "vscode",
+    });
+    expect(provenance.get("direct")).toEqual({
+      path: projectAdapterPath,
+      kind: "project",
+    });
+  });
+
+  it("resolves relative stdio cwd for project-scoped imported servers while preserving env refs, empty strings, absolute paths, and global OpenCode cwd", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pi-mcp-import-cwd-home-"));
+    const project = mkdtempSync(join(tmpdir(), "pi-mcp-import-cwd-proj-"));
+    const nested = join(project, "packages", "app");
+    process.env.HOME = home;
+    mkdirSync(join(project, ".git"));
+    mkdirSync(nested, { recursive: true });
+    process.chdir(nested);
+    const canonicalProject = realpathSync(project);
+
+    writeJson(join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json"), {
+      imports: ["opencode", "vscode"],
+      mcpServers: {},
+    });
+    writeJson(join(home, ".config", "opencode", "opencode.json"), {
+      mcp: {
+        globalOpenCode: {
+          type: "local",
+          command: ["node", "global.js"],
+          cwd: "./global-scripts",
+        },
+      },
+    });
+    writeJson(join(project, ".opencode", "opencode.json"), {
+      mcp: {
+        projectOpenCode: {
+          type: "local",
+          command: ["node", "proj.js"],
+          cwd: "./scripts",
+        },
+        envRefOpenCode: {
+          type: "local",
+          command: ["node", "env.js"],
+          cwd: "${WORK_DIR}/scripts",
+        },
+        emptyCwdOpenCode: {
+          type: "local",
+          command: ["node", "empty.js"],
+          cwd: "",
+        },
+        absCwdOpenCode: {
+          type: "local",
+          command: ["node", "abs.js"],
+          cwd: "/var/abs-dir",
+        },
+      },
+    });
+    writeJson(join(nested, ".vscode", "mcp.json"), {
+      servers: {
+        vscodeRel: { command: "node", args: ["vs.js"], cwd: "./tools" },
+        vscodeEnv: { command: "node", args: ["vs-env.js"], cwd: "$env:WORK_DIR" },
+      },
+    });
+    writeJson(join(home, ".cursor", "mcp.json"), {
+      mcpServers: {
+        cursorImportedByProject: { command: "node", args: ["cur.js"], cwd: "./cursor-sub" },
+      },
+    });
+    writeJson(join(project, ".mcp.json"), {
+      imports: ["cursor"],
+      mcpServers: {},
+    });
+
+    const { loadMcpConfig } = await import("../config.ts");
+    const config = loadMcpConfig(undefined, nested);
+    expect(config.mcpServers.globalOpenCode?.cwd).toBe("./global-scripts");
+    expect(config.mcpServers.projectOpenCode?.cwd).toBe(join(canonicalProject, "scripts"));
+    expect(config.mcpServers.envRefOpenCode?.cwd).toBe("${WORK_DIR}/scripts");
+    expect(config.mcpServers.emptyCwdOpenCode?.cwd).toBe("");
+    expect(config.mcpServers.absCwdOpenCode?.cwd).toBe("/var/abs-dir");
+    expect(config.mcpServers.vscodeRel?.cwd).toBe(join(resolve(nested), "tools"));
+    expect(config.mcpServers.vscodeEnv?.cwd).toBe("$env:WORK_DIR");
+    expect(config.mcpServers.cursorImportedByProject?.cwd).toBe(join(project, "cursor-sub"));
+  });
+
+  it("warns when an imported config root is not an object while preserving fallback behavior", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pi-mcp-nonobj-import-home-"));
+    const project = mkdtempSync(join(tmpdir(), "pi-mcp-nonobj-import-proj-"));
+    process.env.HOME = home;
+    process.chdir(project);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {
+      // Suppress expected import root warnings; asserted below.
+    });
+
+    writeJson(join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json"), {
+      imports: ["claude-code", "opencode"],
+      mcpServers: {},
+    });
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(join(home, ".claude", "mcp.json"), "[]", "utf-8");
+    writeJson(join(home, ".claude.json"), {
+      mcpServers: { fallbackClaude: { url: "https://claude-fallback.example.test/mcp" } },
+    });
+    writeJson(join(home, ".config", "opencode", "opencode.json"), {
+      mcp: { globalOpenCode: { type: "local", command: ["node", "oc.js"] } },
+    });
+    writeFileSync(join(project, "opencode.json"), '"not-an-object"', "utf-8");
+
+    const { loadMcpConfig } = await import("../config.ts");
+    const config = loadMcpConfig(undefined, project);
+    expect(config.mcpServers.fallbackClaude).toEqual({
+      url: "https://claude-fallback.example.test/mcp",
+    });
+    expect(config.mcpServers.globalOpenCode).toEqual({
+      command: "node",
+      args: ["oc.js"],
+    });
+    const claudeWarn = warnSpy.mock.calls.find(
+      (call) =>
+        typeof call[0] === "string" &&
+        call[0].includes("Failed to import MCP config from claude-code:"),
+    );
+    expect(claudeWarn?.[1]).toBeInstanceOf(Error);
+    expect(claudeWarn?.[1] instanceof Error ? claudeWarn[1].message : "").toContain(
+      "expected an object",
+    );
+    const openCodeWarn = warnSpy.mock.calls.find(
+      (call) =>
+        typeof call[0] === "string" &&
+        call[0].includes("Failed to import MCP config from opencode:"),
+    );
+    expect(openCodeWarn?.[1]).toBeInstanceOf(Error);
+    expect(openCodeWarn?.[1] instanceof Error ? openCodeWarn[1].message : "").toContain(
+      "expected an object",
+    );
+  });
 });
 
 function readJsonServers(path: string): Record<string, unknown> {

@@ -64,6 +64,7 @@ export class McpHostRuntime implements McpAdapterHost {
   private runtimeCwd: string | undefined;
   private runtimeCacheEnabled: boolean | undefined;
   private lastDiskRevision: string | undefined;
+  private diskSyncSequence = 0;
   private modules: LoadedHostModules | null = null;
   private modulesPromise: Promise<LoadedHostModules> | null = null;
   private deferredModulesWarmed = false;
@@ -71,6 +72,7 @@ export class McpHostRuntime implements McpAdapterHost {
   private startSessionPromise: Promise<void> | null = null;
   private bootstrapPromise: Promise<void> | null = null;
   private printController: PrintDeferredController | null = null;
+  private printControllerPromise: Promise<PrintDeferredController> | null = null;
   private startGeneration = 0;
   private disposed = false;
   private releaseClaim: (() => void) | undefined;
@@ -322,7 +324,7 @@ export class McpHostRuntime implements McpAdapterHost {
     return withResolvedExecutionCwd(this.pi, ctx);
   }
 
-  private async ensureBeforeAgentSession(ctx: ExtensionContext): Promise<void> {
+  private async ensureBeforeAgentSession(ctx: ExtensionContext): Promise<ExtensionContext> {
     const resolvedCtx = this.resolveContextCwd(ctx);
     if (this.startSessionPromise) {
       await this.awaitInFlightSessionStart();
@@ -331,6 +333,7 @@ export class McpHostRuntime implements McpAdapterHost {
       await this.trackSessionStart(this.startSession(resolvedCtx, this.directToolsFrozen));
     }
     await this.syncWorkingDirectory(resolvedCtx);
+    return resolvedCtx;
   }
 
   private registerEvents(): void {
@@ -379,9 +382,13 @@ export class McpHostRuntime implements McpAdapterHost {
         return;
       }
       this.sessionManager = ctx.sessionManager;
-      if (this.printController?.active === true) {
-        await this.printController.handleSessionTree(this.resolveContextCwd(ctx));
-        return;
+      const printer = this.printController?.active === true ? this.printController : null;
+      if (printer) {
+        const generation = this.startGeneration;
+        await printer.handleSessionTree(this.resolveContextCwd(ctx));
+        if (generation !== this.startGeneration || printer.active) {
+          return;
+        }
       }
       const services = this.services;
       services?.workingSession.restoreBranch(ctx, {
@@ -408,11 +415,11 @@ export class McpHostRuntime implements McpAdapterHost {
       }
       this.sessionManager ??= ctx.sessionManager;
       logger.setUiHost(this, ctx.hasUI ? ctx.ui : null);
-      await this.ensureBeforeAgentSession(ctx);
+      const resolvedCtx = await this.ensureBeforeAgentSession(ctx);
       if (this.printController?.active === true) {
         const handled = await this.printController.handleBeforeAgentStart(
           event,
-          this.resolveContextCwd(ctx),
+          resolvedCtx,
           isBuiltinMcpActive(this.pi),
         );
         if (handled) {
@@ -426,7 +433,7 @@ export class McpHostRuntime implements McpAdapterHost {
           this.envRaw !== "__none__" &&
           (services.session.hasCatalog || services.session.pendingInitialization !== null)
         ) {
-          await services.workingSession.recoverSavedMcpTools(this.state, ctx, {
+          await services.workingSession.recoverSavedMcpTools(this.state, resolvedCtx, {
             config: this.state?.config ?? this.config,
             activate: () => services.session.awaitReadyState(),
             pi: this.pi,
@@ -527,11 +534,14 @@ export class McpHostRuntime implements McpAdapterHost {
       return;
     }
     const owner = this.owner;
+    const sequence = ++this.diskSyncSequence;
     const adoption = await session.adoptDiskCatalog(this.config);
     if (!adoption || !session.isLiveOwner(owner)) {
       return;
     }
-    this.lastDiskRevision = adoption.complete ? revision : undefined;
+    if (sequence === this.diskSyncSequence) {
+      this.lastDiskRevision = adoption.complete ? revision : undefined;
+    }
     if (adoption.changed) {
       this.syncPromptCommands();
       this.syncDiscoveredTools();
@@ -786,7 +796,12 @@ export class McpHostRuntime implements McpAdapterHost {
     await this.hydratePrint(resolvedCtx);
     const { services } = await this.ensureModulesAndServices();
     let result: LiveServerToggleResult = { applied: false };
+    const generation = this.startGeneration;
+    const owner = this.owner;
     await services.reconcile.enqueue(async () => {
+      if (generation !== this.startGeneration || this.owner !== owner) {
+        return;
+      }
       result = await services.toggleServer({
         serverName,
         disabled,
@@ -890,8 +905,8 @@ export class McpHostRuntime implements McpAdapterHost {
     await (signal ? abortable(pending, signal) : pending);
   }
 
-  private async ensurePrintController(): Promise<PrintDeferredController> {
-    if (!this.printController) {
+  private ensurePrintController(): Promise<PrintDeferredController> {
+    this.printControllerPromise ??= (async () => {
       const { PrintDeferredController } = await import("./host-print-bootstrap.ts");
       this.printController = new PrintDeferredController({
         pi: this.pi,
@@ -928,11 +943,18 @@ export class McpHostRuntime implements McpAdapterHost {
           return this.directToolsFrozen ? this.services?.serversPrompt : undefined;
         },
       });
-    }
-    return this.printController;
+      return this.printController;
+    })().catch((error: unknown) => {
+      this.printControllerPromise = null;
+      throw error;
+    });
+    return this.printControllerPromise;
   }
 
   private async runBootstrap(input: SessionBootstrap): Promise<void> {
+    if (input.startGeneration !== this.startGeneration) {
+      return;
+    }
     const bootstrap = this.bootstrapSession(input);
     const waitBootstrap = bootstrap.then(() => undefined);
     void waitBootstrap.catch(() => undefined);
@@ -953,9 +975,7 @@ export class McpHostRuntime implements McpAdapterHost {
         },
       );
     }
-    if (initialization) {
-      await initialization;
-    }
+    return initialization;
   }
 
   private async startSession(
@@ -975,9 +995,12 @@ export class McpHostRuntime implements McpAdapterHost {
       [this.services, this.owner, previousState, this.oauthRuntime].every((v) => v === null);
     let preResolved: ResolvedHostConfig | undefined;
     const controller = ctx.mode === "print" ? await this.ensurePrintController() : undefined;
+    if (startGeneration !== this.startGeneration) {
+      return;
+    }
     if (canDeferPrint && controller) {
       preResolved = await controller.tryStart(ctx, startGeneration, sessionStartEvent);
-      if (!preResolved) {
+      if (startGeneration !== this.startGeneration || !preResolved) {
         return;
       }
     }

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import type {
   ConfigSourceSpec,
   LoadMcpConfigOptions,
@@ -18,8 +19,10 @@ import {
   extractImportedServers,
   isProjectImportedServer,
   loadImportedConfig,
+  projectConfigRoot,
   readConfigSourceWithDiagnostics,
   readValidatedConfigWithDiagnostics,
+  resolveProjectConfigCwds,
   type ImportedConfig,
   type LoadedSourceConfig,
   type NativePiConfigSource,
@@ -37,6 +40,7 @@ import {
   type NativeServerPolicy,
 } from "./config-native-pi-exposure.ts";
 import {
+  findProjectRoot,
   importPaths,
   getConfigSources,
   getProjectPiConfigPath,
@@ -309,9 +313,12 @@ function expandSourceImports(
     }
   }
   if (!global) {
-    for (const definition of Object.values(expanded.mcpServers)) {
+    const projectRoot = projectConfigRoot(source) ?? findProjectRoot(cwd) ?? resolve(cwd);
+    const resolved = resolveProjectConfigCwds(expanded, projectRoot);
+    for (const definition of Object.values(resolved.mcpServers)) {
       setGlobalServerDefinition(definition, false);
     }
+    return resolved;
   }
   return expanded;
 }
@@ -544,6 +551,7 @@ function inspectSnapshot(
       errors: merged.errors,
       blockedPaths,
       imports,
+      cwd,
       excludedReasons: merged.excludedReasons,
       hostConfigDiscovery: merged.hostConfigDiscovery,
       activeImportKinds,

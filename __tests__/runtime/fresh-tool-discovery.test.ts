@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import fs, { writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { McpHostRuntime } from "../../host-runtime.ts";
+import * as metadataCache from "../../metadata-cache.ts";
 import { bootstrapDirectTools, connectStartupServers } from "../../init-startup.ts";
 import { MAX_CONCURRENT_SERVER_CONNECTS } from "../../utils.ts";
 import { HostSession } from "../../host-session.ts";
@@ -501,6 +503,25 @@ it.each(["remove", "disable", "reconfigure"] as const)(
     }
   },
 );
+
+it("retries a pinned server with only the connection-time eligibility scan", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const wire = await fixture.wire();
+  const state = fixture.state({
+    config: { mcpServers: { pin: { ...wire.definition, lifecycle: "lazy", directTools: true } } },
+  });
+  const scan = vi.spyOn(metadataCache, "getMissingConfiguredDirectToolServers");
+  const results = await bootstrapDirectTools(
+    state,
+    ["pin"],
+    { runtime: state.owner.signal, initial: undefined, isCurrent: state.owner.isActive },
+    "retry",
+  );
+  expect(state.toolMetadata.get("pin")?.[0]?.originalName).toBe("echo");
+  expect(results.map(({ name }) => name)).toEqual(["pin"]);
+  expect(scan).toHaveBeenCalledExactlyOnceWith(state.config, null, undefined);
+});
 
 it("does not apply an in-flight lazy pin after reconciliation supersedes it", async () => {
   const fixture = await createActivationFixture();
@@ -1061,14 +1082,15 @@ it.each([
       },
     };
     const cachePath = getMetadataCachePath();
-    const originalRename = fs.renameSync;
+    const originalRename = fsPromises.rename;
+    const syncRename = vi.spyOn(fs, "renameSync");
     let tracking = true;
     let replacements = 0;
-    fs.renameSync = (from, to) => {
+    fsPromises.rename = (from, to) => {
       if (tracking && String(to) === cachePath) {
         replacements++;
       }
-      originalRename(from, to);
+      return originalRename(from, to);
     };
     syncBuiltinESMExports();
     try {
@@ -1081,9 +1103,11 @@ it.each([
       expect(stored?.first?.tools[0]?.name).toBe("echo");
       expect(stored?.second?.tools[0]?.name).toBe("echo");
       expect(replacements).toBe(1);
+      expect(syncRename.mock.calls.some(([, to]) => String(to) === cachePath)).toBe(false);
     } finally {
       tracking = false;
-      fs.renameSync = originalRename;
+      fsPromises.rename = originalRename;
+      syncRename.mockRestore();
       syncBuiltinESMExports();
     }
   },
@@ -1120,6 +1144,44 @@ it("persists eager metadata immediately when startup has no cache window", async
   }
 });
 
+it("keeps eager catalog writes batched when a peer fails inside the startup cache window", async () => {
+  const fixture = await createActivationFixture();
+  cleanups.push(() => fixture.dispose());
+  const fast = await fixture.wire();
+  const slow = await fixture.wire();
+  slow.delay("tools/list");
+  const mcpServers: McpConfig["mcpServers"] = {
+    fast: { ...fast.definition, lifecycle: "eager" },
+    broken: { command: process.execPath, lifecycle: "eager" },
+    slow: { ...slow.definition, lifecycle: "eager" },
+  };
+  const state = fixture.state({ config: { mcpServers }, metadataCacheEnabled: true });
+  const failure = Promise.withResolvers<never>();
+  const connect = state.manager.connect.bind(state.manager);
+  vi.spyOn(state.manager, "connect").mockImplementation((name, ...args) =>
+    name === "broken" ? failure.promise : connect(name, ...args),
+  );
+  const startup = connectStartupServers(state, Object.entries(mcpServers), {
+    initial: undefined,
+    runtime: state.owner.signal,
+    isCurrent: state.owner.isActive,
+    cacheWindow: { isExpired: () => false, expire: () => undefined },
+  });
+  try {
+    await expect.poll(() => state.toolMetadata.has("fast")).toBe(true);
+    failure.reject(new Error("eager peer failed"));
+    await expect.poll(() => state.failureMessages.get("broken")).toBe("eager peer failed");
+    expect(loadMetadataCache()).toBeNull();
+    slow.release();
+    await startup.completion;
+    expect(Object.keys(loadMetadataCache()?.servers ?? {}).sort()).toEqual(["fast", "slow"]);
+  } finally {
+    slow.release();
+    failure.reject(new Error("fixture shutting down"));
+    await startup.completion;
+  }
+});
+
 it("coalesces a background eager cohort and persists late catalogs", async () => {
   const host = await createActivationFixture();
   cleanups.push(() => host.dispose());
@@ -1148,14 +1210,14 @@ it("coalesces a background eager cohort and persists late catalogs", async () =>
     await host.runner.emit({ type: "session_shutdown", reason: "quit" });
   });
   const cachePath = getMetadataCachePath();
-  const originalRename = fs.renameSync;
+  const originalRename = fsPromises.rename;
   let tracking = true;
   let replacements = 0;
-  fs.renameSync = (from, to) => {
+  fsPromises.rename = (from, to) => {
     if (tracking && String(to) === cachePath) {
       replacements++;
     }
-    originalRename(from, to);
+    return originalRename(from, to);
   };
   syncBuiltinESMExports();
   try {
@@ -1181,7 +1243,7 @@ it("coalesces a background eager cohort and persists late catalogs", async () =>
     expect(loadMetadataCache()?.servers.fastA?.tools[0]?.name).toBe("echo");
   } finally {
     tracking = false;
-    fs.renameSync = originalRename;
+    fsPromises.rename = originalRename;
     syncBuiltinESMExports();
   }
 });

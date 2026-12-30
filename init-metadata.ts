@@ -24,6 +24,7 @@ import {
 import { cleanupServerSkills, syncConnectedServerSkills } from "./mcp-skills-store.ts";
 import { logger } from "./logger.ts";
 import { getFailureBackoffMap } from "./server-status.ts";
+import { CACHE_VERSION } from "./metadata-cache-constants.ts";
 
 export function clearFailure(state: McpExtensionState, serverName: string): void {
   state.failureTracker.delete(serverName);
@@ -376,6 +377,7 @@ export class MetadataCacheUpdates {
   private lastSavedDiskRevision: string | undefined;
   private existing: MetadataCache | null | undefined;
   private inFlightSave: Promise<void> | undefined;
+  private saveRequestedWhileInFlight = false;
   private scheduled = false;
 
   schedule(state: Readonly<McpExtensionState>): void {
@@ -385,18 +387,11 @@ export class MetadataCacheUpdates {
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
-      const flush = () => {
-        try {
-          this.save(state);
-        } catch (error) {
-          logger.warn(`MCP: metadata cache update failed: ${String(error)}`);
-        }
-      };
-      if (this.inFlightSave) {
-        void this.inFlightSave.then(flush, flush);
-        return;
+      try {
+        this.save(state);
+      } catch (error) {
+        logger.warn(`MCP: metadata cache update failed: ${String(error)}`);
       }
-      flush();
     });
   }
 
@@ -473,7 +468,11 @@ export class MetadataCacheUpdates {
   }
 
   save(state: Readonly<McpExtensionState>): void {
-    if (this.entries.size === 0 || this.inFlightSave !== undefined) {
+    if (this.entries.size === 0) {
+      return;
+    }
+    if (this.inFlightSave !== undefined) {
+      this.saveRequestedWhileInFlight = true;
       return;
     }
     const batchEntries = [...this.entries.entries()];
@@ -482,7 +481,7 @@ export class MetadataCacheUpdates {
     this.existing = undefined;
     let revisions: MetadataCacheSaveRevisions | undefined;
     const result = saveMetadataCache(
-      { version: 1, servers },
+      { version: CACHE_VERSION, servers },
       state.metadataCacheEnabled,
       Object.keys(state.config.mcpServers),
       (observed) => {
@@ -500,50 +499,59 @@ export class MetadataCacheUpdates {
   }
 
   async saveAsync(state: Readonly<McpExtensionState>): Promise<void> {
-    if (this.inFlightSave) {
-      await this.inFlightSave.catch(() => {
-        // Previous save failure is reported to its caller; drain any remaining entries below.
-      });
+    while (this.inFlightSave !== undefined) {
+      try {
+        await this.inFlightSave;
+        return;
+      } catch {
+        // The first caller reports the failure; an explicit waiter can drain remaining entries.
+      }
     }
     if (this.entries.size === 0) {
       return;
     }
-    const task = this.runAsyncSave(state).finally(() => {
-      if (this.inFlightSave === task) {
-        this.inFlightSave = undefined;
-      }
-    });
-    this.inFlightSave = task;
-    await task;
+    // Publish ownership before starting the drain, even if preparing its first batch throws.
+    this.inFlightSave = Promise.resolve().then(() => this.runAsyncSave(state));
+    await this.inFlightSave;
   }
 
   private async runAsyncSave(state: Readonly<McpExtensionState>): Promise<void> {
-    while (this.entries.size > 0) {
-      const batchEntries = [...this.entries.entries()];
-      const batchSnapshots = new Map(this.pendingSnapshots);
-      const servers = Object.fromEntries(batchEntries);
-      this.existing = undefined;
-      let revisions: MetadataCacheSaveRevisions | undefined;
-      const result = await saveMetadataCacheAsync(
-        { version: 1, servers },
-        state.metadataCacheEnabled,
-        Object.keys(state.config.mcpServers),
-        {
-          agentDir: state.agentDir,
-          onSave: (observed) => {
-            revisions = observed;
+    let busy = false;
+    try {
+      while (this.entries.size > 0) {
+        const batchEntries = [...this.entries.entries()];
+        const batchSnapshots = new Map(this.pendingSnapshots);
+        const servers = Object.fromEntries(batchEntries);
+        this.existing = undefined;
+        let revisions: MetadataCacheSaveRevisions | undefined;
+        const result = await saveMetadataCacheAsync(
+          { version: CACHE_VERSION, servers },
+          state.metadataCacheEnabled,
+          Object.keys(state.config.mcpServers),
+          {
+            agentDir: state.agentDir,
+            onSave: (observed) => {
+              revisions = observed;
+            },
           },
-        },
-      );
-      if (result === "saved") {
-        this.commitSavedBatch(batchEntries, batchSnapshots, revisions);
-      } else {
-        if (result === "busy") {
+        );
+        busy = result === "busy";
+        if (busy) {
           logger.warn(
             "MCP: metadata cache not saved because another process holds its lock; updates remain pending",
           );
         }
-        return;
+        if (result !== "saved") {
+          return;
+        }
+        this.commitSavedBatch(batchEntries, batchSnapshots, revisions);
+      }
+    } finally {
+      this.inFlightSave = undefined;
+      const requested = this.saveRequestedWhileInFlight;
+      this.saveRequestedWhileInFlight = false;
+      if (requested && !busy && this.entries.size > 0) {
+        this.schedule(state);
       }
     }
   }
@@ -562,11 +570,11 @@ export function getMetadataCacheUpdates(state: Readonly<McpExtensionState>): Met
 
 /** Disk cache overlaid with completed updates that are still queued for persistence. */
 export function loadLiveMetadataCache(state: Readonly<McpExtensionState>): MetadataCache | null {
-  const cache = loadMetadataCache(state.metadataCacheEnabled, undefined, state.agentDir);
-  const entries = getMetadataCacheUpdates(state).entries;
   if (!state.metadataCacheEnabled) {
-    return cache;
+    return null;
   }
+  const cache = loadMetadataCache(state.metadataCacheEnabled, state.config, state.agentDir);
+  const entries = getMetadataCacheUpdates(state).entries;
   if (cache === null && entries.size === 0) {
     return null;
   }
@@ -584,7 +592,7 @@ export function loadLiveMetadataCache(state: Readonly<McpExtensionState>): Metad
     }
   }
   return Object.freeze({
-    version: cache?.version ?? 1,
+    version: cache?.version ?? CACHE_VERSION,
     servers: Object.freeze(Object.fromEntries(servers)),
   });
 }
@@ -595,6 +603,9 @@ export function collectMetadataCacheUpdate(
   updates: MetadataCacheUpdates,
   options: { preserveEmptyResources?: boolean } = {},
 ): void {
+  if (!state.metadataCacheEnabled) {
+    return;
+  }
   const connection = state.manager.getConnection(serverName);
   if (!connection || connection.status !== "connected") {
     return;
@@ -607,9 +618,6 @@ export function collectMetadataCacheUpdate(
 
   const exposeSkillsGlobal = state.config.settings?.exposeSkills !== false;
   const configHash = computeServerHash(definition);
-  const existingEntry =
-    updates.entries.get(serverName) ?? updates.getExisting(state)?.servers[serverName];
-
   updates.entries.set(
     serverName,
     cacheEntry(
@@ -617,7 +625,8 @@ export function collectMetadataCacheUpdate(
         connection,
         definition,
         configHash,
-        existingEntry,
+        getExistingEntry: () =>
+          updates.entries.get(serverName) ?? updates.getExisting(state)?.servers[serverName],
         exposeSkillsGlobal,
       },
       options,
@@ -634,15 +643,14 @@ function cacheSkills(
   exposeSkillsGlobal: boolean,
   definition: ServerDefinition,
   connection: ServerConnection,
-  matchingEntry: ServerCacheEntry | undefined,
+  getMatchingEntry: () => ServerCacheEntry | undefined,
 ): ServerCacheEntry["skills"] | undefined {
   if (!exposeSkillsGlobal || definition.exposeSkills === false) {
     return undefined;
   }
   if (connection.skillDiscoveryFailed !== false) {
-    return matchingEntry?.skills !== undefined && matchingEntry.skills.length > 0
-      ? matchingEntry.skills
-      : undefined;
+    const skills = getMatchingEntry()?.skills;
+    return skills !== undefined && skills.length > 0 ? skills : undefined;
   }
   const skills = serializeSkills(connection.skills ?? []);
   return skills.length > 0 ? skills : undefined;
@@ -663,47 +671,47 @@ function cacheEntry(
     connection,
     definition,
     configHash,
-    existingEntry,
+    getExistingEntry,
     exposeSkillsGlobal,
   }: {
     connection: ServerConnection;
     definition: ServerDefinition;
     configHash: string;
-    existingEntry: ServerCacheEntry | undefined;
+    getExistingEntry: () => ServerCacheEntry | undefined;
     exposeSkillsGlobal: boolean;
   },
   options: { preserveEmptyResources?: boolean },
 ): ServerCacheEntry {
   const tools = serializeTools(connection.tools);
-  const matchingEntry =
-    existingEntry?.configHash === configHash &&
-    existingEntry.authContextHash === connection.authContextHash
-      ? existingEntry
-      : undefined;
-  const resources = cacheResources(
-    definition,
+  let matchingEntry: ServerCacheEntry | null | undefined;
+  const getMatchingEntry = () => {
+    if (matchingEntry === undefined) {
+      const existing = getExistingEntry();
+      matchingEntry =
+        existing?.configHash === configHash &&
+        existing.authContextHash === connection.authContextHash
+          ? existing
+          : null;
+    }
+    return matchingEntry ?? undefined;
+  };
+  const resourceCatalog = cacheResourceCatalog(
     connection,
-    matchingEntry,
-    options.preserveEmptyResources !== false,
-  );
-  const resourceTemplates = cacheResourceTemplates(
     definition,
-    connection,
-    matchingEntry,
     options.preserveEmptyResources !== false,
+    getMatchingEntry,
   );
   const prompts =
     connection.promptDiscoveryFailed === true
-      ? matchingEntry?.prompts
+      ? getMatchingEntry()?.prompts
       : serializePrompts(connection.prompts);
-  const skills = cacheSkills(exposeSkillsGlobal, definition, connection, matchingEntry);
+  const skills = cacheSkills(exposeSkillsGlobal, definition, connection, getMatchingEntry);
 
   const entry: ServerCacheEntry = {
     configHash,
     ...cacheToolPolicy(connection),
     tools,
-    resources,
-    resourceTemplates,
+    ...resourceCatalog,
     ...(prompts !== undefined ? { prompts } : {}),
     ...(skills !== undefined ? { skills } : {}),
     ...(connection.instructions !== undefined ? { instructions: connection.instructions } : {}),
@@ -714,6 +722,29 @@ function cacheEntry(
   };
 
   return entry;
+}
+
+function cacheResourceCatalog(
+  connection: ServerConnection,
+  definition: ServerDefinition,
+  preserveEmpty: boolean,
+  getMatchingEntry: () => ServerCacheEntry | undefined,
+): Pick<ServerCacheEntry, "resources" | "resourceTemplates"> {
+  if (definition.exposeResources === false) {
+    return { resources: [], resourceTemplates: [] };
+  }
+  const resources = serializeResources(connection.resources);
+  const resourceTemplates = serializeResourceTemplates(connection.resourceTemplates ?? []);
+  const cachedResources =
+    preserveEmpty && resources.length === 0 ? getMatchingEntry()?.resources : undefined;
+  const cachedTemplates =
+    preserveEmpty && resourceTemplates.length === 0
+      ? getMatchingEntry()?.resourceTemplates
+      : undefined;
+  return {
+    resources: cachedResources ?? resources,
+    resourceTemplates: cachedTemplates ?? resourceTemplates,
+  };
 }
 
 export function updateMetadataCache(
@@ -754,6 +785,9 @@ export function notifyToolMetadataUpdated(
 }
 
 export function flushMetadataCache(state: McpExtensionState): void {
+  if (!state.metadataCacheEnabled) {
+    return;
+  }
   const updates = getMetadataCacheUpdates(state);
   const exposeSkillsGlobal = state.config.settings?.exposeSkills !== false;
   const diskUnchanged = updates.isDiskRevisionUnchanged(state.agentDir);
@@ -776,38 +810,4 @@ export function flushMetadataCache(state: McpExtensionState): void {
   } finally {
     updates.save(state);
   }
-}
-
-function cacheResources(
-  definition: ServerDefinition,
-  connection: ServerConnection,
-  existing: Partial<ServerCacheEntry> | undefined,
-  preserveEmpty: boolean,
-): ServerCacheEntry["resources"] {
-  if (definition.exposeResources === false) {
-    return [];
-  }
-  const resources = serializeResources(connection.resources);
-  const cached = existing?.resources;
-  if (resources.length === 0 && cached !== undefined && cached.length > 0 && preserveEmpty) {
-    return cached;
-  }
-  return resources;
-}
-
-function cacheResourceTemplates(
-  definition: ServerDefinition,
-  connection: ServerConnection,
-  existing: Partial<ServerCacheEntry> | undefined,
-  preserveEmpty: boolean,
-): NonNullable<ServerCacheEntry["resourceTemplates"]> {
-  if (definition.exposeResources === false) {
-    return [];
-  }
-  const templates = serializeResourceTemplates(connection.resourceTemplates ?? []);
-  const cached = existing?.resourceTemplates;
-  if (templates.length === 0 && cached !== undefined && cached.length > 0 && preserveEmpty) {
-    return cached;
-  }
-  return templates;
 }

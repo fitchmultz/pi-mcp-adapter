@@ -2,6 +2,7 @@ import { hash } from "node:crypto";
 import type { Client, PriorDiscovery } from "@modelcontextprotocol/client";
 import type { CachedPriorDiscovery, ServerDefinition } from "./types.ts";
 import { CACHE_MAX_AGE_MS } from "./metadata-cache-constants.ts";
+import { asObjectRecord } from "./mcp-output-values.ts";
 import {
   hasServerUrl,
   interpolateEnvRecord,
@@ -31,6 +32,17 @@ export function supportsPriorDiscovery(definition: ServerDefinition): boolean {
   );
 }
 
+function sortObjectKeys(_key: string, value: unknown): unknown {
+  const record = asObjectRecord(value);
+  return record && !Array.isArray(value)
+    ? Object.fromEntries(
+        Object.keys(record)
+          .sort()
+          .map((key) => [key, record[key]]),
+      )
+    : value;
+}
+
 /**
  * Scope cached era verdicts to exact server URL and auth/header context.
  * Uses unexecuted secret expressions so reading/caching never runs `!command` markers.
@@ -45,19 +57,22 @@ export function computePriorDiscoveryKey(definition: ServerDefinition): string |
   }
   const headers = interpolateEnvRecord(definition.headers);
   const sortedHeaders = headers
-    ? Object.entries(headers).sort(([left], [right]) => left.localeCompare(right))
+    ? Object.entries(headers).sort(([left], [right]) => (left < right ? -1 : Number(left > right)))
     : undefined;
   return hash(
     "sha256",
-    JSON.stringify([
-      url,
-      definition.auth,
-      sortedHeaders,
-      resolveBearerToken(definition),
-      definition.bearerTokenEnv,
-      definition.oauth,
-      definition.protocolVersion,
-    ]),
+    JSON.stringify(
+      [
+        url,
+        definition.auth,
+        sortedHeaders,
+        resolveBearerToken(definition),
+        definition.bearerTokenEnv,
+        definition.oauth,
+        definition.protocolVersion,
+      ],
+      sortObjectKeys,
+    ),
     "hex",
   );
 }

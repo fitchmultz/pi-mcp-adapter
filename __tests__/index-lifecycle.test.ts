@@ -9,6 +9,7 @@ import { startUiServer } from "../ui-server.ts";
 import type { McpExtensionState } from "../state.ts";
 import type * as Init from "../init-catalog.ts";
 import type * as HostCatalog from "../host-catalog.ts";
+import { MCP_STATUS_EVENT } from "../mcp-status.ts";
 
 // These fixtures supply a live initialization promise regardless of configured lifecycle.
 vi.mock("../host-catalog.ts", async (original) => {
@@ -1081,6 +1082,9 @@ describe("mcpAdapter session lifecycle", () => {
     expect(activeShutdown).not.toHaveBeenCalled();
 
     const staleState = createState();
+    staleState.statusEvents = api.events;
+    const publishStatus = vi.fn<(payload: unknown) => void>();
+    api.events.on(MCP_STATUS_EVENT, publishStatus);
     const staleShutdown = vi.spyOn(staleState.lifecycle, "gracefulShutdown");
     first.resolve(staleState);
     await Promise.resolve();
@@ -1089,6 +1093,7 @@ describe("mcpAdapter session lifecycle", () => {
     expect(mocks.updateStatusBar).not.toHaveBeenCalledWith(staleState);
     expect(mocks.flushMetadataCache).toHaveBeenCalledWith(staleState);
     expect(staleShutdown).toHaveBeenCalledTimes(1);
+    expect(publishStatus).not.toHaveBeenCalled();
   });
 
   it("defers project config reads and server startup until session trust is known", async () => {
@@ -1644,6 +1649,85 @@ describe("mcpAdapter session lifecycle", () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  it("cleans the owner and applied OAuth runtime if warm initialization throws synchronously", async () => {
+    const { McpHostRuntime } = await import("../host-runtime.ts");
+    const { api, handlers, errors } = await createPi();
+    const failure = new Error("warm initialization threw");
+    let fail = false;
+    const runtime = new McpHostRuntime(api, {
+      get outputDirectory() {
+        if (fail) {
+          throw failure;
+        }
+        return "/tmp/mcp-output";
+      },
+    });
+    runtime.install();
+    mocks.initializeMcp.mockResolvedValueOnce(createState());
+    await handlers.get("session_start")();
+    await runtime.getToolState();
+    fail = true;
+
+    await handlers.get("session_start")();
+    const oauth = requireValue(mocks.createOAuthRuntime.mock.results[1]);
+    expect(errors.splice(0).map(({ error }) => error)).toEqual([failure.message]);
+    expect(oauth.type).toBe("return");
+    expect(requireValue(runtime.owner).isActive()).toBe(false);
+    expect(mocks.shutdownOAuth).toHaveBeenCalledWith(oauth.value);
+  });
+
+  it("keeps guarded context properties lazy in commands and beforeExecute hooks", async () => {
+    const state = createState();
+    mocks.initializeMcp.mockResolvedValue(state);
+    const { api, handlers, runner } = await createPi();
+    const readModelRegistry = vi.fn<() => never>(() => {
+      throw new Error("model registry is guarded");
+    });
+    const beforeExecute = vi.fn<NonNullable<McpAdapterOptions["beforeExecute"]>>(
+      async (_id, ctx) => {
+        expect(Object.getOwnPropertyDescriptor(ctx, "modelRegistry")).toMatchObject({
+          get: readModelRegistry,
+        });
+        expect(ctx.signal?.aborted).toBe(false);
+      },
+    );
+    const { createMcpAdapter } = await import("../index.ts");
+    createMcpAdapter({ config: { mcpServers: {} }, beforeExecute })(api);
+    await handlers.get("session_start")();
+
+    const command = requireValue(runner.getCommand("mcp"));
+    const descriptor = { enumerable: true, get: readModelRegistry };
+    const commandCtx = Object.defineProperty(
+      runner.createCommandContext(),
+      "modelRegistry",
+      descriptor,
+    );
+    await command.handler("status", commandCtx);
+    expect(mocks.showStatus).toHaveBeenCalled();
+
+    mocks.executeStatus.mockReturnValue({
+      content: [{ type: "text", text: "ready" }],
+      details: {},
+    });
+    const operation = { server: "demo", tool: "echo", args: {}, annotationsTrusted: false };
+    const signal = new AbortController().signal;
+    mocks.executeCall.mockImplementationOnce(async (_ready, { beforeDispatch }) => {
+      await requireValue(beforeDispatch)(signal, operation);
+      return { content: [{ type: "text", text: "ran" }], details: {} };
+    });
+    const tool = requireValue(runner.getToolDefinition("mcp"));
+    const ctx = Object.defineProperty(
+      runner.createToolContext("gateway", signal),
+      "modelRegistry",
+      descriptor,
+    );
+    await tool.execute("status", { action: "status" }, signal, undefined, ctx);
+    await tool.execute("call", { action: "call", tool: "demo_echo" }, signal, undefined, ctx);
+    expect(beforeExecute.mock.calls.map(([id]) => id)).toEqual(["status", "call"]);
+    expect(beforeExecute.mock.calls[1]?.[2]).toEqual(operation);
+    expect(readModelRegistry).not.toHaveBeenCalled();
   });
 
   it("reports a failed initialization's reason from /mcp instead of not-initialized", async () => {

@@ -177,6 +177,11 @@ export async function lazyConnect(
   return connectLazyServer(state, serverName, { definition, ownedSignal });
 }
 
+function activeServerDefinition(state: McpExtensionState, serverName: string) {
+  const current = state.config.mcpServers[serverName];
+  return state.owner.isActive() && current && !isServerDisabled(current) ? current : undefined;
+}
+
 async function connectLazyServer(
   state: McpExtensionState,
   serverName: string,
@@ -198,13 +203,20 @@ async function connectLazyServer(
     const newConnection = staleConnection
       ? await state.manager.reconnect(serverName, definition, staleConnection, ownedSignal)
       : await state.manager.connect(serverName, definition, ownedSignal);
+    if (ownedSignal?.aborted === true) {
+      return false;
+    }
+    const current = activeServerDefinition(state, serverName);
+    if (!current || state.manager.getConnection(serverName) !== newConnection) {
+      return false;
+    }
     if (newConnection.status === "needs-auth") {
       return false;
     }
     applyConnectionMetadata(state, {
       serverName,
       connection: newConnection,
-      definition,
+      definition: current,
       reason: "lazy-connect",
     });
     updateStatusBar(state);
@@ -214,9 +226,11 @@ async function connectLazyServer(
       throwIfAborted(ownedSignal);
     }
     const message = error instanceof Error ? error.message : String(error);
-    recordFailure(state, serverName, message);
     logger.debug(`MCP: lazy connect failed for ${serverName}: ${sanitizeTerminalText(message)}`);
-    updateStatusBar(state);
+    if (activeServerDefinition(state, serverName)) {
+      recordFailure(state, serverName, message);
+      updateStatusBar(state);
+    }
     return false;
   }
 }

@@ -136,14 +136,12 @@ export function buildConfigWritePreview(
   filePath: string,
   nextRaw: Record<string, unknown>,
 ): ConfigWritePreview {
-  const existed = existsSync(filePath);
-  const beforeRaw = readRawConfigObject(filePath);
-  const beforeText = existed ? readFileSync(filePath, "utf-8") : "";
-  if (existed && JSON.stringify(beforeRaw) === JSON.stringify(nextRaw)) {
-    return textWritePreview(filePath, existed, beforeText, beforeText);
+  const source = readRawConfigSource(filePath);
+  if (source.existed && JSON.stringify(source.raw) === JSON.stringify(nextRaw)) {
+    return textWritePreview(filePath, true, source.text, source.text);
   }
   const afterText = serializeRawConfig(nextRaw);
-  return textWritePreview(filePath, existed, beforeText, afterText);
+  return textWritePreview(filePath, source.existed, source.text, afterText);
 }
 
 function textWritePreview(
@@ -163,14 +161,33 @@ function textWritePreview(
   };
 }
 
+function isMissingFileError(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+function readConfigFileText(filePath: string): string | undefined {
+  try {
+    return readFileSync(filePath, "utf-8");
+  } catch (error) {
+    if (isMissingFileError(error)) {
+      return undefined;
+    }
+    throw new Error(
+      `Cannot read MCP config at ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+}
+
 export function readRawConfigObject(filePath: string, rawText?: string): Record<string, unknown> {
-  if (!existsSync(filePath)) {
+  const text = rawText ?? readConfigFileText(filePath);
+  if (text === undefined) {
     return {};
   }
 
   let raw: unknown;
   try {
-    raw = parseJsonConfig(rawText ?? readFileSync(filePath, "utf-8"));
+    raw = parseJsonConfig(text);
   } catch (error) {
     throw new Error(
       `Cannot read MCP config at ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
@@ -205,10 +222,10 @@ function configModificationOptions(content: string) {
 }
 
 export function readRawConfigSource(filePath: string): RawConfigSource {
-  if (!existsSync(filePath)) {
+  const text = readConfigFileText(filePath);
+  if (text === undefined) {
     return { existed: false, text: "", raw: {} };
   }
-  const text = readFileSync(filePath, "utf-8");
   return { existed: true, text, raw: readRawConfigObject(filePath, text) };
 }
 
@@ -302,15 +319,16 @@ export function writeRawConfigText(filePath: string, text: string): void {
   const targetPath = resolveConfigWriteTarget(filePath);
   mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
   const existingMode = existsSync(targetPath) ? statSync(targetPath).mode & 0o7777 : undefined;
+  const targetMode = existingMode ?? 0o600;
   const tmpPath = `${targetPath}.${randomUUID()}.tmp`;
   try {
     writeFileSync(tmpPath, text, {
       encoding: "utf-8",
-      mode: existingMode ?? 0o600,
+      mode: targetMode,
       flag: "wx",
     });
-    if (existingMode !== undefined) {
-      chmodSync(tmpPath, existingMode);
+    if (process.platform !== "win32") {
+      chmodSync(tmpPath, targetMode);
     }
     renameSync(tmpPath, targetPath);
   } catch (error) {
@@ -331,6 +349,9 @@ export function createRawConfigObject(filePath: string, raw: Record<string, unkn
     mode: 0o600,
     flag: "wx",
   });
+  if (process.platform !== "win32") {
+    chmodSync(filePath, 0o600);
+  }
 }
 
 export function getServersObject(

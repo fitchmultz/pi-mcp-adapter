@@ -11,7 +11,11 @@ import {
   type ImportedConfig,
 } from "./config-imports.ts";
 import { isGlobalServerDefinition, setGlobalServerDefinition } from "./config-server-scope.ts";
-import { configuredTransportFields } from "./config-validation.ts";
+import {
+  configuredTransportFields,
+  getOwnRecordValue,
+  setOwnRecordValue,
+} from "./config-validation.ts";
 
 export function deduplicateConfigErrors(
   errors: readonly McpConfigValidationError[],
@@ -63,7 +67,7 @@ export function pruneOrphanOverrideEntries(config: McpConfig): McpConfig {
       changed = true;
       continue;
     }
-    mcpServers[name] = entry;
+    setOwnRecordValue(mcpServers, name, entry);
   }
   return changed ? { ...config, mcpServers } : config;
 }
@@ -99,14 +103,18 @@ function mergeServerMaps(
   const merged = { ...base };
   for (const [name, definition] of Object.entries(next)) {
     if (replaceServers?.has(name) === true) {
-      merged[name] = definition;
+      setOwnRecordValue(merged, name, definition);
       continue;
     }
-    const existing = merged[name];
-    merged[name] = setGlobalServerDefinition(
-      { ...inheritableServerFields(existing, definition), ...definition },
-      isGlobalServerDefinition(definition) &&
-        (existing === undefined || isGlobalServerDefinition(existing)),
+    const existing = getOwnRecordValue(merged, name);
+    setOwnRecordValue(
+      merged,
+      name,
+      setGlobalServerDefinition(
+        { ...inheritableServerFields(existing, definition), ...definition },
+        isGlobalServerDefinition(definition) &&
+          (existing === undefined || isGlobalServerDefinition(existing)),
+      ),
     );
   }
   return merged;
@@ -221,8 +229,8 @@ export function expandImports(
 
     const servers = extractImportedServers(imported, importKind, importErrors);
     for (const [name, definition] of Object.entries(servers)) {
-      if (!importedServers[name]) {
-        importedServers[name] = definition;
+      if (getOwnRecordValue(importedServers, name) === undefined) {
+        setOwnRecordValue(importedServers, name, definition);
         if (hasConfiguredTransport(definition)) {
           serverPaths?.set(name, imported.path);
         }

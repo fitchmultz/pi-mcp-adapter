@@ -116,13 +116,10 @@ export function toStringRecord(value: unknown): Record<string, string> | undefin
     return undefined;
   }
 
-  const result: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === "string") {
-      result[key] = entry;
-    }
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
+  const entries = Object.entries(value).filter(
+    (pair): pair is [string, string] => typeof pair[1] === "string",
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 export function isCommandSecret(value: unknown): value is `!${string}` {

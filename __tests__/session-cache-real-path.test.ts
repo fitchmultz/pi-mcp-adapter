@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { z } from "zod";
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import fsPromises, {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import fs from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -464,8 +473,9 @@ describe("cached tool surface through Pi SessionManager", () => {
     const names = Object.keys(servers);
     let replacements = 0;
     let track = true;
-    const originalRename = fs.renameSync;
-    fs.renameSync = (from, to) => {
+    const originalRename = fsPromises.rename;
+    const syncRename = vi.spyOn(fs, "renameSync");
+    fsPromises.rename = (from, to) => {
       const cachePath = join(
         process.env.PI_CODING_AGENT_DIR ?? "",
         "fitch-mcp-adapter",
@@ -474,7 +484,7 @@ describe("cached tool surface through Pi SessionManager", () => {
       if (track && String(to) === cachePath) {
         replacements++;
       }
-      originalRename(from, to);
+      return originalRename(from, to);
     };
     syncBuiltinESMExports();
     let h: Awaited<ReturnType<typeof harness>> | undefined;
@@ -501,9 +511,11 @@ describe("cached tool surface through Pi SessionManager", () => {
       ]);
       expect(h.errors).toEqual([]);
       expect(replacements).toBe(1);
+      expect(syncRename.mock.calls.some(([, to]) => String(to) === cachePath)).toBe(false);
     } finally {
       track = false;
-      fs.renameSync = originalRename;
+      fsPromises.rename = originalRename;
+      syncRename.mockRestore();
       syncBuiltinESMExports();
       if (h) {
         const { session } = h;

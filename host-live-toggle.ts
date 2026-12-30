@@ -76,6 +76,8 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
     return;
   }
   const { state, owner } = ready;
+  const isStillCurrent = () =>
+    input.session.isLiveOwner(owner) && input.session.currentState === state;
   const current = input.getSnapshot();
   const staged = stageHostReconcile({
     agentDir: state.agentDir,
@@ -95,7 +97,7 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
   await input.reconcile.execute(
     async (hooks) => {
       const { reconcileSessionState } = await import("./host-reconcile.ts");
-      if (!input.session.isLiveOwner(owner) || input.session.currentState !== state) {
+      if (!isStillCurrent()) {
         return;
       }
       await reconcileSessionState({
@@ -111,6 +113,9 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
         owner,
         ...hooks,
         onConfigApplied: (result) => {
+          if (!isStillCurrent()) {
+            return;
+          }
           state.configPath = staged.nextConfigPath;
           state.configErrors = staged.nextConfig.configErrors
             ? [...staged.nextConfig.configErrors]
@@ -127,7 +132,7 @@ export async function runLiveSessionReconcile(input: LiveSessionReconcileContext
       });
     },
     input.refreshSurface,
-    () => input.session.isLiveOwner(owner) && input.session.currentState === state,
+    isStillCurrent,
   );
 }
 
@@ -714,17 +719,6 @@ async function resolveBootstrapConfig(input: {
   };
 }
 
-function recordBootstrapFailure(
-  session: HostSession,
-  owner: McpRuntimeOwner,
-  generation: number,
-  error: unknown,
-): void {
-  if (session.owns(owner, generation)) {
-    session.fail(error instanceof Error ? error.message : String(error));
-  }
-}
-
 interface OwnedBootstrap {
   readonly host: HostBootstrapContext;
   readonly owner: McpRuntimeOwner;
@@ -875,7 +869,22 @@ export async function bootstrapHostSession(
       snap,
     });
   } catch (error) {
-    recordBootstrapFailure(session, owner, generation, error);
+    if (session.owns(owner, generation)) {
+      session.fail(error instanceof Error ? error.message : String(error));
+      try {
+        const oauthRuntime = input.getSnapshot().oauthRuntime;
+        if (oauthRuntime) {
+          const { stopRejectedInitialization } = await import("./host-state-cleanup.ts");
+          await stopRejectedInitialization(owner, oauthRuntime);
+        } else {
+          await owner.stop("MCP initialization failed");
+        }
+      } catch (cleanupError) {
+        writeTerminalError(
+          `MCP: failed to clean rejected bootstrap: ${formatTerminalError(cleanupError)}`,
+        );
+      }
+    }
     throw error;
   }
 }
