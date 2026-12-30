@@ -22,6 +22,10 @@ import {
   retainMcpResult,
   saveMcpOutputStream,
 } from "../../mcp-output-guard.ts";
+import { utf8CodePointBytes, utf8Head } from "../../mcp-output-preview.ts";
+import { summarizeMcpResult } from "../../mcp-output-summary.ts";
+import { roundTripsThroughJson, sliceWholeCodePoints } from "../../mcp-output-values.ts";
+import { nativeMcpResult, withMcpScriptOutput } from "../../mcp-script-output.ts";
 
 describe("retained output directory", () => {
   it("shares one private directory across concurrent artifacts and history, then recovers if removed", async () => {
@@ -832,6 +836,222 @@ describe("readMcpResult readAll", () => {
       const plainVisible = plainFull.content.map((block) => block.text).join("\n");
       expect(Buffer.byteLength(plainVisible, "utf8")).toBeLessThanOrEqual(50 * 1024);
       expect(plainVisible.split("\n").length).toBeLessThanOrEqual(2000);
+    } finally {
+      await rm(outputDirectory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("output values, previews, summaries, and script normalization", () => {
+  it("guards utf8Head against zero and negative maxBytes", () => {
+    expect(utf8Head("hello world", 0)).toBe("");
+    expect(utf8Head("hello world", -1)).toBe("");
+    expect(utf8Head("hello world", -50)).toBe("");
+    expect(utf8Head("a😀b", 2)).toBe("a");
+    expect(utf8Head("a😀b", 5)).toBe("a😀");
+  });
+
+  it("matches Buffer.byteLength across all UTF-8 code-point byte widths", () => {
+    const samples = [
+      0x00, 0x0a, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xd800, 0xffff, 0x10000, 0x1f600, 0x10ffff,
+    ];
+    for (const codePoint of samples) {
+      const char =
+        codePoint >= 0xd800 && codePoint <= 0xdfff
+          ? String.fromCharCode(codePoint)
+          : String.fromCodePoint(codePoint);
+      expect(utf8CodePointBytes(codePoint)).toBe(Buffer.byteLength(char, "utf8"));
+    }
+  });
+
+  it("slices whole code points without splitting surrogate pairs or negative lengths", () => {
+    expect(sliceWholeCodePoints("a😀b", 0)).toBe("");
+    expect(sliceWholeCodePoints("a😀b", -3)).toBe("");
+    expect(sliceWholeCodePoints("a😀b", 1)).toBe("a");
+    expect(sliceWholeCodePoints("a😀b", 2)).toBe("a");
+    expect(sliceWholeCodePoints("a😀b", 3)).toBe("a😀");
+    expect(sliceWholeCodePoints("a😀b", 4)).toBe("a😀b");
+    expect(sliceWholeCodePoints("😀", 1)).toBe("");
+  });
+
+  it("handles cycles without throwing while preserving shared DAG references in JSON round-trip checks", () => {
+    const cyclicObj: Record<string, unknown> = { ok: true };
+    cyclicObj.self = cyclicObj;
+    const cyclicArr: unknown[] = [];
+    cyclicArr.push(cyclicArr);
+    const shared = { nested: [1, "two", true, null] };
+    const dag = { a: shared, b: shared, list: [shared, shared] };
+    const sparse: unknown[] = [];
+    sparse[0] = 1;
+    sparse[2] = 3;
+
+    expect(roundTripsThroughJson(cyclicObj)).toBe(false);
+    expect(roundTripsThroughJson(cyclicArr)).toBe(false);
+    expect(roundTripsThroughJson(dag)).toBe(true);
+    expect(roundTripsThroughJson({ toJSON: "data" })).toBe(true);
+    expect(roundTripsThroughJson({ toJSON: () => 1 })).toBe(false);
+    expect(roundTripsThroughJson(new Date("2026-01-01T00:00:00.000Z"))).toBe(false);
+    expect(roundTripsThroughJson(new Map([["k", "v"]]))).toBe(false);
+    expect(roundTripsThroughJson(new Set([1]))).toBe(false);
+    expect(roundTripsThroughJson(/abc/)).toBe(false);
+    expect(roundTripsThroughJson(sparse)).toBe(false);
+  });
+
+  it("normalizes non-JSON structuredContent through JSON and omits cyclic payloads instead of overflowing", () => {
+    class CustomJson {
+      toJSON() {
+        return { custom: "serialized" };
+      }
+    }
+    const sparse: unknown[] = [];
+    sparse[0] = 1;
+    sparse[2] = 3;
+    const shared = { count: 7 };
+    const nonJsonPayload = {
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: {
+        when: new Date("2026-05-01T12:00:00.000Z"),
+        map: new Map([["a", 1]]),
+        set: new Set([1]),
+        regex: /foo/,
+        custom: new CustomJson(),
+        callableToJson: { toJSON: () => 1 },
+        literalToJson: { toJSON: "data" },
+        sparse,
+        sharedA: shared,
+        sharedB: shared,
+      },
+    };
+    const wrapped = withMcpScriptOutput({
+      content: [{ type: "text", text: "ok" }],
+      details: { mcpResult: nonJsonPayload },
+    });
+    expect(wrapped.structuredContent).toEqual({
+      mcpResult: {
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: {
+          when: "2026-05-01T12:00:00.000Z",
+          map: {},
+          set: {},
+          regex: {},
+          custom: { custom: "serialized" },
+          callableToJson: 1,
+          literalToJson: { toJSON: "data" },
+          sparse: [1, null, 3],
+          sharedA: { count: 7 },
+          sharedB: { count: 7 },
+        },
+      },
+      mcpAdapter: { omitted: false },
+    });
+
+    const cyclic: Record<string, unknown> = { ok: true };
+    cyclic.self = cyclic;
+    const cyclicBase = {
+      content: [{ type: "text" as const, text: "cycle" }],
+      details: {
+        mcpResult: {
+          content: [{ type: "text", text: "cycle" }],
+          structuredContent: cyclic,
+        },
+      },
+    };
+    const cyclicScripted = withMcpScriptOutput(cyclicBase);
+    expect(cyclicScripted.structuredContent).toEqual({
+      mcpAdapter: { omitted: true },
+    });
+    const cyclicNative = nativeMcpResult(cyclicBase);
+    expect(cyclicNative.isError).toBe(true);
+    expect("structuredContent" in cyclicNative).toBe(false);
+  });
+
+  it("truncates oversized image mimeTypes safely and avoids duplicate text byteLength scans in summaries", () => {
+    const longMime = `image/${"x".repeat(112)}😀tail`;
+    const longExtraKey = `${"k".repeat(118)}😀suffix`;
+    const textBody = "line1\nline2 😀";
+    const resourceBody = "res1\nres2\nres3";
+    const expectedTextBytes = Buffer.byteLength(textBody, "utf8");
+    const expectedResourceBytes = Buffer.byteLength(resourceBody, "utf8");
+    const byteLengthSpy = vi.spyOn(Buffer, "byteLength");
+    let summary: ReturnType<typeof summarizeMcpResult>;
+    let byteLengthArgs: unknown[];
+    try {
+      summary = summarizeMcpResult(
+        {
+          content: [
+            { type: "text", text: textBody },
+            { type: "image", mimeType: longMime, data: "AQID" },
+            { type: "image", mimeType: 42, data: "AQID" },
+            { type: "resource", resource: { uri: "file:///a", text: resourceBody } },
+          ],
+          [longExtraKey]: "value",
+        },
+        512,
+        { path: "/tmp/out.txt" },
+      );
+      byteLengthArgs = byteLengthSpy.mock.calls.map(([arg]) => arg);
+    } finally {
+      byteLengthSpy.mockRestore();
+    }
+
+    expect(summary.contentSummary[0]).toEqual({
+      type: "text",
+      bytes: expectedTextBytes,
+      lines: 2,
+      textOmitted: true,
+    });
+    const imageSummary = summary.contentSummary[1];
+    assert.ok(imageSummary !== undefined && typeof imageSummary.mimeType === "string");
+    expect(imageSummary.mimeType).toBe(`image/${"x".repeat(112)}…`);
+    expect(imageSummary.mimeType.length).toBeLessThanOrEqual(120);
+    expect(summary.contentSummary[2]).toMatchObject({ type: "image", mimeType: undefined });
+    expect(summary.contentSummary[3]).toMatchObject({
+      type: "resource",
+      bytes: expectedResourceBytes,
+      lines: 3,
+      textOmitted: true,
+    });
+    const extraKey = summary.extraFields?.[0]?.key;
+    assert.ok(typeof extraKey === "string");
+    expect(extraKey).toBe(`${"k".repeat(118)}…`);
+
+    // One byteLength scan for textBody and one for resourceBody (not two each).
+    expect(byteLengthArgs.filter((arg) => arg === textBody)).toHaveLength(1);
+    expect(byteLengthArgs.filter((arg) => arg === resourceBody)).toHaveLength(1);
+  });
+
+  it("pages selected multi-byte rendered text accurately without per-character byteLength calls", async () => {
+    const outputDirectory = await mkdtemp(join(tmpdir(), "mcp-reader-utf8-"));
+    try {
+      const text = "aé中😀\n".repeat(40);
+      const saved = await retainMcpResult(
+        { content: [{ type: "text", text }] },
+        { outputDirectory, detailsMaxBytes: 1 },
+      );
+      assert.ok(typeof saved.resultRef === "string");
+      const byteLengthSpy = vi.spyOn(Buffer, "byteLength");
+      try {
+        let offset = 0;
+        let reconstructed = "";
+        for (let i = 0; i < 40; i++) {
+          const page = await readMcpResult(
+            { ref: saved.resultRef, path: "/content/0/text", offset, limit: 25 },
+            { outputDirectory, maxBytes: 160, maxLines: 4 },
+          );
+          expect(page.details.error).toBeUndefined();
+          assert.ok(page.details.error === undefined);
+          reconstructed += page.content[0]?.text ?? "";
+          if (page.details.nextOffset === null) {
+            break;
+          }
+          offset = page.details.nextOffset;
+        }
+        expect(reconstructed).toBe(text);
+        // Only notice sizing calls byteLength, never per-character inside renderedPageEnd.
+        expect(byteLengthSpy.mock.calls.length).toBeLessThan(40);
+      } finally {
+        byteLengthSpy.mockRestore();
+      }
     } finally {
       await rm(outputDirectory, { recursive: true, force: true });
     }

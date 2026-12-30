@@ -9,6 +9,7 @@ import {
   createMcpTraceEvent,
   isMcpTraceEnabled,
   McpTraceWriter,
+  redactTraceText,
   type McpTraceWriterOptions,
   type McpTraceObserver,
   wrapTransportWithMcpTrace,
@@ -161,5 +162,73 @@ describe("MCP protocol tracing", () => {
     });
     expect(received).toEqual(["observer survived"]);
     expect(result.content).toEqual([{ type: "text", text: "observer survived" }]);
+  });
+
+  it("aborts queued writes after an append failure while flushing writes queued before a budget stop", async () => {
+    const filePath = await tracePath();
+    const failure = new Error("ENOSPC");
+    const append = vi
+      .fn<NonNullable<McpTraceWriterOptions["appendFile"]>>()
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue();
+    const writer = new McpTraceWriter({ filePath, appendFile: append });
+    const makeEvent = (id: number) =>
+      createMcpTraceEvent({
+        direction: "outbound",
+        server: "demo",
+        transport: "stdio",
+        message: { jsonrpc: "2.0", id, method: "tools/list", params: {} },
+        status: "sent",
+      });
+
+    writer.write(makeEvent(1));
+    writer.write(makeEvent(2));
+    writer.write(makeEvent(3));
+    await writer.flush();
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(writer.isDisabled).toBe(true);
+    await expect(writer.flush(true)).rejects.toBe(failure);
+
+    const budgetPath = await tracePath();
+    const first = makeEvent(10);
+    const firstBytes = Buffer.byteLength(`${JSON.stringify(first)}\n`, "utf8");
+    const budgetWriter = new McpTraceWriter({ filePath: budgetPath, maxBytes: firstBytes + 5 });
+    budgetWriter.write(first);
+    budgetWriter.write(makeEvent(11));
+    await budgetWriter.flush(true);
+    expect(budgetWriter.isDisabled).toBe(true);
+    expect(await readFile(budgetPath, "utf8")).toBe(`${JSON.stringify(first)}\n`);
+  });
+
+  it("redacts snake_case and camelCase sensitive words, guards non-positive maxLength, and preserves surrogate pairs", () => {
+    expect(redactTraceText("anything", 0)).toBe("");
+    expect(redactTraceText("secret", 0)).toBe("");
+    expect(redactTraceText("anything", -4)).toBe("");
+
+    for (const sensitive of [
+      "access_token",
+      "client_secret",
+      "x_api_key",
+      "apiKey",
+      "oauthToken",
+      "IDToken",
+      "AWSSecretAccessKey",
+      "clientIDToken",
+      "userPassword",
+      "session_cookie",
+      "authorizationHeader",
+    ]) {
+      expect(redactTraceText(sensitive)).toBe("[REDACTED]");
+    }
+
+    expect(redactTraceText("tokenizer")).toBe("tokenizer");
+    expect(redactTraceText("secretariat")).toBe("secretariat");
+    expect(redactTraceText("IDTokenizer")).toBe("IDTokenizer");
+    expect(redactTraceText("opaque-sensitive-id")).toBe("opaque-sensitive-id");
+
+    const truncated = redactTraceText("ab😀cd", 4);
+    expect(truncated).toBe("ab…");
+    expect(truncated.includes("\ud83d")).toBe(false);
+    expect(redactTraceText("😀bc", 2)).toBe("…");
   });
 });

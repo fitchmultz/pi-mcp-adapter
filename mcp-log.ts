@@ -83,8 +83,21 @@ function waitForDrain(stream: Writable): Promise<void> {
 }
 
 function flushStream(stream: Writable): Promise<void> {
-  if (stream.closed || stream.destroyed || stream.writableEnded) {
+  if (stream.closed || stream.destroyed || stream.writableFinished) {
     return Promise.resolve();
+  }
+  if (stream.writableEnded) {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        stream.off("finish", done);
+        stream.off("close", done);
+        stream.off("error", done);
+        resolve();
+      };
+      stream.once("finish", done);
+      stream.once("close", done);
+      stream.once("error", done);
+    });
   }
   return new Promise<void>((resolve) => {
     const done = () => {
@@ -139,6 +152,7 @@ export class McpServerLog {
   private readonly highWaterMark: number;
   private readonly maxLineBytes: number;
   private stream: Writable | undefined;
+  private pendingClose: Promise<void> | undefined;
   private size: number | undefined;
   private droppedLines = 0;
 
@@ -179,6 +193,9 @@ export class McpServerLog {
   async flush(): Promise<void> {
     const stream = this.stream;
     if (!stream || stream.destroyed) {
+      if (this.pendingClose !== undefined) {
+        await this.pendingClose;
+      }
       if (this.droppedLines > 0) {
         const next = this.ensureStream();
         next.write(this.takeDroppedPrefix(new Date()));
@@ -195,17 +212,23 @@ export class McpServerLog {
     if (this.stream === stream) {
       await flushStream(stream);
     }
+    if (this.pendingClose !== undefined) {
+      await this.pendingClose;
+    }
   }
 
   async close(): Promise<void> {
     const stream = this.stream;
     if (!stream || stream.destroyed) {
       this.stream = undefined;
+      if (this.pendingClose !== undefined) {
+        await this.pendingClose;
+      }
       if (this.droppedLines > 0) {
         const next = this.ensureStream();
         next.write(this.takeDroppedPrefix(new Date()));
         this.stream = undefined;
-        await closeStream(next);
+        await this.finishClose(next);
       }
       return;
     }
@@ -217,8 +240,33 @@ export class McpServerLog {
     }
     if (this.stream === stream) {
       this.stream = undefined;
+      await this.finishClose(stream);
+      return;
+    }
+    if (this.pendingClose !== undefined) {
+      await this.pendingClose;
     }
     await closeStream(stream);
+  }
+
+  private async finishClose(stream: Writable): Promise<void> {
+    const previous = this.pendingClose;
+    const current = closeStream(stream);
+    const closing =
+      previous === undefined
+        ? current
+        : (async () => {
+            await previous;
+            await current;
+          })();
+    this.pendingClose = closing;
+    try {
+      await closing;
+    } finally {
+      if (this.pendingClose === closing) {
+        this.pendingClose = undefined;
+      }
+    }
   }
 
   private ensureStream(): Writable {

@@ -161,11 +161,27 @@ export function textStats(text: string): { bytes: number; lines: number } {
 
 /** Slice before encoding: no UTF-8 code point needs fewer bytes than UTF-16 units. */
 export function utf8Head(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) {
+    return "";
+  }
   let end = Math.min(text.length, maxBytes);
   if (end < text.length && (text.codePointAt(end - 1) ?? 0) > 0xffff) {
     end++;
   }
   return new StringDecoder("utf8").write(Buffer.from(text.slice(0, end)).subarray(0, maxBytes));
+}
+
+export function utf8CodePointBytes(codePoint: number): number {
+  if (codePoint <= 0x7f) {
+    return 1;
+  }
+  if (codePoint <= 0x7ff) {
+    return 2;
+  }
+  if (codePoint <= 0xffff) {
+    return 3;
+  }
+  return 4;
 }
 
 export function byteLength(text: string): number {

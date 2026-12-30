@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionSecretCache } from "../connection-secrets.ts";
 import { extractOAuthConfig } from "../mcp-auth-flow.ts";
 import {
+  getMissingEnvVars,
   interpolateEnvRecord,
   interpolateEnvVars,
   resolveBearerToken,
@@ -13,11 +14,13 @@ import {
   resolveCommandSecretsRecord,
   resolveConfigPath,
   resolveServerUrl,
+  terminateChildProcess as terminateOwnedChildProcess,
 } from "../utils.ts";
 
 describe("OpenCode environment interpolation", () => {
   const original = {
     MCP_TEST_VALUE: process.env.MCP_TEST_VALUE,
+    MCP_TEST_SECRET: process.env.MCP_TEST_SECRET,
     MCP_TEST_URL: process.env.MCP_TEST_URL,
     MCP_TEST_BEARER_TOKEN_ENV: process.env.MCP_TEST_BEARER_TOKEN_ENV,
   };
@@ -90,6 +93,51 @@ describe("OpenCode environment interpolation", () => {
     expect(() => resolveServerUrl({ url: "https://{env:MCP_TEST_URL}/mcp" })).toThrow(
       "Missing environment variable in MCP server URL: MCP_TEST_URL",
     );
+  });
+
+  it("interpolates env variables in a single pass so substituted values are never re-expanded", () => {
+    process.env.MCP_TEST_SECRET = "leaked-secret";
+    process.env.MCP_TEST_VALUE = "$env:MCP_TEST_SECRET|{env:MCP_TEST_SECRET}|${MCP_TEST_SECRET}";
+
+    expect(interpolateEnvVars("${MCP_TEST_VALUE}")).toBe(
+      "$env:MCP_TEST_SECRET|{env:MCP_TEST_SECRET}|${MCP_TEST_SECRET}",
+    );
+    expect(interpolateEnvVars("$env:MCP_TEST_VALUE")).toBe(
+      "$env:MCP_TEST_SECRET|{env:MCP_TEST_SECRET}|${MCP_TEST_SECRET}",
+    );
+    expect(interpolateEnvVars("{env:MCP_TEST_VALUE}")).toBe(
+      "$env:MCP_TEST_SECRET|{env:MCP_TEST_SECRET}|${MCP_TEST_SECRET}",
+    );
+    expect(
+      interpolateEnvVars("${MCP_TEST_SECRET}:$env:MCP_TEST_SECRET:{env:MCP_TEST_SECRET}"),
+    ).toBe("leaked-secret:leaked-secret:leaked-secret");
+    delete process.env.MCP_TEST_URL;
+    expect(getMissingEnvVars("${MCP_TEST_URL}-$env:MCP_TEST_URL-{env:MCP_TEST_URL}")).toEqual([
+      "MCP_TEST_URL",
+    ]);
+  });
+
+  it("returns early without scheduling timers or listeners when terminating an already-exited child", async () => {
+    const child = childProcess.spawn(process.execPath, ["-e", "process.exit(0)"], {
+      stdio: "ignore",
+    });
+    await new Promise<void>((resolve) => {
+      child.once("close", () => resolve());
+    });
+    expect(child.exitCode).toBe(0);
+
+    const exitListenersBefore = child.listenerCount("exit");
+    const closeListenersBefore = child.listenerCount("close");
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    try {
+      terminateOwnedChildProcess(child, false);
+      terminateOwnedChildProcess(child, true);
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+      expect(child.listenerCount("exit")).toBe(exitListenersBefore);
+      expect(child.listenerCount("close")).toBe(closeListenersBefore);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
   });
 
   it("shares command work until the last waiter leaves, without caching OAuth helper calls", async () => {

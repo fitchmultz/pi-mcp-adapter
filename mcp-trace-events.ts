@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import type { Transport, JSONRPCMessage } from "@modelcontextprotocol/client";
 import type { McpTraceSettings, ServerEntry } from "./config-types.ts";
+import { sliceWholeCodePoints } from "./mcp-output-values.ts";
 import { hasServerUrl } from "./utils.ts";
 
 export const MCP_TRACE_SCHEMA_VERSION = 1;
@@ -35,16 +36,25 @@ export interface McpTraceEventRequest {
   durationMs?: number;
 }
 
+const SENSITIVE_TRACE_WORD =
+  /(?<![a-z])(?:token|secret|password|passwd|api[ _-]?key|authorization|cookie)(?![a-z])/i;
+
 /** Redact strings before they can become durable trace metadata. */
 export function redactTraceText(value: string, maxLength = 160): string {
-  if (/\b(?:token|secret|password|passwd|api[_-]?key|authorization|cookie)\b/i.test(value)) {
+  if (maxLength <= 0) {
+    return "";
+  }
+  const normalized = value
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  if (SENSITIVE_TRACE_WORD.test(normalized)) {
     return "[REDACTED]";
   }
   let redacted = value
     .replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'<>]+/gi, "[REDACTED_URL]")
     .replace(/\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, "[REDACTED_AUTH]");
   if (redacted.length > maxLength) {
-    redacted = `${redacted.slice(0, maxLength - 1)}…`;
+    redacted = `${sliceWholeCodePoints(redacted, maxLength - 1)}…`;
   }
   return redacted;
 }

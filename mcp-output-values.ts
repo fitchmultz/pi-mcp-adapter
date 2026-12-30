@@ -12,7 +12,7 @@ export function isUnknownArray(value: unknown): value is unknown[] {
 }
 
 // JSON.stringify alone conflates -0 with 0, drops undefined fields and normalizes non-JSON objects.
-export function roundTripsThroughJson(value: unknown): boolean {
+export function roundTripsThroughJson(value: unknown, seen?: Set<object>): boolean {
   if (value === null || typeof value === "string" || typeof value === "boolean") {
     return true;
   }
@@ -21,38 +21,59 @@ export function roundTripsThroughJson(value: unknown): boolean {
   }
   if (
     !isObjectRecord(value) ||
-    "toJSON" in value ||
+    typeof value.toJSON === "function" ||
     Object.getOwnPropertySymbols(value).length > 0
   ) {
     return false;
   }
-  return isJsonContainer(value);
+  return isJsonContainer(value, seen);
 }
 
-function isJsonContainer(value: Record<string, unknown>): boolean {
-  if (isUnknownArray(value)) {
-    if (
-      Object.getPrototypeOf(value) !== Array.prototype ||
-      Object.keys(value).length !== value.length
-    ) {
+function isJsonContainer(value: Record<string, unknown>, seen?: Set<object>): boolean {
+  if (seen?.has(value) === true) {
+    return false;
+  }
+  const active = seen ?? new Set<object>();
+  active.add(value);
+  try {
+    if (isUnknownArray(value)) {
+      if (
+        Object.getPrototypeOf(value) !== Array.prototype ||
+        Object.keys(value).length !== value.length
+      ) {
+        return false;
+      }
+      for (const element of value) {
+        if (!roundTripsThroughJson(element, active)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (Object.getPrototypeOf(value) !== Object.prototype) {
       return false;
     }
-    for (const element of value) {
-      if (!roundTripsThroughJson(element)) {
+    for (const key in value) {
+      if (Object.hasOwn(value, key) && !roundTripsThroughJson(value[key], active)) {
         return false;
       }
     }
     return true;
+  } finally {
+    active.delete(value);
   }
-  if (Object.getPrototypeOf(value) !== Object.prototype) {
-    return false;
+}
+
+/** Slice a prefix of at most `maxLength` UTF-16 code units without splitting a surrogate pair. */
+export function sliceWholeCodePoints(text: string, maxLength: number): string {
+  if (maxLength <= 0) {
+    return "";
   }
-  for (const key in value) {
-    if (Object.hasOwn(value, key) && !roundTripsThroughJson(value[key])) {
-      return false;
-    }
+  let end = Math.min(text.length, maxLength);
+  if (end < text.length && (text.codePointAt(end - 1) ?? 0) > 0xffff) {
+    end -= 1;
   }
-  return true;
+  return text.slice(0, end);
 }
 
 /** Split a string into bounded pieces without separating a complete Unicode code point. */

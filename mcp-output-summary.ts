@@ -1,7 +1,7 @@
 // mcp-output-summary.ts - Compact summaries that replace oversized raw MCP results.
 import { byteLength, textStats } from "./mcp-output-preview.ts";
 import type { McpPayloadFile, McpResultSummary } from "./mcp-output-contracts.ts";
-import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
+import { asObjectRecord, isUnknownArray, sliceWholeCodePoints } from "./mcp-output-values.ts";
 
 const CONTENT_SUMMARY_LIMIT = 20;
 const KEY_PREVIEW_LIMIT = 20;
@@ -85,10 +85,11 @@ function summarizeContent(content: unknown[]): Array<Record<string, unknown>> {
       }
       if (record.type === "text") {
         const text = typeof record.text === "string" ? record.text : "";
+        const stats = textStats(text);
         return {
           type: "text",
-          bytes: byteLength(text),
-          lines: textStats(text).lines,
+          bytes: stats.bytes,
+          lines: stats.lines,
           textOmitted: true,
         };
       }
@@ -96,7 +97,7 @@ function summarizeContent(content: unknown[]): Array<Record<string, unknown>> {
         const data = typeof record.data === "string" ? record.data : "";
         return {
           type: "image",
-          mimeType: typeof record.mimeType === "string" ? record.mimeType : undefined,
+          mimeType: typeof record.mimeType === "string" ? truncateKey(record.mimeType) : undefined,
           dataBytes: byteLength(data),
           dataOmitted: true,
         };
@@ -143,10 +144,11 @@ function summarizeResource(value: unknown): Record<string, unknown> {
   const resource = asObjectRecord(value);
   const summary = { type: "resource", ...summarizePayloadFields(resource ?? {}) };
   if (typeof resource?.text === "string") {
+    const stats = textStats(resource.text);
     return {
       ...summary,
-      bytes: byteLength(resource.text),
-      lines: textStats(resource.text).lines,
+      bytes: stats.bytes,
+      lines: stats.lines,
       textOmitted: true,
     };
   }
@@ -229,5 +231,5 @@ function estimateValueBytes(value: unknown, depth = 0): number | undefined {
 }
 
 function truncateKey(key: string): string {
-  return key.length <= KEY_MAX_CHARS ? key : `${key.slice(0, KEY_MAX_CHARS - 1)}…`;
+  return key.length <= KEY_MAX_CHARS ? key : `${sliceWholeCodePoints(key, KEY_MAX_CHARS - 1)}…`;
 }

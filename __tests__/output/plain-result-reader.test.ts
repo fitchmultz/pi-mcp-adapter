@@ -347,4 +347,152 @@ describe("incremental plain-result paging", () => {
       error: "result_read_failed",
     });
   });
+
+  it("does not poison the cache when an append interleaves with a cold scan or a digest mismatch", async () => {
+    const outputDirectory = await root();
+    const history = createUiMessageHistory(outputDirectory);
+    expect(history.append("prompts", "a".repeat(200_000))).toBeUndefined();
+    const ref = history.messages.historyRef;
+    assert.ok(ref !== undefined);
+
+    const prototype = await readPrototype(ref);
+    const originalRead: (
+      this: FileHandle,
+      buffer: Buffer,
+      offset: number,
+      length: number,
+      position: number,
+    ) => Promise<FileReadResult<Buffer>> = prototype.read;
+
+    // 1. Append during a cold scan: must not cache an interleaved SHA-256 digest.
+    const coldPrefix = await readFile(ref, "utf8");
+    vi.spyOn(prototype, "read").mockImplementationOnce(async function (
+      this: FileHandle,
+      ...args: unknown[]
+    ) {
+      const [buffer, offset, length, position] = args;
+      if (
+        !Buffer.isBuffer(buffer) ||
+        typeof offset !== "number" ||
+        typeof length !== "number" ||
+        typeof position !== "number"
+      ) {
+        throw new Error("Expected positional FileHandle.read arguments");
+      }
+      const result = await originalRead.call(this, buffer, offset, length, position);
+      expect(history.append("notifications", "during-cold-scan")).toBeUndefined();
+      return result;
+    });
+    const coldPage = await readMcpResult({ ref, limit: 40 }, { outputDirectory });
+    expect(coldPage.details).toMatchObject({ totalCharacters: coldPrefix.length, nextOffset: 40 });
+
+    // Next read performs a single clean cold scan (~1x bytes), not a failed digest + rescan (~2x bytes).
+    const afterColdText = await readFile(ref, "utf8");
+    const afterColdBytes = Buffer.byteLength(afterColdText);
+    const cleanScanBytes = await measureReads(ref);
+    const cleanPage = await readMcpResult({ ref, limit: 40 }, { outputDirectory });
+    expect(cleanPage.details).toMatchObject({
+      totalCharacters: afterColdText.length,
+      nextOffset: 40,
+    });
+    const cleanReadTotal = await cleanScanBytes();
+    expect(cleanReadTotal).toBeGreaterThanOrEqual(afterColdBytes);
+    expect(cleanReadTotal).toBeLessThan(afterColdBytes * 1.5);
+
+    // 2. Append during a verified warm read keeps incremental caching valid.
+    vi.spyOn(prototype, "read").mockImplementationOnce(async function (
+      this: FileHandle,
+      ...args: unknown[]
+    ) {
+      const [buffer, offset, length, position] = args;
+      if (
+        !Buffer.isBuffer(buffer) ||
+        typeof offset !== "number" ||
+        typeof length !== "number" ||
+        typeof position !== "number"
+      ) {
+        throw new Error("Expected positional FileHandle.read arguments");
+      }
+      const result = await originalRead.call(this, buffer, offset, length, position);
+      expect(history.append("notifications", "during-warm-read")).toBeUndefined();
+      return result;
+    });
+    const warmPage = await readMcpResult({ ref, limit: 40 }, { outputDirectory });
+    expect(warmPage.details).toMatchObject({
+      totalCharacters: afterColdText.length,
+      nextOffset: 40,
+    });
+
+    const afterWarmText = await readFile(ref, "utf8");
+    const afterWarmBytes = Buffer.byteLength(afterWarmText);
+    const warmTailOffset = afterWarmText.lastIndexOf("during-warm-read");
+    const warmHitBytes = await measureReads(ref);
+    const warmTail = await readMcpResult({ ref, offset: warmTailOffset }, { outputDirectory });
+    expect(warmTail.content[0]?.text).toBe(afterWarmText.slice(warmTailOffset));
+    expect(warmTail.details).toMatchObject({
+      totalCharacters: afterWarmText.length,
+      nextOffset: null,
+    });
+    const warmHitTotal = await warmHitBytes();
+    expect(warmHitTotal).toBeGreaterThanOrEqual(afterWarmBytes);
+    expect(warmHitTotal).toBeLessThan(afterWarmBytes + 128 * 1024);
+
+    // 3. Append during a digestOf check that mismatches must not cache a partial digest after invalidate().
+    vi.spyOn(prototype, "read").mockImplementationOnce(async function (
+      this: FileHandle,
+      ...args: unknown[]
+    ) {
+      const [buffer, offset, length, position] = args;
+      if (
+        !Buffer.isBuffer(buffer) ||
+        typeof offset !== "number" ||
+        typeof length !== "number" ||
+        typeof position !== "number"
+      ) {
+        throw new Error("Expected positional FileHandle.read arguments");
+      }
+      const result = await originalRead.call(this, buffer, offset, length, position);
+      // Flip one byte seen by digestOf to force invalidate() while an append is certified.
+      buffer[offset] = (buffer[offset] ?? 0) ^ 0xff;
+      expect(history.append("notifications", "during-mismatch-digest")).toBeUndefined();
+      return result;
+    });
+    const mismatchPage = await readMcpResult({ ref, limit: 40 }, { outputDirectory });
+    expect(mismatchPage.details).toMatchObject({
+      totalCharacters: afterWarmText.length,
+      nextOffset: 40,
+    });
+
+    // Because invalidate() marked progress uncacheable, the next read does one 1x scan instead of 2x.
+    const afterMismatchText = await readFile(ref, "utf8");
+    const afterMismatchBytes = Buffer.byteLength(afterMismatchText);
+    const postMismatchBytes = await measureReads(ref);
+    const recoveredPage = await readMcpResult({ ref, limit: 40 }, { outputDirectory });
+    expect(recoveredPage.details).toMatchObject({
+      totalCharacters: afterMismatchText.length,
+      nextOffset: 40,
+    });
+    const postMismatchTotal = await postMismatchBytes();
+    expect(postMismatchTotal).toBeGreaterThanOrEqual(afterMismatchBytes);
+    expect(postMismatchTotal).toBeLessThan(afterMismatchBytes * 1.5);
+  });
+
+  it("skips Buffer.byteLength chunk and per-character scans during warm plain reads", async () => {
+    const outputDirectory = await root();
+    const text = "aé中😀\n".repeat(4_000);
+    const ref = await save(text, outputDirectory);
+    // Warm the sparse index.
+    const cold = await readMcpResult({ ref, limit: 200 }, { outputDirectory });
+    expect(cold.details).toMatchObject({ totalCharacters: text.length, nextOffset: 200 });
+
+    const byteLengthSpy = vi.spyOn(Buffer, "byteLength");
+    const warm = await readMcpResult(
+      { ref, offset: 500, limit: 120 },
+      { outputDirectory, maxBytes: 400, maxLines: 10 },
+    );
+    expect(warm.details.error).toBeUndefined();
+    expect(warm.content[0]?.text.length).toBeGreaterThan(0);
+    expect(warm.content[0]?.text).toBe(text.slice(500, 500 + (warm.content[0]?.text.length ?? 0)));
+    expect(byteLengthSpy).not.toHaveBeenCalled();
+  });
 });

@@ -135,6 +135,21 @@ it("counts and spills split surrogate affixes as the same joined UTF-8 text", as
   expect(guard.originalLines).toBe(1801);
 });
 
+it("does not split a surrogate pair when bounding a retention error message", async () => {
+  const outputDirectory = await root();
+  const throwing = {
+    toJSON() {
+      throw new RangeError(`${"e".repeat(199)}😀tail`);
+    },
+  };
+  const result = await guardMcpOutput([{ type: "text", text: "ok" }], {
+    outputDirectory,
+    rawMcpResult: { content: [{ type: "text", text: "ok" }], invalid: throwing },
+  });
+  expect(result.resultWriteError).toBe("e".repeat(199));
+  expect(result.resultWriteError?.includes("\ud83d")).toBe(false);
+});
+
 function displayText(
   block: Awaited<ReturnType<typeof guardMcpOutput>>["content"][number] | undefined,
 ): string {

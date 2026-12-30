@@ -11,7 +11,7 @@ import {
 import { createHash, type Hash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { open, type FileHandle } from "node:fs/promises";
-import { byteLength } from "./mcp-output-preview.ts";
+import { byteLength, utf8CodePointBytes } from "./mcp-output-preview.ts";
 
 type Point = { bytes: number; characters: number };
 /** Validated UTF-16 offset/limit and the guard's byte/line caps for one plain-output page. */
@@ -142,9 +142,10 @@ class SparseIndex {
   }
 }
 
-/** Native appends certified while one snapshot is open. Replacement characters prevent caching. */
+/** Native appends certified while one snapshot is open. Unhashed prefixes or replacement characters prevent caching. */
 class AppendProgress extends SparseIndex {
   cacheable = true;
+  prefixPending = false;
 }
 
 function remember(ref: string, index: SparseIndex): void {
@@ -199,7 +200,7 @@ function certifyAppend(pending: PendingAppend, after: BigIntStats, text: string)
       continue;
     }
     progress.extend(after, text);
-    if (text.includes("\ufffd")) {
+    if (progress.prefixPending || text.includes("\ufffd")) {
       progress.cacheable = false;
     }
   }
@@ -242,30 +243,36 @@ class PlainPage {
     if (this.finished || start >= chunk.length) {
       return;
     }
-    const codePoint = chunk.codePointAt(start - 1);
-    if (start > 0 && codePoint !== undefined && codePoint > 0xffff) {
+    const priorCodePoint = chunk.codePointAt(start - 1);
+    if (start > 0 && priorCodePoint !== undefined && priorCodePoint > 0xffff) {
       throw new Error("offset must not split a Unicode surrogate pair");
     }
-    for (const char of chunk.slice(start)) {
-      if (!this.append(char)) {
+    let end = start;
+    while (end < chunk.length) {
+      const codePoint = chunk.codePointAt(end) ?? 0;
+      const width = codePoint > 0xffff ? 2 : 1;
+      if (!this.append(codePoint, width, end - start)) {
         break;
       }
+      end += width;
+    }
+    if (end > start) {
+      this.text += chunk.slice(start, end);
     }
   }
 
-  private append(char: string): boolean {
-    const nextBytes = this.bytes + byteLength(char);
-    const nextLines = this.lines + (char === "\n" ? 1 : 0);
+  private append(codePoint: number, width: number, pendingLength: number): boolean {
+    const nextBytes = this.bytes + utf8CodePointBytes(codePoint);
+    const nextLines = this.lines + (codePoint === 0x0a ? 1 : 0);
     if (
-      this.text !== "" &&
+      this.text.length + pendingLength > 0 &&
       (nextBytes > this.window.maxBytes ||
         nextLines > this.window.maxLines ||
-        this.text.length + char.length > this.window.limit)
+        this.text.length + pendingLength + width > this.window.limit)
     ) {
       this.finished = true;
       return false;
     }
-    this.text += char;
     this.bytes = nextBytes;
     this.lines = nextLines;
     return true;
@@ -364,6 +371,7 @@ class SnapshotRead {
       this.index.stride,
       this.index.hasher.copy(),
     );
+    this.progress.prefixPending = !matched;
     this.active = readers.get(ref) ?? new Set<AppendProgress>();
     this.active.add(this.progress);
     readers.set(ref, this.active);
@@ -376,6 +384,10 @@ class SnapshotRead {
     this.index = this.fresh;
     this.progress.hasher = createHash("sha256");
     this.progress.stride = this.fresh.stride;
+    this.progress.prefixPending = true;
+    if (this.progress.total > 0) {
+      this.progress.cacheable = false;
+    }
   }
 
   /** Reads one page of the opened prefix; a cold scan also indexes and hashes that prefix. */
@@ -429,10 +441,19 @@ class SnapshotRead {
       const raw = buffer.subarray(0, bytesRead);
       const final = readPosition === size;
       const chunk = decoder.write(raw) + (final ? decoder.end() : "");
-      const decoded = jsonString?.decode(chunk, final) ?? { text: chunk, bytes: byteLength(chunk) };
-      this.recordChunk(raw, decoded.bytes, !retained && chunk.includes("\ufffd"));
-      page.consume(decoded.text, this.total);
-      this.total += decoded.text.length;
+      let text: string;
+      if (jsonString !== undefined) {
+        const decoded = jsonString.decode(chunk, final);
+        text = decoded.text;
+        this.recordChunk(raw, decoded.bytes, !retained && chunk.includes("\ufffd"));
+      } else {
+        text = chunk;
+        if (!this.valid) {
+          this.recordChunk(raw, byteLength(chunk), !retained && chunk.includes("\ufffd"));
+        }
+      }
+      page.consume(text, this.total);
+      this.total += text.length;
       if (this.valid && page.finished) {
         break;
       }

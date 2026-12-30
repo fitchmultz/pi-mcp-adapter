@@ -3,7 +3,7 @@ import type { JsonValue } from "@earendil-works/pi-ai";
 import { Type, type Static, type TUnsafe } from "typebox";
 import { freezeMetadata, snapshotSchema } from "./metadata-freeze.ts";
 import { toolErrorOverride } from "./error-signal.ts";
-import { asObjectRecord, isUnknownArray } from "./mcp-output-values.ts";
+import { asObjectRecord, isUnknownArray, roundTripsThroughJson } from "./mcp-output-values.ts";
 import type { ProxyToolResult } from "./proxy-result.ts";
 
 /**
@@ -333,17 +333,7 @@ export function attachRawMcpResult<T extends AgentToolResult<Record<string, unkn
 }
 
 function isJsonValue(value: unknown): value is JsonValue {
-  if (value === null || typeof value === "boolean" || typeof value === "string") {
-    return true;
-  }
-  if (typeof value === "number") {
-    return Number.isFinite(value);
-  }
-  if (Array.isArray(value)) {
-    return value.every(isJsonValue);
-  }
-  const record = asObjectRecord(value);
-  return record !== undefined && Object.values(record).every(isJsonValue);
+  return roundTripsThroughJson(value);
 }
 
 /** Narrow already-JSON MCP payloads to JsonValue without pulling Zod into cold startup or stripping own __proto__ keys. */
