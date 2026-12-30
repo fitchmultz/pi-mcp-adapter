@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, closeSync, constants, mkdirSync, openSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,6 +8,27 @@ export class StorageLockBusyError extends Error {
 
   constructor(lockPath: string, cause: unknown) {
     super(`Storage lock is busy: ${lockPath}`, { cause });
+  }
+}
+
+function ensurePrivateLockFile(lockPath: string): void {
+  let stats = statSync(lockPath, { throwIfNoEntry: false });
+  if (stats === undefined) {
+    // Closing a descriptor on an existing inode can release this process's SQLite locks.
+    try {
+      closeSync(
+        openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600),
+      );
+      return;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+        throw error;
+      }
+    }
+    stats = statSync(lockPath);
+  }
+  if (process.platform === "win32" || (stats.mode & 0o777) !== 0o600) {
+    chmodSync(lockPath, 0o600);
   }
 }
 
@@ -104,7 +125,8 @@ async function waitForStorageLock(
   options: AsyncStorageLockOptions,
 ): Promise<void> {
   const mode = options.mode ?? "write";
-  const deadline = Date.now() + options.timeoutMs;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? Math.max(0, options.timeoutMs) : 0;
+  const deadline = performance.now() + timeoutMs;
   const maxPollMs = options.maxPollMs ?? DEFAULT_ASYNC_LOCK_MAX_POLL_MS;
   let pollMs = options.initialPollMs ?? DEFAULT_ASYNC_LOCK_INITIAL_POLL_MS;
   for (;;) {
@@ -113,11 +135,11 @@ async function waitForStorageLock(
       acquireStorageLock(database, lockPath, mode);
       return;
     } catch (error) {
-      if (!(error instanceof StorageLockBusyError) || Date.now() >= deadline) {
+      if (!(error instanceof StorageLockBusyError) || performance.now() >= deadline) {
         throw error;
       }
     }
-    const remainingMs = deadline - Date.now();
+    const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) {
       throw new StorageLockBusyError(lockPath, new Error("Storage lock wait timeout elapsed"));
     }
@@ -140,13 +162,13 @@ export async function withAsyncStorageLock<T>(
 ): Promise<T> {
   options.signal?.throwIfAborted();
   mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
+  ensurePrivateLockFile(lockPath);
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
   // Omit DatabaseSync timeout so contention yields via async polling instead of blocking the thread.
   const database = new DatabaseSync(lockPath);
   let acquired = false;
   let primary: { error: unknown } | undefined;
   try {
-    chmodSync(lockPath, 0o600);
     await waitForStorageLock(database, lockPath, options);
     acquired = true;
     return await operation();
@@ -163,7 +185,7 @@ export async function withAsyncStorageLock<T>(
  * Acquisition contention throws StorageLockBusyError after any configured busy timeout;
  * operation errors pass through.
  * All participants must use the same persistent
- * lock path; never unlink, replace, or open/close that database outside SQLite.
+ * lock path; never unlink, replace, or open/close an existing lock file outside SQLite.
  */
 export function withStorageLock<T>(
   lockPath: string,
@@ -173,13 +195,13 @@ export function withStorageLock<T>(
   const mode = typeof modeOrOptions === "string" ? modeOrOptions : (modeOrOptions.mode ?? "write");
   const timeoutMs = typeof modeOrOptions === "string" ? 0 : (modeOrOptions.timeoutMs ?? 0);
   mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
+  ensurePrivateLockFile(lockPath);
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
   const database =
     timeoutMs > 0 ? new DatabaseSync(lockPath, { timeout: timeoutMs }) : new DatabaseSync(lockPath);
   let acquired = false;
   let primary: { error: unknown } | undefined;
   try {
-    chmodSync(lockPath, 0o600);
     acquireStorageLock(database, lockPath, mode);
     acquired = true;
     return operation();

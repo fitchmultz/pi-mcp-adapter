@@ -14,7 +14,7 @@ import {
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, stat, unlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { hasCwdSafeSshArgs, isSshBinary } from "./stdio-cwd.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -39,6 +39,7 @@ import {
 } from "./types.ts";
 import { buildToolMetadata } from "./tool-metadata.ts";
 import { hasDirectToolExposure, parseDirectToolSelectors } from "./tool-names.ts";
+import { CACHE_VERSION } from "./metadata-cache-constants.ts";
 import {
   CACHE_MAX_AGE_MS,
   isCacheEntry,
@@ -62,8 +63,6 @@ import {
   resolveServerUrl,
 } from "./utils.ts";
 
-// Version 2 stores raw descriptors; version 1 readers cannot enforce raw UI visibility.
-const CACHE_VERSION = 2;
 type RawCacheEnvelope = { version: number; servers: Record<string, unknown> };
 type CacheSnapshot = { path: string; revision: string } & (
   | { complete: true; rawEnvelope: RawCacheEnvelope | null }
@@ -89,6 +88,18 @@ function isFrozenCacheEntry(entry: unknown): entry is ServerCacheEntry {
 
 function isValidatedCacheEntry(entry: unknown): entry is ServerCacheEntry {
   return isFrozenCacheEntry(entry) || isCacheEntry(entry);
+}
+
+/** Only for cache-owned JSON.parse results, never for caller-owned entries. */
+function isValidatedParsedCacheEntry(entry: unknown): entry is ServerCacheEntry {
+  if (isFrozenCacheEntry(entry)) {
+    return true;
+  }
+  if (isParsedCacheEntry(entry) && freezeMetadata(entry)) {
+    validatedFrozenEntries.add(entry);
+    return true;
+  }
+  return false;
 }
 
 function serverHashCandidates(definition: ServerEntry): readonly string[] | undefined {
@@ -157,8 +168,7 @@ function projectFrozenEnvelope(
       omitted = true;
       continue;
     }
-    if (isFrozenCacheEntry(entry) || (isParsedCacheEntry(entry) && freezeMetadata(entry))) {
-      validatedFrozenEntries.add(entry);
+    if (isValidatedParsedCacheEntry(entry)) {
       servers.push([name, entry]);
     } else {
       omitted = true;
@@ -299,7 +309,7 @@ function prepareCacheWritePlan(options: {
       const current = existingServers[name];
       return (
         entry.toolsFetchedAt === undefined ||
-        !isValidatedCacheEntry(current) ||
+        !isValidatedParsedCacheEntry(current) ||
         (current.toolsFetchedAt ?? current.cachedAt) <= entry.toolsFetchedAt
       );
     }),
@@ -521,7 +531,7 @@ function mergeCacheServers(options: {
       continue;
     }
     const cachedAt = asObjectRecord(entry)?.cachedAt;
-    if (typeof cachedAt === "number" && cachedAt > now && isValidatedCacheEntry(entry)) {
+    if (typeof cachedAt === "number" && cachedAt > now && isValidatedParsedCacheEntry(entry)) {
       delete servers[name];
       pruned = true;
     }
@@ -535,7 +545,7 @@ function matchesFreshEntry(existing: unknown, incoming: ServerCacheEntry, now: n
     !record ||
     record.configHash !== incoming.configHash ||
     record.instructions !== incoming.instructions ||
-    !isValidatedCacheEntry(existing) ||
+    !isValidatedParsedCacheEntry(existing) ||
     existing.cachedAt > now
   ) {
     return false;
@@ -584,7 +594,7 @@ async function writeCacheSnapshotAsync(cachePath: string, plan: CacheWritePlan):
     try {
       await handle.chmod(0o600);
       await handle.writeFile(plan.serialized, "utf-8");
-      renameSync(tmpPath, cachePath);
+      await rename(tmpPath, cachePath);
     } catch (error) {
       try {
         await unlink(tmpPath);
@@ -759,14 +769,11 @@ function matchesServerHash(configHash: string, definition: ServerEntry): boolean
   }
 }
 
-function matchesServerCache(
-  entry: unknown,
+function matchesServerHashWithAge(
+  entry: ServerCacheEntry,
   definition: ServerEntry,
-  { maxAgeMs }: { maxAgeMs: number },
+  maxAgeMs: number,
 ): boolean {
-  if (!isValidatedCacheEntry(entry)) {
-    return false;
-  }
   const age = Date.now() - entry.cachedAt;
   return (
     age >= 0 &&
@@ -780,7 +787,7 @@ export function isServerCacheValid(
   definition: ServerEntry,
   maxAgeMs: number = CACHE_MAX_AGE_MS,
 ): boolean {
-  return matchesServerCache(entry, definition, { maxAgeMs });
+  return isValidatedCacheEntry(entry) && matchesServerHashWithAge(entry, definition, maxAgeMs);
 }
 
 interface UsableCacheMemoEntry {
@@ -825,6 +832,7 @@ function usableDefinitionFields(d: ServerEntry, defaultCwd: string): readonly un
 
 function isMemoizableDefinition(definition: ServerEntry): boolean {
   return (
+    !(typeof definition.command === "string" && isSshBinary(definition.command)) &&
     definition.bearerTokenEnv === undefined &&
     ![
       definition.url,
@@ -860,7 +868,7 @@ export function isServerCacheUsable(entry: unknown, definition: ServerEntry): bo
     return false;
   }
   if (!canMemoizeUsable(entry, definition)) {
-    return matchesServerCache(entry, definition, { maxAgeMs: 0 });
+    return matchesServerHashWithAge(entry, definition, 0);
   }
   const fields = usableDefinitionFields(definition, getServerDefaultCwd(definition));
   const byDef = usableCacheMemo.get(entry);
@@ -868,7 +876,7 @@ export function isServerCacheUsable(entry: unknown, definition: ServerEntry): bo
   if (cached && fieldsEqual(cached.fields, fields)) {
     return cached.usable;
   }
-  const usable = matchesServerCache(entry, definition, { maxAgeMs: 0 });
+  const usable = matchesServerHashWithAge(entry, definition, 0);
   const nextMap = byDef ?? new WeakMap<ServerEntry, UsableCacheMemoEntry>();
   nextMap.set(definition, { fields, usable });
   if (!byDef) {

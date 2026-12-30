@@ -63,7 +63,7 @@ function bindRuntime(state: McpExtensionState, ownsOAuthRuntime: boolean): void 
     }
     updateServerMetadata(state, serverName);
     updateMetadataCache(state, serverName, {
-      preserveEmptyResources: reason === "skills-refresh",
+      preserveEmptyResources: reason !== "resources-list-changed",
       coalesce: true,
     });
     notifyToolMetadataUpdated(state, serverName, reason);

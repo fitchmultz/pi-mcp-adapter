@@ -196,7 +196,12 @@ export function registerServers(
     registerLifecycle(state, name, definition);
     const cachedEntry = cache?.servers[name];
     restoreCachedMetadata(state, { name, definition, prefix, cachedEntry });
-    if (cachedEntry?.priorDiscovery !== undefined && isServerCacheValid(cachedEntry, definition)) {
+    if (
+      cachedEntry?.priorDiscovery !== undefined &&
+      (state.staleCachedServers !== undefined
+        ? state.toolMetadata.has(name) && !state.staleCachedServers.has(name)
+        : isServerCacheValid(cachedEntry, definition))
+    ) {
       state.manager.seedPriorDiscovery(name, definition, cachedEntry.priorDiscovery);
     }
   }
@@ -316,7 +321,7 @@ function acceptStartupResult(
     if (startup.initial?.aborted === true || !startup.isCurrent()) {
       return;
     }
-    reportStartupFailure(state, result, cache);
+    reportStartupFailure(state, result, cache, startup);
     return;
   }
   const failedToolCount = updateServerMetadataFromConnection(state, result);
@@ -546,20 +551,21 @@ export async function bootstrapDirectTools(
       }
     };
     const env = process.env.MCP_DIRECT_TOOLS;
-    const missing = new Set(
-      env === "__none__"
-        ? []
-        : getMissingConfiguredDirectToolServers(
-            state.config,
-            startup.cache ?? null,
-            parseEnvDirectToolOverride(env),
-          ),
-    );
+    const missing =
+      attempt === "initial" && env !== "__none__"
+        ? new Set(
+            getMissingConfiguredDirectToolServers(
+              state.config,
+              startup.cache ?? null,
+              parseEnvDirectToolOverride(env),
+            ),
+          )
+        : undefined;
     const tasks: DirectToolTask[] = missingCacheServers.map((name) => ({
       name,
       definition: state.config.mcpServers[name],
       closeGeneration: state.manager.getCloseGeneration(name),
-      policy: attempt === "retry" || missing.has(name) ? "pin" : "restore",
+      policy: attempt === "retry" || missing?.has(name) === true ? "pin" : "restore",
     }));
     const bootstrapResults = await parallelLimit(tasks, MAX_CONCURRENT_SERVER_CONNECTS, (task) =>
       bootstrapServer(state, task, startup, reportFailure),
@@ -726,8 +732,9 @@ function reportStartupFailure(
   state: McpExtensionState,
   { name, error }: StartupResult,
   cache: MetadataCacheUpdates,
+  startup: McpStartup,
 ): void {
-  cache.save(state);
+  scheduleStartupCache(state, startup, cache);
   if (error !== null && error.length > 0) {
     recordFailure(state, name, error);
   }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { hash } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SUBSCRIPTION_ID_META_KEY } from "@modelcontextprotocol/client";
@@ -10,7 +11,9 @@ import {
 import type { z } from "zod";
 import { ConnectionCatalogs } from "../../connection-catalogs.ts";
 import { logger } from "../../logger.ts";
+import * as metadataCache from "../../metadata-cache.ts";
 import {
+  computeServerHash,
   getMetadataCacheDiskRevision,
   loadMetadataCache,
   saveMetadataCache,
@@ -18,7 +21,8 @@ import {
 import { McpHostRuntime } from "../../host-runtime.ts";
 import { executeCall } from "../../proxy-call.ts";
 import { flushMetadataCache } from "../../init-metadata.ts";
-import { PRIOR_DISCOVERY_LEGACY_TTL_MS } from "../../prior-discovery.ts";
+import { registerServers } from "../../init-startup.ts";
+import { computePriorDiscoveryKey, PRIOR_DISCOVERY_LEGACY_TTL_MS } from "../../prior-discovery.ts";
 import { McpServerManager } from "../../server-manager.ts";
 import { createActivationFixture } from "../fixtures/strict-activation-boundaries.ts";
 import { MachineHttpServer, machineJson, readMachineBody } from "../fixtures/oauth-machine-wire.ts";
@@ -972,6 +976,70 @@ describe("MCP-213 cold-start performance, PriorDiscovery, and subscription resil
     flushMetadataCache(state);
     expect(loadMetadataCache()?.servers.demo?.tools[0]?.name).toBe("peer");
     expect(getMetadataCacheDiskRevision()).toBe(revision);
+  });
+
+  it("uses the restored freshness verdict before seeding prior discovery", async () => {
+    const fixture = await createActivationFixture();
+    cleanups.push(() => fixture.dispose());
+    const wire = await fixture.wire();
+    const definition = wire.definition;
+    const state = fixture.state({
+      config: { mcpServers: { fresh: definition, stale: definition } },
+    });
+    const priorDiscovery = { kind: "legacy" as const, cachedAt: Date.now() };
+    const fresh = {
+      configHash: computeServerHash(definition),
+      cachedAt: Date.now(),
+      tools: [],
+      resources: [],
+      priorDiscovery,
+    };
+    const stale = { ...fresh, cachedAt: fresh.cachedAt - 8 * 24 * 60 * 60 * 1000 };
+    const valid = vi.spyOn(metadataCache, "isServerCacheValid");
+    const seed = vi.spyOn(state.manager, "seedPriorDiscovery");
+    registerServers(state, Object.entries(state.config.mcpServers), {
+      version: 2,
+      servers: { fresh, stale },
+    });
+    expect(valid).toHaveBeenCalledTimes(2);
+    expect(seed).toHaveBeenCalledExactlyOnceWith("fresh", definition, priorDiscovery);
+    expect(state.toolMetadata.has("stale")).toBe(true);
+    expect(state.staleCachedServers?.has("stale")).toBe(true);
+  });
+
+  it("keys prior discovery in code-unit order across header and nested OAuth reordering", () => {
+    const url = "https://mcp.example.test/";
+    const first = {
+      url,
+      headers: { "x-a": "one", "x-Z": "two" },
+      oauth: { scope: "read", clientId: "client", authorizationParams: { b: "two", a: "one" } },
+    };
+    const reordered = {
+      url,
+      headers: { "x-Z": "two", "x-a": "one" },
+      oauth: { authorizationParams: { a: "one", b: "two" }, clientId: "client", scope: "read" },
+    };
+    const expected = hash(
+      "sha256",
+      JSON.stringify([
+        url,
+        null,
+        [
+          ["x-Z", "two"],
+          ["x-a", "one"],
+        ],
+        null,
+        null,
+        reordered.oauth,
+        null,
+      ]),
+      "hex",
+    );
+    expect(computePriorDiscoveryKey(first)).toBe(expected);
+    expect(computePriorDiscoveryKey(reordered)).toBe(expected);
+    expect(
+      computePriorDiscoveryKey({ ...first, oauth: { ...first.oauth, scope: "write" } }),
+    ).not.toBe(expected);
   });
 
   it("skips redundant server/discover RTT across reconnects and sessions while retaining list_changed", async () => {

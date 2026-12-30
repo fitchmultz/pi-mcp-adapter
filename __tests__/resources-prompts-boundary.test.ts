@@ -28,6 +28,7 @@ import { executeCall } from "../proxy-modes.ts";
 import { executeGateway } from "../host-gateway.ts";
 import { reconnectServer } from "../mcp-connection-commands.ts";
 import { flushMetadataCache, updateMetadataCache, updateServerMetadata } from "../init-metadata.ts";
+import { computeServerHash, loadMetadataCache, saveMetadataCache } from "../metadata-cache.ts";
 import { createInitialState } from "../init-state.ts";
 import { registerServers } from "../init-startup.ts";
 import { createMcpRuntimeOwner } from "../runtime-owner.ts";
@@ -306,6 +307,48 @@ describe("MCP-210 resources, templates, prompts, and completions at real SDK bou
       (await executeResourceRead(state, { server: "linear", uri: "linear://issue/ENG-123" }))
         .details.error,
     ).toBe("resources_disabled");
+  });
+
+  it("keeps cached resources and templates when tools/list_changed follows empty resource discovery", async () => {
+    const agentDir = mkdtempSync(join(tmpdir(), "mcp-resource-cache-"));
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
+    const definition: ServerDefinition = { url: "https://docs.invalid/mcp", auth: false };
+    const resources = [{ name: "guide", uri: "docs://guide" }];
+    const resourceTemplates = [{ name: "template", uriTemplate: "docs://{id}" }];
+    saveMetadataCache({
+      version: 2,
+      servers: {
+        docs: {
+          configHash: computeServerHash(definition),
+          cachedAt: Date.now(),
+          tools: [],
+          resources,
+          resourceTemplates,
+        },
+      },
+    });
+
+    const server = new Server({ name: "docs", version: "1" });
+    server.server.registerCapabilities({
+      tools: { listChanged: true },
+      resources: { listChanged: true },
+    });
+    let toolName = "initial";
+    server.server.setRequestHandler("tools/list", () => ({
+      tools: [{ name: toolName, inputSchema: { type: "object" } }],
+    }));
+    server.server.setRequestHandler("resources/list", () => ({ resources: [] }));
+    server.server.setRequestHandler("resources/templates/list", () => ({ resourceTemplates: [] }));
+    const { connection } = await connectWithProductionRuntime(host, "docs", server, definition);
+    expect(connection.resources).toEqual([]);
+    expect(connection.resourceTemplates).toEqual([]);
+
+    const cached = () => loadMetadataCache()?.servers.docs;
+    toolName = "updated";
+    await server.server.sendToolListChanged();
+    await expect.poll(() => cached()?.tools[0]?.name).toBe("updated");
+    expect(cached()).toMatchObject({ resources, resourceTemplates });
   });
 
   it("ignores MethodNotFound for resources/templates/list, caches templates, and reflects live changes", async () => {
