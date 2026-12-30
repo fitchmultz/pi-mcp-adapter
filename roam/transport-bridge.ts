@@ -102,43 +102,60 @@ export async function readMachineTextFile(
 }
 
 export function createMachineFetch(
-  fetcher: MachineFetcher,
+  fetcher: MachineFetcher | (() => MachineFetcher),
   environment: Environment,
   lifetime: Context,
 ): typeof globalThis.fetch {
+  const resolveFetcher = (): MachineFetcher =>
+    typeof fetcher === "function" ? fetcher() : fetcher;
   return async (input, init) => {
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    let signal: AbortSignal | undefined;
+    if (init !== undefined && init.signal !== undefined) {
+      signal = init.signal ?? undefined;
+    } else if (input instanceof Request) {
+      signal = input.signal;
+    }
     const context = signal ? withAbortSignal(signal, lifetime) : lifetime;
     context.abortSignal?.throwIfAborted();
     const env = await environment(context);
     context.abortSignal?.throwIfAborted();
-    return fetcher.fetch(env, context)(input, init);
+    const forwardedInit =
+      context.abortSignal === undefined ? init : { ...init, signal: context.abortSignal };
+    return resolveFetcher().fetch(env, context)(input, forwardedInit);
   };
 }
 
+function isAborted(ctx: Context): boolean {
+  return ctx.abortSignal?.aborted === true;
+}
+
 export function createMachineStdioTransport(
-  starter: MachineProcessStarter,
+  starter: MachineProcessStarter | (() => MachineProcessStarter),
   environment: Environment,
   sdk: Framing,
   lifetime: Context,
 ): (input: DurableStdioTransportInput) => Transport {
+  const resolveStarter = (): MachineProcessStarter =>
+    typeof starter === "function" ? starter() : starter;
   return ({ command, args, cwd, envOverrides, signal, onStderr }) => {
-    const { context, cancel } = withCancel(signal ? withAbortSignal(signal, lifetime) : lifetime);
+    const parent = signal ? withAbortSignal(signal, lifetime) : lifetime;
+    const { context, cancel } = withCancel(parent);
     const reader = new sdk.ReadBuffer();
     const stderr = new TextDecoder();
     let pipe: MachineProcess | undefined;
     let opening: Promise<void> | undefined;
     let closing: Promise<void> | undefined;
     let abort: Disposable | undefined;
+    let closed = false;
 
     function onStdout(bytes: Uint8Array): void {
-      if (context.abortSignal?.aborted === true) {
+      if (isAborted(context)) {
         return;
       }
       try {
         reader.append(Buffer.from(bytes));
         for (let message = reader.readMessage(); message !== null; message = reader.readMessage()) {
-          if (closing || signal?.aborted === true) {
+          if (closing || isAborted(context)) {
             break;
           }
           transport.onmessage?.(message);
@@ -148,10 +165,13 @@ export function createMachineStdioTransport(
       }
     }
     function failed(error: unknown): void {
-      if (!closing) {
-        transport.onerror?.(error instanceof Error ? error : new Error(String(error)));
+      try {
+        if (!closing) {
+          transport.onerror?.(error instanceof Error ? error : new Error(String(error)));
+        }
+      } finally {
+        stop();
       }
-      stop();
     }
     function stop(): void {
       transport.close().catch((error: unknown) => {
@@ -161,17 +181,24 @@ export function createMachineStdioTransport(
     async function open(): Promise<void> {
       const location = await environment(context, cwd);
       context.abortSignal?.throwIfAborted();
-      pipe = await starter.start(
+      pipe = await resolveStarter().start(
         location,
         {
           argv: [command, ...args],
           ...(envOverrides && Object.keys(envOverrides).length > 0 ? { env: envOverrides } : {}),
           onStdout,
-          onStderr: (bytes) => onStderr?.(stderr.decode(bytes, { stream: true })),
+          onStderr: (bytes) => {
+            if (!closed) {
+              onStderr?.(stderr.decode(bytes, { stream: true }));
+            }
+          },
         },
         context,
       );
-      pipe.exited.then(stop).catch(failed);
+      pipe.exited
+        .then(stop)
+        .catch(failed)
+        .catch(() => undefined);
       context.abortSignal?.throwIfAborted();
     }
     async function close(): Promise<void> {
@@ -182,6 +209,7 @@ export function createMachineStdioTransport(
         pipe.close();
         await Promise.allSettled([pipe.exited]);
       }
+      closed = true;
       const tail = stderr.decode();
       if (tail !== "") {
         onStderr?.(tail);
@@ -195,8 +223,9 @@ export function createMachineStdioTransport(
           throw new Error("MCP machine transport already started or closed");
         }
         signal?.throwIfAborted();
-        if (signal) {
-          abort = addAbortListener(signal, stop);
+        lifetime.abortSignal?.throwIfAborted();
+        if (parent.abortSignal) {
+          abort = addAbortListener(parent.abortSignal, stop);
         }
         opening = open();
         try {

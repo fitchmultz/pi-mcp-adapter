@@ -44,6 +44,7 @@ export interface Ownership {
 export interface NativeFileText {
   readonly source: "machine" | "project";
   readonly text: string | undefined;
+  readonly unreadable?: boolean;
   readonly machine?: string;
   readonly folder?: string;
 }
@@ -72,12 +73,11 @@ function snapshot(
     return member.value;
   }
   function granted(thing: HeldThing, tick: string): boolean {
-    sources.push(thing.ref.state);
-    return (
-      thing.ref.state.value.kind === "live" &&
-      thing.granted.has(tick) &&
-      thing.ref.granted.has(tick)
-    );
+    const kind = thing.ref.state.value.kind;
+    if (kind !== "ended") {
+      sources.push(thing.ref.state);
+    }
+    return kind === "live" && thing.granted.has(tick) && thing.ref.granted.has(tick);
   }
   const servers: HeldServer[] = [];
   for (const thing of holding?.things.get(serverKind) ?? []) {
@@ -124,19 +124,26 @@ function pairState(holding: Holding): PairState {
     : "gone";
 }
 
+type RefreshTrigger = "initial" | "value" | "closed";
+
+function isEndedRefState(value: unknown): boolean {
+  return typeof value === "object" && value !== null && "kind" in value && value.kind === "ended";
+}
+
 function watchChanges(
   sources: readonly NativeWatchable<unknown>[],
-  ended: WeakSet<NativeWatchable<unknown>>,
-  refresh: () => void,
+  closed: WeakMap<NativeWatchable<unknown>, unknown>,
+  trigger: RefreshTrigger,
+  refresh: (reason: RefreshTrigger) => void,
 ): () => void {
   const { context, cancel } = withCancel(BACKGROUND_CONTEXT);
   let stopped = false;
-  const changed = (): void => {
+  const changed = (reason: RefreshTrigger): void => {
     if (stopped) {
       return;
     }
     stopped = true;
-    refresh();
+    refresh(reason);
   };
   const watch = async (source: NativeWatchable<unknown>): Promise<void> => {
     const given = source.value;
@@ -150,8 +157,8 @@ function watchChanges(
         if (stopped) {
           return;
         }
-        ended.add(source);
-        changed();
+        closed.set(source, given);
+        changed("closed");
       })
       .catch((error: unknown) => {
         reportError("fitch-mcp-adapter: ownership refresh", error, BACKGROUND_CONTEXT);
@@ -161,7 +168,7 @@ function watchChanges(
         if (stopped || call.kind !== "value" || call.value === given) {
           return;
         }
-        changed();
+        changed("value");
       });
     } catch {
       // The watch ended while attaching; `closed` reports it.
@@ -169,8 +176,14 @@ function watchChanges(
   };
   const watched = new Set<NativeWatchable<unknown>>();
   for (const source of sources) {
-    if (ended.has(source) || watched.has(source)) {
+    if (watched.has(source) || isEndedRefState(source.value)) {
       continue;
+    }
+    if (closed.has(source)) {
+      if (trigger !== "value" && Object.is(closed.get(source), source.value)) {
+        continue;
+      }
+      closed.delete(source);
     }
     watched.add(source);
     watch(source).catch((error: unknown) => {
@@ -192,13 +205,13 @@ export function followOwnership(
 ): () => void {
   let stop: (() => void) | undefined;
   let applied: Holding | undefined;
-  const ended = new WeakSet<NativeWatchable<unknown>>();
+  const closed = new WeakMap<NativeWatchable<unknown>, unknown>();
 
   function usable(holding: Holding): boolean {
     return pairState(holding) !== "gone";
   }
 
-  function refresh(): void {
+  function refresh(trigger: RefreshTrigger): void {
     stop?.();
     const sources: NativeWatchable<unknown>[] = [kinds, held];
     const candidate = held.value ?? undefined;
@@ -217,10 +230,10 @@ export function followOwnership(
       sources.push(chosen.here.state, chosen.agent.state);
     }
     const current = Object.hasOwn(kinds.value, serverKind) ? snapshot(chosen, sources) : inactive;
-    stop = watchChanges(sources, ended, refresh);
+    stop = watchChanges(sources, closed, trigger, refresh);
     update(current);
   }
-  refresh();
+  refresh("initial");
   return () => stop?.();
 }
 
@@ -380,22 +393,18 @@ function sourceDerivedSettingMatches(
   machineEntry: NativeFileEntry | undefined,
   field: "requestTimeoutMs" | "protocolVersion",
 ): boolean {
-  const sourceExplicit =
-    field === "requestTimeoutMs"
-      ? sourceEntry?.explicitRequestTimeoutMs
-      : sourceEntry?.explicitProtocolVersion;
-  const sourceDerived = sourceEntry?.derived[field];
-  if (sourceExplicit === true || sourceDerived !== undefined) {
-    return sourceExplicit !== true && sourceDerived !== undefined && configValue === sourceDerived;
-  }
-  const machineExplicit =
-    field === "requestTimeoutMs"
-      ? machineEntry?.explicitRequestTimeoutMs
-      : machineEntry?.explicitProtocolVersion;
+  const isExplicit = (entry: NativeFileEntry | undefined): boolean =>
+    (field === "requestTimeoutMs"
+      ? entry?.explicitRequestTimeoutMs
+      : entry?.explicitProtocolVersion) === true;
+  const entry =
+    isExplicit(sourceEntry) || sourceEntry?.derived[field] !== undefined
+      ? sourceEntry
+      : machineEntry;
   return (
-    machineExplicit !== true &&
-    machineEntry?.derived[field] !== undefined &&
-    configValue === machineEntry.derived[field]
+    !isExplicit(entry) &&
+    entry?.derived[field] !== undefined &&
+    configValue === entry.derived[field]
   );
 }
 
@@ -406,25 +415,10 @@ function removeNativeDerivedSettings(
 ): void {
   // Roam's file client applies native timeout and protocol itself. Explicit adapter
   // fields and higher-precedence overrides remain adapter-specific.
-  if (
-    sourceDerivedSettingMatches(
-      config.requestTimeoutMs,
-      sourceEntry,
-      machineEntry,
-      "requestTimeoutMs",
-    )
-  ) {
-    delete config.requestTimeoutMs;
-  }
-  if (
-    sourceDerivedSettingMatches(
-      config.protocolVersion,
-      sourceEntry,
-      machineEntry,
-      "protocolVersion",
-    )
-  ) {
-    delete config.protocolVersion;
+  for (const field of ["requestTimeoutMs", "protocolVersion"] as const) {
+    if (sourceDerivedSettingMatches(config[field], sourceEntry, machineEntry, field)) {
+      delete config[field];
+    }
   }
 }
 
@@ -515,29 +509,19 @@ function nativeOverrideEnabled(entry: NativeFileEntry | undefined): boolean | un
   return typeof raw.enabled === "boolean" ? raw.enabled : undefined;
 }
 
-function observedNativeFile(text: string | undefined): NativeFile {
-  return text === undefined
-    ? { accepted: true, names: new Map(), entries: new Map() }
-    : nativeFile(text);
-}
-
-function isMissingFileError(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
-
-function localMachineFile(): NativeFile {
-  try {
-    return nativeFile(readFileSync(join(homedir(), ".config", "pi", "mcp.json"), "utf8"));
-  } catch (error: unknown) {
-    return { accepted: isMissingFileError(error), names: new Map(), entries: new Map() };
+function observedNativeFile(text: string | undefined, unreadable?: boolean): NativeFile {
+  if (unreadable === true || text === undefined) {
+    return { accepted: unreadable !== true, names: new Map(), entries: new Map() };
   }
+  return nativeFile(text);
 }
 
-function localProjectFile(path: string): NativeFile {
+function readLocalNativeFile(path: string): NativeFile {
   try {
     return nativeFile(readFileSync(path, "utf8"));
-  } catch {
-    return { accepted: true, names: new Map(), entries: new Map() };
+  } catch (error: unknown) {
+    const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
+    return { accepted: missing, names: new Map(), entries: new Map() };
   }
 }
 
@@ -613,18 +597,45 @@ interface DefinitionsSnapshot {
   aliasesVersion: number;
 }
 
+interface VersionedNativeFile {
+  readonly file: NativeFile;
+  readonly version: number;
+}
+
+function newestNativeFile(
+  listed: VersionedNativeFile | undefined,
+  observed: VersionedNativeFile | undefined,
+): NativeFile | undefined {
+  return listed !== undefined && (observed === undefined || listed.version >= observed.version)
+    ? listed.file
+    : observed?.file;
+}
+
+function pruneUnlisted(
+  previousKeys: readonly string[],
+  listed: ReadonlyMap<string, VersionedNativeFile>,
+  observed: Map<string, VersionedNativeFile>,
+): void {
+  for (const key of previousKeys) {
+    if (!listed.has(key)) {
+      observed.delete(key);
+    }
+  }
+}
+
 export class Coexistence {
   #ownership: Ownership = inactive;
   cwd: string | undefined;
   isLocalMachine = false;
   readonly #specific: (entry: ServerEntry) => boolean;
   #machineId: string | undefined;
-  readonly #observedMachineFiles = new Map<string, NativeFile>();
-  readonly #observedProjectFiles = new Map<string, NativeFile>();
-  readonly #listedMachineFiles = new Map<string, NativeFile>();
-  readonly #listedProjectFiles = new Map<string, NativeFile>();
+  #fileVersion = 0;
+  #observedMachineFiles = new Map<string, VersionedNativeFile>();
+  #observedProjectFiles = new Map<string, VersionedNativeFile>();
+  #listedMachineFiles = new Map<string, VersionedNativeFile>();
+  #listedProjectFiles = new Map<string, VersionedNativeFile>();
   #localMachine: NativeFile | undefined;
-  readonly #localProjectFiles = new Map<string, NativeFile>();
+  #localProjectFiles = new Map<string, NativeFile>();
   #nativeFiles: readonly NativeFileText[] = [];
   #snapshots = new WeakMap<Readonly<Record<string, ServerEntry>>, DefinitionsSnapshot>();
   #definitionSnapshots = new WeakMap<ServerEntry, DefinitionsSnapshot>();
@@ -645,50 +656,94 @@ export class Coexistence {
     this.#aliasesVersion += 1;
   }
 
+  #resetDerived(): void {
+    this.#localMachine = undefined;
+    this.#localProjectFiles = new Map();
+    this.#snapshots = new WeakMap();
+    this.#definitionSnapshots = new WeakMap();
+    this.#baseSnapshot = undefined;
+    this.#latestSnapshot = undefined;
+    this.#aliasesVersion += 1;
+  }
+
+  captureRollback(): () => void {
+    const saved = {
+      ownership: this.#ownership,
+      cwd: this.cwd,
+      isLocalMachine: this.isLocalMachine,
+      machineId: this.#machineId,
+      observedMachine: new Map(this.#observedMachineFiles),
+      observedProject: new Map(this.#observedProjectFiles),
+      listedMachine: new Map(this.#listedMachineFiles),
+      listedProject: new Map(this.#listedProjectFiles),
+      nativeFiles: this.#nativeFiles,
+    };
+    return () => {
+      ({ cwd: this.cwd, isLocalMachine: this.isLocalMachine } = saved);
+      this.#ownership = saved.ownership;
+      this.#machineId = saved.machineId;
+      this.#observedMachineFiles = new Map(saved.observedMachine);
+      this.#observedProjectFiles = new Map(saved.observedProject);
+      this.#listedMachineFiles = new Map(saved.listedMachine);
+      this.#listedProjectFiles = new Map(saved.listedProject);
+      this.#nativeFiles = saved.nativeFiles;
+      this.#resetDerived();
+    };
+  }
+
   setMachineId(machineId: string | undefined): void {
     if (machineId !== this.#machineId) {
       this.#machineId = machineId;
-      this.#localMachine = undefined;
-      this.#localProjectFiles.clear();
+      this.#observedMachineFiles.clear();
+      this.#observedProjectFiles.clear();
       this.#listedMachineFiles.clear();
       this.#listedProjectFiles.clear();
       this.#nativeFiles = [];
-      this.#snapshots = new WeakMap();
-      this.#definitionSnapshots = new WeakMap();
-      this.#baseSnapshot = undefined;
-      this.#latestSnapshot = undefined;
-      this.#aliasesVersion += 1;
+      this.#resetDerived();
     }
   }
 
   observeMachineFile(machineId: string, path: string, text: string | undefined): void {
     const normalized = normalizedPath(path);
-    const file = observedNativeFile(text);
+    const entry: VersionedNativeFile = {
+      file: observedNativeFile(text),
+      version: ++this.#fileVersion,
+    };
     if (normalized.endsWith("/.config/pi/mcp.json")) {
-      this.#observedMachineFiles.set(machineId, file);
+      this.#observedMachineFiles.set(machineId, entry);
+      this.#aliasesVersion += 1;
     } else if (normalized.endsWith("/.pi/mcp.json")) {
-      this.#observedProjectFiles.set(projectFileKey(machineId, normalized), file);
+      this.#observedProjectFiles.set(projectFileKey(machineId, normalized), entry);
+      this.#aliasesVersion += 1;
     }
   }
 
   setNativeFiles(files: readonly NativeFileText[]): void {
+    const previousListedMachines = [...this.#listedMachineFiles.keys()];
+    const previousListedProjects = [...this.#listedProjectFiles.keys()];
     this.#nativeFiles = files;
     this.#localProjectFiles.clear();
     this.#listedMachineFiles.clear();
     this.#listedProjectFiles.clear();
     this.#aliasesVersion += 1;
     for (const file of files) {
+      const entry: VersionedNativeFile = {
+        file: observedNativeFile(file.text, file.unreadable),
+        version: ++this.#fileVersion,
+      };
       if (file.source === "machine") {
         if (file.machine !== undefined) {
-          this.#listedMachineFiles.set(file.machine, observedNativeFile(file.text));
+          this.#listedMachineFiles.set(file.machine, entry);
         }
       } else if (file.folder !== undefined) {
         this.#listedProjectFiles.set(
           projectFileKey(file.machine, posix.join(normalizedPath(file.folder), ".pi", "mcp.json")),
-          observedNativeFile(file.text),
+          entry,
         );
       }
     }
+    pruneUnlisted(previousListedMachines, this.#listedMachineFiles, this.#observedMachineFiles);
+    pruneUnlisted(previousListedProjects, this.#listedProjectFiles, this.#observedProjectFiles);
   }
 
   #loadScope(scope?: DurableConfigScope): LoadScope {
@@ -909,31 +964,21 @@ export class Coexistence {
   }
 
   #machineNativeFile(machineId: string | undefined): NativeFile | undefined {
-    if (machineId !== undefined) {
-      const listed = this.#listedMachineFiles.get(machineId);
-      if (listed !== undefined) {
-        return listed;
-      }
-      const observed = this.#observedMachineFiles.get(machineId);
-      if (observed !== undefined) {
-        return observed;
-      }
+    const latest =
+      machineId === undefined
+        ? undefined
+        : newestNativeFile(
+            this.#listedMachineFiles.get(machineId),
+            this.#observedMachineFiles.get(machineId),
+          );
+    if (latest !== undefined) {
+      return latest;
     }
-    if (machineId === this.#machineId && this.isLocalMachine) {
-      this.#localMachine ??= localMachineFile();
-      return this.#localMachine;
+    if (machineId !== this.#machineId || !this.isLocalMachine) {
+      return undefined;
     }
-    return undefined;
-  }
-
-  #listedProjectFile(machineId: string | undefined, path: string): NativeFile | undefined {
-    const direct = this.#listedProjectFiles.get(projectFileKey(machineId, path));
-    if (direct !== undefined) {
-      return direct;
-    }
-    return machineId === undefined
-      ? undefined
-      : this.#listedProjectFiles.get(projectFileKey(undefined, path));
+    this.#localMachine ??= readLocalNativeFile(join(homedir(), ".config", "pi", "mcp.json"));
+    return this.#localMachine;
   }
 
   #nativeFile(path: string, loadScope: LoadScope): NativeFile | undefined {
@@ -941,27 +986,28 @@ export class Coexistence {
     if (normalized.endsWith("/.config/pi/mcp.json")) {
       return this.#machineNativeFile(loadScope.machineId);
     }
-    if (normalized.endsWith("/.pi/mcp.json")) {
-      const listed = this.#listedProjectFile(loadScope.machineId, normalized);
-      if (listed !== undefined) {
-        return listed;
-      }
-      const observed = this.#observedProjectFiles.get(
-        projectFileKey(loadScope.machineId, normalized),
-      );
-      if (observed !== undefined) {
-        return observed;
-      }
-      if (this.isLocalMachine && loadScope.machineId === this.#machineId) {
-        let file = this.#localProjectFiles.get(normalized);
-        if (file === undefined) {
-          file = localProjectFile(normalized);
-          this.#localProjectFiles.set(normalized, file);
-        }
-        return file;
-      }
+    if (!normalized.endsWith("/.pi/mcp.json")) {
+      return undefined;
     }
-    return undefined;
+    const { machineId } = loadScope;
+    const listed =
+      this.#listedProjectFiles.get(projectFileKey(machineId, normalized)) ??
+      (machineId === undefined
+        ? undefined
+        : this.#listedProjectFiles.get(projectFileKey(undefined, normalized)));
+    const latest = newestNativeFile(
+      listed,
+      this.#observedProjectFiles.get(projectFileKey(machineId, normalized)),
+    );
+    if (latest !== undefined) {
+      return latest;
+    }
+    if (!this.isLocalMachine || machineId !== this.#machineId) {
+      return undefined;
+    }
+    const file = this.#localProjectFiles.get(normalized) ?? readLocalNativeFile(normalized);
+    this.#localProjectFiles.set(normalized, file);
+    return file;
   }
 
   #locationFileNames(): string[] {
@@ -970,7 +1016,7 @@ export class Coexistence {
       if (file.source === "machine" ? !this.ownership.machineFile : !this.ownership.projectFile) {
         continue;
       }
-      if (file.text === undefined) {
+      if (file.unreadable === true || file.text === undefined) {
         continue;
       }
       names.push(...nativeFile(file.text).names.values());
