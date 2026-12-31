@@ -18,9 +18,7 @@ async function unixSockets() {
     for (const peer of peers) {
       peer.destroy();
     }
-    await new Promise<void>((done) => {
-      server.close(() => done());
-    });
+    await server[Symbol.asyncDispose]();
   });
   const listening = once(server, "listening");
   server.listen(path);

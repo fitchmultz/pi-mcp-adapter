@@ -170,15 +170,7 @@ export class OAuthRecoveryHttp {
 
   async close(): Promise<void> {
     this.#server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      this.#server.close((error) => {
-        if (error) {
-          reject(error);
-        } else {
-          resolve();
-        }
-      });
-    });
+    await this.#server[Symbol.asyncDispose]();
     assert.deepEqual(this.#errors, [], "OAuth fixture request handler failed");
   }
 

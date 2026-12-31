@@ -635,12 +635,7 @@ describe("OAuth manual handoff, pending flow concurrency, and cleanup failures",
     await new Promise<void>((resolve) => {
       occupied.listen(0, "127.0.0.1", resolve);
     });
-    harness.addCleanup(
-      () =>
-        new Promise<void>((resolve) => {
-          occupied.close(() => resolve());
-        }),
-    );
+    harness.addCleanup(() => occupied[Symbol.asyncDispose]());
     const address = occupied.address();
     assert(address !== null && typeof address !== "string");
     f.definition.oauth = { redirectUri: `http://127.0.0.1:${address.port}/callback` };

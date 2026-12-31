@@ -2,6 +2,7 @@ import { chmod, lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promi
 import { basename, dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { getMetadataCachePath } from "../../agent-dir.ts";
 import type { ServerEntry } from "../../config-types.ts";
 import { ensurePrivateOutputDirectory, formatDurableToolCallOutcome } from "../../durable-pools.ts";
@@ -10,7 +11,6 @@ import { computeServerHash, loadMetadataCache } from "../../metadata-cache.ts";
 import {
   findTool,
   isolateHome,
-  makeTempDir,
   makeToolApi,
   resetDurableTestGlobals,
   startHttpMcpServer,

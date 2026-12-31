@@ -1,11 +1,11 @@
 import type { ServerResponse } from "node:http";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 import { executeCall } from "../proxy-modes.ts";
 import { SERVER_STREAM_RESULT_PATCH_METHOD } from "../ui-stream-types.ts";
 import {
   createHttpFixture,
-  createTempDir,
   defaultTool,
   invokeEcho,
   modernDiscovery,
@@ -252,7 +252,7 @@ describe("published SDK v2 SSE streaming, resumption and subscriptions over loca
   );
 
   it("refreshes modern catalogs through the native POST subscription and closes it on shutdown", async () => {
-    const directory = await createTempDir("mcp-v2-subscription-");
+    const directory = await makeTempDir("mcp-v2-subscription-");
     let stream: ServerResponse | undefined;
     let subscriptionId: WireRequest["id"];
     let lists = 0;

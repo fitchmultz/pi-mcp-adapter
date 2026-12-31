@@ -1,6 +1,5 @@
 import {
   appendFile,
-  mkdtemp,
   open,
   readFile,
   rename,
@@ -9,11 +8,11 @@ import {
   type FileHandle,
   type FileReadResult,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import type * as fsTypes from "node:fs";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { readMcpResult, retainMcpResult, saveMcpOutputStream } from "../../mcp-output-guard.ts";
 import { createUiMessageHistory } from "../../ui-message-history.ts";
 
@@ -119,14 +118,9 @@ function sumReadBytes(results: unknown[]): number {
   }, 0);
 }
 
-async function root(): Promise<string> {
-  const path = await mkdtemp(join(tmpdir(), "mcp-index-"));
-  onTestFinished(async () => {
-    vi.restoreAllMocks();
-    await rm(path, { recursive: true, force: true });
-  });
-  return path;
-}
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 async function save(text: string, outputDirectory: string): Promise<string> {
   const saved = await saveMcpOutputStream(
@@ -144,7 +138,7 @@ describe("incremental plain-result paging", () => {
   it.each(["object", "string"])(
     "reads bounded warm raw pages for a multi-MB retained JSON %s",
     async (kind) => {
-      const outputDirectory = await root();
+      const outputDirectory = await makeTempDir("mcp-index-");
       const text = "x".repeat(65_534) + "\\\n" + "é😀\ufffd\\\n\0abc\n".repeat(320_000);
       const value = kind === "string" ? text : { text };
       const rendered = kind === "string" ? text : JSON.stringify(value);
@@ -177,7 +171,7 @@ describe("incremental plain-result paging", () => {
   );
 
   it("reads only a sparse window on repeated early and late pages, keeping UTF16 totals", async () => {
-    const outputDirectory = await root();
+    const outputDirectory = await makeTempDir("mcp-index-");
     const text = "é😀abc\n".repeat(300_000);
     const ref = await save(text, outputDirectory);
     const read = (offset: number) =>
@@ -202,7 +196,7 @@ describe("incremental plain-result paging", () => {
   });
 
   it("rejects a stale index after a same-size in-place rewrite inside one timestamp grain", async () => {
-    const outputDirectory = await root();
+    const outputDirectory = await makeTempDir("mcp-index-");
     const first = "x😀".repeat(4);
     const second = "abcd".repeat(5);
     expect(Buffer.byteLength(second)).toBe(Buffer.byteLength(first));
@@ -217,7 +211,7 @@ describe("incremental plain-result paging", () => {
   });
 
   it("advances a cached native history after accepted appends without rereading its prefix", async () => {
-    const outputDirectory = await root();
+    const outputDirectory = await makeTempDir("mcp-index-");
     const history = createUiMessageHistory(outputDirectory);
     expect(history.append("prompts", "é😀".repeat(400_000))).toBeUndefined();
     const ref = history.messages.historyRef;
@@ -252,7 +246,7 @@ describe("incremental plain-result paging", () => {
   });
 
   it("invalidates for external redaction with growth, same-size edits, truncation, rotation and removal", async () => {
-    const outputDirectory = await root();
+    const outputDirectory = await makeTempDir("mcp-index-");
     const history = createUiMessageHistory(outputDirectory);
     history.append("prompts", "original ".repeat(20_000));
     const ref = history.messages.historyRef;
@@ -288,7 +282,7 @@ describe("incremental plain-result paging", () => {
   });
 
   it("serves stable prefix snapshots while native appends interleave with cold and warm reads", async () => {
-    const outputDirectory = await root();
+    const outputDirectory = await makeTempDir("mcp-index-");
     const history = createUiMessageHistory(outputDirectory);
     expect(history.append("prompts", "x".repeat(1_000_000) + "😀")).toBeUndefined();
     const ref = history.messages.historyRef;
@@ -326,7 +320,7 @@ describe("incremental plain-result paging", () => {
   });
 
   it("redecodes incomplete UTF8 on append and preserves access checks on warm indexes", async () => {
-    const outputDirectory = await root();
+    const outputDirectory = await makeTempDir("mcp-index-");
     const ref = await save("prefix ", outputDirectory);
     await readMcpResult({ ref }, { outputDirectory });
     const emoji = Buffer.from("😀");
@@ -337,14 +331,14 @@ describe("incremental plain-result paging", () => {
       expect(page.content[0]?.text).toBe(text);
       expect(page.details).toMatchObject({ totalCharacters: text.length, nextOffset: null });
     }
-    const otherRoot = await root();
+    const otherRoot = await makeTempDir("mcp-index-");
     expect((await readMcpResult({ ref }, { outputDirectory: otherRoot })).details).toMatchObject({
       error: "result_read_failed",
     });
   });
 
   it("does not poison the cache when an append interleaves with a cold scan or a digest mismatch", async () => {
-    const outputDirectory = await root();
+    const outputDirectory = await makeTempDir("mcp-index-");
     const history = createUiMessageHistory(outputDirectory);
     expect(history.append("prompts", "a".repeat(200_000))).toBeUndefined();
     const ref = history.messages.historyRef;

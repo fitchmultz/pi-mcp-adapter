@@ -1,17 +1,10 @@
 import { createServer, type Socket } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/client";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { McpServerManager } from "../../server-manager.ts";
 import { UnixSocketClientTransport } from "../../unix-socket-transport.ts";
-
-async function makeTempDir(prefix: string): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  return directory;
-}
 
 function createManager(): McpServerManager {
   const manager = new McpServerManager();
@@ -32,12 +25,7 @@ async function listenUnixServer(
       resolve();
     });
   });
-  onTestFinished(
-    () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
-  );
+  onTestFinished(() => server[Symbol.asyncDispose]());
 }
 
 describe("McpServerManager Unix socket transport", () => {

@@ -296,15 +296,7 @@ describe("UI server HTTP routes and completion", () => {
       expect(onComplete).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
-      await new Promise<void>((resolve, reject) => {
-        occupied.close((error) => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve();
-          }
-        });
-      });
+      await occupied[Symbol.asyncDispose]();
     }
   });
 

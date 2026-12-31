@@ -1,11 +1,11 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Client, InMemoryTransport, type MessageExtraInfo } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import {
   createMcpTraceEvent,
   createMcpTraceWriter,
@@ -19,14 +19,8 @@ import {
 } from "../../mcp-trace.ts";
 import type { ServerDefinition } from "../../types.ts";
 
-async function makeTempDir(prefix = "pi-mcp-trace-"): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  return directory;
-}
-
 async function tracePath(): Promise<string> {
-  return join(await makeTempDir(), "trace.jsonl");
+  return join(await makeTempDir("pi-mcp-trace-"), "trace.jsonl");
 }
 
 function makeSampleEvent(overrides: Partial<McpTraceEvent> = {}): McpTraceEvent {

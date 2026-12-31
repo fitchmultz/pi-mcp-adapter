@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, vi } from "vitest";
 import {
   createAgentSession,
@@ -24,6 +23,7 @@ export const FIXTURE_PROMPTS_SERVER: string = resolve("__tests__/fixtures/prompt
 export const FIXTURE_SEARCH_CATALOG_SERVER: string = resolve(
   "__tests__/fixtures/search-catalog-server.mjs",
 );
+export const HOST_PARITY_WAIT = { timeout: 8000, interval: 20 } as const;
 export const SAVED_TOOL_OWNER_TYPE = "mcp-adapter:saved-tool-owners/v1";
 
 export interface HostParityWorkspace {
@@ -43,16 +43,6 @@ export function readStartCount(logPath: string): number {
     return 0;
   }
   return readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).length;
-}
-
-export async function waitFor(predicate: () => boolean, timeoutMs = 8000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() >= deadline) {
-      throw new Error("Timed out waiting for host parity condition");
-    }
-    await delay(20);
-  }
 }
 
 export function useHostParityWorkspace(): () => HostParityWorkspace {

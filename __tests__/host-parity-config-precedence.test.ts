@@ -22,8 +22,8 @@ import { requireValue } from "./fixtures/extension-lifecycle.ts";
 import {
   createRealPiSession,
   FIXTURE_TOOLS_SERVER,
+  HOST_PARITY_WAIT,
   useHostParityWorkspace,
-  waitFor,
   writeJson,
 } from "./host-parity-harness.ts";
 
@@ -133,7 +133,10 @@ describe("Pi host parity config precedence and provenance", () => {
       additionalExtensionPaths: [resolve("index.ts")],
     });
     try {
-      await waitFor(() => session.getAllTools().some((tool) => tool.name === "mcp__ext_pin__noop"));
+      await vi.waitUntil(
+        () => session.getAllTools().some((tool) => tool.name === "mcp__ext_pin__noop"),
+        HOST_PARITY_WAIT,
+      );
       expect(session.getActiveToolNames()).not.toContain("mcp__ext_pin__noop");
 
       const command = requireValue(session.extensionRunner.getCommand("mcp"));
@@ -166,7 +169,10 @@ describe("Pi host parity config precedence and provenance", () => {
       expect(JSON.parse(readFileSync(persistedPath, "utf-8"))).toEqual({
         mcpServers: { "ext-pin": { directTools: true } },
       });
-      await waitFor(() => session.getActiveToolNames().includes("mcp__ext_pin__noop"));
+      await vi.waitUntil(
+        () => session.getActiveToolNames().includes("mcp__ext_pin__noop"),
+        HOST_PARITY_WAIT,
+      );
 
       // Trigger a live mcp_servers_change reconcile and verify the persisted pin survives.
       requireValue(peerApi).registerMcpServer("ext-other", {
@@ -175,18 +181,20 @@ describe("Pi host parity config precedence and provenance", () => {
         cwd: root,
         exposure: "deferred",
       });
-      await waitFor(() =>
-        session.getAllTools().some((tool) => tool.name === "mcp__ext_other__noop"),
+      await vi.waitUntil(
+        () => session.getAllTools().some((tool) => tool.name === "mcp__ext_other__noop"),
+        HOST_PARITY_WAIT,
       );
       expect(session.getActiveToolNames()).toContain("mcp__ext_pin__noop");
 
       // Unregistering the pinned extension server prunes its orphan directTools stub cleanly
       // and never bleeds onto a same-name server in another project.
       requireValue(peerApi).unregisterMcpServer("ext-pin");
-      await waitFor(
+      await vi.waitUntil(
         () =>
           session.getAllTools().find((tool) => tool.name === "mcp__ext_pin__noop")?.exposure ===
           "hidden",
+        HOST_PARITY_WAIT,
       );
       expect(loadMcpConfig(undefined, project).mcpServers["ext-pin"]).toBeUndefined();
 

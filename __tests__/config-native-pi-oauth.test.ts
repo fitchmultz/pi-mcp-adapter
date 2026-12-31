@@ -293,9 +293,7 @@ describe("native Pi OAuth configuration", () => {
         await fixture.close("native-portless-callback");
       }
     } finally {
-      await new Promise<void>((done) => {
-        blocker.close(() => done());
-      });
+      await blocker[Symbol.asyncDispose]();
     }
   }, 15_000);
 

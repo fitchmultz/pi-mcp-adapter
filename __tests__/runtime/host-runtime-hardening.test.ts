@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   type ExtensionContext,
@@ -8,6 +7,7 @@ import {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { bootstrapHostSession, loadHostModules } from "../../host-live-toggle.ts";
 import * as HostLiveToggleMod from "../../host-live-toggle.ts";
 import { PrintDeferredController } from "../../host-print-bootstrap.ts";
@@ -30,12 +30,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
-
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 async function openHostRuntime(options: McpAdapterOptions) {
   const host = await createTestExtensionContext("builtin");

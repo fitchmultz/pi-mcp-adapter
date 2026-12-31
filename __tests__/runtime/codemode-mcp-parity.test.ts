@@ -196,15 +196,7 @@ async function startFixtureServer(unsafeTools: boolean): Promise<string> {
   });
   onTestFinished(async () => {
     server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => {
-        if (error === undefined) {
-          resolve();
-        } else {
-          reject(error);
-        }
-      });
-    });
+    await server[Symbol.asyncDispose]();
   });
   const address = server.address();
   assert.ok(address !== null && typeof address === "object");

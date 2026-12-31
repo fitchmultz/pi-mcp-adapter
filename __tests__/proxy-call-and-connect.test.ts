@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   ProtocolError,
@@ -9,6 +8,7 @@ import {
   SdkErrorCode,
 } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 import type { McpAdapterHost } from "../host-contract.ts";
 import { executeGateway } from "../host-gateway.ts";
 import { executeCall } from "../proxy-call.ts";
@@ -21,12 +21,6 @@ import { createTestExtensionContext } from "./test-extension-context.ts";
 
 const call = { toolName: "tool", serverOverride: "demo" };
 const schema = { type: "object" as const, properties: { query: { type: "string" } } };
-
-async function outputDirectory(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "proxy-call-connect-"));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 async function gateway(state: McpExtensionState) {
   const host = await createTestExtensionContext();
@@ -71,7 +65,7 @@ describe("proxy call capture, errors, and UI lifecycle", () => {
       const { state, connection } = await proxyRuntimeState({
         result: { content: [], structuredContent },
       });
-      state.outputDirectory = await outputDirectory();
+      state.outputDirectory = await makeTempDir("proxy-call-connect-");
       state.config.settings = { outputGuard: { detailsMaxBytes: 512 } };
       state.onToolCall = async (event) => {
         if (event.phase === "after") {
@@ -125,7 +119,7 @@ describe("proxy call capture, errors, and UI lifecycle", () => {
           ],
         }),
       });
-      state.outputDirectory = await outputDirectory();
+      state.outputDirectory = await makeTempDir("proxy-call-connect-");
       state.config.settings = { uiViewer: "browser" };
       const controller = new AbortController();
       let opened = false;
@@ -193,7 +187,7 @@ describe("proxy call capture, errors, and UI lifecycle", () => {
         target: { inputSchema: schema },
         uiSummary: { message: "Interactive UI is open.", uiOpen: true },
         detailsBase: { server: "demo", tool: "tool" },
-        outputGuardOptions: { outputDirectory: await outputDirectory() },
+        outputGuardOptions: { outputDirectory: await makeTempDir("proxy-call-connect-") },
       },
     );
     const text = result.content
@@ -206,7 +200,7 @@ describe("proxy call capture, errors, and UI lifecycle", () => {
 
   it("points to the persistence error when truncated diagnostics cannot be written", async () => {
     const { state, connection } = await proxyRuntimeState();
-    state.outputDirectory = join(await outputDirectory(), "not-a-directory");
+    state.outputDirectory = join(await makeTempDir("proxy-call-connect-"), "not-a-directory");
     await writeFile(state.outputDirectory, "occupied");
     state.config.settings = { outputGuard: { maxBytes: 160 } };
     vi.spyOn(connection.client, "callTool").mockRejectedValue(new Error("failed ".repeat(100)));

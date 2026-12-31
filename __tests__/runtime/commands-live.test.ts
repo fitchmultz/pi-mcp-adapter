@@ -112,11 +112,7 @@ async function startStatefulHttpMcpServer(): Promise<string> {
     for (const { server } of sessions.values()) {
       await server.close();
     }
-    await new Promise<void>((resolve) => {
-      httpServer.close(() => {
-        resolve();
-      });
-    });
+    await httpServer[Symbol.asyncDispose]();
   });
   const addr = httpServer.address();
   if (addr === null || typeof addr === "string") {

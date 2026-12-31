@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { realpath } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+import { tempDir } from "../fixtures/temp-dir.ts";
 import {
   guardMcpOutput,
   readMcpResult,
@@ -10,15 +9,10 @@ import {
   saveMcpOutputStream,
 } from "../../mcp-output-guard.ts";
 
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
-
 describe("readMcpResult", () => {
   it("returns raw unescaped text when selecting a string and pages across UTF-8 boundaries", async () => {
-    const outputDirectory = await tempDir("mcp-read-raw-text-");
+    await using temp = await tempDir("mcp-read-raw-text-");
+    const outputDirectory = temp.path;
     const rawText = 'line 1: "quoted"\nline 2: café 😀\nline 3: end';
     const saved = await retainMcpResult(
       { content: [{ type: "text", text: rawText }] },
@@ -59,7 +53,8 @@ describe("readMcpResult", () => {
     { label: "array", raw: [{ nested: { emoji: "😀" } }], expected: '[{"nested":{"emoji":"😀"}}]' },
     { label: "string", raw: "malformed-envelope", expected: "malformed-envelope" },
   ])("returns unfiltered retained $label results cleanly", async ({ raw, expected }) => {
-    const outputDirectory = await tempDir("mcp-read-unfiltered-");
+    await using temp = await tempDir("mcp-read-unfiltered-");
+    const outputDirectory = temp.path;
     const saved = await retainMcpResult(raw, { outputDirectory });
     assert.ok(saved.resultRef !== undefined);
     const result = await readMcpResult({ ref: saved.resultRef }, { outputDirectory });
@@ -67,7 +62,8 @@ describe("readMcpResult", () => {
   });
 
   it("traverses JSON-in-text transparently while keeping outer-envelope priority", async () => {
-    const outputDirectory = await tempDir("mcp-read-json-in-text-");
+    await using temp = await tempDir("mcp-read-json-in-text-");
+    const outputDirectory = temp.path;
     const embedded = {
       containersDaily: [
         { name: "api-edge", cpu: 42 },
@@ -126,7 +122,8 @@ describe("readMcpResult", () => {
   });
 
   it("falls back to embedded JSON on deeper envelope collisions and preserves outer hints on total miss", async () => {
-    const outputDirectory = await tempDir("mcp-read-collide-");
+    await using temp = await tempDir("mcp-read-collide-");
+    const outputDirectory = temp.path;
     const embedded = {
       content: { title: "Embedded Doc", items: [{ slug: "intro" }] },
       isError: { code: "E_NONE" },
@@ -169,7 +166,8 @@ describe("readMcpResult", () => {
   });
 
   it("reports nearest valid parent, capped keys/bounds, and embedded JSON top-level keys on miss", async () => {
-    const outputDirectory = await tempDir("mcp-read-hints-");
+    await using temp = await tempDir("mcp-read-hints-");
+    const outputDirectory = temp.path;
     const wideObject = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`k${i}`, i]));
     const saved = await retainMcpResult(
       {
@@ -228,7 +226,8 @@ describe("readMcpResult", () => {
   });
 
   it("projects envelope fields, payload fields, and JSON-encoded text or blob paths", async () => {
-    const outputDirectory = await tempDir("mcp-read-fields-");
+    await using temp = await tempDir("mcp-read-fields-");
+    const outputDirectory = temp.path;
     const jsonInText = await retainMcpResult(
       {
         content: [
@@ -325,7 +324,8 @@ describe("readMcpResult", () => {
   });
 
   it("treats path: '' like omitted path on plain-text output-*.txt artifacts", async () => {
-    const outputDirectory = await tempDir("mcp-read-plain-empty-path-");
+    await using temp = await tempDir("mcp-read-plain-empty-path-");
+    const outputDirectory = temp.path;
     const text = "plain heading\nsecond line\n".repeat(40);
     const guarded = await guardMcpOutput([{ type: "text", text }], {
       outputDirectory,
@@ -361,7 +361,8 @@ describe("readMcpResult", () => {
       "readAll cannot be combined with offset or limit",
     ],
   ] as const)("rejects invalid readAll options (%s)", async (_label, args, message) => {
-    const outputDirectory = await tempDir("mcp-readall-validate-");
+    await using temp = await tempDir("mcp-readall-validate-");
+    const outputDirectory = temp.path;
     const saved = await retainMcpResult({ structuredContent: { ok: true } }, { outputDirectory });
     assert.ok(typeof saved.resultRef === "string");
     const result = await readMcpResult({ ref: saved.resultRef, ...args }, { outputDirectory });
@@ -371,7 +372,8 @@ describe("readMcpResult", () => {
   });
 
   it("returns the full multi-page readAll selection in structuredContent while bounding content", async () => {
-    const outputDirectory = await tempDir("mcp-readall-full-");
+    await using temp = await tempDir("mcp-readall-full-");
+    const outputDirectory = temp.path;
     const rows = Array.from({ length: 2200 }, (_, i) => ({
       id: i,
       payload: `row-${i}-${"x".repeat(30)}`,

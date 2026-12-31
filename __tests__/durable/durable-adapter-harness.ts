@@ -1,10 +1,10 @@
 import http from "node:http";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { onTestFinished, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { asObjectRecord } from "../../mcp-output-values.ts";
 import { z } from "zod";
 import {
@@ -37,12 +37,6 @@ export interface HttpFixtureOptions {
   readonly prompts?: ReadonlyArray<{ readonly name: string; readonly description?: string }>;
   readonly onHeader?: (accountHeader: string | undefined, method: string) => void;
   readonly onToolCall?: (response: http.ServerResponse) => Promise<void> | void;
-}
-
-export async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
 }
 
 export async function isolateHome(): Promise<{ home: string; agentDir: string }> {

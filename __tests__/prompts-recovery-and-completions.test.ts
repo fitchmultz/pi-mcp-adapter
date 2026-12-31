@@ -310,7 +310,7 @@ describe("prompt HTTP session/OAuth recovery and argument completions", () => {
   });
 
   it("wires completion/complete into slash-command getArgumentCompletions with cancellation and graceful fallback", async () => {
-    let releaseSlowCompletion: (() => void) | undefined;
+    const slowCompletionStarted = Promise.withResolvers<undefined>();
     let slowAborted = false;
     const observedRequests: Array<{
       argName: string;
@@ -341,17 +341,17 @@ describe("prompt HTTP session/OAuth recovery and argument completions", () => {
             ...(params.context?.arguments ? { context: params.context.arguments } : {}),
           });
           if (params.argument.value === "slow") {
-            await new Promise<void>((resolve) => {
-              releaseSlowCompletion = resolve;
-              ctx.mcpReq.signal.addEventListener(
-                "abort",
-                () => {
-                  slowAborted = true;
-                  resolve();
-                },
-                { once: true },
-              );
-            });
+            const slowCompletionDone = Promise.withResolvers<undefined>();
+            ctx.mcpReq.signal.addEventListener(
+              "abort",
+              () => {
+                slowAborted = true;
+                slowCompletionDone.resolve(undefined);
+              },
+              { once: true },
+            );
+            slowCompletionStarted.resolve(undefined);
+            await slowCompletionDone.promise;
             return { completion: { values: ["stale"] } };
           }
           if (params.argument.name === "topic") {
@@ -424,7 +424,7 @@ describe("prompt HTTP session/OAuth recovery and argument completions", () => {
     });
 
     const slowPromise = command.getArgumentCompletions("slow");
-    await expect.poll(() => releaseSlowCompletion !== undefined).toBe(true);
+    await slowCompletionStarted.promise;
     expect(await command.getArgumentCompletions("al")).toHaveLength(2);
     expect(await slowPromise).toBeNull();
     expect(slowAborted).toBe(true);

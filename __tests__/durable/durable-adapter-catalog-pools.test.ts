@@ -11,6 +11,7 @@ import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durab
 import { namespacesOf } from "@earendil-works/pi-durable/codemode";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { hasAdapterSpecificServerConfig, type DurableToolRegistration } from "../../durable.ts";
 import { loadMetadataCache } from "../../metadata-cache.ts";
 import { McpServerManager } from "../../server-manager.ts";
@@ -18,7 +19,6 @@ import { Coexistence } from "../../roam/coexistence.ts";
 import {
   findTool,
   isolateHome,
-  makeTempDir,
   makeToolApi,
   resetDurableTestGlobals,
   startHttpMcpServer,

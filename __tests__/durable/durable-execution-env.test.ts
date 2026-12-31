@@ -12,13 +12,9 @@ import {
 } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import type { DurableContext, DurableMcpAdapterOptions } from "../../durable.ts";
-import {
-  isolateHome,
-  makeTempDir,
-  resetDurableTestGlobals,
-  trackAdapter,
-} from "./durable-adapter-harness.ts";
+import { isolateHome, resetDurableTestGlobals, trackAdapter } from "./durable-adapter-harness.ts";
 import {
   adapterPath,
   machinePath,

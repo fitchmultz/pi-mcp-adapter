@@ -8,10 +8,10 @@ import {
   createStubUiServer,
   FIXTURE_PROMPTS_SERVER,
   FIXTURE_TOOLS_SERVER,
+  HOST_PARITY_WAIT,
   readStartCount,
   saveCachedCatalog,
   useHostParityWorkspace,
-  waitFor,
   writeJson,
 } from "./host-parity-harness.ts";
 
@@ -77,11 +77,12 @@ describe("Pi host parity reconcile", () => {
     runtime.install();
     try {
       await host.handlers.get("session_start")({}, { cwd: projectA });
-      await waitFor(
+      await vi.waitUntil(
         () =>
           runtime.state?.manager.getConnection("global-keep")?.status === "connected" &&
           runtime.state.manager.getConnection("cwd-bound")?.status === "connected" &&
           runtime.state.manager.getConnection("proj-a")?.status === "connected",
+        HOST_PARITY_WAIT,
       );
 
       const state = requireValue(runtime.state);
@@ -98,7 +99,10 @@ describe("Pi host parity reconcile", () => {
 
       // Switch working directory to projectB via before_agent_start.
       await host.handlers.emitBeforeAgentStart({ cwd: projectB });
-      await waitFor(() => state.manager.getConnection("proj-b")?.status === "connected");
+      await vi.waitUntil(
+        () => state.manager.getConnection("proj-b")?.status === "connected",
+        HOST_PARITY_WAIT,
+      );
 
       // Global server keeps the exact same connection, approval, owner, and open UI server.
       expect(runtime.owner).toBe(initialOwner);
@@ -225,7 +229,10 @@ describe("Pi host parity reconcile", () => {
       runtime.install();
       try {
         await host.handlers.get("session_start")({}, { cwd: project });
-        await waitFor(() => host.api.getActiveTools().includes("mcp__initial__noop"));
+        await vi.waitUntil(
+          () => host.api.getActiveTools().includes("mcp__initial__noop"),
+          HOST_PARITY_WAIT,
+        );
         const { manager } = requireValue(runtime.state);
         const ctx = host.runner.createContext();
         const definition = requireValue(host.runner.getToolDefinition(toolName));
@@ -303,8 +310,9 @@ describe("Pi host parity reconcile", () => {
     runtime.install();
     try {
       await host.handlers.get("session_start")({}, { cwd: projectA });
-      await waitFor(
+      await vi.waitUntil(
         () => host.api.getActiveTools().includes("mcp__proj_a__noop") && runtime.directToolsFrozen,
+        HOST_PARITY_WAIT,
       );
       const beforeA = await host.handlers.emitBeforeAgentStart({ cwd: projectA });
       expect(beforeA.systemPromptOptions.sections["mcp_servers"]).toContain("proj-a");
@@ -312,7 +320,10 @@ describe("Pi host parity reconcile", () => {
 
       const syncToolSurface = vi.spyOn(runtime, "syncToolSurface");
       const beforeB = await host.handlers.emitBeforeAgentStart({ cwd: projectB });
-      await waitFor(() => host.api.getActiveTools().includes("mcp__proj_b__noop"));
+      await vi.waitUntil(
+        () => host.api.getActiveTools().includes("mcp__proj_b__noop"),
+        HOST_PARITY_WAIT,
+      );
       expect(host.api.getActiveTools()).not.toContain("mcp__proj_a__noop");
       expect(beforeB.systemPromptOptions.sections["mcp_servers"]).toContain("proj-b");
       expect(beforeB.systemPromptOptions.sections["mcp_servers"]).not.toContain("proj-a");
@@ -341,7 +352,10 @@ describe("Pi host parity reconcile", () => {
         },
       });
       await host.runner.emit({ type: "mcp_servers_change", servers: [] });
-      await waitFor(() => host.api.getActiveTools().includes("mcp__proj_c__noop"));
+      await vi.waitUntil(
+        () => host.api.getActiveTools().includes("mcp__proj_c__noop"),
+        HOST_PARITY_WAIT,
+      );
       const beforeC = await host.handlers.emitBeforeAgentStart({ cwd: projectB });
       expect(beforeC.systemPromptOptions.sections["mcp_servers"]).toContain("proj-b");
       expect(beforeC.systemPromptOptions.sections["mcp_servers"]).toContain("proj-c");
@@ -380,11 +394,12 @@ describe("Pi host parity reconcile", () => {
       expect(runtime.state).toBeNull();
 
       await host.handlers.emitBeforeAgentStart({ cwd: projectB });
-      await waitFor(
+      await vi.waitUntil(
         () =>
           runtime.state?.toolMetadata
             .get("cached-b")
             ?.some((tool) => tool.name === "mcp__cached_b__noop") ?? false,
+        HOST_PARITY_WAIT,
       );
       expect(runtime.state?.toolMetadata.get("cached-b")?.map((tool) => tool.name)).not.toContain(
         "cached_b_noop",
@@ -395,11 +410,12 @@ describe("Pi host parity reconcile", () => {
         mcpServers: { "cached-b": lazyServer },
       });
       await host.runner.emit({ type: "mcp_servers_change", servers: [] });
-      await waitFor(
+      await vi.waitUntil(
         () =>
           runtime.state?.toolMetadata
             .get("cached-b")
             ?.some((tool) => tool.name === "cached_b_noop") ?? false,
+        HOST_PARITY_WAIT,
       );
     } finally {
       await host.dispose();
@@ -430,17 +446,32 @@ describe("Pi host parity reconcile", () => {
     runtime.install();
     try {
       await host.handlers.get("session_start")({}, { cwd: projectA });
-      await waitFor(() => runtime.state?.manager.getConnection("proj-a")?.status === "connected");
+      await vi.waitUntil(
+        () => runtime.state?.manager.getConnection("proj-a")?.status === "connected",
+        HOST_PARITY_WAIT,
+      );
       const tracesA = join(projectA, ".pi", "fitch-mcp-adapter", "traces");
       const tracesB = join(projectB, ".pi", "fitch-mcp-adapter", "traces");
-      await waitFor(() => existsSync(tracesA) && readdirSync(tracesA).length > 0);
+      await vi.waitUntil(
+        () => existsSync(tracesA) && readdirSync(tracesA).length > 0,
+        HOST_PARITY_WAIT,
+      );
       expect(existsSync(tracesB)).toBe(false);
 
       await host.handlers.emitBeforeAgentStart({ cwd: projectB });
-      await waitFor(() => runtime.state?.manager.getConnection("proj-b")?.status === "connected");
-      await waitFor(() => existsSync(tracesB) && readdirSync(tracesB).length > 0);
+      await vi.waitUntil(
+        () => runtime.state?.manager.getConnection("proj-b")?.status === "connected",
+        HOST_PARITY_WAIT,
+      );
+      await vi.waitUntil(
+        () => existsSync(tracesB) && readdirSync(tracesB).length > 0,
+        HOST_PARITY_WAIT,
+      );
       const traceBFile = join(tracesB, readdirSync(tracesB)[0] ?? "");
-      await waitFor(() => readFileSync(traceBFile, "utf-8").includes('"server":"proj-b"'));
+      await vi.waitUntil(
+        () => readFileSync(traceBFile, "utf-8").includes('"server":"proj-b"'),
+        HOST_PARITY_WAIT,
+      );
     } finally {
       await host.dispose();
     }

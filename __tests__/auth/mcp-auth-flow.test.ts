@@ -288,16 +288,13 @@ describe("mcp-auth-flow", () => {
   describe("runtime shutdown and pending state cleanup", () => {
     it("waits for an in-flight shutdown when shutdownOAuth is called concurrently", async () => {
       const concurrentRuntime = createOAuthRuntime();
-      let releaseStart: (() => void) | undefined;
-      const pendingOperation = new Promise<{ authorizationUrl: string }>((resolve) => {
-        releaseStart = () => resolve({ authorizationUrl: "" });
-      });
+      const pendingOperation = Promise.withResolvers<{ authorizationUrl: string }>();
       getRuntimeState(concurrentRuntime).pendingStarts.set("slow-start", {
         serverUrl: "https://api.example.com/mcp",
         oauthConfig: {},
         requiredScope: undefined,
         controller: new AbortController(),
-        operation: pendingOperation,
+        operation: pendingOperation.promise,
       });
 
       const first = shutdownOAuth(concurrentRuntime);
@@ -313,7 +310,7 @@ describe("mcp-auth-flow", () => {
       });
       expect(secondSettled).toBe(false);
 
-      releaseStart?.();
+      pendingOperation.resolve({ authorizationUrl: "" });
       await Promise.all([first, trackedSecond]);
       expect(secondSettled).toBe(true);
     });

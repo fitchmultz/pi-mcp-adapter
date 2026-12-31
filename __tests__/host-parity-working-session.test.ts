@@ -10,10 +10,10 @@ import { requireValue } from "./fixtures/extension-lifecycle.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import {
   FIXTURE_TOOLS_SERVER,
+  HOST_PARITY_WAIT,
   SAVED_TOOL_OWNER_TYPE,
   saveCachedCatalog,
   useHostParityWorkspace,
-  waitFor,
 } from "./host-parity-harness.ts";
 
 describe("Pi host parity working session and frozen pins", () => {
@@ -269,8 +269,9 @@ describe("Pi host parity working session and frozen pins", () => {
         { type: "session_start", reason: "startup" },
         { ...fixture.context, cwd: project },
       );
-      await waitFor(
+      await vi.waitUntil(
         () => runtime.state !== null && fixture.api.getActiveTools().includes("mcp__demo__noop"),
+        HOST_PARITY_WAIT,
       );
       const state = requireValue(runtime.state);
       const connection = requireValue(state.manager.getConnection("demo"));

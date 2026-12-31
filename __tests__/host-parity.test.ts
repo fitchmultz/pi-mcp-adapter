@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createCodemodeExtension,
   createMcpExtension,
@@ -13,9 +13,9 @@ import {
   createRealPiSession,
   FIXTURE_SEARCH_CATALOG_SERVER,
   FIXTURE_TOOLS_SERVER,
+  HOST_PARITY_WAIT,
   readStartCount,
   useHostParityWorkspace,
-  waitFor,
   writeJson,
 } from "./host-parity-harness.ts";
 
@@ -48,10 +48,12 @@ describe("Pi host parity integration", () => {
         extensionFactories: codemodeFirst ? [codemode, adapter] : [adapter, codemode],
       });
       try {
-        await waitFor(() =>
-          session
-            .getAllTools()
-            .some((tool) => tool.name === "mcp__docs__noop" && tool.exposure === "deferred"),
+        await vi.waitUntil(
+          () =>
+            session
+              .getAllTools()
+              .some((tool) => tool.name === "mcp__docs__noop" && tool.exposure === "deferred"),
+          HOST_PARITY_WAIT,
         );
         const start = () =>
           session.extensionRunner.emitBeforeAgentStart(
@@ -134,11 +136,12 @@ describe("Pi host parity integration", () => {
       additionalExtensionPaths: [resolve("index.ts")],
     });
     try {
-      await waitFor(
+      await vi.waitUntil(
         () =>
           session.getActiveToolNames().includes("mcp__ext_init__noop") &&
           session.getActiveToolNames().includes("mcp__overridden__noop") &&
           readStartCount(keepStartLog) === 1,
+        HOST_PARITY_WAIT,
       );
       expect(runnerErrors).toEqual([]);
       expect(readStartCount(extInitLog)).toBe(1);
@@ -155,8 +158,9 @@ describe("Pi host parity integration", () => {
         env: { MCP_START_LOG_FILE: extLateLog },
         exposure: "deferred",
       });
-      await waitFor(() =>
-        session.getAllTools().some((tool) => tool.name === "mcp__ext_late__noop"),
+      await vi.waitUntil(
+        () => session.getAllTools().some((tool) => tool.name === "mcp__ext_late__noop"),
+        HOST_PARITY_WAIT,
       );
       expect(
         session.getAllTools().find((tool) => tool.name === "mcp__ext_late__noop")?.exposure,
@@ -172,15 +176,19 @@ describe("Pi host parity integration", () => {
         env: { MCP_START_LOG_FILE: extLateLog },
         exposure: "direct",
       });
-      await waitFor(() => session.getActiveToolNames().includes("mcp__ext_late__noop"));
+      await vi.waitUntil(
+        () => session.getActiveToolNames().includes("mcp__ext_late__noop"),
+        HOST_PARITY_WAIT,
+      );
       expect(readStartCount(keepStartLog)).toBe(1);
 
       // Unregister the extension server and verify its tool is withdrawn while config servers stay up.
       api.unregisterMcpServer("ext-late");
-      await waitFor(
+      await vi.waitUntil(
         () =>
           session.getAllTools().find((tool) => tool.name === "mcp__ext_late__noop")?.exposure ===
           "hidden",
+        HOST_PARITY_WAIT,
       );
       expect(readStartCount(keepStartLog)).toBe(1);
       expect(runnerErrors).toEqual([]);
@@ -209,7 +217,10 @@ describe("Pi host parity integration", () => {
       additionalExtensionPaths: [resolve("index.ts")],
     });
     try {
-      await waitFor(() => session.getActiveToolNames().includes("mcp__global_native__noop"));
+      await vi.waitUntil(
+        () => session.getActiveToolNames().includes("mcp__global_native__noop"),
+        HOST_PARITY_WAIT,
+      );
       expect(session.getAllTools().map((tool) => tool.name)).not.toContain("global_native_noop");
       expect(readStartCount(globalStartLog)).toBe(1);
     } finally {
@@ -306,10 +317,11 @@ describe("Pi host parity integration", () => {
       additionalExtensionPaths: [resolve("index.ts")],
     });
     try {
-      await waitFor(
+      await vi.waitUntil(
         () =>
           session.getActiveToolNames().includes("mcp__alpha__probe") &&
           session.getAllTools().some((tool) => tool.name === "mcp__beta__probe"),
+        HOST_PARITY_WAIT,
       );
 
       // alpha: probe is direct (active), advance is codemode, hidden is excluded.

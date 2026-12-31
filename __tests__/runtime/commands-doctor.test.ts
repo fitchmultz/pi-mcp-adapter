@@ -1,18 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { showStatus, showTools } from "../../commands.ts";
 import { showDoctor } from "../../mcp-doctor.ts";
 import { createPanelHost } from "../fixtures/panel-host.ts";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { createTestState } from "../test-state.ts";
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 async function createDoctorFixture(options: Parameters<typeof createTestState>[0]) {
   const host = await createPanelHost();
@@ -77,7 +71,7 @@ describe("MCP doctor diagnostics and auth credential checks", () => {
   });
 
   it("reports a targeted blocked project server and prototype-key blocked servers", async () => {
-    const project = makeTempDir("pi-mcp-ws2-doctor-blocked-");
+    const project = await makeTempDir("pi-mcp-ws2-doctor-blocked-");
     writeFileSync(
       join(project, ".mcp.json"),
       JSON.stringify({
@@ -111,7 +105,7 @@ describe("MCP doctor diagnostics and auth credential checks", () => {
   });
 
   it("respects disabled native Pi discovery when status, doctor, and tools explain unavailable targets", async () => {
-    const root = makeTempDir("pi-mcp-tools-native-pi-");
+    const root = await makeTempDir("pi-mcp-tools-native-pi-");
     const home = join(root, "home");
     const agentDir = join(home, ".pi", "agent");
     const project = join(root, "project");

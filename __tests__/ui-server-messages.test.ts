@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 import { materializeUiMessages } from "../ui-message-history.ts";
 import { maybeStartUiSession } from "../ui-session.ts";
 import { request } from "./fixtures/strict-ui-boundaries-http.ts";
@@ -113,8 +113,7 @@ describe("UI server message history", () => {
   });
 
   it("retains messages in memory and warns when persistence fails", async () => {
-    const root = await mkdtemp(join(tmpdir(), "mcp-ui-server-failure-"));
-    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const root = await makeTempDir("mcp-ui-server-failure-");
     const blocked = join(root, "blocked");
     await writeFile(blocked, "not a directory");
     const context = await createTestExtensionContext();

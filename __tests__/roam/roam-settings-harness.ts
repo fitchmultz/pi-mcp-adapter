@@ -198,17 +198,7 @@ export async function startAuthEchoMcpServer(): Promise<{
   return {
     url: `http://127.0.0.1:${address.port}/mcp`,
     requests,
-    close: async () => {
-      await new Promise<void>((resolveClose, rejectClose) => {
-        httpServer.close((error) => {
-          if (error) {
-            rejectClose(error);
-          } else {
-            resolveClose();
-          }
-        });
-      });
-    },
+    close: () => httpServer[Symbol.asyncDispose](),
   };
 }
 

@@ -108,33 +108,24 @@ function verifyEs256Claims(token: string, key: KeyObject) {
 }
 
 function createGate(): CrossAppGate {
-  let enter!: () => void;
-  let release!: () => void;
-  let disconnected!: () => void;
-  const started = new Promise<void>((resolve) => {
-    enter = resolve;
-  });
-  const wait = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const aborted = new Promise<void>((resolve) => {
-    disconnected = resolve;
-  });
+  const started = Promise.withResolvers<undefined>();
+  const released = Promise.withResolvers<undefined>();
+  const aborted = Promise.withResolvers<undefined>();
   let wasAborted = false;
   return {
-    started,
-    release,
-    aborted,
+    started: started.promise,
+    release: () => released.resolve(undefined),
+    aborted: aborted.promise,
     wasAborted: () => wasAborted,
     hold: async (res: ServerResponse) => {
       res.once("close", () => {
         if (!res.writableEnded) {
           wasAborted = true;
-          disconnected();
+          aborted.resolve(undefined);
         }
       });
-      enter();
-      await wait;
+      started.resolve(undefined);
+      await released.promise;
     },
   };
 }

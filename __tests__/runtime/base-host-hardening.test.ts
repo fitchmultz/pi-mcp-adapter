@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { InMemoryTransport, SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { updateStatusBar } from "../../host-catalog.ts";
 import { reconcileSessionState } from "../../host-reconcile.ts";
 import { createMcpAdapter } from "../../index.ts";
@@ -362,8 +363,7 @@ describe("configuration lifetimes", () => {
   it.each(["$env:CACHE_SCOPE", "{env:CACHE_SCOPE}"])(
     "rechecks %s before reusing a frozen catalog",
     async (expression) => {
-      const root = await mkdtemp(join(tmpdir(), "mcp-dynamic-cache-"));
-      onTestFinished(() => rm(root, { recursive: true, force: true }));
+      const root = await makeTempDir("mcp-dynamic-cache-");
       vi.stubEnv("PI_CODING_AGENT_DIR", root);
       vi.stubEnv("CACHE_SCOPE", "one");
       const definition = { url: "https://example.test/mcp", headers: { scope: expression } };

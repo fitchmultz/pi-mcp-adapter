@@ -2,10 +2,11 @@ import { existsSync, symlinkSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { MCP_SERVERS_SECTION } from "../../mcp-servers-prompt.ts";
 import { computeServerHash } from "../../metadata-cache.ts";
 import type { McpConfig, ServerEntry } from "../../types.ts";
-import { createTempRoot, openPrintHost } from "./print-session-harness.ts";
+import { openPrintHost } from "./print-session-harness.ts";
 
 interface PrintFixturePaths {
   readonly root: string;
@@ -24,7 +25,7 @@ interface FrozenPrintHostOptions {
 }
 
 async function openFrozenPrintHost(input: FrozenPrintHostOptions) {
-  const root = await createTempRoot("pi-mcp-print-switch-");
+  const root = await makeTempDir("pi-mcp-print-switch-");
   const agentDir = join(root, "agent");
   const adapterDir = join(agentDir, "fitch-mcp-adapter");
   const launchDir = join(root, "launch");
@@ -98,7 +99,7 @@ async function openFrozenPrintHost(input: FrozenPrintHostOptions) {
 
 describe("deferred print context switches", () => {
   it("restores branch tools before the first prompt when a cwd switch enables an eager server", async () => {
-    const root = await createTempRoot("pi-mcp-print-switch-");
+    const root = await makeTempDir("pi-mcp-print-switch-");
     const agentDir = join(root, "agent");
     const launchDir = join(root, "launch");
     const projectDir = join(root, "project");
@@ -247,7 +248,7 @@ describe("deferred print context switches", () => {
   );
 
   it("transforms a workspace prompt found only after hydrating and switching cwd", async () => {
-    const root = await createTempRoot("pi-mcp-print-switch-");
+    const root = await makeTempDir("pi-mcp-print-switch-");
     const agentDir = join(root, "agent");
     const launchDir = join(root, "launch");
     const projectDir = join(root, "project");

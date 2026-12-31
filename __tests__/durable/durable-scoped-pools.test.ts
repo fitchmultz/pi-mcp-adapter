@@ -2,12 +2,12 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import type { DurableExecutionEnv } from "../../durable.ts";
 import { asObjectRecord } from "../../mcp-output-values.ts";
 import {
   findTool,
   isolateHome,
-  makeTempDir,
   makeToolApi,
   resetDurableTestGlobals,
   startHttpMcpServer,
@@ -328,8 +328,9 @@ describe("Durable workspace connection pools", () => {
         JSON.stringify({ mcpServers: { scopedSrv: { url: "https://scoped.example/mcp" } } }),
       ],
     ]);
+    const readStarted = Promise.withResolvers<undefined>();
+    const releaseRead = Promise.withResolvers<undefined>();
     let observedFlightSignal: AbortSignal | undefined;
-    let releaseRead: (() => void) | undefined;
     let readCount = 0;
 
     const otherEnv = makeRemoteEnv(otherFiles, {
@@ -339,17 +340,17 @@ describe("Durable workspace connection pools", () => {
         if (path === "/srv/other/.mcp.json") {
           readCount += 1;
           observedFlightSignal = ctx.abortSignal;
-          await new Promise<void>((resolve, reject) => {
-            const onAbort = () => {
-              const reason: unknown = ctx.abortSignal?.reason;
-              reject(reason instanceof Error ? reason : new Error("aborted"));
-            };
-            ctx.abortSignal?.addEventListener("abort", onAbort, { once: true });
-            releaseRead = () => {
-              ctx.abortSignal?.removeEventListener("abort", onAbort);
-              resolve();
-            };
-          });
+          const onAbort = () => {
+            const reason: unknown = ctx.abortSignal?.reason;
+            releaseRead.reject(reason instanceof Error ? reason : new Error("aborted"));
+          };
+          ctx.abortSignal?.addEventListener("abort", onAbort, { once: true });
+          readStarted.resolve(undefined);
+          try {
+            await releaseRead.promise;
+          } finally {
+            ctx.abortSignal?.removeEventListener("abort", onAbort);
+          }
         }
       },
     });
@@ -366,9 +367,7 @@ describe("Durable workspace connection pools", () => {
       makeToolApi(otherEnv),
       withAbortSignal(abortA.signal, BACKGROUND_CONTEXT),
     );
-    await vi.waitFor(() => {
-      expect(releaseRead).toBeDefined();
-    });
+    await readStarted.promise;
     const callB = mcp.execute(
       { action: "status" },
       makeToolApi(otherEnv),
@@ -382,7 +381,7 @@ describe("Durable workspace connection pools", () => {
     expect(observedFlightSignal?.aborted).toBe(false);
 
     // Release the shared load -> Caller B succeeds cleanly with a single load flight.
-    releaseRead?.();
+    releaseRead.resolve(undefined);
     const resB = await callB;
     expect(resB.isError).toBeUndefined();
     expect(resB.output?.[0]?.type === "text" ? resB.output[0].text : "").toContain("scopedSrv");

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { basename } from "node:path";
 import {
   Client,
   InMemoryTransport,
@@ -11,23 +10,18 @@ import {
 import { McpServer } from "@modelcontextprotocol/server";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { readMcpResult } from "../../mcp-output-guard.ts";
 import { executeCall } from "../../proxy-modes.ts";
 import { executeResourceRead } from "../../resource-tools.ts";
 import { createTestState } from "../test-state.ts";
-
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 async function createBoundaryFixture(options: {
   toolResult?: CallToolResult;
   resourceResult?: ReadResourceResult;
   outputGuard?: { maxBytes?: number; maxLines?: number; detailsMaxBytes?: number };
 }) {
-  const directory = await tempDir("mcp-media-boundary-");
+  const directory = await makeTempDir("mcp-media-boundary-");
   let currentToolResult: CallToolResult = options.toolResult ?? {
     content: [{ type: "text", text: "ok" }],
   };

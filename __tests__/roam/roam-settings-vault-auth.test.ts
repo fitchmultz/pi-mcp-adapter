@@ -362,9 +362,7 @@ describe("Roam vault auth policy", () => {
       expect(receivedHeaders[0]?.["x-literal-bang"]).toBe(literalBang);
       expect(receivedHeaders[0]?.["x-literal-env"]).toBe(literalEnv);
     } finally {
-      await new Promise<void>((resolveClose) => {
-        discoveryServer.close(() => resolveClose());
-      });
+      await discoveryServer[Symbol.asyncDispose]();
       vi.unstubAllEnvs();
     }
 
