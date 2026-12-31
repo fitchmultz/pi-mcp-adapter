@@ -644,6 +644,62 @@ describe("quality policy", () => {
       "Shared automation workflow calls must use the same commit SHA",
     ],
     [
+      "different shared automation SHA in a CI checkout",
+      (root: string) => {
+        const file = join(root, ".github/workflows/ci.yml");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace(
+            "repository: fitchmultz/.github\n          ref: ${{ needs.resolve.outputs.automation-ref }}",
+            'Repository: "  FitchMultz/.GitHub  "\n          Ref: 52fc7aad0cc8e2d99e4361a89f2b261a6c77ffb6',
+          ),
+        );
+      },
+      "Shared automation workflow calls must use the same commit SHA",
+    ],
+    [
+      "different shared automation SHA passed to local release qualification",
+      (root: string) => {
+        const file = join(root, ".github/workflows/npm-release.yml");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace(
+            "uses: ./.github/workflows/release-qualification.yml\n    with:\n      automation-ref: ${{ needs.plan.outputs.automation-ref }}",
+            "uses: ./.github/workflows/release-qualification.yml\n    with:\n      AUTOMATION-REF: 52fc7aad0cc8e2d99e4361a89f2b261a6c77ffb6",
+          ),
+        );
+      },
+      "Shared automation workflow calls must use the same commit SHA",
+    ],
+    [
+      "different shared automation SHA in the expectation forwarded to the host resolver",
+      (root: string) => {
+        const file = join(root, ".github/workflows/ci.yml");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace(
+            'default: ""',
+            "default: 52fc7aad0cc8e2d99e4361a89f2b261a6c77ffb6",
+          ),
+        );
+      },
+      "Shared automation workflow calls must use the same commit SHA",
+    ],
+    [
+      "automation checkout from a job that does not resolve the shared revision",
+      (root: string) => {
+        const file = join(root, ".github/workflows/ci.yml");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace(
+            "ref: ${{ needs.resolve.outputs.automation-ref }}",
+            "ref: ${{ needs.changes.outputs.automation-ref }}",
+          ),
+        );
+      },
+      "shared automation checkout requires a full commit SHA or a resolved automation ref",
+    ],
+    [
       "service image without a digest",
       (root: string) =>
         write(
