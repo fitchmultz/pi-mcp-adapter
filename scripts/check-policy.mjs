@@ -417,11 +417,11 @@ function verifyAcceptanceWorkflow() {
       "${{ !cancelled() && steps.gate.outcome == 'success' && needs.changes.outputs.code == 'true' }}",
     ],
     [
-      "npm audit --audit-level=moderate",
+      "run: npm audit --audit-level=moderate",
       "${{ !cancelled() && needs.changes.outputs.code == 'true' && steps.install.outcome == 'success' }}",
     ],
     [
-      "npm audit --prefix examples/interactive-visualizer --audit-level=moderate",
+      "run: npm audit --prefix examples/interactive-visualizer --audit-level=moderate",
       "${{ !cancelled() && needs.changes.outputs.code == 'true' && steps.install.outcome == 'success' }}",
     ],
     ["run: npm run check:quality", "${{ !cancelled() && steps.host.outcome == 'success' }}"],

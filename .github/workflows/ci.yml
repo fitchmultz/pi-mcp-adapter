@@ -459,11 +459,12 @@ jobs:
         id: install
         if: ${{ !cancelled() && steps.gate.outcome == 'success' && (needs.changes.outputs.code != 'true' || steps.lockfiles.outcome == 'success') }}
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Dependency vulnerability audit
+      - name: Audit adapter dependencies
         if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && steps.install.outcome == 'success' }}
-        run: |
-          npm audit --audit-level=moderate
-          npm audit --prefix examples/interactive-visualizer --audit-level=moderate
+        run: npm audit --audit-level=moderate
+      - name: Audit visualizer dependencies
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && steps.install.outcome == 'success' }}
+        run: npm audit --prefix examples/interactive-visualizer --audit-level=moderate
       - name: Docs-only formatting check
         if: ${{ !cancelled() && needs.changes.outputs.code != 'true' && steps.install.outcome == 'success' }}
         run: npm run format:check
