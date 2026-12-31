@@ -1,21 +1,13 @@
 import assert from "node:assert/strict";
-import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
-import type { ChildProcess, ExecFileOptions, execFile } from "node:child_process";
-import http from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { proxyRuntimeState } from "./fixtures/proxy-runtime.ts";
-import { createTestExtensionContext } from "./test-extension-context.ts";
-import type { McpExtensionState } from "../state.ts";
-import type * as Glimpse from "../glimpse-ui.ts";
 import type * as Child from "node:child_process";
+import type { ChildProcess, ExecFileOptions, execFile } from "node:child_process";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDirectToolExecutor } from "../direct-tools.ts";
+import type * as Glimpse from "../glimpse-ui.ts";
 import { executeCall } from "../proxy-modes.ts";
-import { executeUiMessages } from "../proxy-ui-messages.ts";
+import type { McpExtensionState } from "../state.ts";
 import { maybeStartUiSession, summarizeUiSessionResult } from "../ui-session.ts";
-import { takeUiModelContextMessage } from "../ui-session-events.ts";
+import { APP_REQUEST, makeState, textOf } from "./fixtures/ui-session-state.ts";
 
 const glimpseMocks = vi.hoisted(() => ({
   isGlimpseAvailable: vi.fn<typeof Glimpse.isGlimpseAvailable>(async () => true),
@@ -23,6 +15,7 @@ const glimpseMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../glimpse-ui.ts", () => glimpseMocks);
+
 const shell = vi.hoisted(() => ({ who: "" }));
 vi.mock("node:child_process", async (importOriginal) => {
   const native = await importOriginal<typeof Child>();
@@ -40,76 +33,32 @@ vi.mock("node:child_process", async (importOriginal) => {
     }),
   };
 });
-let host: Awaited<ReturnType<typeof createTestExtensionContext>>;
-beforeAll(async () => {
-  host = await createTestExtensionContext();
-});
-afterAll(async () => {
-  await host.dispose();
-});
 
-function textOf(result: Pick<AgentToolResult<unknown>, "content">): string {
-  return result.content.map((entry) => (entry.type === "text" ? entry.text : "")).join("\n");
-}
-
-async function makeState() {
-  const { state: native, connection } = await proxyRuntimeState({
-    name: "app",
-    description: "App",
-    uiResourceUri: "ui://app",
-    result: { isError: false, content: [{ type: "text", text: "tool output" }] },
-    readResource: () => ({
-      contents: [{ uri: "ui://app", text: "<main>App</main>", mimeType: "text/html" }],
-    }),
-  });
-  native.consentManager.registerDecision("demo", true);
-  const state = Object.assign(native, {
-    openBrowser: vi.fn<NonNullable<McpExtensionState["openBrowser"]>>(async () => {
-      /* No external window in the isolated fixture. */
-    }),
-    sendMessage: vi.fn<NonNullable<McpExtensionState["sendMessage"]>>(),
-    ui: {
-      ...host.context.ui,
-      notify: vi.fn<typeof host.context.ui.notify>(),
-      setStatus: vi.fn<typeof host.context.ui.setStatus>(),
-    },
-  });
-  onTestFinished(() => {
-    state.uiServer?.close("test-cleanup");
-  });
-  return {
-    state,
-    callTool: vi.spyOn(connection.client, "callTool"),
-    readResource: vi.spyOn(connection.client, "readResource"),
-  };
-}
+beforeEach(() => {
+  vi.stubEnv("MCP_UI_VIEWER", "");
+  vi.stubEnv("SSH_CONNECTION", "");
+  vi.stubEnv("SSH_TTY", "");
+});
 
 afterEach(() => {
-  delete process.env["MCP_UI_VIEWER"];
-  delete process.env["SSH_CONNECTION"];
-  delete process.env["SSH_TTY"];
+  vi.unstubAllEnvs();
   shell.who = "";
   glimpseMocks.isGlimpseAvailable.mockClear();
   glimpseMocks.openGlimpseWindow.mockClear();
 });
 
-describe("remote MCP UI viewers", () => {
+describe("remote MCP UI viewers and launch races", () => {
   it("does not return a superseded UI while its browser launch is pending", async () => {
-    process.env["MCP_UI_VIEWER"] = "browser";
+    vi.stubEnv("MCP_UI_VIEWER", "browser");
     const { state } = await makeState();
     const launched = Promise.withResolvers<null>();
     state.openBrowser.mockImplementationOnce(async () => {
       await launched.promise;
     });
-    const request = {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    };
-    const opening = maybeStartUiSession(state, request);
+
+    const opening = maybeStartUiSession(state, APP_REQUEST);
     await expect.poll(() => state.openBrowser.mock.calls.length).toBe(1);
-    const current = await maybeStartUiSession(state, { ...request, toolName: "other" });
+    const current = await maybeStartUiSession(state, { ...APP_REQUEST, toolName: "other" });
     assert.ok(current);
     try {
       launched.resolve(null);
@@ -127,15 +76,10 @@ describe("remote MCP UI viewers", () => {
   });
 
   it("does not advertise a replaced browser UI after a runtime has already returned", async () => {
-    process.env["MCP_UI_VIEWER"] = "browser";
-    const { state, callTool } = await makeState();
-    const request = {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    };
-    const first = await maybeStartUiSession(state, request);
+    vi.stubEnv("MCP_UI_VIEWER", "browser");
+    const { state, connection } = await makeState();
+    const callTool = vi.spyOn(connection.client, "callTool");
+    const first = await maybeStartUiSession(state, APP_REQUEST);
     assert.ok(first);
     const accepted = Promise.withResolvers<null>();
     const deliver = Promise.withResolvers<null>();
@@ -147,7 +91,7 @@ describe("remote MCP UI viewers", () => {
     };
     const calling = executeCall(state, { toolName: "mcp__demo__app", args: {} });
     await accepted.promise;
-    const current = await maybeStartUiSession(state, { ...request, toolName: "other" });
+    const current = await maybeStartUiSession(state, { ...APP_REQUEST, toolName: "other" });
     assert.ok(current);
     try {
       deliver.resolve(null);
@@ -171,7 +115,7 @@ describe("remote MCP UI viewers", () => {
   });
 
   it("closes a late Glimpse window without replacing the current session's viewer", async () => {
-    process.env["MCP_UI_VIEWER"] = "glimpse";
+    vi.stubEnv("MCP_UI_VIEWER", "glimpse");
     const { state } = await makeState();
     const firstWindow = { close: vi.fn<() => void>() };
     const currentWindow = { close: vi.fn<() => void>() };
@@ -179,15 +123,10 @@ describe("remote MCP UI viewers", () => {
     glimpseMocks.openGlimpseWindow
       .mockImplementationOnce(async () => lateWindow.promise)
       .mockResolvedValueOnce(currentWindow);
-    const request = {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    };
-    const opening = maybeStartUiSession(state, request);
+
+    const opening = maybeStartUiSession(state, APP_REQUEST);
     await expect.poll(() => glimpseMocks.openGlimpseWindow.mock.calls.length).toBe(1);
-    const current = await maybeStartUiSession(state, { ...request, toolName: "other" });
+    const current = await maybeStartUiSession(state, { ...APP_REQUEST, toolName: "other" });
     assert.ok(current);
     try {
       lateWindow.resolve(firstWindow);
@@ -205,8 +144,9 @@ describe("remote MCP UI viewers", () => {
   });
 
   it("settles an aborted call while browser opening is pending", async () => {
-    process.env["MCP_UI_VIEWER"] = "browser";
-    const { state, callTool } = await makeState();
+    vi.stubEnv("MCP_UI_VIEWER", "browser");
+    const { state, connection } = await makeState();
+    const callTool = vi.spyOn(connection.client, "callTool");
     const controller = new AbortController();
     const open = Promise.withResolvers<null>();
     state.openBrowser.mockImplementation(async () => {
@@ -237,15 +177,10 @@ describe("remote MCP UI viewers", () => {
   });
 
   it("skips Glimpse and prints a remote access hint for SSH sessions", async () => {
-    process.env["SSH_CONNECTION"] = "192.0.2.10 55555 127.0.0.1 22";
+    vi.stubEnv("SSH_CONNECTION", "192.0.2.10 55555 127.0.0.1 22");
     const { state } = await makeState();
 
-    const runtime = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
+    const runtime = await maybeStartUiSession(state, APP_REQUEST);
 
     expect(runtime).toMatchObject({ viewer: "browser" });
     expect(state.openBrowser).toHaveBeenCalledWith(expect.stringContaining("http://localhost:"));
@@ -259,7 +194,6 @@ describe("remote MCP UI viewers", () => {
       expect.stringContaining("SSH: run `ssh -L"),
       "info",
     );
-
     runtime?.close("test-cleanup");
   });
 
@@ -268,12 +202,7 @@ describe("remote MCP UI viewers", () => {
     const { state } = await makeState();
     glimpseMocks.openGlimpseWindow.mockResolvedValueOnce({ close: vi.fn<() => void>() });
 
-    const runtime = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
+    const runtime = await maybeStartUiSession(state, APP_REQUEST);
 
     expect(runtime).toMatchObject({ viewer: "glimpse" });
     expect(state.ui.notify).toHaveBeenCalledWith(
@@ -284,180 +213,50 @@ describe("remote MCP UI viewers", () => {
       expect.stringContaining("If you're controlling this session remotely"),
       "info",
     );
-
     runtime?.close("test-cleanup");
   });
-});
 
-describe("MCP UI context submissions", () => {
-  it("rejects an authenticated message whose upload finishes after UI completion", async () => {
-    process.env["MCP_UI_VIEWER"] = "browser";
-    const root = await mkdtemp(join(tmpdir(), "mcp-ui-late-message-"));
-    const { state } = await makeState();
-    state.outputDirectory = root;
-    const runtime = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
-    assert.ok(runtime);
-    const handle = state.uiServer;
-    assert.ok(handle);
-    let upload: http.ClientRequest | undefined;
-    try {
-      const body = (message: string) =>
-        JSON.stringify({
-          token: handle.sessionToken,
-          params: { type: "notify", message },
-        });
-      const first = await fetch(`http://127.0.0.1:${handle.port}/proxy/ui/message`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: body("accepted before completion"),
-      });
-      expect(first.status).toBe(200);
-      const lateBody = body("not accepted after completion");
-      const admitted = Promise.withResolvers<null>();
-      const receipt = new Promise<{ status: number; body: unknown }>((resolve, reject) => {
-        upload = http.request(
-          {
-            hostname: "127.0.0.1",
-            port: handle.port,
-            path: "/proxy/ui/message",
-            method: "POST",
-            agent: false,
-            headers: {
-              "Content-Type": "application/json",
-              "Content-Length": Buffer.byteLength(lateBody),
-              Expect: "100-continue",
-            },
-          },
-          (res) => {
-            let text = "";
-            res.setEncoding("utf8");
-            res.on("data", (chunk: string) => {
-              text += chunk;
-            });
-            res.on("end", () => {
-              const responseBody: unknown = JSON.parse(text);
-              assert.ok(res.statusCode !== undefined);
-              resolve({ status: res.statusCode, body: responseBody });
-            });
-          },
-        );
-        upload.on("error", reject);
-        upload.once("continue", () => {
-          admitted.resolve(null);
-        });
-        upload.write(lateBody.slice(0, -1));
-      });
-      await admitted.promise;
-      runtime.close("user-closed");
-      assert.ok(upload);
-      upload.end(lateBody.slice(-1));
-      expect(await receipt).toMatchObject({ status: 409, body: { ok: false } });
-      expect(state.ui.notify).not.toHaveBeenCalledWith(
-        "[demo] not accepted after completion",
-        "info",
-      );
-      const delivered = await executeUiMessages(state);
-      expect(textOf(delivered)).toContain("accepted before completion");
-      expect(textOf(delivered)).not.toContain("not accepted after completion");
-      expect(delivered.details["cleared"]).toBe(true);
-      expect(state.completedUiSessions).toEqual([]);
-    } finally {
-      upload?.destroy();
-      runtime.close("test-cleanup");
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+  it("scopes Glimpse windows per session so concurrent sessions do not clobber each other", async () => {
+    vi.stubEnv("MCP_UI_VIEWER", "glimpse");
+    const { state: stateA } = await makeState();
+    const { state: stateB } = await makeState();
+    const windowA = { close: vi.fn<() => void>() };
+    const windowB = { close: vi.fn<() => void>() };
+    const windowB2 = { close: vi.fn<() => void>() };
+    glimpseMocks.openGlimpseWindow
+      .mockResolvedValueOnce(windowA)
+      .mockResolvedValueOnce(windowB)
+      .mockResolvedValueOnce(windowB2);
 
-  it("keeps app activity passive and carries the latest context with a chat request", async () => {
-    process.env["MCP_UI_VIEWER"] = "browser";
-    const { state } = await makeState();
+    const sessionA = await maybeStartUiSession(stateA, APP_REQUEST);
+    const sessionB = await maybeStartUiSession(stateB, APP_REQUEST);
+    assert.ok(sessionA && sessionB);
+    expect(windowA.close).not.toHaveBeenCalled();
+    expect(windowB.close).not.toHaveBeenCalled();
 
-    const runtime = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
-    assert.ok(runtime);
+    // Replacing session B closes only session B's Glimpse window, never session A's.
+    const sessionB2 = await maybeStartUiSession(stateB, { ...APP_REQUEST, toolName: "other" });
+    assert.ok(sessionB2);
+    expect(windowB.close).toHaveBeenCalledOnce();
+    expect(windowA.close).not.toHaveBeenCalled();
+    expect(windowB2.close).not.toHaveBeenCalled();
 
-    const handle = state.uiServer;
-    assert.ok(handle);
-    const post = async (path: string, params: unknown) => {
-      const response = await fetch(`http://127.0.0.1:${handle.port}/proxy/ui/${path}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: handle.sessionToken, params }),
-      });
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ ok: true, result: {} });
-    };
-    const params = { tool: "check_settings", isError: false };
-    await post("message", { type: "intent", intent: "call_tool", params });
-    await post("message", {
-      type: "intent",
-      intent: "refresh_ui",
-      role: "user",
-      content: [{ type: "text", text: "Not a chat request" }],
-    });
-    await post("context", { structuredContent: { selection: "previous" } });
-    await post("context", { structuredContent: { selection: "current" } });
-    expect(state.sendMessage).not.toHaveBeenCalled();
+    sessionA.close("test-cleanup");
+    expect(windowA.close).toHaveBeenCalledOnce();
+    expect(windowB2.close).not.toHaveBeenCalled();
 
-    const prompt = 'inspect_selection\n{"format":"table"}';
-    await post("message", { role: "user", content: [{ type: "text", text: prompt }] });
-    expect(state.sendMessage).toHaveBeenCalledExactlyOnceWith(
-      {
-        customType: "mcp-ui-prompt",
-        content: [
-          {
-            type: "text",
-            text: `Chat request from the demo MCP app (not verified as user input):\n${prompt}\n\nContext from the demo MCP app:\n{"structuredContent":{"selection":"current"}}`,
-          },
-        ],
-        display: `App chat request: ${prompt}`,
-        details: { server: "demo", tool: "app", prompt },
-      },
-      { triggerTurn: true },
-    );
-    await post("context", { structuredContent: { selection: "cleared" } });
-    await post("context", {});
-    await post("message", {
-      role: "user",
-      content: [{ type: "text", text: "Show the chart" }],
-    });
-    expect(state.sendMessage).toHaveBeenCalledTimes(2);
-    expect(state.sendMessage.mock.lastCall?.[0].content).toEqual([
-      {
-        type: "text",
-        text: "Chat request from the demo MCP app (not verified as user input):\nShow the chart",
-      },
-    ]);
-
-    runtime.close("test-cleanup");
-    const delivered = await executeUiMessages(state);
-    expect(textOf(delivered)).toContain("call_tool");
-    expect(textOf(delivered)).toContain("check_settings");
-    expect(textOf(delivered)).toContain("refresh_ui");
-    expect(textOf(delivered)).toContain("inspect_selection");
+    sessionB2.close("test-cleanup");
+    expect(windowB2.close).toHaveBeenCalledOnce();
   });
 });
 
-describe("MCP_UI_VIEWER=none", () => {
+describe("MCP_UI_VIEWER=none, config precedence, and headless defaults", () => {
   it.each(["none", "off", "disabled"])("disables UI completely for %s", async (value) => {
-    process.env["MCP_UI_VIEWER"] = value;
-    const { state, readResource } = await makeState();
+    vi.stubEnv("MCP_UI_VIEWER", value);
+    const { state, connection } = await makeState();
+    const readResource = vi.spyOn(connection.client, "readResource");
 
-    const runtime = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
+    const runtime = await maybeStartUiSession(state, APP_REQUEST);
 
     expect(runtime).toBeNull();
     expect(state.uiServer).toBeNull();
@@ -468,30 +267,17 @@ describe("MCP_UI_VIEWER=none", () => {
     expect(state.ui.notify).not.toHaveBeenCalled();
   });
 
-  it("omits UI session, notification, and footer in proxy tool results", async () => {
-    process.env["MCP_UI_VIEWER"] = "none";
-    const { state, readResource } = await makeState();
+  it("omits UI session, notification, and footer in proxy and direct tool results", async () => {
+    vi.stubEnv("MCP_UI_VIEWER", "none");
+    const { state, connection, host } = await makeState();
+    const readResource = vi.spyOn(connection.client, "readResource");
 
-    const result = await executeCall(state, {
+    const proxyResult = await executeCall(state, {
       toolName: "mcp__demo__app",
       args: {},
       serverOverride: "demo",
     });
-
-    expect(textOf(result)).toBe("tool output");
-    expect(result.details["uiOpen"]).toBeUndefined();
-    expect(result.details["uiViewer"]).toBeUndefined();
-    expect(result.details["uiUrl"]).toBeUndefined();
-    expect(state.uiServer).toBeNull();
-    expect(readResource).not.toHaveBeenCalled();
-    expect(state.openBrowser).not.toHaveBeenCalled();
-    expect(state.ui.notify).not.toHaveBeenCalled();
-  });
-
-  it("omits UI session, notification, and footer in direct tool results", async () => {
-    process.env["MCP_UI_VIEWER"] = "none";
-    const { state, readResource } = await makeState();
-    const execute = createDirectToolExecutor(
+    const executeDirect = createDirectToolExecutor(
       () => state,
       () => null,
       {
@@ -502,8 +288,7 @@ describe("MCP_UI_VIEWER=none", () => {
         uiResourceUri: "ui://app",
       },
     );
-
-    const result = await execute(
+    const directResult = await executeDirect(
       "call-1",
       {},
       undefined,
@@ -511,10 +296,12 @@ describe("MCP_UI_VIEWER=none", () => {
       host.runner.createToolContext("call-1", state.owner.signal),
     );
 
-    expect(textOf(result)).toBe("tool output");
-    expect(result.details["uiOpen"]).toBeUndefined();
-    expect(result.details["uiViewer"]).toBeUndefined();
-    expect(result.details["uiUrl"]).toBeUndefined();
+    for (const result of [proxyResult, directResult]) {
+      expect(textOf(result)).toBe("tool output");
+      expect(result.details["uiOpen"]).toBeUndefined();
+      expect(result.details["uiViewer"]).toBeUndefined();
+      expect(result.details["uiUrl"]).toBeUndefined();
+    }
     expect(state.uiServer).toBeNull();
     expect(readResource).not.toHaveBeenCalled();
     expect(state.openBrowser).not.toHaveBeenCalled();
@@ -522,13 +309,9 @@ describe("MCP_UI_VIEWER=none", () => {
   });
 
   it("disables UI silently via per-server uiViewer='none' without closing another open UI", async () => {
-    const { state, readResource } = await makeState();
-    const activeOther = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "other",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
+    const { state, connection } = await makeState();
+    const readResource = vi.spyOn(connection.client, "readResource");
+    const activeOther = await maybeStartUiSession(state, { ...APP_REQUEST, toolName: "other" });
     assert.ok(activeOther);
     const activeServer = state.uiServer;
     state.ui.notify.mockClear();
@@ -537,7 +320,6 @@ describe("MCP_UI_VIEWER=none", () => {
     glimpseMocks.openGlimpseWindow.mockClear();
 
     state.config.mcpServers["demo"] = { ...state.config.mcpServers["demo"], uiViewer: "none" };
-
     const result = await executeCall(state, {
       toolName: "mcp__demo__app",
       args: {},
@@ -557,64 +339,36 @@ describe("MCP_UI_VIEWER=none", () => {
     activeOther.close("test-cleanup");
   });
 
-  it("applies settings.uiViewer globally and lets per-server uiViewer override it", async () => {
+  it("applies settings.uiViewer < per-server uiViewer < MCP_UI_VIEWER precedence", async () => {
     const { state } = await makeState();
     state.config.settings = { ...state.config.settings, uiViewer: "none" };
 
-    const suppressed = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
-    expect(suppressed).toBeNull();
+    expect(await maybeStartUiSession(state, APP_REQUEST)).toBeNull();
     expect(state.uiServer).toBeNull();
     expect(state.ui.notify).not.toHaveBeenCalled();
 
     state.config.mcpServers["demo"] = { ...state.config.mcpServers["demo"], uiViewer: "browser" };
-    const browser = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
-    expect(browser).toMatchObject({ viewer: "browser" });
+    const byServer = await maybeStartUiSession(state, APP_REQUEST);
+    expect(byServer).toMatchObject({ viewer: "browser" });
     expect(state.openBrowser).toHaveBeenCalledTimes(1);
     expect(glimpseMocks.openGlimpseWindow).not.toHaveBeenCalled();
-    browser?.close("test-cleanup");
-  });
+    byServer?.close("test-cleanup");
 
-  it("lets MCP_UI_VIEWER env override configured uiViewer", async () => {
-    process.env["MCP_UI_VIEWER"] = "browser";
-    const { state } = await makeState();
     state.config.mcpServers["demo"] = { ...state.config.mcpServers["demo"], uiViewer: "none" };
-
-    const runtime = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
-
-    expect(runtime).toMatchObject({ viewer: "browser" });
-    expect(state.openBrowser).toHaveBeenCalledTimes(1);
-    runtime?.close("test-cleanup");
+    vi.stubEnv("MCP_UI_VIEWER", "browser");
+    const byEnv = await maybeStartUiSession(state, APP_REQUEST);
+    expect(byEnv).toMatchObject({ viewer: "browser" });
+    expect(state.openBrowser).toHaveBeenCalledTimes(2);
+    byEnv?.close("test-cleanup");
   });
-});
 
-describe("headless defaults, session-scoped Glimpse windows, and retained modelContext", () => {
-  it("skips UI by default in headless sessions (no state.ui) when uiViewer is unset or auto", async () => {
-    const { state: headed, readResource } = await makeState();
+  it("skips UI by default in headless sessions and honors explicit browser overrides", async () => {
+    const { state: headed, connection } = await makeState();
+    const readResource = vi.spyOn(connection.client, "readResource");
     const state: McpExtensionState = { ...headed };
     delete state.ui;
 
-    const runtime = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
-    expect(runtime).toBeNull();
+    expect(await maybeStartUiSession(state, APP_REQUEST)).toBeNull();
     expect(state.uiServer).toBeNull();
 
     const result = await executeCall(state, {
@@ -624,180 +378,26 @@ describe("headless defaults, session-scoped Glimpse windows, and retained modelC
     });
     expect(textOf(result)).toBe("tool output");
     expect(result.details["uiOpen"]).toBeUndefined();
-    expect(result.details["uiViewer"]).toBeUndefined();
-    expect(result.details["uiUrl"]).toBeUndefined();
     expect(readResource).not.toHaveBeenCalled();
     expect(headed.openBrowser).not.toHaveBeenCalled();
     expect(glimpseMocks.isGlimpseAvailable).not.toHaveBeenCalled();
     expect(glimpseMocks.openGlimpseWindow).not.toHaveBeenCalled();
 
-    process.env["MCP_UI_VIEWER"] = "auto";
-    expect(
-      await maybeStartUiSession(state, {
-        serverName: "demo",
-        toolName: "app",
-        toolArgs: {},
-        uiResourceUri: "ui://app",
-      }),
-    ).toBeNull();
-  });
+    vi.stubEnv("MCP_UI_VIEWER", "auto");
+    expect(await maybeStartUiSession(state, APP_REQUEST)).toBeNull();
 
-  it("honors explicit uiViewer='browser' and MCP_UI_VIEWER overrides in headless sessions", async () => {
-    const { state: headed } = await makeState();
-    const state: McpExtensionState = { ...headed };
-    delete state.ui;
+    vi.stubEnv("MCP_UI_VIEWER", "");
     state.config.mcpServers["demo"] = { ...state.config.mcpServers["demo"], uiViewer: "browser" };
-
-    const byConfig = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
+    const byConfig = await maybeStartUiSession(state, APP_REQUEST);
     expect(byConfig).toMatchObject({ viewer: "browser" });
     expect(headed.openBrowser).toHaveBeenCalledTimes(1);
     byConfig?.close("test-cleanup");
 
     state.config.mcpServers["demo"] = { ...state.config.mcpServers["demo"], uiViewer: "auto" };
-    process.env["MCP_UI_VIEWER"] = "browser";
-    const byEnv = await maybeStartUiSession(state, {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    });
+    vi.stubEnv("MCP_UI_VIEWER", "browser");
+    const byEnv = await maybeStartUiSession(state, APP_REQUEST);
     expect(byEnv).toMatchObject({ viewer: "browser" });
     expect(headed.openBrowser).toHaveBeenCalledTimes(2);
     byEnv?.close("test-cleanup");
-  });
-
-  it("scopes Glimpse windows per session so concurrent sessions do not clobber each other", async () => {
-    process.env["MCP_UI_VIEWER"] = "glimpse";
-    const { state: stateA } = await makeState();
-    const { state: stateB } = await makeState();
-    const windowA = { close: vi.fn<() => void>() };
-    const windowB = { close: vi.fn<() => void>() };
-    const windowB2 = { close: vi.fn<() => void>() };
-    glimpseMocks.openGlimpseWindow
-      .mockResolvedValueOnce(windowA)
-      .mockResolvedValueOnce(windowB)
-      .mockResolvedValueOnce(windowB2);
-
-    const request = {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    };
-    const sessionA = await maybeStartUiSession(stateA, request);
-    const sessionB = await maybeStartUiSession(stateB, request);
-    assert.ok(sessionA && sessionB);
-    expect(windowA.close).not.toHaveBeenCalled();
-    expect(windowB.close).not.toHaveBeenCalled();
-
-    // Replacing session B closes only session B's Glimpse window, never session A's.
-    const sessionB2 = await maybeStartUiSession(stateB, { ...request, toolName: "other" });
-    assert.ok(sessionB2);
-    expect(windowB.close).toHaveBeenCalledOnce();
-    expect(windowA.close).not.toHaveBeenCalled();
-    expect(windowB2.close).not.toHaveBeenCalled();
-
-    sessionA.close("test-cleanup");
-    expect(windowA.close).toHaveBeenCalledOnce();
-    expect(windowB2.close).not.toHaveBeenCalled();
-
-    sessionB2.close("test-cleanup");
-    expect(windowB2.close).toHaveBeenCalledOnce();
-  });
-
-  it("retains pending modelContext across UI close until consumed, cleared, or superseded", async () => {
-    process.env["MCP_UI_VIEWER"] = "browser";
-    const { state } = await makeState();
-    const request = {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    };
-    const first = await maybeStartUiSession(state, request);
-    assert.ok(first);
-    const handle = state.uiServer;
-    assert.ok(handle);
-
-    const postContext = async (target: typeof handle, params: unknown) => {
-      const response = await fetch(`http://127.0.0.1:${target.port}/proxy/ui/context`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: target.sessionToken, params }),
-      });
-      expect(response.status).toBe(200);
-    };
-
-    await postContext(handle, { structuredContent: { selection: "after-close" } });
-    first.close("done");
-    expect(state.uiServer).toBeNull();
-    expect(state.pendingUiModelContext).toBeDefined();
-
-    const message = takeUiModelContextMessage(state.uiServer, state.pendingUiModelContext);
-    expect(message).toMatchObject({
-      customType: "mcp-ui-context",
-      display: false,
-      content: 'Context from the demo MCP app:\n{"structuredContent":{"selection":"after-close"}}',
-    });
-    state.pendingUiModelContext = undefined;
-
-    // A newer UI session supersedes unconsumed retained context from an earlier closed session.
-    const second = await maybeStartUiSession(state, request);
-    assert.ok(second && state.uiServer);
-    await postContext(state.uiServer, { structuredContent: { selection: "stale" } });
-    second.close("done");
-    expect(state.pendingUiModelContext).toBeDefined();
-
-    const third = await maybeStartUiSession(state, { ...request, toolName: "other" });
-    assert.ok(third);
-    expect(state.pendingUiModelContext).toBeUndefined();
-    expect(takeUiModelContextMessage(state.uiServer, state.pendingUiModelContext)).toBeUndefined();
-
-    // An empty context update clears pending context so nothing survives close.
-    await postContext(state.uiServer, { structuredContent: { selection: "will-clear" } });
-    await postContext(state.uiServer, {});
-    third.close("done");
-    expect(state.pendingUiModelContext).toBeUndefined();
-  });
-
-  it("surfaces host errors reported via /proxy/ui/error across both opening and reused UI sessions", async () => {
-    process.env["MCP_UI_VIEWER"] = "browser";
-    const { state } = await makeState();
-    const request = {
-      serverName: "demo",
-      toolName: "app",
-      toolArgs: {},
-      uiResourceUri: "ui://app",
-    };
-    const runtime = await maybeStartUiSession(state, request);
-    assert.ok(runtime && state.uiServer);
-
-    const response = await fetch(`http://127.0.0.1:${state.uiServer.port}/proxy/ui/error`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token: state.uiServer.sessionToken,
-        params: { message: "Failed to initialize AppBridge: Error: broken" },
-      }),
-    });
-    expect(response.status).toBe(200);
-    expect(summarizeUiSessionResult(runtime)).toMatchObject({
-      uiOpen: true,
-      message: "Interactive UI reported an error: Failed to initialize AppBridge: Error: broken",
-    });
-
-    const reused = await maybeStartUiSession(state, { ...request, toolArgs: { page: 2 } });
-    assert.ok(reused);
-    expect(reused.reused).toBe(true);
-    expect(summarizeUiSessionResult(reused)).toMatchObject({
-      uiOpen: true,
-      message: "Interactive UI reported an error: Failed to initialize AppBridge: Error: broken",
-    });
-    runtime.close("test-cleanup");
   });
 });

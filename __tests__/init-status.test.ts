@@ -1,102 +1,77 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { updateStatusBar } from "../init-status.ts";
-import { formatMcpStatus } from "../utils.ts";
+import { clearAllCredentials } from "../mcp-auth.ts";
 import type { McpSettings } from "../types.ts";
 import { createActivationFixture } from "./fixtures/strict-activation-boundaries.ts";
 
-let host: Awaited<ReturnType<typeof createActivationFixture>>;
-beforeEach(async () => {
-  host = await createActivationFixture();
-});
-afterEach(async () => {
-  await host.dispose();
-});
+type FooterCase = {
+  label: string;
+  settings?: Partial<McpSettings>;
+  connection?: "connected" | "needs-auth";
+  disabled?: boolean;
+  themed?: boolean;
+  footer?: string;
+};
 
-function createState(settings: Partial<McpSettings> = {}) {
-  return host.state({
-    ui: host.ui,
-    config: { settings, mcpServers: { demo: { command: "demo" } } },
-  });
-}
+const cases: FooterCase[] = [
+  {
+    label: "enabled and idle",
+    settings: { mcpFooterStatus: "full" },
+    footer: "🔌 MCP: 1 server enabled",
+  },
+  {
+    label: "authentication required",
+    settings: { mcpFooterStatus: "full" },
+    connection: "needs-auth",
+    footer: "🔌 MCP: 1 server enabled",
+  },
+  {
+    label: "connected with explicit icon",
+    settings: { mcpFooterStatus: "full", showStatusIcon: true },
+    connection: "connected",
+    footer: "🔌 MCP: 1 server enabled (1 connected)",
+  },
+  {
+    label: "themed without an icon",
+    settings: { mcpFooterStatus: "full", showStatusIcon: false },
+    connection: "connected",
+    disabled: true,
+    themed: true,
+    footer: "styled:MCP: 1 server enabled (1 connected) (1 disabled)",
+  },
+  { label: "compact by default", connection: "connected", footer: "MCP 1/1" },
+  { label: "disabled footer", settings: { mcpFooterStatus: "off" } },
+];
 
-async function connectedState(settings: Partial<McpSettings> = {}) {
-  const wire = await host.wire();
-  const state = createState(settings);
-  state.config.mcpServers["demo"] = wire.definition;
-  const connection = await state.manager.connect("demo", wire.definition);
-  return { state, connection };
-}
-
-describe("formatMcpStatus", () => {
-  it("returns undefined when the MCP footer is off", () => {
-    expect(
-      formatMcpStatus({ settings: { mcpFooterStatus: "off" } }, "connecting..."),
-    ).toBeUndefined();
-  });
-});
-
-describe("updateStatusBar", () => {
-  it("shows enabled servers instead of active connections as the primary count", () => {
-    updateStatusBar(createState({ mcpFooterStatus: "full" }));
-
-    expect(host.ui.setStatus).toHaveBeenCalledWith("mcp", "🔌 MCP: 1 server enabled");
-  });
-
-  it("does not count a needs-auth connection as connected", async () => {
-    const { state, connection } = await connectedState({ mcpFooterStatus: "full" });
-    connection.status = "needs-auth";
-
+it.each(cases)(
+  "renders the Pi footer for $label",
+  async ({ settings, connection, disabled, themed, footer }) => {
+    const host = await createActivationFixture();
+    onTestFinished(() => host.dispose());
+    if (themed === true) {
+      host.foreground.mockImplementation((_color, text) => `styled:${text}`);
+    }
+    const needsAuth = connection === "needs-auth";
+    const wire = connection === undefined ? undefined : await host.wire({ oauth: needsAuth });
+    if (needsAuth && wire !== undefined) {
+      await clearAllCredentials({ serverName: wire.name, serverUrl: wire.url });
+    }
+    const name = wire?.name ?? "demo";
+    const definition = wire?.definition ?? { command: "demo" };
+    const state = host.state({
+      ui: host.ui,
+      config: {
+        ...(settings === undefined ? {} : { settings }),
+        mcpServers: {
+          [name]: definition,
+          ...(disabled === true ? { disabled: { command: "disabled", disabled: true } } : {}),
+        },
+      },
+    });
+    const live = wire === undefined ? undefined : await state.manager.connect(name, definition);
+    expect(live?.status).toBe(connection);
     updateStatusBar(state);
 
-    expect(host.ui.setStatus).toHaveBeenCalledWith("mcp", "🔌 MCP: 1 server enabled");
-  });
-
-  it("shows connected servers as secondary state", async () => {
-    const { state } = await connectedState({ mcpFooterStatus: "full" });
-
-    updateStatusBar(state);
-
-    expect(host.ui.setStatus).toHaveBeenCalledWith("mcp", "🔌 MCP: 1 server enabled (1 connected)");
-  });
-
-  it("keeps themed status text when a theme is available", () => {
-    host.foreground.mockImplementation((_color, text) => `styled:${text}`);
-
-    updateStatusBar(createState({ mcpFooterStatus: "full" }));
-
-    expect(host.ui.setStatus).toHaveBeenCalledWith("mcp", "styled:🔌 MCP: 1 server enabled");
-  });
-
-  it("keeps the icon when explicitly enabled", () => {
-    updateStatusBar(createState({ showStatusIcon: true, mcpFooterStatus: "full" }));
-
-    expect(host.ui.setStatus).toHaveBeenCalledWith("mcp", "🔌 MCP: 1 server enabled");
-  });
-
-  it("removes the icon while preserving themed connected and disabled suffixes", async () => {
-    host.foreground.mockImplementation((_color, text) => `styled:${text}`);
-    const { state } = await connectedState({ showStatusIcon: false, mcpFooterStatus: "full" });
-    state.config.mcpServers["disabled"] = { command: "disabled", disabled: true };
-
-    updateStatusBar(state);
-
-    expect(host.ui.setStatus).toHaveBeenCalledWith(
-      "mcp",
-      "styled:MCP: 1 server enabled (1 connected) (1 disabled)",
-    );
-  });
-
-  it("shows a compact connected/enabled footer by default", async () => {
-    const { state } = await connectedState();
-
-    updateStatusBar(state);
-
-    expect(host.ui.setStatus).toHaveBeenCalledWith("mcp", "MCP 1/1");
-  });
-
-  it("can clear the MCP footer status", () => {
-    updateStatusBar(createState({ mcpFooterStatus: "off" }));
-
-    expect(host.ui.setStatus).toHaveBeenCalledWith("mcp", undefined);
-  });
-});
+    expect(host.ui.setStatus).toHaveBeenLastCalledWith("mcp", footer);
+  },
+);

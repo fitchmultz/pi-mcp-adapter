@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
@@ -69,41 +68,43 @@ async function buildControlledServer(): Promise<McpServer> {
     entries.set(name, { skill, text });
   }
   let readGate = Promise.withResolvers<undefined>();
-  if (process.env["PI_MCP_TEST_PAUSE_SKILL_READ"] !== "1") {
-    readGate.resolve(undefined);
-  }
+  let readsPaused = process.env["PI_MCP_TEST_PAUSE_SKILL_READ"] === "1";
   let waitingReads = 0;
+  let cancelled = 0;
   let tamperReference = false;
   let currentName = "v1-skill";
   let failList = process.env["PI_MCP_TEST_FAIL_SKILLS_LIST"] === "1";
+  let failResources = false;
   let failTemplates = false;
-  let listDelayMs = 0;
   let started = 0;
-  let completed = 0;
 
   const skills = new SkillsExtension({
     source: {
       list: async () => {
         started += 1;
-        const snapshotName = currentName;
-        const shouldFail = failList;
-        const waitMs = listDelayMs;
-        if (waitMs > 0) {
-          await delay(waitMs);
-        }
-        completed += 1;
-        if (shouldFail) {
+        if (failList) {
           throw new Error("transient skills/list outage");
         }
-        const entry = entries.get(snapshotName);
+        const entry = entries.get(currentName);
         return { skills: entry ? [entry.skill] : [] };
       },
       get: async (uri) => [...entries.values()].find((item) => item.skill.uri === uri)?.skill,
-      read: async (uri) => {
+      read: async (uri, ctx) => {
         if (uri.endsWith("/references/guide.md")) {
-          waitingReads += 1;
-          await readGate.promise;
-          waitingReads -= 1;
+          if (readsPaused) {
+            const { signal } = ctx.mcpReq;
+            const onAbort = () => {
+              cancelled += 1;
+            };
+            waitingReads += 1;
+            signal.addEventListener("abort", onAbort, { once: true });
+            try {
+              await readGate.promise;
+            } finally {
+              signal.removeEventListener("abort", onAbort);
+              waitingReads -= 1;
+            }
+          }
           return {
             text: tamperReference ? reference.replace("Verified", "Tampered") : reference,
             mimeType: "text/markdown",
@@ -116,6 +117,12 @@ async function buildControlledServer(): Promise<McpServer> {
   });
   const server = createServer([skills]);
   server.server.registerCapabilities({ resources: { listChanged: true } });
+  server.server.setRequestHandler("resources/list", () => {
+    if (failResources) {
+      throw new Error("transient resources/list outage");
+    }
+    return { resources: [{ name: currentName, uri: `docs://${currentName}` }] };
+  });
   server.server.setRequestHandler("resources/templates/list", () => {
     if (failTemplates) {
       throw new Error("transient resources/templates/list outage");
@@ -129,9 +136,9 @@ async function buildControlledServer(): Promise<McpServer> {
       description: "Configure skills refresh test state",
       inputSchema: z.object({
         failList: z.boolean().optional(),
+        failResources: z.boolean().optional(),
         failTemplates: z.boolean().optional(),
         skillName: z.string().optional(),
-        delayMs: z.number().optional(),
         pauseRead: z.boolean().optional(),
         tamperReference: z.boolean().optional(),
       }),
@@ -140,17 +147,20 @@ async function buildControlledServer(): Promise<McpServer> {
       if (args.failList !== undefined) {
         failList = args.failList;
       }
+      if (args.failResources !== undefined) {
+        failResources = args.failResources;
+      }
       if (args.failTemplates !== undefined) {
         failTemplates = args.failTemplates;
       }
       if (args.skillName !== undefined) {
         currentName = args.skillName;
       }
-      if (args.delayMs !== undefined) {
-        listDelayMs = args.delayMs;
-      }
-      if (args.pauseRead === true) {
-        readGate = Promise.withResolvers<undefined>();
+      if (args.pauseRead !== undefined) {
+        readsPaused = args.pauseRead;
+        if (readsPaused) {
+          readGate = Promise.withResolvers<undefined>();
+        }
       }
       if (args.tamperReference !== undefined) {
         tamperReference = args.tamperReference;
@@ -173,7 +183,7 @@ async function buildControlledServer(): Promise<McpServer> {
       content: [
         {
           type: "text" as const,
-          text: JSON.stringify({ started, completed, waitingOnRead: waitingReads > 0 }),
+          text: JSON.stringify({ started, waitingOnRead: waitingReads > 0, cancelled }),
         },
       ],
     }),
@@ -182,6 +192,7 @@ async function buildControlledServer(): Promise<McpServer> {
     "release_skill_read",
     { description: "Release the paused skill resource read" },
     async () => {
+      readsPaused = false;
       readGate.resolve(undefined);
       return { content: [{ type: "text" as const, text: "released" }] };
     },

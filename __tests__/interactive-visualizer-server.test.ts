@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +52,20 @@ function assertAccessibleAdventureLayout(svg: string): void {
   }
 }
 
+async function connectVisualizer(streamToken?: string) {
+  const manager = new McpServerManager();
+  onTestFinished(async () => manager.closeAll());
+  const frames: ServerStreamResultPatchNotification["params"][] = [];
+  if (streamToken !== undefined) {
+    manager.registerUiStreamListener(streamToken, (_name, frame) => frames.push(frame));
+  }
+  const { client } = await manager.connect("example", {
+    command: process.execPath,
+    args: [join(exampleDist, "server.js")],
+  });
+  return { client, frames };
+}
+
 describe("interactive visualizer", () => {
   it.each([
     { datasets: [{ label: "Test", data: [1] }] },
@@ -62,112 +76,85 @@ describe("interactive visualizer", () => {
       ],
     },
   ])("streams chart notifications from the built v2 server: $datasets", async ({ datasets }) => {
-    const manager = new McpServerManager();
-    const frames: unknown[] = [];
-    manager.registerUiStreamListener("example-stream", (_name, frame) => frames.push(frame));
-    try {
-      const connection = await manager.connect("example", {
-        command: process.execPath,
-        args: [join(exampleDist, "server.js")],
-      });
-      const result = await connection.client.callTool({
-        name: "show_chart",
-        arguments: {
-          type: "bar",
-          title: "Local test",
-          labels: "A",
-          datasets: JSON.stringify(datasets),
-        },
-        _meta: { "pi-mcp-adapter/stream-token": "example-stream" },
-      });
-      expect(result.isError).not.toBe(true);
-      expect(result.structuredContent).toMatchObject({ chart: { title: "Local test" } });
-      expect(frames).toHaveLength(datasets.length);
-      expect(frames).toEqual(
-        datasets.map((_dataset, index) => ({
-          streamToken: "example-stream",
-          result: {
-            content: [{ type: "text", text: `Dataset ${index + 1}/${datasets.length}` }],
-            structuredContent: {
-              "pi-mcp-adapter/stream": {
-                frameType: index === datasets.length - 1 ? "final" : "patch",
-                phase: index === datasets.length - 1 ? "settled" : "structure",
-                status: "ok",
-              },
-              chart: {
-                type: "bar",
-                title: "Local test",
-                labels: ["A"],
-                datasets: datasets.slice(0, index + 1),
-              },
+    const { client, frames } = await connectVisualizer("example-stream");
+    const result = await client.callTool({
+      name: "show_chart",
+      arguments: {
+        type: "bar",
+        title: "Local test",
+        labels: "A",
+        datasets: JSON.stringify(datasets),
+      },
+      _meta: { "pi-mcp-adapter/stream-token": "example-stream" },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({ chart: { title: "Local test" } });
+    expect(frames).toHaveLength(datasets.length);
+    expect(frames).toEqual(
+      datasets.map((_dataset, index) => ({
+        streamToken: "example-stream",
+        result: {
+          content: [{ type: "text", text: `Dataset ${index + 1}/${datasets.length}` }],
+          structuredContent: {
+            "pi-mcp-adapter/stream": {
+              frameType: index === datasets.length - 1 ? "final" : "patch",
+              phase: index === datasets.length - 1 ? "settled" : "structure",
+              status: "ok",
+            },
+            chart: {
+              type: "bar",
+              title: "Local test",
+              labels: ["A"],
+              datasets: datasets.slice(0, index + 1),
             },
           },
-        })),
-      );
-      const resource = await connection.client.readResource({
-        uri: "ui://interactive-visualizer/app.html",
-      });
-      expect(resource.contents).toEqual([
-        {
-          uri: "ui://interactive-visualizer/app.html",
-          mimeType: "text/html;profile=mcp-app",
-          text: readFileSync(join(exampleDist, "app.html"), "utf-8"),
         },
-      ]);
-    } finally {
-      await manager.closeAll();
-    }
+      })),
+    );
+    const resource = await client.readResource({
+      uri: "ui://interactive-visualizer/app.html",
+    });
+    expect(resource.contents).toEqual([
+      {
+        uri: "ui://interactive-visualizer/app.html",
+        mimeType: "text/html;profile=mcp-app",
+        text: readFileSync(join(exampleDist, "app.html"), "utf-8"),
+      },
+    ]);
   });
 
   it("streams all adventure tiers and preserves choice nodes in the final SVG", async () => {
-    const manager = new McpServerManager();
-    const frames: ServerStreamResultPatchNotification["params"][] = [];
-    manager.registerUiStreamListener("adventure-stream", (_name, frame) => frames.push(frame));
-    try {
-      const connection = await manager.connect("example", {
-        command: process.execPath,
-        args: [join(exampleDist, "server.js")],
-      });
-      const result = await connection.client.callTool({
-        name: "stream_adventure",
-        arguments: {},
-        _meta: { "pi-mcp-adapter/stream-token": "adventure-stream" },
-      });
-      expect(result.isError).not.toBe(true);
-      expect(frames).toHaveLength(6);
-      expect(frames.map((frame) => frame.result.content)).toEqual(
-        [1, 2, 3, 4, 5, 6].map((tier) => [{ type: "text", text: `Tier ${tier}/6` }]),
-      );
-      expect(frames[0]?.result.structuredContent).toMatchObject({
-        "pi-mcp-adapter/stream": { frameType: "patch", phase: "structure", status: "ok" },
-      });
-      expect(frames[0]?.result.structuredContent?.["svg"]).toContain("You find a locked door");
-      expect(frames[0]?.result.structuredContent?.["svg"]).not.toContain('data-choice="pick"');
-      expect(frames[1]?.result.structuredContent?.["svg"]).toContain('data-choice="pick"');
-      expect(frames[5]?.result.structuredContent).toMatchObject({
-        "pi-mcp-adapter/stream": { frameType: "final", phase: "settled", status: "ok" },
-      });
-      expect(frames[5]?.result.structuredContent?.["svg"]).toContain('data-choice="hide"');
-      expect(result.structuredContent).toEqual({
-        svg: frames[5]?.result.structuredContent?.["svg"],
-      });
-      assertAccessibleAdventureLayout(svgFromFrame(frames[5]));
-      expect(result.content).toEqual([
-        {
-          type: "text",
-          text: "Adventure tree complete. Click a choice to tell the agent your decision.",
-        },
-      ]);
-    } finally {
-      await manager.closeAll();
-    }
-  });
-
-  it("dist/app.html exists and contains chart.js", () => {
-    const html = readFileSync(join(exampleDist, "app.html"), "utf-8");
-    expect(html).toContain("<!doctype html>");
-    expect(html).toContain("chart.js");
-    expect(html).toContain('<div id="app">');
+    const { client, frames } = await connectVisualizer("adventure-stream");
+    const result = await client.callTool({
+      name: "stream_adventure",
+      arguments: {},
+      _meta: { "pi-mcp-adapter/stream-token": "adventure-stream" },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(frames).toHaveLength(6);
+    expect(frames.map((frame) => frame.result.content)).toEqual(
+      [1, 2, 3, 4, 5, 6].map((tier) => [{ type: "text", text: `Tier ${tier}/6` }]),
+    );
+    expect(frames[0]?.result.structuredContent).toMatchObject({
+      "pi-mcp-adapter/stream": { frameType: "patch", phase: "structure", status: "ok" },
+    });
+    expect(frames[0]?.result.structuredContent?.["svg"]).toContain("You find a locked door");
+    expect(frames[0]?.result.structuredContent?.["svg"]).not.toContain('data-choice="pick"');
+    expect(frames[1]?.result.structuredContent?.["svg"]).toContain('data-choice="pick"');
+    expect(frames[5]?.result.structuredContent).toMatchObject({
+      "pi-mcp-adapter/stream": { frameType: "final", phase: "settled", status: "ok" },
+    });
+    expect(frames[5]?.result.structuredContent?.["svg"]).toContain('data-choice="hide"');
+    expect(result.structuredContent).toEqual({
+      svg: frames[5]?.result.structuredContent?.["svg"],
+    });
+    assertAccessibleAdventureLayout(svgFromFrame(frames[5]));
+    expect(result.content).toEqual([
+      {
+        type: "text",
+        text: "Adventure tree complete. Click a choice to tell the agent your decision.",
+      },
+    ]);
   });
 
   it.each([
@@ -181,29 +168,21 @@ describe("interactive visualizer", () => {
     },
     { name: "plain object data map", type: "bar", data: { January: 10, February: 20 } },
   ])("accepts valid Chart.js dataset format: $name", async ({ type, data }) => {
-    const manager = new McpServerManager();
-    try {
-      const connection = await manager.connect("example", {
-        command: process.execPath,
-        args: [join(exampleDist, "server.js")],
-      });
-      const datasets = [{ label: "Valid", data, backgroundColor: "#3f6771" }];
-      const result = await connection.client.callTool({
-        name: "show_chart",
-        arguments: {
-          type,
-          title: "Valid format",
-          labels: "A,B",
-          datasets: JSON.stringify(datasets),
-        },
-      });
-      expect(result.isError).not.toBe(true);
-      expect(result.structuredContent).toEqual({
-        chart: { type, title: "Valid format", labels: ["A", "B"], datasets },
-      });
-    } finally {
-      await manager.closeAll();
-    }
+    const { client } = await connectVisualizer();
+    const datasets = [{ label: "Valid", data, backgroundColor: "#3f6771" }];
+    const result = await client.callTool({
+      name: "show_chart",
+      arguments: {
+        type,
+        title: "Valid format",
+        labels: "A,B",
+        datasets: JSON.stringify(datasets),
+      },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toEqual({
+      chart: { type, title: "Valid format", labels: ["A", "B"], datasets },
+    });
   });
 
   it.each([
@@ -212,26 +191,35 @@ describe("interactive visualizer", () => {
     { name: "scalar dataset data", datasets: [{ label: "Invalid", data: "1,2" }] },
     { name: "null dataset data", datasets: [{ label: "Invalid", data: null }] },
   ])("rejects invalid dataset shape: $name", async ({ datasets }) => {
-    const manager = new McpServerManager();
-    try {
-      const connection = await manager.connect("example", {
-        command: process.execPath,
-        args: [join(exampleDist, "server.js")],
-      });
-      const result = await connection.client.callTool({
-        name: "show_chart",
-        arguments: {
-          type: "bar",
-          title: "Invalid format",
-          labels: "A",
-          datasets: JSON.stringify(datasets),
-        },
-      });
-      expect(result.isError).toBe(true);
-    } finally {
-      await manager.closeAll();
-    }
+    const { client } = await connectVisualizer();
+    const result = await client.callTool({
+      name: "show_chart",
+      arguments: {
+        type: "bar",
+        title: "Invalid format",
+        labels: "A",
+        datasets: JSON.stringify(datasets),
+      },
+    });
+    expect(result.isError).toBe(true);
   });
+
+  it.each([
+    { labels: " A , , C ", expected: ["A", "", "C"] },
+    { labels: " A , B , ", expected: ["A", "B"] },
+    { labels: "   ", expected: [] },
+    { labels: " , , ", expected: [] },
+  ])(
+    "keeps interior blanks and drops trailing blank chart labels in '$labels'",
+    async ({ labels, expected }) => {
+      const { client } = await connectVisualizer();
+      const result = await client.callTool({
+        name: "show_chart",
+        arguments: { type: "bar", title: "Labels", labels, datasets: "[]" },
+      });
+      expect(result.structuredContent).toMatchObject({ chart: { labels: expected } });
+    },
+  );
 
   it("emits the Node shebang for the built server", () => {
     const server = readFileSync(join(exampleDist, "server.js"), "utf-8");

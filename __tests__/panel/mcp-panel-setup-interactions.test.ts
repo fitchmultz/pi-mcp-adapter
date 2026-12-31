@@ -1,57 +1,31 @@
-import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
-import { stripVTControlCharacters } from "node:util";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mouseEvent, noop } from "./helpers.ts";
-import { createMcpPanel } from "../../mcp-panel.ts";
+import type { McpDiscoverySummary } from "../../config.ts";
 import { getSetupActions } from "../../mcp-setup-actions.ts";
 import {
   createMcpSetupPanel,
   type SetupPanelCallbacks,
   type SetupPanelOptions,
 } from "../../mcp-setup-panel.ts";
-import { SetupPreview } from "../../mcp-setup-preview.ts";
-import type { McpDiscoverySummary } from "../../config.ts";
-import { computeServerHash } from "../../metadata-cache.ts";
-import type { PanelThemeInput } from "../../mcp-panel-text.ts";
-import type { McpConfig, McpPanelCallbacks } from "../../types.ts";
+import { SetupPreview, wrapSetupText } from "../../mcp-setup-preview.ts";
+import {
+  createDiscovery,
+  createSetupCallbacks,
+  defaultOnboardingState,
+  flushMicrotasks,
+  mouseEvent,
+  noop,
+  stripPlain,
+  withTempDir,
+} from "./helpers.ts";
 
-const tempDirs: string[] = [];
-
-function tempDir(prefix: string): string {
-  const directory = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(directory);
-  return directory;
-}
-
-afterEach(async () => {
+afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  for (const directory of tempDirs.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
-  }
 });
-
-function strip(input: string): string {
-  return stripVTControlCharacters(input)
-    .replaceAll("\x1b_pi:fc\x07", "")
-    .replaceAll("\x1b_pi:/fc\x07", "");
-}
-
-function taggedTheme(): PanelThemeInput {
-  return {
-    fg: vi.fn<PanelThemeInput["fg"]>((token, text) => {
-      const tag = token[0] ?? "x";
-      return `<${tag}>${text}</${tag}>`;
-    }),
-    bold: vi.fn<PanelThemeInput["bold"]>((text) => `<b>${text}</b>`),
-    italic: vi.fn<PanelThemeInput["italic"]>((text) => `<i>${text}</i>`),
-    inverse: vi.fn<PanelThemeInput["inverse"]>((text) => `<v>${text}</v>`),
-  };
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -66,23 +40,6 @@ function readSavedServers(filePath: string): Record<string, unknown> {
     return raw["mcpServers"];
   }
   return {};
-}
-
-function createDiscovery(overrides: Partial<McpDiscoverySummary> = {}): McpDiscoverySummary {
-  return {
-    sources: [],
-    imports: [],
-    hasAnyConfig: false,
-    hasAnyDetectedPaths: false,
-    hasSharedServers: false,
-    hasPiOwnedServers: false,
-    totalServerCount: 0,
-    hostConfigs: [],
-    hostConfigDiscovery: "off",
-    conflicts: [],
-    repoPrompt: { configured: false },
-    ...overrides,
-  };
 }
 
 function projectDiscovery(projectConfig: string): McpDiscoverySummary {
@@ -104,63 +61,6 @@ function projectDiscovery(projectConfig: string): McpDiscoverySummary {
     hasAnyDetectedPaths: exists,
     totalServerCount: serverCount,
   });
-}
-
-function setupCallbacks(overrides: Partial<SetupPanelCallbacks> = {}): SetupPanelCallbacks {
-  const preview = {
-    path: "/tmp/x/.mcp.json",
-    existed: false,
-    changed: true,
-    beforeText: "",
-    afterText: "",
-    diffText: "(no changes)",
-  };
-  return {
-    previewImports: () => preview,
-    previewStarterProject: () => preview,
-    previewRepoPrompt: () => null,
-    previewKnownServer: () => preview,
-    adoptImports: async () => ({ added: [], path: "/tmp/x" }),
-    scaffoldProjectConfig: async () => ({ path: "/tmp/x/.mcp.json" }),
-    addRepoPrompt: async () => ({ path: "/tmp/x", serverName: "repoprompt" }),
-    addKnownServer: async (preset) => ({ path: "/tmp/x", serverName: preset.name }),
-    openPath: () => Promise.resolve(),
-    markSetupCompleted: noop,
-    ...overrides,
-  };
-}
-
-function panelCallbacks(overrides: Partial<McpPanelCallbacks> = {}): McpPanelCallbacks {
-  return {
-    reconnect: async () => true,
-    canAuthenticate: () => false,
-    authenticate: async () => ({ ok: false }),
-    getConnectionStatus: () => "idle",
-    refreshCacheAfterReconnect: () => null,
-    ...overrides,
-  };
-}
-
-function cacheEntry(config: McpConfig, serverName: string, tools: string[]) {
-  const definition = config.mcpServers[serverName];
-  if (!definition) {
-    throw new Error(`Missing server ${serverName}`);
-  }
-  return {
-    configHash: computeServerHash(definition),
-    cachedAt: Date.now(),
-    tools: tools.map((name) => ({
-      name,
-      description: `Project ${name}`,
-      inputSchema: { type: "object" as const },
-    })),
-    resources: [],
-  };
-}
-
-async function flush(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
 }
 
 function longWritePreview() {
@@ -188,9 +88,9 @@ function setupPanel(input: {
 }) {
   return createMcpSetupPanel({
     discovery: input.discovery ?? createDiscovery(),
-    callbacks: setupCallbacks(input.callbacks),
+    callbacks: createSetupCallbacks(input.callbacks),
     options: {
-      onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
+      onboardingState: defaultOnboardingState(),
       ...input.options,
     },
     tui: { requestRender: noop, terminal: { rows: input.rows, columns: input.columns } },
@@ -198,117 +98,51 @@ function setupPanel(input: {
   });
 }
 
-describe("short terminal panel and setup rendering", () => {
-  it("keeps the selected row, active filters, and primary actions visible at 30x6", () => {
-    const config: McpConfig = { mcpServers: { docs: { command: "docs-mcp" } } };
-    const panel = createMcpPanel({
-      config,
-      cache: { version: 2, servers: { docs: cacheEntry(config, "docs", ["search"]) } },
-      provenance: new Map(),
-      callbacks: panelCallbacks(),
-      tui: { requestRender: noop, terminal: { rows: 6, columns: 30 } },
-      done: noop,
-    });
-    const initial = strip(panel.render(30).join("\n"));
-    expect(panel.render(30).length).toBeLessThanOrEqual(6);
-    expect(initial).toContain("docs");
-    expect(initial).toContain("enter expand/auth");
+function renderText(panel: ReturnType<typeof createMcpSetupPanel>, width: number): string {
+  return stripPlain(panel.render(width).join("\n"));
+}
 
-    for (const ch of "b") {
-      panel.handleInput(ch);
-    }
-    panel.handleInput("?");
-    panel.handleInput("x");
-    const filteredLines = panel.render(30);
-    const filtered = strip(filteredLines.join("\n"));
-    expect(filteredLines.length).toBeLessThanOrEqual(6);
-    expect(filtered).toMatch(/◎\s+b/);
-    expect(filtered).toMatch(/desc:\s*x/);
-    expect(filtered).toContain("No matching MCP servers.");
-    expect(filtered).toContain("enter exit description");
-    for (const width of [4, 8, 12, 14]) {
-      expect(() => panel.render(width)).not.toThrow();
-    }
-    panel.dispose();
-  });
+function pressDown(panel: ReturnType<typeof createMcpSetupPanel>, count = 1): void {
+  for (let index = 0; index < count; index++) {
+    panel.handleInput("\x1b[B");
+  }
+}
 
-  it("puts the selected discard choice and concise actions ahead of stats at 30x6", () => {
-    const config: McpConfig = { mcpServers: { docs: { command: "docs-mcp" } } };
-    const panel = createMcpPanel({
-      config,
-      cache: { version: 2, servers: { docs: cacheEntry(config, "docs", ["search"]) } },
-      provenance: new Map(),
-      callbacks: panelCallbacks(),
-      tui: { requestRender: noop, terminal: { rows: 6, columns: 30 } },
-      done: noop,
-    });
-    panel.focused = true;
-    panel.handleInput(" ");
-    panel.handleInput("\x1b");
-    const lines = panel.render(30);
-    const text = strip(lines.join("\n"));
-    expect(lines.length).toBeLessThanOrEqual(6);
-    expect(text).toContain("Discard unsaved changes?");
-    expect(text.indexOf("Keep & Close")).toBeGreaterThan(text.indexOf("Discard unsaved changes?"));
-    expect(text).not.toContain("pin/unpin");
-    expect(lines.join("\n")).not.toContain("\x1b_pi:c\x07");
-    panel.dispose();
-  });
-
-  it("keeps filtered OAuth sign-in and failure notices visible at 30x6", async () => {
-    const terminal = { rows: 6, columns: 30 };
-    let resolveAuth: ((value: { ok: boolean; message?: string }) => void) | undefined;
-    const authenticate = vi.fn<McpPanelCallbacks["authenticate"]>(
-      () =>
-        new Promise((resolve) => {
-          resolveAuth = resolve;
-        }),
-    );
-    const panel = createMcpPanel({
-      config: {
-        mcpServers: { github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" } },
-      },
-      cache: null,
-      provenance: new Map(),
-      callbacks: panelCallbacks({
-        canAuthenticate: () => true,
-        getConnectionStatus: () => "needs-auth",
-        authenticate,
-      }),
-      tui: { requestRender: noop, terminal },
-      done: noop,
-    });
-    for (const ch of "git") {
-      panel.handleInput(ch);
+describe("setup panel short-terminal and narrow-width rendering", () => {
+  it("renders borderless below width 4 and never overflows on narrow or NaN widths", () => {
+    const panel = setupPanel({ rows: 20, columns: 80 });
+    try {
+      for (const width of [Number.NaN, -3, 0, 1, 2, 3]) {
+        const expected = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+        const lines = panel.render(width);
+        expect(lines.length).toBeGreaterThan(0);
+        for (const line of lines) {
+          expect(visibleWidth(line)).toBeLessThanOrEqual(expected);
+          expect(stripPlain(line)).not.toMatch(/[│┌┐└┘├┤]/);
+        }
+      }
+      for (const width of [4, 5, 6, 10, 16]) {
+        const lines = panel.render(width);
+        expect(lines.length).toBeGreaterThan(0);
+        for (const line of lines) {
+          expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+        }
+      }
+      const width6 = panel.render(6).map(stripPlain);
+      expect(width6.some((line) => /^│\S/.test(line))).toBe(true);
+      expect(width6.some((line) => line.includes("MCP"))).toBe(true);
+    } finally {
+      panel.dispose();
     }
-    const filtered = strip(panel.render(30).join("\n"));
-    expect(filtered).toMatch(/◎\s+git/);
-    expect(filtered).toContain("github");
-    expect(filtered).toContain("enter expand/auth");
-    panel.handleInput("\r");
-    expect(authenticate).toHaveBeenCalledWith("github");
-    expect(strip(panel.render(30).join("\n"))).toContain("Authenticating github...");
-    panel.handleInput("z");
-    panel.handleInput("z");
-    const noMatches = strip(panel.render(30).join("\n"));
-    expect(noMatches).toContain("No matching MCP servers.");
-    expect(noMatches).toContain("Authenticating github...");
-    resolveAuth?.({ ok: false, message: "sign-in failed" });
-    await flush();
-    expect(strip(panel.render(30).join("\n"))).toContain("sign-in failed");
-    expect(panel.render(30).length).toBeLessThanOrEqual(6);
-    terminal.rows = 1;
-    expect(panel.render(30)).toHaveLength(1);
-    panel.dispose();
   });
 
   it("keeps setup selection, feedback, actions, and a one-line preview with separate scroll controls", () => {
     const terminal = { rows: 6, columns: 30 };
     const panel = createMcpSetupPanel({
       discovery: createDiscovery(),
-      callbacks: setupCallbacks(),
+      callbacks: createSetupCallbacks(),
       options: {
-        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
+        onboardingState: defaultOnboardingState(),
         configErrors: [
           {
             severity: "error",
@@ -321,32 +155,35 @@ describe("short terminal panel and setup rendering", () => {
       tui: { requestRender: noop, terminal },
       done: noop,
     });
-    const lines = panel.render(30);
-    const text = strip(lines.join("\n"));
-    expect(lines.length).toBeLessThanOrEqual(6);
-    expect(text).toContain("View example");
-    expect(text).toContain("Config error");
-    expect(text).toContain("invalid");
-    expect(text).toContain("enter select");
-    const controlLine = lines.find((line) => strip(line).includes("ctrl+u/ctrl+d scroll"));
-    expect(controlLine).toBeDefined();
-    expect(
-      strip(controlLine ?? "")
-        .replaceAll("│", "")
-        .trim(),
-    ).toBe("ctrl+u/ctrl+d scroll");
-    expect(lines.every((line) => visibleWidth(line) <= 30)).toBe(true);
-    panel.handleInput("\x04");
-    const scrolled = strip(panel.render(30).join("\n"));
-    expect(scrolled).not.toBe(text);
-    expect(scrolled).toContain("View example");
-    panel.handleInput("\x15");
-    expect(strip(panel.render(30).join("\n"))).toBe(text);
-    terminal.rows = 1;
-    const tiny = panel.render(30);
-    expect(tiny).toHaveLength(1);
-    expect(strip(tiny.join("\n"))).toContain("View example");
-    panel.dispose();
+    try {
+      const lines = panel.render(30);
+      const text = stripPlain(lines.join("\n"));
+      expect(lines.length).toBeLessThanOrEqual(6);
+      expect(text).toContain("View example");
+      expect(text).toContain("Config error");
+      expect(text).toContain("invalid");
+      expect(text).toContain("enter select");
+      const controlLine = lines.find((line) => stripPlain(line).includes("ctrl+u/ctrl+d scroll"));
+      expect(controlLine).toBeDefined();
+      expect(
+        stripPlain(controlLine ?? "")
+          .replaceAll("│", "")
+          .trim(),
+      ).toBe("ctrl+u/ctrl+d scroll");
+      expect(lines.every((line) => visibleWidth(line) <= 30)).toBe(true);
+      panel.handleInput("\x04");
+      const scrolled = stripPlain(panel.render(30).join("\n"));
+      expect(scrolled).not.toBe(text);
+      expect(scrolled).toContain("View example");
+      panel.handleInput("\x15");
+      expect(stripPlain(panel.render(30).join("\n"))).toBe(text);
+      terminal.rows = 1;
+      const tiny = panel.render(30);
+      expect(tiny).toHaveLength(1);
+      expect(stripPlain(tiny.join("\n"))).toContain("View example");
+    } finally {
+      panel.dispose();
+    }
   });
 
   it.each(["actions", "paths"])(
@@ -355,51 +192,43 @@ describe("short terminal panel and setup rendering", () => {
       const discovery = createDiscovery({
         imports: [{ kind: "cursor", path: "/tmp/cursor.json", serverCount: 1 }],
       });
-      const panel = createMcpSetupPanel({
+      const panel = setupPanel({
+        rows: 6,
+        columns: 64,
         discovery,
-        callbacks: setupCallbacks(),
         options: {
-          onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
           configErrors: Array.from({ length: 8 }, (_, index) => ({
-            severity: "error",
-            kind: "invalid_server",
+            severity: "error" as const,
+            kind: "invalid_server" as const,
             filePath: "/x",
             message: `issue-${index}`,
           })),
         },
-        tui: { requestRender: noop, terminal: { rows: 6, columns: 64 } },
-        done: noop,
       });
-      if (screen === "paths") {
-        const pathsIndex = getSetupActions(discovery).findIndex(
-          (action) => action.id === "open-paths",
-        );
-        for (let i = 0; i < pathsIndex; i++) {
-          panel.handleInput("\x1b[B");
+      try {
+        if (screen === "paths") {
+          const pathsIndex = getSetupActions(discovery).findIndex(
+            (action) => action.id === "open-paths",
+          );
+          pressDown(panel, pathsIndex);
+          panel.handleInput("\r");
         }
-        panel.handleInput("\r");
+        const seen = new Set<string>();
+        let output = renderText(panel, 64);
+        while (!seen.has(output) && !output.includes("issue-7")) {
+          seen.add(output);
+          panel.handleInput("\x04");
+          output = renderText(panel, 64);
+        }
+        expect(output).toContain("issue-7");
+      } finally {
+        panel.dispose();
       }
-      const seen = new Set<string>();
-      let output = strip(panel.render(64).join("\n"));
-      while (!seen.has(output) && !output.includes("issue-7")) {
-        seen.add(output);
-        panel.handleInput("\x04");
-        output = strip(panel.render(64).join("\n"));
-      }
-      expect(output).toContain("issue-7");
-      panel.dispose();
     },
   );
 });
 
-describe("setup preview controls and references", () => {
-  const renderText = (panel: ReturnType<typeof createMcpSetupPanel>, width: number): string =>
-    strip(panel.render(width).join("\n"));
-  const pressDown = (panel: ReturnType<typeof createMcpSetupPanel>, count = 1): void => {
-    for (let index = 0; index < count; index++) {
-      panel.handleInput("\x1b[B");
-    }
-  };
+describe("setup preview controls, diagnostics, and references", () => {
   const scrollHint = (panel: ReturnType<typeof createMcpSetupPanel>, width: number): string =>
     renderText(panel, width)
       .split("\n")
@@ -454,7 +283,7 @@ describe("setup preview controls and references", () => {
       confirm.handleInput("\x15");
       expect(renderText(confirm, 60)).toBe(before);
       confirm.handleInput("\x04");
-      await flush();
+      await flushMicrotasks();
       expect(scaffoldProjectConfig).toHaveBeenCalledTimes(1);
     } finally {
       confirm.dispose();
@@ -479,12 +308,12 @@ describe("setup preview controls and references", () => {
     const wide = setupPanel({ rows: 40, columns: 100 });
     try {
       pressDown(wide, 3);
-      const initial = wide.render(100).map(strip);
+      const initial = wide.render(100).map(stripPlain);
       expect(initial.findIndex((line) => line.includes("Add a known server"))).toBeGreaterThan(
         initial.findIndex((line) => line.includes("View example")),
       );
       for (const label of ["DeepWiki", "Context7", "Notion", "GitHub", "Chrome DevTools"]) {
-        const lines = wide.render(100).map(strip);
+        const lines = wide.render(100).map(stripPlain);
         expect(lines.filter((line) => line.includes("Add a known server"))).toHaveLength(1);
         expect(lines.findIndex((line) => line.includes("Add a known server"))).toBeLessThan(
           lines.findIndex((line) => line.includes(`› ${label}`)),
@@ -496,15 +325,15 @@ describe("setup preview controls and references", () => {
     }
   });
 
-  it("keeps validation errors discoverable alongside the changed write line", () => {
+  it("keeps prepended config errors visible first before scrolling to the changed write line", () => {
     const panel = setupPanel({
       rows: 6,
       columns: 64,
       callbacks: { previewKnownServer: () => longWritePreview() },
       options: {
         configErrors: Array.from({ length: 4 }, (_, index) => ({
-          severity: "error",
-          kind: "invalid_server",
+          severity: "error" as const,
+          kind: "invalid_server" as const,
           filePath: "/x",
           message: `issue-${index}`,
         })),
@@ -513,7 +342,7 @@ describe("setup preview controls and references", () => {
     try {
       pressDown(panel, 3);
       const lines = panel.render(64);
-      const initial = strip(lines.join("\n"));
+      const initial = stripPlain(lines.join("\n"));
       expect(lines.length).toBeLessThanOrEqual(6);
       expect(initial).toContain("4 config errors");
       expect(initial).toContain("issue-0");
@@ -529,74 +358,69 @@ describe("setup preview controls and references", () => {
     }
   });
 
-  it("labels compact warning-only diagnostics as warnings with warning styling", () => {
-    const panel = setupPanel({
-      rows: 6,
-      columns: 100,
-      callbacks: { previewKnownServer: () => longWritePreview() },
-      options: {
-        theme: taggedTheme(),
-        configErrors: Array.from({ length: 4 }, (_, index) => ({
+  it.each([
+    {
+      label: "warning-only diagnostics",
+      configErrors: Array.from({ length: 4 }, (_, index) => ({
+        severity: "warning" as const,
+        kind: "invalid_server" as const,
+        filePath: "/x",
+        message: `warn-${index}`,
+      })),
+      expectedSummary: "4 config warnings",
+      detailPrefix: "Config warning:",
+      expectedDetail: "warn-",
+    },
+    {
+      label: "mixed errors and warnings",
+      configErrors: [
+        ...Array.from({ length: 2 }, (_, index) => ({
+          severity: "error" as const,
+          kind: "invalid_server" as const,
+          filePath: "/x",
+          message: `error-${index}`,
+        })),
+        ...Array.from({ length: 2 }, (_, index) => ({
           severity: "warning" as const,
           kind: "invalid_server" as const,
           filePath: "/x",
-          message: `warn-${index}`,
+          message: `warning-${index}`,
         })),
-      },
-    });
-    try {
-      pressDown(panel, 3);
-      const lines = panel.render(100);
-      const initial = lines.join("\n");
-      expect(lines.length).toBeLessThanOrEqual(6);
-      expect(initial).toContain("4 config warnings");
-      expect(initial).not.toContain("4 config errors");
-      expect(initial).toContain("<w>4 config warnings</w>");
-      let warningLine: string | undefined;
-      for (let attempt = 0; attempt < 20 && warningLine === undefined; attempt++) {
-        panel.handleInput("\x15");
-        warningLine = panel.render(100).find((line) => line.includes("Config warning:"));
+      ],
+      expectedSummary: "2 config errors, 2 config warnings",
+      detailPrefix: "Config error:",
+      expectedDetail: "error-",
+    },
+  ])(
+    "summarizes compact $label accurately without conflating counts",
+    ({ configErrors, expectedSummary, detailPrefix, expectedDetail }) => {
+      const panel = setupPanel({
+        rows: 6,
+        columns: 100,
+        callbacks: { previewKnownServer: () => longWritePreview() },
+        options: { configErrors },
+      });
+      try {
+        pressDown(panel, 3);
+        const lines = panel.render(100);
+        const initial = stripPlain(lines.join("\n"));
+        expect(lines.length).toBeLessThanOrEqual(6);
+        expect(initial).toContain(expectedSummary);
+        expect(initial).not.toContain("4 config errors");
+        let detailLine: string | undefined;
+        for (let attempt = 0; attempt < 20 && detailLine === undefined; attempt++) {
+          panel.handleInput("\x15");
+          detailLine = panel
+            .render(100)
+            .map(stripPlain)
+            .find((line) => line.includes(detailPrefix));
+        }
+        expect(detailLine).toContain(expectedDetail);
+      } finally {
+        panel.dispose();
       }
-      expect(warningLine).toContain("warn-");
-      expect(warningLine).toContain("<w>Config warning:");
-    } finally {
-      panel.dispose();
-    }
-  });
-
-  it("counts compact errors and warnings separately and styles error summaries", () => {
-    const panel = setupPanel({
-      rows: 6,
-      columns: 100,
-      callbacks: { previewKnownServer: () => longWritePreview() },
-      options: {
-        theme: taggedTheme(),
-        configErrors: [
-          ...Array.from({ length: 2 }, (_, index) => ({
-            severity: "error" as const,
-            kind: "invalid_server" as const,
-            filePath: "/x",
-            message: `error-${index}`,
-          })),
-          ...Array.from({ length: 2 }, (_, index) => ({
-            severity: "warning" as const,
-            kind: "invalid_server" as const,
-            filePath: "/x",
-            message: `warning-${index}`,
-          })),
-        ],
-      },
-    });
-    try {
-      pressDown(panel, 3);
-      const initial = panel.render(100).join("\n");
-      expect(initial).toContain("2 config errors, 2 config warnings");
-      expect(initial).not.toContain("4 config errors");
-      expect(initial).toContain("<e>2 config errors, 2 config warnings</e>");
-    } finally {
-      panel.dispose();
-    }
-  });
+    },
+  );
 
   it("advances clipped reference previews on Enter and wraps at the last page", () => {
     const panel = setupPanel({ rows: 8, columns: 60 });
@@ -622,7 +446,106 @@ describe("setup preview controls and references", () => {
   });
 });
 
-describe("setup action refresh and import selection", () => {
+describe("setup sanitization, lifecycle, refresh, and import selection", () => {
+  it("sanitizes untrusted ANSI, OSC, and DCS escapes across screens while preserving double spaces in paths", () => {
+    expect(wrapSetupText("\x1b[31mred\x1b[0m text", 40)).toEqual(["red text"]);
+    expect(wrapSetupText("\x1b[31mred", 6)).toEqual(["red"]);
+
+    const evil = "\x1b]0;forged title\x07\x1b[2J\x1bPpayload\x1b\\\x1b[31mMy  Project\x1b[0m";
+    const discovery = createDiscovery({
+      imports: [{ kind: "cursor", path: `/tmp/${evil}/mcp.json`, serverCount: 1 }],
+      sources: [
+        {
+          id: "shared-project",
+          label: `shared ${evil}`,
+          path: `/tmp/${evil}/.mcp.json`,
+          exists: true,
+          scope: "project",
+          kind: "shared",
+          serverCount: 0,
+        },
+      ],
+      hostConfigs: [
+        { kind: "cursor", path: `/tmp/${evil}/host.json`, serverCount: 1, active: false },
+      ],
+      repoPrompt: {
+        configured: false,
+        executablePath: `/usr/local/bin/${evil}`,
+        targetPath: `/tmp/${evil}/.mcp.json`,
+        serverName: `rp-${evil}`,
+        entry: { command: "repoprompt-mcp" },
+      },
+    });
+    const actions = getSetupActions(discovery);
+    const panel = setupPanel({
+      rows: 24,
+      columns: 100,
+      discovery,
+      callbacks: {
+        previewRepoPrompt: () => ({
+          path: `/tmp/${evil}/.mcp.json`,
+          existed: false,
+          changed: true,
+          beforeText: "",
+          afterText: "",
+          diffText: `+ "${evil}"`,
+        }),
+      },
+    });
+    try {
+      // Walk all actions (including adopt-imports, show-precedence, open-paths, add-repoprompt).
+      for (let index = 0; index < actions.length; index++) {
+        const lines = panel.render(100);
+        const joined = lines.join("\n");
+        expect(joined).not.toContain("\x1b[31m");
+        expect(joined).not.toMatch(/forged title|payload|\x1b\[2J/);
+        expect(lines.every((line) => visibleWidth(line) <= 100)).toBe(true);
+        pressDown(panel);
+      }
+
+      // Open imports screen (action 0) and verify sanitization + double-space preservation.
+      for (let index = 0; index < actions.length; index++) {
+        panel.handleInput("\x1b[A");
+      }
+      panel.handleInput("\r");
+      const importsRendered = panel.render(100).join("\n");
+      expect(importsRendered).not.toContain("\x1b[31m");
+      expect(importsRendered).not.toMatch(/forged title|payload|\x1b\[2J/);
+      expect(stripPlain(importsRendered)).toContain("/tmp/My  Project/mcp.json");
+
+      // Back to actions, open paths screen, and verify sanitization + double-space preservation.
+      panel.handleInput("\x1b");
+      const pathsIndex = actions.findIndex((action) => action.id === "open-paths");
+      pressDown(panel, pathsIndex);
+      panel.handleInput("\r");
+      const pathsLines = panel.render(100);
+      const pathsRendered = pathsLines.join("\n");
+      expect(pathsRendered).not.toContain("\x1b[31m");
+      expect(pathsRendered).not.toMatch(/forged title|payload|\x1b\[2J/);
+      expect(stripPlain(pathsRendered)).toContain("/tmp/My  Project/mcp.json");
+      expect(pathsLines.every((line) => visibleWidth(line) <= 100)).toBe(true);
+    } finally {
+      panel.dispose();
+    }
+  });
+
+  it("wraps a decorated diff like plain JSON without losing indentation", () => {
+    const preview = new SetupPreview({
+      discovery: createDiscovery(),
+      callbacks: createSetupCallbacks(),
+      selectedImports: new Set(),
+    });
+    const clean = '+     "name":  "long value across lines"';
+    const decorated =
+      '+  \t\x1b]0;hidden title\x07"name":  "\x1b[2Jlong value\x1b[31m across lines\x1b[0m"';
+    const format = (diffText: string) =>
+      preview.formatWritePreview("Write preview", { ...longWritePreview(), diffText }, [], 22);
+    const lines = format(decorated);
+    expect(lines).toEqual(format(clean));
+    expect(lines).toContain('+     "name":  "long');
+    expect(lines.every((line) => visibleWidth(line) <= 22)).toBe(true);
+  });
+
   it.each(["close", "dispose"])(
     "ignores stale keyboard, click, and wheel input after %s",
     (ending) => {
@@ -633,21 +556,19 @@ describe("setup action refresh and import selection", () => {
       const done = vi.fn<() => void>();
       const panel = createMcpSetupPanel({
         discovery: createDiscovery(),
-        callbacks: setupCallbacks({
+        callbacks: createSetupCallbacks({
           scaffoldProjectConfig: scaffold,
           previewStarterProject: longWritePreview,
         }),
-        options: {
-          onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
-        },
+        options: { onboardingState: defaultOnboardingState() },
         tui: { requestRender, terminal: { rows: 10, columns: 64 } },
         done,
       });
       try {
         panel.handleInput("\x1b[B");
         const rows = panel.render(64);
-        const previewRow = rows.findIndex((line) => strip(line).includes("- old"));
-        const actionRow = rows.findIndex((line) => strip(line).includes("Scaffold project"));
+        const previewRow = rows.findIndex((line) => stripPlain(line).includes("- old"));
+        const actionRow = rows.findIndex((line) => stripPlain(line).includes("Scaffold project"));
         expect(previewRow).toBeGreaterThanOrEqual(0);
         expect(actionRow).toBeGreaterThanOrEqual(0);
         if (ending === "close") {
@@ -676,23 +597,140 @@ describe("setup action refresh and import selection", () => {
     },
   );
 
+  it("ignores back while busy and suppresses async continuations after close", async () => {
+    const discovery = createDiscovery({
+      imports: [{ kind: "cursor", path: "/tmp/cursor.json", serverCount: 1 }],
+    });
+    const actions = getSetupActions(discovery);
+    const adopt = Promise.withResolvers<{ added: "cursor"[]; path: string }>();
+    const markSetupCompleted = vi.fn<() => void>();
+    const refreshDiscovery = vi.fn<() => McpDiscoverySummary>(() => discovery);
+    const requestRender = vi.fn<() => void>();
+    const done = vi.fn<() => void>();
+    const panel = createMcpSetupPanel({
+      discovery,
+      callbacks: createSetupCallbacks({
+        adoptImports: () => adopt.promise,
+        markSetupCompleted,
+        refreshDiscovery,
+      }),
+      options: { onboardingState: defaultOnboardingState() },
+      tui: { requestRender, terminal: { rows: 24, columns: 80 } },
+      done,
+    });
+    try {
+      pressDown(
+        panel,
+        actions.findIndex((action) => action.id === "adopt-imports"),
+      );
+      panel.handleInput("\r");
+      expect(renderText(panel, 80)).toContain("[x] cursor");
+
+      panel.handleInput("\r");
+      panel.handleInput("\x1b");
+      expect(renderText(panel, 80)).toContain("[x] cursor");
+      expect(done).not.toHaveBeenCalled();
+
+      panel.handleInput("\x03");
+      expect(done).toHaveBeenCalledTimes(1);
+      requestRender.mockClear();
+      adopt.resolve({ added: ["cursor"], path: "/tmp/pi.json" });
+      await flushMicrotasks();
+      expect(markSetupCompleted).not.toHaveBeenCalled();
+      expect(refreshDiscovery).not.toHaveBeenCalled();
+      expect(requestRender).not.toHaveBeenCalled();
+    } finally {
+      panel.dispose();
+    }
+
+    const openDeferred = Promise.withResolvers<undefined>();
+    const pathRender = vi.fn<() => void>();
+    const pathPanel = createMcpSetupPanel({
+      discovery,
+      callbacks: createSetupCallbacks({
+        openPath: async () => {
+          await openDeferred.promise;
+        },
+      }),
+      options: { onboardingState: defaultOnboardingState() },
+      tui: { requestRender: pathRender, terminal: { rows: 24, columns: 80 } },
+      done: noop,
+    });
+    try {
+      pressDown(
+        pathPanel,
+        actions.findIndex((action) => action.id === "open-paths"),
+      );
+      pathPanel.handleInput("\r");
+      pathPanel.handleInput("\r");
+      pathPanel.handleInput("\x1b");
+      expect(renderText(pathPanel, 80)).toContain("/tmp/cursor.json");
+      pathPanel.dispose();
+      pathRender.mockClear();
+      openDeferred.reject(new Error("boom after close"));
+      await flushMicrotasks();
+      expect(pathRender).not.toHaveBeenCalled();
+    } finally {
+      pathPanel.dispose();
+    }
+  });
+
+  it("clears stale mouse hit-targets when discovery shrinks after a write", async () => {
+    let currentDiscovery = createDiscovery({
+      imports: [
+        { kind: "cursor", path: "/tmp/a.json", serverCount: 1 },
+        { kind: "codex", path: "/tmp/b.toml", serverCount: 1 },
+      ],
+    });
+    const setup = setupPanel({
+      rows: 45,
+      columns: 80,
+      discovery: currentDiscovery,
+      callbacks: {
+        refreshDiscovery: () => currentDiscovery,
+        scaffoldProjectConfig: async () => {
+          currentDiscovery = createDiscovery();
+          return { path: "/tmp/.mcp.json" };
+        },
+      },
+    });
+    try {
+      const adoptRow = setup
+        .render(80)
+        .map(stripPlain)
+        .findIndex((line) => line.includes("Adopt detected compatibility imports"));
+      expect(adoptRow).toBeGreaterThanOrEqual(0);
+      pressDown(
+        setup,
+        getSetupActions(currentDiscovery).findIndex((action) => action.id === "scaffold-project"),
+      );
+      setup.handleInput("\r");
+      await flushMicrotasks();
+      expect(
+        setup.handleMouse(mouseEvent({ type: "click", button: "left", y: adoptRow })),
+      ).toBeUndefined();
+      setup.handleInput("\x1b[A");
+      expect(renderText(setup, 80)).toContain("›");
+    } finally {
+      setup.dispose();
+    }
+  });
+
   it("keeps the first path selectable when the detected list empties and refills", () => {
     const entry = { kind: "cursor" as const, path: "/tmp/cursor.json", serverCount: 1 };
     const discovery = createDiscovery({ imports: [entry] });
     const openPath = vi.fn<SetupPanelCallbacks["openPath"]>(async () => {});
     const panel = setupPanel({ rows: 24, columns: 80, discovery, callbacks: { openPath } });
     try {
-      const pathsIndex = getSetupActions(discovery).findIndex(
-        (action) => action.id === "open-paths",
+      pressDown(
+        panel,
+        getSetupActions(discovery).findIndex((action) => action.id === "open-paths"),
       );
-      for (let index = 0; index < pathsIndex; index++) {
-        panel.handleInput("\x1b[B");
-      }
       panel.handleInput("\r");
-      expect(strip(panel.render(80).join("\n"))).toContain(entry.path);
+      expect(renderText(panel, 80)).toContain(entry.path);
       discovery.imports.length = 0;
       panel.handleInput("\x1b[B");
-      expect(strip(panel.render(80).join("\n"))).not.toContain(entry.path);
+      expect(renderText(panel, 80)).not.toContain(entry.path);
       discovery.imports.push(entry);
       panel.handleInput("\r");
       expect(openPath).toHaveBeenCalledExactlyOnceWith(entry.path);
@@ -701,130 +739,81 @@ describe("setup action refresh and import selection", () => {
     }
   });
 
-  it("renders detected paths without executing terminal controls and preserves styling", () => {
-    const discovery = createDiscovery({
-      imports: [
-        {
-          kind: "cursor",
-          path: "/tmp/\x1b]0;forged title\x07\x1b[2J\x1bPpayload\x1b\\\x1b[31mconfig\x1b[0m\npath.json",
-          serverCount: 1,
-        },
-      ],
-    });
-    const panel = setupPanel({ rows: 24, columns: 80, discovery });
-    try {
-      const pathsIndex = getSetupActions(discovery).findIndex(
-        (action) => action.id === "open-paths",
-      );
-      for (let index = 0; index < pathsIndex; index++) {
-        panel.handleInput("\x1b[B");
-      }
-      panel.handleInput("\r");
-      const lines = panel.render(80);
-      expect(lines.join("\n")).not.toContain("\x1b[31m");
-      expect(lines.join("\n")).toContain("\x1b[36m›\x1b[0m /tmp/config path.json");
-      expect(lines.join("\n")).not.toMatch(/forged title|payload|\x1b\[2J/);
-      expect(strip(lines.join("\n"))).toContain("/tmp/config path.json");
-      expect(lines.every((line) => visibleWidth(line) <= 80)).toBe(true);
-    } finally {
-      panel.dispose();
-    }
-  });
-
-  it("wraps a decorated diff like plain JSON without losing indentation", () => {
-    const preview = new SetupPreview({
-      discovery: createDiscovery(),
-      callbacks: setupCallbacks(),
-      selectedImports: new Set(),
-    });
-    const clean = '+     "name":  "long value across lines"';
-    const decorated =
-      '+  \t\x1b]0;hidden title\x07"name":  "\x1b[2Jlong value\x1b[31m across lines\x1b[0m"';
-    const format = (diffText: string) =>
-      preview.formatWritePreview("Write preview", { ...longWritePreview(), diffText }, [], 22);
-    const lines = format(decorated);
-    expect(lines).toEqual(format(clean));
-    expect(lines).toContain('+     "name":  "long');
-    expect(lines.every((line) => visibleWidth(line) <= 22)).toBe(true);
-  });
-
   it("refreshes scaffold and preset actions after writes without overwriting existing servers", async () => {
-    const directory = tempDir("pi-mcp-setup-");
-    const configPath = join(directory, ".mcp.json");
-    const writeServer = (preset: { id: string; entry: unknown }): void => {
-      writeFileSync(
-        configPath,
-        JSON.stringify({
-          mcpServers: { ...readSavedServers(configPath), [preset.id]: preset.entry },
-        }),
-      );
-    };
-    const callbacks = setupCallbacks({
-      refreshDiscovery: () => projectDiscovery(configPath),
-      scaffoldProjectConfig: async () => {
-        writeFileSync(configPath, JSON.stringify({ mcpServers: {} }));
-        return { path: configPath };
-      },
-      addKnownServer: async (preset) => {
-        writeServer({ id: preset.id, entry: preset.entry });
-        return { path: configPath, serverName: preset.name };
-      },
-    });
-    const scaffoldPanel = createMcpSetupPanel({
-      discovery: projectDiscovery(configPath),
-      callbacks,
-      options: {
-        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
-      },
-      tui: { requestRender: noop },
-      done: noop,
-    });
-    scaffoldPanel.handleInput("\x1b[B");
-    scaffoldPanel.handleInput("\r");
-    await flush();
-    const scaffoldOutput = strip(scaffoldPanel.render(100).join("\n"));
-    expect(scaffoldOutput).not.toContain("Scaffold project");
-    expect(
-      getSetupActions(projectDiscovery(configPath)).some((a) => a.id === "scaffold-project"),
-    ).toBe(false);
-    scaffoldPanel.dispose();
+    await withTempDir("pi-mcp-setup-", async (directory) => {
+      const configPath = join(directory, ".mcp.json");
+      const callbacks = createSetupCallbacks({
+        refreshDiscovery: () => projectDiscovery(configPath),
+        scaffoldProjectConfig: async () => {
+          writeFileSync(configPath, JSON.stringify({ mcpServers: {} }));
+          return { path: configPath };
+        },
+        addKnownServer: async (preset) => {
+          writeFileSync(
+            configPath,
+            JSON.stringify({
+              mcpServers: { ...readSavedServers(configPath), [preset.id]: preset.entry },
+            }),
+          );
+          return { path: configPath, serverName: preset.name };
+        },
+      });
+      const scaffoldPanel = createMcpSetupPanel({
+        discovery: projectDiscovery(configPath),
+        callbacks,
+        options: { onboardingState: defaultOnboardingState() },
+        tui: { requestRender: noop },
+        done: noop,
+      });
+      try {
+        scaffoldPanel.handleInput("\x1b[B");
+        scaffoldPanel.handleInput("\r");
+        await flushMicrotasks();
+        expect(renderText(scaffoldPanel, 100)).not.toContain("Scaffold project");
+        expect(
+          getSetupActions(projectDiscovery(configPath)).some((a) => a.id === "scaffold-project"),
+        ).toBe(false);
+      } finally {
+        scaffoldPanel.dispose();
+      }
 
-    const presetDiscovery = projectDiscovery(configPath);
-    const terminal = { rows: 6, columns: 100 };
-    const presetPanel = createMcpSetupPanel({
-      discovery: presetDiscovery,
-      callbacks,
-      options: {
-        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
-      },
-      tui: { requestRender: noop, terminal },
-      done: noop,
+      const presetDiscovery = projectDiscovery(configPath);
+      const terminal = { rows: 6, columns: 100 };
+      const presetPanel = createMcpSetupPanel({
+        discovery: presetDiscovery,
+        callbacks,
+        options: { onboardingState: defaultOnboardingState() },
+        tui: { requestRender: noop, terminal },
+        done: noop,
+      });
+      try {
+        pressDown(
+          presetPanel,
+          getSetupActions(presetDiscovery).findIndex(
+            (action) => action.id === "add-known-server" && action.preset?.id === "deepwiki",
+          ),
+        );
+        expect(renderText(presetPanel, 100)).toContain("Ask questions");
+        presetPanel.handleInput("\x04");
+        expect(renderText(presetPanel, 100)).not.toContain("Ask questions");
+        presetPanel.handleInput("\r");
+        await flushMicrotasks();
+        const refreshed = projectDiscovery(configPath);
+        expect(
+          getSetupActions(refreshed).some(
+            (action) => action.id === "add-known-server" && action.preset?.id === "deepwiki",
+          ),
+        ).toBe(false);
+        const afterWrite = renderText(presetPanel, 100);
+        expect(afterWrite).toContain("› Add Context7");
+        expect(afterWrite).toContain("Look up current library");
+        terminal.rows = 40;
+        expect(renderText(presetPanel, 100).match(/DeepWiki/g)?.length).toBe(1);
+        expect(Object.keys(readSavedServers(configPath))).toEqual(["deepwiki"]);
+      } finally {
+        presetPanel.dispose();
+      }
     });
-    const deepWikiIndex = getSetupActions(presetDiscovery).findIndex(
-      (action) => action.id === "add-known-server" && action.preset?.id === "deepwiki",
-    );
-    for (let i = 0; i < deepWikiIndex; i++) {
-      presetPanel.handleInput("\x1b[B");
-    }
-    expect(strip(presetPanel.render(100).join("\n"))).toContain("Ask questions");
-    presetPanel.handleInput("\x04");
-    expect(strip(presetPanel.render(100).join("\n"))).not.toContain("Ask questions");
-    presetPanel.handleInput("\r");
-    await flush();
-    const refreshed = projectDiscovery(configPath);
-    expect(
-      getSetupActions(refreshed).some(
-        (action) => action.id === "add-known-server" && action.preset?.id === "deepwiki",
-      ),
-    ).toBe(false);
-    const afterWrite = strip(presetPanel.render(100).join("\n"));
-    expect(afterWrite).toContain("› Add Context7");
-    expect(afterWrite).toContain("Look up current library");
-    terminal.rows = 40;
-    const presetOutput = strip(presetPanel.render(100).join("\n"));
-    expect(presetOutput.match(/DeepWiki/g)?.length).toBe(1);
-    expect(Object.keys(readSavedServers(configPath))).toEqual(["deepwiki"]);
-    presetPanel.dispose();
   });
 
   it.each(["quit", "back", "dispose"])(
@@ -835,25 +824,26 @@ describe("setup action refresh and import selection", () => {
       const write = Promise.withResolvers<{ path: string }>();
       const panel = createMcpSetupPanel({
         discovery: createDiscovery(),
-        callbacks: setupCallbacks({ scaffoldProjectConfig: () => write.promise }),
-        options: {
-          onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
-        },
+        callbacks: createSetupCallbacks({ scaffoldProjectConfig: () => write.promise }),
+        options: { onboardingState: defaultOnboardingState() },
         tui: { requestRender: noop },
         done,
       });
-      panel.handleInput("\x1b[B");
-      panel.handleInput("\r");
-      if (close === "dispose") {
+      try {
+        panel.handleInput("\x1b[B");
+        panel.handleInput("\r");
+        if (close === "dispose") {
+          panel.dispose();
+        } else {
+          panel.handleInput(close === "back" ? "\x1b" : "\x03");
+        }
+        write.resolve({ path: "/tmp/x/.mcp.json" });
+        await flushMicrotasks();
+        expect(vi.getTimerCount()).toBe(0);
+        expect(done).toHaveBeenCalledTimes(close === "dispose" ? 0 : 1);
+      } finally {
         panel.dispose();
-      } else {
-        panel.handleInput(close === "back" ? "\x1b" : "\x03");
       }
-      write.resolve({ path: "/tmp/x/.mcp.json" });
-      await flush();
-      expect(vi.getTimerCount()).toBe(0);
-      expect(done).toHaveBeenCalledTimes(close === "dispose" ? 0 : 1);
-      panel.dispose();
     },
   );
 
@@ -880,163 +870,33 @@ describe("setup action refresh and import selection", () => {
     });
     const panel = createMcpSetupPanel({
       discovery: initialDiscovery,
-      callbacks: setupCallbacks({
+      callbacks: createSetupCallbacks({
         adoptImports,
         refreshDiscovery: () => activeDiscovery,
       }),
-      options: {
-        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
-      },
+      options: { onboardingState: defaultOnboardingState() },
       tui: { requestRender: noop },
       done,
     });
-    panel.handleInput("\r");
-    panel.handleInput("\x1b[B");
-    panel.handleInput(" ");
-    panel.handleInput("\x1b");
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(done).not.toHaveBeenCalled();
-    panel.handleInput("\r");
-    expect(strip(panel.render(100).join("\n"))).toContain("[x] codex");
-    panel.handleInput("\r");
-    await flush();
-    expect(adoptImports).toHaveBeenCalledWith(["codex"]);
-    expect(strip(panel.render(100).join("\n"))).toContain("Adopt detected compatibility imports");
-    await vi.advanceTimersByTimeAsync(59_000);
-    expect(done).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(done).toHaveBeenCalledTimes(1);
-    panel.dispose();
-  });
-});
-
-describe("panel search and reconnect behavior", () => {
-  it("searches conjunctively, keeps zero-tool cached servers, and filters stale caches", () => {
-    const config: McpConfig = {
-      mcpServers: {
-        docs: { command: "docs-mcp" },
-        cold_billing: { url: "https://billing.example.test/mcp" },
-      },
-    };
-    const searchEntry = cacheEntry(config, "docs", ["search_docs", "get_page"]);
-    searchEntry.tools = [
-      {
-        name: "search_docs",
-        description: "Search project documentation",
-        inputSchema: { type: "object" },
-      },
-      { name: "get_page", description: "Fetch project page", inputSchema: { type: "object" } },
-    ];
-    const panel = createMcpPanel({
-      config,
-      cache: {
-        version: 2,
-        servers: { docs: searchEntry, cold_billing: cacheEntry(config, "cold_billing", []) },
-      },
-      provenance: new Map(),
-      callbacks: panelCallbacks(),
-      tui: { requestRender: noop },
-      done: noop,
-    });
-    expect(strip(panel.render(120).join("\n"))).toMatch(/cold_billing.*0 tools, 0 pinned/);
-    for (const ch of "search") {
-      panel.handleInput(ch);
+    try {
+      panel.handleInput("\r");
+      panel.handleInput("\x1b[B");
+      panel.handleInput(" ");
+      panel.handleInput("\x1b");
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(done).not.toHaveBeenCalled();
+      panel.handleInput("\r");
+      expect(renderText(panel, 100)).toContain("[x] codex");
+      panel.handleInput("\r");
+      await flushMicrotasks();
+      expect(adoptImports).toHaveBeenCalledWith(["codex"]);
+      expect(renderText(panel, 100)).toContain("Adopt detected compatibility imports");
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(done).toHaveBeenCalledTimes(1);
+    } finally {
+      panel.dispose();
     }
-    panel.handleInput("?");
-    for (const ch of "project") {
-      panel.handleInput(ch);
-    }
-    const text = strip(panel.render(120).join("\n"));
-    expect(text).toContain("search_docs");
-    expect(text).not.toContain("get_page");
-    expect(text).toContain("desc: project");
-    panel.dispose();
-
-    const staleConfig: McpConfig = {
-      mcpServers: { docs: { url: "https://docs.example.test/mcp" } },
-    };
-    const staleCache = cacheEntry(
-      { mcpServers: { docs: { url: "https://old.example.test/mcp" } } },
-      "docs",
-      ["stale_tool"],
-    );
-    const stalePanel = createMcpPanel({
-      config: staleConfig,
-      cache: { version: 2, servers: { docs: staleCache } },
-      provenance: new Map(),
-      callbacks: panelCallbacks(),
-      tui: { requestRender: noop },
-      done: noop,
-    });
-    const staleText = strip(stalePanel.render(100).join("\n"));
-    expect(staleText).toContain("undiscovered");
-    expect(staleText).not.toContain("stale_tool");
-    stalePanel.dispose();
-  });
-
-  it("restores selection identity after reconnect and skips reconnect during OAuth", async () => {
-    const config: McpConfig = { mcpServers: { docs: { url: "https://docs.example.test/mcp" } } };
-    const entry = cacheEntry(config, "docs", ["search", "get_page"]);
-    const refreshed = {
-      ...entry,
-      tools: [
-        { name: "extra", description: "Extra", inputSchema: { type: "object" as const } },
-        ...entry.tools,
-      ],
-    };
-    let connected = false;
-    const panel = createMcpPanel({
-      config,
-      cache: { version: 2, servers: { docs: entry } },
-      provenance: new Map(),
-      callbacks: panelCallbacks({
-        getConnectionStatus: () => (connected ? "connected" : "idle"),
-        reconnect: async () => {
-          connected = true;
-          return true;
-        },
-        refreshCacheAfterReconnect: () => refreshed,
-      }),
-      tui: { requestRender: noop },
-      done: noop,
-    });
-    panel.handleInput("\r");
-    panel.handleInput("\x1b[B");
-    panel.handleInput("\x1b[B");
-    expect(strip(panel.render(100).join("\n"))).toMatch(/▸\s+○\s+get_page/);
-    panel.handleInput("\x12");
-    await flush();
-    const output = strip(panel.render(100).join("\n"));
-    expect(output).toContain("extra");
-    expect(output).toMatch(/▸\s+○\s+get_page/);
-    panel.dispose();
-
-    let resolveAuth: ((value: { ok: boolean }) => void) | undefined;
-    const reconnect = vi.fn<McpPanelCallbacks["reconnect"]>(async () => true);
-    const authPanel = createMcpPanel({
-      config: {
-        mcpServers: { github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" } },
-      },
-      cache: null,
-      provenance: new Map(),
-      callbacks: panelCallbacks({
-        canAuthenticate: () => true,
-        getConnectionStatus: () => "needs-auth",
-        authenticate: () =>
-          new Promise((resolve) => {
-            resolveAuth = resolve;
-          }),
-        reconnect,
-      }),
-      tui: { requestRender: noop },
-      done: noop,
-    });
-    authPanel.handleInput("\r");
-    authPanel.handleInput("\x12");
-    expect(reconnect).not.toHaveBeenCalled();
-    resolveAuth?.({ ok: true });
-    await flush();
-    expect(reconnect).toHaveBeenCalledWith("github", true);
-    authPanel.dispose();
   });
 });

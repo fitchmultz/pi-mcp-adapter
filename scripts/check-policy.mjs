@@ -369,10 +369,8 @@ function verifyAcceptanceScripts() {
     "check:compat": "node scripts/check.mjs compat",
     test: "node scripts/check.mjs test",
     "test:vitest": "vitest run",
-    "test:vitest:compat":
-      "vitest run --exclude '__tests__/interactive-visualizer-*.test.ts' --exclude '__tests__/quality/**' --exclude '__tests__/ui-host/**'",
-    "test:vitest:extras":
-      "vitest run __tests__/interactive-visualizer-*.test.ts __tests__/quality __tests__/ui-host",
+    "test:vitest:compat": "vitest run --project compat",
+    "test:vitest:extras": "vitest run --project extras",
     "test:conformance": "bash conformance/run.sh",
     build: "npm run check:cache-schema && node ./scripts/build.mjs",
     "check:cache-schema": "node scripts/generate-metadata-cache-schema.mts --check",

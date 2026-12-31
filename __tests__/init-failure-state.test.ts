@@ -1,14 +1,16 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   clearFailure,
-  getFailureAgeSeconds,
   getFailureMessage,
   getFailureRemainingSeconds,
   lazyConnect,
   recordFailure,
 } from "../init-status.ts";
-import { createMcpRuntimeOwner } from "../runtime-owner.ts";
-import { createMcpStatusSnapshot, type McpStatusEventBus } from "../mcp-status.ts";
+import {
+  createMcpStatusSnapshot,
+  MCP_STATUS_EVENT,
+  type McpStatusEventBus,
+} from "../mcp-status.ts";
 import { createTestState } from "./test-state.ts";
 import { createActivationFixture } from "./fixtures/strict-activation-boundaries.ts";
 import type { ServerConnection } from "../server-manager.ts";
@@ -16,80 +18,43 @@ import type { ServerConnection } from "../server-manager.ts";
 describe("MCP failure state", () => {
   afterEach(() => vi.useRealTimers());
 
-  it("bounds messages, expires backoff exponentially, and retains diagnostics until clearFailure", () => {
+  it("bounds diagnostics, publishes backoff expiry, and resets after recovery", async () => {
     vi.useFakeTimers();
     const emit = vi.fn<McpStatusEventBus["emit"]>();
     const state = createTestState({
       config: { mcpServers: { demo: { command: "node" } } },
       statusEvents: { emit },
     });
+    onTestFinished(() => state.owner.stop());
 
-    // 1st failure: 2s backoff
-    recordFailure(state, "demo", "x".repeat(100_000));
-    expect(state.failureMessages.get("demo")).toHaveLength(8 * 1024);
-    expect(getFailureAgeSeconds(state, "demo")).toBe(0);
-    expect(getFailureRemainingSeconds(state, "demo")).toBe(2);
-    expect(getFailureMessage(state, "demo")).toHaveLength(8 * 1024);
-    expect(createMcpStatusSnapshot(state).servers[0]?.status).toBe("failed");
+    const diagnostic = "x".repeat(100_000);
+    for (const [index, seconds] of [2, 10, 30, 60, 60].entries()) {
+      const message = index === 0 ? diagnostic : `failure ${index + 1}`;
+      recordFailure(state, "demo", message);
+      expect(getFailureRemainingSeconds(state, "demo")).toBe(seconds);
+      vi.advanceTimersByTime(seconds * 1000 - 1);
+      expect(createMcpStatusSnapshot(state).servers[0]?.status).toBe("failed");
+      vi.advanceTimersByTime(1);
 
-    vi.advanceTimersByTime(1_999);
-    expect(state.failureTracker.has("demo")).toBe(true);
-    expect(getFailureRemainingSeconds(state, "demo")).toBe(1);
+      expect(getFailureRemainingSeconds(state, "demo")).toBeNull();
+      expect(getFailureMessage(state, "demo")).toBe(message.slice(0, 8 * 1024));
+      expect(emit).toHaveBeenLastCalledWith(
+        MCP_STATUS_EVENT,
+        expect.objectContaining({
+          servers: [expect.objectContaining({ status: "not-connected" })],
+        }),
+      );
+    }
+    expect(emit).toHaveBeenCalledTimes(5);
 
-    vi.advanceTimersByTime(1);
-    expect(state.failureTracker.has("demo")).toBe(false);
-    expect(getFailureAgeSeconds(state, "demo")).toBeNull();
-    expect(getFailureRemainingSeconds(state, "demo")).toBeNull();
-    // Diagnostic message survives backoff expiry until connect/reset.
-    expect(state.failureMessages.get("demo")).toHaveLength(8 * 1024);
-    expect(getFailureMessage(state, "demo")).toHaveLength(8 * 1024);
-    expect(createMcpStatusSnapshot(state).servers[0]?.status).toBe("not-connected");
-    expect(emit).toHaveBeenCalledTimes(1);
-
-    // 2nd failure: 10s backoff
-    recordFailure(state, "demo", "second failure");
-    expect(getFailureRemainingSeconds(state, "demo")).toBe(10);
-    vi.advanceTimersByTime(9_999);
-    expect(state.failureTracker.has("demo")).toBe(true);
-    vi.advanceTimersByTime(1);
-    expect(state.failureTracker.has("demo")).toBe(false);
-    expect(getFailureMessage(state, "demo")).toBe("second failure");
-
-    // 3rd failure: 30s backoff
-    recordFailure(state, "demo", "third failure");
-    expect(getFailureRemainingSeconds(state, "demo")).toBe(30);
-    vi.advanceTimersByTime(30_000);
-    expect(state.failureTracker.has("demo")).toBe(false);
-
-    // 4th and 5th failures: capped at 60s
-    recordFailure(state, "demo", "fourth failure");
-    expect(getFailureRemainingSeconds(state, "demo")).toBe(60);
-    vi.advanceTimersByTime(60_000);
-    expect(state.failureTracker.has("demo")).toBe(false);
-
-    recordFailure(state, "demo", "fifth failure");
-    expect(getFailureRemainingSeconds(state, "demo")).toBe(60);
-
-    // Reset clears both backoff and retained message, restarting at 2s.
+    recordFailure(state, "demo", "recovered before expiry");
     clearFailure(state, "demo");
-    expect(state.failureTracker.has("demo")).toBe(false);
-    expect(state.failureMessages.has("demo")).toBe(false);
+    vi.advanceTimersByTime(60_000);
+    expect(emit).toHaveBeenCalledTimes(5);
     expect(getFailureMessage(state, "demo")).toBeNull();
 
     recordFailure(state, "demo", "fresh failure");
     expect(getFailureRemainingSeconds(state, "demo")).toBe(2);
-  });
-
-  it("clears a prior expiry timer when a failure recovers", () => {
-    vi.useFakeTimers();
-    const state = createTestState();
-
-    recordFailure(state, "demo", "failed");
-    clearFailure(state, "demo");
-    vi.advanceTimersByTime(60_000);
-
-    expect(state.failureTracker.size).toBe(0);
-    expect(state.failureMessages.size).toBe(0);
   });
 
   it.each(["disabled", "disconnected", "aborted"] as const)(
@@ -137,6 +102,7 @@ describe("MCP failure state", () => {
     "does not record a lazy connection failure after %s",
     async (change) => {
       const state = createTestState({ config: { mcpServers: { demo: { command: "node" } } } });
+      onTestFinished(() => state.owner.stop());
       const pending = Promise.withResolvers<ServerConnection>();
       vi.spyOn(state.manager, "connect").mockReturnValueOnce(pending.promise);
       const connecting = lazyConnect(state, "demo");
@@ -147,20 +113,17 @@ describe("MCP failure state", () => {
       }
       pending.reject(new Error("handshake ended"));
       await expect(connecting).resolves.toBe(false);
-      expect(state.failureMessages.has("demo")).toBe(false);
-      await state.owner.stop();
+      expect(getFailureMessage(state, "demo")).toBeNull();
     },
   );
 
   it("does not publish failure expiry after the runtime owner stops", async () => {
     vi.useFakeTimers();
-    const owner = createMcpRuntimeOwner();
     const emit = vi.fn<McpStatusEventBus["emit"]>();
-    const state = createTestState({ owner, statusEvents: { emit } });
+    const state = createTestState({ statusEvents: { emit } });
 
     recordFailure(state, "demo", "failed");
-    await owner.stop("session shutdown");
-    expect(vi.getTimerCount()).toBe(0);
+    await state.owner.stop("session shutdown");
     vi.advanceTimersByTime(60_000);
 
     expect(emit).not.toHaveBeenCalled();

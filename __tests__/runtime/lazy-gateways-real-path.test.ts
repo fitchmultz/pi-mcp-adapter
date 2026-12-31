@@ -1,7 +1,7 @@
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createAssistantMessageEventStream,
   getCurrentTools,
@@ -14,12 +14,7 @@ import { gatewayParameters } from "../../gateway-arguments.ts";
 import type { McpConfig } from "../../types.ts";
 import { requireValue } from "../fixtures/extension-lifecycle.ts";
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) {
-    await cleanup();
-  }
-});
+const APP_CONTEXT_SERVER = join(import.meta.dirname, "fixtures/app-context-server.mjs");
 
 async function harness(
   options: { tools?: string[]; excludeTools?: string[]; servers?: McpConfig["mcpServers"] } = {},
@@ -28,22 +23,11 @@ async function harness(
   const root = await mkdtemp(join(tmpdir(), "mcp-lazy-gateways-"));
   const agentDir = join(root, "agent");
   await mkdir(agentDir);
-  const env = {
-    HOME: process.env["HOME"],
-    PI_CODING_AGENT_DIR: process.env["PI_CODING_AGENT_DIR"],
-    MCP_DIRECT_TOOLS: process.env["MCP_DIRECT_TOOLS"],
-  };
-  process.env["HOME"] = root;
-  process.env["PI_CODING_AGENT_DIR"] = agentDir;
-  delete process.env["MCP_DIRECT_TOOLS"];
-  cleanups.push(async () => {
-    for (const [key, value] of Object.entries(env)) {
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
+  vi.stubEnv("HOME", root);
+  vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+  vi.stubEnv("MCP_DIRECT_TOOLS", undefined);
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   });
   const wrapper = join(root, "extension.ts");
@@ -53,7 +37,7 @@ async function harness(
     export default createMcpAdapter({ config: { mcpServers: ${JSON.stringify(options.servers ?? {})} } });`,
   );
   const settingsManager = sdk.SettingsManager.inMemory();
-  const loaderOptions = {
+  const resourceLoader = new sdk.DefaultResourceLoader({
     cwd: root,
     agentDir,
     settingsManager,
@@ -63,8 +47,7 @@ async function harness(
     noContextFiles: true,
     noThemes: true,
     additionalExtensionPaths: [wrapper],
-  };
-  const resourceLoader = new sdk.DefaultResourceLoader(loaderOptions);
+  });
   await resourceLoader.reload();
   expect(resourceLoader.getExtensions().errors).toEqual([]);
   const modelRuntime = await sdk.ModelRuntime.create({
@@ -102,7 +85,7 @@ async function harness(
     ...(options.tools !== undefined ? { tools: options.tools } : {}),
     ...(options.excludeTools !== undefined ? { excludeTools: options.excludeTools } : {}),
   });
-  cleanups.push(async () => {
+  onTestFinished(async () => {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     await Promise.try(() => session.dispose());
   });
@@ -115,6 +98,12 @@ async function harness(
   const active = () =>
     session
       .getActiveToolNames()
+      .filter((name) => name.startsWith("mcp"))
+      .sort();
+  const registered = () =>
+    session
+      .getAllTools()
+      .map((tool) => tool.name)
       .filter((name) => name.startsWith("mcp"))
       .sort();
   async function request(
@@ -155,75 +144,81 @@ async function harness(
     expect(stage, JSON.stringify(session.messages.slice(before))).toBe(steps.length + 1);
     return session.messages.slice(before).filter((message) => message.role === "toolResult");
   }
-  return { session, active, request };
+  return { session, active, registered, request };
+}
+
+async function openAppSelector() {
+  const stubBin = await mkdtemp(join(tmpdir(), "mcp-noop-browser-"));
+  for (const command of ["open", "xdg-open"]) {
+    const scriptPath = join(stubBin, command);
+    await writeFile(scriptPath, "#!/bin/sh\nexit 0\n");
+    await chmod(scriptPath, 0o755);
+  }
+  vi.stubEnv("MCP_UI_VIEWER", "browser");
+  vi.stubEnv("BROWSER", "");
+  vi.stubEnv("PATH", `${stubBin}${delimiter}${process.env["PATH"] ?? ""}`);
+  onTestFinished(() => rm(stubBin, { recursive: true, force: true }));
+  const h = await harness({
+    servers: {
+      selection: {
+        command: process.execPath,
+        args: [APP_CONTEXT_SERVER],
+      },
+    },
+  });
+  const [launch] = await h.request([
+    {
+      name: "mcp",
+      arguments: {
+        action: "call",
+        server: "selection",
+        tool: "open_selector",
+      },
+    },
+  ]);
+  const output = requireValue(launch);
+  expect(output.isError).toBe(false);
+  const { uiUrl } = JSONObjectSchema.parse(output.details);
+  if (typeof uiUrl !== "string") {
+    throw new Error("Missing app URL");
+  }
+  const view = new URL(uiUrl);
+  const token = requireValue(view.searchParams.get("session"));
+  const postProxy = async (path: string, params: Record<string, unknown>) => {
+    const response = await fetch(new URL(path, view), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, params }),
+    });
+    expect(response.status).toBe(200);
+    return response;
+  };
+  const contextMessages = () =>
+    h.session.messages.filter(
+      (message) => message.role === "custom" && message.customType === "mcp-ui-context",
+    );
+  return { ...h, view, postProxy, contextMessages };
 }
 
 describe("lazy MCP gateways through real Pi SDK", () => {
   it("attaches only the latest pending app context once, on the next user prompt", async () => {
-    const stubBin = await mkdtemp(join(tmpdir(), "mcp-noop-browser-"));
-    for (const command of ["open", "xdg-open"]) {
-      const scriptPath = join(stubBin, command);
-      await writeFile(scriptPath, "#!/bin/sh\nexit 0\n");
-      await chmod(scriptPath, 0o755);
-    }
-    vi.stubEnv("MCP_UI_VIEWER", "browser");
-    vi.stubEnv("BROWSER", "");
-    vi.stubEnv("PATH", `${stubBin}${delimiter}${process.env["PATH"] ?? ""}`);
-    onTestFinished(async () => {
-      vi.unstubAllEnvs();
-      await rm(stubBin, { recursive: true, force: true });
-    });
-    const h = await harness({
-      servers: {
-        selection: {
-          command: process.execPath,
-          args: [join(import.meta.dirname, "fixtures/app-context-server.mjs")],
-        },
-      },
-    });
-    const [launch] = await h.request([
-      {
-        name: "mcp",
-        arguments: {
-          action: "call",
-          server: "selection",
-          tool: "open_selector",
-        },
-      },
-    ]);
-    const output = requireValue(launch);
-    expect(output.isError).toBe(false);
-    const { uiUrl } = JSONObjectSchema.parse(output.details);
-    if (typeof uiUrl !== "string") {
-      throw new Error("Missing app URL");
-    }
-    const view = new URL(uiUrl);
-    const html = await fetch(view);
+    const app = await openAppSelector();
+    const html = await fetch(app.view);
     expect(html.status).toBe(200);
     expect(await html.text()).toContain(await readFile("host-browser.bundle.js", "utf8"));
-    const bridge = await fetch(new URL("/app-bridge.bundle.js", view));
+    const bridge = await fetch(new URL("/app-bridge.bundle.js", app.view));
     expect(bridge.status).toBe(200);
     expect(await bridge.text()).toBe(await readFile("app-bridge.bundle.js", "utf8"));
-    const endpoint = new URL("/proxy/ui/context", view);
+
     const postSelection = async (selection: string) => {
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          token: requireValue(view.searchParams.get("session")),
-          params: { structuredContent: { selection } },
-        }),
+      const response = await app.postProxy("/proxy/ui/context", {
+        structuredContent: { selection },
       });
-      expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ ok: true, result: {} });
     };
 
-    const contextMessages = () =>
-      h.session.messages.filter(
-        (message) => message.role === "custom" && message.customType === "mcp-ui-context",
-      );
     const observe = vi.fn<() => void>();
-    const unsubscribe = h.session.subscribe((event) => {
+    const unsubscribe = app.session.subscribe((event) => {
       if (event.type === "agent_start") {
         observe();
       }
@@ -231,101 +226,45 @@ describe("lazy MCP gateways through real Pi SDK", () => {
     onTestFinished(unsubscribe);
     await postSelection("obsolete");
     await postSelection("current");
-    await h.session.waitForIdle();
+    await app.session.waitForIdle();
     expect(observe).not.toHaveBeenCalled();
-    expect(contextMessages()).toEqual([]);
+    expect(app.contextMessages()).toEqual([]);
 
-    await h.session.sendCustomMessage(
+    await app.session.sendCustomMessage(
       { customType: "unrelated", content: "Unrelated extension request", display: false },
       { triggerTurn: true },
     );
     expect(observe).toHaveBeenCalledTimes(1);
-    expect(contextMessages()).toEqual([]);
+    expect(app.contextMessages()).toEqual([]);
 
-    await h.session.prompt("Use the current selection");
-    const [context] = contextMessages();
+    await app.session.prompt("Use the current selection");
+    const [context] = app.contextMessages();
     expect(context).toMatchObject({
       display: false,
       content: 'Context from the selection MCP app:\n{"structuredContent":{"selection":"current"}}',
     });
-    await h.session.prompt("Continue");
-    expect(contextMessages()).toEqual([context]);
+    await app.session.prompt("Continue");
+    expect(app.contextMessages()).toEqual([context]);
     expect(observe).toHaveBeenCalledTimes(3);
   }, 20_000);
 
   it("delivers pending app context on the next user prompt even after the UI closes", async () => {
-    const stubBin = await mkdtemp(join(tmpdir(), "mcp-noop-browser-closed-"));
-    for (const command of ["open", "xdg-open"]) {
-      const scriptPath = join(stubBin, command);
-      await writeFile(scriptPath, "#!/bin/sh\nexit 0\n");
-      await chmod(scriptPath, 0o755);
-    }
-    vi.stubEnv("MCP_UI_VIEWER", "browser");
-    vi.stubEnv("BROWSER", "");
-    vi.stubEnv("PATH", `${stubBin}${delimiter}${process.env["PATH"] ?? ""}`);
-    onTestFinished(async () => {
-      vi.unstubAllEnvs();
-      await rm(stubBin, { recursive: true, force: true });
+    const app = await openAppSelector();
+    await app.postProxy("/proxy/ui/context", {
+      structuredContent: { selection: "survived-close" },
     });
-    const h = await harness({
-      servers: {
-        selection: {
-          command: process.execPath,
-          args: [join(import.meta.dirname, "fixtures/app-context-server.mjs")],
-        },
-      },
-    });
-    const [launch] = await h.request([
-      {
-        name: "mcp",
-        arguments: {
-          action: "call",
-          server: "selection",
-          tool: "open_selector",
-        },
-      },
-    ]);
-    const output = requireValue(launch);
-    expect(output.isError).toBe(false);
-    const { uiUrl } = JSONObjectSchema.parse(output.details);
-    if (typeof uiUrl !== "string") {
-      throw new Error("Missing app URL");
-    }
-    const view = new URL(uiUrl);
-    const token = requireValue(view.searchParams.get("session"));
+    await app.postProxy("/proxy/ui/complete", { reason: "done" });
 
-    const contextRes = await fetch(new URL("/proxy/ui/context", view), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token,
-        params: { structuredContent: { selection: "survived-close" } },
-      }),
-    });
-    expect(contextRes.status).toBe(200);
-
-    const completeRes = await fetch(new URL("/proxy/ui/complete", view), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token, params: { reason: "done" } }),
-    });
-    expect(completeRes.status).toBe(200);
-
-    const contextMessages = () =>
-      h.session.messages.filter(
-        (message) => message.role === "custom" && message.customType === "mcp-ui-context",
-      );
-
-    await h.session.prompt("Use the closed selection");
-    const [context] = contextMessages();
+    await app.session.prompt("Use the closed selection");
+    const [context] = app.contextMessages();
     expect(context).toMatchObject({
       display: false,
       content:
         'Context from the selection MCP app:\n{"structuredContent":{"selection":"survived-close"}}',
     });
 
-    await h.session.prompt("Follow-up after consumption");
-    expect(contextMessages()).toEqual([context]);
+    await app.session.prompt("Follow-up after consumption");
+    expect(app.contextMessages()).toEqual([context]);
   }, 20_000);
 
   it("skips MCP UI cleanly when per-server uiViewer is none", async () => {
@@ -333,7 +272,7 @@ describe("lazy MCP gateways through real Pi SDK", () => {
       servers: {
         selection: {
           command: process.execPath,
-          args: [join(import.meta.dirname, "fixtures/app-context-server.mjs")],
+          args: [APP_CONTEXT_SERVER],
           uiViewer: "none",
         },
       },
@@ -379,41 +318,30 @@ describe("lazy MCP gateways through real Pi SDK", () => {
       expect(schema).toEqual(gatewayParameters);
     }
     expect(requireValue(outputs[0]).isError).toBe(false);
-    expect(requireValue(outputs[1]).isError).toBe(true); // Original per-action validation still owns execution.
+    expect(requireValue(outputs[1]).isError).toBe(true);
     await h.session.reload();
     expect(h.active()).toEqual(["mcp"]);
   }, 20_000);
 
-  it("keeps an allowlisted gateway usable across reload", async () => {
+  it("keeps an allowlisted gateway registered and usable across reload", async () => {
     const h = await harness({ tools: ["mcp"] });
+    expect(h.registered()).toEqual(["mcp"]);
     expect(h.active()).toEqual(["mcp"]);
-    const result = await h.request([{ name: "mcp", arguments: { action: "status" } }]);
-    const output = requireValue(result[0]);
+    const [result] = await h.request([{ name: "mcp", arguments: { action: "status" } }]);
+    const output = requireValue(result);
     expect(output.isError).toBe(false);
     expect(JSONObjectSchema.parse(output.details)["error"]).toBeUndefined();
     await h.session.reload();
+    expect(h.registered()).toEqual(["mcp"]);
     expect(h.active()).toEqual(["mcp"]);
   }, 20_000);
 
-  it.each([
-    { tools: ["mcp"], registered: ["mcp"] },
-    { excludeTools: ["mcp"], registered: [] },
-  ])(
-    "registers only permitted gateways: $registered",
-    async (options) => {
-      const h = await harness(options);
-      const registered = () =>
-        h.session
-          .getAllTools()
-          .map((tool) => tool.name)
-          .filter((name) => name.startsWith("mcp"))
-          .sort();
-      expect(registered()).toEqual(options.registered);
-      expect(h.active()).toEqual(options.registered);
-      await h.session.reload();
-      expect(registered()).toEqual(options.registered);
-      expect(h.active()).toEqual(options.registered);
-    },
-    20_000,
-  );
+  it("omits excluded gateways before and after reload", async () => {
+    const h = await harness({ excludeTools: ["mcp"] });
+    expect(h.registered()).toEqual([]);
+    expect(h.active()).toEqual([]);
+    await h.session.reload();
+    expect(h.registered()).toEqual([]);
+    expect(h.active()).toEqual([]);
+  }, 20_000);
 });

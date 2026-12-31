@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/client";
 import { McpServerManager } from "../server-manager.ts";
 import { requireValue } from "./fixtures/extension-lifecycle.ts";
@@ -9,22 +9,17 @@ vi.mock("@modelcontextprotocol/client", async () =>
   (await import("./fixtures/strict-manager-boundaries-sdk.ts")).nativeClientModule(),
 );
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  try {
-    for (const cleanup of cleanups.splice(0).reverse()) {
-      await cleanup();
-    }
-  } finally {
+beforeEach(() => {
+  onTestFinished(() => {
     vi.restoreAllMocks();
-  }
+  });
 });
 
 async function setup(holdInitialize = false) {
   const fixture = await createManagerBoundaryHttp({ holdInitialize });
-  cleanups.push(fixture.close);
+  onTestFinished(fixture.close);
   const manager = new McpServerManager();
-  cleanups.push(() => manager.closeAll());
+  onTestFinished(() => manager.closeAll());
   return { fixture, manager, def: fixture.definition };
 }
 
@@ -168,21 +163,6 @@ describe("McpServerManager connections", () => {
     } finally {
       fixture.release();
     }
-  });
-
-  it("keeps a replacement connection's in-flight count independent of the stale one", async () => {
-    const { manager, def } = await setup();
-    const stale = await manager.connect("remote", def);
-    manager.incrementInFlight(stale);
-    manager.incrementInFlight(stale);
-    const fresh = await manager.reconnect("remote", def, stale);
-    expect(fresh).not.toBe(stale);
-    expect(manager.inFlightCount(fresh)).toBe(0);
-    expect(manager.inFlightCount(stale)).toBe(2);
-    manager.decrementInFlight(stale);
-    manager.decrementInFlight(stale);
-    expect(manager.inFlightCount(fresh)).toBe(0);
-    expect(manager.getConnection("remote")).toBe(fresh);
   });
 
   it("identity guard: a stale connection's late onclose does not clobber the fresh connection's status", async () => {

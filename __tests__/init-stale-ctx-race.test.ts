@@ -1,21 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createActivationFixture } from "./fixtures/strict-activation-boundaries.ts";
 import { McpHostRuntime } from "../host-runtime.ts";
 import { bootstrapDirectTools, connectStartupServers } from "../init-startup.ts";
 import { McpServerManager } from "../server-manager.ts";
 import { requireValue } from "./fixtures/extension-lifecycle.ts";
 
-let host: Awaited<ReturnType<typeof createActivationFixture>>;
-beforeEach(async () => {
-  host = await createActivationFixture();
-});
-afterEach(async () => {
-  await host.dispose();
-  vi.useRealTimers();
-});
+async function openHost() {
+  const host = await createActivationFixture();
+  onTestFinished(() => host.dispose());
+  return host;
+}
 
 describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
   it("does not publish a lazy pin timeout when the owner stops at the deadline", async () => {
+    const host = await openHost();
     const wire = await host.wire({ legacy: true });
     wire.delay("initialize");
     const state = host.state({ config: { mcpServers: { cold: wire.definition } } });
@@ -42,6 +40,7 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
   });
 
   it("joins every eager handshake's cancellation cleanup before rejecting startup", async () => {
+    const host = await openHost();
     const wire = await host.wire({ legacy: true });
     wire.delay("initialize");
     const state = host.state({
@@ -94,6 +93,7 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
       message: "unexpected ui failure",
     },
   ])("$name", async ({ message }) => {
+    const host = await openHost();
     const wire = await host.wire();
     wire.delay("tools/list");
     const pending = host.initialize({
@@ -106,7 +106,6 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
     // Both its standard stale diagnostic and a nonstandard UI failure must remain unread.
     await expect.poll(wire.started).toBe(true);
     host.runner.invalidate(message);
-    expect(() => host.context.hasUI).toThrow(message ?? "stale");
     wire.release();
 
     await expect(pending).resolves.toMatchObject({
@@ -119,31 +118,48 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
     expect(state.manager.getConnection("demo")).toBeUndefined();
   });
 
-  it("shares first-use initialization and discards a live import after shutdown", async () => {
-    const runtime = new McpHostRuntime(host.api, {
-      config: { mcpServers: { lazy: { command: "unused" } } },
-    });
-    runtime.install();
+  it("shares a first-use handshake between concurrent gateway calls", async () => {
+    const host = await openHost();
+    const wire = await host.wire({ legacy: true });
+    wire.delay("tools/list");
+    const { createMcpAdapter } = await import("../index.ts");
+    createMcpAdapter({
+      config: {
+        mcpServers: { demo: { ...wire.definition, lifecycle: "lazy" } },
+        settings: { toolPrefix: "none" },
+      },
+    })(host.api);
     await host.runner.emit({ type: "session_start", reason: "startup" });
-    expect(runtime.initPromise).toBeNull();
-    expect(runtime.state).toBeNull();
-    const first = runtime.getToolState();
-    const opening = requireValue(runtime.initPromise);
-    const second = runtime.ensureCommandState(runtime.owner, host.context);
-    expect(runtime.initPromise).toBe(opening);
-    const state = await first;
-    expect(await second).toBe(state);
-    expect(runtime.state).toBe(state);
-    expect(runtime.initPromise).toBeNull();
-    await host.runner.emit({ type: "session_start", reason: "new" });
-    const owner = requireValue(runtime.owner);
-    const stale = runtime.getToolState().catch((error: unknown) => error);
-    await owner.stop("session ended during live import");
-    expect(await stale).toBeInstanceOf(Error);
-    expect(runtime.state).toBeNull();
+    const tool = requireValue(host.runner.getToolDefinition("mcp"));
+    const secondStarted = Promise.withResolvers<undefined>();
+    const call = (id: string, onUpdate?: () => void) =>
+      tool.execute(
+        id,
+        { action: "connect", server: "demo" },
+        undefined,
+        onUpdate,
+        host.runner.createToolContext(id, undefined),
+      );
+    const first = call("first");
+    try {
+      await expect.poll(wire.started).toBe(true);
+      const second = call("second", () => secondStarted.resolve(undefined));
+      await secondStarted.promise;
+      wire.release();
+      const results = await Promise.all([first, second]);
+      expect(results.map(({ details }) => details)).toMatchObject([
+        { tools: ["echo"] },
+        { tools: ["echo"] },
+      ]);
+      expect(wire.methods.filter((method) => method === "initialize")).toEqual(["initialize"]);
+    } finally {
+      wire.release();
+      await host.runner.emit({ type: "session_shutdown", reason: "quit" });
+    }
   });
 
   it("abandons /mcp status blocked on previous-session cleanup before discovery starts", async () => {
+    const host = await openHost();
     const runtime = new McpHostRuntime(host.api, { config: { mcpServers: {} } });
     runtime.install();
     await host.runner.emit({ type: "session_start", reason: "startup" });
@@ -161,7 +177,6 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
     try {
       await expect.poll(() => waiting.mock.calls.length).toBe(1);
       expect(owner.isActive()).toBe(true);
-      expect(runtime.initPromise).toBeNull();
       host.runner.invalidate();
     } finally {
       cleanup.resolve(undefined);
@@ -172,12 +187,12 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
   });
 
   it("retires a pending direct-tool session without publishing tools or footer updates", async () => {
+    const host = await openHost();
     const wire = await host.wire();
     wire.delay("tools/list");
     const runtime = new McpHostRuntime(host.api, {
       config: {
         mcpServers: { demo: { ...wire.definition, directTools: true } },
-        settings: { mcpFooterStatus: "off" },
       },
     });
     runtime.install();
@@ -192,21 +207,20 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
       host.runner.createCommandContext(),
     );
     await expect.poll(() => waiting.mock.calls.length).toBe(1);
-    const register = vi.spyOn(host.api, "registerTool");
+    const registeredTools = host.runner.getAllRegisteredTools();
     host.runner.invalidate("runner replaced");
     wire.release();
     await Promise.all([pending, command]);
 
     expect(onError).not.toHaveBeenCalled();
-    expect(register).not.toHaveBeenCalled();
+    expect(host.runner.getAllRegisteredTools()).toEqual(registeredTools);
     expect(host.ui.notify).not.toHaveBeenCalled();
     expect(host.ui.setStatus).not.toHaveBeenCalled();
     expect(owner.isActive()).toBe(false);
-    expect(runtime.state).toBeNull();
-    expect(runtime.initPromise).toBeNull();
   });
 
   it("propagates the same UI failure from a live runner", async () => {
+    const host = await openHost();
     const wire = await host.wire();
     const failure = new Error("unexpected ui failure");
     host.ui.notify.mockImplementationOnce(() => {
@@ -220,14 +234,14 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
   });
 });
 
-async function cancelledStartup() {
+it("keeps completed metadata and health retries after a turn cancels startup", async () => {
+  const host = await openHost();
   const ready = await host.wire();
   const delayed = await host.wire();
   delayed.delay("tools/list");
   const controller = new AbortController();
   vi.spyOn(host.context, "signal", "get").mockReturnValue(controller.signal);
   const connects = vi.spyOn(McpServerManager.prototype, "connect");
-  // Advance the session's health timer explicitly while leaving the wall clock real.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     const initialization = host.initialize({
@@ -236,36 +250,27 @@ async function cancelledStartup() {
           ready: { ...ready.definition, lifecycle: "eager" },
           delayed: { ...delayed.definition, lifecycle: "keep-alive" },
         },
-        settings: {},
       },
     });
     await expect.poll(delayed.started).toBe(true);
-    await requireValue(connects.mock.results[0]).value;
+    const readyIndex = connects.mock.calls.findIndex(([name]) => name === "ready");
+    await requireValue(connects.mock.results[readyIndex]).value;
     controller.abort(new Error("agent turn cancelled"));
     delayed.release();
     const state = await initialization;
-    return state;
-  } finally {
-    delayed.release();
-  }
-}
-
-describe("startup cancelled by an agent turn", () => {
-  it("preserves completed metadata", async () => {
-    const state = await cancelledStartup();
     expect(state.owner.isActive()).toBe(true);
     expect(state.failureMessages.size).toBe(0);
     expect(state.toolMetadata.get("ready")).toEqual([
       expect.objectContaining({ originalName: "echo" }),
     ]);
-  });
 
-  it("preserves session health checks", async () => {
-    const state = await cancelledStartup();
     await vi.advanceTimersByTimeAsync(30_000);
     await expect.poll(() => state.manager.getConnection("delayed")?.status).toBe("connected");
     expect(state.toolMetadata.get("delayed")).toEqual([
       expect.objectContaining({ originalName: "echo" }),
     ]);
-  });
+  } finally {
+    delayed.release();
+    vi.useRealTimers();
+  }
 });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { Client, UrlElicitationRequiredError } from "@modelcontextprotocol/client";
 import { McpServerManager } from "../server-manager.ts";
@@ -17,40 +17,34 @@ vi.mock("@modelcontextprotocol/client/stdio", async () =>
   (await import("./fixtures/strict-manager-boundaries-sdk.ts")).nativeStdioModule(),
 );
 
-const resolution = vi.hoisted(() => ({
-  gate: Promise.withResolvers<null>(),
-  started: Promise.withResolvers<null>(),
-}));
+const resolveNpxBinaryMock = vi.hoisted(() => vi.fn<typeof resolveNpxBinary>(async () => null));
 vi.mock("../npx-resolver.ts", () => ({
-  resolveNpxBinary: vi.fn<typeof resolveNpxBinary>(async () => {
-    resolution.started.resolve(null);
-    await resolution.gate.promise;
-    return null;
-  }),
+  resolveNpxBinary: resolveNpxBinaryMock,
 }));
 
-const cleanups: Array<() => Promise<void>> = [];
 beforeEach(() => {
-  resolution.gate = Promise.withResolvers<null>();
-  resolution.started = Promise.withResolvers<null>();
-});
-afterEach(async () => {
-  resolution.gate.resolve(null);
-  try {
-    for (const cleanup of cleanups.splice(0).reverse()) {
-      await cleanup();
-    }
-  } finally {
+  onTestFinished(() => {
     vi.restoreAllMocks();
-  }
+  });
 });
 
 async function setup(options: Parameters<typeof createManagerBoundaryHttp>[0] = {}) {
   const fixture = await createManagerBoundaryHttp(options);
-  cleanups.push(fixture.close);
+  onTestFinished(fixture.close);
   const manager = new McpServerManager();
-  cleanups.push(() => manager.closeAll());
-  return { fixture, manager };
+  let closeManager = true;
+  onTestFinished(async () => {
+    if (closeManager) {
+      await manager.closeAll();
+    }
+  });
+  return {
+    fixture,
+    manager,
+    skipManagerCleanup: () => {
+      closeManager = false;
+    },
+  };
 }
 
 describe("MCP manager owner races", () => {
@@ -102,7 +96,7 @@ describe("MCP manager owner races", () => {
 
   it("surfaces transport cleanup failures from an aborted pending connect", async () => {
     const observed = observeNativeConnections();
-    const { fixture, manager } = await setup({ holdInitialize: true });
+    const { fixture, manager, skipManagerCleanup } = await setup({ holdInitialize: true });
     const connecting = manager.connect("demo", fixture.definition);
     await fixture.initializeStarted;
     const transport = requireValue(observed.records[0]).transport;
@@ -126,7 +120,7 @@ describe("MCP manager owner races", () => {
     expect(errors[1]).toBe(cleanupError);
     expect(outcome.reason.cause).toBe(cleanupError);
     // Native close ran before the injected failure; terminal cleanup is already observed.
-    cleanups.pop();
+    skipManagerCleanup();
   });
 
   it("surfaces client cleanup failures after a non-abort setup error", async () => {
@@ -163,15 +157,27 @@ describe("MCP manager owner races", () => {
     const observed = observeNativeConnections();
     const owner = createMcpRuntimeOwner();
     const manager = new McpServerManager();
-    cleanups.push(() => manager.closeAll());
+    onTestFinished(() => manager.closeAll());
+    const gate = Promise.withResolvers<null>();
+    const started = Promise.withResolvers<null>();
+    resolveNpxBinaryMock.mockImplementationOnce(async () => {
+      started.resolve(null);
+      await gate.promise;
+      return null;
+    });
+    onTestFinished(() => {
+      gate.resolve(null);
+      resolveNpxBinaryMock.mockReset();
+      resolveNpxBinaryMock.mockResolvedValue(null);
+    });
     manager.setRuntimeSignal(owner.signal);
     const connecting = manager.connect("demo", { command: "npx", args: ["-y", "demo"] });
-    await resolution.started.promise;
+    await started.promise;
     expect(observed.clients).toHaveLength(1);
     expect(observed.stdio).toHaveLength(0);
     expect(observed.records).toHaveLength(0);
     await owner.stop("shutdown");
-    resolution.gate.resolve(null);
+    gate.resolve(null);
     await expect(connecting).rejects.toThrow("shutdown");
     expect(observed.stdio).toHaveLength(0);
     expect(observed.records).toHaveLength(0);
@@ -181,7 +187,7 @@ describe("MCP manager owner races", () => {
     "cancels URL elicitation when %s happens during the handler import",
     async (change) => {
       const native = await createTestExtensionContext();
-      cleanups.push(native.dispose);
+      onTestFinished(native.dispose);
       const controller = new AbortController();
       const ui = {
         ...native.context.ui,
@@ -190,7 +196,7 @@ describe("MCP manager owner races", () => {
         notify: vi.fn<ExtensionUIContext["notify"]>(),
       };
       const manager = new McpServerManager();
-      cleanups.push(() => manager.closeAll());
+      onTestFinished(() => manager.closeAll());
       manager.setRuntimeSignal(controller.signal);
       manager.setElicitationConfig({ allowUrl: true, ui });
       const pending = manager.handleUrlElicitationRequired(

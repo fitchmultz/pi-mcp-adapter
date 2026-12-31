@@ -35,10 +35,6 @@ const mocks = vi.hoisted(() => {
     getMissingConfiguredDirectToolServers: vi.fn<
       typeof Metadata.getMissingConfiguredDirectToolServers
     >(() => []),
-    buildToolMetadata: vi.fn<typeof ToolMetadata.buildToolMetadata>(() => ({
-      metadata: [],
-      failedTools: [],
-    })),
   };
 });
 
@@ -94,7 +90,10 @@ vi.mock("../../metadata-cache.ts", async (importOriginal) => ({
 
 vi.mock("../../tool-metadata.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof ToolMetadata>()),
-  buildToolMetadata: mocks.buildToolMetadata,
+  buildToolMetadata: vi.fn<typeof ToolMetadata.buildToolMetadata>(() => ({
+    metadata: [],
+    failedTools: [],
+  })),
   isUiResourceUri: vi.fn<typeof ToolMetadata.isUiResourceUri>((uri) => uri.startsWith("ui://")),
   totalToolCount: vi.fn<typeof ToolMetadata.totalToolCount>(() => 0),
 }));
@@ -105,7 +104,6 @@ vi.mock("../../direct-tools.ts", async (importOriginal) => ({
 }));
 
 describe("lazy-keep-alive initializeMcp integration", () => {
-  const originalDirectTools = process.env["MCP_DIRECT_TOOLS"];
   const states: McpExtensionState[] = [];
   let host: Awaited<ReturnType<typeof createTestExtensionContext>>;
   let tempDir: string;
@@ -113,15 +111,16 @@ describe("lazy-keep-alive initializeMcp integration", () => {
   let connectionChangeListener: (() => void) | undefined;
   let connect: MockInstance<McpServerManager["connect"]>;
 
+  function writeEmptyCache(): void {
+    mkdirSync(tempDir, { recursive: true });
+    writeFileSync(mocks.cachePath, JSON.stringify({ version: 1, servers: {} }));
+  }
+
   async function initialize(context: Partial<ExtensionContext> = {}, backgroundEager = false) {
     const { initializeMcp } = await import("../../init.ts");
     const state = await initializeMcp(
       host.api,
-      {
-        ...host.context,
-        cwd: tempDir,
-        ...context,
-      },
+      { ...host.context, cwd: tempDir, ...context },
       undefined,
       { backgroundEager },
     );
@@ -139,7 +138,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
   });
 
   beforeEach(() => {
-    delete process.env["MCP_DIRECT_TOOLS"];
+    vi.stubEnv("MCP_DIRECT_TOOLS", undefined);
     tempDir = mkdtempSync(join(tmpdir(), "pi-mcp-lifecycle-init-"));
     mocks.cachePath = join(tempDir, "mcp-cache.json");
     mocks.state.cache = { version: 1, servers: {} };
@@ -176,7 +175,6 @@ describe("lazy-keep-alive initializeMcp integration", () => {
     );
     vi.spyOn(McpServerManager.prototype, "isIdle").mockReturnValue(false);
     mocks.getMissingConfiguredDirectToolServers.mockReset().mockReturnValue([]);
-    mocks.buildToolMetadata.mockClear();
   });
 
   afterEach(async () => {
@@ -184,12 +182,8 @@ describe("lazy-keep-alive initializeMcp integration", () => {
       await state.owner.stop();
     }
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     vi.useRealTimers();
-    if (originalDirectTools === undefined) {
-      delete process.env["MCP_DIRECT_TOOLS"];
-    } else {
-      process.env["MCP_DIRECT_TOOLS"] = originalDirectTools;
-    }
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -210,8 +204,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
   });
 
   it("records direct-tool bootstrap failures", async () => {
-    mkdirSync(tempDir, { recursive: true });
-    writeFileSync(mocks.cachePath, JSON.stringify({ version: 1, servers: {} }));
+    writeEmptyCache();
     mocks.state.config = {
       settings: {},
       mcpServers: { srv: { command: "demo", lifecycle: "lazy", directTools: true } },
@@ -227,8 +220,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
   it.each([false, true])(
     "clears stale startup diagnostics when direct-tool bootstrap recovers (background: %s)",
     async (backgroundEager) => {
-      mkdirSync(tempDir, { recursive: true });
-      writeFileSync(mocks.cachePath, JSON.stringify({ version: 1, servers: {} }));
+      writeEmptyCache();
       mocks.state.config = {
         settings: {},
         mcpServers: { srv: { command: "demo", lifecycle: "keep-alive", directTools: true } },
@@ -245,59 +237,35 @@ describe("lazy-keep-alive initializeMcp integration", () => {
     },
   );
 
-  it("sanitizes captured diagnostics in startup notifications without writing raw console output in TUI mode", async () => {
-    mkdirSync(tempDir, { recursive: true });
-    writeFileSync(mocks.cachePath, JSON.stringify({ version: 1, servers: {} }));
+  it.each([
+    {
+      label: "TUI notifications without raw stderr",
+      context: { hasUI: true, mode: "tui" as const },
+      tui: true,
+    },
+    { label: "headless terminal logs", context: { hasUI: false }, tui: false },
+  ])("sanitizes captured OSC 52 diagnostics in $label", async ({ context, tui }) => {
+    writeEmptyCache();
     mocks.state.config = {
       settings: {},
       mcpServers: { srv: { command: "demo", lifecycle: "eager" } },
     };
     connect.mockRejectedValueOnce(new Error("stderr \x1b]52;c;clipboard-secret\x07startup failed"));
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {
-      // Fail closed if TUI startup still writes raw diagnostics directly to stderr.
-    });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const notify = vi.spyOn(host.context.ui, "notify");
-    try {
-      const state = await initialize({ hasUI: true, mode: "tui" });
+    const state = await initialize(context);
+    const sanitized = "MCP: Failed to connect to srv: stderr startup failed";
 
-      expect(state.failureMessages.get("srv")).toContain("clipboard-secret");
-      expect(notify).toHaveBeenCalledWith(
-        "MCP: Failed to connect to srv: stderr startup failed",
-        "error",
-      );
-      expect(consoleError).not.toHaveBeenCalled();
-    } finally {
-      consoleError.mockRestore();
-      notify.mockRestore();
-    }
-  });
-
-  it("sanitizes captured diagnostics in headless terminal logs", async () => {
-    mkdirSync(tempDir, { recursive: true });
-    writeFileSync(mocks.cachePath, JSON.stringify({ version: 1, servers: {} }));
-    mocks.state.config = {
-      settings: {},
-      mcpServers: { srv: { command: "demo", lifecycle: "eager" } },
-    };
-    connect.mockRejectedValueOnce(new Error("stderr \x1b]52;c;clipboard-secret\x07startup failed"));
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {
-      // Capture the intentionally unsafe diagnostic without sending it to the terminal.
-    });
-    try {
-      const state = await initialize({ hasUI: false });
-
-      expect(state.failureMessages.get("srv")).toContain("clipboard-secret");
-      expect(consoleError).toHaveBeenCalledWith(
-        "MCP: Failed to connect to srv: stderr startup failed",
-      );
-    } finally {
-      consoleError.mockRestore();
-    }
+    expect(state.failureMessages.get("srv")).toContain("clipboard-secret");
+    expect(notify.mock.calls.some(([msg, level]) => msg === sanitized && level === "error")).toBe(
+      tui,
+    );
+    expect(consoleError.mock.calls.some(([msg]) => msg === sanitized)).toBe(!tui);
+    expect(consoleError.mock.calls.length).toBe(tui ? 0 : 1);
   });
 
   it("honors the status icon opt-out during eager startup", async () => {
-    mkdirSync(tempDir, { recursive: true });
-    writeFileSync(mocks.cachePath, JSON.stringify({ version: 1, servers: {} }));
+    writeEmptyCache();
     mocks.state.config = {
       settings: { showStatusIcon: false },
       mcpServers: { srv: { command: "demo", lifecycle: "eager" } },
@@ -309,8 +277,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
   });
 
   it("does not record or notify an aborted eager startup", async () => {
-    mkdirSync(tempDir, { recursive: true });
-    writeFileSync(mocks.cachePath, JSON.stringify({ version: 1, servers: {} }));
+    writeEmptyCache();
     mocks.state.config = {
       settings: {},
       mcpServers: { srv: { command: "demo", lifecycle: "eager" } },
@@ -357,8 +324,7 @@ describe("lazy-keep-alive initializeMcp integration", () => {
 
   it("marks direct-tool metadata bootstrap spawns for health-check reconnects", async () => {
     vi.useFakeTimers();
-    mkdirSync(tempDir, { recursive: true });
-    writeFileSync(mocks.cachePath, JSON.stringify({ version: 1, servers: {} }));
+    writeEmptyCache();
     mocks.getMissingConfiguredDirectToolServers.mockReturnValue(["srv"]);
     await initialize();
 

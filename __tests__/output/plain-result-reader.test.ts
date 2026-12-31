@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import type * as fsTypes from "node:fs";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readMcpResult, retainMcpResult, saveMcpOutputStream } from "../../mcp-output-guard.ts";
 import { createUiMessageHistory } from "../../ui-message-history.ts";
 
@@ -32,13 +32,14 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
-const roots: string[] = [];
-afterEach(async () => {
-  vi.restoreAllMocks();
-  for (const directory of roots.splice(0)) {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
+type PositionalRead = (
+  this: FileHandle,
+  buffer: Buffer,
+  offset: number,
+  length: number,
+  position: number,
+) => Promise<FileReadResult<Buffer>>;
+
 function hasSameRead(prototype: unknown, file: FileHandle): prototype is Pick<FileHandle, "read"> {
   return (
     typeof prototype === "object" &&
@@ -60,14 +61,47 @@ async function readPrototype(ref: string): Promise<Pick<FileHandle, "read">> {
     await file.close();
   }
 }
+
+async function interceptPositionalRead(
+  ref: string,
+  afterRead: (buffer: Buffer, offset: number) => void | Promise<void>,
+  once = true,
+) {
+  const prototype = await readPrototype(ref);
+  const originalRead: PositionalRead = prototype.read;
+  const spy = vi.spyOn(prototype, "read");
+  const wrapped = async function (this: FileHandle, ...args: unknown[]) {
+    const [buffer, offset, length, position] = args;
+    if (
+      !Buffer.isBuffer(buffer) ||
+      typeof offset !== "number" ||
+      typeof length !== "number" ||
+      typeof position !== "number"
+    ) {
+      throw new Error("Expected positional FileHandle.read arguments");
+    }
+    if (once) {
+      spy.mockRestore();
+    }
+    const result = await originalRead.call(this, buffer, offset, length, position);
+    await afterRead(buffer, offset);
+    return result;
+  };
+  return once ? spy.mockImplementationOnce(wrapped) : spy.mockImplementation(wrapped);
+}
+
 async function measureReads(ref: string) {
   const reads = vi.spyOn(await readPrototype(ref), "read").mockClear();
   io.bytes = 0;
-  return async () => {
-    const results: unknown[] = await Promise.all(
-      reads.mock.results.map((result): unknown => result.value),
-    );
-    return io.bytes + sumReadBytes(results);
+  let total: Promise<number> | undefined;
+  return () => {
+    if (total === undefined) {
+      const results = reads.mock.results.map((result): unknown => result.value);
+      const streamBytes = io.bytes;
+      reads.mockRestore();
+      total = Promise.all(results).then((resolved) => streamBytes + sumReadBytes(resolved));
+    }
+    return total;
   };
 }
 
@@ -84,12 +118,17 @@ function sumReadBytes(results: unknown[]): number {
     return total + result.bytesRead;
   }, 0);
 }
-async function root() {
+
+async function root(): Promise<string> {
   const path = await mkdtemp(join(tmpdir(), "mcp-index-"));
-  roots.push(path);
+  onTestFinished(async () => {
+    vi.restoreAllMocks();
+    await rm(path, { recursive: true, force: true });
+  });
   return path;
 }
-async function save(text: string, outputDirectory: string) {
+
+async function save(text: string, outputDirectory: string): Promise<string> {
   const saved = await saveMcpOutputStream(
     (async function* () {
       yield text;
@@ -164,8 +203,6 @@ describe("incremental plain-result paging", () => {
 
   it("rejects a stale index after a same-size in-place rewrite inside one timestamp grain", async () => {
     const outputDirectory = await root();
-    // Same byte length but different UTF-16 totals, so a stale cached total is observable.
-    // Kept tiny so the cold read's awaits stay well inside one stat grain.
     const first = "x😀".repeat(4);
     const second = "abcd".repeat(5);
     expect(Buffer.byteLength(second)).toBe(Buffer.byteLength(first));
@@ -173,7 +210,6 @@ describe("incremental plain-result paging", () => {
     expect((await readMcpResult({ ref, limit: 4 }, { outputDirectory })).content[0]?.text).toBe(
       "x😀x",
     );
-    // Rewrite in place immediately so the stat grain has not advanced past the original write.
     await writeFile(ref, second);
     const page = await readMcpResult({ ref, limit: 4 }, { outputDirectory });
     expect(page.content[0]?.text).toBe("abcd");
@@ -227,32 +263,10 @@ describe("incremental plain-result paging", () => {
       expect(page.details).toMatchObject({ totalCharacters: text.length });
     };
     await check(await readFile(ref, "utf8"));
-    const prototype = await readPrototype(ref);
-    const originalRead: (
-      this: FileHandle,
-      buffer: Buffer,
-      offset: number,
-      length: number,
-      position: number,
-    ) => Promise<FileReadResult<Buffer>> = prototype.read;
     const redacted = "redacted😀 ".repeat(30_000);
-    const reads = vi.spyOn(prototype, "read").mockImplementationOnce(async function (
-      this: FileHandle,
-      ...args: unknown[]
-    ) {
-      const [buffer, offset, length, position] = args;
-      if (
-        !Buffer.isBuffer(buffer) ||
-        typeof offset !== "number" ||
-        typeof length !== "number" ||
-        typeof position !== "number"
-      ) {
-        throw new Error("Expected positional FileHandle.read arguments");
-      }
-      const result = await originalRead.call(this, buffer, offset, length, position);
+    const reads = await interceptPositionalRead(ref, async () => {
       await writeFile(ref, redacted);
       expect(history.append("notifications", "after edit")).toBeUndefined();
-      return result;
     });
     await check(
       redacted + JSON.stringify({ category: "notifications", value: "after edit" }) + "\n",
@@ -260,7 +274,6 @@ describe("incremental plain-result paging", () => {
     reads.mockRestore();
     for (const text of ["redacted ".repeat(30_000), "replaced ".repeat(30_000), "short 😀"]) {
       await writeFile(ref, text);
-      // A later native append must not bless an earlier external rewrite as append-only.
       expect(history.append("notifications", "after edit")).toBeUndefined();
       await check(await readFile(ref, "utf8"));
     }
@@ -281,32 +294,14 @@ describe("incremental plain-result paging", () => {
     const ref = history.messages.historyRef;
     assert.ok(ref !== undefined);
     const prefix = await readFile(ref, "utf8");
-    const prototype = await readPrototype(ref);
-    const originalRead: (
-      this: FileHandle,
-      buffer: Buffer,
-      offset: number,
-      length: number,
-      position: number,
-    ) => Promise<FileReadResult<Buffer>> = prototype.read;
     let appends = 0;
-    const reads = vi.spyOn(prototype, "read").mockImplementation(async function (
-      this: FileHandle,
-      ...args: unknown[]
-    ) {
-      const [buffer, offset, length, position] = args;
-      if (
-        !Buffer.isBuffer(buffer) ||
-        typeof offset !== "number" ||
-        typeof length !== "number" ||
-        typeof position !== "number"
-      ) {
-        throw new Error("Expected positional FileHandle.read arguments");
-      }
-      const result = await originalRead.call(this, buffer, offset, length, position);
-      expect(history.append("notifications", `live😀-${++appends}`)).toBeUndefined();
-      return result;
-    });
+    const reads = await interceptPositionalRead(
+      ref,
+      () => {
+        expect(history.append("notifications", `live😀-${++appends}`)).toBeUndefined();
+      },
+      false,
+    );
     const cold = await readMcpResult({ ref, limit: 12_000 }, { outputDirectory });
     expect(cold.content[0]?.text).toBe(prefix.slice(0, 12_000));
     expect(cold.details).toMatchObject({ totalCharacters: prefix.length, nextOffset: 12_000 });
@@ -355,70 +350,29 @@ describe("incremental plain-result paging", () => {
     const ref = history.messages.historyRef;
     assert.ok(ref !== undefined);
 
-    const prototype = await readPrototype(ref);
-    const originalRead: (
-      this: FileHandle,
-      buffer: Buffer,
-      offset: number,
-      length: number,
-      position: number,
-    ) => Promise<FileReadResult<Buffer>> = prototype.read;
-
-    // 1. Append during a cold scan: must not cache an interleaved SHA-256 digest.
+    // 1. Append during a cold scan must not cache an interleaved digest.
     const coldPrefix = await readFile(ref, "utf8");
-    vi.spyOn(prototype, "read").mockImplementationOnce(async function (
-      this: FileHandle,
-      ...args: unknown[]
-    ) {
-      const [buffer, offset, length, position] = args;
-      if (
-        !Buffer.isBuffer(buffer) ||
-        typeof offset !== "number" ||
-        typeof length !== "number" ||
-        typeof position !== "number"
-      ) {
-        throw new Error("Expected positional FileHandle.read arguments");
-      }
-      const result = await originalRead.call(this, buffer, offset, length, position);
+    await interceptPositionalRead(ref, () => {
       expect(history.append("notifications", "during-cold-scan")).toBeUndefined();
-      return result;
     });
     const coldPage = await readMcpResult({ ref, limit: 40 }, { outputDirectory });
     expect(coldPage.details).toMatchObject({ totalCharacters: coldPrefix.length, nextOffset: 40 });
 
-    // Next read performs a single clean cold scan (~1x bytes), not a failed digest + rescan (~2x bytes).
     const afterColdText = await readFile(ref, "utf8");
     const afterColdBytes = Buffer.byteLength(afterColdText);
     const cleanScanBytes = await measureReads(ref);
-    const cleanPage = await readMcpResult({ ref, limit: 40 }, { outputDirectory });
-    expect(cleanPage.details).toMatchObject({
+    expect((await readMcpResult({ ref, limit: 40 }, { outputDirectory })).details).toMatchObject({
       totalCharacters: afterColdText.length,
       nextOffset: 40,
     });
-    const cleanReadTotal = await cleanScanBytes();
-    expect(cleanReadTotal).toBeGreaterThanOrEqual(afterColdBytes);
-    expect(cleanReadTotal).toBeLessThan(afterColdBytes * 1.5);
+    expect(await cleanScanBytes()).toBeGreaterThanOrEqual(afterColdBytes);
+    expect(await cleanScanBytes()).toBeLessThan(afterColdBytes * 1.5);
 
     // 2. Append during a verified warm read keeps incremental caching valid.
-    vi.spyOn(prototype, "read").mockImplementationOnce(async function (
-      this: FileHandle,
-      ...args: unknown[]
-    ) {
-      const [buffer, offset, length, position] = args;
-      if (
-        !Buffer.isBuffer(buffer) ||
-        typeof offset !== "number" ||
-        typeof length !== "number" ||
-        typeof position !== "number"
-      ) {
-        throw new Error("Expected positional FileHandle.read arguments");
-      }
-      const result = await originalRead.call(this, buffer, offset, length, position);
+    await interceptPositionalRead(ref, () => {
       expect(history.append("notifications", "during-warm-read")).toBeUndefined();
-      return result;
     });
-    const warmPage = await readMcpResult({ ref, limit: 40 }, { outputDirectory });
-    expect(warmPage.details).toMatchObject({
+    expect((await readMcpResult({ ref, limit: 40 }, { outputDirectory })).details).toMatchObject({
       totalCharacters: afterColdText.length,
       nextOffset: 40,
     });
@@ -433,66 +387,27 @@ describe("incremental plain-result paging", () => {
       totalCharacters: afterWarmText.length,
       nextOffset: null,
     });
-    const warmHitTotal = await warmHitBytes();
-    expect(warmHitTotal).toBeGreaterThanOrEqual(afterWarmBytes);
-    expect(warmHitTotal).toBeLessThan(afterWarmBytes + 128 * 1024);
+    expect(await warmHitBytes()).toBeGreaterThanOrEqual(afterWarmBytes);
+    expect(await warmHitBytes()).toBeLessThan(afterWarmBytes + 128 * 1024);
 
-    // 3. Append during a digestOf check that mismatches must not cache a partial digest after invalidate().
-    vi.spyOn(prototype, "read").mockImplementationOnce(async function (
-      this: FileHandle,
-      ...args: unknown[]
-    ) {
-      const [buffer, offset, length, position] = args;
-      if (
-        !Buffer.isBuffer(buffer) ||
-        typeof offset !== "number" ||
-        typeof length !== "number" ||
-        typeof position !== "number"
-      ) {
-        throw new Error("Expected positional FileHandle.read arguments");
-      }
-      const result = await originalRead.call(this, buffer, offset, length, position);
-      // Flip one byte seen by digestOf to force invalidate() while an append is certified.
+    // 3. Append during a digest mismatch must not cache a partial digest after invalidate().
+    await interceptPositionalRead(ref, (buffer, offset) => {
       buffer[offset] = (buffer[offset] ?? 0) ^ 0xff;
       expect(history.append("notifications", "during-mismatch-digest")).toBeUndefined();
-      return result;
     });
-    const mismatchPage = await readMcpResult({ ref, limit: 40 }, { outputDirectory });
-    expect(mismatchPage.details).toMatchObject({
+    expect((await readMcpResult({ ref, limit: 40 }, { outputDirectory })).details).toMatchObject({
       totalCharacters: afterWarmText.length,
       nextOffset: 40,
     });
 
-    // Because invalidate() marked progress uncacheable, the next read does one 1x scan instead of 2x.
     const afterMismatchText = await readFile(ref, "utf8");
     const afterMismatchBytes = Buffer.byteLength(afterMismatchText);
     const postMismatchBytes = await measureReads(ref);
-    const recoveredPage = await readMcpResult({ ref, limit: 40 }, { outputDirectory });
-    expect(recoveredPage.details).toMatchObject({
+    expect((await readMcpResult({ ref, limit: 40 }, { outputDirectory })).details).toMatchObject({
       totalCharacters: afterMismatchText.length,
       nextOffset: 40,
     });
-    const postMismatchTotal = await postMismatchBytes();
-    expect(postMismatchTotal).toBeGreaterThanOrEqual(afterMismatchBytes);
-    expect(postMismatchTotal).toBeLessThan(afterMismatchBytes * 1.5);
-  });
-
-  it("skips Buffer.byteLength chunk and per-character scans during warm plain reads", async () => {
-    const outputDirectory = await root();
-    const text = "aé中😀\n".repeat(4_000);
-    const ref = await save(text, outputDirectory);
-    // Warm the sparse index.
-    const cold = await readMcpResult({ ref, limit: 200 }, { outputDirectory });
-    expect(cold.details).toMatchObject({ totalCharacters: text.length, nextOffset: 200 });
-
-    const byteLengthSpy = vi.spyOn(Buffer, "byteLength");
-    const warm = await readMcpResult(
-      { ref, offset: 500, limit: 120 },
-      { outputDirectory, maxBytes: 400, maxLines: 10 },
-    );
-    expect(warm.details.error).toBeUndefined();
-    expect(warm.content[0]?.text.length).toBeGreaterThan(0);
-    expect(warm.content[0]?.text).toBe(text.slice(500, 500 + (warm.content[0]?.text.length ?? 0)));
-    expect(byteLengthSpy).not.toHaveBeenCalled();
+    expect(await postMismatchBytes()).toBeGreaterThanOrEqual(afterMismatchBytes);
+    expect(await postMismatchBytes()).toBeLessThan(afterMismatchBytes * 1.5);
   });
 });

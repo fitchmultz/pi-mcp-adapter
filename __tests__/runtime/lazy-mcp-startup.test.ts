@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
 import { computeServerHash } from "../../metadata-cache.ts";
 import type { McpConfig, ServerCacheEntry } from "../../types.ts";
@@ -34,18 +34,13 @@ const reportSchema = z.object({
 });
 
 const execFileAsync = promisify(execFile);
-const roots: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
 
 // The parent may import the SDK transitively while calculating cache hashes. Only
 // the fresh native Pi child is measured: Vitest's module graph is not the runtime.
 describe.each(["index.ts", "dist/index.js"])("native Pi lazy startup: %s", (entry) => {
   it("loads cached surfaces without the SDK, then connects on the first stdio call", async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-mcp-lazy-startup-"));
-    roots.push(root);
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
     const agentDir = join(root, "agent");
     const projectDir = join(root, "project");
     const adapterDir = join(agentDir, "fitch-mcp-adapter");

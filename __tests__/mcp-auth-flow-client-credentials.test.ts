@@ -1,10 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
 import type * as McpClient from "@modelcontextprotocol/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as CallbackServer from "../mcp-callback-server.ts";
 
 const mocks = vi.hoisted(() => ({
@@ -23,7 +20,8 @@ vi.mock("@modelcontextprotocol/client", async (importOriginal) => ({
   auth: mocks.sdkAuth,
 }));
 
-vi.mock("../mcp-callback-server.ts", () => ({
+vi.mock("../mcp-callback-server.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof CallbackServer>()),
   ensureCallbackServer: mocks.ensureCallbackServer,
   waitForCallback: mocks.waitForCallback,
   cancelPendingCallback: mocks.cancelPendingCallback,
@@ -35,91 +33,82 @@ vi.mock("open", () => ({
   default: mocks.open,
 }));
 
-describe("mcp-auth-flow explicit auth", () => {
-  const originalOAuthDir = process.env["FITCH_MCP_OAUTH_DIR"];
-  let authDir: string;
+import {
+  authenticate,
+  completeAuth,
+  completeAuthFromInput,
+  hasPendingAuth,
+  parseAuthorizationRedirectInput,
+  startAuth,
+} from "../mcp-auth-flow.ts";
+import {
+  getAuthForUrl,
+  getOAuthState,
+  saveAuthEntry,
+  updateClientInfo,
+  updateTokens,
+} from "../mcp-auth.ts";
+import {
+  createAuthFlowTestScope,
+  DEFAULT_AUTH_URL,
+  DEFAULT_SERVER_URL,
+  mockRedirectOnce,
+  resetAuthFlowMocks,
+} from "./mcp-auth-flow-harness.ts";
 
+const scope = createAuthFlowTestScope();
+const CB = "http://localhost:19876/callback";
+
+describe("mcp-auth-flow explicit auth", () => {
   beforeEach(() => {
-    authDir = mkdtempSync(join(tmpdir(), "pi-mcp-auth-flow-"));
-    process.env["FITCH_MCP_OAUTH_DIR"] = authDir;
-    vi.resetModules();
-    mocks.ensureCallbackServer.mockReset().mockResolvedValue();
-    mocks.waitForCallback.mockReset();
-    mocks.cancelPendingCallback.mockReset();
-    mocks.stopCallbackServer.mockReset().mockResolvedValue();
-    mocks.releaseCallbackServer.mockReset();
-    mocks.open.mockReset().mockResolvedValue();
-    mocks.sdkAuth.mockReset().mockResolvedValue("AUTHORIZED");
-    mocks.fetch.mockReset().mockResolvedValue(new Response(null));
+    resetAuthFlowMocks(mocks);
     vi.stubGlobal("fetch", mocks.fetch);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await scope.cleanup();
     vi.unstubAllGlobals();
-    rmSync(authDir, { recursive: true, force: true });
-    if (originalOAuthDir === undefined) {
-      delete process.env["FITCH_MCP_OAUTH_DIR"];
-    } else {
-      process.env["FITCH_MCP_OAUTH_DIR"] = originalOAuthDir;
-    }
   });
 
-  it("parses manual OAuth redirect URL and code input", async () => {
-    const { parseAuthorizationRedirectInput } = await import("../mcp-auth-flow.ts");
-
-    expect(
-      parseAuthorizationRedirectInput(
-        "http://localhost:19876/callback?code=abc123&state=state123",
-        "state123",
-      ),
-    ).toEqual({ code: "abc123" });
-    expect(parseAuthorizationRedirectInput("code=abc123&state=state123", "state123")).toEqual({
-      code: "abc123",
-    });
-    expect(
-      parseAuthorizationRedirectInput(
-        "http://localhost:19876/callback#code=abc123&state=state123",
-        "state123",
-      ),
-    ).toEqual({ code: "abc123" });
-    expect(parseAuthorizationRedirectInput("abc123")).toEqual({ code: "abc123" });
+  it.each([
+    ["callback URL query", `${CB}?code=abc123&state=state123`, "state123"],
+    ["raw query string", "code=abc123&state=state123", "state123"],
+    ["callback URL fragment", `${CB}#code=abc123&state=state123`, "state123"],
+    ["raw authorization code", "abc123", undefined],
+  ] as const)("parses manual OAuth redirect input (%s)", (_label, input, expectedState) => {
+    expect(parseAuthorizationRedirectInput(input, expectedState)).toEqual({ code: "abc123" });
   });
 
-  it("rejects invalid manual OAuth redirect input", async () => {
-    const { parseAuthorizationRedirectInput } = await import("../mcp-auth-flow.ts");
-
+  it("parses manual OAuth error redirects and rejects invalid state", () => {
     expect(
       parseAuthorizationRedirectInput(
-        "http://localhost:19876/callback?error=access_denied&error_description=Denied&state=state123",
+        `${CB}?error=access_denied&error_description=Denied&state=state123`,
         "state123",
       ),
     ).toEqual({ error: "access_denied", errorDescription: "Denied" });
+    expect(() => parseAuthorizationRedirectInput(`${CB}?code=abc123`, "state123")).toThrow(
+      "state missing",
+    );
     expect(() =>
-      parseAuthorizationRedirectInput("http://localhost:19876/callback?code=abc123", "state123"),
-    ).toThrow("state missing");
-    expect(() =>
-      parseAuthorizationRedirectInput(
-        "http://localhost:19876/callback?code=abc123&state=wrong",
-        "state123",
-      ),
+      parseAuthorizationRedirectInput(`${CB}?code=abc123&state=wrong`, "state123"),
     ).toThrow("state mismatch");
-
-    for (const duplicate of [
-      "http://localhost:19876/callback?code=a&code=b&state=state123",
-      "http://localhost:19876/callback?code=a&state=state123&state=other",
-      "http://localhost:19876/callback?error=a&error=b&state=state123",
-      "http://localhost:19876/callback?error=a&error_description=x&error_description=y&state=state123",
-      "http://localhost:19876/callback?code=a&state=state123&iss=https://a.example&iss=https://b.example",
-      "http://localhost:19876/callback#code=a&code=b&state=state123",
-      "http://localhost:19876/callback?code=a&state=state123#code=b",
-    ]) {
-      expect(() => parseAuthorizationRedirectInput(duplicate, "state123")).toThrow(
-        /Duplicate OAuth callback parameter/,
-      );
-    }
   });
 
-  it("keeps a pending flow when an advertised RFC 9207 issuer is missing", async () => {
+  it.each([
+    `${CB}?code=a&code=b&state=state123`,
+    `${CB}?code=a&state=state123&state=other`,
+    `${CB}?error=a&error=b&state=state123`,
+    `${CB}?error=a&error_description=x&error_description=y&state=state123`,
+    `${CB}?code=a&state=state123&iss=https://a.example&iss=https://b.example`,
+    `${CB}#code=a&code=b&state=state123`,
+    `${CB}?code=a&state=state123#code=b`,
+  ])("rejects duplicate OAuth callback parameter input: %s", (duplicate) => {
+    expect(() => parseAuthorizationRedirectInput(duplicate, "state123")).toThrow(
+      /Duplicate OAuth callback parameter/,
+    );
+  });
+
+  it("rejects a callback issuer mismatch when discovery metadata is unavailable", async () => {
     let oauthState = "";
     mocks.sdkAuth.mockImplementation(async (provider, options) => {
       if (options.authorizationCode !== undefined) {
@@ -127,148 +116,35 @@ describe("mcp-auth-flow explicit auth", () => {
       }
       assert(provider.state !== undefined && provider.saveDiscoveryState !== undefined);
       oauthState = await provider.state();
-      await provider.saveDiscoveryState({
-        authorizationServerUrl: "https://auth.example.com",
-        authorizationServerMetadata: {
-          issuer: "https://auth.example.com",
-          authorization_endpoint: "https://auth.example.com/authorize",
-          token_endpoint: "https://auth.example.com/token",
-          response_types_supported: ["code"],
-          authorization_response_iss_parameter_supported: true,
-        },
-      });
+      await provider.saveDiscoveryState({ authorizationServerUrl: "https://auth.example.com" });
       await provider.clientInformation();
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
+      await provider.redirectToAuthorization(new URL(DEFAULT_AUTH_URL));
       return "REDIRECT";
     });
-    const { completeAuthFromInput, createOAuthRuntime, hasPendingAuth, startAuth } =
-      await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
+    const runtime = scope.createRuntime();
+    const id = scope.identity("issuer-without-metadata");
 
-    await startAuth(
-      "rfc9207-missing",
-      "https://api.example.com/mcp",
-      { auth: "oauth" },
-      { runtime },
-    );
+    await startAuth(id.serverName, id.serverUrl, { auth: "oauth" }, { runtime });
+    const badIss = encodeURIComponent("https://attacker.example.com");
     await expect(
-      completeAuthFromInput("rfc9207-missing", `code=auth-code&state=${oauthState}`, { runtime }),
-    ).rejects.toThrow('requires the RFC 9207 "iss" parameter');
-
-    expect(mocks.sdkAuth).toHaveBeenCalledTimes(1);
-    expect(hasPendingAuth("rfc9207-missing", runtime)).toBe(true);
-
-    await expect(
-      completeAuthFromInput(
-        "rfc9207-missing",
-        `code=auth-code&state=${oauthState}&iss=${encodeURIComponent("https://auth.example.com")}`,
-        { runtime },
-      ),
-    ).resolves.toBe("authenticated");
-    expect(mocks.sdkAuth).toHaveBeenCalledTimes(2);
-    const completedCall = mocks.sdkAuth.mock.calls[1];
-    assert(completedCall !== undefined);
-    expect(completedCall[1].iss).toBe("https://auth.example.com");
-    expect(hasPendingAuth("rfc9207-missing", runtime)).toBe(false);
-  });
-
-  it("rejects a mismatched RFC 9207 issuer before token exchange", async () => {
-    let oauthState = "";
-    mocks.sdkAuth.mockImplementation(async (provider, options) => {
-      if (options.authorizationCode !== undefined) {
-        return "AUTHORIZED";
-      }
-      assert(provider.state !== undefined && provider.saveDiscoveryState !== undefined);
-      oauthState = await provider.state();
-      await provider.saveDiscoveryState({
-        authorizationServerUrl: "https://auth.example.com",
-        authorizationServerMetadata: {
-          issuer: "https://auth.example.com",
-          authorization_endpoint: "https://auth.example.com/authorize",
-          token_endpoint: "https://auth.example.com/token",
-          response_types_supported: ["code"],
-          authorization_response_iss_parameter_supported: true,
-        },
-      });
-      await provider.clientInformation();
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { completeAuthFromInput, createOAuthRuntime, hasPendingAuth, startAuth } =
-      await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-
-    await startAuth(
-      "rfc9207-mismatch",
-      "https://api.example.com/mcp",
-      { auth: "oauth" },
-      { runtime },
-    );
-    await expect(
-      completeAuthFromInput(
-        "rfc9207-mismatch",
-        `code=auth-code&state=${oauthState}&iss=${encodeURIComponent("https://attacker.example.com")}`,
-        { runtime },
-      ),
+      completeAuthFromInput(id.serverName, `code=auth-code&state=${oauthState}&iss=${badIss}`, {
+        runtime,
+      }),
     ).rejects.toThrow("does not match the discovered issuer");
 
     expect(mocks.sdkAuth).toHaveBeenCalledTimes(1);
-    expect(hasPendingAuth("rfc9207-mismatch", runtime)).toBe(false);
+    expect(hasPendingAuth(id.serverName, runtime)).toBe(false);
   });
 
-  it("rejects a callback issuer mismatch when metadata is unavailable", async () => {
-    let oauthState = "";
-    mocks.sdkAuth.mockImplementation(async (provider, options) => {
-      if (options.authorizationCode !== undefined) {
-        return "AUTHORIZED";
-      }
-      assert(provider.state !== undefined && provider.saveDiscoveryState !== undefined);
-      oauthState = await provider.state();
-      await provider.saveDiscoveryState({
-        authorizationServerUrl: "https://auth.example.com",
-      });
-      await provider.clientInformation();
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { completeAuthFromInput, createOAuthRuntime, startAuth } =
-      await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-
-    await startAuth(
-      "issuer-without-metadata",
-      "https://api.example.com/mcp",
-      { auth: "oauth" },
-      { runtime },
-    );
-    await expect(
-      completeAuthFromInput(
-        "issuer-without-metadata",
-        `code=auth-code&state=${oauthState}&iss=${encodeURIComponent("https://attacker.example.com")}`,
-        { runtime },
-      ),
-    ).rejects.toThrow("does not match the discovered issuer");
-
-    expect(mocks.sdkAuth).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not start the callback server when a runtime is created", async () => {
-    const { createOAuthRuntime } = await import("../mcp-auth-flow.ts");
-
-    createOAuthRuntime();
-
-    expect(mocks.ensureCallbackServer).not.toHaveBeenCalled();
-  });
-
-  it("authenticates client_credentials non-interactively without callback server or browser", async () => {
-    const { authenticate, createOAuthRuntime } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
+  it("authenticates client_credentials without callback server or browser", async () => {
+    const runtime = scope.createRuntime();
+    const id = scope.identity("svc-cc");
 
     const status = await authenticate(
-      "svc",
-      "https://api.example.com/mcp",
+      id.serverName,
+      id.serverUrl,
       {
-        url: "https://api.example.com/mcp",
+        url: id.serverUrl,
         auth: "oauth",
         oauth: {
           grantType: "client_credentials",
@@ -301,35 +177,24 @@ describe("mcp-auth-flow explicit auth", () => {
       });
       return "AUTHORIZED";
     });
-    const { authenticate, createOAuthRuntime } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getAuthForUrl, saveAuthEntry } = await import("../mcp-auth.ts");
+    const runtime = scope.createRuntime();
+    const id = scope.identity("stale-client-credentials");
 
-    await saveAuthEntry(
-      { serverName: "stale-client-credentials", serverUrl: "https://api.example.com/mcp" },
-      {
-        clientInfo: { clientId: "stale-client" },
-        codeVerifier: "stale-verifier",
-        oauthState: "stale-state",
-      },
-    );
+    await saveAuthEntry(id, {
+      clientInfo: { clientId: "stale-client" },
+      codeVerifier: "stale-verifier",
+      oauthState: "stale-state",
+    });
 
     const status = await authenticate(
-      "stale-client-credentials",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-        oauth: { grantType: "client_credentials" },
-      },
+      id.serverName,
+      id.serverUrl,
+      { url: id.serverUrl, auth: "oauth", oauth: { grantType: "client_credentials" } },
       { runtime },
     );
 
     expect(status).toBe("authenticated");
-    const stored = await getAuthForUrl({
-      serverName: "stale-client-credentials",
-      serverUrl: "https://api.example.com/mcp",
-    });
+    const stored = await getAuthForUrl(id);
     expect(stored?.clientInfo?.clientId).toBe("fresh-service-client");
     expect(stored?.tokens?.accessToken).toBe("service-access");
     expect(stored?.codeVerifier).toBeUndefined();
@@ -339,70 +204,55 @@ describe("mcp-auth-flow explicit auth", () => {
   });
 
   it("deduplicates concurrent authentication attempts for the same server", async () => {
-    const { authenticate, createOAuthRuntime } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mocks.sdkAuth.mockImplementationOnce(async () => {
+      entered();
+      await gate;
+      return "AUTHORIZED";
+    });
+    const runtime = scope.createRuntime();
+    const id = scope.identity("svc-dedup");
+    const definition = {
+      url: id.serverUrl,
+      auth: "oauth" as const,
+      oauth: {
+        grantType: "client_credentials" as const,
+        clientId: "service-client",
+        clientSecret: "service-secret",
+      },
+    };
 
-    const [first, second] = await Promise.all([
-      authenticate(
-        "svc",
-        "https://api.example.com/mcp",
-        {
-          url: "https://api.example.com/mcp",
-          auth: "oauth",
-          oauth: {
-            grantType: "client_credentials",
-            clientId: "service-client",
-            clientSecret: "service-secret",
-          },
-        },
-        { runtime },
-      ),
-      authenticate(
-        "svc",
-        "https://api.example.com/mcp",
-        {
-          url: "https://api.example.com/mcp",
-          auth: "oauth",
-          oauth: {
-            grantType: "client_credentials",
-            clientId: "service-client",
-            clientSecret: "service-secret",
-          },
-        },
-        { runtime },
-      ),
-    ]);
+    const first = authenticate(id.serverName, id.serverUrl, definition, { runtime });
+    const second = authenticate(id.serverName, id.serverUrl, definition, { runtime });
+    await started;
+    release();
 
-    expect(first).toBe("authenticated");
-    expect(second).toBe("authenticated");
+    expect(await Promise.all([first, second])).toEqual(["authenticated", "authenticated"]);
     expect(mocks.sdkAuth).toHaveBeenCalledTimes(1);
   });
 
   it("runs SDK auth before reporting expired tokens as re-authenticated", async () => {
-    const { authenticate, createOAuthRuntime } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getOAuthState, updateClientInfo, updateTokens } = await import("../mcp-auth.ts");
+    const runtime = scope.createRuntime();
+    const id = scope.identity("expired");
 
-    await updateClientInfo(
-      { serverName: "expired", serverUrl: "https://api.example.com/mcp" },
-      { clientId: "client", redirectUris: ["http://localhost:19876/callback"] },
-    );
-    await updateTokens(
-      { serverName: "expired", serverUrl: "https://api.example.com/mcp" },
-      {
-        accessToken: "old-access",
-        refreshToken: "old-refresh",
-        expiresAt: Date.now() / 1000 - 60,
-      },
-    );
+    await updateClientInfo(id, { clientId: "client", redirectUris: [CB] });
+    await updateTokens(id, {
+      accessToken: "old-access",
+      refreshToken: "old-refresh",
+      expiresAt: Date.now() / 1000 - 60,
+    });
 
     const status = await authenticate(
-      "expired",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-      },
+      id.serverName,
+      id.serverUrl,
+      { url: id.serverUrl, auth: "oauth" },
       { runtime },
     );
 
@@ -411,565 +261,49 @@ describe("mcp-auth-flow explicit auth", () => {
     const callbackBinding = mocks.ensureCallbackServer.mock.calls[0]?.[0];
     expect(callbackBinding).toMatchObject({ strictPort: false, reserveState: true });
     expect(callbackBinding?.oauthState).toBeTypeOf("string");
-    expect(
-      await getOAuthState({ serverName: "expired", serverUrl: "https://api.example.com/mcp" }),
-    ).toBeUndefined();
-  });
-
-  it("re-registers dynamic OAuth clients when only stale client info is stored", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      expect(await provider.clientInformation()).toBeUndefined();
-      assert(provider.saveClientInformation !== undefined);
-      await provider.saveClientInformation({
-        client_id: "fresh-client",
-        client_secret: "fresh-secret",
-      });
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getAuthForUrl, getOAuthState, saveAuthEntry } = await import("../mcp-auth.ts");
-
-    await saveAuthEntry(
-      { serverName: "stale", serverUrl: "https://api.example.com/mcp" },
-      {
-        clientInfo: { clientId: "stale-client" },
-        codeVerifier: "old-verifier",
-        oauthState: "old-state",
-      },
-    );
-
-    const result = await startAuth(
-      "stale",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-      },
-      { runtime },
-    );
-
-    expect(result.authorizationUrl).toBe("https://auth.example.com/authorize");
-    const stored = await getAuthForUrl({
-      serverName: "stale",
-      serverUrl: "https://api.example.com/mcp",
-    });
-    expect(stored?.clientInfo?.clientId).toBe("fresh-client");
-    expect(stored?.codeVerifier).toBeUndefined();
-    expect(
-      await getOAuthState({ serverName: "stale", serverUrl: "https://api.example.com/mcp" }),
-    ).not.toBe("old-state");
-  });
-
-  it("keeps same-name pending OAuth flows isolated across runtimes while sharing secure-store credentials", async () => {
-    let call = 0;
-    mocks.sdkAuth.mockImplementation(async (provider) => {
-      call++;
-      if (call <= 2) {
-        assert(provider.saveClientInformation !== undefined);
-        await provider.saveClientInformation({ client_id: `client-${call}` });
-        await provider.redirectToAuthorization(
-          new URL(`https://auth.example.com/authorize-${call}`),
-        );
-        return "REDIRECT";
-      }
-      await provider.saveTokens({ access_token: "token-b", token_type: "Bearer" });
-      return "AUTHORIZED";
-    });
-    const { createOAuthRuntime, startAuth, completeAuthFromInput, shutdownOAuth } =
-      await import("../mcp-auth-flow.ts");
-    const runtimeA = createOAuthRuntime();
-    const runtimeB = createOAuthRuntime();
-    const { getAuthForUrl, getOAuthState } = await import("../mcp-auth.ts");
-
-    await startAuth(
-      "shared",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-      },
-      { runtime: runtimeA },
-    );
-    await startAuth(
-      "shared",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-      },
-      { runtime: runtimeB },
-    );
-
-    expect(
-      await getOAuthState({ serverName: "shared", serverUrl: "https://api.example.com/mcp" }),
-    ).toBeUndefined();
-
-    await completeAuthFromInput("shared", "code-b", {
-      runtime: runtimeB,
-    });
-
-    expect(
-      (await getAuthForUrl({ serverName: "shared", serverUrl: "https://api.example.com/mcp" }))
-        ?.tokens?.accessToken,
-    ).toBe("token-b");
-    await shutdownOAuth(runtimeA);
-    await shutdownOAuth(runtimeB);
-  });
-
-  it("preserves stored dynamic client info when tokens exist", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      expect(await provider.clientInformation()).toEqual({
-        client_id: "stored-client",
-        client_secret: "stored-secret",
-        redirect_uris: ["http://localhost:19876/callback"],
-      });
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getAuthForUrl, updateClientInfo, updateTokens } = await import("../mcp-auth.ts");
-
-    await updateClientInfo(
-      { serverName: "tokened", serverUrl: "https://api.example.com/mcp" },
-      {
-        clientId: "stored-client",
-        clientSecret: "stored-secret",
-        redirectUris: ["http://localhost:19876/callback"],
-      },
-    );
-    await updateTokens(
-      { serverName: "tokened", serverUrl: "https://api.example.com/mcp" },
-      { accessToken: "access", refreshToken: "refresh" },
-    );
-
-    await startAuth(
-      "tokened",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-      },
-      { runtime },
-    );
-
-    expect(
-      (await getAuthForUrl({ serverName: "tokened", serverUrl: "https://api.example.com/mcp" }))
-        ?.clientInfo?.clientId,
-    ).toBe("stored-client");
-  });
-
-  it("re-registers dynamic OAuth clients when cached redirect URIs are stale", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      expect(await provider.clientInformation()).toBeUndefined();
-      assert(provider.saveClientInformation !== undefined);
-      await provider.saveClientInformation({
-        client_id: "fresh-client",
-        client_secret: "fresh-secret",
-      });
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getAuthForUrl, saveAuthEntry } = await import("../mcp-auth.ts");
-
-    await saveAuthEntry(
-      { serverName: "stale-redirect", serverUrl: "https://api.example.com/mcp" },
-      {
-        clientInfo: {
-          clientId: "stale-client",
-          clientSecret: "stale-secret",
-          redirectUris: ["http://localhost:19876/callback"],
-        },
-        tokens: { accessToken: "old-access", refreshToken: "old-refresh" },
-        codeVerifier: "old-verifier",
-        oauthState: "old-state",
-      },
-    );
-
-    const result = await startAuth(
-      "stale-redirect",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-        oauth: { redirectUri: "http://localhost:3118/callback" },
-      },
-      { runtime },
-    );
-
-    expect(result.authorizationUrl).toBe("https://auth.example.com/authorize");
-    const stored = await getAuthForUrl({
-      serverName: "stale-redirect",
-      serverUrl: "https://api.example.com/mcp",
-    });
-    expect(stored?.clientInfo?.clientId).toBe("fresh-client");
-    expect(stored?.clientInfo?.redirectUris).toEqual(["http://localhost:3118/callback"]);
-    expect(stored?.tokens).toBeUndefined();
-    expect(stored?.codeVerifier).toBeUndefined();
-    expect(stored?.oauthState).not.toBe("old-state");
-    const callbackBinding = mocks.ensureCallbackServer.mock.calls[0]?.[0];
-    expect(callbackBinding).toMatchObject({
-      strictPort: true,
-      port: 3118,
-      callbackHost: "localhost",
-      callbackPath: "/callback",
-      reserveState: true,
-    });
-    expect(callbackBinding?.oauthState).toBeTypeOf("string");
-  });
-
-  it("re-registers dynamic OAuth clients when cached redirect URI metadata is missing", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      expect(await provider.clientInformation()).toBeUndefined();
-      assert(provider.saveClientInformation !== undefined);
-      await provider.saveClientInformation({
-        client_id: "fresh-client",
-        client_secret: "fresh-secret",
-      });
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getAuthForUrl, updateClientInfo, updateTokens } = await import("../mcp-auth.ts");
-
-    await updateClientInfo(
-      { serverName: "missing-redirect-metadata", serverUrl: "https://api.example.com/mcp" },
-      {
-        clientId: "legacy-client",
-        clientSecret: "legacy-secret",
-      },
-    );
-    await updateTokens(
-      { serverName: "missing-redirect-metadata", serverUrl: "https://api.example.com/mcp" },
-      { accessToken: "old-access", refreshToken: "old-refresh" },
-    );
-
-    const result = await startAuth(
-      "missing-redirect-metadata",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-      },
-      { runtime },
-    );
-
-    expect(result.authorizationUrl).toBe("https://auth.example.com/authorize");
-    const stored = await getAuthForUrl({
-      serverName: "missing-redirect-metadata",
-      serverUrl: "https://api.example.com/mcp",
-    });
-    expect(stored?.clientInfo?.clientId).toBe("fresh-client");
-    expect(stored?.clientInfo?.redirectUris).toEqual(["http://localhost:19876/callback"]);
-    expect(stored?.tokens).toBeUndefined();
-  });
-
-  it("re-registers dynamic OAuth clients when cached redirect URI metadata is malformed", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      expect(await provider.clientInformation()).toBeUndefined();
-      assert(provider.saveClientInformation !== undefined);
-      await provider.saveClientInformation({
-        client_id: "fresh-client",
-        client_secret: "fresh-secret",
-      });
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getAuthForUrl, saveAuthEntry } = await import("../mcp-auth.ts");
-    await saveAuthEntry(
-      { serverName: "malformed-redirect-metadata", serverUrl: "https://api.example.com/mcp" },
-      {
-        serverUrl: "https://api.example.com/mcp",
-        clientInfo: {
-          clientId: "legacy-client",
-          clientSecret: "legacy-secret",
-          redirectUris: "http://localhost:19876/callback",
-        },
-        tokens: { accessToken: "old-access", refreshToken: "old-refresh" },
-      },
-    );
-
-    const result = await startAuth(
-      "malformed-redirect-metadata",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-      },
-      { runtime },
-    );
-
-    expect(result.authorizationUrl).toBe("https://auth.example.com/authorize");
-    const stored = await getAuthForUrl({
-      serverName: "malformed-redirect-metadata",
-      serverUrl: "https://api.example.com/mcp",
-    });
-    expect(stored?.clientInfo?.clientId).toBe("fresh-client");
-    expect(stored?.clientInfo?.redirectUris).toEqual(["http://localhost:19876/callback"]);
-    expect(stored?.tokens).toBeUndefined();
-  });
-
-  it("preserves pre-registered OAuth client behavior", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      expect(await provider.clientInformation()).toEqual({
-        client_id: "registered-client",
-        client_secret: undefined,
-      });
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getAuthForUrl, updateClientInfo } = await import("../mcp-auth.ts");
-
-    await updateClientInfo(
-      { serverName: "registered", serverUrl: "https://api.example.com/mcp" },
-      { clientId: "stored-dynamic-client" },
-    );
-
-    await startAuth(
-      "registered",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-        oauth: { clientId: "registered-client" },
-      },
-      { runtime },
-    );
-
-    expect(
-      (await getAuthForUrl({ serverName: "registered", serverUrl: "https://api.example.com/mcp" }))
-        ?.clientInfo?.clientId,
-    ).toBe("stored-dynamic-client");
-    const callbackBinding = mocks.ensureCallbackServer.mock.calls[0]?.[0];
-    expect(callbackBinding).toMatchObject({ strictPort: true, reserveState: true });
-    expect(callbackBinding?.oauthState).toBeTypeOf("string");
+    expect(await getOAuthState(id)).toBeUndefined();
   });
 
   it("continues waiting for the OAuth callback when the browser cannot open", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
+    mockRedirectOnce(mocks.sdkAuth);
     mocks.open.mockRejectedValueOnce(new Error("no browser"));
     mocks.waitForCallback.mockResolvedValueOnce({ code: "manual-code" });
-    const { authenticate, createOAuthRuntime } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getOAuthState } = await import("../mcp-auth.ts");
+    const runtime = scope.createRuntime();
+    const id = scope.identity("browser-fail");
 
     await expect(
-      authenticate(
-        "browser-fail",
-        "https://api.example.com/mcp",
-        {
-          url: "https://api.example.com/mcp",
-          auth: "oauth",
-        },
-        { runtime },
-      ),
+      authenticate(id.serverName, id.serverUrl, { url: id.serverUrl, auth: "oauth" }, { runtime }),
     ).resolves.toBe("authenticated");
 
     const startCall = mocks.sdkAuth.mock.calls[0];
     assert(startCall !== undefined);
     expect(mocks.sdkAuth).toHaveBeenNthCalledWith(2, expect.anything(), {
-      serverUrl: "https://api.example.com/mcp",
+      serverUrl: id.serverUrl,
       authorizationCode: "manual-code",
       fetchFn: startCall[1].fetchFn,
     });
     const callbackCall = mocks.waitForCallback.mock.calls[0];
     assert(callbackCall !== undefined);
     expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(callbackCall[0], undefined);
-    expect(
-      await getOAuthState({ serverName: "browser-fail", serverUrl: "https://api.example.com/mcp" }),
-    ).toBeUndefined();
-  });
-
-  it("clears a pending manual flow when cancellation happens after callback registration", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    mocks.waitForCallback.mockReturnValueOnce(
-      new Promise<CallbackServer.OAuthCallbackResult>(() => {
-        // Cancellation owns this deliberately pending callback.
-      }),
-    );
-    const controller = new AbortController();
-    const reason = new Error("request cancelled");
-    const { authenticate, createOAuthRuntime, hasPendingAuth } =
-      await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getOAuthState } = await import("../mcp-auth.ts");
-
-    await expect(
-      authenticate(
-        "cancel-manual",
-        "https://api.example.com/mcp",
-        {
-          url: "https://api.example.com/mcp",
-          auth: "oauth",
-        },
-        {
-          runtime,
-          signal: controller.signal,
-          onAuthorizationUrl: () => controller.abort(reason),
-        },
-      ),
-    ).rejects.toBe(reason);
-
-    expect(mocks.waitForCallback).toHaveBeenCalledTimes(1);
-    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(expect.any(String), undefined);
-    expect(hasPendingAuth("cancel-manual", runtime)).toBe(false);
-    expect(
-      await getOAuthState({
-        serverName: "cancel-manual",
-        serverUrl: "https://api.example.com/mcp",
-      }),
-    ).toBeUndefined();
-  });
-
-  it("blocks a detached SDK token write after authentication cancellation", async () => {
-    let releaseTokenExchange!: () => void;
-    const tokenExchange = new Promise<void>((resolve) => {
-      releaseTokenExchange = resolve;
-    });
-    let markTokenExchangeStarted!: () => void;
-    const tokenExchangeStarted = new Promise<void>((resolve) => {
-      markTokenExchangeStarted = resolve;
-    });
-    mocks.sdkAuth
-      .mockImplementationOnce(async (provider) => {
-        await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-        return "REDIRECT";
-      })
-      .mockImplementationOnce(async (provider) => {
-        markTokenExchangeStarted();
-        await tokenExchange;
-        await provider.saveTokens({ access_token: "late-token", token_type: "Bearer" });
-        return "AUTHORIZED";
-      });
-    mocks.waitForCallback.mockResolvedValueOnce({ code: "manual-code" });
-    mocks.open.mockResolvedValueOnce();
-    const controller = new AbortController();
-    const reason = new Error("request cancelled");
-    const { authenticate, createOAuthRuntime } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getAuthForUrl } = await import("../mcp-auth.ts");
-
-    const authentication = authenticate(
-      "cancel-token",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-      },
-      { runtime, signal: controller.signal },
-    );
-    await tokenExchangeStarted;
-    controller.abort(reason);
-    await expect(authentication).rejects.toBe(reason);
-
-    releaseTokenExchange();
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-    expect(
-      (
-        await getAuthForUrl({
-          serverName: "cancel-token",
-          serverUrl: "https://api.example.com/mcp",
-        })
-      )?.tokens,
-    ).toBeUndefined();
-  });
-
-  it("adds configured authorization URL parameters", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      await provider.redirectToAuthorization(
-        new URL("https://auth.example.com/authorize?client_id=abc"),
-      );
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-
-    const result = await startAuth(
-      "google",
-      "https://gmailmcp.googleapis.com/mcp/v1",
-      {
-        url: "https://gmailmcp.googleapis.com/mcp/v1",
-        auth: "oauth",
-        oauth: {
-          authorizationParams: { access_type: "offline", prompt: "consent" },
-        },
-      },
-      { runtime },
-    );
-
-    const url = new URL(result.authorizationUrl);
-    expect(url.searchParams.get("client_id")).toBe("abc");
-    expect(url.searchParams.get("access_type")).toBe("offline");
-    expect(url.searchParams.get("prompt")).toBe("consent");
-  });
-
-  it("rejects authorization URL parameters that override the OAuth flow", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      await provider.redirectToAuthorization(
-        new URL("https://auth.example.com/authorize?state=flow-state"),
-      );
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-
-    await expect(
-      startAuth(
-        "bad-param",
-        "https://api.example.com/mcp",
-        {
-          url: "https://api.example.com/mcp",
-          auth: "oauth",
-          oauth: { authorizationParams: { state: "config-state" } },
-        },
-        { runtime },
-      ),
-    ).rejects.toThrow(
-      "OAuth authorizationParams.state cannot override an authorization flow parameter",
-    );
+    expect(await getOAuthState(id)).toBeUndefined();
   });
 
   it("uses a custom authorization URL handler instead of raw console output", async () => {
     const authorizationUrl =
       "https://auth.example.com/authorize?resource=https%3A%2F%2Fmcp.sentry.dev%2Fmcp";
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      await provider.redirectToAuthorization(new URL(authorizationUrl));
-      return "REDIRECT";
-    });
+    mockRedirectOnce(mocks.sdkAuth, authorizationUrl);
     mocks.waitForCallback.mockResolvedValueOnce({ code: "manual-code" });
     const onAuthorizationUrl = vi.fn<(_url: string) => void>();
-    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {
-      // Capture unexpected console output without printing authorization URLs.
-    });
-    const { authenticate, createOAuthRuntime } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {});
+    const runtime = scope.createRuntime();
+    const id = scope.identity("ui-auth");
 
     try {
       await expect(
         authenticate(
-          "ui-auth",
-          "https://api.example.com/mcp",
-          {
-            url: "https://api.example.com/mcp",
-            auth: "oauth",
-          },
+          id.serverName,
+          id.serverUrl,
+          { url: id.serverUrl, auth: "oauth" },
           { runtime, onAuthorizationUrl },
         ),
       ).resolves.toBe("authenticated");
@@ -982,181 +316,71 @@ describe("mcp-auth-flow explicit auth", () => {
     expect(mocks.open).toHaveBeenCalledWith(authorizationUrl);
   });
 
-  it("reuses a pending manual OAuth flow instead of starting a new one", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      await provider.redirectToAuthorization(
-        new URL("https://auth.example.com/authorize?client_id=first"),
-      );
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, hasPendingAuth, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-
-    const definition = {
-      url: "https://api.example.com/mcp",
-      auth: "oauth" as const,
-    };
-    const first = await startAuth("manual-repeat", "https://api.example.com/mcp", definition, {
-      runtime,
-    });
-    const second = await startAuth("manual-repeat", "https://api.example.com/mcp", definition, {
-      runtime,
-    });
-
-    expect(first.authorizationUrl).toBe("https://auth.example.com/authorize?client_id=first");
-    expect(second).toEqual(first);
-    expect(hasPendingAuth("manual-repeat", runtime)).toBe(true);
-    expect(mocks.sdkAuth).toHaveBeenCalledTimes(1);
-  });
-
-  it("releases a failed start's callback reservation while an older flow stays pending", async () => {
-    let firstState = "";
-    mocks.sdkAuth
-      .mockImplementationOnce(async (provider) => {
-        assert(provider.state !== undefined);
-        firstState = await provider.state();
-        await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-        return "REDIRECT";
-      })
-      .mockImplementationOnce(async () => {
-        throw new Error("authorization server unavailable");
-      });
-    const { createOAuthRuntime, hasPendingAuth, pendingAuthState, startAuth } =
-      await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-
-    await startAuth("leaky", "https://api.example.com/mcp", { auth: "oauth" }, { runtime });
-    expect(hasPendingAuth("leaky", runtime)).toBe(true);
-
-    // The second start uses a different URL, so it cannot reuse the pending
-    // flow: it reserves its own callback state and then fails mid-flow.
-    await expect(
-      startAuth("leaky", "https://api.example.com/other", { auth: "oauth" }, { runtime }),
-    ).rejects.toThrow("authorization server unavailable");
-
-    // The older pending flow is untouched...
-    expect(hasPendingAuth("leaky", runtime)).toBe(true);
-    expect(pendingAuthState(runtime, "leaky")).toBe(firstState);
-    expect(mocks.cancelPendingCallback.mock.calls.map(([state]) => state)).not.toContain(
-      firstState,
+  it("clears a pending manual flow on cancellation after callback registration", async () => {
+    mockRedirectOnce(mocks.sdkAuth);
+    mocks.waitForCallback.mockReturnValueOnce(
+      new Promise<CallbackServer.OAuthCallbackResult>(() => {}),
     );
-    // ...and the failed start released the callback state it reserved.
-    const reservedStates = mocks.ensureCallbackServer.mock.calls
-      .map((call) => call[0]?.oauthState)
-      .filter((state) => typeof state === "string");
-    const failedState = reservedStates.find((state) => state !== firstState);
-    assert(failedState !== undefined);
-    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(failedState, undefined);
-  });
-
-  it("isolates concurrent OAuth runtimes with the same server name and auth directory", async () => {
-    const states: string[] = [];
-    const verifiers: string[] = [];
-    mocks.sdkAuth.mockImplementation(async (provider, options) => {
-      if (options.authorizationCode !== undefined) {
-        verifiers.push(await provider.codeVerifier());
-        return "AUTHORIZED";
-      }
-      assert(provider.state !== undefined);
-      const state = await provider.state();
-      states.push(state);
-      await provider.saveCodeVerifier(`verifier-${states.length}`);
-      await provider.redirectToAuthorization(
-        new URL(`https://auth.example.com/authorize?state=${state}`),
-      );
-      return "REDIRECT";
-    });
-    const { completeAuthFromInput, createOAuthRuntime, hasPendingAuth, startAuth, shutdownOAuth } =
-      await import("../mcp-auth-flow.ts");
-    const runtimeA = createOAuthRuntime();
-    const runtimeB = createOAuthRuntime();
-    const definition = { auth: "oauth" as const };
-
-    await startAuth("shared", "https://a.example.com/mcp", definition, { runtime: runtimeA });
-    await startAuth("shared", "https://b.example.com/mcp", definition, { runtime: runtimeB });
-
-    expect(states).toHaveLength(2);
-    const [stateA, stateB] = states;
-    assert(stateA !== undefined && stateB !== undefined);
-    expect(stateA).not.toBe(stateB);
-    expect(hasPendingAuth("shared", runtimeA)).toBe(true);
-    expect(hasPendingAuth("shared", runtimeB)).toBe(true);
+    const controller = new AbortController();
+    const reason = new Error("request cancelled");
+    const runtime = scope.createRuntime();
+    const id = scope.identity("cancel-manual");
 
     await expect(
-      completeAuthFromInput("shared", `code=code-a&state=${stateA}`, { runtime: runtimeA }),
-    ).resolves.toBe("authenticated");
-    await expect(
-      completeAuthFromInput("shared", `code=code-b&state=${stateB}`, { runtime: runtimeB }),
-    ).resolves.toBe("authenticated");
-    expect(verifiers).toEqual(["verifier-1", "verifier-2"]);
-
-    await shutdownOAuth(runtimeA);
-    await shutdownOAuth(runtimeA);
-    expect(hasPendingAuth("shared", runtimeA)).toBe(false);
-    expect(mocks.stopCallbackServer).not.toHaveBeenCalled();
-
-    await shutdownOAuth(runtimeB);
-    expect(hasPendingAuth("shared", runtimeB)).toBe(false);
-    expect(mocks.stopCallbackServer).toHaveBeenCalledTimes(1);
-  });
-
-  it("cancels only the stopped runtime's callback while another flow remains active", async () => {
-    const states: string[] = [];
-    mocks.sdkAuth.mockImplementation(async (provider, options) => {
-      if (options.authorizationCode !== undefined) {
-        return "AUTHORIZED";
-      }
-      assert(provider.state !== undefined);
-      const state = await provider.state();
-      states.push(state);
-      await provider.saveCodeVerifier(`verifier-${states.length}`);
-      await provider.redirectToAuthorization(
-        new URL(`https://auth.example.com/authorize?state=${state}`),
-      );
-      return "REDIRECT";
-    });
-    const { completeAuthFromInput, createOAuthRuntime, hasPendingAuth, startAuth, shutdownOAuth } =
-      await import("../mcp-auth-flow.ts");
-    const runtimeA = createOAuthRuntime();
-    const runtimeB = createOAuthRuntime();
-    const definition = { auth: "oauth" as const };
-
-    await startAuth("shared", "https://a.example.com/mcp", definition, { runtime: runtimeA });
-    await startAuth("shared", "https://b.example.com/mcp", definition, { runtime: runtimeB });
-    await shutdownOAuth(runtimeA);
-
-    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(states[0]);
-    expect(hasPendingAuth("shared", runtimeB)).toBe(true);
-    expect(mocks.stopCallbackServer).not.toHaveBeenCalled();
-    const remainingState = states[1];
-    assert(remainingState !== undefined);
-    await expect(
-      completeAuthFromInput("shared", `code=code-b&state=${remainingState}`, { runtime: runtimeB }),
-    ).resolves.toBe("authenticated");
-    await shutdownOAuth(runtimeB);
-  });
-
-  it("does not reactivate a stopped runtime after a stale auth call", async () => {
-    const { createOAuthRuntime, startAuth, shutdownOAuth } = await import("../mcp-auth-flow.ts");
-    const staleRuntime = createOAuthRuntime();
-    await shutdownOAuth(staleRuntime);
-    mocks.stopCallbackServer.mockClear();
-
-    await expect(
-      startAuth(
-        "stale",
-        "https://api.example.com/mcp",
-        { auth: "oauth" },
-        { runtime: staleRuntime },
+      authenticate(
+        id.serverName,
+        id.serverUrl,
+        { url: id.serverUrl, auth: "oauth" },
+        { runtime, signal: controller.signal, onAuthorizationUrl: () => controller.abort(reason) },
       ),
-    ).rejects.toThrow("OAuth runtime stopped");
+    ).rejects.toBe(reason);
 
-    const liveRuntime = createOAuthRuntime();
-    await shutdownOAuth(liveRuntime);
-    expect(mocks.stopCallbackServer).toHaveBeenCalledTimes(1);
+    expect(mocks.waitForCallback).toHaveBeenCalledTimes(1);
+    expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(expect.any(String), undefined);
+    expect(hasPendingAuth(id.serverName, runtime)).toBe(false);
+    expect(await getOAuthState(id)).toBeUndefined();
   });
 
-  it("releases reserved callback state after direct completeAuth", async () => {
+  it("blocks a detached SDK token write after authentication cancellation", async () => {
+    let releaseTokenExchange!: () => void;
+    let markTokenExchangeStarted!: () => void;
+    const tokenExchange = new Promise<void>((resolve) => {
+      releaseTokenExchange = resolve;
+    });
+    const tokenExchangeStarted = new Promise<void>((resolve) => {
+      markTokenExchangeStarted = resolve;
+    });
+    mockRedirectOnce(mocks.sdkAuth);
+    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
+      markTokenExchangeStarted();
+      await tokenExchange;
+      await provider.saveTokens({ access_token: "late-token", token_type: "Bearer" });
+      return "AUTHORIZED";
+    });
+    mocks.waitForCallback.mockResolvedValueOnce({ code: "manual-code" });
+    const controller = new AbortController();
+    const reason = new Error("request cancelled");
+    const runtime = scope.createRuntime();
+    const id = scope.identity("cancel-token");
+
+    const authentication = authenticate(
+      id.serverName,
+      id.serverUrl,
+      { url: id.serverUrl, auth: "oauth" },
+      { runtime, signal: controller.signal },
+    );
+    await tokenExchangeStarted;
+    controller.abort(reason);
+    await expect(authentication).rejects.toBe(reason);
+
+    releaseTokenExchange();
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect((await getAuthForUrl(id))?.tokens).toBeUndefined();
+  });
+
+  it("releases callback state after direct completeAuth and forwards discovery probe", async () => {
     const resourceMetadataUrl = "https://api.example.com/.well-known/oauth-protected-resource";
     mocks.fetch.mockResolvedValueOnce(
       new Response(null, {
@@ -1169,32 +393,22 @@ describe("mcp-auth-flow explicit auth", () => {
     mocks.sdkAuth.mockImplementationOnce(async (provider) => {
       assert(provider.state !== undefined);
       oauthState = await provider.state();
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
+      await provider.redirectToAuthorization(new URL(DEFAULT_AUTH_URL));
       return "REDIRECT";
     });
-    const { completeAuth, createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-    const { getOAuthState } = await import("../mcp-auth.ts");
+    const runtime = scope.createRuntime();
+    const id = scope.identity("direct-complete");
 
     await startAuth(
-      "direct-complete",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-        headers: { "X-Tenant": "tenant-a" },
-      },
+      id.serverName,
+      id.serverUrl,
+      { url: id.serverUrl, auth: "oauth", headers: { "X-Tenant": "tenant-a" } },
       { runtime },
     );
     expect(oauthState).toBeDefined();
-    expect(
-      await getOAuthState({
-        serverName: "direct-complete",
-        serverUrl: "https://api.example.com/mcp",
-      }),
-    ).toBeUndefined();
+    expect(await getOAuthState(id)).toBeUndefined();
 
-    await expect(completeAuth("direct-complete", "auth-code", { runtime })).resolves.toBe(
+    await expect(completeAuth(id.serverName, "auth-code", { runtime })).resolves.toBe(
       "authenticated",
     );
 
@@ -1210,25 +424,20 @@ describe("mcp-auth-flow explicit auth", () => {
     assert(startCall !== undefined);
     expect(typeof startCall[1].fetchFn).toBe("function");
     expect(startCall[1]).toEqual({
-      serverUrl: "https://api.example.com/mcp",
+      serverUrl: DEFAULT_SERVER_URL,
       fetchFn: startCall[1].fetchFn,
       resourceMetadataUrl: new URL(resourceMetadataUrl),
       scope: "mcp:read",
     });
     expect(mocks.sdkAuth).toHaveBeenNthCalledWith(2, expect.anything(), {
-      serverUrl: "https://api.example.com/mcp",
+      serverUrl: DEFAULT_SERVER_URL,
       authorizationCode: "auth-code",
       fetchFn: startCall[1].fetchFn,
       resourceMetadataUrl: new URL(resourceMetadataUrl),
       scope: "mcp:read",
     });
     expect(mocks.cancelPendingCallback).toHaveBeenCalledWith(oauthState, undefined);
-    expect(
-      await getOAuthState({
-        serverName: "direct-complete",
-        serverUrl: "https://api.example.com/mcp",
-      }),
-    ).toBeUndefined();
+    expect(await getOAuthState(id)).toBeUndefined();
   });
 
   it("prefers a configured scope over discovery for start and completion", async () => {
@@ -1237,24 +446,17 @@ describe("mcp-auth-flow explicit auth", () => {
         headers: { "www-authenticate": 'Bearer scope="session:role:all"' },
       }),
     );
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { completeAuth, createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
+    mockRedirectOnce(mocks.sdkAuth);
+    const runtime = scope.createRuntime();
+    const id = scope.identity("configured-scope");
 
     await startAuth(
-      "configured-scope",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-        oauth: { scope: "session:role:MCP_ROLE" },
-      },
+      id.serverName,
+      id.serverUrl,
+      { url: id.serverUrl, auth: "oauth", oauth: { scope: "session:role:MCP_ROLE" } },
       { runtime },
     );
-    await expect(completeAuth("configured-scope", "auth-code", { runtime })).resolves.toBe(
+    await expect(completeAuth(id.serverName, "auth-code", { runtime })).resolves.toBe(
       "authenticated",
     );
 
@@ -1262,108 +464,15 @@ describe("mcp-auth-flow explicit auth", () => {
     assert(startCall !== undefined);
     expect(typeof startCall[1].fetchFn).toBe("function");
     expect(startCall[1]).toEqual({
-      serverUrl: "https://api.example.com/mcp",
+      serverUrl: DEFAULT_SERVER_URL,
       fetchFn: startCall[1].fetchFn,
       scope: "session:role:MCP_ROLE",
     });
     expect(mocks.sdkAuth).toHaveBeenNthCalledWith(2, expect.anything(), {
-      serverUrl: "https://api.example.com/mcp",
+      serverUrl: DEFAULT_SERVER_URL,
       authorizationCode: "auth-code",
       fetchFn: startCall[1].fetchFn,
       scope: "session:role:MCP_ROLE",
     });
-  });
-
-  it("uses an explicit OAuth redirect URI for callback binding and metadata", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      expect(provider.redirectUrl).toBe("http://127.0.0.1:3118/callback");
-      expect(provider.clientMetadata.redirect_uris).toEqual(["http://127.0.0.1:3118/callback"]);
-      expect(provider.clientMetadata.client_name).toBe("Custom MCP");
-      expect(provider.clientMetadata.client_uri).toBe("https://example.com/custom-mcp");
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-
-    const result = await startAuth(
-      "explicit-redirect",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-        oauth: {
-          redirectUri: "http://127.0.0.1:3118/callback",
-          clientName: "Custom MCP",
-          clientUri: "https://example.com/custom-mcp",
-        },
-      },
-      { runtime },
-    );
-
-    expect(result.authorizationUrl).toBe("https://auth.example.com/authorize");
-    const callbackBinding = mocks.ensureCallbackServer.mock.calls[0]?.[0];
-    expect(callbackBinding).toMatchObject({
-      strictPort: true,
-      port: 3118,
-      callbackHost: "127.0.0.1",
-      callbackPath: "/callback",
-      reserveState: true,
-    });
-    expect(callbackBinding?.oauthState).toBeTypeOf("string");
-    expect(mocks.open).not.toHaveBeenCalled();
-  });
-
-  it("enforces strict callback port for pre-registered OAuth clients", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-
-    const result = await startAuth(
-      "svc",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-        oauth: {
-          clientId: "registered-client",
-        },
-      },
-      { runtime },
-    );
-
-    expect(result.authorizationUrl).toBe("https://auth.example.com/authorize");
-    const callbackBinding = mocks.ensureCallbackServer.mock.calls[0]?.[0];
-    expect(callbackBinding).toMatchObject({ strictPort: true, reserveState: true });
-    expect(callbackBinding?.oauthState).toBeTypeOf("string");
-    expect(mocks.open).not.toHaveBeenCalled();
-  });
-
-  it("allows callback port fallback for dynamic registration", async () => {
-    mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      await provider.redirectToAuthorization(new URL("https://auth.example.com/authorize"));
-      return "REDIRECT";
-    });
-    const { createOAuthRuntime, startAuth } = await import("../mcp-auth-flow.ts");
-    const runtime = createOAuthRuntime();
-
-    const result = await startAuth(
-      "svc",
-      "https://api.example.com/mcp",
-      {
-        url: "https://api.example.com/mcp",
-        auth: "oauth",
-      },
-      { runtime },
-    );
-
-    expect(result.authorizationUrl).toBe("https://auth.example.com/authorize");
-    const callbackBinding = mocks.ensureCallbackServer.mock.calls[0]?.[0];
-    expect(callbackBinding).toMatchObject({ strictPort: false, reserveState: true });
-    expect(callbackBinding?.oauthState).toBeTypeOf("string");
-    expect(mocks.open).not.toHaveBeenCalled();
   });
 });

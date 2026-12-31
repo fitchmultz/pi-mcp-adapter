@@ -1,10 +1,10 @@
 import http from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { asObjectRecord } from "../../mcp-output-values.ts";
 import { z } from "zod";
 import {
@@ -32,22 +32,36 @@ const rpcRequestSchema = z.object({
 export interface HttpFixtureOptions {
   readonly serverLabel: string;
   readonly tools?: ReadonlyArray<{ name: string; inputSchema: Record<string, unknown> }>;
-  readonly delayToolMs?: number;
-  readonly onInitialize?: () => Promise<void>;
+  readonly onInitialize?: (response: http.ServerResponse) => Promise<void>;
   readonly resources?: ReadonlyArray<{ readonly uri: string; readonly name: string }>;
   readonly prompts?: ReadonlyArray<{ readonly name: string; readonly description?: string }>;
   readonly onHeader?: (accountHeader: string | undefined, method: string) => void;
-  readonly onToolCall?: (req: http.IncomingMessage) => Promise<void> | void;
+  readonly onToolCall?: (response: http.ServerResponse) => Promise<void> | void;
 }
-
-const activeServers: http.Server[] = [];
-const activeAdapters: DurableMcpAdapter[] = [];
-const tempDirs: string[] = [];
 
 export async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  tempDirs.push(dir);
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
   return dir;
+}
+
+export async function isolateHome(): Promise<{ home: string; agentDir: string }> {
+  const home = await makeTempDir("durable-home-");
+  const agentDir = join(home, ".pi", "agent");
+  await mkdir(agentDir, { recursive: true });
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+  return { home, agentDir };
+}
+
+export async function writeWorkerConfig(
+  agentDir: string,
+  mcpServers: object,
+  imports?: string[],
+): Promise<void> {
+  const dir = join(agentDir, "fitch-mcp-adapter");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "mcp.json"), JSON.stringify({ mcpServers, imports }));
 }
 
 async function handleHttpMcpRequest(
@@ -74,21 +88,21 @@ async function handleHttpMcpRequest(
   const outcome =
     message.method === "server/discover"
       ? { error: { code: -32601, message: "Method not found" } }
-      : { result: await buildHttpMcpResult(req, message, account ?? "none", options) };
+      : { result: await buildHttpMcpResult(res, message, account ?? "none", options) };
   res
     .writeHead(200, { "content-type": "application/json" })
     .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...outcome }));
 }
 
 async function buildHttpMcpResult(
-  req: http.IncomingMessage,
+  response: http.ServerResponse,
   message: z.infer<typeof rpcRequestSchema>,
   account: string,
   options: HttpFixtureOptions,
 ): Promise<unknown> {
   const label = options.serverLabel;
   if (message.method === "initialize") {
-    await options.onInitialize?.();
+    await options.onInitialize?.(response);
     return {
       protocolVersion: "2025-06-18",
       capabilities: { tools: {}, resources: {}, prompts: {} },
@@ -104,7 +118,7 @@ async function buildHttpMcpResult(
           description: `Return identity for ${options.serverLabel}`,
           inputSchema: {
             type: "object",
-            properties: { pad: { type: "number" }, delayMs: { type: "number" } },
+            properties: { pad: { type: "number" } },
           },
           outputSchema: {
             type: "object",
@@ -121,18 +135,8 @@ async function buildHttpMcpResult(
     };
   }
   if (message.method === "tools/call") {
-    await options.onToolCall?.(req);
-    const { pad, delayMs = options.delayToolMs } =
-      asObjectRecord(message.params?.["arguments"]) ?? {};
-    if (typeof delayMs === "number") {
-      await new Promise<void>((done) => {
-        const timer = setTimeout(done, delayMs);
-        req.once("close", () => {
-          clearTimeout(timer);
-          done();
-        });
-      });
-    }
+    await options.onToolCall?.(response);
+    const pad = asObjectRecord(message.params?.["arguments"])?.["pad"];
     const extra = typeof pad === "number" ? `:${"x".repeat(pad)}` : "";
     return {
       structuredContent: { label, account },
@@ -164,7 +168,10 @@ export async function startHttpMcpServer(
     });
   });
 
-  activeServers.push(server);
+  onTestFinished(async () => {
+    server.closeAllConnections();
+    await server[Symbol.asyncDispose]();
+  });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const addr = server.address();
@@ -176,7 +183,7 @@ export async function startHttpMcpServer(
 
 export function trackAdapter(options: DurableMcpAdapterOptions): DurableMcpAdapter {
   const adapter = createDurableMcpAdapter({ metadataCache: false, ...options });
-  activeAdapters.push(adapter);
+  onTestFinished(() => adapter.close());
   return adapter;
 }
 
@@ -207,14 +214,8 @@ export function textOf(result: {
     .join("\n");
 }
 
-export async function cleanupDurableHarness(): Promise<void> {
-  await Promise.allSettled(activeAdapters.splice(0).map((adapter) => adapter.close()));
-  for (const server of activeServers.splice(0)) {
-    server.closeAllConnections();
-    await server[Symbol.asyncDispose]();
-  }
+export function resetDurableTestGlobals(): void {
   vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 }

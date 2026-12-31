@@ -1,36 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
-import { noop } from "./helpers.ts";
 import { createMcpPanel } from "../../mcp-panel.ts";
-import { computeServerHash, type MetadataCache } from "../../metadata-cache.ts";
 import type { McpConfig, McpPanelCallbacks } from "../../types.ts";
+import {
+  createPanelCallbacks,
+  createServerCacheEntry,
+  flushMicrotasks,
+  noop,
+  stripSgr,
+} from "./helpers.ts";
 
-function stripAnsi(input: string): string {
-  return input.replace(/\x1b\[[0-9;]*m/g, "");
-}
+const GITHUB_URL = "https://api.githubcopilot.com/mcp";
 
-function createCache(config: McpConfig): MetadataCache {
-  const github = config.mcpServers["github"];
-  if (github === undefined) {
-    throw new Error("Expected github server in panel test config");
-  }
-  return {
-    version: 2,
-    servers: {
-      github: {
-        configHash: computeServerHash(github),
-        cachedAt: Date.now(),
-        tools: [{ name: "search", description: "Search", inputSchema: { type: "object" } }],
-        resources: [],
-      },
-    },
-  };
-}
-
-function createCallbacks(
+function createAuthCallbacks(
   status: "connected" | "idle" | "failed" | "needs-auth" | "disabled" = "needs-auth",
-) {
+  overrides: Partial<McpPanelCallbacks> = {},
+): McpPanelCallbacks {
   let currentStatus = status;
-  const callbacks: McpPanelCallbacks = {
+  return createPanelCallbacks({
     reconnect: vi.fn<McpPanelCallbacks["reconnect"]>(async () => {
       currentStatus = "connected";
       return true;
@@ -41,208 +27,160 @@ function createCallbacks(
       return { ok: true };
     }),
     getConnectionStatus: () => currentStatus,
-    refreshCacheAfterReconnect: () => null,
-  };
-  return callbacks;
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
-    resolve = res;
+    ...overrides,
   });
-  return { promise, resolve };
 }
 
 describe("mcp-panel auth actions", () => {
-  it("authenticates a needs-auth server when pressing enter", async () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
-      },
-    };
-    const callbacks = createCallbacks("needs-auth");
-    const tui = { requestRender: vi.fn<() => void>() };
+  it.each([
+    {
+      label: "reconnects after successful OAuth",
+      reconnectOk: true,
+      finalStatus: "connected" as const,
+      expectedNotice: "OAuth finished for github. Reconnected.",
+    },
+    {
+      label: "shows retry notice when post-OAuth reconnect does not complete",
+      reconnectOk: false,
+      finalStatus: "needs-auth" as const,
+      expectedNotice:
+        "OAuth finished for github, but reconnect did not complete. Press ctrl+r to retry.",
+    },
+  ])(
+    "handles post-OAuth reconnect ($label)",
+    async ({ reconnectOk, finalStatus, expectedNotice }) => {
+      const callbacks = createAuthCallbacks(
+        "needs-auth",
+        reconnectOk
+          ? {}
+          : {
+              reconnect: vi.fn<McpPanelCallbacks["reconnect"]>(async () => false),
+              getConnectionStatus: () => finalStatus,
+            },
+      );
+      const panel = createMcpPanel({
+        config: { mcpServers: { github: { url: GITHUB_URL, auth: "oauth" } } },
+        cache: null,
+        provenance: new Map(),
+        callbacks,
+        tui: { requestRender: noop },
+        done: noop,
+      });
+      try {
+        panel.handleInput("\r");
+        await flushMicrotasks();
+
+        expect(callbacks.authenticate).toHaveBeenCalledWith("github");
+        expect(callbacks.reconnect).toHaveBeenCalledWith("github", true);
+        const output = stripSgr(panel.render(100).join("\n"));
+        expect(output).toContain(expectedNotice);
+        expect(output).toContain(reconnectOk ? "connected" : "needs auth");
+      } finally {
+        panel.dispose();
+      }
+    },
+  );
+
+  it("preserves the post-auth Reconnecting notice across keypresses while reconnect is in flight", async () => {
+    const reconnectDeferred = Promise.withResolvers<boolean>();
     const panel = createMcpPanel({
-      config,
-      cache: createCache(config),
-      provenance: new Map(),
-      callbacks,
-      tui,
-      done: noop,
-    });
-
-    panel.handleInput("\r");
-    await Promise.resolve();
-
-    expect(callbacks.authenticate).toHaveBeenCalledWith("github");
-    const output = stripAnsi(panel.render(100).join("\n"));
-    expect(output).toContain("OAuth finished for github");
-    panel.dispose();
-  });
-
-  it("authenticates OAuth-capable idle servers with ctrl+a", async () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
+      config: {
+        mcpServers: {
+          github: { url: GITHUB_URL, auth: "oauth" },
+          other: { url: "https://other.example.test/mcp" },
+        },
       },
-    };
-    const callbacks = createCallbacks("idle");
-    const panel = createMcpPanel({
-      config,
-      cache: createCache(config),
-      provenance: new Map(),
-      callbacks,
-      tui: { requestRender: noop },
-      done: noop,
-    });
-
-    panel.handleInput("\x01");
-    await Promise.resolve();
-
-    expect(callbacks.authenticate).toHaveBeenCalledWith("github");
-    panel.dispose();
-  });
-
-  it("ignores the auth shortcut for a disabled server", async () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth", disabled: true },
-      },
-    };
-    const callbacks = createCallbacks("disabled");
-    const panel = createMcpPanel({
-      config,
-      cache: createCache(config),
-      provenance: new Map(),
-      callbacks,
-      tui: { requestRender: noop },
-      done: noop,
-    });
-
-    panel.handleInput("\x01");
-    await Promise.resolve();
-
-    expect(callbacks.authenticate).not.toHaveBeenCalled();
-    panel.dispose();
-  });
-
-  it("automatically reconnects after successful OAuth", async () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
-      },
-    };
-    const callbacks = createCallbacks("needs-auth");
-    const panel = createMcpPanel({
-      config,
       cache: null,
       provenance: new Map(),
-      callbacks,
-      tui: { requestRender: noop },
+      callbacks: createAuthCallbacks("idle", {
+        reconnect: () => reconnectDeferred.promise,
+      }),
+      tui: { requestRender: noop, terminal: { rows: 24, columns: 80 } },
       done: noop,
     });
-
-    panel.handleInput("\r");
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(callbacks.authenticate).toHaveBeenCalledWith("github");
-    expect(callbacks.reconnect).toHaveBeenCalledWith("github", true);
-    const output = stripAnsi(panel.render(100).join("\n"));
-    expect(output).toContain("OAuth finished for github. Reconnected.");
-    expect(output).toContain("connected");
-    panel.dispose();
+    try {
+      panel.handleInput("\x01");
+      await flushMicrotasks();
+      expect(stripSgr(panel.render(80).join("\n"))).toContain(
+        "OAuth finished for github. Reconnecting...",
+      );
+      panel.handleInput("\x1b[B");
+      expect(stripSgr(panel.render(80).join("\n"))).toContain(
+        "OAuth finished for github. Reconnecting...",
+      );
+      reconnectDeferred.resolve(true);
+      await flushMicrotasks();
+      panel.handleInput("\x1b[A");
+      expect(stripSgr(panel.render(80).join("\n"))).not.toContain("Reconnecting...");
+    } finally {
+      panel.dispose();
+    }
   });
 
-  it("shows a retry notice when OAuth succeeds but reconnect does not", async () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
-      },
-    };
-    const callbacks = createCallbacks("needs-auth");
-    callbacks.reconnect = vi.fn<McpPanelCallbacks["reconnect"]>(async () => false);
-    callbacks.getConnectionStatus = () => "needs-auth";
-    const panel = createMcpPanel({
-      config,
-      cache: null,
-      provenance: new Map(),
-      callbacks,
-      tui: { requestRender: noop },
-      done: noop,
-    });
+  it.each([
+    {
+      label: "ctrl+a authenticates an idle OAuth-capable server",
+      status: "idle" as const,
+      disabled: false,
+      key: "\x01",
+      expectAuth: true,
+      expectReconnect: false,
+    },
+    {
+      label: "ctrl+a ignores a disabled server",
+      status: "disabled" as const,
+      disabled: true,
+      key: "\x01",
+      expectAuth: false,
+      expectReconnect: false,
+    },
+    {
+      label: "ctrl+r reconnects without starting OAuth",
+      status: "idle" as const,
+      disabled: false,
+      key: "\x12",
+      expectAuth: false,
+      expectReconnect: true,
+    },
+  ])(
+    "handles auth and reconnect shortcuts ($label)",
+    async ({ status, disabled, key, expectAuth, expectReconnect }) => {
+      const github = { url: GITHUB_URL, auth: "oauth" as const, ...(disabled ? { disabled } : {}) };
+      const auth = Promise.withResolvers<Awaited<ReturnType<McpPanelCallbacks["authenticate"]>>>();
+      const callbacks = createAuthCallbacks(status, {
+        authenticate: vi.fn<McpPanelCallbacks["authenticate"]>(() => auth.promise),
+      });
+      const panel = createMcpPanel({
+        config: { mcpServers: { github } },
+        cache: { version: 2, servers: { github: createServerCacheEntry(github, ["search"]) } },
+        provenance: new Map(),
+        callbacks,
+        tui: { requestRender: noop },
+        done: noop,
+      });
+      try {
+        panel.handleInput(key);
+        await flushMicrotasks();
 
-    panel.handleInput("\r");
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(callbacks.authenticate).toHaveBeenCalledWith("github");
-    expect(callbacks.reconnect).toHaveBeenCalledWith("github", true);
-    const output = stripAnsi(panel.render(100).join("\n"));
-    expect(output).toContain(
-      "OAuth finished for github, but reconnect did not complete. Press ctrl+r to retry.",
-    );
-    panel.dispose();
-  });
-
-  it("uses the reconnect callback for ctrl+r", async () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
-      },
-    };
-    const callbacks = createCallbacks("idle");
-    const panel = createMcpPanel({
-      config,
-      cache: createCache(config),
-      provenance: new Map(),
-      callbacks,
-      tui: { requestRender: noop },
-      done: noop,
-    });
-
-    panel.handleInput("\x12");
-    await Promise.resolve();
-
-    expect(callbacks.reconnect).toHaveBeenCalledWith("github", undefined);
-    expect(callbacks.authenticate).not.toHaveBeenCalled();
-    panel.dispose();
-  });
-
-  it("shows concrete auth failure messages in the panel", async () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
-      },
-    };
-    const callbacks = createCallbacks("needs-auth");
-    callbacks.authenticate = vi.fn<McpPanelCallbacks["authenticate"]>(async () => ({
-      ok: false,
-      message: "browser launch failed",
-    }));
-    const panel = createMcpPanel({
-      config,
-      cache: createCache(config),
-      provenance: new Map(),
-      callbacks,
-      tui: { requestRender: noop },
-      done: noop,
-    });
-
-    panel.handleInput("\r");
-    await Promise.resolve();
-
-    const output = stripAnsi(panel.render(100).join("\n"));
-    expect(output).toContain("OAuth failed for github: browser launch failed");
-    expect(callbacks.reconnect).not.toHaveBeenCalled();
-    panel.dispose();
-  });
+        expect(vi.mocked(callbacks.authenticate).mock.calls).toEqual(
+          expectAuth ? [["github"]] : [],
+        );
+        const output = stripSgr(panel.render(100).join("\n"));
+        expect(output.includes("Authenticating github...")).toBe(expectAuth);
+        expect(vi.mocked(callbacks.reconnect).mock.calls).toEqual(
+          expectReconnect ? [["github", undefined]] : [],
+        );
+      } finally {
+        panel.dispose();
+        auth.resolve({ ok: false });
+      }
+    },
+  );
 
   it.each(["declined", "rejected"])(
-    "refreshes the connection failure detail when auth is %s",
+    "shows auth failure details and refreshes connection failure when auth is %s",
     async (outcome) => {
-      const callbacks = createCallbacks("needs-auth");
+      const callbacks = createAuthCallbacks("needs-auth");
       const auth = Promise.withResolvers<Awaited<ReturnType<McpPanelCallbacks["authenticate"]>>>();
       callbacks.authenticate = () => auth.promise;
       const panel = createMcpPanel({
@@ -258,14 +196,18 @@ describe("mcp-panel auth actions", () => {
         callbacks.getConnectionStatus = () => "failed";
         callbacks.getFailureMessage = () => "Connection refused after revocation";
         if (outcome === "declined") {
-          auth.resolve({ ok: false, message: "OAuth was declined" });
+          auth.resolve({ ok: false, message: "browser launch failed" });
         } else {
           auth.reject(new Error("OAuth transport failed"));
         }
         await auth.promise.catch(noop);
-        expect(stripAnsi(panel.render(100).join("\n"))).toContain(
-          "Connection refused after revocation",
+        const output = stripSgr(panel.render(100).join("\n"));
+        expect(output).toContain(
+          outcome === "declined"
+            ? "OAuth failed for github: browser launch failed"
+            : "OAuth failed for github: OAuth transport failed",
         );
+        expect(output).toContain("Connection refused after revocation");
         expect(callbacks.reconnect).not.toHaveBeenCalled();
       } finally {
         panel.dispose();
@@ -276,7 +218,7 @@ describe("mcp-panel auth actions", () => {
   it.each(["success", "rejection"])(
     "ignores late auth %s after closing the panel",
     async (outcome) => {
-      const callbacks = createCallbacks("needs-auth");
+      const callbacks = createAuthCallbacks("needs-auth");
       const auth = Promise.withResolvers<Awaited<ReturnType<McpPanelCallbacks["authenticate"]>>>();
       callbacks.authenticate = () => auth.promise;
       const requestRender = vi.fn<() => void>();
@@ -291,7 +233,7 @@ describe("mcp-panel auth actions", () => {
       });
       try {
         panel.handleInput("\r");
-        expect(stripAnsi(panel.render(100).join("\n"))).toContain("Authenticating github");
+        expect(stripSgr(panel.render(100).join("\n"))).toContain("Authenticating github");
         panel.handleInput("\x1b");
         expect(done).toHaveBeenCalledOnce();
         const closedRows = panel.render(100);
@@ -313,7 +255,7 @@ describe("mcp-panel auth actions", () => {
   );
 
   it.each(["success", "rejection"])("ignores late reconnect %s after disposal", async (outcome) => {
-    const callbacks = createCallbacks("idle");
+    const callbacks = createAuthCallbacks("idle");
     const reconnect = Promise.withResolvers<boolean>();
     callbacks.reconnect = () => reconnect.promise;
     const refresh = vi.fn<McpPanelCallbacks["refreshCacheAfterReconnect"]>(() => null);
@@ -329,7 +271,7 @@ describe("mcp-panel auth actions", () => {
     });
     panel.handleInput("\x12");
     const pendingRows = panel.render(100);
-    expect(stripAnsi(pendingRows.join("\n"))).toContain("connecting");
+    expect(stripSgr(pendingRows.join("\n"))).toContain("connecting");
     panel.dispose();
     requestRender.mockClear();
     callbacks.getConnectionStatus = () => "connected";
@@ -347,17 +289,15 @@ describe("mcp-panel auth actions", () => {
   it("sanitizes OSC sequences in auth notice server names and messages", async () => {
     const serverName = "git\x9d8;;https://example.invalid/server\x1b\\hub\x9d8;;\x1b\\";
     const config: McpConfig = {
-      mcpServers: {
-        [serverName]: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
-      },
+      mcpServers: { [serverName]: { url: GITHUB_URL, auth: "oauth" } },
     };
-    const callbacks = createCallbacks("needs-auth");
-    callbacks.canAuthenticate = () => true;
-    callbacks.authenticate = vi.fn<McpPanelCallbacks["authenticate"]>(async () => ({
-      ok: false,
-      message: "browser \x9d8;;https://example.invalid/error\x1b\\launch\x9d8;;\x1b\\ failed",
-    }));
-    callbacks.getConnectionStatus = () => "needs-auth";
+    const callbacks = createAuthCallbacks("needs-auth", {
+      canAuthenticate: () => true,
+      authenticate: vi.fn<McpPanelCallbacks["authenticate"]>(async () => ({
+        ok: false,
+        message: "browser \x9d8;;https://example.invalid/error\x1b\\launch\x9d8;;\x1b\\ failed",
+      })),
+    });
     const panel = createMcpPanel({
       config,
       cache: null,
@@ -366,161 +306,87 @@ describe("mcp-panel auth actions", () => {
       tui: { requestRender: noop },
       done: noop,
     });
+    try {
+      panel.handleInput("\r");
+      await Promise.resolve();
 
-    panel.handleInput("\r");
-    await Promise.resolve();
-
-    const output = stripAnsi(panel.render(100).join("\n"));
-    expect(output).toContain("OAuth failed for github: browser launch failed");
-    expect(output).not.toContain("\x1b]");
-    expect(output).not.toContain("\x9d");
-    expect(output).not.toContain("https://example.invalid/server");
-    expect(output).not.toContain("https://example.invalid/error");
-    panel.dispose();
+      const output = stripSgr(panel.render(100).join("\n"));
+      expect(output).toContain("OAuth failed for github: browser launch failed");
+      expect(output).not.toContain("\x1b]");
+      expect(output).not.toContain("\x9d");
+      expect(output).not.toContain("https://example.invalid/server");
+      expect(output).not.toContain("https://example.invalid/error");
+    } finally {
+      panel.dispose();
+    }
   });
 
   it("does not start duplicate auth while auth is already in flight", async () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
-      },
-    };
-    const callbacks = createCallbacks("needs-auth");
-    const auth = deferred<{ ok: boolean }>();
-    callbacks.authenticate = vi.fn<McpPanelCallbacks["authenticate"]>(() => auth.promise);
+    const github = { url: GITHUB_URL, auth: "oauth" as const };
+    const auth = Promise.withResolvers<{ ok: boolean }>();
+    const callbacks = createAuthCallbacks("needs-auth", {
+      authenticate: vi.fn<McpPanelCallbacks["authenticate"]>(() => auth.promise),
+    });
     const panel = createMcpPanel({
-      config,
-      cache: createCache(config),
+      config: { mcpServers: { github } },
+      cache: { version: 2, servers: { github: createServerCacheEntry(github, ["search"]) } },
       provenance: new Map(),
       callbacks,
       tui: { requestRender: noop },
       done: noop,
     });
+    try {
+      panel.handleInput("\r");
+      panel.handleInput("\r");
+      panel.handleInput("\x01");
 
-    panel.handleInput("\r");
-    panel.handleInput("\r");
-    panel.handleInput("\x01");
-
-    expect(callbacks.authenticate).toHaveBeenCalledTimes(1);
-    auth.resolve({ ok: true });
-    await Promise.resolve();
-    panel.dispose();
+      expect(callbacks.authenticate).toHaveBeenCalledTimes(1);
+      auth.resolve({ ok: true });
+      await Promise.resolve();
+    } finally {
+      panel.dispose();
+    }
   });
 
-  it("filters the auth picker to OAuth-capable servers", () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
-        local: { command: "node", args: ["server.js"] },
-      },
-    };
-    const callbacks = createCallbacks("needs-auth");
+  it("filters to OAuth-capable servers, ignores Space and ?, and searches directly in auth-only mode", () => {
+    const callbacks = createAuthCallbacks("needs-auth", {
+      canAuthenticate: (name) => name !== "local",
+    });
     const panel = createMcpPanel({
-      config,
+      config: {
+        mcpServers: {
+          github: { url: GITHUB_URL, auth: "oauth" },
+          gitlab: { url: "https://gitlab.example.com/mcp", auth: "oauth" },
+          local: { command: "node", args: ["server.js"] },
+        },
+      },
       cache: null,
       provenance: new Map(),
       callbacks,
       tui: { requestRender: noop },
       done: noop,
-      options: {
-        authOnly: true,
-        noticeLines: ["Select an OAuth MCP server"],
-      },
+      options: { authOnly: true, noticeLines: ["Select an OAuth MCP server"] },
     });
+    try {
+      const initial = stripSgr(panel.render(100).join("\n"));
+      expect(initial).toContain("MCP OAuth");
+      expect(initial).toContain("github");
+      expect(initial).not.toContain("local");
 
-    const output = stripAnsi(panel.render(100).join("\n"));
-    expect(output).toContain("MCP OAuth");
-    expect(output).toContain("github");
-    expect(output).not.toContain("local");
-    panel.dispose();
-  });
+      panel.handleInput(" ");
+      expect(callbacks.authenticate).not.toHaveBeenCalled();
 
-  it("treats Space as a no-op in auth-only mode", () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
-      },
-    };
-    const callbacks = createCallbacks("needs-auth");
-    const panel = createMcpPanel({
-      config,
-      cache: null,
-      provenance: new Map(),
-      callbacks,
-      tui: { requestRender: noop },
-      done: noop,
-      options: {
-        authOnly: true,
-      },
-    });
-
-    panel.handleInput(" ");
-
-    expect(callbacks.authenticate).not.toHaveBeenCalled();
-    panel.dispose();
-  });
-
-  it("searches server rows directly in auth-only mode", () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
-        gitlab: { url: "https://gitlab.example.com/mcp", auth: "oauth" },
-      },
-    };
-    const callbacks = createCallbacks("needs-auth");
-    callbacks.canAuthenticate = () => true;
-    const panel = createMcpPanel({
-      config,
-      cache: null,
-      provenance: new Map(),
-      callbacks,
-      tui: { requestRender: noop },
-      done: noop,
-      options: {
-        authOnly: true,
-      },
-    });
-
-    panel.handleInput("l");
-    panel.handleInput("a");
-    panel.handleInput("b");
-
-    const output = stripAnsi(panel.render(100).join("\n"));
-    expect(output).toContain("gitlab");
-    expect(output).not.toContain("github");
-    panel.dispose();
-  });
-
-  it("ignores description-search shortcut in auth-only mode", () => {
-    const config: McpConfig = {
-      mcpServers: {
-        github: { url: "https://api.githubcopilot.com/mcp", auth: "oauth" },
-        gitlab: { url: "https://gitlab.example.com/mcp", auth: "oauth" },
-      },
-    };
-    const callbacks = createCallbacks("needs-auth");
-    callbacks.canAuthenticate = () => true;
-    const panel = createMcpPanel({
-      config,
-      cache: null,
-      provenance: new Map(),
-      callbacks,
-      tui: { requestRender: noop },
-      done: noop,
-      options: {
-        authOnly: true,
-      },
-    });
-
-    panel.handleInput("?");
-    panel.handleInput("l");
-    panel.handleInput("a");
-    panel.handleInput("b");
-
-    const output = stripAnsi(panel.render(100).join("\n"));
-    expect(output).not.toContain("desc:");
-    expect(output).toContain("gitlab");
-    expect(output).not.toContain("github");
-    panel.dispose();
+      // `?` is ignored in auth-only mode; typed letters filter servers directly.
+      panel.handleInput("?");
+      for (const ch of "lab") {
+        panel.handleInput(ch);
+      }
+      const filtered = stripSgr(panel.render(100).join("\n"));
+      expect(filtered).not.toContain("desc:");
+      expect(filtered).toContain("gitlab");
+      expect(filtered).not.toContain("github");
+    } finally {
+      panel.dispose();
+    }
   });
 });

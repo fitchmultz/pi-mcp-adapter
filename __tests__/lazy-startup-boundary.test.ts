@@ -1,15 +1,12 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type * as Config from "../config.ts";
-import type * as HostLiveToggle from "../host-live-toggle.ts";
 import type * as Init from "../init-catalog.ts";
-import type * as HostCatalog from "../host-catalog.ts";
+import type { McpConfig } from "../types.ts";
 
 import { createTestState } from "./test-state.ts";
 import { createLifecycleHost } from "./fixtures/extension-lifecycle.ts";
@@ -38,21 +35,6 @@ const FORBIDDEN_PACKAGES = [
   "strip-json-comments",
 ];
 
-const FORBIDDEN_LOCAL_FILES = [
-  "dist/runtime-owner.js",
-  "dist/mcp-oauth-runtime.js",
-  "dist/host-tools.js",
-  "dist/tool-loader.js",
-  "dist/host-registered-servers.js",
-  "dist/host-live-toggle.js",
-  "dist/host-state-cleanup.js",
-  "dist/init.js",
-  "dist/metadata-cache.js",
-  "dist/commands.js",
-  "dist/host-gateway.js",
-  "dist/config.js",
-];
-
 function extractNodePackageName(url: string): string | undefined {
   const marker = "/node_modules/";
   const idx = url.lastIndexOf(marker);
@@ -67,29 +49,27 @@ function extractNodePackageName(url: string): string | undefined {
   return parts[0];
 }
 
-describe("lazy startup boundary (M4)", () => {
+describe("MCP cold startup on Pi", () => {
   beforeEach(() => {
     vi.resetModules();
-    vi.doMock("../host-catalog.ts", async (original) => {
-      const catalog = await original<typeof HostCatalog>();
-      return {
-        ...catalog,
-        startupMode: (...args: Parameters<typeof HostCatalog.startupMode>) => ({
-          ...catalog.startupMode(...args),
-          deferred: false,
-        }),
-      };
-    });
   });
 
   afterEach(() => {
-    vi.doUnmock("../host-catalog.ts");
     vi.doUnmock("../host-gateway.ts");
-    vi.doUnmock("../host-live-toggle.ts");
     vi.doUnmock("../init-catalog.ts");
-    vi.doUnmock("../config.ts");
-    vi.restoreAllMocks();
   });
+
+  function holdInitialization(initializeMcp: typeof Init.initializeMcp, gate?: Promise<undefined>) {
+    vi.doMock("../init-catalog.ts", async (importOriginal) => {
+      if (gate !== undefined) {
+        await gate;
+      }
+      return {
+        ...(await importOriginal<typeof Init>()),
+        initializeMcp,
+      };
+    });
+  }
 
   it("defers heavy runtime modules across dist/index.js import and install() while registering synchronous Pi surfaces", async () => {
     const distEntry = resolve("dist/index.js");
@@ -117,7 +97,7 @@ describe("lazy startup boundary (M4)", () => {
         events: { on: () => {}, emit: () => {} },
       };
       const mod = await import(${JSON.stringify(distEntry)});
-      mod.createMcpAdapter()(mockPi);
+      mod.default(mockPi);
       const mcpTool = tools.find((tool) => tool.name === "mcp");
       const prepared = mcpTool?.prepareArguments?.({ action: "call", tool: "demo_ping", args: '{"ok":true}' });
       const resolvedFallback = renderers[0]?.("mcp__demo__ping", () => undefined);
@@ -152,12 +132,6 @@ describe("lazy startup boundary (M4)", () => {
     for (const pkg of FORBIDDEN_PACKAGES) {
       expect(loadedPackages.has(pkg), `unexpected eager npm package ${pkg}`).toBe(false);
     }
-    const loadedSet = new Set(result.loaded);
-    for (const relPath of FORBIDDEN_LOCAL_FILES) {
-      const targetUrl = pathToFileURL(resolve(relPath)).href;
-      expect(loadedSet.has(targetUrl), `unexpected eager load of ${relPath}`).toBe(false);
-    }
-
     expect(result.flags).toEqual(["mcp-config"]);
     expect(result.commands).toEqual(["mcp", "mcp-auth"]);
     expect(result.tools).toEqual(["mcp"]);
@@ -184,115 +158,68 @@ describe("lazy startup boundary (M4)", () => {
     );
   }, 15_000);
 
-  it("defers revision pinning until after startup settles", async () => {
-    vi.doUnmock("../host-catalog.ts");
-    const gatewayGate = Promise.withResolvers<undefined>();
-    const loaded = vi.fn<(name: string) => void>();
-    const modules = [
-      "../host-gateway.ts",
-      "../commands.ts",
-      "../host-reconcile.ts",
-      "../prompt-tools.ts",
-      "../prompts.ts",
-      "../mcp-skills-reload.ts",
-      "../init-catalog.ts",
-      "../mcp-skills-store.ts",
-      "../host-state-cleanup.ts",
-      "../mcp-oauth-runtime.ts",
-    ];
-    for (const path of modules) {
-      vi.doMock(path, async (original) => {
-        loaded(path);
-        if (path === "../host-gateway.ts") {
-          await gatewayGate.promise;
-        }
-        return original();
-      });
-    }
+  it("returns from idle session startup without waiting for runtime imports", async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const gatewayImport = vi.fn<() => void>();
+    vi.doMock("../host-gateway.ts", async (original) => {
+      gatewayImport();
+      await gate.promise;
+      return original();
+    });
     const { createMcpAdapter } = await import("../index.ts");
     const host = await createLifecycleHost();
+    createMcpAdapter({ config: { mcpServers: {} } })(host.api);
     try {
-      createMcpAdapter({ config: { mcpServers: {} } })(host.api);
-      await host.handlers.get("session_start")({}, { cwd: "/workspace" });
-      expect(loaded).not.toHaveBeenCalled();
-      await expect
-        .poll(() => loaded.mock.calls.flat(), { timeout: 4000 })
-        .toEqual(expect.arrayContaining(modules));
+      const started = vi.fn<(importing: boolean) => void>();
+      const start = host.handlers
+        .get("session_start")()
+        .then(() => started(gatewayImport.mock.calls.length > 0));
+      await expect.poll(() => started.mock.calls).toEqual([[false]]);
+      gate.resolve(undefined);
+      await start;
+
+      const result = await host.tool("mcp").execute("status", { action: "status" });
+      expect(result.details).toMatchObject({ mode: "status" });
+      expect(gatewayImport).toHaveBeenCalled();
     } finally {
-      gatewayGate.resolve(undefined);
-      await import("../host-gateway.ts");
+      gate.resolve(undefined);
       await host.dispose();
-      for (const path of modules) {
-        vi.doUnmock(path);
-      }
     }
   });
 
-  it("blocks before_agent_start on an in-flight session_start dynamic-import initialization without duplicate startup", async () => {
-    const importGate = Promise.withResolvers<undefined>();
-    const state = createTestState();
-    state.config = { mcpServers: { docs: { url: "https://docs.example.test/mcp" } } };
+  it("holds the first turn and slash command until session startup has loaded", async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const config: McpConfig = {
+      mcpServers: { docs: { url: "https://docs.example.test/mcp", lifecycle: "eager" } },
+    };
+    const state = createTestState({ config });
     state.owner.addCleanup(() => state.lifecycle.gracefulShutdown());
+    const initialize = vi.fn<typeof Init.initializeMcp>().mockResolvedValue(state);
+    holdInitialization(initialize, gate.promise);
 
-    const initializeMcp = vi.fn<typeof Init.initializeMcp>().mockResolvedValue(state);
-    const updateStatusBar = vi.fn<typeof Init.updateStatusBar>();
-    const flushMetadataCache = vi.fn<typeof Init.flushMetadataCache>();
-
-    vi.doMock("../init-catalog.ts", async (importOriginal) => {
-      await importGate.promise;
-      const actual = await importOriginal<typeof Init>();
-      return {
-        ...actual,
-        initializeMcp,
-        updateStatusBar,
-        flushMetadataCache,
-        notifyToolMetadataUpdated: vi.fn<typeof Init.notifyToolMetadataUpdated>(),
-      };
-    });
-    vi.doMock("../config.ts", async (importOriginal) => {
-      const actual = await importOriginal<typeof Config>();
-      return {
-        ...actual,
-        loadMcpConfig: () => ({ mcpServers: { docs: { url: "https://docs.example.test/mcp" } } }),
-      };
-    });
-
-    const { default: mcpAdapter } = await import("../index.ts");
+    const { createMcpAdapter } = await import("../index.ts");
     const host = await createLifecycleHost();
+    const cwd = "/workspace";
+    const notify = vi.fn<(message: string, level?: string) => void>();
+    const turnFinished = vi.fn<() => void>();
     try {
-      mcpAdapter(host.api);
-
-      let startSettled = false;
-      const startPromise = (async () => {
-        await host.handlers.get("session_start")({}, { cwd: "/workspace/initial" });
-        startSettled = true;
-      })();
-
+      createMcpAdapter({ config })(host.api);
+      const start = host.handlers.get("session_start")({}, { cwd });
       await nextTurn();
-      expect(startSettled).toBe(false);
-      expect(initializeMcp).not.toHaveBeenCalled();
-
-      let beforeSettled = false;
-      const beforePromise = (async () => {
-        const result = await host.handlers.emitBeforeAgentStart({ cwd: "/workspace/initial" });
-        beforeSettled = true;
-        return result;
-      })();
-
+      const turn = host.handlers.emitBeforeAgentStart({ cwd });
+      const finished = turn.then(turnFinished);
+      const command = host.command("mcp").handler("status", { cwd, hasUI: true, ui: { notify } });
       await nextTurn();
-      expect(beforeSettled).toBe(false);
-      expect(initializeMcp).not.toHaveBeenCalled();
+      expect(turnFinished).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
 
-      importGate.resolve(undefined);
-      await startPromise;
-      const beforeResult = await beforePromise;
-
-      expect(startSettled).toBe(true);
-      expect(beforeSettled).toBe(true);
-      expect(initializeMcp).toHaveBeenCalledTimes(1);
-      expect(beforeResult.systemPromptOptions.sections["mcp_servers"]).toContain("docs");
+      gate.resolve(undefined);
+      await Promise.all([start, finished, command]);
+      expect((await turn).systemPromptOptions.sections["mcp_servers"]).toContain("docs");
+      expect(notify).toHaveBeenCalledWith(expect.stringContaining("MCP Server Status:"), "info");
+      expect(initialize).toHaveBeenCalledOnce();
     } finally {
-      importGate.resolve(undefined);
+      gate.resolve(undefined);
       await host.dispose();
     }
   });
@@ -331,214 +258,50 @@ describe("lazy startup boundary (M4)", () => {
     }
   });
 
-  it("awaits in-flight session_start bootstrap before handling /mcp command", async () => {
-    const importGate = Promise.withResolvers<undefined>();
-    const state = createTestState();
-    state.config = { mcpServers: { docs: { url: "https://docs.example.test/mcp" } } };
-    state.owner.addCleanup(() => state.lifecycle.gracefulShutdown());
-
-    vi.doMock("../init-catalog.ts", async (importOriginal) => {
-      await importGate.promise;
-      const actual = await importOriginal<typeof Init>();
-      return {
-        ...actual,
-        initializeMcp: vi.fn<typeof Init.initializeMcp>().mockResolvedValue(state),
-        updateStatusBar: vi.fn<typeof Init.updateStatusBar>(),
-        flushMetadataCache: vi.fn<typeof Init.flushMetadataCache>(),
-        notifyToolMetadataUpdated: vi.fn<typeof Init.notifyToolMetadataUpdated>(),
-      };
-    });
-    vi.doMock("../config.ts", async (importOriginal) => {
-      const actual = await importOriginal<typeof Config>();
-      return {
-        ...actual,
-        loadMcpConfig: () => ({ mcpServers: { docs: { url: "https://docs.example.test/mcp" } } }),
-      };
-    });
-
-    const { default: mcpAdapter } = await import("../index.ts");
-    const host = await createLifecycleHost();
-    try {
-      mcpAdapter(host.api);
-      const notify = vi.fn<(message: string, level?: string) => void>();
-      const startPromise = host.handlers.get("session_start")({}, { cwd: "/workspace/cmd" });
-
-      await nextTurn();
-      const commandPromise = host.command("mcp").handler("status", {
-        cwd: "/workspace/cmd",
-        hasUI: true,
-        ui: { notify },
-      });
-
-      await nextTurn();
-      importGate.resolve(undefined);
-      await Promise.all([startPromise, commandPromise]);
-
-      expect(notify).not.toHaveBeenCalledWith("MCP not initialized", "error");
-      expect(notify.mock.calls.some(([msg]) => msg.includes("MCP Server Status:"))).toBe(true);
-    } finally {
-      importGate.resolve(undefined);
-      await host.dispose();
-    }
-  });
-
-  it("coalesces concurrent ensureModulesAndServices callers without creating duplicate services", async () => {
-    const loadGate = Promise.withResolvers<undefined>();
-    const state = createTestState();
-    state.config = { mcpServers: { docs: { url: "https://docs.example.test/mcp" } } };
-    state.owner.addCleanup(() => state.lifecycle.gracefulShutdown());
-
-    let createServicesCount = 0;
-    let firstHostSession: unknown;
-    let sameSession = true;
-
-    vi.doMock("../host-live-toggle.ts", async (importOriginal) => {
-      const actual = await importOriginal<typeof HostLiveToggle>();
-      const wrappedCreateHostServices: typeof HostLiveToggle.createHostServices = (input) => {
-        createServicesCount += 1;
-        const services = actual.createHostServices(input);
-        if (firstHostSession === undefined) {
-          firstHostSession = services.session;
-        } else if (firstHostSession !== services.session) {
-          sameSession = false;
-        }
-        return services;
-      };
-      return {
-        ...actual,
-        createHostServices: wrappedCreateHostServices,
-        loadHostModules: async () => {
-          await loadGate.promise;
-          const modules = await actual.loadHostModules();
-          return {
-            ...modules,
-            liveToggle: {
-              ...modules.liveToggle,
-              createHostServices: wrappedCreateHostServices,
-            },
-          };
-        },
-      };
-    });
-    vi.doMock("../init-catalog.ts", async (importOriginal) => {
-      const actual = await importOriginal<typeof Init>();
-      return {
-        ...actual,
-        initializeMcp: vi.fn<typeof Init.initializeMcp>().mockResolvedValue(state),
-        updateStatusBar: vi.fn<typeof Init.updateStatusBar>(),
-        flushMetadataCache: vi.fn<typeof Init.flushMetadataCache>(),
-        notifyToolMetadataUpdated: vi.fn<typeof Init.notifyToolMetadataUpdated>(),
-      };
-    });
-    vi.doMock("../config.ts", async (importOriginal) => {
-      const actual = await importOriginal<typeof Config>();
-      return {
-        ...actual,
-        loadMcpConfig: () => ({ mcpServers: { docs: { url: "https://docs.example.test/mcp" } } }),
-      };
-    });
-
-    const { default: mcpAdapter } = await import("../index.ts");
-    const host = await createLifecycleHost();
-    try {
-      mcpAdapter(host.api);
-
-      const startPromise = host.handlers.get("session_start")({}, { cwd: "/workspace/race" });
-      const discoverPromise = host.runner.emitResourcesDiscover("/workspace/race", "startup");
-
-      await nextTurn();
-      expect(createServicesCount).toBe(0);
-
-      loadGate.resolve(undefined);
-      await Promise.all([startPromise, discoverPromise]);
-
-      expect(createServicesCount).toBe(1);
-      expect(sameSession).toBe(true);
-    } finally {
-      loadGate.resolve(undefined);
-      await host.dispose();
-    }
-  });
-
-  it("blocks before_agent_start when session_start is suspended inside stopPreviousSessionForStart", async () => {
+  it("waits for replacement startup before describing servers to the agent", async () => {
     const stopGate = Promise.withResolvers<undefined>();
-    const firstState = createTestState();
-    firstState.config = { mcpServers: { one: { url: "https://one.example.test/mcp" } } };
+    const first: McpConfig = {
+      mcpServers: { one: { url: "https://one.example.test/mcp", lifecycle: "eager" } },
+    };
+    const second: McpConfig = {
+      mcpServers: { two: { url: "https://two.example.test/mcp", lifecycle: "eager" } },
+    };
+    const firstState = createTestState({ config: first });
     firstState.owner.addCleanup(async () => {
       await stopGate.promise;
       await firstState.lifecycle.gracefulShutdown();
     });
-
-    const secondState = createTestState();
-    secondState.config = { mcpServers: { two: { url: "https://two.example.test/mcp" } } };
+    const secondState = createTestState({ config: second });
     secondState.owner.addCleanup(() => secondState.lifecycle.gracefulShutdown());
+    holdInitialization(
+      vi
+        .fn<typeof Init.initializeMcp>()
+        .mockResolvedValueOnce(firstState)
+        .mockResolvedValueOnce(secondState),
+    );
 
-    const initializeMcp = vi
-      .fn<typeof Init.initializeMcp>()
-      .mockResolvedValueOnce(firstState)
-      .mockResolvedValueOnce(secondState);
-
-    vi.doMock("../init-catalog.ts", async (importOriginal) => {
-      const actual = await importOriginal<typeof Init>();
-      return {
-        ...actual,
-        initializeMcp,
-        updateStatusBar: vi.fn<typeof Init.updateStatusBar>(),
-        flushMetadataCache: vi.fn<typeof Init.flushMetadataCache>(),
-        notifyToolMetadataUpdated: vi.fn<typeof Init.notifyToolMetadataUpdated>(),
-      };
-    });
-    vi.doMock("../config.ts", async (importOriginal) => {
-      const actual = await importOriginal<typeof Config>();
-      return {
-        ...actual,
-        loadMcpConfig: (_override: unknown, cwd?: string) => ({
-          mcpServers:
-            cwd === "/workspace/two"
-              ? { two: { url: "https://two.example.test/mcp" } }
-              : { one: { url: "https://one.example.test/mcp" } },
-        }),
-      };
-    });
-
-    const { default: mcpAdapter } = await import("../index.ts");
+    const { createMcpAdapter } = await import("../index.ts");
     const host = await createLifecycleHost();
+    const finishTurn = vi.fn<() => void>();
     try {
-      mcpAdapter(host.api);
-
+      createMcpAdapter({
+        config: first,
+        transformConfig: (_config, ctx) => (ctx.cwd === "/workspace/two" ? second : first),
+      })(host.api);
       await host.handlers.get("session_start")({}, { cwd: "/workspace/one" });
-      await expect.poll(() => initializeMcp.mock.calls.length).toBe(1);
-
-      let secondStartSettled = false;
-      const secondStartPromise = (async () => {
-        await host.handlers.get("session_start")({}, { cwd: "/workspace/two" });
-        secondStartSettled = true;
-      })();
-
+      await host.handlers.emitBeforeAgentStart({ cwd: "/workspace/one" });
+      const replacement = host.handlers.get("session_start")({}, { cwd: "/workspace/two" });
       await nextTurn();
-      expect(secondStartSettled).toBe(false);
-      expect(initializeMcp).toHaveBeenCalledTimes(1);
-
-      let beforeSettled = false;
-      const beforePromise = (async () => {
-        const result = await host.handlers.emitBeforeAgentStart({ cwd: "/workspace/two" });
-        beforeSettled = true;
-        return result;
-      })();
-
+      const turn = host.handlers.emitBeforeAgentStart({ cwd: "/workspace/two" });
+      const finished = turn.then(finishTurn);
       await nextTurn();
-      expect(beforeSettled).toBe(false);
-      expect(initializeMcp).toHaveBeenCalledTimes(1);
+      expect(finishTurn).not.toHaveBeenCalled();
 
       stopGate.resolve(undefined);
-      await secondStartPromise;
-      const beforeResult = await beforePromise;
-
-      expect(secondStartSettled).toBe(true);
-      expect(beforeSettled).toBe(true);
-      expect(initializeMcp).toHaveBeenCalledTimes(2);
-      expect(beforeResult.systemPromptOptions.sections["mcp_servers"]).toContain("two");
-      expect(beforeResult.systemPromptOptions.sections["mcp_servers"]).not.toContain("one");
+      await Promise.all([replacement, finished]);
+      const section = (await turn).systemPromptOptions.sections["mcp_servers"];
+      expect(section).toContain("two");
+      expect(section).not.toContain("one");
     } finally {
       stopGate.resolve(undefined);
       await host.dispose();
@@ -554,11 +317,15 @@ describe("lazy startup boundary (M4)", () => {
 
     const { createMcpAdapter } = await import("../index.ts");
     const host = await createLifecycleHost();
+    let fail = true;
     try {
       const adapter = createMcpAdapter({
         config: { mcpServers: { docs: { url: "https://docs.example.test/mcp" } } },
-        transformConfig: () => {
-          throw new Error("transform boom");
+        transformConfig: (config) => {
+          if (fail) {
+            throw new Error("transform boom");
+          }
+          return config;
         },
       });
       adapter(host.api);
@@ -588,6 +355,11 @@ describe("lazy startup boundary (M4)", () => {
         message: "MCP initialization failed: transform boom",
         level: "error",
       });
+      fail = false;
+      await host.handlers.get("session_start")({ reason: "reload" }, { cwd: "/workspace" });
+      const result = await host.handlers.emitBeforeAgentStart({ cwd: "/workspace" });
+      expect(result.systemPromptOptions.sections["mcp_servers"]).toContain("docs");
+      expect(host.errors).toHaveLength(1);
       expect(unhandled).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandled);

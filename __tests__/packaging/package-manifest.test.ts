@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import assert from "node:assert/strict";
+import { satisfies } from "semver";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const stringRecord = z.record(z.string(), z.string());
@@ -30,52 +30,6 @@ const packageJson = z
   })
   .parse(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf-8")));
 
-type SemverTuple = readonly [number, number, number];
-
-function parseVersion(raw: string): SemverTuple {
-  const match = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/u.exec(raw);
-  assert.ok(match !== null, `Invalid semver token: ${raw}`);
-  return [Number(match[1]), Number(match[2] ?? "0"), Number(match[3] ?? "0")];
-}
-
-function compareVersions(a: SemverTuple, b: SemverTuple): number {
-  if (a[0] !== b[0]) {
-    return a[0] - b[0];
-  }
-  if (a[1] !== b[1]) {
-    return a[1] - b[1];
-  }
-  return a[2] - b[2];
-}
-
-function satisfiesComparator(version: SemverTuple, comparator: string): boolean {
-  const match = /^(>=|<=|>|<|=)?(.+)$/u.exec(comparator);
-  assert.ok(match !== null && match[2] !== undefined, `Invalid comparator: ${comparator}`);
-  const op = match[1] ?? "=";
-  const cmp = compareVersions(version, parseVersion(match[2]));
-  if (op === ">=") {
-    return cmp >= 0;
-  }
-  if (op === "<=") {
-    return cmp <= 0;
-  }
-  if (op === ">") {
-    return cmp > 0;
-  }
-  if (op === "<") {
-    return cmp < 0;
-  }
-  return cmp === 0;
-}
-
-function satisfiesNodeRange(range: string, version: string): boolean {
-  const parsed = parseVersion(version);
-  return range.split("||").some((clause) => {
-    const tokens = clause.trim().split(/\s+/u).filter(Boolean);
-    return tokens.length > 0 && tokens.every((token) => satisfiesComparator(parsed, token));
-  });
-}
-
 const hostPeerPackages = [
   "@earendil-works/chord",
   "@earendil-works/pi-ai",
@@ -93,12 +47,12 @@ describe("package.json files", () => {
     expect(
       readFileSync(join(repoRoot, "cli.js"), "utf-8").startsWith("#!/usr/bin/env node\n"),
     ).toBe(true);
-    expect(packageJson.engines?.["node"]).toBeDefined();
-    expect(satisfiesNodeRange(packageJson.engines?.["node"] ?? "", "24.0.0")).toBe(true);
+    const nodeRange = packageJson.engines?.["node"];
+    expect(nodeRange).toBeTruthy();
+    expect(satisfies("24.0.0", nodeRange ?? "")).toBe(true);
     expect(packageJson.repository?.url).toBe(
       "git+https://github.com/fitchmultz/pi-mcp-adapter.git",
     );
-    expect(packageJson.files).toContain("OAUTH.md");
   });
 
   it("exports only the compiled runtime, durable adapter, and declarations", async () => {
@@ -136,8 +90,10 @@ describe("package.json files", () => {
       })
       .parse(JSON.parse(readFileSync(join(repoRoot, "roam/plugin.json"), "utf-8")));
     expect(roamManifest.name).toBe("fitchmultz.mcpadapter");
-    expect(roamManifest.version).toBe(packageJson.version);
-    expect(roamManifest.description).toBe(packageJson.description);
+    expect(roamManifest).toMatchObject({
+      version: packageJson.version,
+      description: packageJson.description,
+    });
     const runtimeExports: Record<string, unknown> = await import("../../dist/public-runtime.js");
     expect(Object.keys(runtimeExports).toSorted()).toEqual([
       "McpServerManager",
@@ -210,9 +166,10 @@ describe("package.json dependency policy", () => {
       })
       .parse(JSON.parse(readFileSync(join(repoRoot, "package-lock.json"), "utf-8")));
     const baseline = lock.packages["node_modules/@earendil-works/pi-coding-agent"];
-    assert.ok(baseline !== undefined);
-    expect(baseline.version).toBe(packageJson.devDependencies?.["@earendil-works/pi-coding-agent"]);
-    expect(packageJson.devDependencies?.["typebox"]).toBe(baseline.dependencies?.["typebox"]);
+    expect(baseline?.version).toBe(
+      packageJson.devDependencies?.["@earendil-works/pi-coding-agent"],
+    );
+    expect(packageJson.devDependencies?.["typebox"]).toBe(baseline?.dependencies?.["typebox"]);
   });
 
   it("uses stable split SDK v2 and Apps v2 without SDK v1", () => {

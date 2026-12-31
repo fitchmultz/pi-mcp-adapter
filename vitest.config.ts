@@ -1,5 +1,10 @@
 import { defineConfig } from "vitest/config";
 
+const extras = [
+  "__tests__/interactive-visualizer-*.test.ts",
+  "__tests__/{quality,ui-host}/**/*.test{,-d}.ts",
+];
+
 export default defineConfig({
   test: {
     globals: true,
@@ -9,11 +14,13 @@ export default defineConfig({
     env: {
       PI_MCP_ADAPTER_TEST_AUTH_STORE: "memory",
     },
-    // expect.requireAssertions is intentionally omitted: test suites (including
-    // __tests__/oauth-config.test-d.ts and __tests__/auth/mcp-callback-server.test.ts)
-    // contain tests asserting via node:assert/strict, which Vitest's counter does
-    // not track. Missing assertions are enforced statically by Oxlint vitest/expect-expect.
-    include: ["__tests__/**/*.test.ts", "__tests__/**/*.test-d.ts"],
+    projects: [
+      {
+        extends: true,
+        test: { name: "compat", include: ["__tests__/**/*.test{,-d}.ts"], exclude: extras },
+      },
+      { extends: true, test: { name: "extras", include: extras } },
+    ],
     coverage: {
       provider: "v8",
       include: ["*.ts", "cli.js", "roam/**/*.{ts,tsx}"],

@@ -2,71 +2,76 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
+  readFileSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-function writeJson(filePath: string, value: unknown): void {
-  mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-}
-
-function isolatedEnv(
-  home: string,
-  agentDir: string,
-  extra: NodeJS.ProcessEnv = {},
-): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    HOME: home,
-    USERPROFILE: home,
-    PI_CODING_AGENT_DIR: agentDir,
-    ...extra,
-  };
-  delete env["XDG_CONFIG_HOME"];
-  delete env["CLAUDE_CONFIG_DIR"];
-  delete env["CODEX_HOME"];
-  return env;
-}
+import { makeConfigTempDir, writeJson } from "../config-test-harness.ts";
+import { cliFixture, cliPath, isolatedEnv } from "./cli-fixture.ts";
 
 describe("CLI init discovery", () => {
-  const tempRoots: string[] = [];
-
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-    for (const root of tempRoots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
-    }
   });
 
-  it.each(["--help", "-h"])("init %s shows help without discovering or writing config", (flag) => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-cli-help-"));
-    tempRoots.push(home);
-    const agentDir = join(home, ".pi", "agent");
-    writeJson(join(home, ".cursor", "mcp.json"), { mcpServers: { demo: { command: "echo" } } });
-
-    const result = spawnSync(process.execPath, [resolve("cli.js"), "init", flag], {
-      cwd: home,
-      env: isolatedEnv(home, agentDir),
-      encoding: "utf8",
-    });
-
+  it("discovers a TOML-only Codex config without writing during dry-run", () => {
+    const f = cliFixture();
+    const codexConfig = join(f.home, ".codex", "config.toml");
+    mkdirSync(dirname(codexConfig));
+    writeFileSync(codexConfig, '[mcp_servers.docs]\nurl = "https://example.test/mcp"\n');
+    const result = f.run(["init", "--dry-run"]);
     expect(result.status, result.stderr).toBe(0);
-    expect(existsSync(agentDir)).toBe(false);
-    expect(result.stdout).toContain("Fitch MCP Adapter helper");
-    expect(result.stdout).not.toContain("Config discovery:");
+    expect(result.stdout).toContain(`codex: ${codexConfig}`);
+    expect(result.stdout).toContain(`Dry run: would update ${f.configPath}`);
+    expect(existsSync(f.configPath)).toBe(false);
   });
+
+  it.each([undefined, "~/custom-agent"])(
+    "discovers and writes to live paths after import (%s)",
+    (override) => {
+      const f = cliFixture();
+      const oldHome = join(f.root, "old-home");
+      const oldAgentDir = join(oldHome, "old-agent");
+      const agentDir = override === undefined ? f.agentDir : join(f.home, "custom-agent");
+      const config = join(agentDir, "fitch-mcp-adapter", "mcp.json");
+      f.writeCursorConfig();
+      const script = `
+      const { main } = await import(${JSON.stringify(pathToFileURL(cliPath).href)});
+      process.env.HOME = ${JSON.stringify(f.home)};
+      process.env.USERPROFILE = process.env.HOME;
+      ${override === undefined ? "delete process.env.PI_CODING_AGENT_DIR;" : `process.env.PI_CODING_AGENT_DIR = ${JSON.stringify(override)};`}
+      process.exitCode = await main(["init"]);
+    `;
+      const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+        cwd: f.cwd,
+        env: { ...f.env, HOME: oldHome, USERPROFILE: oldHome, PI_CODING_AGENT_DIR: oldAgentDir },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(config, "utf8"))).toEqual({
+        mcpServers: {},
+        imports: ["cursor"],
+      });
+      expect(existsSync(oldHome)).toBe(false);
+      const userPaths = {
+        "native Pi MCP": join(agentDir, "mcp.json"),
+        "standard MCP": join(f.home, ".config", "mcp", "mcp.json"),
+        ".agents MCP": join(f.home, ".agents", "mcp.json"),
+        ".agents nested MCP": join(f.home, ".agents", "mcp", "mcp.json"),
+      };
+      for (const [label, path] of Object.entries(userPaths)) {
+        expect(result.stdout).toContain(`User-global ${label}: ${path}`);
+      }
+    },
+  );
 
   it.each([".", "packages"])("finds native Pi configs and %s/opencode.json", (dir) => {
-    const root = mkdtempSync(join(tmpdir(), "pi-mcp-cli-discovery-"));
-    tempRoots.push(root);
+    const root = makeConfigTempDir();
     const home = join(root, "home");
     const agentDir = join(home, ".pi", "agent");
     const outerDir = join(root, "outer");
@@ -96,9 +101,12 @@ describe("CLI init discovery", () => {
       mcp: { outerOpenCode: { type: "local", command: ["echo", "outer"] } },
     });
 
-    const result = spawnSync(process.execPath, [resolve("cli.js"), "init", "--dry-run"], {
+    const result = spawnSync(process.execPath, [cliPath, "init", "--dry-run"], {
       cwd: nestedCwd,
-      env: isolatedEnv(home, agentDir, { APPDATA: join(home, "AppData", "Roaming") }),
+      env: isolatedEnv(home, {
+        PI_CODING_AGENT_DIR: agentDir,
+        APPDATA: join(home, "AppData", "Roaming"),
+      }),
       encoding: "utf8",
     });
 
@@ -121,8 +129,7 @@ describe("CLI init discovery", () => {
   it.each(["", "missing"])(
     "follows canonical project ancestry from a symlinked cwd (%s)",
     async (leaf) => {
-      const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-mcp-cli-symlink-cwd-")));
-      tempRoots.push(root);
+      const root = realpathSync(makeConfigTempDir());
       const home = join(root, "home");
       const repo = join(root, "repo");
       const nested = join(repo, "nested");
@@ -150,8 +157,7 @@ describe("CLI init discovery", () => {
   );
 
   it("does not look above the canonical home boundary for project configs", () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-mcp-cli-symlink-home-")));
-    tempRoots.push(root);
+    const root = realpathSync(makeConfigTempDir());
     const actualHome = join(root, "actual-home");
     const home = join(root, "home");
     const cwd = join(actualHome, "nested");
@@ -161,9 +167,9 @@ describe("CLI init discovery", () => {
     const homeConfig = join(actualHome, ".pi", "mcp.json");
     writeJson(homeConfig, { mcpServers: {} });
 
-    const result = spawnSync(process.execPath, [resolve("cli.js"), "init", "--dry-run"], {
+    const result = spawnSync(process.execPath, [cliPath, "init", "--dry-run"], {
       cwd,
-      env: isolatedEnv(home, join(home, "agent")),
+      env: isolatedEnv(home, { PI_CODING_AGENT_DIR: join(home, "agent") }),
       encoding: "utf-8",
     });
 

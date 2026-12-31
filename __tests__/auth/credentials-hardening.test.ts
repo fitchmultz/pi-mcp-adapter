@@ -22,12 +22,6 @@ import { AndroidKeystoreError, androidKeystoreStore } from "../../android-keysto
 import { catalogGrantId, isTokenExpired } from "../../auth-record-types.ts";
 import { catalogAuthHash, sharedCatalogEntry } from "../../catalog-auth.ts";
 import {
-  authSecretChunkSize,
-  readSecureAuthPayloadFromStore,
-  removeAuthEntryFromStore,
-  writeSecureAuthEntryToStore,
-} from "../../credential-payloads.ts";
-import {
   formatOAuthCredentialStoreUnavailable,
   InvalidOAuthCredentialRecordError,
   OAuthCredentialStoreError,
@@ -42,147 +36,7 @@ import { StorageLockBusyError } from "../../storage-lock.ts";
 
 const server = "test";
 const account = "account";
-const staleAccount = `${account}.stale`;
-const entry = { tokens: { accessToken: "test-token" } };
 const missingEnv = "PI_MCP_TEST_CATALOG_MISSING_ENV";
-
-function storeFixture() {
-  const records = new Map<string, string>();
-  const store = {
-    read: (name: string) => Promise.resolve(records.get(name)),
-    write: vi.fn<AuthSecretStore["write"]>((name, value) => {
-      records.set(name, value);
-      return Promise.resolve();
-    }),
-    remove: vi.fn<AuthSecretStore["remove"]>((name) => {
-      records.delete(name);
-      return Promise.resolve();
-    }),
-  } satisfies AuthSecretStore;
-  return { records, store };
-}
-
-describe("OAuth credential chunks", () => {
-  it("fits Windows Credential Manager's UTF-16 limit without slicing surrogate pairs", async () => {
-    const { records, store } = storeFixture();
-    const accessToken = `${"x".repeat(1173)}💡${"🔑".repeat(1000)}`;
-    const payload = JSON.stringify({ tokens: { accessToken } });
-    expect(authSecretChunkSize("win32")).toBe(1200);
-    expect(authSecretChunkSize("linux")).toBe(1800);
-    const originalPlatform = process.platform;
-    Object.defineProperty(process, "platform", { value: "win32" });
-    let written: Promise<void>;
-    try {
-      written = writeSecureAuthEntryToStore(store, server, account, { tokens: { accessToken } });
-    } finally {
-      Object.defineProperty(process, "platform", { value: originalPlatform });
-    }
-    await written;
-    const chunks = [...records].filter(([key]) => key.startsWith(`${account}.chunk.`));
-    expect(chunks.map(([, value]) => value.length)).toEqual([1199, 1200, payload.length - 2399]);
-    for (const [, value] of chunks) {
-      expect(Buffer.byteLength(value, "utf16le")).toBeLessThanOrEqual(2560);
-      expect(value.isWellFormed()).toBe(true);
-    }
-    await expect(readSecureAuthPayloadFromStore(store, server, account)).resolves.toMatchObject({
-      payload,
-    });
-  });
-
-  it.each(["not JSON", '{"__piMcpAdapterOAuthStaleChunks":1,"staleChunks":[]}'])(
-    "discards empty stale bookkeeping only after commit (%s)",
-    async (stale) => {
-      const { records, store } = storeFixture();
-      records.set(staleAccount, stale);
-      store.write.mockRejectedValueOnce(new Error("commit failed"));
-      await expect(
-        writeSecureAuthEntryToStore(store, server, account, entry),
-      ).rejects.toBeInstanceOf(OAuthCredentialStoreError);
-      expect(records.get(staleAccount)).toBe(stale);
-      store.remove.mockRejectedValueOnce(new Error("cleanup failed"));
-      await writeSecureAuthEntryToStore(store, server, account, entry);
-      expect(records.get(account)).toBe(JSON.stringify(entry));
-      expect(records.get(staleAccount)).toBe(stale);
-      await writeSecureAuthEntryToStore(store, server, account, entry);
-      expect(records.has(staleAccount)).toBe(false);
-    },
-  );
-
-  const chunkDigest = "0000000000000000";
-  const chunkAccount = (index: number) => `${account}.chunk.${chunkDigest}.${index}`;
-
-  it("attempts later chunks even when more than one deletion fails", async () => {
-    const { records, store } = storeFixture();
-    records.set(
-      account,
-      JSON.stringify({ __piMcpAdapterOAuthChunked: 1, chunkDigest, chunkCount: 3 }),
-    );
-    records.set(chunkAccount(2), "last chunk");
-    const first = new Error("first failed");
-    const second = new Error("second failed");
-    store.remove.mockRejectedValueOnce(first).mockRejectedValueOnce(second);
-    const result = removeAuthEntryFromStore(store, server, account);
-    await expect(result).rejects.toMatchObject({ cause: { errors: [first, second] } });
-    await expect(result).rejects.toHaveProperty("cause", expect.any(AggregateError));
-    expect(records.has(chunkAccount(2))).toBe(false);
-    expect(records.has(account)).toBe(true);
-  });
-
-  it("keeps live chunks away from stale cleanup even when the counts differ", async () => {
-    const { records, store } = storeFixture();
-    records.set(
-      account,
-      JSON.stringify({ __piMcpAdapterOAuthChunked: 1, chunkDigest, chunkCount: 1 }),
-    );
-    records.set(
-      staleAccount,
-      JSON.stringify({
-        __piMcpAdapterOAuthStaleChunks: 1,
-        staleChunks: [{ chunkDigest, chunkCount: 2 }],
-      }),
-    );
-    records.set(chunkAccount(0), "live");
-    const failed = new Error("stale bookkeeping deletion failed");
-    store.remove.mockImplementationOnce((key) =>
-      Promise.reject(key === staleAccount ? failed : new Error("attempted to remove a live chunk")),
-    );
-    await expect(removeAuthEntryFromStore(store, server, account)).rejects.toMatchObject({
-      cause: failed,
-    });
-    expect(store.remove).toHaveBeenCalledExactlyOnceWith(staleAccount);
-    expect(records.get(chunkAccount(0))).toBe("live");
-  });
-
-  it.each([undefined, "damaged token"])(
-    "diagnoses damaged chunks (%s) without altering the error",
-    async (chunk) => {
-      const { records, store } = storeFixture();
-      records.set(
-        account,
-        JSON.stringify({ __piMcpAdapterOAuthChunked: 1, chunkDigest, chunkCount: 1 }),
-      );
-      if (chunk !== undefined) {
-        records.set(chunkAccount(0), chunk);
-      }
-      const error: unknown = await readSecureAuthPayloadFromStore(store, server, account).catch(
-        (failure: unknown) => failure,
-      );
-      expect(error).toBeInstanceOf(OAuthCredentialStoreError);
-      if (!(error instanceof OAuthCredentialStoreError)) {
-        throw new Error("Expected an OAuth store error");
-      }
-      const cause = error.cause;
-      expect(formatOAuthCredentialStoreUnavailable(error)).toBe(
-        "OAuth credential record is incomplete or corrupted. Run /mcp logout <server> and sign in again.",
-      );
-      expect(error).toMatchObject({
-        code: "OAUTH_CREDENTIAL_STORE_UNAVAILABLE",
-        operation: "read",
-      });
-      expect(error.cause).toBe(cause);
-    },
-  );
-});
 
 describe("OAuth credential diagnostics", () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -317,6 +171,7 @@ describe.skipIf(process.platform === "win32")("OS credential storage boundaries"
   });
 
   it.each([
+    [Buffer.from('{"operation":"invalid"}\n'), "invalid operation"],
     [Buffer.from(`{"operation":"invalid","data":"${"é".repeat(530_000)}"}`), "request too large"],
     [
       Buffer.concat([

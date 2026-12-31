@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { RESOLVE_EXECUTION_CWD_EVENT, type McpAdapterHost } from "../../host-contract.ts";
 import { executeGateway } from "../../host-gateway.ts";
 import type { McpRuntimeOwner } from "../../runtime-owner.ts";
@@ -65,6 +65,12 @@ function initFailureHost(
   };
 }
 
+async function createGatewayHost() {
+  const host = await createTestExtensionContext();
+  onTestFinished(() => host.dispose());
+  return host;
+}
+
 function invokeGateway(
   host: Awaited<ReturnType<typeof createTestExtensionContext>>,
   adapterHost: McpAdapterHost,
@@ -83,9 +89,12 @@ function invokeGateway(
 it.each(["beforeExecute", "syncWorkingDirectory"] as const)(
   "returns the stored initialization failure when initialization fails during %s",
   async (stage) => {
-    const host = await createTestExtensionContext();
+    const host = await createGatewayHost();
     const gate = Promise.withResolvers<undefined>();
     const started = Promise.withResolvers<undefined>();
+    onTestFinished(() => {
+      gate.resolve(undefined);
+    });
     const test = testOwner();
     const beforeExecute = async () => {
       started.resolve(undefined);
@@ -101,26 +110,21 @@ it.each(["beforeExecute", "syncWorkingDirectory"] as const)(
             }
           : async () => host.context,
     });
-    try {
-      const call = invokeGateway(
-        host,
-        adapterHost,
-        stage === "beforeExecute" ? { beforeExecute } : {},
-      );
-      await started.promise;
-      test.fail("MCP initialization failed");
-      const result = await call;
-      expect(result.isError).toBe(true);
-      expect(result.details).toMatchObject({ error: "init_failed", message: "init boom" });
-    } finally {
-      gate.resolve(undefined);
-      await host.dispose();
-    }
+    const call = invokeGateway(
+      host,
+      adapterHost,
+      stage === "beforeExecute" ? { beforeExecute } : {},
+    );
+    await started.promise;
+    test.fail("MCP initialization failed");
+    const result = await call;
+    expect(result.isError).toBe(true);
+    expect(result.details).toMatchObject({ error: "init_failed", message: "init boom" });
   },
 );
 
 it("returns the stored initialization failure when initialization fails while waiting for state", async () => {
-  const host = await createTestExtensionContext();
+  const host = await createGatewayHost();
   const started = Promise.withResolvers<undefined>();
   const test = testOwner();
   let failed = false;
@@ -141,23 +145,22 @@ it("returns the stored initialization failure when initialization fails while wa
     syncWorkingDirectory: async () => host.context,
     getToolState,
   });
-  try {
-    const call = invokeGateway(host, adapterHost, {});
-    await started.promise;
-    failed = true;
-    test.fail("MCP initialization failed");
-    const result = await call;
-    expect(result.isError).toBe(true);
-    expect(result.details).toMatchObject({ error: "init_failed", message: "init boom" });
-  } finally {
-    await host.dispose();
-  }
+  const call = invokeGateway(host, adapterHost, {});
+  await started.promise;
+  failed = true;
+  test.fail("MCP initialization failed");
+  const result = await call;
+  expect(result.isError).toBe(true);
+  expect(result.details).toMatchObject({ error: "init_failed", message: "init boom" });
 });
 
 it("rethrows caller aborts while beforeExecute is pending", async () => {
-  const host = await createTestExtensionContext();
+  const host = await createGatewayHost();
   const gate = Promise.withResolvers<undefined>();
   const started = Promise.withResolvers<undefined>();
+  onTestFinished(() => {
+    gate.resolve(undefined);
+  });
   const test = testOwner();
   const caller = new AbortController();
   const beforeExecute = async () => {
@@ -167,21 +170,16 @@ it("rethrows caller aborts while beforeExecute is pending", async () => {
   const adapterHost = initFailureHost(test.owner, {
     syncWorkingDirectory: async () => host.context,
   });
-  try {
-    const call = invokeGateway(host, adapterHost, { beforeExecute }, caller.signal);
-    await started.promise;
-    caller.abort(new Error("caller cancelled"));
-    await expect(call).rejects.toThrow("caller cancelled");
-  } finally {
-    gate.resolve(undefined);
-    await host.dispose();
-  }
+  const call = invokeGateway(host, adapterHost, { beforeExecute }, caller.signal);
+  await started.promise;
+  caller.abort(new Error("caller cancelled"));
+  await expect(call).rejects.toThrow("caller cancelled");
 });
 
 it.each(["before entry", "during cwd resolution"])(
   "does not invoke beforeExecute when cancelled %s",
   async (when) => {
-    const host = await createTestExtensionContext();
+    const host = await createGatewayHost();
     const caller = new AbortController();
     const failure = new Error("caller cancelled");
     const resolveCwd = vi.fn<() => void>(() => caller.abort(failure));
@@ -191,14 +189,10 @@ it.each(["before entry", "during cwd resolution"])(
     if (when === "before entry") {
       caller.abort(failure);
     }
-    try {
-      await expect(
-        invokeGateway(host, initFailureHost(testOwner().owner), { beforeExecute }, caller.signal),
-      ).rejects.toBe(failure);
-      expect(resolveCwd).toHaveBeenCalledTimes(when === "before entry" ? 0 : 1);
-      expect(beforeExecute.mock.calls).toHaveLength(0);
-    } finally {
-      await host.dispose();
-    }
+    await expect(
+      invokeGateway(host, initFailureHost(testOwner().owner), { beforeExecute }, caller.signal),
+    ).rejects.toBe(failure);
+    expect(resolveCwd).toHaveBeenCalledTimes(when === "before entry" ? 0 : 1);
+    expect(beforeExecute.mock.calls).toHaveLength(0);
   },
 );

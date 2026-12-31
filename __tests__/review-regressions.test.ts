@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,15 +16,13 @@ import type { McpExtensionState } from "../state.ts";
 import { firstText } from "./fixtures/proxy-runtime.ts";
 import { createTestState } from "./test-state.ts";
 
-describe("review regressions: saved-result readback", () => {
-  let outputDirectory: string;
-  beforeAll(async () => {
-    outputDirectory = await mkdtemp(join(tmpdir(), "mcp-readback-review-"));
-  });
-  afterAll(async () => {
-    await rm(outputDirectory, { recursive: true, force: true });
-  });
+async function makeOutputDirectory(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "mcp-readback-review-"));
+  onTestFinished(async () => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
 
+describe("saved-result readback", () => {
   it.each([
     {
       maxBytes: 1024,
@@ -48,6 +46,7 @@ describe("review regressions: saved-result readback", () => {
   ])(
     "includes notices and consumed newlines in page caps ($maxBytes bytes, $maxLines lines, limit $limit)",
     async ({ maxBytes, maxLines, limit, rows }) => {
+      const outputDirectory = await makeOutputDirectory();
       const saved = await retainMcpResult({ structuredContent: { rows } }, { outputDirectory });
       const ref = saved.resultRef;
       assert.ok(ref !== undefined);
@@ -59,7 +58,6 @@ describe("review regressions: saved-result readback", () => {
           { ref, path: "/structuredContent/rows", fields: ["id"], offset, limit },
           { outputDirectory, maxBytes, maxLines },
         );
-        expect(page.details).not.toHaveProperty("error");
         assert.ok(page.details.error === undefined, page.details.message);
         const visible = page.content.map((block) => block.text).join("\n");
         expect(Buffer.byteLength(visible)).toBeLessThanOrEqual(maxBytes);
@@ -81,6 +79,7 @@ describe("review regressions: saved-result readback", () => {
   );
 
   it("never splits surrogate pairs at the character limit", async () => {
+    const outputDirectory = await makeOutputDirectory();
     const saved = await retainMcpResult({ value: "a😀Z" }, { outputDirectory });
     const ref = saved.resultRef;
     assert.ok(ref !== undefined);
@@ -104,6 +103,7 @@ describe("review regressions: saved-result readback", () => {
   });
 
   it("pages plain output across read chunks with exact offsets, totals, caps and pair boundaries", async () => {
+    const outputDirectory = await makeOutputDirectory();
     // 64 KiB file reads split this pair's UTF-8 bytes; later pairs land inside later reads.
     const expected = `${"a".repeat(65_535)}😀${"é\n".repeat(40_000)}${"😀b".repeat(30_000)}tail`;
     const saved = await saveMcpOutputStream(
@@ -150,7 +150,6 @@ describe("review regressions: saved-result readback", () => {
       },
     );
     for (const split of [65_536, expected.length - 6]) {
-      expect(expected.codePointAt(split - 1)).toBe(0x1f600);
       expect(
         (await readMcpResult({ ref, offset: split }, { outputDirectory })).details,
       ).toMatchObject({
@@ -167,10 +166,11 @@ describe("review regressions: saved-result readback", () => {
   });
 
   it("keeps tiny-cap pages progressing with complete characters and recovery notices", async () => {
-    const saved = await retainMcpResult({ value: "a\n😀\nb" }, { outputDirectory });
+    const outputDirectory = await makeOutputDirectory();
+    const expected = "a\n😀\nb";
+    const saved = await retainMcpResult({ value: expected }, { outputDirectory });
     const ref = saved.resultRef;
     assert.ok(ref !== undefined);
-    const expected = "a\n😀\nb";
     let offset = 0;
     let reconstructed = "";
     for (let count = 0; count < expected.length; count++) {
@@ -178,7 +178,6 @@ describe("review regressions: saved-result readback", () => {
         { ref, path: "/value", offset, limit: 1 },
         { outputDirectory, maxBytes: 1, maxLines: 1 },
       );
-      expect(page.details).not.toHaveProperty("error");
       assert.ok(page.details.error === undefined, page.details.message);
       const [textBlock] = page.content;
       assert.ok(textBlock !== undefined);
@@ -198,6 +197,7 @@ describe("review regressions: saved-result readback", () => {
   });
 
   it("rejects array properties as JSON Pointer tokens while preserving object keys", async () => {
+    const outputDirectory = await makeOutputDirectory();
     const saved = await retainMcpResult(
       { rows: ["first"], object: { length: 7, "01": 8, "a/b~c": 9 } },
       { outputDirectory },
@@ -222,6 +222,7 @@ describe("review regressions: saved-result readback", () => {
   });
 
   it("preserves private binary payload artifacts", async () => {
+    const outputDirectory = await makeOutputDirectory();
     const bytes = Buffer.from([0, 128, 255]);
     const saved = await retainMcpResult(
       { content: [{ type: "audio", data: bytes.toString("base64"), mimeType: "audio/wav" }] },
@@ -232,7 +233,7 @@ describe("review regressions: saved-result readback", () => {
     expect(file).toMatchObject({ index: 0, kind: "audio", mimeType: "audio/wav" });
     const { path } = file;
     assert.ok(path !== undefined);
-    expect(path.endsWith(".wav")).toBe(true);
+    expect(path).toMatch(/\.wav$/);
     expect(await readFile(path)).toEqual(bytes);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
     expect((await stat(dirname(path))).mode & 0o777).toBe(0o700);
@@ -258,7 +259,7 @@ function collisionState(): McpExtensionState {
   });
 }
 
-describe("review regressions: scoped original-name description", () => {
+describe("scoped original-name description", () => {
   it("prefers the exact scoped original name over gateway aliases", () => {
     const state = collisionState();
     for (const name of ["a.b", "a_b"]) {

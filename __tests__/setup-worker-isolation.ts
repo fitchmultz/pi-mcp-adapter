@@ -1,7 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeAll } from "vitest";
+import { afterAll, inject } from "vitest";
 
 const tempEnvNames =
   process.platform === "win32" ? (["TEMP", "TMP"] as const) : (["TMPDIR"] as const);
@@ -12,9 +11,7 @@ for (const name of tempEnvNames) {
   originalEnv[name] = process.env[name];
 }
 
-const workerTempBase =
-  process.env["PI_MCP_VITEST_TMP_ROOT"] ?? (process.platform === "darwin" ? "/tmp" : tmpdir());
-const workerRoot = mkdtempSync(join(workerTempBase, "w-"));
+const workerRoot = mkdtempSync(join(inject("tempRoot"), "w-"));
 const workerAgentDir = join(workerRoot, "agent");
 mkdirSync(workerAgentDir);
 for (const name of tempEnvNames) {
@@ -22,13 +19,7 @@ for (const name of tempEnvNames) {
 }
 process.env["PI_CODING_AGENT_DIR"] = workerAgentDir;
 
-let cleaned = false;
-
-function cleanupWorkerIsolation(): void {
-  if (cleaned) {
-    return;
-  }
-  cleaned = true;
+afterAll(() => {
   for (const [name, value] of Object.entries(originalEnv)) {
     if (value === undefined) {
       delete process.env[name];
@@ -37,6 +28,4 @@ function cleanupWorkerIsolation(): void {
     }
   }
   rmSync(workerRoot, { recursive: true, force: true });
-}
-
-beforeAll(() => cleanupWorkerIsolation);
+});

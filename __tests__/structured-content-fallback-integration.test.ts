@@ -1,20 +1,13 @@
 import assert from "node:assert/strict";
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { createDirectToolExecutor } from "../direct-tools.ts";
 import { readMcpResult } from "../mcp-output-guard.ts";
 import { withMcpScriptOutput } from "../mcp-script-output.ts";
 import { executeCall } from "../proxy-modes.ts";
+import type { McpExtensionState } from "../state.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import { firstText, proxyRuntimeState } from "./fixtures/proxy-runtime.ts";
-
-let host: Awaited<ReturnType<typeof createTestExtensionContext>>;
-beforeAll(async () => {
-  host = await createTestExtensionContext();
-});
-afterAll(async () => {
-  await host.dispose();
-});
 
 function textOf(result: Pick<AgentToolResult<unknown>, "content">): string {
   return result.content
@@ -23,14 +16,39 @@ function textOf(result: Pick<AgentToolResult<unknown>, "content">): string {
     .join("\n");
 }
 
+async function createHost() {
+  const host = await createTestExtensionContext();
+  onTestFinished(() => host.dispose());
+  return host;
+}
+
+function invokeDirect(
+  host: Awaited<ReturnType<typeof createTestExtensionContext>>,
+  getState: () => McpExtensionState | null,
+  getInit: Parameters<typeof createDirectToolExecutor>[1],
+  spec: Parameters<typeof createDirectToolExecutor>[2],
+  id = "id",
+) {
+  const executor = createDirectToolExecutor(getState, getInit, spec);
+  return executor(
+    id,
+    {},
+    undefined,
+    undefined,
+    host.runner.createToolContext(id, getState()?.owner.signal),
+  );
+}
+
 describe("structuredContent and CallToolResult parity — direct tool executor", () => {
-  it("surfaces structuredContent to the model when content is empty and returns full CallToolResult", async () => {
+  it("surfaces structuredContent when content is empty and returns full CallToolResult", async () => {
+    const host = await createHost();
     const structured = { status: "available", summary: "## Notes" };
     const { state } = await proxyRuntimeState({
       result: { isError: false, content: [], structuredContent: structured },
       name: "get-summary",
     });
-    const executor = createDirectToolExecutor(
+    const result = await invokeDirect(
+      host,
       () => state,
       () => null,
       {
@@ -40,13 +58,6 @@ describe("structuredContent and CallToolResult parity — direct tool executor",
         description: "Get summary",
         outputSchema: { type: "object" },
       },
-    );
-    const result = await executor(
-      "id",
-      {},
-      undefined,
-      undefined,
-      host.runner.createToolContext("id", state.owner.signal),
     );
     expect(firstText(result)).toBe(JSON.stringify(structured, null, 2));
     expect(result.content).toHaveLength(1);
@@ -59,7 +70,8 @@ describe("structuredContent and CallToolResult parity — direct tool executor",
     });
   });
 
-  it("returns untruncated CallToolResult above 16 KiB detailsMaxBytes while bounding details and content, stripping _meta", async () => {
+  it("returns untruncated CallToolResult above detailsMaxBytes while bounding details and stripping _meta", async () => {
+    const host = await createHost();
     const { state, setResult } = await proxyRuntimeState({
       result: {
         isError: true,
@@ -68,23 +80,19 @@ describe("structuredContent and CallToolResult parity — direct tool executor",
         _meta: { private: "secret" },
       },
     });
-    const executor = createDirectToolExecutor(
+    const spec = {
+      serverName: "demo",
+      originalName: "tool",
+      prefixedName: "demo_tool",
+      description: "Tool",
+      outputSchema: { type: "object" },
+    };
+    const failed = await invokeDirect(
+      host,
       () => state,
       () => null,
-      {
-        serverName: "demo",
-        originalName: "tool",
-        prefixedName: "demo_tool",
-        description: "Tool",
-        outputSchema: { type: "object" },
-      },
-    );
-    const failed = await executor(
+      spec,
       "failed",
-      {},
-      undefined,
-      undefined,
-      host.runner.createToolContext("failed", state.owner.signal),
     );
     expect(failed.isError).toBe(true);
     expect(failed.structuredContent).toEqual({
@@ -102,12 +110,12 @@ describe("structuredContent and CallToolResult parity — direct tool executor",
       structuredContent: { large: largeValue },
       _meta: { private: "top-secret" },
     });
-    const large = await executor(
+    const large = await invokeDirect(
+      host,
+      () => state,
+      () => null,
+      spec,
       "large",
-      {},
-      undefined,
-      undefined,
-      host.runner.createToolContext("large", state.owner.signal),
     );
     expect(large.structuredContent).toEqual({
       content: [{ type: "text", text: largeValue }],
@@ -118,53 +126,44 @@ describe("structuredContent and CallToolResult parity — direct tool executor",
     expect(textOf(large)).toContain(large.details["resultRef"]);
   });
 
-  it("returns CallToolResult for schema-less tools and rejects non-provider failures via isError without structuredContent", async () => {
+  it("returns CallToolResult for schema-less tools and rejects non-provider failures via isError", async () => {
+    const host = await createHost();
     const { state } = await proxyRuntimeState({
       result: { isError: false, content: [] },
       name: "noop",
     });
-    const executor = createDirectToolExecutor(
+    const spec = {
+      serverName: "demo",
+      originalName: "noop",
+      prefixedName: "demo_noop",
+      description: "Noop",
+    };
+    const result = await invokeDirect(
+      host,
       () => state,
       () => null,
-      { serverName: "demo", originalName: "noop", prefixedName: "demo_noop", description: "Noop" },
-    );
-    const result = await executor(
-      "id",
-      {},
-      undefined,
-      undefined,
-      host.runner.createToolContext("id", state.owner.signal),
+      spec,
     );
     expect(textOf(result)).toBe("(empty result)");
     expect(result.structuredContent).toEqual({ isError: false, content: [] });
 
-    const uninitialized = createDirectToolExecutor(
+    const missingState = await invokeDirect(
+      host,
       () => null,
       () => null,
-      { serverName: "demo", originalName: "noop", prefixedName: "demo_noop", description: "Noop" },
-    );
-    const missingState = await uninitialized(
+      spec,
       "missing",
-      {},
-      undefined,
-      undefined,
-      host.runner.createToolContext("missing", state.owner.signal),
     );
     expect(missingState.isError).toBe(true);
     expect(missingState.structuredContent).toBeUndefined();
     expect(textOf(missingState)).toBe("MCP not initialized");
 
-    const failedInit = createDirectToolExecutor(
+    const failedState = await invokeDirect(
+      host,
       () => null,
       () => Promise.reject(new Error("init boom")),
-      { serverName: "demo", originalName: "noop", prefixedName: "demo_noop", description: "Noop" },
-    );
-    const failedState = await failedInit(
+      spec,
       "failed-init",
-      {},
-      undefined,
-      undefined,
-      host.runner.createToolContext("failed-init", state.owner.signal),
     );
     expect(failedState.isError).toBe(true);
     expect(failedState.details).toMatchObject({ error: "init_failed", message: "init boom" });
@@ -172,35 +171,41 @@ describe("structuredContent and CallToolResult parity — direct tool executor",
 });
 
 describe("structuredContent fallback — proxy executeCall", () => {
-  it("surfaces structuredContent to the model when content is empty", async () => {
-    const structured = { status: "available", summary: "## Notes" };
-    const { state } = await proxyRuntimeState({
-      result: { isError: false, content: [], structuredContent: structured },
+  it.each([
+    {
+      label: "surfaces structuredContent when content is empty",
       name: "get-summary",
-    });
-    const result = await executeCall(state, {
-      toolName: "mcp__demo__get-summary",
-      args: {},
-      serverOverride: "demo",
-    });
-    expect(textOf(result)).toContain(JSON.stringify(structured, null, 2));
-    expect(textOf(result)).not.toContain("(empty result)");
-  });
-
-  it("still shows (empty result) when both content and structuredContent are empty", async () => {
-    const { state } = await proxyRuntimeState({
-      result: { isError: false, content: [] },
+      structuredContent: { status: "available", summary: "## Notes" },
+      expected: JSON.stringify({ status: "available", summary: "## Notes" }, null, 2),
+      absent: "(empty result)",
+    },
+    {
+      label: "shows (empty result) when both content and structuredContent are empty",
       name: "noop",
+      structuredContent: undefined,
+      expected: "(empty result)",
+      absent: undefined,
+    },
+  ])("$label", async ({ name, structuredContent, expected, absent }) => {
+    const { state } = await proxyRuntimeState({
+      result: {
+        isError: false,
+        content: [],
+        ...(structuredContent === undefined ? {} : { structuredContent }),
+      },
+      name,
     });
     const result = await executeCall(state, {
-      toolName: "mcp__demo__noop",
+      toolName: `mcp__demo__${name}`,
       args: {},
       serverOverride: "demo",
     });
-    expect(textOf(result)).toContain("(empty result)");
+    expect(textOf(result)).toContain(expected);
+    expect(absent === undefined || !textOf(result).includes(absent)).toBe(true);
   });
 
   it("renders summary content plus structuredContent inline in one turn without a saved-result footer", async () => {
+    const host = await createHost();
     const structured = {
       rows: [
         { id: 1, name: "alpha" },
@@ -220,7 +225,8 @@ describe("structuredContent fallback — proxy executeCall", () => {
       args: {},
       serverOverride: "demo",
     });
-    const executor = createDirectToolExecutor(
+    const direct = await invokeDirect(
+      host,
       () => state,
       () => null,
       {
@@ -229,13 +235,6 @@ describe("structuredContent fallback — proxy executeCall", () => {
         prefixedName: "demo_query",
         description: "Query",
       },
-    );
-    const direct = await executor(
-      "id",
-      {},
-      undefined,
-      undefined,
-      host.runner.createToolContext("id", state.owner.signal),
     );
 
     const expectedBlocks = [

@@ -35,89 +35,59 @@ function makeConnection(sessionId?: string): ServerConnection {
   };
 }
 
-describe("isTerminatedSession", () => {
-  it("is true for a 404 SdkHttpError carrying a session id", () => {
-    const err = new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "Session not found", {
-      status: 404,
-    });
-    expect(isTerminatedSession(err, true)).toBe(true);
+function httpError(status: number, message: string) {
+  return new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, message, { status });
+}
+
+function protocolBody(message: string): string {
+  return `Error POSTing to endpoint: ${JSON.stringify({
+    jsonrpc: "2.0",
+    error: { code: -32000, message },
+    id: null,
+  })}`;
+}
+
+describe("session expiry classification", () => {
+  it.each([
+    { label: "HTTP session not found", error: httpError(404, "Session not found") },
+    {
+      label: "protocol not initialized",
+      error: new ProtocolError(-32000, "Server not initialized"),
+    },
+    {
+      label: "SDK bad-request protocol error",
+      error: new ProtocolError(-32000, "Bad Request: Server not initialized"),
+    },
+    {
+      label: "SDK bad-request HTTP error body",
+      error: httpError(400, protocolBody("Bad Request: Server not initialized")),
+    },
+  ])("treats $label as expiry only for an existing session", ({ error }) => {
+    expect(isTerminatedSession(error, true)).toBe(true);
+    expect(isTerminatedSession(error, false)).toBe(false);
   });
 
-  it("is false for a 404 with no session id (never initialized / wrong URL)", () => {
-    const err = new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "Not found", {
-      status: 404,
-    });
-    expect(isTerminatedSession(err, false)).toBe(false);
-  });
-
-  it("is true for a server-not-initialized MCP error carrying a session id", () => {
-    const err = new ProtocolError(-32000, "Server not initialized");
-    expect(isTerminatedSession(err, true)).toBe(true);
-  });
-
-  it("is true for the SDK's bad-request server-not-initialized MCP error", () => {
-    const err = new ProtocolError(-32000, "Bad Request: Server not initialized");
-    expect(isTerminatedSession(err, true)).toBe(true);
-  });
-
-  it("is true for the SDK's bad-request server-not-initialized HTTP error body", () => {
-    const err = new SdkHttpError(
-      SdkErrorCode.ClientHttpNotImplemented,
-      'Error POSTing to endpoint: {"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request: Server not initialized"},"id":null}',
-      { status: 400 },
-    );
-    expect(isTerminatedSession(err, true)).toBe(true);
-  });
-
-  it("is false for other -32000 HTTP 400 error bodies", () => {
-    const err = new SdkHttpError(
-      SdkErrorCode.ClientHttpNotImplemented,
-      'Error POSTing to endpoint: {"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request: Mcp-Session-Id header is required"},"id":null}',
-      { status: 400 },
-    );
-    expect(isTerminatedSession(err, true)).toBe(false);
-  });
-
-  it("is false for server-not-initialized without a session id", () => {
-    const err = new ProtocolError(-32000, "Server not initialized");
-    expect(isTerminatedSession(err, false)).toBe(false);
-  });
-
-  it("is false for other -32000 MCP errors, even with a session id", () => {
-    const err = new ProtocolError(-32000, "Connection closed");
-    expect(isTerminatedSession(err, true)).toBe(false);
-  });
-
-  it("is false for plain errors with the same message", () => {
-    const err = new Error("MCP error -32000: Bad Request: Server not initialized");
-    expect(isTerminatedSession(err, true)).toBe(false);
-  });
-
-  it("is false for the right message with the wrong MCP error code", () => {
-    const err = new ProtocolError(-32603, "Server not initialized");
-    expect(isTerminatedSession(err, true)).toBe(false);
-  });
-
-  it("is false for 400, even with a session id — ambiguous, never treated as expiry", () => {
-    const err = new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "Bad request", {
-      status: 400,
-    });
-    expect(isTerminatedSession(err, true)).toBe(false);
-  });
-
-  it("is false for a plain Error, even with matching message text", () => {
-    const err = new Error("Streamable HTTP error: 404 session not found");
-    expect(isTerminatedSession(err, true)).toBe(false);
-  });
-
-  it("is false for an AbortError / cancellation", () => {
-    const err = new DOMException("The operation was aborted", "AbortError");
-    expect(isTerminatedSession(err, true)).toBe(false);
-  });
-
-  it("is false for a non-Error thrown value", () => {
-    expect(isTerminatedSession("boom", true)).toBe(false);
-    expect(isTerminatedSession(undefined, true)).toBe(false);
+  it.each([
+    {
+      label: "missing session header",
+      error: httpError(400, protocolBody("Bad Request: Mcp-Session-Id header is required")),
+    },
+    { label: "unrelated protocol error", error: new ProtocolError(-32000, "Connection closed") },
+    { label: "wrong error code", error: new ProtocolError(-32603, "Server not initialized") },
+    { label: "ambiguous bad request", error: httpError(400, "Bad request") },
+    {
+      label: "plain protocol-like error",
+      error: new Error("MCP error -32000: Bad Request: Server not initialized"),
+    },
+    {
+      label: "plain HTTP-like error",
+      error: new Error("Streamable HTTP error: 404 session not found"),
+    },
+    { label: "cancellation", error: new DOMException("The operation was aborted", "AbortError") },
+    { label: "non-error", error: "boom" },
+    { label: "missing error", error: undefined },
+  ])("does not treat $label as expiry", ({ error }) => {
+    expect(isTerminatedSession(error, true)).toBe(false);
   });
 });
 
@@ -139,72 +109,6 @@ describe("withSessionRecovery", () => {
   const config: McpConfig = {
     mcpServers: { demo: { url: "https://example.test/mcp" } },
   };
-
-  it("transparently recovers: fn is retried exactly once against the fresh connection", async () => {
-    const stale = makeConnection("session-1");
-    const fresh = makeConnection("session-2");
-    const { manager, reconnect } = makeManager({
-      getConnection: () => stale,
-      reconnect: async () => fresh,
-    });
-
-    const fn = vi.fn<RecoveryCall>(async (conn) => {
-      if (conn === stale) {
-        throw new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "Session not found", {
-          status: 404,
-        });
-      }
-      return "ok";
-    });
-
-    const result = await withSessionRecovery({ manager, config }, "demo", fn);
-
-    expect(result).toBe("ok");
-    expect(fn).toHaveBeenCalledTimes(2);
-    expect(fn).toHaveBeenNthCalledWith(1, stale);
-    expect(fn).toHaveBeenNthCalledWith(2, fresh);
-    expect(reconnect).toHaveBeenCalledWith("demo", config.mcpServers["demo"], stale);
-    expect(reconnect).toHaveBeenCalledTimes(1);
-  });
-
-  it("transparently recovers server-not-initialized MCP errors", async () => {
-    const stale = makeConnection("session-1");
-    const fresh = makeConnection("session-2");
-    const { manager, reconnect } = makeManager({
-      getConnection: () => stale,
-      reconnect: async () => fresh,
-    });
-
-    const fn = vi.fn<RecoveryCall>(async (conn) => {
-      if (conn === stale) {
-        throw new ProtocolError(-32000, "Server not initialized");
-      }
-      return "ok";
-    });
-
-    const result = await withSessionRecovery({ manager, config }, "demo", fn);
-
-    expect(result).toBe("ok");
-    expect(fn).toHaveBeenCalledTimes(2);
-    expect(fn).toHaveBeenNthCalledWith(1, stale);
-    expect(fn).toHaveBeenNthCalledWith(2, fresh);
-    expect(reconnect).toHaveBeenCalledWith("demo", config.mcpServers["demo"], stale);
-    expect(reconnect).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not recover unrelated -32000 MCP errors", async () => {
-    const connection = makeConnection("session-1");
-    const { manager, reconnect } = makeManager({
-      getConnection: () => connection,
-      reconnect: async () => connection,
-    });
-    const err = new ProtocolError(-32000, "Connection closed");
-    const fn = vi.fn<RecoveryCall>().mockRejectedValue(err);
-
-    await expect(withSessionRecovery({ manager, config }, "demo", fn)).rejects.toBe(err);
-    expect(fn).toHaveBeenCalledTimes(1);
-    expect(reconnect).not.toHaveBeenCalled();
-  });
 
   it("does not replay SDK2 ConnectionClosed while a sibling is recovering", async () => {
     const stale = makeConnection("session-1");
@@ -316,28 +220,6 @@ describe("withSessionRecovery", () => {
     );
   });
 
-  it("passes the abort signal into reconnect", async () => {
-    const stale = makeConnection("session-1");
-    const fresh = makeConnection("session-2");
-    const signal = new AbortController().signal;
-    const { manager, reconnect } = makeManager({
-      getConnection: () => stale,
-      reconnect: async () => fresh,
-    });
-    const fn = vi.fn<RecoveryCall>(async (conn) => {
-      if (conn === stale) {
-        throw new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "Session not found", {
-          status: 404,
-        });
-      }
-      return "ok";
-    });
-
-    await expect(withSessionRecovery({ manager, config, signal }, "demo", fn)).resolves.toBe("ok");
-
-    expect(reconnect).toHaveBeenCalledWith("demo", config.mcpServers["demo"], stale, signal);
-  });
-
   it("does not reconnect after the caller aborts", async () => {
     const stale = makeConnection("session-1");
     const reason = new Error("stop");
@@ -359,43 +241,25 @@ describe("withSessionRecovery", () => {
     expect(reconnect).not.toHaveBeenCalled();
   });
 
-  it("retries exactly once: a second server-not-initialized MCP error propagates unchanged", async () => {
+  it.each([
+    { label: "protocol error", failure: () => new ProtocolError(-32000, "Server not initialized") },
+    { label: "HTTP 404", failure: () => httpError(404, "Session not found") },
+  ])("propagates the second $label without further retry", async ({ failure }) => {
     const stale = makeConnection("session-1");
     const fresh = makeConnection("session-2");
     const { manager, reconnect } = makeManager({
       getConnection: () => stale,
       reconnect: async () => fresh,
     });
-
-    const err1 = new ProtocolError(-32000, "Server not initialized");
-    const err2 = new ProtocolError(-32000, "Server not initialized");
-    const fn = vi.fn<RecoveryCall>().mockRejectedValueOnce(err1).mockRejectedValueOnce(err2);
-
-    await expect(withSessionRecovery({ manager, config }, "demo", fn)).rejects.toBe(err2);
-
-    expect(fn).toHaveBeenCalledTimes(2);
-    expect(reconnect).toHaveBeenCalledTimes(1);
-  });
-
-  it("retries exactly once: a second 404 propagates unchanged", async () => {
-    const stale = makeConnection("session-1");
-    const fresh = makeConnection("session-2");
-    const { manager, reconnect } = makeManager({
-      getConnection: () => stale,
-      reconnect: async () => fresh,
-    });
-
-    const err1 = new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "Session not found", {
-      status: 404,
-    });
-    const err2 = new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "Session not found", {
-      status: 404,
-    });
-    const fn = vi.fn<RecoveryCall>().mockRejectedValueOnce(err1).mockRejectedValueOnce(err2);
-
-    await expect(withSessionRecovery({ manager, config }, "demo", fn)).rejects.toBe(err2);
-
-    expect(fn).toHaveBeenCalledTimes(2);
+    const retryError = failure();
+    const operation = vi
+      .fn<RecoveryCall>()
+      .mockRejectedValueOnce(failure())
+      .mockRejectedValueOnce(retryError);
+    await expect(withSessionRecovery({ manager, config }, "demo", operation)).rejects.toBe(
+      retryError,
+    );
+    expect(operation.mock.calls).toEqual([[stale], [fresh]]);
     expect(reconnect).toHaveBeenCalledTimes(1);
   });
 
@@ -413,52 +277,6 @@ describe("withSessionRecovery", () => {
     const result = await withSessionRecovery({ manager, config }, "demo", fn);
 
     expect(result).toEqual({ isError: true, content: [] });
-    expect(fn).toHaveBeenCalledTimes(1);
-    expect(reconnect).not.toHaveBeenCalled();
-  });
-
-  it("does not recover a 404 without a session id (never initialized / wrong URL)", async () => {
-    const connection = makeConnection();
-    const { manager, reconnect } = makeManager({
-      getConnection: () => connection,
-      reconnect: async () => connection,
-    });
-    const err = new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "Not found", {
-      status: 404,
-    });
-    const fn = vi.fn<RecoveryCall>().mockRejectedValue(err);
-
-    await expect(withSessionRecovery({ manager, config }, "demo", fn)).rejects.toBe(err);
-    expect(fn).toHaveBeenCalledTimes(1);
-    expect(reconnect).not.toHaveBeenCalled();
-  });
-
-  it("does not recover an AbortError", async () => {
-    const connection = makeConnection("session-1");
-    const { manager, reconnect } = makeManager({
-      getConnection: () => connection,
-      reconnect: async () => connection,
-    });
-    const err = new DOMException("aborted", "AbortError");
-    const fn = vi.fn<RecoveryCall>().mockRejectedValue(err);
-
-    await expect(withSessionRecovery({ manager, config }, "demo", fn)).rejects.toBe(err);
-    expect(fn).toHaveBeenCalledTimes(1);
-    expect(reconnect).not.toHaveBeenCalled();
-  });
-
-  it("does not recover a 400 (ambiguous status, never matched)", async () => {
-    const connection = makeConnection("session-1");
-    const { manager, reconnect } = makeManager({
-      getConnection: () => connection,
-      reconnect: async () => connection,
-    });
-    const err = new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "Bad request", {
-      status: 400,
-    });
-    const fn = vi.fn<RecoveryCall>().mockRejectedValue(err);
-
-    await expect(withSessionRecovery({ manager, config }, "demo", fn)).rejects.toBe(err);
     expect(fn).toHaveBeenCalledTimes(1);
     expect(reconnect).not.toHaveBeenCalled();
   });

@@ -6,13 +6,10 @@ import { getAuthSecretStore } from "../../keyring-store.ts";
 import { createPanelHost } from "../fixtures/panel-host.ts";
 import { requireValue } from "../fixtures/extension-lifecycle.ts";
 import { createTestState } from "../test-state.ts";
+import { stripSgr } from "./helpers.ts";
 
-const hosts: Awaited<ReturnType<typeof createPanelHost>>[] = [];
 beforeAll(() => initTheme());
 afterEach(async () => {
-  for (const host of hosts.splice(0)) {
-    await host.dispose();
-  }
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   const store = await getAuthSecretStore("fitch-mcp-adapter.oauth");
@@ -20,10 +17,6 @@ afterEach(async () => {
     getAuthEntryAccount({ serverName: "oauth", serverUrl: "https://example.test/mcp" }),
   );
 });
-
-function stripAnsi(input: string): string {
-  return input.replace(/\x1b\[[0-9;]*m/gu, "");
-}
 
 function createState() {
   return createTestState({
@@ -48,15 +41,19 @@ describe("MCP panels with unreadable OAuth credentials", () => {
         crossAppAccess: { idpUrl: "https://idp.example", clientId: "idp", idToken: "!exit 99" },
       };
       const host = await createPanelHost();
-      hosts.push(host);
-      const opening = openPanel({ state, pi: host.api, ctx: { ...host.context, cwd: "/tmp" } });
-      await expect.poll(host.component).toBeDefined();
-      const rendered = stripAnsi(requireValue(host.component()).render(100).join("\n"));
-      host.input("\x03");
-      await expect(opening).resolves.toEqual({ configChanged: false });
-      expect(rendered).not.toContain("needs auth");
-      expect(rendered).not.toContain("OAuth credential store unavailable");
-      expect(rendered).not.toContain("failed");
+      try {
+        const opening = openPanel({ state, pi: host.api, ctx: { ...host.context, cwd: "/tmp" } });
+        await expect.poll(host.component).toBeDefined();
+        const rendered = stripSgr(requireValue(host.component()).render(100).join("\n"));
+        host.input("\x03");
+        await expect(opening).resolves.toEqual({ configChanged: false });
+        expect(rendered).not.toContain("needs auth");
+        expect(rendered).not.toContain("OAuth credential store unavailable");
+        expect(rendered).not.toContain("failed");
+      } finally {
+        await state.owner.stop();
+        await host.dispose();
+      }
     },
   );
 
@@ -85,20 +82,25 @@ describe("MCP panels with unreadable OAuth credentials", () => {
           }),
         );
       }
+      const state = createState();
       const host = await createPanelHost();
-      hosts.push(host);
-      const opening = openPanel({
-        state: createState(),
-        pi: host.api,
-        ctx: { ...host.context, cwd: "/tmp" },
-      });
-      await expect.poll(host.component).toBeDefined();
-      const rendered = stripAnsi(requireValue(host.component()).render(100).join("\n"));
-      host.input("\x03");
-      await expect(opening).resolves.toEqual({ configChanged: false });
-      expect(rendered).toContain("failed");
-      expect(rendered).not.toContain("needs auth");
-      expect(rendered).toContain(message);
+      try {
+        const opening = openPanel({
+          state,
+          pi: host.api,
+          ctx: { ...host.context, cwd: "/tmp" },
+        });
+        await expect.poll(host.component).toBeDefined();
+        const rendered = stripSgr(requireValue(host.component()).render(100).join("\n"));
+        host.input("\x03");
+        await expect(opening).resolves.toEqual({ configChanged: false });
+        expect(rendered).toContain("failed");
+        expect(rendered).not.toContain("needs auth");
+        expect(rendered).toContain(message);
+      } finally {
+        await state.owner.stop();
+        await host.dispose();
+      }
     },
   );
 });

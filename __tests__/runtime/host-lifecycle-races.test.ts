@@ -76,6 +76,29 @@ it("does not let an obsolete reconcile clear the current session's retry or refr
   expect(refresh).not.toHaveBeenCalled();
 });
 
+it("ignores stale onReconcileInterrupted callbacks after a session ceases to be current", async () => {
+  const coordinator = new HostReconcileCoordinator();
+  let current = true;
+  await coordinator.execute(
+    async (hooks) => {
+      current = false;
+      hooks.onReconcileInterrupted("stale-server", true);
+    },
+    () => undefined,
+    () => current,
+  );
+
+  let observed = new Map<string, boolean>();
+  await coordinator.execute(
+    async (hooks) => {
+      observed = new Map(hooks.interruptedServers);
+    },
+    () => undefined,
+    () => true,
+  );
+  expect(observed.size).toBe(0);
+});
+
 it("does not commit replaced config when Pi switches the session at the apply boundary", async () => {
   const host = await createTestExtensionContext();
   const session = new HostSession();

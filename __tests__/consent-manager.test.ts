@@ -1,82 +1,65 @@
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { ConsentManager, resolveUiToolConsent } from "../consent-manager.ts";
+import type { McpConfig, McpUiToolConsent } from "../config-types.ts";
 
-describe("ConsentManager", () => {
-  it("requires consent per server", () => {
-    const manager = new ConsentManager();
-    expect(manager.requiresPrompt("server-a")).toBe(true);
+it("requires a decision per server and prompts again after a denial", () => {
+  const consent = new ConsentManager();
+  expect(consent.requiresPrompt("reports")).toBe(true);
+  expect(() => consent.ensureApproved("reports")).toThrow(
+    'Tool call approval required for "reports"',
+  );
 
-    manager.registerDecision("server-a", true);
-    expect(manager.requiresPrompt("server-a")).toBe(false);
-    expect(manager.requiresPrompt("server-b")).toBe(true);
-    expect(() => manager.ensureApproved("server-a")).not.toThrow();
-  });
+  consent.registerDecision("reports", false);
+  expect(consent.requiresDecision("reports")).toBe(true);
+  expect(() => consent.ensureApproved("reports")).toThrow(
+    'Tool calls for "reports" were denied for this session',
+  );
 
-  it("distinguishes missing and denied consent", () => {
-    const manager = new ConsentManager();
-    expect(() => manager.ensureApproved("server-a")).toThrow(
-      'Tool call approval required for "server-a"',
-    );
+  consent.registerDecision("reports", true);
+  expect(consent.requiresPrompt("reports")).toBe(false);
+  expect(consent.requiresDecision("reports")).toBe(false);
+  expect(() => consent.ensureApproved("reports")).not.toThrow();
+  expect(consent.requiresPrompt("tickets")).toBe(true);
+  expect(() => consent.ensureApproved("tickets")).toThrow(/approval required/);
 
-    manager.registerDecision("server-a", false);
-    expect(manager.requiresPrompt("server-a")).toBe(true);
-    expect(() => manager.ensureApproved("server-a")).toThrow(
-      'Tool calls for "server-a" were denied for this session',
-    );
-  });
-
-  it("requires a fresh decision after a denial and ignores always/never policies", () => {
-    const manager = new ConsentManager();
-    expect(manager.requiresDecision("server-a")).toBe(true);
-    manager.registerDecision("server-a", false);
-    expect(manager.requiresDecision("server-a")).toBe(true);
-    manager.registerDecision("server-a", true);
-    expect(manager.requiresDecision("server-a")).toBe(false);
-    expect(manager.requiresDecision("server-b", "always")).toBe(false);
-    expect(manager.requiresDecision("server-b", "never")).toBe(false);
-  });
-
-  it("replaces earlier decisions", () => {
-    const manager = new ConsentManager();
-    manager.registerDecision("server-a", false);
-    manager.registerDecision("server-a", true);
-    expect(() => manager.ensureApproved("server-a")).not.toThrow();
-
-    manager.registerDecision("server-a", false);
-    expect(() => manager.ensureApproved("server-a")).toThrow(/denied/);
-  });
-
-  it("supports always and never policies alongside once-per-server", () => {
-    const manager = new ConsentManager();
-    expect(manager.requiresPrompt("server-a", "always")).toBe(false);
-    expect(() => manager.ensureApproved("server-a", "always")).not.toThrow();
-
-    manager.registerDecision("server-a", false);
-    expect(() => manager.ensureApproved("server-a", "always")).not.toThrow();
-
-    manager.registerDecision("server-a", true);
-    expect(manager.requiresPrompt("server-a", "never")).toBe(false);
-    expect(() => manager.ensureApproved("server-a", "never")).toThrow(
-      'Tool calls from UI are denied by configuration for "server-a"',
-    );
-  });
-
-  it("resolves uiToolConsent with per-server precedence over global settings", () => {
-    expect(resolveUiToolConsent(undefined, "datadog")).toBe("once-per-server");
-    expect(
-      resolveUiToolConsent(
-        { mcpServers: { datadog: {} }, settings: { uiToolConsent: "always" } },
-        "datadog",
-      ),
-    ).toBe("always");
-    expect(
-      resolveUiToolConsent(
-        {
-          mcpServers: { datadog: { uiToolConsent: "never" } },
-          settings: { uiToolConsent: "always" },
-        },
-        "datadog",
-      ),
-    ).toBe("never");
-  });
+  consent.registerDecision("reports", false);
+  expect(() => consent.ensureApproved("reports")).toThrow(/denied for this session/);
 });
+
+it("allows calls without prompting under the always policy despite a prior denial", () => {
+  const consent = new ConsentManager();
+  consent.registerDecision("reports", false);
+  expect(consent.requiresPrompt("reports", "always")).toBe(false);
+  expect(consent.requiresDecision("reports", "always")).toBe(false);
+  expect(() => consent.ensureApproved("reports", "always")).not.toThrow();
+});
+
+it("denies calls without prompting under the never policy despite prior approval", () => {
+  const consent = new ConsentManager();
+  consent.registerDecision("reports", true);
+  expect(consent.requiresPrompt("reports", "never")).toBe(false);
+  expect(consent.requiresDecision("reports", "never")).toBe(false);
+  expect(() => consent.ensureApproved("reports", "never")).toThrow(
+    'Tool calls from UI are denied by configuration for "reports"',
+  );
+});
+
+it.each<{ config: McpConfig | undefined; expected: McpUiToolConsent }>([
+  { config: undefined, expected: "once-per-server" },
+  {
+    config: { mcpServers: { reports: {} }, settings: { uiToolConsent: "always" } },
+    expected: "always",
+  },
+  {
+    config: {
+      mcpServers: { reports: { uiToolConsent: "never" } },
+      settings: { uiToolConsent: "always" },
+    },
+    expected: "never",
+  },
+])(
+  "resolves UI consent to $expected from server policy, global policy, or default",
+  ({ config, expected }) => {
+    expect(resolveUiToolConsent(config, "reports")).toBe(expected);
+  },
+);

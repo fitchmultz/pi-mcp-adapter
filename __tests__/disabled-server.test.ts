@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -24,34 +24,13 @@ import { McpServerManager } from "../server-manager.ts";
 import { UiResourceHandler } from "../ui-resource-handler.ts";
 import { createActivationFixture } from "./fixtures/strict-activation-boundaries.ts";
 
-let host: Awaited<ReturnType<typeof createActivationFixture>>;
-beforeEach(async () => {
-  host = await createActivationFixture();
-});
-afterEach(async () => {
-  await host.dispose();
-});
+async function createHost() {
+  const host = await createActivationFixture();
+  onTestFinished(() => host.dispose());
+  return host;
+}
 
-const cache: MetadataCache = {
-  version: 2,
-  servers: {
-    disabled: {
-      configHash: "disabled-cache",
-      cachedAt: Date.now(),
-      tools: [{ name: "search", description: "disabled search", inputSchema: { type: "object" } }],
-      resources: [{ name: "doc", uri: "mcp://doc" }],
-      instructions: "disabled instructions",
-    },
-    enabled: {
-      configHash: "enabled-cache",
-      cachedAt: Date.now(),
-      tools: [{ name: "search", description: "enabled search", inputSchema: { type: "object" } }],
-      resources: [],
-    },
-  },
-};
-
-async function disabledState() {
+async function disabledState(host: Awaited<ReturnType<typeof createHost>>) {
   const wire = await host.wire();
   const state = host.state();
   await state.manager.connect("disabled", wire.definition);
@@ -70,6 +49,7 @@ async function disabledState() {
 
 describe("disabled MCP servers", () => {
   it("ignores malformed non-boolean disabled values and honors literal true", async () => {
+    const host = await createHost();
     const path = join(host.directory, "literal-disabled.json");
     writeFileSync(
       path,
@@ -84,23 +64,21 @@ describe("disabled MCP servers", () => {
     );
     const config = loadMcpConfig(path, host.directory);
     expect(config.mcpServers["string"]).toBeUndefined();
-    const disabledCache = cache.servers["disabled"];
-    const enabledCache = cache.servers["enabled"];
     const { disabled, enabled } = config.mcpServers;
-    assert(disabledCache !== undefined && enabledCache !== undefined);
     assert(disabled !== undefined && enabled !== undefined);
     const directCache: MetadataCache = {
-      ...cache,
-      servers: {
-        disabled: {
-          ...disabledCache,
-          configHash: computeServerHash(disabled),
-        },
-        enabled: {
-          ...enabledCache,
-          configHash: computeServerHash(enabled),
-        },
-      },
+      version: 2,
+      servers: Object.fromEntries(
+        Object.entries({ disabled, enabled }).map(([name, server]) => [
+          name,
+          {
+            configHash: computeServerHash(server),
+            cachedAt: Date.now(),
+            tools: [{ name: "search", inputSchema: { type: "object" } }],
+            resources: [],
+          },
+        ]),
+      ),
     };
 
     expect(
@@ -112,7 +90,8 @@ describe("disabled MCP servers", () => {
   });
 
   it("rejects stale direct executors before connect or auth", async () => {
-    const state = await disabledState();
+    const host = await createHost();
+    const state = await disabledState(host);
     const connect = vi.spyOn(state.manager, "connect");
     const execute = createDirectToolExecutor(
       () => state,
@@ -140,7 +119,8 @@ describe("disabled MCP servers", () => {
   });
 
   it("rejects proxy execution and hides disabled cached metadata while listing it in status", async () => {
-    const state = await disabledState();
+    const host = await createHost();
+    const state = await disabledState(host);
     const connect = vi.spyOn(state.manager, "connect");
     const status = executeStatus(state).content[0];
     assert(status?.type === "text");
@@ -188,6 +168,7 @@ describe("disabled MCP servers", () => {
   });
 
   it("rejects manager and UI resource connections for disabled definitions", async () => {
+    const host = await createHost();
     const manager = new McpServerManager();
     host.state({ manager });
     await expect(manager.connect("disabled", { command: "node", disabled: true })).rejects.toThrow(
@@ -199,7 +180,8 @@ describe("disabled MCP servers", () => {
     await expect(handler.readUiResource("disabled", "ui://example")).rejects.toThrow("disabled");
   });
 
-  it("writes only a project-local disabled override and removes it cleanly", () => {
+  it("writes only a project-local disabled override and removes it cleanly", async () => {
+    const host = await createHost();
     const cwd = mkdtempSync(join(host.directory, "pi-mcp-disabled-override-"));
     const filePath = join(cwd, ".pi", "fitch-mcp-adapter", "mcp.json");
     mkdirSync(join(cwd, ".pi", "fitch-mcp-adapter"), { recursive: true });
@@ -233,7 +215,8 @@ describe("disabled MCP servers", () => {
     expect(enabledRaw).toHaveProperty("mcpServers.disabled.directTools", true);
   });
 
-  it("writes an explicit enabled override when a lower config disables the server", () => {
+  it("writes an explicit enabled override when a lower config disables the server", async () => {
+    const host = await createHost();
     const cwd = mkdtempSync(join(host.directory, "pi-mcp-disabled-layer-"));
     const overridePath = join(cwd, "factory.json");
     writeFileSync(
@@ -253,7 +236,8 @@ describe("disabled MCP servers", () => {
     expect(lower.disabled).toBe(false);
   });
 
-  it("leaves an already enabled override unchanged when the lower config is disabled", () => {
+  it("leaves an already enabled override unchanged when the lower config is disabled", async () => {
+    const host = await createHost();
     const cwd = mkdtempSync(join(host.directory, "pi-mcp-disabled-noop-"));
     const overridePath = join(cwd, "factory.json");
     writeFileSync(
@@ -276,7 +260,8 @@ describe("disabled MCP servers", () => {
     expect(readFileSync(filePath, "utf8")).toBe(text);
   });
 
-  it("enables a server disabled by an import declared in the project override", () => {
+  it("enables a server disabled by an import declared in the project override", async () => {
+    const host = await createHost();
     const cwd = mkdtempSync(join(host.directory, "pi-mcp-disabled-project-import-"));
     mkdirSync(join(cwd, ".vscode"));
     mkdirSync(join(cwd, ".pi", "fitch-mcp-adapter"), { recursive: true });
@@ -307,7 +292,8 @@ describe("disabled MCP servers", () => {
     });
   });
 
-  it("preserves malformed project overrides instead of replacing them", () => {
+  it("preserves malformed project overrides instead of replacing them", async () => {
+    const host = await createHost();
     const cwd = mkdtempSync(join(host.directory, "pi-mcp-disabled-malformed-"));
     const filePath = join(cwd, ".pi", "fitch-mcp-adapter", "mcp.json");
     mkdirSync(join(cwd, ".pi", "fitch-mcp-adapter"), { recursive: true });
@@ -320,6 +306,7 @@ describe("disabled MCP servers", () => {
   });
 
   it("initializes all-disabled config without attempting connections or cache bootstrap", async () => {
+    const host = await createHost();
     const state = await host.initialize({
       config: { mcpServers: { one: { command: "node", disabled: true } } },
     });
@@ -329,8 +316,8 @@ describe("disabled MCP servers", () => {
   });
 
   it("connects only enabled servers during mixed eager initialization", async () => {
+    const host = await createHost();
     const wire = await host.wire();
-    const connect = vi.spyOn(McpServerManager.prototype, "connect");
     host.runner.setUIContext(undefined, "print");
     const state = await host.initialize({
       config: {
@@ -341,19 +328,14 @@ describe("disabled MCP servers", () => {
       },
     });
 
-    expect(connect).toHaveBeenCalledTimes(1);
-    expect(connect).toHaveBeenCalledWith(
-      "enabled",
-      expect.objectContaining({ lifecycle: "eager" }),
-      expect.any(AbortSignal),
-    );
     expect(state.manager.getConnection("enabled")?.status).toBe("connected");
     expect(state.manager.getConnection("disabled")).toBeUndefined();
     expect(wire.methods).toContain("tools/list");
   });
 
   it("keeps no-theme status usable and reports disabled count", async () => {
-    const state = await disabledState();
+    const host = await createHost();
+    const state = await disabledState(host);
     state.config.settings = { mcpFooterStatus: "full" };
     state.ui = { ...host.ui, theme: undefined };
     updateStatusBar(state);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { McpServerManager } from "../server-manager.ts";
@@ -17,19 +17,15 @@ vi.mock("@modelcontextprotocol/client/stdio", async () =>
   (await import("./fixtures/strict-manager-boundaries-sdk.ts")).nativeStdioModule(),
 );
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  try {
-    for (const cleanup of cleanups.splice(0).reverse()) {
-      await cleanup();
-    }
-  } finally {
+beforeEach(() => {
+  onTestFinished(() => {
     vi.restoreAllMocks();
-  }
+  });
 });
+
 function manager(): McpServerManager {
   const instance = new McpServerManager();
-  cleanups.push(() => instance.closeAll());
+  onTestFinished(() => instance.closeAll());
   return instance;
 }
 function stdio(mode: string) {

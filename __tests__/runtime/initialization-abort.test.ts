@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import {
-  type AgentSession,
   createAgentSession,
   DefaultResourceLoader,
   ModelRuntime,
@@ -11,57 +10,49 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createMcpAdapter } from "../../index.ts";
 import { computeServerHash } from "../../metadata-cache.ts";
 
-let root: string;
-let session: AgentSession | undefined;
-let server: McpServer | undefined;
-let release: (() => void) | undefined;
-let discoverySignal: AbortSignal;
-let pending: Promise<unknown>[] = [];
-let calls: string[] = [];
-let discoveries: number;
-let pendingBinding: Promise<void> | undefined;
-const originalDirectTools = process.env["MCP_DIRECT_TOOLS"];
-
-async function start(options: { pendingDirectToolStartup?: boolean } = {}) {
-  root = await mkdtemp(join(tmpdir(), "pi-mcp-init-abort-"));
+async function startInitAbortFixture(options: { pendingDirectToolStartup?: boolean } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "pi-mcp-init-abort-"));
   const agentDir = join(root, "agent");
   await mkdir(join(agentDir, "fitch-mcp-adapter"), { recursive: true });
   vi.stubEnv("HOME", root);
   vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
-  delete process.env["MCP_DIRECT_TOOLS"];
-  pending = [];
-  calls = [];
-  discoveries = 0;
-  pendingBinding = undefined;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let entered!: () => void;
-  const discovering = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
+  vi.stubEnv("MCP_DIRECT_TOOLS", undefined);
+
+  const pending: Promise<unknown>[] = [];
+  const calls: string[] = [];
+  let discoveries = 0;
+  let discoverySignal: AbortSignal | undefined;
+  let pendingBinding: Promise<void> | undefined;
+  const held = Promise.withResolvers<undefined>();
+  const discovering = Promise.withResolvers<undefined>();
+
   const tools = [{ name: "echo", description: "Echo", inputSchema: { type: "object" as const } }];
-  server = new McpServer({ name: "init-abort", version: "1" }, { capabilities: { tools: {} } });
+  const server = new McpServer(
+    { name: "init-abort", version: "1" },
+    { capabilities: { tools: {} } },
+  );
   server.server.setRequestHandler("tools/list", async (_request, ctx) => {
-    discoveries++;
+    discoveries += 1;
     discoverySignal = ctx.mcpReq.signal;
-    entered();
-    await held;
+    discovering.resolve(undefined);
+    await held.promise;
     return { tools };
   });
   server.server.setRequestHandler("tools/call", (request) => {
     calls.push(request.params.name);
     return { content: [{ type: "text", text: "still connected" }] };
   });
+
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: () => crypto.randomUUID(),
     enableJsonResponse: true,
   });
   await server.connect(transport);
+
   // Exercise both native HTTP transports without opening a network listener.
   vi.stubGlobal(
     "fetch",
@@ -73,6 +64,7 @@ async function start(options: { pendingDirectToolStartup?: boolean } = {}) {
       return transport.handleRequest(request);
     }),
   );
+
   const definition = {
     url: "https://unused.invalid/mcp",
     auth: false as const,
@@ -96,6 +88,7 @@ async function start(options: { pendingDirectToolStartup?: boolean } = {}) {
             },
     }),
   );
+
   const settingsManager = SettingsManager.inMemory();
   const resourceLoader = new DefaultResourceLoader({
     cwd: root,
@@ -117,7 +110,8 @@ async function start(options: { pendingDirectToolStartup?: boolean } = {}) {
   });
   await resourceLoader.reload();
   expect(resourceLoader.getExtensions().errors).toEqual([]);
-  ({ session } = await createAgentSession({
+
+  const { session } = await createAgentSession({
     cwd: root,
     agentDir,
     resourceLoader,
@@ -128,14 +122,30 @@ async function start(options: { pendingDirectToolStartup?: boolean } = {}) {
       modelsPath: null,
     }),
     noTools: "builtin",
-  }));
+  });
+
+  onTestFinished(async () => {
+    held.resolve(undefined);
+    await Promise.allSettled(pending);
+    await pendingBinding?.catch(() => undefined);
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    await Promise.try(() => session.dispose());
+    await server.close();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+
   const binding = session.bindExtensions({
     mode: "print",
     onError: (error) => {
       throw new Error(error.error);
     },
   });
-  await discovering;
+  await discovering.promise;
+
   let startedTool: boolean;
   if (options.pendingDirectToolStartup === true) {
     pendingBinding = binding;
@@ -147,52 +157,40 @@ async function start(options: { pendingDirectToolStartup?: boolean } = {}) {
   expect(startedTool).toBe(true);
   expect(calls).toEqual([]);
   expect(discoveries).toBe(1);
-}
 
-afterEach(async () => {
-  release?.();
-  await Promise.allSettled(pending);
-  await pendingBinding?.catch(() => undefined);
-  pendingBinding = undefined;
-  await session?.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-  await Promise.try(() => session?.dispose());
-  await server?.close();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-  if (originalDirectTools === undefined) {
-    delete process.env["MCP_DIRECT_TOOLS"];
-  } else {
-    process.env["MCP_DIRECT_TOOLS"] = originalDirectTools;
+  function call(name: string, signal?: AbortSignal) {
+    const tool = session.agent.state.tools.find((entry) => entry.name === name);
+    expect(tool).toBeDefined();
+    if (tool === undefined) {
+      throw new Error(`${name} was not registered`);
+    }
+    const args = name === "mcp" ? { action: "call", tool: "mcp__demo__echo", args: {} } : {};
+    const result = tool.execute("init-abort", args, signal);
+    pending.push(result);
+    return result;
   }
-  await rm(root, { recursive: true, force: true });
-});
 
-function call(name: string, signal?: AbortSignal) {
-  const tool = session?.agent.state.tools.find((entry) => entry.name === name);
-  expect(tool).toBeDefined();
-  if (tool === undefined) {
-    throw new Error(`${name} was not registered`);
-  }
-  const args = name === "mcp" ? { action: "call", tool: "mcp__demo__echo", args: {} } : {};
-  const result = tool.execute("init-abort", args, signal);
-  pending.push(result);
-  return result;
+  return {
+    call,
+    calls,
+    release: () => held.resolve(undefined),
+    getDiscoveries: () => discoveries,
+    getDiscoverySignal: () => discoverySignal,
+  };
 }
 
 describe.each(["mcp", "mcp__demo__echo"])("native registered %s initialization", (name) => {
   it.each(["before", "during"])(
     "honors cancellation %s the wait without cancelling shared startup",
     async (timing) => {
-      await start();
+      const fixture = await startInitAbortFixture();
       const controller = new AbortController();
       const reason = new Error("caller cancelled");
       if (timing === "before") {
         controller.abort(reason);
       }
       let outcome: unknown;
-      const cancelled = call(name, controller.signal).then(
+      const cancelled = fixture.call(name, controller.signal).then(
         (value) => {
           outcome = value;
           return value;
@@ -203,10 +201,11 @@ describe.each(["mcp", "mcp__demo__echo"])("native registered %s initialization",
         },
       );
       let siblingSettled = false;
-      const sibling = call(name).then((value) => {
+      const sibling = fixture.call(name).then((value) => {
         siblingSettled = true;
         return value;
       });
+
       await setImmediate();
       expect(outcome).toBe(timing === "before" ? reason : undefined);
       if (timing === "during") {
@@ -215,26 +214,26 @@ describe.each(["mcp", "mcp__demo__echo"])("native registered %s initialization",
       await expect.poll(() => outcome, { timeout: 500, interval: 10 }).toBe(reason);
       await cancelled;
       expect(siblingSettled).toBe(false);
-      expect(discoverySignal.aborted).toBe(false);
-      expect(calls).toEqual([]);
-      expect(discoveries).toBe(1);
+      expect(fixture.getDiscoverySignal()?.aborted).toBe(false);
+      expect(fixture.calls).toEqual([]);
+      expect(fixture.getDiscoveries()).toBe(1);
 
-      release?.();
+      fixture.release();
       const result = await sibling;
       expect(result.isError).not.toBe(true);
       expect(result.details).not.toHaveProperty("error");
       expect(JSON.stringify(result.content)).toContain("still connected");
-      expect(calls).toEqual(["echo"]);
-      expect(discoveries).toBe(1);
+      expect(fixture.calls).toEqual(["echo"]);
+      expect(fixture.getDiscoveries()).toBe(1);
     },
   );
 });
 
 it("keeps the gateway 30-second initialization timeout", async () => {
-  await start({ pendingDirectToolStartup: true });
+  const fixture = await startInitAbortFixture({ pendingDirectToolStartup: true });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   let settled = false;
-  const waiting = call("mcp").then((result) => {
+  const waiting = fixture.call("mcp").then((result) => {
     settled = true;
     return result;
   });
@@ -250,6 +249,6 @@ it("keeps the gateway 30-second initialization timeout", async () => {
   const result = await waiting;
   expect(result.details).toMatchObject({ error: "init_timeout", timeoutMs: 30_000 });
   expect(result.isError).toBe(true);
-  expect(discoverySignal.aborted).toBe(false);
-  expect(calls).toEqual([]);
+  expect(fixture.getDiscoverySignal()?.aborted).toBe(false);
+  expect(fixture.calls).toEqual([]);
 }, 10_000);

@@ -77,31 +77,45 @@ describe("canonical tool catalog", () => {
   it("matches the official UI resource MIME type", () =>
     expect(RESOURCE_MIME_TYPE).toBe(RESOURCE_MIME_TYPE_OFFICIAL));
 
-  it("retains distinct identities even when their legacy aliases collide", () => {
-    const metadata = buildToolMetadata({
-      tools: [
+  it("keeps colliding tool and resource identities callable in live and cached catalogs", () => {
+    const entry = {
+      ...cacheEntry([
         { name: "find.item", inputSchema: { type: "object" } },
         { name: "find_item", inputSchema: { type: "object" } },
-      ],
+        { name: "read_guide", inputSchema: { type: "object" } },
+      ]),
       resources: [
         { name: "Guide", uri: "docs://one" },
         { name: "Guide", uri: "docs://two" },
+        { name: "Only", uri: "docs://three" },
       ],
+    };
+    const live = buildToolMetadata({
+      tools: entry.tools,
+      resources: entry.resources,
       definition: {},
       serverName: "demo",
       prefix: "server",
     }).metadata;
-    expect(metadata.map((tool) => tool.originalName)).toEqual([
+    const cached = reconstructToolMetadata("demo", entry, "server", {});
+    expect(cached).toEqual(live);
+    expect(live.map(({ originalName, resourceUri }) => resourceUri ?? originalName)).toEqual([
       "find.item",
       "find_item",
       "read_guide",
-      "read_guide",
+      "docs://one",
+      "docs://two",
+      "docs://three",
     ]);
-    expect(
-      metadata.filter((tool) => tool.resourceUri !== undefined).map((tool) => tool.resourceUri),
-    ).toEqual(["docs://one", "docs://two"]);
-    expect(findToolByName(metadata, "demo_find_item")).toBeUndefined();
-    expect(findToolByName(metadata, "demo_read_guide")).toBeUndefined();
+    expect(new Set(live.map(({ name }) => name)).size).toBe(6);
+    for (const tool of live) {
+      expect(findToolByName(cached, tool.name)).toMatchObject({
+        originalName: tool.originalName,
+        name: tool.name,
+      });
+    }
+    expect(findToolByName(cached, "demo_find_item")).toBeUndefined();
+    expect(findToolByName(cached, "demo_read_guide")?.originalName).toBe("read_guide");
   });
 
   it("preserves complete raw descriptors through cache, live metadata and direct selection", async () => {
@@ -128,16 +142,20 @@ describe("canonical tool catalog", () => {
       uiVisibility: ["model", "app"],
       uiStreamMode: "stream-first",
     });
-    expect(live[0]?.inputSchema).toBe(descriptor.inputSchema);
     const direct = await resolvePinnedTools(
       { mcpServers: { linear: definition } },
-      { version: 1, servers: { linear: stored } },
+      { version: 2, servers: { linear: stored } },
       "server",
     );
-    const [cachedTool] = cached;
-    assert.ok(cachedTool !== undefined);
-    const { name, ...metadata } = cachedTool;
-    expect(direct).toEqual([{ ...metadata, serverName: "linear", prefixedName: name }]);
+    expect(direct).toMatchObject([
+      {
+        serverName: "linear",
+        originalName: "list_issues",
+        prefixedName: "linear_list_issues",
+        inputSchema: descriptor.inputSchema,
+        outputSchema: descriptor.outputSchema,
+      },
+    ]);
   });
 
   it("applies visibility and configured filters identically to live, cached and pinned tools", async () => {
@@ -192,8 +210,10 @@ describe("canonical tool catalog", () => {
       (await resolvePinnedTools(config, cache, "server")).map((tool) => tool.originalName),
     ).toEqual(["visible", "both"]);
     expect(await resolvePinnedTools(config, cache, "server", ["demo/app_only"])).toEqual([]);
-    definition.directTools = false;
-    expect(await resolvePinnedTools(config, cache, "server", ["demo/visible"])).toHaveLength(1);
+    const noAutomaticPins = { mcpServers: { demo: { ...definition, directTools: false } } };
+    expect(
+      await resolvePinnedTools(noAutomaticPins, cache, "server", ["demo/visible"]),
+    ).toMatchObject([{ originalName: "visible" }]);
   });
 
   it("keeps resource aliases readable outside tool filters and excludes ui:// app resources", async () => {
@@ -227,18 +247,19 @@ describe("canonical tool catalog", () => {
     expect(
       reconstructed.find((tool) => tool.resourceUri === "docs://guide")?.resourceDescriptor,
     ).toEqual(resources[0]);
-    expect(reconstructed).toContainEqual({
-      name: "demo_read_guide",
-      originalName: "read_guide",
-      description: "Read resource: docs://guide",
-      resourceUri: "docs://guide",
-      resourceDescriptor: resources[0],
+    const live = buildToolMetadata({
+      tools: entry.tools,
+      resources,
+      definition,
+      serverName: "demo",
+      prefix: "server",
     });
+    expect(reconstructed).toEqual(live.metadata);
     expect(
       (
         await resolvePinnedTools(
           { mcpServers: { demo: definition } },
-          { version: 1, servers: { demo: entry } },
+          { version: 2, servers: { demo: entry } },
           "server",
         )
       ).map((tool) => tool.originalName),
@@ -246,7 +267,7 @@ describe("canonical tool catalog", () => {
     expect(
       await resolvePinnedTools(
         { mcpServers: { demo: definition } },
-        { version: 1, servers: { demo: entry } },
+        { version: 2, servers: { demo: entry } },
         "server",
         ["demo/read_guide"],
       ),

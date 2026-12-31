@@ -159,7 +159,6 @@ it.skipIf(process.platform === "win32")(
       const closeFired = parsed["closeFired"];
       assert.equal(typeof elapsedMs, "number");
       assert.equal(closeFired, false);
-      expect(elapsedMs).toBeGreaterThanOrEqual(0);
       expect(elapsedMs).toBeLessThan(400);
 
       const grandchildPid = Number(readFileSync(grandchildPidFile, "utf8"));

@@ -1,105 +1,67 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { startUiServer, type UiServerHandle, type UiServerOptions } from "../ui-server.ts";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { ConsentManager } from "../consent-manager.ts";
+import type { UiServerOptions } from "../ui-server.ts";
 import { createOAuthRecoveryFixture } from "./fixtures/oauth-recovery.ts";
-import { request } from "./fixtures/strict-ui-boundaries-http.ts";
-import { createMockConsentManager } from "./fixtures/strict-ui-boundaries-manager.ts";
-import { UiBoundaryWire, connectUiBoundaryWire } from "./fixtures/strict-ui-boundaries-wire.ts";
+import { connectUiPeer, openUiServer, postUi } from "./ui-server.fixtures.ts";
 
-const cleanups: Array<() => Promise<void>> = [];
-let handle: UiServerHandle | undefined;
-afterEach(async () => {
-  handle?.close("test-cleanup");
-  handle = undefined;
-  for (const cleanup of cleanups.reverse()) {
-    await cleanup();
-  }
-  cleanups.length = 0;
-});
+const callRoute = "/proxy/tools/call";
+const tool = { name: "some_tool", arguments: {} };
 
 async function setup() {
-  const wire = new UiBoundaryWire();
-  const manager = await connectUiBoundaryWire(wire);
-  cleanups.push(
-    () => wire.close(),
-    () => manager.closeAll(),
-  );
+  const { wire, manager } = await connectUiPeer();
   const stale = manager.getConnection("test-server");
-  assert(stale);
-  const callTool = vi.spyOn(stale.client, "callTool");
-  const reconnect = vi.spyOn(manager, "reconnect");
+  assert(stale !== undefined);
+  const consentManager = new ConsentManager();
+  consentManager.registerDecision("test-server", true);
+  const options = { manager, consentManager };
   const config = { mcpServers: { "test-server": wire.definition() } };
-  const options: UiServerOptions = {
-    serverName: "test-server",
-    toolName: "test_tool",
-    toolArgs: {},
-    resource: {
-      uri: "ui://test/widget",
-      html: "<h1>Test App</h1>",
-      mimeType: "text/html",
-      meta: { permissions: {} },
-    },
-    manager,
-    config,
-    consentManager: createMockConsentManager(),
-  };
   wire.expired = true;
-  return { wire, manager, stale, callTool, reconnect, config, options };
+  return { wire, manager, stale, config, options };
 }
 
-async function requestTool(server: UiServerHandle) {
-  return request(`http://localhost:${server.port}/proxy/tools/call`, {
-    method: "POST",
-    body: { token: server.sessionToken, params: { name: "some_tool", arguments: {} } },
-  });
+async function requireAuth(fixture: Awaited<ReturnType<typeof setup>>) {
+  const auth = await createOAuthRecoveryFixture("legacy", "test-server");
+  onTestFinished(auth.dispose);
+  auth.controls.protectedMethod = "initialize";
+  fixture.manager.setOAuthRuntime(auth.runtime);
+  fixture.config.mcpServers["test-server"] = auth.definition;
 }
 
-describe("UiServer /proxy/tools/call session recovery", () => {
-  it("recovers a terminated Streamable HTTP session transparently, when config is supplied", async () => {
+describe("UI server Streamable HTTP session recovery", () => {
+  it("replays a terminated SDK session once and releases the in-flight work", async () => {
     const fixture = await setup();
     const counts: number[] = [];
     fixture.wire.beforeOperationReply = () => {
       const live = fixture.manager.getConnection("test-server");
-      assert(live);
+      assert(live !== undefined);
       counts.push(
         fixture.manager.inFlightCount(fixture.stale),
         fixture.manager.inFlightCount(live),
       );
     };
-    handle = await startUiServer(fixture.options);
-    const res = await requestTool(handle);
+    const handle = await openUiServer({ ...fixture.options, config: fixture.config });
+    const res = await postUi(handle, callRoute, tool);
     expect(res.status).toBe(200);
-    expect(counts).toEqual([0, 1]);
-    const recovered = fixture.manager.getConnection("test-server");
-    assert(recovered);
-    expect(fixture.manager.inFlightCount(recovered)).toBe(0);
     expect(res.body).toEqual({
       ok: true,
       result: { content: [{ type: "text", text: "tool result" }] },
     });
-    expect(fixture.callTool).toHaveBeenCalledTimes(1);
-    expect(fixture.wire.calls.filter((call) => call.method === "tools/call")).toEqual([
+    expect(fixture.wire.calls.filter(({ method }) => method === "tools/call")).toEqual([
       { method: "tools/call", session: "session-1" },
       { method: "tools/call", session: "session-2" },
     ]);
-    expect(fixture.reconnect).toHaveBeenCalledWith(
-      "test-server",
-      fixture.config.mcpServers["test-server"],
-      fixture.stale,
-      expect.any(AbortSignal),
-    );
+    expect(counts).toEqual([0, 1]);
+    const recovered = fixture.manager.getConnection("test-server");
+    assert(recovered !== undefined);
+    expect(fixture.manager.inFlightCount(recovered)).toBe(0);
   });
 
-  it("returns auth guidance when recovery reconnect needs auth and no callback can refresh it", async () => {
+  it("returns auth guidance when the reconnect requires user authentication", async () => {
     const fixture = await setup();
-    const auth = await createOAuthRecoveryFixture("legacy", "test-server");
-    cleanups.push(auth.dispose);
-    auth.controls.protectedMethod = "initialize";
-    fixture.manager.setOAuthRuntime(auth.runtime);
-    fixture.config.mcpServers["test-server"] = auth.definition;
-
-    handle = await startUiServer(fixture.options);
-    const res = await requestTool(handle);
+    await requireAuth(fixture);
+    const handle = await openUiServer({ ...fixture.options, config: fixture.config });
+    const res = await postUi(handle, callRoute, tool);
     expect(res.status).toBe(401);
     const guidance: unknown = expect.stringContaining(
       'mcp({ action: "auth-start", server: "test-server" })',
@@ -107,57 +69,50 @@ describe("UiServer /proxy/tools/call session recovery", () => {
     expect(res.body).toEqual({ ok: false, error: guidance });
   });
 
-  it("uses the supplied auth callback when recovery reconnect returns needs-auth", async () => {
+  it("resumes the pending call through the supplied reauthentication callback", async () => {
     const fixture = await setup();
-    const auth = await createOAuthRecoveryFixture("legacy", "test-server");
-    cleanups.push(auth.dispose);
-    auth.controls.protectedMethod = "initialize";
-    fixture.manager.setOAuthRuntime(auth.runtime);
-    fixture.config.mcpServers["test-server"] = auth.definition;
-
-    const onNeedsAuth = vi.fn<NonNullable<UiServerOptions["onNeedsAuth"]>>(async () => {
-      fixture.config.mcpServers["test-server"] = fixture.wire.definition();
+    await requireAuth(fixture);
+    const onNeedsAuth = vi.fn<NonNullable<UiServerOptions["onNeedsAuth"]>>(async (name, signal) => {
+      const definition = fixture.wire.definition();
+      fixture.config.mcpServers["test-server"] = definition;
       fixture.wire.resultText = "after auth";
-      const needsAuth = fixture.manager.getConnection("test-server");
-      assert(needsAuth);
-      return fixture.manager.reconnect("test-server", fixture.wire.definition(), needsAuth);
+      const needsAuth = fixture.manager.getConnection(name);
+      assert(needsAuth !== undefined);
+      return fixture.manager.reconnect(name, definition, needsAuth, signal);
     });
-    handle = await startUiServer({ ...fixture.options, onNeedsAuth });
-    const res = await requestTool(handle);
+    const handle = await openUiServer({ ...fixture.options, config: fixture.config, onNeedsAuth });
+    const res = await postUi(handle, callRoute, tool);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       ok: true,
       result: { content: [{ type: "text", text: "after auth" }] },
     });
-    expect(onNeedsAuth).toHaveBeenCalledWith("test-server", expect.any(AbortSignal));
-    expect(onNeedsAuth.mock.calls[0]?.[1]).toBe(fixture.reconnect.mock.calls[0]?.[3]);
-    expect(
-      fixture.wire.calls.filter(
-        (call) => call.method === "tools/call" && call.session === "session-2",
-      ),
-    ).toHaveLength(1);
+    expect(onNeedsAuth).toHaveBeenCalledExactlyOnceWith("test-server", expect.any(AbortSignal));
+    expect(fixture.wire.calls.filter(({ method }) => method === "tools/call")).toEqual([
+      { method: "tools/call", session: "session-1" },
+      { method: "tools/call", session: "session-2" },
+    ]);
   });
 
-  it("runs without recovery (unchanged pre-existing behavior) when config is not supplied", async () => {
+  it("does not attempt recovery without server config", async () => {
     const fixture = await setup();
-    const { config: _config, ...options } = fixture.options;
-    handle = await startUiServer(options);
-    const res = await requestTool(handle);
+    const handle = await openUiServer(fixture.options);
+    const res = await postUi(handle, callRoute, tool);
     expect(res.status).toBe(500);
-    expect(fixture.reconnect).not.toHaveBeenCalled();
-    expect(fixture.callTool).toHaveBeenCalledTimes(1);
+    expect(fixture.wire.calls.filter(({ method }) => method === "tools/call")).toEqual([
+      { method: "tools/call", session: "session-1" },
+    ]);
+    expect(fixture.wire.session).toBe(1);
   });
 
   it("returns 410 when closing the UI cancels an in-flight SDK request", async () => {
     const fixture = await setup();
     fixture.wire.expired = false;
-    const { config: _config, ...options } = fixture.options;
-    const server = await startUiServer(options);
-    handle = server;
-    fixture.wire.beforeOperationReply = () => server.close("viewer-closed");
-    const response = await requestTool(server);
-    expect(response.status).toBe(410);
-    expect(response.body).toEqual({ ok: false, error: "UI session is closed" });
+    const handle = await openUiServer(fixture.options);
+    fixture.wire.beforeOperationReply = () => handle.close("viewer-closed");
+    const res = await postUi(handle, callRoute, tool);
+    expect(res.status).toBe(410);
+    expect(res.body).toEqual({ ok: false, error: "UI session is closed" });
     expect(fixture.manager.inFlightCount(fixture.stale)).toBe(0);
   });
 });

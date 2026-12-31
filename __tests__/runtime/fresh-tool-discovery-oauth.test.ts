@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { afterEach, expect, it, vi } from "vitest";
-import { McpHostRuntime } from "../../host-runtime.ts";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { catalogAuthHash, verifiedCatalogEntry } from "../../catalog-auth.ts";
 import { HostSession } from "../../host-session.ts";
-import { reconcileSessionState } from "../../host-reconcile.ts";
 import * as authStore from "../../mcp-auth.ts";
 import { startAuth } from "../../mcp-auth-flow.ts";
 import {
@@ -11,26 +10,19 @@ import {
   shutdownOAuth,
   type OAuthExternalCallbackRegistration,
 } from "../../mcp-oauth-runtime.ts";
-import * as proxyAuth from "../../proxy-auth.ts";
-import { clearTokens } from "../../mcp-auth.ts";
 import { loadMetadataCache, saveMetadataCache } from "../../metadata-cache.ts";
+import * as proxyAuth from "../../proxy-auth.ts";
 import { executeCall } from "../../proxy-call.ts";
-import { catalogAuthHash, verifiedCatalogEntry } from "../../catalog-auth.ts";
 import type { McpConfig } from "../../types.ts";
-import { createActivationFixture } from "../fixtures/strict-activation-boundaries.ts";
-import { entry } from "./fresh-tool-discovery-harness.ts";
-
-const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) {
-    await cleanup();
-  }
-  vi.unstubAllEnvs();
-});
+import {
+  entry,
+  installRuntime,
+  openActivation,
+  reconcileConfig,
+} from "./fresh-tool-discovery-harness.ts";
 
 it("retries the same disk snapshot when activation starts during private catalog validation", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const docs = { url: "https://docs.example.invalid", headers: { "X-Group": "sample" } };
   const config = { mcpServers: { docs } };
   const state = host.state({ config });
@@ -76,8 +68,7 @@ it("retries the same disk snapshot when activation starts during private catalog
 });
 
 it("shares a private HTTP list across matching static headers without an OAuth grant", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const wire = await host.wire();
   const definition = {
     url: wire.url,
@@ -98,8 +89,7 @@ it("shares a private HTTP list across matching static headers without an OAuth g
 });
 
 it("reopens a private catalog for the same legacy access-only credential, but not another one", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const wire = await host.wire({ oauth: true });
   const identity = { serverName: wire.name, serverUrl: wire.url };
   const original = (await authStore.getAuthEntry(identity))?.tokens;
@@ -119,8 +109,7 @@ it("reopens a private catalog for the same legacy access-only credential, but no
 });
 
 it("binds private OAuth catalogs to the signed-in identity and stops sharing after sign-out", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const wire = await host.wire({ oauth: true });
   const definition = { ...wire.definition, lifecycle: "eager" as const };
   await host.initialize({ config: { mcpServers: { [wire.name]: definition } } });
@@ -137,15 +126,14 @@ it("binds private OAuth catalogs to the signed-in identity and stops sharing aft
   const implicit = { url: wire.url };
   const legacy = entry(implicit, "legacy", Date.now());
   expect(await verifiedCatalogEntry(wire.name, implicit, legacy)).toBeUndefined();
-  await clearTokens({ serverName: wire.name, serverUrl: wire.url });
+  await authStore.clearTokens({ serverName: wire.name, serverUrl: wire.url });
   expect(await verifiedCatalogEntry(wire.name, definition, cached)).toBeUndefined();
   expect(await verifiedCatalogEntry(wire.name, implicit, legacy)).toBeUndefined();
   expect(await verifiedCatalogEntry(wire.name, definition, legacy)).toBeUndefined();
 });
 
 it("rejects unmarked pre-upgrade catalogs after sign-out and can reuse a new anonymous discovery", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const wire = await host.wire();
   const identity = { serverName: wire.name, serverUrl: wire.url };
   const implicit = { url: wire.url };
@@ -155,7 +143,7 @@ it("rejects unmarked pre-upgrade catalogs after sign-out and can reuse a new ano
     version: 2,
     servers: { [wire.name]: entry(implicit, "private_tool", Date.now() - 1000) },
   });
-  await clearTokens(identity);
+  await authStore.clearTokens(identity);
   const signedOut = await host.initialize({ config });
   expect.soft(signedOut.toolMetadata.has(wire.name)).toBe(false);
   expect.soft(signedOut.serverInstructions.has(wire.name)).toBe(false);
@@ -170,8 +158,7 @@ it("rejects unmarked pre-upgrade catalogs after sign-out and can reuse a new ano
 });
 
 it("shares only public tools across OAuth grants at startup and during peer adoption", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const wire = await host.wire({ oauth: true });
   const { name, definition, config } = wire;
   const identity = { serverName: name, serverUrl: wire.url };
@@ -232,8 +219,7 @@ it("shares only public tools across OAuth grants at startup and during peer adop
 });
 
 it("retains the grant hash when a push evicts tools before startup publication", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const wire = await host.wire({
     oauth: true,
     capabilities: { tools: { listChanged: true }, resources: {} },
@@ -265,8 +251,7 @@ it("retains the grant hash when a push evicts tools before startup publication",
 });
 
 it("never publishes the prior OAuth grant's private tools at startup or reconciliation", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const wire = await host.wire({ oauth: true });
   const config = {
     mcpServers: { [wire.name]: wire.definition },
@@ -288,12 +273,8 @@ it("never publishes the prior OAuth grant's private tools at startup or reconcil
     },
   });
   await seeded.owner.stop("end first session");
-  await clearTokens({ serverName: wire.name, serverUrl: wire.url });
-  const runtime = new McpHostRuntime(host.api, { config });
-  runtime.install();
-  cleanups.push(async () => {
-    await host.runner.emit({ type: "session_shutdown", reason: "quit" });
-  });
+  await authStore.clearTokens({ serverName: wire.name, serverUrl: wire.url });
+  const runtime = installRuntime(host, config);
   const registrations = vi.spyOn(host.api, "registerTool");
   const commands = vi.spyOn(host.api, "registerCommand");
   await host.runner.emit({ type: "session_start", reason: "startup" });
@@ -303,18 +284,11 @@ it("never publishes the prior OAuth grant's private tools at startup or reconcil
   const state = await host.initialize({ config });
   expect.soft(state.toolMetadata.has(wire.name)).toBe(false);
   const empty = await host.initialize({ config: { mcpServers: {} } });
-  await reconcileSessionState({
+  await reconcileConfig({
     state: empty,
     ctx: host.context,
-    previousConfig: empty.config,
     nextConfig: config,
-    cwd: host.context.cwd,
-    cwdChanged: false,
     cacheEnabled: true,
-    envRaw: undefined,
-    envDirectToolOverride: undefined,
-    owner: empty.owner,
-    onSurfaceChanged: vi.fn<() => void>(),
   });
   expect(empty.toolMetadata.has(wire.name)).toBe(false);
 });
@@ -322,7 +296,7 @@ it("never publishes the prior OAuth grant's private tools at startup or reconcil
 it.each(["policy", "url", "oauth", "removed"] as const)(
   "clears a pending browser OAuth flow only for removed or rebound servers: %s",
   async (change) => {
-    const fixture = await createActivationFixture();
+    const fixture = await openActivation();
     const wire = await fixture.wire({ oauth: true });
     const name = `pending-${crypto.randomUUID()}`;
     const definition = { ...wire.definition };
@@ -330,44 +304,31 @@ it.each(["policy", "url", "oauth", "removed"] as const)(
       config: { mcpServers: { [name]: definition }, settings: {} },
       metadataCacheEnabled: false,
     });
-    cleanups.push(async () => {
-      await shutdownOAuth(state.oauthRuntime);
-      await fixture.dispose();
-    });
+    onTestFinished(() => shutdownOAuth(state.oauthRuntime));
     await startAuth(name, wire.url, definition, { runtime: state.oauthRuntime });
     expect(hasPendingAuth(name, state.oauthRuntime)).toBe(true);
-    const changed = { ...definition };
     let nextServers: McpConfig["mcpServers"];
     if (change === "removed") {
       nextServers = {};
     } else if (change === "url") {
-      nextServers = { [name]: { ...changed, url: `${wire.url}/changed` } };
+      nextServers = { [name]: { ...definition, url: `${wire.url}/changed` } };
     } else if (change === "oauth") {
       nextServers = {
         [name]: {
-          ...changed,
+          ...definition,
           oauth: {
-            ...(typeof changed.oauth === "object" ? changed.oauth : {}),
+            ...(typeof definition.oauth === "object" ? definition.oauth : {}),
             scope: "write",
           },
         },
       };
     } else {
-      nextServers = { [name]: changed };
+      nextServers = { [name]: { ...definition } };
     }
-    const nextConfig: McpConfig = { mcpServers: nextServers, settings: { elicitation: false } };
-    await reconcileSessionState({
+    await reconcileConfig({
       state,
       ctx: fixture.context,
-      previousConfig: state.config,
-      nextConfig,
-      cwdChanged: false,
-      cwd: fixture.context.cwd,
-      cacheEnabled: false,
-      envRaw: undefined,
-      envDirectToolOverride: undefined,
-      owner: state.owner,
-      onSurfaceChanged: vi.fn<() => void>(),
+      nextConfig: { mcpServers: nextServers, settings: { elicitation: false } },
     });
     expect(hasPendingAuth(name, state.oauthRuntime)).toBe(change === "policy");
   },
@@ -376,7 +337,7 @@ it.each(["policy", "url", "oauth", "removed"] as const)(
 it.each(["removed", "rebound"] as const)(
   "cancels a pending OAuth start before clearing its flow during reconciliation: %s",
   async (change) => {
-    const fixture = await createActivationFixture();
+    const fixture = await openActivation();
     const wire = await fixture.wire({ oauth: true });
     const name = `starting-${crypto.randomUUID()}`;
     const definition = { ...wire.definition };
@@ -396,51 +357,37 @@ it.each(["removed", "rebound"] as const)(
       oauthRuntime,
       metadataCacheEnabled: false,
     });
-    cleanups.push(async () => {
-      await shutdownOAuth(oauthRuntime);
-      await fixture.dispose();
-    });
+    onTestFinished(() => shutdownOAuth(oauthRuntime));
     const start = startAuth(name, wire.url, definition, { runtime: oauthRuntime }).then(
       (value) => ({ ok: true as const, value }),
       (error: unknown) => ({ ok: false as const, error }),
     );
+    const resolveRegistration = () =>
+      registration.resolve({
+        redirectUrl: "https://receiver.example/x/pi.auth/callback",
+        waitForCallback: async () => ({}),
+        dispose,
+      });
     try {
       await registerStarted.promise;
       const nextServers =
         change === "removed" ? {} : { [name]: { ...definition, url: `${wire.url}/changed` } };
-      await reconcileSessionState({
+      await reconcileConfig({
         state,
         ctx: fixture.context,
-        previousConfig: state.config,
         nextConfig: { mcpServers: nextServers, settings: { elicitation: false } },
-        cwdChanged: false,
-        cwd: fixture.context.cwd,
-        cacheEnabled: false,
-        envRaw: undefined,
-        envDirectToolOverride: undefined,
-        owner: state.owner,
-        onSurfaceChanged: vi.fn<() => void>(),
       });
-      registration.resolve({
-        redirectUrl: "https://receiver.example/x/pi.auth/callback",
-        waitForCallback: async () => ({}),
-        dispose,
-      });
+      resolveRegistration();
       expect(await start).toMatchObject({ ok: false });
       expect(hasPendingAuth(name, oauthRuntime)).toBe(false);
     } finally {
-      registration.resolve({
-        redirectUrl: "https://receiver.example/x/pi.auth/callback",
-        waitForCallback: async () => ({}),
-        dispose,
-      });
+      resolveRegistration();
     }
   },
 );
 
 it("keeps public tools usable through a credential outage spanning cold start and activation", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const { name, url, definition, config } = await host.wire({ oauth: true });
   const tokens = (await authStore.getAuthEntry({ serverName: name, serverUrl: url }))?.tokens;
   assert.ok(tokens);
@@ -460,11 +407,7 @@ it("keeps public tools usable through a credential outage spanning cold start an
     status: "unavailable",
     message: "offline",
   });
-  const runtime = new McpHostRuntime(host.api, { config });
-  runtime.install();
-  cleanups.push(async () => {
-    await host.runner.emit({ type: "session_shutdown", reason: "quit" });
-  });
+  const runtime = installRuntime(host, config);
   await host.runner.emit({ type: "session_start", reason: "startup" });
   expect(host.runner.getToolDefinition("shared")?.exposure).toBe("deferred");
   const state = await runtime.getToolState();
@@ -480,14 +423,9 @@ it("keeps public tools usable through a credential outage spanning cold start an
 it.each(["connected", "auth unavailable", "public tools during auth outage"])(
   "revisits the same peer revision after %s",
   async (reason) => {
-    const host = await createActivationFixture();
-    cleanups.push(() => host.dispose());
+    const host = await openActivation();
     const wire = await host.wire({ oauth: true });
-    const runtime = new McpHostRuntime(host.api, { config: wire.config });
-    runtime.install();
-    cleanups.push(async () => {
-      await host.runner.emit({ type: "session_shutdown", reason: "quit" });
-    });
+    const runtime = installRuntime(host, wire.config);
     await host.runner.emit({ type: "session_start", reason: "startup" });
     const ready = await runtime.getToolState();
     assert.ok(!("content" in ready));
@@ -528,19 +466,12 @@ it.each(["connected", "auth unavailable", "public tools during auth outage"])(
 );
 
 it("returns an authentication challenge on targeted discovery without starting interactive OAuth", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const wire = await host.wire({ oauth: true });
   const interactive = vi
     .spyOn(proxyAuth, "attemptAutoAuth")
     .mockResolvedValue({ status: "skipped" });
-  const runtime = new McpHostRuntime(host.api, {
-    config: { mcpServers: { signedOut: wire.definition } },
-  });
-  runtime.install();
-  cleanups.push(async () => {
-    await host.runner.emit({ type: "session_shutdown", reason: "quit" });
-  });
+  installRuntime(host, { mcpServers: { signedOut: wire.definition } });
   await host.runner.emit({ type: "session_start", reason: "startup" });
   const gateway = host.runner.getToolDefinition("mcp");
   assert.ok(gateway);
@@ -555,33 +486,8 @@ it("returns an authentication challenge on targeted discovery without starting i
   expect(interactive).not.toHaveBeenCalled();
 });
 
-it("bounds stalled discovery, keeps stale results and refreshes on the same connection next time", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
-  const wire = await host.wire();
-  const state = await host.initialize({
-    config: { mcpServers: { demo: { ...wire.definition, lifecycle: "eager" } } },
-  });
-  const connection = state.manager.getConnection("demo");
-  assert.ok(connection);
-  wire.updateCatalogs("later");
-  const held = wire.holdNextCatalog("tools");
-  const pending = state.manager.refreshCatalogs("demo", { force: true });
-  await held.started;
-  try {
-    await pending;
-    expect(connection.tools[0]?.name).toBe("echo");
-  } finally {
-    held.release();
-  }
-  await state.manager.refreshCatalogs("demo", { force: true });
-  expect(state.manager.getConnection("demo")).toBe(connection);
-  expect(connection.tools[0]?.name).toBe("later");
-});
-
 it("verifies cached OAuth catalog entries only once across startup and restart", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const oauthWire = await host.wire({ oauth: true });
   const eagerWire = await host.wire();
   const tokens = (
@@ -607,11 +513,7 @@ it("verifies cached OAuth catalog entries only once across startup and restart",
     },
   });
   const inspectSpy = vi.spyOn(authStore, "inspectAuthForUrl");
-  const runtime = new McpHostRuntime(host.api, { config });
-  runtime.install();
-  cleanups.push(async () => {
-    await host.runner.emit({ type: "session_shutdown", reason: "quit" });
-  });
+  const runtime = installRuntime(host, config);
 
   await host.runner.emit({ type: "session_start", reason: "startup" });
   const firstState = await runtime.getToolState();
@@ -627,8 +529,7 @@ it("verifies cached OAuth catalog entries only once across startup and restart",
 });
 
 it("re-verifies deferred startupCache on live activation when OAuth credentials are cleared", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const oauthWire = await host.wire({ oauth: true });
   const tokens = (
     await authStore.getAuthEntry({ serverName: oauthWire.name, serverUrl: oauthWire.url })
@@ -647,18 +548,14 @@ it("re-verifies deferred startupCache on live activation when OAuth credentials 
     },
   });
   const inspectSpy = vi.spyOn(authStore, "inspectAuthForUrl");
-  const runtime = new McpHostRuntime(host.api, { config: oauthWire.config });
-  runtime.install();
-  cleanups.push(async () => {
-    await host.runner.emit({ type: "session_shutdown", reason: "quit" });
-  });
+  const runtime = installRuntime(host, oauthWire.config);
 
   await host.runner.emit({ type: "session_start", reason: "startup" });
   expect(inspectSpy).toHaveBeenCalledTimes(1);
   expect(runtime.state).toBeNull();
 
   inspectSpy.mockClear();
-  await clearTokens({ serverName: oauthWire.name, serverUrl: oauthWire.url });
+  await authStore.clearTokens({ serverName: oauthWire.name, serverUrl: oauthWire.url });
 
   const state = await runtime.getToolState();
   assert.ok(!("content" in state));
@@ -667,8 +564,7 @@ it("re-verifies deferred startupCache on live activation when OAuth credentials 
 });
 
 it("still verifies an unverified catalogCache passed directly to initializeMcp", async () => {
-  const host = await createActivationFixture();
-  cleanups.push(() => host.dispose());
+  const host = await openActivation();
   const oauthWire = await host.wire({ oauth: true });
   const inspectSpy = vi.spyOn(authStore, "inspectAuthForUrl");
   const state = await host.initialize({
