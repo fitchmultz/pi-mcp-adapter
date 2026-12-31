@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.42 - 2026-12-31
+
+<!-- npm-release:unreleased:start -->
+<!-- npm-release:unreleased:end -->
+
+- fix(ci): check shared automation checkouts against the workflow pin (#418) ([b6c8fcd](https://github.com/fitchmultz/pi-mcp-adapter/commit/b6c8fcd75e7437de115f0f28fb22ea828b471d0a))
+
+### What's Changed
+
+- fix(ci): check shared automation checkouts against the workflow pin by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/418
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.41...v9.0.42
+
 ## 9.0.41 - 2026-12-31
 
 <!-- npm-release:unreleased:start -->
