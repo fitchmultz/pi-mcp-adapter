@@ -136,7 +136,7 @@ writeJson(join(consumer, "package.json"), {
   private: true,
   dependencies: { [release["name"]]: `file:${tarball}` },
 });
-run("npm", ["install", "--omit=dev", "--ignore-scripts", "--legacy-peer-deps"], {
+run("npm", ["install", "--omit=dev", "--ignore-scripts"], {
   cwd: consumer,
   env,
 });

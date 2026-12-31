@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "skipLibCheck": true
+  },
+  "files": ["../npm-normalize-package-bin.d.ts"],
+  "include": [
+    "**/*",
+    "../__tests__/roam/**/*",
+    "../__tests__/durable/durable-adapter-catalog-pools.test.ts"
+  ],
+  "exclude": []
+}

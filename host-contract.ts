@@ -162,9 +162,18 @@ export function withResolvedExecutionCwd<T extends ExtensionContext>(
   });
 }
 
+type ContextValues = Pick<ExtensionContext, "cwd" | "isProjectTrusted" | "ui" | "signal"> & {
+  executionCwd: string;
+  [executionCwdSnapshot]: true;
+};
+
+type ContextDescriptors = {
+  [K in keyof ContextValues]?: TypedPropertyDescriptor<ContextValues[K]>;
+};
+
 function defineContextProperties<T extends ExtensionContext>(
   ctx: T,
-  overrides: PropertyDescriptorMap,
+  overrides: ContextDescriptors,
 ): T {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- QX-032: defineProperties preserves the native context's own descriptors, but its return type only describes the empty target.
   return Object.defineProperties(
@@ -183,7 +192,7 @@ export function cloneHostContext(
   ctx: ExtensionContext,
   overrides: ContextOverrides,
 ): ExtensionContext {
-  const descriptors: PropertyDescriptorMap = {};
+  const descriptors: ContextDescriptors = {};
   if ("ui" in overrides) {
     descriptors["ui"] = {
       value: overrides.ui,

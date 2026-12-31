@@ -12,6 +12,7 @@ const negativeTypeTests = new Set([
   "__tests__/oauth-config.test-d.ts",
   "__tests__/protocol-config.test-d.ts",
 ]);
+const lineBreak = /\r\n|[\n\r\u2028\u2029]/u;
 
 /**
  * @param {string} source
@@ -45,8 +46,8 @@ function typeDirectiveFailure(file, comment) {
   const typeValue =
     comment.type === "Line"
       ? comment.value.replace(/^\/+/u, "").trim()
-      : (comment.value.split("\n").at(-1) ?? "").trim().replace(/^[/*]*\s*/u, "");
-  if (/^@ts-(?:ignore|nocheck)/iu.test(typeValue)) {
+      : (comment.value.split(lineBreak).at(-1) ?? "").trim().replace(/^[/*]*\s*/u, "");
+  if (typeValue.startsWith("@ts-ignore") || /^@ts-nocheck/iu.test(typeValue)) {
     return "TypeScript error suppression is not permitted";
   }
   if (!typeValue.startsWith("@ts-expect-error")) {
@@ -55,7 +56,7 @@ function typeDirectiveFailure(file, comment) {
   if (!negativeTypeTests.has(file)) {
     return "negative type directives are restricted to approved type tests";
   }
-  const description = typeValue.slice("@ts-expect-error".length);
+  const description = typeValue.slice("@ts-expect-error".length).replace(/^:/u, "");
   if (!/^\s/u.test(description) || description.trim().length < 10) {
     return "negative type directive needs a description of at least ten characters";
   }
@@ -84,8 +85,8 @@ function commentLine(source, comment, reason) {
     ? comment.value.search(/\S/u)
     : comment.value.toLowerCase().lastIndexOf("@ts-");
   return (
-    source.slice(0, comment.start).split("\n").length +
-    comment.value.slice(0, directiveOffset).split("\n").length -
+    source.slice(0, comment.start).split(lineBreak).length +
+    comment.value.slice(0, directiveOffset).split(lineBreak).length -
     1
   );
 }

@@ -1,5 +1,29 @@
-import type { UiResourceCsp, UiResourceMeta } from "./types.ts";
+import type { McpUiResourcePermissions } from "@modelcontextprotocol/ext-apps";
 import { isUiJsonObject } from "./ui-json.ts";
+
+// Keep the browser SDK's permission contract on the UI surface, out of the Node runtime graph.
+export type UiResourcePermissions = McpUiResourcePermissions;
+
+export interface UiResourceCsp {
+  resourceDomains?: string[];
+  connectDomains?: string[];
+  frameDomains?: string[];
+  baseUriDomains?: string[];
+}
+
+export interface UiResourceMeta {
+  csp?: UiResourceCsp;
+  permissions?: UiResourcePermissions;
+  domain?: string;
+  prefersBorder?: boolean;
+}
+
+export interface UiResourceContent {
+  uri: string;
+  html: string;
+  mimeType?: string;
+  meta: UiResourceMeta;
+}
 
 const OPENAI_CSP_FIELD_MAPPINGS = [
   ["resource_domains", "resourceDomains"],

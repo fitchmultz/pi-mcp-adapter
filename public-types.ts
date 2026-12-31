@@ -1,4 +1,10 @@
 export * from "./types.ts";
+export type {
+  UiResourceContent,
+  UiResourceCsp,
+  UiResourceMeta,
+  UiResourcePermissions,
+} from "./ui-resource-meta.ts";
 export type { ContentBlock, McpAdapterOptions } from "./host-types.ts";
 export {
   UI_STREAM_HOST_CONTEXT_KEY,

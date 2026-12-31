@@ -20,7 +20,8 @@ import {
   UI_STREAM_STRUCTURED_CONTENT_KEY,
 } from "../ui-stream-types.ts";
 import type { McpServerManager } from "../server-manager.ts";
-import type { McpConfig, UiResourceContent } from "../types.ts";
+import type { McpConfig } from "../types.ts";
+import type { UiResourceContent } from "../ui-resource-meta.ts";
 import { connectSSE, request } from "./fixtures/strict-ui-boundaries-http.ts";
 import {
   createClient,

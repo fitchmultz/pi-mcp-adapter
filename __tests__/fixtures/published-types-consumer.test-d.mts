@@ -11,6 +11,10 @@ import {
   type McpConfig,
   type McpToolCallEvent,
   type ServerStreamResultPatchNotification,
+  type UiResourceContent,
+  type UiResourceCsp,
+  type UiResourceMeta,
+  type UiResourcePermissions,
 } from "@fitchmultz/pi-mcp-adapter/types";
 import {
   authenticate,
@@ -71,6 +75,10 @@ const snapshot: McpStatusSnapshot = {
   disabledCount: 0,
 };
 const prompt: string | undefined = extractUiPromptText({ prompt: "hello" });
+const csp: UiResourceCsp = { resourceDomains: ["https://example.com"] };
+const permissions: UiResourcePermissions = { camera: {} };
+const meta: UiResourceMeta = { csp, permissions };
+const resource: UiResourceContent = { uri: "ui://demo", html: "<p>Hello</p>", meta };
 const patchMethod: string = SERVER_STREAM_RESULT_PATCH_METHOD;
 const patch: ServerStreamResultPatchNotification = {
   method: SERVER_STREAM_RESULT_PATCH_METHOD,
@@ -123,6 +131,7 @@ export {
   channel,
   snapshot,
   prompt,
+  resource,
   patch,
   patchMethod,
   loadedRuntimeConfig,

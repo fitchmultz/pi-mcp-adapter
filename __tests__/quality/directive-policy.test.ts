@@ -111,6 +111,7 @@ describe("directive policy", () => {
         "/* notes\n oxlint-disable no-debugger */",
         "/*\n * eslint-disable no-debugger\n */",
         "/** @ts-ignore\n * not a TypeScript directive */",
+        "// @TS-IGNORE and @TS-EXPECT-ERROR are not compiler directives.",
       ].join("\n"),
     );
     const negatives = [
@@ -120,7 +121,7 @@ describe("directive policy", () => {
     ].map((file) =>
       checkSource(
         file,
-        '// @ts-expect-error A string is not assignable to a number.\nconst number: number = "x";\n',
+        '// @ts-expect-error: A string is not assignable to a number.\nconst number: number = "x";\n',
       ),
     );
     expect(literals.status, literals.stderr).toBe(0);
@@ -143,7 +144,19 @@ describe("directive policy", () => {
     ["JSDoc ignore", "src.ts", "/** @ts-ignore */\nfoo();\n", "TypeScript error suppression"],
     ["JSDoc glued", "src.ts", "/**@ts-ignore*/\nfoo();\n", "TypeScript error suppression"],
     ["nocheck", "src.ts", "// @ts-nocheck\nfoo();\n", "TypeScript error suppression"],
-    ["JS pragma", "src.js", "// @TS-NOCHECK\nfoo();\n", "TypeScript error suppression"],
+    ["JS pragma", "src.cjs", "/// \t@TS-NOCHECK\nfoo();\n", "TypeScript error suppression"],
+    [
+      "Unicode pragma suffix",
+      "src.ts",
+      "// @TS-NOCHECKK\nfoo();\n",
+      "TypeScript error suppression",
+    ],
+    [
+      "checked JavaScript negative directive",
+      "src.mjs",
+      "//\t@ts-expect-error A checked JavaScript file must report this error.\nMath.sqrt('x');\n",
+      "restricted to approved type tests",
+    ],
     [
       "negative in implementation",
       "src.ts",
@@ -196,10 +209,27 @@ describe("directive policy", () => {
     expect(result.stderr).toContain("block.ts:2: TypeScript error suppression");
   });
 
-  it("finds a TypeScript directive at the end of a multiline JSDoc comment", () => {
-    const result = checkSource("block.ts", "/**\n * @ts-ignore */\nfoo();\n");
+  it.each(["\n", "\r\n", "\r", "\u2028", "\u2029"])(
+    "finds a TypeScript directive after a %j line break in a JSDoc comment",
+    (lineBreak) => {
+      const result = checkSource(
+        "block.ts",
+        `/** Notes${lineBreak} * @ts-ignore */${lineBreak}Math.sqrt('x');\n`,
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("block.ts:2: TypeScript error suppression");
+    },
+  );
+
+  it.each([
+    "/* oxlint-disable */",
+    "// oxlint-disable-next-line typescript/ban-ts-comment",
+    "/* eslint-disable typescript/ban-ts-comment */",
+  ])("cannot be turned off with %s", (disable) => {
+    const result = checkSource("file.ts", `${disable}\n// @ts-ignore\nMath.sqrt('x');\n`);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("block.ts:2: TypeScript error suppression");
+    expect(result.stderr).toContain("file.ts:1: lint directive is not authorized");
+    expect(result.stderr).toContain("file.ts:2: TypeScript error suppression");
   });
 
   it("fails if a maintained source cannot be parsed", () => {
@@ -213,13 +243,11 @@ const exceptionSites = loadExceptionSites();
 const managerSites = exceptionSites.filter((entry) => entry.id === "QX-024");
 const managerFiles = [...new Set(managerSites.map((entry) => entry.file))];
 
-it("records only the nine approved inline sites", () => {
+it("records only the approved inline sites", () => {
   expect(exceptionSites.map(({ id, file, scope }) => [id, file, scope.name])).toEqual([
     ["QX-007", "__tests__/fixtures/oauth-cross-app-stdio.ts", "reportClientCapabilities"],
     ["QX-007", "__tests__/runtime/fixtures/elicitation-server.mjs", "reportClientCapabilities"],
-    ["QX-016", "__tests__/runtime/callback-http-lifetime.test.ts", "originalTokens"],
     ["QX-024", "connection-http.ts", "constructor"],
-    ["QX-024", "connection-runtime.ts", "setLoggingLevel"],
     ["QX-024", "connection-runtime.ts", "SSEClientTransport"],
     ["QX-024", "connection-oauth-ownership.ts", "ownOAuthProvider"],
     ["QX-032", "host-contract.ts", "defineContextProperties"],
@@ -277,10 +305,7 @@ describe("manager operation inventory", { timeout: 30_000 }, () => {
     const replacement = checkSource(
       "forward.ts",
       source.slice(0, operation) +
-        entry.operation.replace(
-          /SSEClientTransport|setLoggingLevel|saveAuthorizationServerUrl/u,
-          "unauthorized",
-        ) +
+        entry.operation.replace(/SSEClientTransport|saveAuthorizationServerUrl/u, "unauthorized") +
         source.slice(operation + entry.operation.length),
       entries,
     );
@@ -356,27 +381,6 @@ const contextSite = {
   path: ["body", "body", 0],
   nodeType: "ReturnStatement",
   operation: contextOperation,
-  guards: [],
-};
-const captureDirective =
-  "// oxlint-disable-next-line typescript/unbound-method -- QX-016: retain the original for a receiver-preserving call.";
-const captureOperation = "McpOAuthProvider.prototype.tokens";
-const neighboringMethod = "McpOAuthProvider.prototype.saveTokens";
-const captureSource = [
-  'import { McpOAuthProvider } from "./adapter/mcp-oauth-provider.ts";',
-  "export const originalTokens =",
-  captureDirective,
-  `${captureOperation};`,
-  "",
-].join("\n");
-const captureSite = {
-  id: "QX-016",
-  file: "forward.ts",
-  rule: "typescript/unbound-method",
-  scope: { type: "VariableDeclarator", name: "originalTokens" },
-  path: ["init"],
-  nodeType: "MemberExpression",
-  operation: captureOperation,
   guards: [],
 };
 const capabilitySource = [
@@ -463,13 +467,6 @@ describe("operation-bound exceptions", () => {
       authorized: contextSite,
       neighbor: `${contextSource}export function unrelated(value: object): string {\nreturn value as string;\n}\n`,
       diagnostic: ["forward.ts:7:", "[Error/typescript(no-unsafe-type-assertion)]"],
-    },
-    {
-      name: "OAuth token reader",
-      source: captureSource,
-      authorized: captureSite,
-      neighbor: `${captureSource}export const unrelated = ${neighboringMethod};\n`,
-      diagnostic: ["forward.ts:5:", "[Error/typescript(unbound-method)]"],
     },
     {
       name: "legacy initialized capabilities",
@@ -689,25 +686,5 @@ describe("operation-bound exceptions", () => {
     const result = checkSource(file, source, entries);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Authorized operation changed");
-  });
-
-  it("rejects copied, replaced and duplicate token reader captures", () => {
-    const copied = checkSource("copied.ts", captureSource, [captureSite]);
-    const replaced = checkSource(
-      "forward.ts",
-      captureSource.replace(captureOperation, neighboringMethod),
-      [captureSite],
-    );
-    const duplicate = checkSource(
-      "forward.ts",
-      `${captureSource}\nfunction duplicate() {\nconst originalTokens =\n${captureDirective}\n${captureOperation};\n}\n`,
-      [captureSite],
-    );
-    expect(copied.status).toBe(1);
-    expect(copied.stderr).toContain("lint directive is not authorized for this operation");
-    expect(replaced.status).toBe(1);
-    expect(replaced.stderr).toContain("Authorized operation changed");
-    expect(duplicate.status).toBe(1);
-    expect(duplicate.stderr).toContain("Exception scope is missing or ambiguous");
   });
 });

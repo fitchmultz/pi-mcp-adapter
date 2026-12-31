@@ -2,13 +2,8 @@ import type { ReadResourceResult } from "@modelcontextprotocol/client";
 import { logger } from "./logger.ts";
 import type { SessionRecoveryDeps } from "./session-recovery.ts";
 import type { McpServerManager } from "./server-manager.ts";
-import {
-  isServerDisabled,
-  type McpConfig,
-  type UiResourceContent,
-  type UiResourceMeta,
-} from "./types.ts";
-import { extractUiMeta } from "./ui-resource-meta.ts";
+import { isServerDisabled, type McpConfig } from "./types.ts";
+import { extractUiMeta, type UiResourceContent, type UiResourceMeta } from "./ui-resource-meta.ts";
 
 // MCP Apps resource media type; metadata reads must not import the app bridge.
 export const RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";

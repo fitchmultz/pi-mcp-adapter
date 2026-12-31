@@ -344,7 +344,7 @@
         "scripts/compat-host.mjs",
         "scripts/compat-package-smoke.mjs",
         "scripts/release-candidate.mjs",
-        "scripts/native-compat/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"
+        "scripts/native-compat/{cli-proof,readback,run}.ts"
       ],
       "rules": {
         "typescript/no-unnecessary-condition": [
@@ -445,7 +445,6 @@
               "expect$",
               "expect.soft$",
               "expect.poll$",
-              "expectTypeOf$",
               "assert$",
               "assert.ok$",
               "assert.strictEqual$",
@@ -457,8 +456,7 @@
               "assert.match$",
               "assert.rejects$",
               "assert.throws$",
-              "assert.fail$",
-              "assertType$"
+              "assert.fail$"
             ]
           }
         ],
@@ -467,7 +465,7 @@
       }
     },
     {
-      "files": ["./sampling-handler.ts", "__tests__/runtime/sampling-handler.test.ts"],
+      "files": ["./sampling-handler.ts"],
       "rules": {
         "typescript/no-deprecated": [
           "error",
@@ -490,6 +488,23 @@
       }
     },
     {
+      "files": ["__tests__/runtime/sampling-handler.test.ts"],
+      "rules": {
+        "typescript/no-deprecated": [
+          "error",
+          {
+            "allow": [
+              {
+                "from": "package",
+                "package": "@modelcontextprotocol/client",
+                "name": ["CreateMessageRequest", "ModelPreferences"]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["roam/**/*.{js,jsx,ts,tsx}"],
       "plugins": ["react"],
       "rules": {
@@ -499,10 +514,7 @@
         "react/jsx-no-undef": "error",
         "react/react-in-jsx-scope": "off",
         "react/no-object-type-as-default-prop": "off",
-        "import/no-unassigned-import": [
-          "error",
-          { "allow": ["**/*.css", "server-only", "client-only"] }
-        ]
+        "import/no-unassigned-import": ["error", { "allow": ["**/*.css"] }]
       }
     },
     {

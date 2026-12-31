@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "target": "ES2024",
+    "target": "ES2025",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "lib": ["ES2025", "ESNext.Disposable", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
@@ -26,7 +26,7 @@
     "allowJs": true,
     "checkJs": true,
     "isolatedDeclarations": false,
-    "skipLibCheck": true,
+    "skipLibCheck": false,
     "noEmit": true,
     "noCheck": false,
     "resolveJsonModule": true,
@@ -39,10 +39,17 @@
     "*.js",
     "*.mjs",
     "*.cjs",
-    "roam/**/*",
     "__tests__/**/*",
     "scripts/**/*",
     "conformance/**/*.ts"
   ],
-  "exclude": ["app-bridge.bundle.js", "host-browser.bundle.js", "dist", "node_modules", "examples"]
+  "exclude": [
+    "app-bridge.bundle.js",
+    "host-browser.bundle.js",
+    "dist",
+    "node_modules",
+    "examples",
+    "__tests__/roam",
+    "__tests__/durable/durable-adapter-catalog-pools.test.ts"
+  ]
 }

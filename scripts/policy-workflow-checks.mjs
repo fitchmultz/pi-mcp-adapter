@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { forEachChild, parse as parseShell } from "unbash";
-import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, visit } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import { z } from "zod";
 
 /** @import { SyntaxNode } from "unbash" */
@@ -11,18 +11,18 @@ const MAX_HEREDOC_LINES = 15;
 const PINNED_STANDARDS = [
   {
     slug: "agent-baseline",
-    version: "v1.8",
-    url: "https://fitchhub.com/standards/agent-baseline/v1.8.md",
+    version: "v1.9",
+    url: "https://fitchhub.com/standards/agent-baseline/v1.9.md",
   },
   {
     slug: "oxlint-oxfmt",
-    version: "v6.4",
-    url: "https://fitchhub.com/standards/oxlint-oxfmt/v6.4.md",
+    version: "v6.5",
+    url: "https://fitchhub.com/standards/oxlint-oxfmt/v6.5.md",
   },
 ];
-const SHA_PIN_RE = /@[0-9a-f]{40}$/u;
+const SHA_PIN_RE = /@([0-9a-f]{40})$/u;
 const IMAGE_PIN_RE = /@sha256:[0-9a-f]{64}$/u;
-const FIRST_PARTY_MAIN_RE = /^fitchmultz\/\.github\/\.github\/workflows\/[^/\s]+\.ya?ml@main$/u;
+const SHARED_AUTOMATION_PREFIX = "fitchmultz/.github/";
 const WORKFLOW_EXPRESSION_RE = /\$\{\{.*?\}\}/gsu;
 
 const standardsRecordSchema = z.object({
@@ -33,31 +33,17 @@ const standardsRecordSchema = z.object({
       url: z.string(),
     }),
   ),
-  waivers: z.array(
-    z.object({
-      id: z.string(),
-      rule: z.string(),
-      scope: z.string(),
-    }),
-  ),
 });
 
 /**
  * @param {string} root
  */
-export function readStandardsRecord(root) {
+export function verifyStandardsRecord(root) {
   const recordPath = join(root, ".fitchhub/standards-record.json");
   if (!existsSync(recordPath)) {
     throw new Error("Missing .fitchhub/standards-record.json");
   }
-  return standardsRecordSchema.parse(JSON.parse(readFileSync(recordPath, "utf8")));
-}
-
-/**
- * @param {string} root
- */
-export function verifyStandardsRecord(root) {
-  const record = readStandardsRecord(root);
+  const record = standardsRecordSchema.parse(JSON.parse(readFileSync(recordPath, "utf8")));
   for (const expected of PINNED_STANDARDS) {
     const actual = record.standards.find((entry) => entry.slug === expected.slug);
     if (
@@ -75,19 +61,6 @@ export function verifyStandardsRecord(root) {
       throw new Error(`Missing required standards enforcement script: ${script}`);
     }
   }
-}
-
-/**
- * @param {string} scope
- * @param {string} file
- * @returns {boolean}
- */
-function scopeCoversFile(scope, file) {
-  if (scope === ".") {
-    return true;
-  }
-  const normalized = scope.replace(/\/+$/u, "");
-  return file === normalized || file.startsWith(`${normalized}/`);
 }
 
 /**
@@ -131,56 +104,28 @@ function verifyImagePin(location, target) {
   }
 }
 
-/** @param {string} location @param {string} target @param {boolean} canUseMain */
-function verifyActionPin(location, target, canUseMain) {
+/**
+ * @param {string} location
+ * @param {string} target
+ * @param {Map<string, string>} automationPins
+ */
+function verifyActionPin(location, target, automationPins) {
   if (target.startsWith("docker://")) {
     verifyImagePin(location, target);
-  } else if (!target.startsWith("./") && !SHA_PIN_RE.test(target)) {
-    if (!target.startsWith("fitchmultz/.github/")) {
-      throw new Error(
-        `Workflow ${location} must pin external action to a 40-character commit SHA: ${target}`,
-      );
-    }
-    if (!FIRST_PARTY_MAIN_RE.test(target)) {
-      throw new Error(
-        `Workflow ${location} must pin first-party ref to a 40-character commit SHA or use a reusable workflow at @main: ${target}`,
-      );
-    }
-    if (!canUseMain) {
-      throw new Error(
-        `Workflow ${location} uses unpinned first-party ref without a standing waiver: ${target}`,
-      );
-    }
+    return;
   }
-}
-
-/**
- * @param {string} file
- * @param {string} content
- * @param {Document.Parsed} document
- * @param {readonly { id: string; scope: string }[]} waivers
- */
-function canUseFirstPartyMain(file, content, document, waivers) {
-  let hasSecretsOrOidc = /\$\{\{\s*secrets\./u.test(content);
-  visit(document, {
-    Pair(_key, { key, value }) {
-      if (hasSecretsOrOidc || !isScalar(key)) {
-        return;
-      }
-      if (key.value === "secrets") {
-        hasSecretsOrOidc = true;
-      } else if (key.value === "id-token") {
-        const permission = isAlias(value) ? value.resolve(document) : value;
-        hasSecretsOrOidc ||= isStringScalar(permission) && permission.value === "write";
-      }
-    },
-  });
-  return (
-    !hasSecretsOrOidc ||
-    waivers.some(
-      (waiver) => scopeCoversFile(waiver.scope, file) && waiver.id === "fitchhub-workflow-main-ref",
-    )
-  );
+  if (target.startsWith("./")) {
+    return;
+  }
+  const sha = SHA_PIN_RE.exec(target)?.[1];
+  if (sha === undefined) {
+    throw new Error(
+      `Workflow ${location} must pin external action or reusable workflow to a 40-character commit SHA: ${target}`,
+    );
+  }
+  if (target.toLowerCase().startsWith(SHARED_AUTOMATION_PREFIX) && !automationPins.has(sha)) {
+    automationPins.set(sha, location);
+  }
 }
 
 /** @param {unknown} node @returns {node is Scalar<string>} */
@@ -188,12 +133,32 @@ function isStringScalar(node) {
   return isScalar(node) && typeof node.value === "string";
 }
 
+// actionlint 1.7.12 cannot parse queue. Only the top-level version queue is intentional.
+/** @param {Document.Parsed} document */
+function verifyVersionQueue(document) {
+  if (
+    document.getIn(["concurrency", "queue"]) !== "max" ||
+    document.getIn(["concurrency", "cancel-in-progress"]) !== "false"
+  ) {
+    throw new Error("npm version requires queue: max and cancel-in-progress: false");
+  }
+  const jobs = document.get("jobs", true);
+  if (isMap(jobs)) {
+    for (const { value } of jobs.items) {
+      const job = isAlias(value) ? value.resolve(document) : value;
+      if (isMap(job) && job.hasIn(["concurrency", "queue"])) {
+        throw new Error("npm version only supports the top-level concurrency queue");
+      }
+    }
+  }
+}
+
 /**
  * @param {string} file
  * @param {string} content
- * @param {readonly { id: string; scope: string }[]} waivers
+ * @param {Map<string, string>} automationPins
  */
-function verifyWorkflow(file, content, waivers) {
+function verifyWorkflow(file, content, automationPins) {
   const lineCounter = new LineCounter();
   // Workflow command and image fields are text, including plain scalars such as `container: 123`.
   const document = parseDocument(content, { schema: "failsafe", lineCounter, prettyErrors: false });
@@ -211,12 +176,11 @@ function verifyWorkflow(file, content, waivers) {
   /** @param {Scalar<string>} node */
   const lineOf = (node) => lineCounter.linePos(node.range?.[0] ?? 0).line;
 
-  const canUseMain = canUseFirstPartyMain(file, content, document, waivers);
   /** @param {unknown} node */
   const verifyUses = (node) => {
     const uses = get(node, "uses");
     if (isStringScalar(uses)) {
-      verifyActionPin(`${file}:${String(lineOf(uses))}`, uses.value, canUseMain);
+      verifyActionPin(`${file}:${String(lineOf(uses))}`, uses.value, automationPins);
     }
   };
   /** @param {unknown} node */
@@ -228,6 +192,10 @@ function verifyWorkflow(file, content, waivers) {
   /** @param {unknown} node */
   const defaultShell = (node) => get(get(get(node, "defaults"), "run"), "shell");
   const workflowShell = defaultShell(document.contents);
+
+  if (file === ".github/workflows/npm-version.yml") {
+    verifyVersionQueue(document);
+  }
 
   const jobs = get(document.contents, "jobs");
   if (!isMap(jobs)) {
@@ -287,11 +255,12 @@ function isBashShell(shell) {
  * @param {readonly string[]} files
  */
 export function verifyWorkflowPinsAndHeredocs(root, files) {
-  const { waivers } = readStandardsRecord(root);
+  /** @type {Map<string, string>} */
+  const automationPins = new Map();
   for (const file of files) {
     if (/^\.github\/workflows\/[^/]+\.ya?ml$/u.test(file)) {
       const content = readFileSync(join(root, file), "utf8");
-      verifyWorkflow(file, content, waivers);
+      verifyWorkflow(file, content, automationPins);
     } else if (file.endsWith(".sh")) {
       const source = readFileSync(join(root, file), "utf8").replaceAll("\r\n", "\n");
       verifyHeredocLengths(
@@ -299,5 +268,9 @@ export function verifyWorkflowPinsAndHeredocs(root, files) {
         (offset) => `${file}:${String(1 + precedingLines(source, offset))}`,
       );
     }
+  }
+  if (automationPins.size > 1) {
+    const pins = [...automationPins].map(([sha, location]) => `${location} @${sha}`).join(", ");
+    throw new Error(`Shared automation workflow calls must use the same commit SHA: ${pins}`);
   }
 }

@@ -1,24 +1,9 @@
-import type { McpUiResourcePermissions } from "@modelcontextprotocol/ext-apps";
 import { isConfigObject } from "./config-validation.ts";
 import type { ContentBlock as McpContentBlock } from "@modelcontextprotocol/client";
 import type { UiMessageParams } from "./ui-message-schema.ts";
 
 // The schema owner loads Zod; this type-only re-export keeps extension startup free of it.
 export type { UiMessageParams } from "./ui-message-schema.ts";
-
-export interface UiResourceMeta {
-  csp?: UiResourceCsp;
-  permissions?: UiResourcePermissions;
-  domain?: string;
-  prefersBorder?: boolean;
-}
-
-export interface UiResourceContent {
-  uri: string;
-  html: string;
-  mimeType?: string;
-  meta: UiResourceMeta;
-}
 
 export interface UiProxyRequestBody<TParams> {
   token: string;
@@ -32,15 +17,6 @@ export interface UiProxyResult<T = Record<string, unknown>> {
   code?: string;
   warning?: string;
 }
-
-export interface UiResourceCsp {
-  resourceDomains?: string[];
-  connectDomains?: string[];
-  frameDomains?: string[];
-  baseUriDomains?: string[];
-}
-
-export type UiResourcePermissions = McpUiResourcePermissions;
 
 export interface UiToolInfo {
   id?: string | number;

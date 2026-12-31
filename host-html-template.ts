@@ -1,6 +1,7 @@
 import { hash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import type { UiHostContext, UiResourceContent, UiResourceCsp } from "./types.ts";
+import type { UiHostContext } from "./types.ts";
+import type { UiResourceContent, UiResourceCsp } from "./ui-resource-meta.ts";
 
 interface CachedAsset {
   mtimeMs: number;

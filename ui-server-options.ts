@@ -3,7 +3,8 @@ import type { ConsentManager } from "./consent-manager.ts";
 import type { McpServerManager } from "./server-manager.ts";
 import type { McpExtensionState } from "./state.ts";
 import type { SessionRecoveryDeps } from "./session-recovery.ts";
-import type { McpConfig, UiHostContext, UiMessageParams, UiResourceContent } from "./types.ts";
+import type { McpConfig, UiHostContext, UiMessageParams } from "./types.ts";
+import type { UiResourceContent } from "./ui-resource-meta.ts";
 
 export interface UiServerOptions {
   serverName: string;

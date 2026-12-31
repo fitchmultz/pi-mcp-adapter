@@ -25,7 +25,8 @@ import {
 } from "./fixtures/strict-ui-boundaries-manager.ts";
 import { createTestState } from "./test-state.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
-import type { McpConfig, UiResourceContent } from "../types.ts";
+import type { McpConfig } from "../types.ts";
+import type { UiResourceContent } from "../ui-resource-meta.ts";
 
 function createMockResource(overrides: Partial<UiResourceContent> = {}): UiResourceContent {
   return {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Run from a development checkout against a separate production-only install.
+// Check the declarations in a separate consumer's production tarball install.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -8,106 +8,98 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
+const hostPeers = [
+  "@earendil-works/pi-ai",
+  "@earendil-works/pi-coding-agent",
+  "@earendil-works/pi-tui",
+  "typebox",
+];
 const installPath = process.argv[2];
 assert.ok(
   installPath !== undefined && installPath !== "",
   "Usage: node scripts/check-consumer-types.mjs <production-install>",
 );
-const installed = resolve(installPath);
-for (const name of ["typescript", "typebox"]) {
-  assert.ok(!existsSync(join(installed, "node_modules", name)), `${name} must be pruned`);
+const installed = realpathSync(installPath);
+const consumer = resolve(installed, "../../..");
+const modules = join(consumer, "node_modules");
+if (installed !== join(modules, "@fitchmultz/pi-mcp-adapter")) {
+  throw new Error(`Expected an external npm install of @fitchmultz/pi-mcp-adapter: ${installed}`);
 }
-const consumer = mkdtempSync(join(tmpdir(), "adapter-type-consumer-"));
-try {
+for (const name of [
+  ...hostPeers,
+  "@earendil-works/chord",
+  "@earendil-works/pi-durable",
+  "@earendil-works/pi-roam",
+  "typescript",
+]) {
+  for (const nodeModules of [modules, join(installed, "node_modules")]) {
+    assert.ok(!existsSync(join(nodeModules, name)), `${name} must be pruned from ${nodeModules}`);
+  }
+}
+
+const fixtures = mkdtempSync(join(consumer, ".adapter-type-consumer-"));
+const checkoutNodeTypes = join(repo, "node_modules/@types/node/index.d.ts");
+
+/**
+ * @param {string} fixture
+ * @param {string} nodeTypes
+ * @param {{ lib?: string[] }} [options]
+ */
+function check(fixture, nodeTypes, options = {}) {
+  const project = join(fixtures, "tsconfig.json");
+  copyFileSync(join(repo, "__tests__/fixtures", fixture), join(fixtures, fixture));
   writeFileSync(
-    join(consumer, "package.json"),
+    project,
     JSON.stringify({
-      private: true,
-      type: "module",
-      dependencies: { "@fitchmultz/pi-mcp-adapter": `file:${installed}` },
-    }),
-  );
-  // npm owns the link; the adapter's dependency tree stays production-only.
-  execFileSync(
-    "npm",
-    [
-      "install",
-      "--ignore-scripts",
-      "--omit=dev",
-      "--install-links=false",
-      "--no-package-lock",
-      "--no-audit",
-      "--no-fund",
-    ],
-    { cwd: consumer, stdio: "inherit" },
-  );
-  const hostAgentDir = realpathSync(join(repo, "node_modules/@earendil-works/pi-coding-agent"));
-  const hostNodeTypes = resolve(hostAgentDir, "../../@types/node/index.d.ts");
-  const nodeTypesPath = existsSync(hostNodeTypes)
-    ? hostNodeTypes
-    : join(repo, "node_modules/@types/node/index.d.ts");
-  copyFileSync(
-    join(repo, "__tests__/fixtures/published-types-consumer.test-d.mts"),
-    join(consumer, "consumer.mts"),
-  );
-  writeFileSync(
-    join(consumer, "tsconfig.json"),
-    JSON.stringify({
-      // Keep the repository's existing strict NodeNext compiler settings.
       extends: join(repo, "tsconfig.json"),
       compilerOptions: {
         skipLibCheck: false,
-        // Only host SDK aliases, as supplied by Pi. No adapter or typebox alias.
-        paths: Object.fromEntries(
-          ["pi-ai", "pi-coding-agent", "pi-tui"].map((name) => [
-            `@earendil-works/${name}`,
-            [join(repo, "node_modules/@earendil-works", name, "dist/index.d.ts")],
-          ]),
-        ),
-        // Supply Node globals without exposing the checkout's private @types packages.
-        types: [],
-        typeRoots: [],
-      },
-      include: [],
-      files: ["consumer.mts", nodeTypesPath],
-    }),
-  );
-  execFileSync(
-    process.execPath,
-    [join(repo, "scripts/tsc.mjs"), "--project", join(consumer, "tsconfig.json")],
-    { cwd: repo, stdio: "inherit" },
-  );
-  copyFileSync(
-    join(repo, "__tests__/fixtures/published-pi-free-consumer.test-d.mts"),
-    join(consumer, "pi-free-consumer.mts"),
-  );
-  writeFileSync(
-    join(consumer, "tsconfig.pi-free.json"),
-    JSON.stringify({
-      // Same strict NodeNext settings, but declarations are checked without paths aliases.
-      extends: join(repo, "tsconfig.json"),
-      compilerOptions: {
-        skipLibCheck: false,
+        exactOptionalPropertyTypes: true,
         paths: {},
+        // Supply Node globals without automatically loading the checkout's @types packages.
         types: [],
         typeRoots: [],
+        ...options,
       },
       include: [],
-      files: ["pi-free-consumer.mts", join(repo, "node_modules/@types/node/index.d.ts")],
+      files: [fixture, nodeTypes],
     }),
   );
-  execFileSync(
-    process.execPath,
-    [join(repo, "scripts/tsc.mjs"), "--project", join(consumer, "tsconfig.pi-free.json")],
-    { cwd: repo, stdio: "inherit" },
+  execFileSync(process.execPath, [join(repo, "scripts/tsc.mjs"), "--project", project], {
+    cwd: repo,
+    stdio: "inherit",
+  });
+}
+
+/** @type {string[]} */
+const links = [];
+try {
+  check("published-pi-free-consumer.test-d.mts", checkoutNodeTypes, {
+    lib: ["ES2025", "ESNext.Disposable"],
+  });
+
+  // Mirror Pi's runtime package links, leaving resolution to NodeNext and package exports.
+  for (const name of hostPeers) {
+    const target = join(modules, name);
+    symlinkSync(realpathSync(join(repo, "node_modules", name)), target, "junction");
+    links.push(target);
+  }
+  const hostAgentDir = realpathSync(join(modules, "@earendil-works/pi-coding-agent"));
+  const hostNodeTypes = resolve(hostAgentDir, "../../@types/node/index.d.ts");
+  check(
+    "published-types-consumer.test-d.mts",
+    existsSync(hostNodeTypes) ? hostNodeTypes : checkoutNodeTypes,
   );
 } finally {
-  rmSync(consumer, { recursive: true, force: true });
+  for (const link of links) {
+    rmSync(link);
+  }
+  rmSync(fixtures, { recursive: true, force: true });
 }

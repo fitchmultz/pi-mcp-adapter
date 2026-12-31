@@ -14,9 +14,7 @@ import {
 } from "./mcp-oauth-runtime.ts";
 export { getOAuthRequest } from "./mcp-oauth-runtime.ts";
 
-export function isOAuthChallenge(
-  error: unknown,
-): error is InsufficientScopeError | UnauthorizedError | SdkHttpError | SseError {
+export function isOAuthChallenge(error: unknown): boolean {
   return (
     error instanceof InsufficientScopeError ||
     error instanceof UnauthorizedError ||

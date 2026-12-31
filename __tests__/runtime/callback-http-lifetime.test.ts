@@ -453,19 +453,21 @@ it("owns initial detached GET token reads beyond connect through final shutdown"
   const f = await wire({ oauth: true, inbound: true });
   const gate: PromiseWithResolvers<void> = Promise.withResolvers();
   let entered = false;
-  const originalTokens =
-    // oxlint-disable-next-line typescript/unbound-method -- QX-016: forward this native method with the actual provider receiver via apply below.
-    McpOAuthProvider.prototype.tokens;
-  vi.spyOn(McpOAuthProvider.prototype, "tokens").mockImplementation(async function (
+  const tokens = vi.spyOn(McpOAuthProvider.prototype, "tokens");
+  tokens.mockImplementationOnce(async function delayInitialGetTokens(
     this: McpOAuthProvider,
     ...args
   ) {
     // Native initialized send launches GET synchronously before returning to discovery.
-    if (!entered && f.methods.includes("notifications/initialized")) {
+    if (f.methods.includes("notifications/initialized")) {
       entered = true;
       await gate.promise;
+      return this.tokens(...args);
     }
-    return originalTokens.apply(this, args);
+    // The one-shot is consumed before invocation, so this call uses the real provider method.
+    const result = this.tokens(...args);
+    tokens.mockImplementationOnce(delayInitialGetTokens);
+    return result;
   });
   const state = await runtime(f.config);
   cleanups.push(async () => gate.resolve());

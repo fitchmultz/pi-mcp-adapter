@@ -35,6 +35,7 @@ function buildTemplateRepository(): string {
   const root = mkdtempSync(join(tmpdir(), "adapter-policy-template-"));
   execFileSync("git", ["init", "-q"], { cwd: root });
   for (const file of [
+    ".fitchhub/standards-record.json",
     ".gitattributes",
     ".gitignore",
     ".ignore",
@@ -46,6 +47,8 @@ function buildTemplateRepository(): string {
     "tsconfig.declarations.json",
     "npm-normalize-package-bin.d.ts",
     "roam/css.d.ts",
+    "roam/tsconfig.json",
+    "__tests__/tsconfig.json",
     "examples/interactive-visualizer/tsconfig.json",
     "docs/quality-exceptions.md",
     "scripts/check-policy.mjs",
@@ -79,22 +82,6 @@ function buildTemplateRepository(): string {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(source, file), destination);
   }
-  const sourceRecord = recordSchema.parse(
-    JSON.parse(readFileSync(join(source, ".fitchhub/standards-record.json"), "utf8")),
-  );
-  const templateWaivers = z
-    .array(recordSchema)
-    .parse(sourceRecord["waivers"])
-    .filter(
-      (waiver) =>
-        waiver["removalCommand"] === undefined || waiver["id"] === "tsconfig-root-skiplibcheck",
-    )
-    .map(({ removalCommand: _removalCommand, ...waiver }) => waiver);
-  write(
-    root,
-    ".fitchhub/standards-record.json",
-    `${JSON.stringify({ ...sourceRecord, waivers: templateWaivers }, null, 2)}\n`,
-  );
   write(
     root,
     "__tests__/fixtures/android-keyring-binding.d.cts",
@@ -288,8 +275,8 @@ describe("quality policy", () => {
           root,
           file,
           readFileSync(join(root, file), "utf8").replace(
-            '"./sampling-handler.ts",',
-            '"example.ts", "./sampling-handler.ts",',
+            '"./sampling-handler.ts"',
+            '"example.ts", "./sampling-handler.ts"',
           ),
         );
       },
@@ -562,12 +549,12 @@ describe("quality policy", () => {
           const standards = z.array(recordSchema).parse(config["standards"]);
           for (const entry of standards) {
             if (entry["slug"] === "agent-baseline") {
-              entry["version"] = "v1.7";
+              entry["version"] = "v1.8";
             }
           }
           return { ...config, standards };
         }),
-      "Standards record must pin agent-baseline v1.8",
+      "Standards record must pin agent-baseline v1.9",
     ],
     [
       "enabled Oxlint typeCheck",
@@ -591,7 +578,7 @@ describe("quality policy", () => {
       "tsconfig.build.json compilerOptions.skipLibCheck",
     ],
     [
-      "toolchain below v6.4 minimum",
+      "toolchain below the Oxlint minimum",
       (root: string) =>
         updateJson(root, "package.json", (config) => {
           const devDependencies = recordSchema.parse(config["devDependencies"]);
@@ -611,7 +598,7 @@ describe("quality policy", () => {
           ),
         );
       },
-      "must pin external action to a 40-character commit SHA: actions/checkout@v7",
+      "must pin external action or reusable workflow to a 40-character commit SHA: actions/checkout@v7",
     ],
     [
       "unpinned action in a flow-style step",
@@ -621,29 +608,40 @@ describe("quality policy", () => {
           ".github/workflows/probe.yml",
           'name: Probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps: [{name: Checkout, "uses": "actions/checkout@v7"}]\n',
         ),
-      "Workflow .github/workflows/probe.yml:6 must pin external action to a 40-character commit SHA: actions/checkout@v7",
+      "Workflow .github/workflows/probe.yml:6 must pin external action or reusable workflow to a 40-character commit SHA: actions/checkout@v7",
     ],
     [
-      "uncovered secret-bearing first-party main ref",
-      (root: string) =>
-        updateJson(root, ".fitchhub/standards-record.json", (config) => ({
-          ...config,
-          waivers: z
-            .array(recordSchema)
-            .parse(config["waivers"])
-            .filter((waiver) => waiver["id"] !== "fitchhub-workflow-main-ref"),
-        })),
-      "uses unpinned first-party ref without a standing waiver",
+      "floating read-only shared workflow",
+      (root: string) => {
+        const file = join(root, ".github/workflows/ci.yml");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace(/(resolve-hosts\.yml@)[a-f0-9]{40}/u, "$1main"),
+        );
+      },
+      "must pin external action or reusable workflow to a 40-character commit SHA: fitchmultz/.github/.github/workflows/resolve-hosts.yml@main",
     ],
     [
-      "first-party workflow branch ref without secrets",
-      (root: string) =>
-        write(
-          root,
-          ".github/workflows/probe.yml",
-          "name: Probe\non: push\njobs:\n  probe:\n    \"uses\" :\n      'fitchmultz/.github/.github/workflows/resolve-hosts.yml@branch'\n",
-        ),
-      "must pin first-party ref to a 40-character commit SHA",
+      "lost npm version queue",
+      (root: string) => {
+        const file = join(root, ".github/workflows/npm-version.yml");
+        writeFileSync(file, readFileSync(file, "utf8").replace("queue: max", "queue: unknown"));
+      },
+      "npm version requires queue: max and cancel-in-progress: false",
+    ],
+    [
+      "different shared automation SHA for npm version reconciliation",
+      (root: string) => {
+        const file = join(root, ".github/workflows/npm-version.yml");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace(
+            /npm-release-bump\.yml@[a-f0-9]{40}/u,
+            (pin) => `${pin.slice(0, -1)}${pin.endsWith("0") ? "1" : "0"}`,
+          ),
+        );
+      },
+      "Shared automation workflow calls must use the same commit SHA",
     ],
     [
       "service image without a digest",
@@ -686,34 +684,24 @@ describe("quality policy", () => {
       "Workflow .github/workflows/probe.yml:6 must pin container image to a SHA-256 digest: 123",
     ],
     [
-      "unwaived OIDC permissions in a flow mapping",
+      "floating shared workflow with OIDC permissions",
       (root: string) => {
         write(
           root,
           ".github/workflows/probe.yml",
           "name: Probe\non: push\njobs:\n  probe:\n    permissions: {id-token: write}\n    uses: fitchmultz/.github/.github/workflows/resolve-hosts.yml@main\n",
         );
-        updateJson(root, ".fitchhub/standards-record.json", (config) => ({
-          ...config,
-          waivers: z
-            .array(recordSchema)
-            .parse(config["waivers"])
-            .filter((waiver) => waiver["id"] !== "fitchhub-workflow-main-ref"),
-        }));
       },
-      "Workflow .github/workflows/probe.yml:6 uses unpinned first-party ref without a standing waiver",
+      "Workflow .github/workflows/probe.yml:6 must pin external action or reusable workflow to a 40-character commit SHA: fitchmultz/.github/.github/workflows/resolve-hosts.yml@main",
     ],
     [
-      "root skipLibCheck without its standing waiver",
+      "root skipLibCheck enabled",
       (root: string) =>
-        updateJson(root, ".fitchhub/standards-record.json", (config) => ({
-          ...config,
-          waivers: z
-            .array(recordSchema)
-            .parse(config["waivers"])
-            .filter((waiver) => waiver["id"] !== "tsconfig-root-skiplibcheck"),
-        })),
-      "tsconfig.json compilerOptions.skipLibCheck requires a standing waiver",
+        updateJson(root, "tsconfig.json", (config) => {
+          const options = recordSchema.parse(config["compilerOptions"]);
+          return { ...config, compilerOptions: { ...options, skipLibCheck: true } };
+        }),
+      "tsconfig.json compilerOptions.skipLibCheck",
     ],
     [
       "unauthorized size exemption in .gitattributes",
@@ -891,10 +879,14 @@ describe("quality policy", () => {
       const root = repository();
       const files = ["sampling-handler.ts", "__tests__/runtime/sampling-handler.test.ts"];
       for (const file of files) {
+        const names =
+          file === "sampling-handler.ts"
+            ? "CreateMessageRequest, CreateMessageResult, ModelPreferences, SamplingMessage, SamplingMessageContentBlock"
+            : "CreateMessageRequest, ModelPreferences";
         write(
           root,
           file,
-          'import type { CreateMessageRequest, CreateMessageResult, ModelPreferences, SamplingMessage, SamplingMessageContentBlock } from "@modelcontextprotocol/client";\nexport type SamplingBridge = [CreateMessageRequest, CreateMessageResult, ModelPreferences, SamplingMessage, SamplingMessageContentBlock];\n',
+          `import type { ${names} } from "@modelcontextprotocol/client";\nexport type SamplingBridge = [${names}];\n`,
         );
       }
       const result = await lint(root, files);
@@ -964,6 +956,17 @@ describe("quality policy", () => {
       expect(result.status, result.stderr).toBe(0);
     },
   );
+
+  it("requires the schema's literal HTTPS prefix before URL normalization", async () => {
+    const root = repository();
+    updateJson(root, ".fitchhub/standards-record.json", (record) => ({
+      ...record,
+      $schema: "https:example.com",
+    }));
+    const result = await runNode(root, [resolve(root, "scripts/check-waivers.mjs"), "--probe"]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("record.$schema: must be a valid https:// URL.");
+  });
 
   it.each([
     [
