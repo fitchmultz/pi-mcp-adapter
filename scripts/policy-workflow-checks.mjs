@@ -23,8 +23,10 @@ const PINNED_STANDARDS = [
 const SHA_PIN_RE = /^[0-9a-f]{40}$/u;
 const IMAGE_PIN_RE = /@sha256:[0-9a-f]{64}$/u;
 const SHARED_AUTOMATION_REPOSITORY = "fitchmultz/.github";
+const WORKFLOW_DIRECTORY = "/.github/workflows/";
+const RESOLVE_HOSTS_WORKFLOW = "resolve-hosts.yml";
 const AUTOMATION_OUTPUT_RE =
-  /^\$\{\{\s*needs\.[A-Za-z_][A-Za-z0-9_-]*\.outputs\.automation-ref\s*\}\}$/u;
+  /^\$\{\{\s*needs\.([A-Za-z_][A-Za-z0-9_-]*)\.outputs\.automation-ref\s*\}\}$/u;
 const AUTOMATION_INPUT_RE = /^\$\{\{\s*inputs\.automation-ref\s*\}\}$/u;
 const WORKFLOW_EXPRESSION_RE = /\$\{\{.*?\}\}/gsu;
 
@@ -139,6 +141,22 @@ function verifyActionPin(location, target, automationPins) {
   }
 }
 
+/** @param {string} target */
+function pinnedSharedWorkflow(target) {
+  const repoLength = SHARED_AUTOMATION_REPOSITORY.length;
+  const path = target.slice(repoLength);
+  const separator = path.lastIndexOf("@");
+  if (
+    target.slice(0, repoLength).toLowerCase() !== SHARED_AUTOMATION_REPOSITORY ||
+    !path.startsWith(WORKFLOW_DIRECTORY) ||
+    separator <= WORKFLOW_DIRECTORY.length ||
+    !SHA_PIN_RE.test(path.slice(separator + 1))
+  ) {
+    return;
+  }
+  return path.slice(WORKFLOW_DIRECTORY.length, separator);
+}
+
 /** @param {unknown} node @returns {node is Scalar<string>} */
 function isStringScalar(node) {
   return isScalar(node) && typeof node.value === "string";
@@ -184,12 +202,24 @@ function verifyWorkflow(file, content, automationPins) {
   const dereference = (node) => (isAlias(node) ? node.resolve(document) : node);
   /** @param {unknown} node @param {string} key */
   const get = (node, key) => (isMap(node) ? dereference(node.get(key, true)) : undefined);
+  /** @param {unknown} node @param {string} name */
+  const getInput = (node, name) => {
+    if (!isMap(node)) {
+      return;
+    }
+    const input = node.items.findLast(({ key }) => {
+      const inputKey = dereference(key);
+      return isStringScalar(inputKey) && inputKey.value.toLowerCase() === name;
+    });
+    return dereference(input?.value);
+  };
   /** @param {Scalar<string>} node */
   const lineOf = (node) => lineCounter.linePos(node.range?.[0] ?? 0).line;
+  const jobs = get(document.contents, "jobs");
 
   const hasRequiredAutomationInput = () => {
     const triggers = get(document.contents, "on");
-    const input = get(get(get(triggers, "workflow_call"), "inputs"), "automation-ref");
+    const input = getInput(get(get(triggers, "workflow_call"), "inputs"), "automation-ref");
     const required = get(input, "required");
     return (
       isMap(triggers) &&
@@ -200,25 +230,13 @@ function verifyWorkflow(file, content, automationPins) {
       required.value === "true"
     );
   };
-  /** @param {unknown} step */
-  const verifyUses = (step) => {
-    const uses = get(step, "uses");
-    if (!isStringScalar(uses)) {
-      return;
-    }
-    verifyActionPin(`${file}:${String(lineOf(uses))}`, uses.value, automationPins);
-    if (!uses.value.toLowerCase().startsWith("actions/checkout@")) {
-      return;
-    }
-    const inputs = get(step, "with");
-    const repository = get(inputs, "repository");
-    if (
-      !isStringScalar(repository) ||
-      repository.value.trim().toLowerCase() !== SHARED_AUTOMATION_REPOSITORY
-    ) {
-      return;
-    }
-    const node = get(inputs, "ref");
+  /**
+   * @param {unknown} node
+   * @param {Scalar<string>} uses
+   * @param {string} subject
+   * @param {boolean} allowInput
+   */
+  const verifyAutomationRef = (node, uses, subject, allowInput) => {
     const ref = isStringScalar(node) ? node : undefined;
     const value = ref?.value ?? "";
     const location = `${file}:${String(lineOf(ref ?? uses))}`;
@@ -227,14 +245,62 @@ function verifyWorkflow(file, content, automationPins) {
       return;
     }
     const expression = value.trim();
+    const producer = AUTOMATION_OUTPUT_RE.exec(expression)?.[1];
+    const producerUses = producer === undefined ? undefined : get(get(jobs, producer), "uses");
+    const workflow = isStringScalar(producerUses)
+      ? pinnedSharedWorkflow(producerUses.value)
+      : undefined;
     if (
-      AUTOMATION_OUTPUT_RE.test(expression) ||
-      (AUTOMATION_INPUT_RE.test(expression) && hasRequiredAutomationInput())
+      workflow === RESOLVE_HOSTS_WORKFLOW ||
+      workflow === "npm-release-plan.yml" ||
+      (allowInput && AUTOMATION_INPUT_RE.test(expression))
     ) {
       return;
     }
     throw new Error(
-      `Workflow ${location} shared automation checkout requires a full commit SHA or a resolved automation ref`,
+      `Workflow ${location} ${subject} requires a full commit SHA or a resolved automation ref`,
+    );
+  };
+  /** @param {unknown} node */
+  const verifyUses = (node) => {
+    const uses = get(node, "uses");
+    if (!isStringScalar(uses)) {
+      return;
+    }
+    verifyActionPin(`${file}:${String(lineOf(uses))}`, uses.value, automationPins);
+    return uses;
+  };
+  /** @param {unknown} job */
+  const verifyCall = (job) => {
+    const uses = verifyUses(job);
+    const ref = getInput(get(job, "with"), "automation-ref");
+    if (uses === undefined || ref === undefined) {
+      return;
+    }
+    const workflow = pinnedSharedWorkflow(uses.value);
+    if (workflow !== undefined || uses.value.startsWith(`.${WORKFLOW_DIRECTORY}`)) {
+      verifyAutomationRef(ref, uses, "with.automation-ref", workflow === RESOLVE_HOSTS_WORKFLOW);
+    }
+  };
+  /** @param {unknown} step */
+  const verifyCheckout = (step) => {
+    const uses = verifyUses(step);
+    if (uses === undefined || !uses.value.toLowerCase().startsWith("actions/checkout@")) {
+      return;
+    }
+    const inputs = get(step, "with");
+    const repository = getInput(inputs, "repository");
+    if (
+      !isStringScalar(repository) ||
+      repository.value.trim().toLowerCase() !== SHARED_AUTOMATION_REPOSITORY
+    ) {
+      return;
+    }
+    verifyAutomationRef(
+      getInput(inputs, "ref"),
+      uses,
+      "shared automation checkout",
+      hasRequiredAutomationInput(),
     );
   };
   /** @param {unknown} node */
@@ -251,13 +317,12 @@ function verifyWorkflow(file, content, automationPins) {
     verifyVersionQueue(document);
   }
 
-  const jobs = get(document.contents, "jobs");
   if (!isMap(jobs)) {
     return;
   }
   for (const { value } of jobs.items) {
     const job = dereference(value);
-    verifyUses(job);
+    verifyCall(job);
     const container = get(job, "container");
     verifyImage(isMap(container) ? get(container, "image") : container);
     const services = get(job, "services");
@@ -273,7 +338,7 @@ function verifyWorkflow(file, content, automationPins) {
     const jobShell = defaultShell(job) ?? workflowShell;
     for (const item of steps.items) {
       const step = dereference(item);
-      verifyUses(step);
+      verifyCheckout(step);
       const run = get(step, "run");
       const shell = get(step, "shell") ?? jobShell;
       if (!isStringScalar(run) || !isBashShell(shell)) {
