@@ -38,14 +38,14 @@ import { shutdownOAuth } from "../../mcp-oauth-runtime.ts";
 import {
   computeServerHash,
   getMetadataCachePath,
+  isServerCacheUsable,
   saveMetadataCache,
   type MetadataCache,
 } from "../../metadata-cache.ts";
-import * as MetadataCacheMod from "../../metadata-cache.ts";
 import { createMcpRuntimeOwner, type McpRuntimeOwner } from "../../runtime-owner.ts";
 import { McpServersPromptState } from "../../mcp-servers-prompt.ts";
 import type { McpExtensionState } from "../../state.ts";
-import type { McpConfig, PromptMetadata, ServerCacheEntry, ServerEntry } from "../../types.ts";
+import type { McpConfig, PromptMetadata, ServerEntry } from "../../types.ts";
 import { SAVED_TOOL_OWNERS } from "../../tool-branch.ts";
 import type { UiServerHandle } from "../../ui-server-contracts.ts";
 import { requireValue } from "../fixtures/extension-lifecycle.ts";
@@ -677,7 +677,7 @@ describe("host-runtime reconcile hardening R14-10..R14-12, R14-17..R14-20, Revie
     ]);
   });
 
-  it("R14-20: deletes stale resourceCounts, skips disabled servers in verifiedCatalogCache, fences branchEpoch, and syncs when onToolMetadataUpdated is unbound", async () => {
+  it("R14-20: resets stale resource counts, skips disabled servers in verifiedCatalogCache, fences branchEpoch, and syncs when onToolMetadataUpdated is unbound", async () => {
     const def: ServerEntry = {
       url: "https://demo.example.test/mcp",
       auth: false,
@@ -685,31 +685,25 @@ describe("host-runtime reconcile hardening R14-10..R14-12, R14-17..R14-20, Revie
     };
     const state = createTestState({ config: { mcpServers: { demo: def } } });
     state.resourceCounts.set("demo", 5);
-    const cachedWithoutResources: ServerCacheEntry = {
+    const cachedWithoutResources = {
       configHash: computeServerHash(def),
       cachedAt: Date.now(),
       tools: [],
-      resources: [],
     };
-    Reflect.deleteProperty(cachedWithoutResources, "resources");
-    vi.spyOn(MetadataCacheMod, "isServerCacheUsable").mockReturnValueOnce(true);
+    expect(isServerCacheUsable(cachedWithoutResources, def)).toBe(false);
+    const cachedEntry = { ...cachedWithoutResources, resources: [] };
     restoreCachedMetadata(state, {
       name: "demo",
       definition: def,
-      cachedEntry: cachedWithoutResources,
+      cachedEntry,
     });
-    expect(state.resourceCounts.has("demo")).toBe(false);
+    expect(state.resourceCounts.get("demo")).toBe(0);
 
     const disabledDef: ServerEntry = { url: "https://disabled.example.test/mcp", disabled: true };
     const rawCache: MetadataCache = {
       version: 2,
       servers: {
-        demo: {
-          configHash: computeServerHash(def),
-          cachedAt: Date.now(),
-          tools: [],
-          resources: [],
-        },
+        demo: cachedEntry,
         off: {
           configHash: computeServerHash(disabledDef),
           cachedAt: Date.now(),
