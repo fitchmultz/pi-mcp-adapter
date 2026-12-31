@@ -20,9 +20,12 @@ const PINNED_STANDARDS = [
     url: "https://fitchhub.com/standards/oxlint-oxfmt/v6.5.md",
   },
 ];
-const SHA_PIN_RE = /@([0-9a-f]{40})$/u;
+const SHA_PIN_RE = /^[0-9a-f]{40}$/u;
 const IMAGE_PIN_RE = /@sha256:[0-9a-f]{64}$/u;
-const SHARED_AUTOMATION_PREFIX = "fitchmultz/.github/";
+const SHARED_AUTOMATION_REPOSITORY = "fitchmultz/.github";
+const AUTOMATION_OUTPUT_RE =
+  /^\$\{\{\s*needs\.[A-Za-z_][A-Za-z0-9_-]*\.outputs\.automation-ref\s*\}\}$/u;
+const AUTOMATION_INPUT_RE = /^\$\{\{\s*inputs\.automation-ref\s*\}\}$/u;
 const WORKFLOW_EXPRESSION_RE = /\$\{\{.*?\}\}/gsu;
 
 const standardsRecordSchema = z.object({
@@ -104,6 +107,13 @@ function verifyImagePin(location, target) {
   }
 }
 
+/** @param {Map<string, string>} pins @param {string} sha @param {string} location */
+function recordAutomationPin(pins, sha, location) {
+  if (!pins.has(sha)) {
+    pins.set(sha, location);
+  }
+}
+
 /**
  * @param {string} location
  * @param {string} target
@@ -117,14 +127,15 @@ function verifyActionPin(location, target, automationPins) {
   if (target.startsWith("./")) {
     return;
   }
-  const sha = SHA_PIN_RE.exec(target)?.[1];
-  if (sha === undefined) {
+  const separator = target.lastIndexOf("@");
+  const sha = target.slice(separator + 1);
+  if (separator === -1 || !SHA_PIN_RE.test(sha)) {
     throw new Error(
       `Workflow ${location} must pin external action or reusable workflow to a 40-character commit SHA: ${target}`,
     );
   }
-  if (target.toLowerCase().startsWith(SHARED_AUTOMATION_PREFIX) && !automationPins.has(sha)) {
-    automationPins.set(sha, location);
+  if (target.toLowerCase().startsWith(`${SHARED_AUTOMATION_REPOSITORY}/`)) {
+    recordAutomationPin(automationPins, sha, location);
   }
 }
 
@@ -176,12 +187,55 @@ function verifyWorkflow(file, content, automationPins) {
   /** @param {Scalar<string>} node */
   const lineOf = (node) => lineCounter.linePos(node.range?.[0] ?? 0).line;
 
-  /** @param {unknown} node */
-  const verifyUses = (node) => {
-    const uses = get(node, "uses");
-    if (isStringScalar(uses)) {
-      verifyActionPin(`${file}:${String(lineOf(uses))}`, uses.value, automationPins);
+  const hasRequiredAutomationInput = () => {
+    const triggers = get(document.contents, "on");
+    const input = get(get(get(triggers, "workflow_call"), "inputs"), "automation-ref");
+    const required = get(input, "required");
+    return (
+      isMap(triggers) &&
+      triggers.items.length === 1 &&
+      isMap(input) &&
+      !input.has("default") &&
+      isStringScalar(required) &&
+      required.value === "true"
+    );
+  };
+  /** @param {unknown} step */
+  const verifyUses = (step) => {
+    const uses = get(step, "uses");
+    if (!isStringScalar(uses)) {
+      return;
     }
+    verifyActionPin(`${file}:${String(lineOf(uses))}`, uses.value, automationPins);
+    if (!uses.value.toLowerCase().startsWith("actions/checkout@")) {
+      return;
+    }
+    const inputs = get(step, "with");
+    const repository = get(inputs, "repository");
+    if (
+      !isStringScalar(repository) ||
+      repository.value.trim().toLowerCase() !== SHARED_AUTOMATION_REPOSITORY
+    ) {
+      return;
+    }
+    const node = get(inputs, "ref");
+    const ref = isStringScalar(node) ? node : undefined;
+    const value = ref?.value ?? "";
+    const location = `${file}:${String(lineOf(ref ?? uses))}`;
+    if (SHA_PIN_RE.test(value)) {
+      recordAutomationPin(automationPins, value, location);
+      return;
+    }
+    const expression = value.trim();
+    if (
+      AUTOMATION_OUTPUT_RE.test(expression) ||
+      (AUTOMATION_INPUT_RE.test(expression) && hasRequiredAutomationInput())
+    ) {
+      return;
+    }
+    throw new Error(
+      `Workflow ${location} shared automation checkout requires a full commit SHA or a resolved automation ref`,
+    );
   };
   /** @param {unknown} node */
   const verifyImage = (node) => {

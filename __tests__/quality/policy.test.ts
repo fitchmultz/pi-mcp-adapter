@@ -644,6 +644,20 @@ describe("quality policy", () => {
       "Shared automation workflow calls must use the same commit SHA",
     ],
     [
+      "different shared automation SHA in a CI checkout",
+      (root: string) => {
+        const file = join(root, ".github/workflows/ci.yml");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace(
+            "repository: fitchmultz/.github\n          ref: ${{ needs.resolve.outputs.automation-ref }}",
+            'repository: "  FitchMultz/.GitHub  "\n          ref: 52fc7aad0cc8e2d99e4361a89f2b261a6c77ffb6',
+          ),
+        );
+      },
+      "Shared automation workflow calls must use the same commit SHA",
+    ],
+    [
       "service image without a digest",
       (root: string) =>
         write(
