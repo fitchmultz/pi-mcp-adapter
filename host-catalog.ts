@@ -141,14 +141,10 @@ function restoreCachedResources(
   cachedEntry: ServerCacheEntry,
 ): void {
   const expose = definition.exposeResources !== false;
-  if (Array.isArray(cachedEntry.resources)) {
-    const count = expose
-      ? cachedEntry.resources.filter((resource) => !isUiResourceUri(resource.uri)).length
-      : 0;
-    state.resourceCounts.set(name, count);
-  } else {
-    state.resourceCounts.delete(name);
-  }
+  const count = expose
+    ? cachedEntry.resources.filter((resource) => !isUiResourceUri(resource.uri)).length
+    : 0;
+  state.resourceCounts.set(name, count);
   if (Array.isArray(cachedEntry.resourceTemplates)) {
     state.resourceTemplates.set(
       name,
