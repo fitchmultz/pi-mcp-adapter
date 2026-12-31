@@ -268,6 +268,8 @@ export async function createCallbackHttpFixture(
       .end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: value }));
   }
 
+  const catalogResult = { resultType: "complete", ttlMs: 1000, cacheScope: "private" };
+
   function result(body: z.infer<typeof JSONRPCRequestSchema>): unknown {
     switch (body.method) {
       case "initialize":
@@ -300,14 +302,12 @@ export async function createCallbackHttpFixture(
         break;
       case "tools/list":
         return {
-          resultType: "complete",
-          ttlMs: 1000,
-          cacheScope: "private",
+          ...catalogResult,
           tools: [{ name: updatedCatalogs ?? "echo", inputSchema: { type: "object" } }],
         };
       case "resources/list":
         return {
-          resultType: "complete",
+          ...catalogResult,
           resources:
             updatedCatalogs !== undefined
               ? [{ uri: `file://${updatedCatalogs}`, name: updatedCatalogs }]
@@ -315,12 +315,12 @@ export async function createCallbackHttpFixture(
         };
       case "resources/templates/list":
         return {
-          resultType: "complete",
+          ...catalogResult,
           resourceTemplates: [],
         };
       case "prompts/list":
         return {
-          resultType: "complete",
+          ...catalogResult,
           prompts: updatedCatalogs !== undefined ? [{ name: updatedCatalogs }] : [],
         };
       case "completion/complete":

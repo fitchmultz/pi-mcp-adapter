@@ -1,6 +1,8 @@
 import { setImmediate } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/client";
 import { describe, expect, it, vi } from "vitest";
+import { drainClientOperations } from "../../client-operations.ts";
+import type { MetadataListChangedListener } from "../../server-connection.ts";
 import { connectionTestContext } from "./fixtures/connection-test-context.ts";
 
 const methods = { tools: "listTools", resources: "listResources", prompts: "listPrompts" } as const;
@@ -24,14 +26,32 @@ describe.each(["tools", "resources", "prompts"] as const)(
         const fixture = await t.wire({ legacy: true, inbound: true, capabilities });
         const manager = t.manager();
         const list = vi.spyOn(Client.prototype, methods[catalog]);
+        const waitForList = (name: string) =>
+          expect
+            .poll(() =>
+              list.mock.settledResults
+                .filter((result) => result.type === "fulfilled")
+                .map((result) => result.value),
+            )
+            .toContainEqual(
+              expect.objectContaining({
+                [catalog]: [expect.objectContaining({ name })],
+              }),
+            );
+        const liveNames = () => manager.getConnection("demo")?.[catalog].map(({ name }) => name);
+        const published: string[] = [];
+        manager.setMetadataListChangedListener((server, reason) => {
+          if (server === "demo" && reason === `${catalog}-list-changed`) {
+            published.push(...(liveNames() ?? []));
+          }
+        });
+        fixture.updateCatalogs("initial");
         if (stage === "startup") {
           fixture.delay(catalog === "tools" ? "resources/list" : "tools/list");
         }
         const connecting = manager.connect("demo", fixture.definition);
         void connecting.catch(() => undefined);
         let releaseOlder: (() => void) | undefined;
-        const settled = () =>
-          list.mock.settledResults.filter(({ type }) => type === "fulfilled").length;
         try {
           await expect.poll(fixture.streamReady).toBe(true);
           await expect
@@ -41,7 +61,8 @@ describe.each(["tools", "resources", "prompts"] as const)(
                 : manager.getConnection("demo")?.status === "connected",
             )
             .toBe(true);
-          await expect.poll(settled).toBe(1);
+          await waitForList("initial");
+          expect(liveNames()).toEqual(stage === "startup" ? undefined : ["initial"]);
           if (reordered) {
             const older = fixture.holdNextCatalog(catalog);
             releaseOlder = older.release;
@@ -51,15 +72,29 @@ describe.each(["tools", "resources", "prompts"] as const)(
           }
           fixture.updateCatalogs("latest");
           fixture.notify(`notifications/${catalog}/list_changed`, {});
-          await expect.poll(settled).toBe(2);
-          releaseOlder?.();
-          await expect.poll(settled).toBe(reordered ? 3 : 2);
-          // The SDK runs the list-changed callbacks after the native list promises settle.
+          await waitForList("latest");
+          const beforeRelease = stage === "startup" ? undefined : ["latest"];
+          await expect.poll(liveNames).toEqual(beforeRelease);
+          if (releaseOlder) {
+            releaseOlder();
+            await waitForList("older");
+          }
+          // The SDK delivers list-changed callbacks after the list promises settle.
           await setImmediate();
+          expect(liveNames()).toEqual(beforeRelease);
           fixture.release();
-          expect((await connecting)[catalog]).toEqual([
-            expect.objectContaining({ name: "latest" }),
+          const connection = await connecting;
+          const atConnect = liveNames();
+          // Startup stages the refreshed resource index until its templates are fetched.
+          await drainClientOperations(connection.client, "retire");
+          const finalNames = liveNames();
+          expect(stage === "startup" && catalog !== "resources" ? atConnect : finalNames).toEqual([
+            "latest",
           ]);
+          const observed = stage === "active" ? published : [...published, ...(finalNames ?? [])];
+          expect(new Set(observed)).toEqual(new Set(["latest"]));
+          expect(connection.resourceTemplatesStale).not.toBe(true);
+          expect(connection.promptDiscoveryFailed).not.toBe(true);
         } finally {
           releaseOlder?.();
           fixture.release();
@@ -73,7 +108,8 @@ describe.each(["tools", "resources", "prompts"] as const)(
       const old = await t.wire({ legacy: true, inbound: true, capabilities });
       const replacement = await t.wire({ legacy: true, inbound: true, capabilities });
       const manager = t.manager();
-      const list = vi.spyOn(Client.prototype, methods[catalog]);
+      const metadataChanged = vi.fn<MetadataListChangedListener>();
+      manager.setMetadataListChangedListener(metadataChanged);
       const original = await manager.connect("demo", old.definition);
       await expect.poll(old.streamReady).toBe(true);
       const held = old.holdNextCatalog(catalog);
@@ -83,13 +119,13 @@ describe.each(["tools", "resources", "prompts"] as const)(
         await held.started;
         manager.retire("demo", original);
         replacement.updateCatalogs("replacement");
-        const current = await manager.connect("demo", replacement.definition);
+        await manager.connect("demo", replacement.definition);
+        expect(original.client.transport).toBeDefined();
         held.release();
-        await expect
-          .poll(() => list.mock.settledResults.filter(({ type }) => type !== "incomplete"))
-          .toHaveLength(3);
-        await setImmediate();
-        expect(current[catalog]).toEqual([expect.objectContaining({ name: "replacement" })]);
+        await expect.poll(() => original.client.transport).toBeUndefined();
+        const names = manager.getConnection("demo")?.[catalog].map(({ name }) => name);
+        expect(names).toEqual(["replacement"]);
+        expect(metadataChanged).not.toHaveBeenCalled();
       } finally {
         held.release();
       }

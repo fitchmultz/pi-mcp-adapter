@@ -240,7 +240,6 @@ describe("Durable host integration", () => {
       cwd: dir,
       projectTrusted: true,
       includeNativePi: false,
-      metadataCache: true,
     });
     await adapter.start();
     const api = makeToolApi({ id: "local", cwd: dir });
@@ -326,10 +325,25 @@ describe("Durable host integration", () => {
       ).details,
     ).toMatchObject({ error: "resources_disabled", server: "open" });
 
-    await vi.waitFor(() => {
-      expect(loadMetadataCache(true, undefined, agentDir)?.servers["hidden"]).toBeDefined();
-    });
     await adapter.close();
+
+    // Seed a real, populated catalog without a competing best-effort cache writer.
+    const cacheWriter = trackAdapter({
+      cwd: dir,
+      metadataCache: true,
+      config: {
+        mcpServers: { hidden: { ...baseConfig.mcpServers.hidden, lifecycle: "eager" } },
+      },
+    });
+    await cacheWriter.start();
+    await vi.waitFor(() => {
+      expect(loadMetadataCache(true, undefined, agentDir)?.servers["hidden"]).toMatchObject({
+        resources: [{ uri: "mem://hidden/doc" }],
+        resourceTemplates: [{ uriTemplate: "mem://hidden/{id}" }],
+      });
+    });
+    await cacheWriter.close();
+    expect(hiddenConnects).toBe(2);
 
     const cachedAdapter = trackAdapter({
       cwd: dir,
@@ -337,6 +351,7 @@ describe("Durable host integration", () => {
       includeNativePi: false,
       metadataCache: true,
     });
+    expect(cachedAdapter.extension.tools?.map(({ name }) => name)).toContain("mcp__hidden__whoami");
     await cachedAdapter.start();
     expect(
       cachedAdapter.status().servers.find(({ name }) => name === "hidden")?.resourceCount,
@@ -358,7 +373,7 @@ describe("Durable host integration", () => {
       resources: [],
       resourceTemplates: [],
     });
-    expect(hiddenConnects).toBe(1);
+    expect(hiddenConnects).toBe(2);
   });
 
   it("keeps both owners' resource tools callable in one partial-coexistence registry", async () => {

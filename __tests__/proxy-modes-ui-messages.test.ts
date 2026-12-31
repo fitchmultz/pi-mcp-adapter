@@ -238,10 +238,9 @@ describe("executeUiMessages", () => {
   });
 
   it("normalizes canonical handoff prompts into intents while preserving ordinary prompts and context updates", async () => {
-    const handoffState = createState([
-      'visualization_annotations_submitted\n{"visualizationId":"flow","annotations":[{"id":"a1","kind":"pin","text":"Check this"}]}',
-      "Please analyze this flow",
-    ]);
+    const handoffPrompt =
+      'visualization_annotations_submitted\n{"visualizationId":"flow","annotations":[{"id":"a1","kind":"pin","text":"Check this"}]}';
+    const handoffState = createState([handoffPrompt, "Please analyze this flow"]);
     completedSession(handoffState).messages.contexts.push({
       payload: { content: [{ type: "text", text: "Selected node A" }] },
       summary: '{"content":[{"type":"text","text":"Selected node A"}]}',
@@ -250,7 +249,7 @@ describe("executeUiMessages", () => {
 
     const result = await executeUiMessages(handoffState);
     const text = firstText(result);
-    expect(text).toContain("visualization_annotations_submitted");
+    expect(text).toContain("### Intents:\n- visualization_annotations_submitted");
     expect(text).not.toContain("### Prompts:\n- visualization_annotations_submitted");
     expect(text).toContain("### Prompts:\n- Please analyze this flow");
     expect(text).toContain(
@@ -264,9 +263,9 @@ describe("executeUiMessages", () => {
       },
     };
     expect(result.details).toMatchObject({
-      prompts: ["Please analyze this flow"],
+      prompts: [handoffPrompt, "Please analyze this flow"],
       intents: [expectedIntent],
-      handoffs: [expectedIntent],
+      handoffs: [{ ...expectedIntent, raw: handoffPrompt }],
       contexts: [
         { payload: { content: [{ type: "text", text: "Selected node A" }] }, truncated: false },
       ],

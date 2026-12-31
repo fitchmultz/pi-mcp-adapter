@@ -146,7 +146,10 @@ describe("mcp-panel auth actions", () => {
     "handles auth and reconnect shortcuts ($label)",
     async ({ status, disabled, key, expectAuth, expectReconnect }) => {
       const github = { url: GITHUB_URL, auth: "oauth" as const, ...(disabled ? { disabled } : {}) };
-      const callbacks = createAuthCallbacks(status);
+      const auth = Promise.withResolvers<Awaited<ReturnType<McpPanelCallbacks["authenticate"]>>>();
+      const callbacks = createAuthCallbacks(status, {
+        authenticate: vi.fn<McpPanelCallbacks["authenticate"]>(() => auth.promise),
+      });
       const panel = createMcpPanel({
         config: { mcpServers: { github } },
         cache: { version: 2, servers: { github: createServerCacheEntry(github, ["search"]) } },
@@ -157,16 +160,19 @@ describe("mcp-panel auth actions", () => {
       });
       try {
         panel.handleInput(key);
-        await Promise.resolve();
+        await flushMicrotasks();
 
         expect(vi.mocked(callbacks.authenticate).mock.calls).toEqual(
           expectAuth ? [["github"]] : [],
         );
+        const output = stripSgr(panel.render(100).join("\n"));
+        expect(output.includes("Authenticating github...")).toBe(expectAuth);
         expect(vi.mocked(callbacks.reconnect).mock.calls).toEqual(
           expectReconnect ? [["github", undefined]] : [],
         );
       } finally {
         panel.dispose();
+        auth.resolve({ ok: false });
       }
     },
   );

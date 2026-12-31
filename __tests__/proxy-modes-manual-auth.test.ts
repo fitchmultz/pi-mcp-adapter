@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as authFlow from "../mcp-auth-flow.ts";
 import type { McpAdapterHost } from "../host-contract.ts";
 import { executeGateway } from "../host-gateway.ts";
@@ -82,6 +83,9 @@ async function oauthRecoveryFixture() {
   return { state, connection, recover: prepared.recoverAuthConnection };
 }
 
+beforeAll(() => {
+  initTheme();
+});
 afterEach(() => vi.restoreAllMocks());
 
 describe("manual OAuth proxy actions", () => {
@@ -141,8 +145,13 @@ describe("manual OAuth proxy actions", () => {
     expect(close).not.toHaveBeenCalled();
     expect(state.failureTracker.has("demo")).toBe(false);
     expect(state.failureMessages.has("demo")).toBe(false);
-    expect(setStatus).toHaveBeenCalledWith("mcp", expect.any(String));
+    expect(setStatus).toHaveBeenCalledWith("mcp", expect.stringContaining("MCP 0/2"));
     expect(firstText(result)).toContain("OAuth authentication successful");
+    expect(result.details).toMatchObject({
+      mode: "auth-complete",
+      server: "demo",
+      authenticated: true,
+    });
   });
 
   it("uses callback mode in gateway auth-complete only when no own auth input key is present", async () => {

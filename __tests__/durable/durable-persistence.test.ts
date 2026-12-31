@@ -53,7 +53,7 @@ describe("Durable results and catalog cache", () => {
     await started.promise;
     const reason = new Error("user cancelled");
     controller.abort(reason);
-    await expect(pending).rejects.toBe(reason);
+    await expect(pending).rejects.toThrow(reason.message);
     await disconnected.promise;
   });
 

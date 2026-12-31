@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { SdkErrorCode } from "@modelcontextprotocol/client";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { UiResourceHandler } from "../ui-resource-handler.ts";
 import { startUiServer } from "../ui-server.ts";
@@ -182,8 +183,15 @@ describe("UI server app resource", () => {
 
   it.each([
     ["invalid alphabet", "not!valid!base64"],
-    ["invalid length", "abc"],
     ["misplaced padding", "AA=A"],
+  ])("rejects %s at the SDK resource boundary", async (_label, blob) => {
+    await expect(readBlob(blob)).rejects.toMatchObject({
+      cause: { code: SdkErrorCode.InvalidResult },
+    });
+  });
+
+  it.each([
+    ["invalid length", "abc"],
     ["noncanonical padding bits", "AB=="],
     ["invalid UTF-8", Buffer.from([0xff, 0xfe, 0x80]).toString("base64")],
   ])("rejects resource blobs with %s", async (_label, blob) => {

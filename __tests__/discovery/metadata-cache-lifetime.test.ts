@@ -109,9 +109,12 @@ describe("metadata cache persistence", () => {
     expect(stored.servers.external.tools[0]?.name).toBe("search");
   });
 
-  it.each([saveMetadataCache, saveMetadataCacheAsync])(
-    "%s preserves an obstruction and removes the temporary file when promotion fails",
-    async (save) => {
+  it.each([
+    { mode: "sync", save: saveMetadataCache },
+    { mode: "async", save: saveMetadataCacheAsync },
+  ])(
+    "$mode preserves an obstruction and removes the temporary file when promotion fails",
+    async ({ save }) => {
       const { path } = createCacheWorkspace();
       mkdirSync(path);
       await expect(
@@ -152,16 +155,27 @@ describe("metadata cache persistence", () => {
     expect(readdirSync(dirname(path)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 
-  it.each([saveMetadataCache, saveMetadataCacheAsync])(
-    "%s preserves a fresh timestamp and refreshes an older catalog",
-    async (save) => {
+  it.each([
+    { mode: "sync", save: saveMetadataCache },
+    { mode: "async", save: saveMetadataCacheAsync },
+  ])(
+    "$mode skips rewriting a fresh unchanged catalog and refreshes an older one",
+    async ({ save }) => {
       const { path } = createCacheWorkspace();
       const fresh = entry(Date.now() - 1_000);
       const stale = entry(Date.now() - week / 2 - 1_000);
-      writeFileSync(path, JSON.stringify({ version: 2, servers: { fresh, stale } }));
+      const initial = JSON.stringify({ version: 2, servers: { fresh, stale } });
+      writeFileSync(path, initial);
+      const initialInode = statSync(path, { bigint: true }).ino;
       const updated = entry();
-      expect(await save({ version: 2, servers: { fresh: updated, stale: updated } })).toBe("saved");
+      expect(await save({ version: 2, servers: { fresh: updated } })).toBe("saved");
+      expect(statSync(path, { bigint: true }).ino).toBe(initialInode);
+      expect(readFileSync(path, "utf8")).toBe(initial);
+      expect(loadMetadataCache()?.servers).toEqual({ fresh, stale });
+      expect(await save({ version: 2, servers: { stale: updated } })).toBe("saved");
+      expect(statSync(path, { bigint: true }).ino).not.toBe(initialInode);
       expect(loadMetadataCache()?.servers).toEqual({ fresh, stale: updated });
+      expect(Object.isFrozen(updated)).toBe(false);
     },
   );
 

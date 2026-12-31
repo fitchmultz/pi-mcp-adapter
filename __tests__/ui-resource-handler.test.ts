@@ -40,6 +40,7 @@ describe("UiResourceHandler", () => {
     const validCases: Array<{
       label: string;
       contents: ResourceContents;
+      expectedUri?: string;
       expectedHtml: string;
       expectedMime: string;
     }> = [
@@ -88,18 +89,22 @@ describe("UiResourceHandler", () => {
           { uri: "ui://other/json", mimeType: "application/json", text: "{}" },
           { uri: "ui://other/html", mimeType: "text/html", text: "<h1>HTML</h1>" },
         ],
+        expectedUri: "ui://other/html",
         expectedHtml: "<h1>HTML</h1>",
         expectedMime: "text/html",
       },
     ];
 
-    it.each(validCases)("decodes $label", async ({ contents, expectedHtml, expectedMime }) => {
-      const result = await readWith(contents);
+    it.each(validCases)(
+      "decodes $label",
+      async ({ contents, expectedHtml, expectedMime, expectedUri = "ui://test/widget" }) => {
+        const result = await readWith(contents);
 
-      expect(result.uri).toBe("ui://test/widget");
-      expect(result.html).toBe(expectedHtml);
-      expect(result.mimeType).toBe(expectedMime);
-    });
+        expect(result.uri).toBe(expectedUri);
+        expect(result.html).toBe(expectedHtml);
+        expect(result.mimeType).toBe(expectedMime);
+      },
+    );
 
     const invalidCases: Array<{
       label: string;

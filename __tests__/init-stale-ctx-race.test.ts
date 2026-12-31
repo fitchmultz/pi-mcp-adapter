@@ -207,12 +207,13 @@ describe("initializeMcp vs. a ctx invalidated mid-connect", () => {
       host.runner.createCommandContext(),
     );
     await expect.poll(() => waiting.mock.calls.length).toBe(1);
+    const registeredTools = host.runner.getAllRegisteredTools();
     host.runner.invalidate("runner replaced");
     wire.release();
     await Promise.all([pending, command]);
 
     expect(onError).not.toHaveBeenCalled();
-    expect(host.api.getAllTools().some(({ name }) => name.endsWith("echo"))).toBe(false);
+    expect(host.runner.getAllRegisteredTools()).toEqual(registeredTools);
     expect(host.ui.notify).not.toHaveBeenCalled();
     expect(host.ui.setStatus).not.toHaveBeenCalled();
     expect(owner.isActive()).toBe(false);

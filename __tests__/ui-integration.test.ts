@@ -3,18 +3,17 @@
  * UiServer HTTP routes, ConsentManager, and McpServerManager wire boundaries.
  */
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
-import { dirname } from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ConsentManager } from "../consent-manager.ts";
 import { materializeUiMessages } from "../ui-message-history.ts";
 import { UiResourceHandler } from "../ui-resource-handler.ts";
-import { startUiServer, type UiServerHandle, type UiServerOptions } from "../ui-server.ts";
+import type { UiServerOptions } from "../ui-server.ts";
 import { hostConfiguration } from "./fixtures/host-document.ts";
 import { request } from "./fixtures/strict-ui-boundaries-http.ts";
-import { UiBoundaryWire, connectUiBoundaryWire } from "./fixtures/strict-ui-boundaries-wire.ts";
+import { UiBoundaryWire } from "./fixtures/strict-ui-boundaries-wire.ts";
+import { connectUiPeer, openUiServer, postUi } from "./ui-server.fixtures.ts";
 
-async function createIntegrationManager(name = "test-server", toolError = false) {
+async function createIntegrationManager(toolError = false) {
   const wire = new UiBoundaryWire();
   wire.tools = ["get_data", "save_file", "failing_tool"].map((toolName) => ({
     name: toolName,
@@ -31,38 +30,12 @@ async function createIntegrationManager(name = "test-server", toolError = false)
       },
     ],
   };
-  const manager = await connectUiBoundaryWire(wire, name);
-  onTestFinished(async () => {
-    await manager.closeAll();
-    await wire.close();
-  });
-  const incrementInFlight = vi.spyOn(manager, "incrementInFlight");
-  const decrementInFlight = vi.spyOn(manager, "decrementInFlight");
-  return { manager, incrementInFlight, decrementInFlight };
-}
-
-async function startTrackedUiServer(options: UiServerOptions): Promise<UiServerHandle> {
-  const handle = await startUiServer(options);
-  onTestFinished(async () => {
-    const ref = handle.getSessionMessages().historyRef;
-    handle.close("test-cleanup");
-    if (ref !== undefined) {
-      await rm(dirname(ref), { recursive: true, force: true });
-    }
-  });
-  return handle;
-}
-
-function postProxy(handle: UiServerHandle, path: string, params: Record<string, unknown>) {
-  return request(`http://localhost:${handle.port}${path}`, {
-    method: "POST",
-    body: { token: handle.sessionToken, params },
-  });
+  return connectUiPeer(wire);
 }
 
 describe("MCP UI Integration", () => {
   it("runs a full resource, consent, tool call, message, and completion cycle", async () => {
-    const { manager, incrementInFlight, decrementInFlight } = await createIntegrationManager();
+    const { manager, wire } = await createIntegrationManager();
     const consentManager = new ConsentManager();
     const onComplete = vi.fn<NonNullable<UiServerOptions["onComplete"]>>();
 
@@ -73,7 +46,7 @@ describe("MCP UI Integration", () => {
     expect(resource.html).toContain("Test MCP App");
     expect(resource.mimeType).toBe("text/html");
 
-    const handle = await startTrackedUiServer({
+    const handle = await openUiServer({
       serverName: "test-server",
       toolName: "launch_app",
       toolArgs: { mode: "interactive" },
@@ -97,18 +70,26 @@ describe("MCP UI Integration", () => {
     expect(appResponse.body).toBe(resource.html);
 
     // Tool calls require consent before approval.
-    const blocked = await postProxy(handle, "/proxy/tools/call", {
+    const blocked = await postUi(handle, "/proxy/tools/call", {
       name: "get_data",
       arguments: { query: "test" },
     });
     expect(blocked.status).toBe(403);
+    expect(wire.calls.filter((call) => call.method === "tools/call")).toHaveLength(0);
 
-    const consent = await postProxy(handle, "/proxy/ui/consent", { approved: true });
+    const connection = manager.getConnection("test-server");
+    assert(connection !== undefined);
+    const active: number[] = [];
+    wire.beforeOperationReply = () => {
+      active.push(manager.inFlightCount(connection));
+    };
+
+    const consent = await postUi(handle, "/proxy/ui/consent", { approved: true });
     expect(consent.status).toBe(200);
 
     const [firstCall, secondCall] = await Promise.all([
-      postProxy(handle, "/proxy/tools/call", { name: "get_data", arguments: { query: "test" } }),
-      postProxy(handle, "/proxy/tools/call", { name: "save_file", arguments: {} }),
+      postUi(handle, "/proxy/tools/call", { name: "get_data", arguments: { query: "test" } }),
+      postUi(handle, "/proxy/tools/call", { name: "save_file", arguments: {} }),
     ]);
     const expectedToolBody = {
       ok: true,
@@ -118,24 +99,23 @@ describe("MCP UI Integration", () => {
     expect(firstCall.body).toEqual(expectedToolBody);
     expect(secondCall.status).toBe(200);
     expect(secondCall.body).toEqual(expectedToolBody);
-    expect(incrementInFlight).toHaveBeenCalledTimes(2);
-    expect(decrementInFlight).toHaveBeenCalledTimes(2);
+    expect(active).toHaveLength(2);
+    expect(Math.min(...active)).toBeGreaterThan(0);
+    expect(manager.inFlightCount(connection)).toBe(0);
 
     expect(
-      (await postProxy(handle, "/proxy/ui/message", { type: "prompt", prompt: "First question" }))
+      (await postUi(handle, "/proxy/ui/message", { type: "prompt", prompt: "First question" }))
         .status,
     ).toBe(200);
     expect(
-      (await postProxy(handle, "/proxy/ui/message", { type: "notify", message: "Working..." }))
-        .status,
+      (await postUi(handle, "/proxy/ui/message", { type: "notify", message: "Working..." })).status,
     ).toBe(200);
     expect(
-      (await postProxy(handle, "/proxy/ui/message", { type: "prompt", prompt: "Follow-up" }))
-        .status,
+      (await postUi(handle, "/proxy/ui/message", { type: "prompt", prompt: "Follow-up" })).status,
     ).toBe(200);
     expect(
       (
-        await postProxy(handle, "/proxy/ui/message", {
+        await postUi(handle, "/proxy/ui/message", {
           type: "intent",
           intent: "show_map",
           params: { countries: ["France", "Germany"] },
@@ -150,62 +130,48 @@ describe("MCP UI Integration", () => {
       { intent: "show_map", params: { countries: ["France", "Germany"] } },
     ]);
 
-    expect((await postProxy(handle, "/proxy/ui/complete", { reason: "user-done" })).status).toBe(
-      200,
-    );
+    expect((await postUi(handle, "/proxy/ui/complete", { reason: "user-done" })).status).toBe(200);
     await vi.waitFor(() => expect(onComplete).toHaveBeenCalledWith("user-done"));
   });
 
   it("keeps the UI server healthy after an MCP server tool error", async () => {
-    const { manager } = await createIntegrationManager("error-server", true);
+    const { manager } = await createIntegrationManager(true);
     const consentManager = new ConsentManager();
-    consentManager.registerDecision("error-server", true);
+    consentManager.registerDecision("test-server", true);
 
-    const handle = await startTrackedUiServer({
-      serverName: "error-server",
+    const handle = await openUiServer({
+      serverName: "test-server",
       toolName: "error_tool",
       toolArgs: {},
-      resource: {
-        uri: "ui://test/app",
-        html: "<h1>App</h1>",
-        mimeType: "text/html",
-        meta: { permissions: {} },
-      },
       manager,
       consentManager,
     });
 
-    const failure = await postProxy(handle, "/proxy/tools/call", {
+    const failure = await postUi(handle, "/proxy/tools/call", {
       name: "failing_tool",
       arguments: {},
     });
     expect(failure.status).toBe(500);
 
-    const heartbeat = await postProxy(handle, "/proxy/ui/heartbeat", {});
+    const heartbeat = await postUi(handle, "/proxy/ui/heartbeat", {});
     expect(heartbeat.status).toBe(200);
   });
 
   it("returns 503 when the backing MCP server disconnects", async () => {
-    const { manager } = await createIntegrationManager("disconnected-server");
-    await manager.close("disconnected-server");
+    const { manager } = await createIntegrationManager();
+    await manager.close("test-server");
     const consentManager = new ConsentManager();
-    consentManager.registerDecision("disconnected-server", true);
+    consentManager.registerDecision("test-server", true);
 
-    const handle = await startTrackedUiServer({
-      serverName: "disconnected-server",
+    const handle = await openUiServer({
+      serverName: "test-server",
       toolName: "test_tool",
       toolArgs: {},
-      resource: {
-        uri: "ui://test/app",
-        html: "<h1>App</h1>",
-        mimeType: "text/html",
-        meta: { permissions: {} },
-      },
       manager,
       consentManager,
     });
 
-    const response = await postProxy(handle, "/proxy/tools/call", {
+    const response = await postUi(handle, "/proxy/tools/call", {
       name: "get_data",
       arguments: {},
     });
