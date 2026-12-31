@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import nodeHttp from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport, SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
@@ -153,6 +155,7 @@ describe("MCP host ownership", () => {
       }),
     });
     const opening = Promise.withResolvers<string>();
+    const servers = vi.spyOn(nodeHttp, "createServer");
     const launch: PromiseWithResolvers<void> = Promise.withResolvers();
     state.openBrowser = (url) => {
       opening.resolve(url);
@@ -168,10 +171,18 @@ describe("MCP host ownership", () => {
     });
     try {
       const url = await opening.promise;
+      // Other UI sessions can claim the same discovery port as soon as this listener closes.
+      const created = servers.mock.results.at(-1);
+      assert(created?.type === "return");
+      const listener = created.value;
+      const port = Number(new URL(url).port);
+      expect(listener.address()).toMatchObject({ port });
+      const closed = once(listener, "close");
       controller.abort(new Error("launch cancelled"));
       await expect(pending).rejects.toThrow("launch cancelled");
       expect(state.uiServer).toBeNull();
-      await expect(fetch(url)).rejects.toThrow("fetch failed");
+      expect(listener.listening).toBe(false);
+      await closed;
     } finally {
       launch.resolve();
       state.uiServer?.close();
