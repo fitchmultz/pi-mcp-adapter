@@ -672,6 +672,34 @@ describe("quality policy", () => {
       "Shared automation workflow calls must use the same commit SHA",
     ],
     [
+      "different shared automation SHA in the expectation forwarded to the host resolver",
+      (root: string) => {
+        const file = join(root, ".github/workflows/ci.yml");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace(
+            'default: ""',
+            "default: 52fc7aad0cc8e2d99e4361a89f2b261a6c77ffb6",
+          ),
+        );
+      },
+      "Shared automation workflow calls must use the same commit SHA",
+    ],
+    [
+      "automation checkout from a job that does not resolve the shared revision",
+      (root: string) => {
+        const file = join(root, ".github/workflows/ci.yml");
+        writeFileSync(
+          file,
+          readFileSync(file, "utf8").replace(
+            "ref: ${{ needs.resolve.outputs.automation-ref }}",
+            "ref: ${{ needs.changes.outputs.automation-ref }}",
+          ),
+        );
+      },
+      "shared automation checkout requires a full commit SHA or a resolved automation ref",
+    ],
+    [
       "service image without a digest",
       (root: string) =>
         write(

@@ -217,15 +217,15 @@ function verifyWorkflow(file, content, automationPins) {
   const lineOf = (node) => lineCounter.linePos(node.range?.[0] ?? 0).line;
   const jobs = get(document.contents, "jobs");
 
+  const triggers = get(document.contents, "on");
+  const automationInput = getInput(get(get(triggers, "workflow_call"), "inputs"), "automation-ref");
   const hasRequiredAutomationInput = () => {
-    const triggers = get(document.contents, "on");
-    const input = getInput(get(get(triggers, "workflow_call"), "inputs"), "automation-ref");
-    const required = get(input, "required");
+    const required = get(automationInput, "required");
     return (
       isMap(triggers) &&
       triggers.items.length === 1 &&
-      isMap(input) &&
-      !input.has("default") &&
+      isMap(automationInput) &&
+      !automationInput.has("default") &&
       isStringScalar(required) &&
       required.value === "true"
     );
@@ -278,8 +278,20 @@ function verifyWorkflow(file, content, automationPins) {
       return;
     }
     const workflow = pinnedSharedWorkflow(uses.value);
+    if (
+      workflow === RESOLVE_HOSTS_WORKFLOW &&
+      isStringScalar(ref) &&
+      AUTOMATION_INPUT_RE.test(ref.value.trim())
+    ) {
+      // The resolver compares a nonempty expectation with its own workflow SHA before checkout.
+      const fallback = get(automationInput, "default");
+      if (isStringScalar(fallback) && fallback.value !== "") {
+        verifyAutomationRef(fallback, uses, "automation-ref default", false);
+      }
+      return;
+    }
     if (workflow !== undefined || uses.value.startsWith(`.${WORKFLOW_DIRECTORY}`)) {
-      verifyAutomationRef(ref, uses, "with.automation-ref", workflow === RESOLVE_HOSTS_WORKFLOW);
+      verifyAutomationRef(ref, uses, "with.automation-ref", false);
     }
   };
   /** @param {unknown} step */
