@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import { createServer, type Server, type ServerResponse } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
+import { createServer as createTcpServer, type Server } from "node:net";
 import { join } from "node:path";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -30,7 +31,7 @@ async function listenLoopback(server: Server, port = 0): Promise<number> {
 }
 
 async function reserveFreePort(): Promise<number> {
-  await using probe = createServer();
+  await using probe = createTcpServer();
   return await listenLoopback(probe);
 }
 

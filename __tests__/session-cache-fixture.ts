@@ -1,6 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { cp, mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { expect, onTestFinished, vi } from "vitest";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -12,6 +11,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { computeServerHash } from "../metadata-cache.ts";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 
 export function assistantMessage(
   content: AssistantMessage["content"],
@@ -77,7 +77,7 @@ export async function harness(
   initialServers?: Record<string, { command: string; args: string[]; lifecycle: "eager" | "lazy" }>,
   prepare?: (paths: CachePaths) => Promise<string>,
 ): Promise<SessionCacheHarness> {
-  const root = await mkdtemp(join(tmpdir(), "mcp-session-cache-real-"));
+  const root = await makeTempDir("mcp-session-cache-real-");
   const lifecycle: { shutdown?: () => Promise<void> } = {};
   onTestFinished(async () => {
     try {
@@ -98,7 +98,6 @@ export async function harness(
       }
     } finally {
       vi.unstubAllEnvs();
-      await rm(root, { recursive: true, force: true });
     }
   });
   const agentDir = join(root, "agent");

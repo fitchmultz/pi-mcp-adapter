@@ -3,17 +3,16 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 
 const execFile = promisify(execFileCallback);
 const buildScript = fileURLToPath(new URL("../../scripts/build.mjs", import.meta.url));
@@ -24,9 +23,8 @@ const faultPreload = fileURLToPath(
   new URL("../fixtures/build-fs-fault-preload.mjs", import.meta.url),
 );
 
-function makeFixture(): string {
-  const dir = mkdtempSync(join(tmpdir(), "build swap-"));
-  onTestFinished(() => rmSync(dir, { force: true, recursive: true }));
+async function makeFixture(): Promise<string> {
+  const dir = await makeTempDir("build swap-");
   mkdirSync(join(dir, "docs"));
   writeFileSync(join(dir, "docs/client-metadata.json"), "{}");
   for (const file of [
@@ -96,7 +94,7 @@ describe("build.mjs staging swap", () => {
   it.each(["compiler failure", "missing runtime asset"])(
     "preserves the previous dist and cleans staging after %s",
     async (failure) => {
-      const dir = makeFixture();
+      const dir = await makeFixture();
       mkdirSync(join(dir, "dist"));
       writeFileSync(join(dir, "dist", "sentinel.txt"), "previous build");
       if (failure === "missing runtime asset") {
@@ -113,7 +111,7 @@ describe("build.mjs staging swap", () => {
   );
 
   it("replaces dist atomically, purging stale files and copying runtime assets", async () => {
-    const dir = makeFixture();
+    const dir = await makeFixture();
     mkdirSync(join(dir, "dist"));
     writeFileSync(join(dir, "dist", "stale.txt"), "old output");
     expect((await runBuild(dir)).code).toBe(0);
@@ -126,7 +124,7 @@ describe("build.mjs staging swap", () => {
   });
 
   it("reaps dead-pid staging and keeps live-pid staging", async () => {
-    const dir = makeFixture();
+    const dir = await makeFixture();
     const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
     expect(typeof deadPid).toBe("number");
     mkdirSync(join(dir, `dist.staging.${deadPid}`, "partial"), { recursive: true });
@@ -137,7 +135,7 @@ describe("build.mjs staging swap", () => {
   });
 
   it("warns and continues when stranded staging cannot be removed", async () => {
-    const dir = makeFixture();
+    const dir = await makeFixture();
     const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
     expect(typeof deadPid).toBe("number");
     const lockedName = `dist.staging.${deadPid}`;
@@ -154,7 +152,7 @@ describe("build.mjs staging swap", () => {
   });
 
   it("fails loudly when the previous dist cannot be removed", async () => {
-    const dir = makeFixture();
+    const dir = await makeFixture();
     mkdirSync(join(dir, "dist"));
     writeFileSync(join(dir, "dist", "sentinel.txt"), "previous build");
     const result = await runBuild(
@@ -169,7 +167,7 @@ describe("build.mjs staging swap", () => {
   });
 
   it("concurrent build storms succeed with valid dist", async () => {
-    const dir = makeFixture();
+    const dir = await makeFixture();
     const results = await Promise.all(Array.from({ length: 4 }, () => runBuild(dir)));
     expect(results.flatMap((result) => (result.code === 0 ? [] : [result.stderr]))).toEqual([]);
     expect(existsSync(join(dir, "dist", "index.js"))).toBe(true);
@@ -177,7 +175,7 @@ describe("build.mjs staging swap", () => {
   }, 30_000);
 
   it("publishes retained staging instead of timing out on a slow winner", async () => {
-    const dir = makeFixture();
+    const dir = await makeFixture();
     const result = await runBuild(dir, { BUILD_SWAP_FAULT: "late-winner" }, faultArgs());
     expect(result).toEqual({ code: 0, stderr: "" });
     expect(existsSync(join(dir, "dist", "index.js"))).toBe(true);
@@ -186,7 +184,7 @@ describe("build.mjs staging swap", () => {
   }, 10_000);
 
   it("deterministically discards staging after a concurrent winner", async () => {
-    const dir = makeFixture();
+    const dir = await makeFixture();
     const result = await runBuild(
       dir,
       { BUILD_SWAP_FAULT: "race-loss", BUILD_SWAP_RUNTIME_ASSETS: RUNTIME_ASSETS.join(",") },
@@ -201,7 +199,7 @@ describe("build.mjs staging swap", () => {
   });
 
   it("does not accept an empty dist directory as a published winner", async () => {
-    const dir = makeFixture();
+    const dir = await makeFixture();
 
     const result = await runBuild(dir, { BUILD_SWAP_FAULT: "empty-dist" }, faultArgs());
 
@@ -211,7 +209,7 @@ describe("build.mjs staging swap", () => {
   });
 
   it("caps persistent rename failures and preserves the diagnostic", async () => {
-    const dir = makeFixture();
+    const dir = await makeFixture();
     mkdirSync(join(dir, "dist"));
     writeFileSync(join(dir, "dist", "sentinel.txt"), "previous build");
     const result = await runBuild(dir, { BUILD_SWAP_FAULT: "rename-always" }, faultArgs());
@@ -222,7 +220,7 @@ describe("build.mjs staging swap", () => {
   }, 10_000);
 
   it("rethrows when the staged emit disappears before publication", async () => {
-    const dir = makeFixture();
+    const dir = await makeFixture();
     const result = await runBuild(dir, { BUILD_SWAP_FAULT: "vanish-staging" }, faultArgs());
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain("ENOENT");

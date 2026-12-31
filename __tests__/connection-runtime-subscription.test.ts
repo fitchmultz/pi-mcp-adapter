@@ -1,19 +1,16 @@
 import { getEventListeners } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createOAuthRuntime, shutdownOAuth } from "../mcp-oauth-runtime.ts";
 import { McpServerManager } from "../server-manager.ts";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 import { createCallbackHttpFixture } from "./runtime/fixtures/callback-http.ts";
 
 async function wire(oauth = false) {
-  const directory = await mkdtemp(join(tmpdir(), "mcp-subscription-"));
+  const directory = await makeTempDir("mcp-subscription-");
   vi.stubEnv("PI_CODING_AGENT_DIR", directory);
   vi.stubEnv("PI_MCP_ADAPTER_TEST_AUTH_STORE", "memory");
-  onTestFinished(async () => {
+  onTestFinished(() => {
     vi.unstubAllEnvs();
-    await rm(directory, { recursive: true, force: true });
   });
   const fixture = await createCallbackHttpFixture(directory, { oauth });
   onTestFinished(fixture.close);

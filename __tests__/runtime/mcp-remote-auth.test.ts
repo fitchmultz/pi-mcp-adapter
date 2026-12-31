@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { json } from "node:stream/consumers";
@@ -20,6 +20,7 @@ import {
   machineMessageSchema,
   machineResult,
 } from "../fixtures/oauth-machine-wire.ts";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 
 const serverUrl = "https://mcp.example.test/mcp";
 const serverName = "remote-test";
@@ -62,15 +63,9 @@ for await (const line of createInterface({ input: process.stdin })) {
 `;
 
 async function setup({ remote = true, wrapper = false } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "mcp-remote-auth-"));
+  const root = await makeTempDir("mcp-remote-auth-");
   const manager = new McpServerManager(root);
-  onTestFinished(async () => {
-    try {
-      await manager.closeAll();
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+  onTestFinished(() => manager.closeAll());
   const script = join(root, remote && !wrapper ? "mcp-remote/dist/proxy.mjs" : "stdio.mjs");
   await mkdir(dirname(script), { recursive: true });
   await writeFile(script, fixtureSource);

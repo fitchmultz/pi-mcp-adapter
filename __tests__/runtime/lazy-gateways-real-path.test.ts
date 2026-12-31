@@ -1,5 +1,4 @@
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -13,6 +12,7 @@ import { JSONObjectSchema } from "@modelcontextprotocol/core";
 import { gatewayParameters } from "../../gateway-arguments.ts";
 import type { McpConfig } from "../../types.ts";
 import { requireValue } from "../fixtures/extension-lifecycle.ts";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 
 const APP_CONTEXT_SERVER = join(import.meta.dirname, "fixtures/app-context-server.mjs");
 
@@ -20,15 +20,14 @@ async function harness(
   options: { tools?: string[]; excludeTools?: string[]; servers?: McpConfig["mcpServers"] } = {},
 ) {
   const sdk = await import("@earendil-works/pi-coding-agent");
-  const root = await mkdtemp(join(tmpdir(), "mcp-lazy-gateways-"));
+  const root = await makeTempDir("mcp-lazy-gateways-");
   const agentDir = join(root, "agent");
   await mkdir(agentDir);
   vi.stubEnv("HOME", root);
   vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
   vi.stubEnv("MCP_DIRECT_TOOLS", undefined);
-  onTestFinished(async () => {
+  onTestFinished(() => {
     vi.unstubAllEnvs();
-    await rm(root, { recursive: true, force: true });
   });
   const wrapper = join(root, "extension.ts");
   await writeFile(
@@ -148,7 +147,7 @@ async function harness(
 }
 
 async function openAppSelector() {
-  const stubBin = await mkdtemp(join(tmpdir(), "mcp-noop-browser-"));
+  const stubBin = await makeTempDir("mcp-noop-browser-");
   for (const command of ["open", "xdg-open"]) {
     const scriptPath = join(stubBin, command);
     await writeFile(scriptPath, "#!/bin/sh\nexit 0\n");
@@ -157,7 +156,6 @@ async function openAppSelector() {
   vi.stubEnv("MCP_UI_VIEWER", "browser");
   vi.stubEnv("BROWSER", "");
   vi.stubEnv("PATH", `${stubBin}${delimiter}${process.env["PATH"] ?? ""}`);
-  onTestFinished(() => rm(stubBin, { recursive: true, force: true }));
   const h = await harness({
     servers: {
       selection: {

@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, onTestFinished, vi } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterEach, beforeEach, vi } from "vitest";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { makeTempDirSync } from "./fixtures/temp-dir.ts";
 
 export function writeJson(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -27,9 +27,7 @@ export function useIsolatedConfigEnvironment(): void {
 }
 
 export function makeConfigTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "pi-mcp-config-"));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+  return makeTempDirSync("pi-mcp-config-");
 }
 
 export function createConfigWorkspace(): {

@@ -1,8 +1,8 @@
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 import { createTestState } from "../test-state.ts";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
@@ -518,17 +518,14 @@ describe("proxy auto auth", () => {
 
   it("shares one cold connect across concurrent proxy calls and applies timeout during bootstrap", async () => {
     const { executeCall } = await import("../../proxy-modes.ts");
-    const directory = await mkdtemp(join(tmpdir(), "pi-mcp-proxy-cold-"));
+    const directory = await makeTempDir("pi-mcp-proxy-cold-");
     const eventsPath = join(directory, "events.jsonl");
     const serverFixture = fileURLToPath(
       new URL("../fixtures/lazy-startup-mcp-server.mjs", import.meta.url),
     );
     const manager = new McpServerManager();
     manager.setDefaultRequestTimeoutMs(2500);
-    onTestFinished(async () => {
-      await manager.closeAll();
-      await rm(directory, { recursive: true, force: true });
-    });
+    onTestFinished(() => manager.closeAll());
     const connect = vi.spyOn(Client.prototype, "connect");
     const listTools = vi.spyOn(Client.prototype, "listTools");
     const listResources = vi.spyOn(Client.prototype, "listResources");

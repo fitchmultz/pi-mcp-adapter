@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/p
 import { basename, dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
-import { tempDir } from "../fixtures/temp-dir.ts";
+import { makeTempDir, tempDir } from "../fixtures/temp-dir.ts";
 import { createUiMessageHistory } from "../../ui-message-history.ts";
 import {
   guardMcpOutput,
@@ -58,8 +58,7 @@ describe("retained output directory", () => {
   });
 
   it("sweeps only stale empty directories on the first default directory use", async () => {
-    await using temp = await tempDir("mcp-guard-sweep-");
-    const root = temp.path;
+    const root = await makeTempDir("mcp-guard-sweep-");
     const stale = join(root, "pi-mcp-output-stale");
     const recent = join(root, "pi-mcp-output-recent");
     const occupied = join(root, "pi-mcp-output-occupied");

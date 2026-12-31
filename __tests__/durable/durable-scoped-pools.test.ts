@@ -388,15 +388,14 @@ describe("Durable workspace connection pools", () => {
     expect(readCount).toBe(1);
 
     // Second flight on a fresh cwd: when the ONLY waiter aborts, the shared flight cancels too.
+    const secondBlocked = Promise.withResolvers<undefined>();
     let secondFlightSignal: AbortSignal | undefined;
-    let secondBlocked = false;
     const thirdEnv = makeRemoteEnv(new Map(), {
       id: "ssh:remote-box",
       cwd: "/srv/third",
       observeRead: async (path, ctx) => {
         if (path === "/srv/third/.mcp.json") {
           secondFlightSignal = ctx.abortSignal;
-          secondBlocked = true;
           await new Promise<void>((_resolve, reject) => {
             ctx.abortSignal?.addEventListener(
               "abort",
@@ -406,6 +405,7 @@ describe("Durable workspace connection pools", () => {
               },
               { once: true },
             );
+            secondBlocked.resolve(undefined);
           });
         }
       },
@@ -416,9 +416,7 @@ describe("Durable workspace connection pools", () => {
       makeToolApi(thirdEnv),
       withAbortSignal(abortOnly.signal, BACKGROUND_CONTEXT),
     );
-    await vi.waitFor(() => {
-      expect(secondBlocked).toBe(true);
-    });
+    await secondBlocked.promise;
     abortOnly.abort(new Error("only caller aborted"));
     await expect(callOnly).rejects.toThrow(/only caller aborted/);
     expect(secondFlightSignal?.aborted).toBe(true);

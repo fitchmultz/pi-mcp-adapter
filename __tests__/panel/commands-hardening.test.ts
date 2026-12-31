@@ -9,8 +9,8 @@ import { findUnavailableServerTarget, showTools } from "../../mcp-inspection-com
 import { ensureToolCallApproved } from "../../tool-approval.ts";
 import type { ToolMetadata } from "../../types.ts";
 import { createPanelHost } from "../fixtures/panel-host.ts";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { createTestState } from "../test-state.ts";
-import { withTempDir } from "./helpers.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -19,75 +19,72 @@ afterEach(() => {
 
 describe("panel commands, dialog, approval, inspection, and doctor hardening", () => {
   it("reports a synchronous scaffold write on immediate quit in openMcpSetup", async () => {
-    await withTempDir("pi-mcp-setup-home-", async (home) => {
-      await withTempDir("pi-mcp-setup-proj-", async (project) => {
-        vi.stubEnv("HOME", home);
-        vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
-        const host = await createPanelHost();
-        const state = createTestState();
-        try {
-          const setupPromise = openMcpSetup({
-            state,
-            pi: host.api,
-            ctx: { ...host.context, cwd: project },
-          });
-          await vi.waitFor(() => {
-            expect(host.component()).toBeDefined();
-          });
-          // Trigger "Scaffold project `.mcp.json`" (index 1 when no imports) and immediately quit.
-          host.input("\x1b[B");
-          host.input("\r");
-          expect(existsSync(join(project, ".mcp.json"))).toBe(true);
-          host.input("\x03");
-          await expect(setupPromise).resolves.toEqual({ configChanged: true });
-        } finally {
-          await state.owner.stop();
-          await host.dispose();
-        }
+    const home = await makeTempDir("pi-mcp-setup-home-");
+    const project = await makeTempDir("pi-mcp-setup-proj-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    const host = await createPanelHost();
+    const state = createTestState();
+    try {
+      const setupPromise = openMcpSetup({
+        state,
+        pi: host.api,
+        ctx: { ...host.context, cwd: project },
       });
-    });
+      await vi.waitFor(() => {
+        expect(host.component()).toBeDefined();
+      });
+      // Trigger "Scaffold project `.mcp.json`" (index 1 when no imports) and immediately quit.
+      host.input("\x1b[B");
+      host.input("\r");
+      expect(existsSync(join(project, ".mcp.json"))).toBe(true);
+      host.input("\x03");
+      await expect(setupPromise).resolves.toEqual({ configChanged: true });
+    } finally {
+      await state.owner.stop();
+      await host.dispose();
+    }
   });
 
   it("aborts openMcpSetup, openMcpPanel, and openMcpAuthPanel before ctx.ui.custom when owner is stopped", async () => {
-    await withTempDir("pi-mcp-owner-stopped-", async (home) => {
-      vi.stubEnv("HOME", home);
-      vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
-      const host = await createPanelHost();
-      const setupState = createTestState();
-      const panelState = createTestState({
-        config: { mcpServers: { docs: { url: "https://docs.example.test/mcp" } } },
-      });
-      const authState = createTestState({
-        config: {
-          mcpServers: { oauth: { url: "https://oauth.example.test/mcp", auth: "oauth" } },
-        },
-      });
-      try {
-        const uiWithoutCustom = { ...host.context.ui };
-        Reflect.deleteProperty(uiWithoutCustom, "custom");
-        const ctx = { ...host.context, cwd: home, ui: uiWithoutCustom };
-
-        await setupState.owner.stop();
-        await expect(openMcpSetup({ state: setupState, pi: host.api, ctx })).resolves.toEqual({
-          configChanged: false,
-        });
-
-        await panelState.owner.stop();
-        await expect(openMcpPanel({ state: panelState, pi: host.api, ctx })).resolves.toEqual({
-          configChanged: false,
-        });
-
-        await authState.owner.stop();
-        await expect(openMcpAuthPanel(authState, ctx)).resolves.toEqual({
-          configChanged: false,
-        });
-      } finally {
-        await setupState.owner.stop();
-        await panelState.owner.stop();
-        await authState.owner.stop();
-        await host.dispose();
-      }
+    const home = await makeTempDir("pi-mcp-owner-stopped-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    const host = await createPanelHost();
+    const setupState = createTestState();
+    const panelState = createTestState({
+      config: { mcpServers: { docs: { url: "https://docs.example.test/mcp" } } },
     });
+    const authState = createTestState({
+      config: {
+        mcpServers: { oauth: { url: "https://oauth.example.test/mcp", auth: "oauth" } },
+      },
+    });
+    try {
+      const uiWithoutCustom = { ...host.context.ui };
+      Reflect.deleteProperty(uiWithoutCustom, "custom");
+      const ctx = { ...host.context, cwd: home, ui: uiWithoutCustom };
+
+      await setupState.owner.stop();
+      await expect(openMcpSetup({ state: setupState, pi: host.api, ctx })).resolves.toEqual({
+        configChanged: false,
+      });
+
+      await panelState.owner.stop();
+      await expect(openMcpPanel({ state: panelState, pi: host.api, ctx })).resolves.toEqual({
+        configChanged: false,
+      });
+
+      await authState.owner.stop();
+      await expect(openMcpAuthPanel(authState, ctx)).resolves.toEqual({
+        configChanged: false,
+      });
+    } finally {
+      await setupState.owner.stop();
+      await panelState.owner.stop();
+      await authState.owner.stop();
+      await host.dispose();
+    }
   });
 
   it("sanitizes disabled OAuth server names in openMcpAuthPanel notifications", async () => {

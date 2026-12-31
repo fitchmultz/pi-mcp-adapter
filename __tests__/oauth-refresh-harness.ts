@@ -1,7 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OAuthClientMetadataSchema } from "@modelcontextprotocol/core";
@@ -15,6 +14,7 @@ import {
   machineResult,
   readMachineBody,
 } from "./fixtures/oauth-machine-wire.ts";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 
 export interface RefreshServerConfig {
   validAccessTokens: Set<string>;
@@ -341,22 +341,14 @@ export interface RefreshHarness {
       scope?: string;
     },
   ) => Promise<void>;
-  createTempDir: (prefix: string) => string;
-  createFakeKeyringEnv: (prefix: string) => { home: string; env: NodeJS.ProcessEnv };
+  createFakeKeyringEnv: (prefix: string) => Promise<{ home: string; env: NodeJS.ProcessEnv }>;
   dispose: () => Promise<void>;
 }
 
 export function createRefreshHarness(): RefreshHarness {
   const managers: McpServerManager[] = [];
   const servers: RefreshTestServer[] = [];
-  const tempDirs: string[] = [];
   const seededIdentities: Array<{ serverName: string; serverUrl: string }> = [];
-
-  const createTempDir = (prefix: string): string => {
-    const dir = mkdtempSync(join(tmpdir(), prefix));
-    tempDirs.push(dir);
-    return dir;
-  };
 
   return {
     trackManager(): McpServerManager {
@@ -384,9 +376,8 @@ export function createRefreshHarness(): RefreshHarness {
         },
       });
     },
-    createTempDir,
-    createFakeKeyringEnv(prefix: string): { home: string; env: NodeJS.ProcessEnv } {
-      const home = createTempDir(prefix);
+    async createFakeKeyringEnv(prefix: string): Promise<{ home: string; env: NodeJS.ProcessEnv }> {
+      const home = await makeTempDir(prefix);
       const keyringFile = join(home, "keyring.json");
       writeFileSync(keyringFile, "{}");
       const env: NodeJS.ProcessEnv = {
@@ -409,9 +400,6 @@ export function createRefreshHarness(): RefreshHarness {
       }
       for (const identity of seededIdentities.splice(0)) {
         await clearAllCredentials(identity);
-      }
-      for (const dir of tempDirs.splice(0)) {
-        rmSync(dir, { recursive: true, force: true });
       }
     },
   };

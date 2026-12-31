@@ -6,8 +6,7 @@ import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import assert from "node:assert";
 import { validateAuthorizationResponseIssuer } from "@modelcontextprotocol/client";
 import { once } from "node:events";
-import { createServer, type Server } from "node:http";
-import { createConnection } from "node:net";
+import { createConnection, createServer, type Server } from "node:net";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {

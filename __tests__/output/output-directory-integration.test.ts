@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { createMcpAdapter } from "../../index.ts";
 import type { McpAdapterOptions } from "../../host-types.ts";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 
 const spillDetails = z.object({
@@ -18,16 +19,15 @@ const spillDetails = z.object({
 });
 
 async function setupOutputEnv(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "mcp-output-test-"));
+  const root = await makeTempDir("mcp-output-test-");
   await mkdir(join(root, "tmp"));
   vi.stubEnv("HOME", root);
   vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"));
   vi.stubEnv("TMPDIR", join(root, "tmp"));
   vi.stubEnv("MCP_DIRECT_TOOLS", "output/echo");
   vi.stubEnv("MCP_OUTPUT_GUARD", "1");
-  onTestFinished(async () => {
+  onTestFinished(() => {
     vi.unstubAllEnvs();
-    await rm(root, { recursive: true, force: true });
   });
   return root;
 }

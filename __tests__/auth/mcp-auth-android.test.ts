@@ -5,7 +5,6 @@ import {
   existsSync,
   globSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -13,20 +12,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { androidKeystoreStore } from "../../android-keystore.ts";
-
-function tempHome() {
-  const home = mkdtempSync(join(tmpdir(), "pi-mcp-android-"));
-  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
-  return home;
-}
+import { makeTempDirSync } from "../fixtures/temp-dir.ts";
 
 function keystoreFixture() {
-  const home = tempHome();
+  const home = makeTempDirSync("pi-mcp-android-");
   const keys = join(home, "keys");
   const records = join(home, ".fitch-mcp-adapter", "android");
   const bin = join(home, "bin");
@@ -121,7 +114,7 @@ describe.skipIf(process.platform === "win32")("Android OAuth credential storage"
   });
 
   it.each(["missing", "unloadable", "working"])("diagnoses a %s native Android binding", (mode) => {
-    const home = tempHome();
+    const home = makeTempDirSync("pi-mcp-android-");
     const source = fileURLToPath(new URL("../..", import.meta.url));
     writeFileSync(join(home, "package.json"), '{"type":"module"}');
     mkdirSync(join(home, "roam"));

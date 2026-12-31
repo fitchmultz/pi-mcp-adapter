@@ -10,6 +10,7 @@ import {
 } from "../../mcp-panel-text.ts";
 import type { MetadataCache } from "../../metadata-cache.ts";
 import type { McpConfig, McpPanelCallbacks, McpPanelResult } from "../../types.ts";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import {
   createPanelCallbacks,
   createServerCacheEntry,
@@ -18,7 +19,6 @@ import {
   stripCursorMarkers,
   stripPlain,
   stripSgr,
-  withTempDir,
 } from "./helpers.ts";
 
 afterEach(() => {
@@ -121,40 +121,39 @@ describe("MCP-214 panel polish, input editing, search, and single-pass open", ()
   });
 
   it("maps real callback statuses for disabled, needs-auth, failed, and idle servers", async () => {
-    await withTempDir("pi-mcp-panel-cb-home-", async (home) => {
-      vi.stubEnv("PI_MCP_ADAPTER_TEST_AUTH_STORE", "memory");
-      vi.stubEnv("HOME", home);
-      vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    const home = await makeTempDir("pi-mcp-panel-cb-home-");
+    vi.stubEnv("PI_MCP_ADAPTER_TEST_AUTH_STORE", "memory");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
 
-      const { buildMcpPanelCallbacks } = await import("../../mcp-panel-callbacks.ts");
-      const { createTestExtensionContext } = await import("../test-extension-context.ts");
-      const { createTestState } = await import("../test-state.ts");
+    const { buildMcpPanelCallbacks } = await import("../../mcp-panel-callbacks.ts");
+    const { createTestExtensionContext } = await import("../test-extension-context.ts");
+    const { createTestState } = await import("../test-state.ts");
 
-      const host = await createTestExtensionContext();
-      const state = createTestState({
-        config: {
-          mcpServers: {
-            locked: { command: "node", disabled: true },
-            oauthSrv: { url: "https://oauth.example.test/mcp", auth: "oauth" },
-            brokenSrv: { url: "https://broken.example.test/mcp" },
-            idleSrv: { url: "https://idle.example.test/mcp" },
-          },
+    const host = await createTestExtensionContext();
+    const state = createTestState({
+      config: {
+        mcpServers: {
+          locked: { command: "node", disabled: true },
+          oauthSrv: { url: "https://oauth.example.test/mcp", auth: "oauth" },
+          brokenSrv: { url: "https://broken.example.test/mcp" },
+          idleSrv: { url: "https://idle.example.test/mcp" },
         },
-        failureTracker: new Map([["brokenSrv", Date.now()]]),
-        failureMessages: new Map([["brokenSrv", "Dial timeout"]]),
-      });
-      try {
-        const callbacks = await buildMcpPanelCallbacks(state, state.config, host.context);
-        expect(callbacks.getConnectionStatus("locked")).toBe("disabled");
-        expect(callbacks.getConnectionStatus("oauthSrv")).toBe("needs-auth");
-        expect(callbacks.getConnectionStatus("brokenSrv")).toBe("failed");
-        expect(callbacks.getConnectionStatus("idleSrv")).toBe("idle");
-        expect(callbacks.getFailureMessage?.("brokenSrv")).toBe("Dial timeout");
-      } finally {
-        await state.owner.stop();
-        await host.dispose();
-      }
+      },
+      failureTracker: new Map([["brokenSrv", Date.now()]]),
+      failureMessages: new Map([["brokenSrv", "Dial timeout"]]),
     });
+    try {
+      const callbacks = await buildMcpPanelCallbacks(state, state.config, host.context);
+      expect(callbacks.getConnectionStatus("locked")).toBe("disabled");
+      expect(callbacks.getConnectionStatus("oauthSrv")).toBe("needs-auth");
+      expect(callbacks.getConnectionStatus("brokenSrv")).toBe("failed");
+      expect(callbacks.getConnectionStatus("idleSrv")).toBe("idle");
+      expect(callbacks.getFailureMessage?.("brokenSrv")).toBe("Dial timeout");
+    } finally {
+      await state.owner.stop();
+      await host.dispose();
+    }
   });
 
   it("pauses 60s inactivity auto-cancel while busy or dirty and resumes when idle and clean", async () => {
@@ -585,55 +584,53 @@ describe("MCP-214 panel polish, input editing, search, and single-pass open", ()
   });
 
   it("reads each config file only once when opening /mcp", async () => {
-    await withTempDir("pi-mcp-open-home-", async (home) => {
-      await withTempDir("pi-mcp-open-proj-", async (project) => {
-        vi.stubEnv("HOME", home);
-        vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
+    const home = await makeTempDir("pi-mcp-open-home-");
+    const project = await makeTempDir("pi-mcp-open-proj-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
 
-        const sharedPath = join(project, ".mcp.json");
-        const piPath = join(project, ".pi", "fitch-mcp-adapter", "mcp.json");
-        mkdirSync(join(project, ".pi", "fitch-mcp-adapter"), { recursive: true });
-        writeFileSync(
-          sharedPath,
-          JSON.stringify({ mcpServers: { docs: { url: "https://docs.example.test/mcp" } } }),
-        );
-        writeFileSync(piPath, JSON.stringify({ mcpServers: { docs: { directTools: true } } }));
+    const sharedPath = join(project, ".mcp.json");
+    const piPath = join(project, ".pi", "fitch-mcp-adapter", "mcp.json");
+    mkdirSync(join(project, ".pi", "fitch-mcp-adapter"), { recursive: true });
+    writeFileSync(
+      sharedPath,
+      JSON.stringify({ mcpServers: { docs: { url: "https://docs.example.test/mcp" } } }),
+    );
+    writeFileSync(piPath, JSON.stringify({ mcpServers: { docs: { directTools: true } } }));
 
-        vi.resetModules();
-        const freshConfigImports = await import("../../config-imports.ts");
-        const { openMcpPanel: openFreshPanel } = await import("../../commands.ts");
-        const { createPanelHost: createFreshPanelHost } = await import("../fixtures/panel-host.ts");
-        const { createTestState: createFreshState } = await import("../test-state.ts");
+    vi.resetModules();
+    const freshConfigImports = await import("../../config-imports.ts");
+    const { openMcpPanel: openFreshPanel } = await import("../../commands.ts");
+    const { createPanelHost: createFreshPanelHost } = await import("../fixtures/panel-host.ts");
+    const { createTestState: createFreshState } = await import("../test-state.ts");
 
-        const panelHost = await createFreshPanelHost();
-        const state = createFreshState({
-          config: {
-            mcpServers: { docs: { url: "https://docs.example.test/mcp", directTools: true } },
-          },
-        });
-        const spy = vi.spyOn(freshConfigImports, "readValidatedConfigWithDiagnostics");
-        vi.spyOn(panelHost.context.ui, "custom").mockResolvedValue({
-          cancelled: true,
-          changes: new Map(),
-        });
-        try {
-          await openFreshPanel({
-            state,
-            pi: panelHost.api,
-            ctx: { ...panelHost.context, cwd: project },
-          });
-        } finally {
-          await state.owner.stop();
-          await panelHost.dispose();
-        }
-
-        const reads = new Map<string, number>();
-        for (const [path] of spy.mock.calls) {
-          reads.set(path, (reads.get(path) ?? 0) + 1);
-        }
-        expect(reads.get(sharedPath)).toBe(1);
-        expect(reads.get(piPath)).toBe(1);
-      });
+    const panelHost = await createFreshPanelHost();
+    const state = createFreshState({
+      config: {
+        mcpServers: { docs: { url: "https://docs.example.test/mcp", directTools: true } },
+      },
     });
+    const spy = vi.spyOn(freshConfigImports, "readValidatedConfigWithDiagnostics");
+    vi.spyOn(panelHost.context.ui, "custom").mockResolvedValue({
+      cancelled: true,
+      changes: new Map(),
+    });
+    try {
+      await openFreshPanel({
+        state,
+        pi: panelHost.api,
+        ctx: { ...panelHost.context, cwd: project },
+      });
+    } finally {
+      await state.owner.stop();
+      await panelHost.dispose();
+    }
+
+    const reads = new Map<string, number>();
+    for (const [path] of spy.mock.calls) {
+      reads.set(path, (reads.get(path) ?? 0) + 1);
+    }
+    expect(reads.get(sharedPath)).toBe(1);
+    expect(reads.get(piPath)).toBe(1);
   });
 });

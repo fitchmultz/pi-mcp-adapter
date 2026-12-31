@@ -62,10 +62,11 @@ describe("proxy call capture, errors, and UI lifecycle", () => {
     async (size) => {
       const large = size === "oversized";
       const structuredContent = { marker: "recover me", data: "é".repeat(large ? 1000 : 2) };
+      const outputDirectory = await makeTempDir("proxy-call-connect-");
       const { state, connection } = await proxyRuntimeState({
         result: { content: [], structuredContent },
       });
-      state.outputDirectory = await makeTempDir("proxy-call-connect-");
+      state.outputDirectory = outputDirectory;
       state.config.settings = { outputGuard: { detailsMaxBytes: 512 } };
       state.onToolCall = async (event) => {
         if (event.phase === "after") {
@@ -111,6 +112,7 @@ describe("proxy call capture, errors, and UI lifecycle", () => {
     "closes a fresh UI before dispatch when %s",
     async (reason) => {
       const uiResourceUri = "ui://demo/view";
+      const outputDirectory = await makeTempDir("proxy-call-connect-");
       const { state, connection } = await proxyRuntimeState({
         uiResourceUri,
         readResource: () => ({
@@ -119,7 +121,7 @@ describe("proxy call capture, errors, and UI lifecycle", () => {
           ],
         }),
       });
-      state.outputDirectory = await makeTempDir("proxy-call-connect-");
+      state.outputDirectory = outputDirectory;
       state.config.settings = { uiViewer: "browser" };
       const controller = new AbortController();
       let opened = false;
@@ -199,8 +201,9 @@ describe("proxy call capture, errors, and UI lifecycle", () => {
   });
 
   it("points to the persistence error when truncated diagnostics cannot be written", async () => {
+    const root = await makeTempDir("proxy-call-connect-");
     const { state, connection } = await proxyRuntimeState();
-    state.outputDirectory = join(await makeTempDir("proxy-call-connect-"), "not-a-directory");
+    state.outputDirectory = join(root, "not-a-directory");
     await writeFile(state.outputDirectory, "occupied");
     state.config.settings = { outputGuard: { maxBytes: 160 } };
     vi.spyOn(connection.client, "callTool").mockRejectedValue(new Error("failed ".repeat(100)));

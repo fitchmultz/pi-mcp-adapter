@@ -1,3 +1,4 @@
+import { mkdtempDisposableSync, type DisposableTempDir as SyncTempDir } from "node:fs";
 import { mkdtempDisposable, type DisposableTempDir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,8 +9,15 @@ export function tempDir(prefix: string): Promise<DisposableTempDir> {
 }
 
 // Servers and file handles registered later must stop before their directory disappears.
-export async function makeTempDir(prefix: string): Promise<string> {
-  const directory = await tempDir(prefix);
+function keepUntilTestEnds(directory: DisposableTempDir | SyncTempDir): string {
   onTestFinished(() => directory.remove());
   return directory.path;
+}
+
+export async function makeTempDir(prefix: string): Promise<string> {
+  return keepUntilTestEnds(await tempDir(prefix));
+}
+
+export function makeTempDirSync(prefix: string): string {
+  return keepUntilTestEnds(mkdtempDisposableSync(join(tmpdir(), prefix)));
 }

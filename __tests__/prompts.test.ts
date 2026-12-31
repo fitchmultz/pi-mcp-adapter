@@ -243,8 +243,8 @@ describe("resolveCachedPrompts", () => {
   it.each<[string, boolean, string[]]>([
     ["registers cached prompts from valid same-config entries", false, ["brief"]],
     ["excludes cached prompts for disabled servers", true, []],
-  ])("%s", (_label, disabled, expected) => {
-    useTempAgentDir("pi-mcp-cached-prompts-");
+  ])("%s", async (_label, disabled, expected) => {
+    await useTempAgentDir("pi-mcp-cached-prompts-");
     const definition = { command: "demo", ...(disabled ? { disabled: true } : {}) };
     saveMetadataCache({
       version: 1,

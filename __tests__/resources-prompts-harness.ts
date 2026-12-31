@@ -1,10 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { McpServer as Server } from "@modelcontextprotocol/server";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { expect, onTestFinished, vi, type MockInstance } from "vitest";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 import type { createTestExtensionContext } from "./test-extension-context.ts";
 import { createTestState } from "./test-state.ts";
 import { createInitialState } from "../init-state.ts";
@@ -51,19 +49,16 @@ export function textOf(result: { content: Array<{ type: string; text?: string }>
     .join("\n");
 }
 
-export function useTempAgentDir(prefix = "pi-mcp-test-"): string {
+export async function useTempAgentDir(prefix: string): Promise<void> {
   const previous = process.env["PI_CODING_AGENT_DIR"];
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  process.env["PI_CODING_AGENT_DIR"] = dir;
+  process.env["PI_CODING_AGENT_DIR"] = await makeTempDir(prefix);
   onTestFinished(() => {
     if (previous === undefined) {
       delete process.env["PI_CODING_AGENT_DIR"];
     } else {
       process.env["PI_CODING_AGENT_DIR"] = previous;
     }
-    rmSync(dir, { recursive: true, force: true });
   });
-  return dir;
 }
 
 export function createCommandHost(host: TestExtensionHost): {

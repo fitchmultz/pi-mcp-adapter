@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { CURSOR_MARKER, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import type { McpDiscoverySummary } from "../../config.ts";
@@ -112,27 +109,6 @@ export function createServerCacheEntry(
     ),
     resources,
   };
-}
-
-export function withTempDirSync<T>(prefix: string, run: (dir: string) => T): T {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  try {
-    return run(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-export async function withTempDir<T>(
-  prefix: string,
-  run: (dir: string) => T | Promise<T>,
-): Promise<T> {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  try {
-    return await run(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 }
 
 export function mouseEvent(

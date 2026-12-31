@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -14,6 +13,7 @@ import { createMcpAdapter } from "../../index.ts";
 import { MCP_STATUS_EVENT, type McpConfig, type ServerEntry } from "../../types.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 import { requireValue } from "./extension-lifecycle.ts";
+import { makeTempDirSync } from "./temp-dir.ts";
 
 const serverScript = fileURLToPath(new URL("./skills-stdio-server.ts", import.meta.url));
 const refreshStats = z.object({
@@ -39,10 +39,9 @@ export function createSkillsWorkspace(): ReturnType<typeof buildSkillsWorkspace>
 }
 
 function buildSkillsWorkspace() {
-  const root = mkdtempSync(join(tmpdir(), "mcp-skills-"));
+  const root = makeTempDirSync("mcp-skills-");
   onTestFinished(() => {
     vi.unstubAllEnvs();
-    rmSync(root, { force: true, recursive: true });
   });
   const agentDir = join(root, "agent");
   const project = join(root, "project");
