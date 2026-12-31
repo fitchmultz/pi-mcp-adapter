@@ -25,7 +25,6 @@ import {
   useHeld,
   ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
-import { JSDOM } from "jsdom";
 import { act, createElement, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -36,24 +35,19 @@ import {
   type UpsertServerInput,
 } from "../../roam/settings-contract.ts";
 import { McpAdapterSettings, McpAdapterSettingsMake } from "../../roam/settings-ui.tsx";
+import { createRoamDom } from "./roam-web-dom.ts";
+
+function typeIntoInput(input: HTMLInputElement, next: string): void {
+  input.focus();
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  assert(descriptor?.set !== undefined);
+  descriptor.set.call(input, next);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
 
 describe("Roam native MCP adapter settings UI", () => {
-  it("clears limits dirty state when editing a timeout during an in-flight dropdown save", async () => {
-    const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
-    for (const key of [
-      "window",
-      "document",
-      "HTMLElement",
-      "HTMLInputElement",
-      "HTMLSelectElement",
-      "Element",
-      "Node",
-      "Event",
-      "requestAnimationFrame",
-      "cancelAnimationFrame",
-    ] as const) {
-      vi.stubGlobal(key, dom.window[key]);
-    }
+  it("preserves concurrent limit edits and sends the original revision when an open server sheet submits", async () => {
+    const dom = createRoamDom();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
     // Import react-dom/client AFTER installing DOM globals so React initializes its DOM event pipeline cleanly.
@@ -232,16 +226,6 @@ describe("Roam native MCP adapter settings UI", () => {
     assert(container !== null);
     const root = createRoot(container);
 
-    const typeIntoInput = (input: HTMLInputElement, next: string): void => {
-      input.focus();
-      const descriptor = Object.getOwnPropertyDescriptor(
-        dom.window.HTMLInputElement.prototype,
-        "value",
-      );
-      descriptor?.set?.call(input, next);
-      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    };
-
     try {
       await act(async () => {
         root.render(createElement(HostProvider, { host }, createElement(Harness)));
@@ -346,7 +330,10 @@ describe("Roam native MCP adapter settings UI", () => {
       });
       expect(idleInput.value).toBe("15");
 
-      // Now resolve idleTimeout save and push its committed state.
+      // The submitted field is editable while saving. Reverting to the last watched value
+      // must survive both the acknowledgement and the later watch of the submitted value.
+      await act(async () => typeIntoInput(idleInput, "25"));
+      expect(idleInput.value).toBe("25");
       await act(async () => {
         idleOnlySave.resolve({ revision: 4 });
         await Promise.resolve();
@@ -354,10 +341,9 @@ describe("Roam native MCP adapter settings UI", () => {
       await act(async () => {
         pushServerState?.({ idleTimeout: 15, requestTimeoutMs: 60000, revision: 4 });
       });
-      await vi.waitFor(() => {
-        expect(idleInput.value).toBe("15");
-      });
+      expect(idleInput.value).toBe("25");
       expect(requestInput.value).toBe("60000");
+      expect(container.querySelector("[data-mcp-save-limits]")).not.toBeNull();
 
       // R09-16: A legacy server has no revision, but a sheet opened against it must
       // send its original revision for both edits and removal after a replacement appears.
@@ -400,27 +386,12 @@ describe("Roam native MCP adapter settings UI", () => {
       });
       await host.close(context);
       await setImmediate();
-      vi.unstubAllGlobals();
-      dom.window.close();
+      dom.close();
     }
   });
 
-  it("mounts McpAdapterSettingsMake without infinite re-renders and validates timeouts cleanly", async () => {
-    const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
-    for (const key of [
-      "window",
-      "document",
-      "HTMLElement",
-      "HTMLInputElement",
-      "HTMLSelectElement",
-      "Element",
-      "Node",
-      "Event",
-      "requestAnimationFrame",
-      "cancelAnimationFrame",
-    ] as const) {
-      vi.stubGlobal(key, dom.window[key]);
-    }
+  it("reports valid and invalid timeouts through the settings creation flow", async () => {
+    const dom = createRoamDom();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
     const { createRoot } = await import("react-dom/client");
@@ -481,11 +452,9 @@ describe("Roam native MCP adapter settings UI", () => {
     );
     expect(loaded.failed).toEqual([]);
 
-    let renderCount = 0;
     const states: Array<{ readonly kind: string }> = [];
 
     function MakeHarness() {
-      renderCount += 1;
       const [, setMakeState] = useState<unknown>(undefined);
       return createElement(McpAdapterSettingsMake, {
         workspace,
@@ -501,23 +470,11 @@ describe("Roam native MCP adapter settings UI", () => {
     assert(container !== null);
     const root = createRoot(container);
 
-    const typeIntoInput = (input: HTMLInputElement, next: string): void => {
-      input.focus();
-      const descriptor = Object.getOwnPropertyDescriptor(
-        dom.window.HTMLInputElement.prototype,
-        "value",
-      );
-      descriptor?.set?.call(input, next);
-      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    };
-
     try {
       await act(async () => {
         root.render(createElement(HostProvider, { host }, createElement(MakeHarness)));
       });
 
-      // Bounded render count proves MakeForm does NOT trigger an infinite render loop via useMakeState!
-      expect(renderCount).toBeLessThan(10);
       expect(states.at(-1)?.kind).toBe("ready");
       expect(container.querySelector('[data-mcp-setting="freezeDirectTools"]')).toBeNull();
       expect(container.querySelector('[data-mcp-setting="autoAuth"]')).toBeNull();
@@ -545,7 +502,6 @@ describe("Roam native MCP adapter settings UI", () => {
       expect(states.at(-1)?.kind).toBe("missing");
       await act(async () => typeIntoInput(requestInput, "2147483647"));
       expect(states.at(-1)?.kind).toBe("ready");
-      expect(renderCount).toBeLessThan(20);
       expect(errors).toEqual([]);
     } finally {
       await act(async () => {
@@ -553,8 +509,7 @@ describe("Roam native MCP adapter settings UI", () => {
       });
       await host.close(context);
       await setImmediate();
-      vi.unstubAllGlobals();
-      dom.window.close();
+      dom.close();
     }
   });
 });

@@ -1,196 +1,131 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { logger, writeTerminalError, writeTerminalLog, writeTerminalWarn } from "../logger.ts";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  logger,
+  type UiNotify,
+  writeTerminalError,
+  writeTerminalLog,
+  writeTerminalWarn,
+} from "../logger.ts";
+
+function attachHost(ui: Parameters<typeof logger.setUiHost>[1]): () => void {
+  const owner = {};
+  const detach = () => logger.setUiHost(owner, null);
+  logger.setUiHost(owner, ui);
+  onTestFinished(detach);
+  return detach;
+}
 
 describe("Logger", () => {
   beforeEach(() => {
+    vi.stubEnv("MCP_UI_DEBUG", undefined);
     const ignoreOutput = (): void => {
-      // Observe console calls without writing test diagnostics.
+      // Suppress test diagnostics while observing terminal output.
     };
-    vi.spyOn(console, "debug").mockImplementation(ignoreOutput);
-    vi.spyOn(console, "log").mockImplementation(ignoreOutput);
-    vi.spyOn(console, "warn").mockImplementation(ignoreOutput);
-    vi.spyOn(console, "error").mockImplementation(ignoreOutput);
-    logger.setLevel("debug");
+    for (const method of ["debug", "log", "warn", "error"] as const) {
+      vi.spyOn(console, method).mockImplementation(ignoreOutput);
+    }
   });
 
   afterEach(() => {
+    logger.setLevel("info");
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
-  it("respects the minimum log level", () => {
-    logger.setLevel("warn");
+  it.each([
+    {
+      level: "debug",
+      debug: [["[MCP-UI:DEBUG] debug message"]],
+      info: [["[MCP-UI] info message"]],
+    },
+    { level: "warn", debug: [], info: [] },
+  ] as const)("filters terminal diagnostics at $level level", ({ level, debug, info }) => {
+    logger.setLevel(level);
+    const error = new Error("test error");
     logger.debug("debug message");
     logger.info("info message");
-    logger.warn("warn message");
-    logger.error("error message");
+    logger.warn("warning");
+    logger.child({ server: "demo" }).child({ session: "test" }).error("failed", error, {
+      tool: "lookup",
+    });
 
-    expect(console.debug).not.toHaveBeenCalled();
-    expect(console.log).not.toHaveBeenCalled();
-    expect(console.warn).toHaveBeenCalledOnce();
-    expect(console.error).toHaveBeenCalledOnce();
-  });
-
-  it("writes each log level to its console method", () => {
-    logger.debug("d");
-    logger.info("i");
-    logger.warn("w");
-    logger.error("e");
-
-    expect(console.debug).toHaveBeenCalledWith("[MCP-UI:DEBUG] d");
-    expect(console.log).toHaveBeenCalledWith("[MCP-UI] i");
-    expect(console.warn).toHaveBeenCalledWith("[MCP-UI:WARN] w");
-    expect(console.error).toHaveBeenCalledWith("[MCP-UI:ERROR] e", "");
-  });
-
-  it("formats call and child context", () => {
-    logger.info("direct", { server: "test-server", tool: "test-tool" });
-    logger
-      .child({ server: "child-server" })
-      .child({ session: "session123" })
-      .info("child", { tool: "child-tool" });
-
-    expect(console.log).toHaveBeenNthCalledWith(
-      1,
-      "[MCP-UI] direct (server=test-server, tool=test-tool)",
-    );
-    expect(console.log).toHaveBeenNthCalledWith(
-      2,
-      "[MCP-UI] child (server=child-server, session=session123, tool=child-tool)",
-    );
-  });
-
-  it("passes errors to console", () => {
-    const error = new Error("test error");
-    logger.error("something failed", error, { server: "test" });
-
+    expect(vi.mocked(console.debug).mock.calls).toEqual(debug);
+    expect(vi.mocked(console.log).mock.calls).toEqual(info);
+    expect(console.warn).toHaveBeenCalledWith("[MCP-UI:WARN] warning");
     expect(console.error).toHaveBeenCalledWith(
-      "[MCP-UI:ERROR] something failed (server=test)",
+      "[MCP-UI:ERROR] failed (server=demo, session=test, tool=lookup)",
       error,
     );
   });
 
-  it("routes warnings and errors to ctx.ui.notify while muting stdout/debug in UI mode", () => {
-    const originalDebug = process.env["MCP_UI_DEBUG"];
-    delete process.env["MCP_UI_DEBUG"];
-    const ownerA = {};
-    const ownerB = {};
-    const rpcOwner = {};
-    const notifyA = vi.fn<(message: string, level?: "info" | "warning" | "error") => void>();
-    const notifyB = vi.fn<(message: string, level?: "info" | "warning" | "error") => void>();
-    try {
-      logger.setUiHost(ownerA, { notify: notifyA });
-      logger.setUiHost(ownerB, { notify: notifyB });
-      logger.debug("suppressed debug");
-      logger.info("suppressed info");
-      logger.warn("routed warn");
-      logger.error("routed error", new Error("boom"));
-      writeTerminalLog("routed raw log");
-      writeTerminalWarn("routed raw warn");
-      writeTerminalError("routed raw error");
+  it("keeps the latest UI notifier active when an earlier host is removed", () => {
+    logger.setLevel("debug");
+    const notifyEarlier = vi.fn<UiNotify>();
+    const notifyLatest = vi.fn<UiNotify>();
+    const detachEarlier = attachHost({ notify: notifyEarlier });
+    const detachLatest = attachHost({ notify: notifyLatest });
 
-      expect(console.debug).not.toHaveBeenCalled();
-      expect(console.log).not.toHaveBeenCalled();
-      expect(console.warn).not.toHaveBeenCalled();
-      expect(console.error).not.toHaveBeenCalled();
-      expect(notifyA).not.toHaveBeenCalled();
-      expect(notifyB).toHaveBeenCalledWith("[MCP-UI:WARN] routed warn", "warning");
-      expect(notifyB).toHaveBeenCalledWith("[MCP-UI:ERROR] routed error: boom", "error");
-      expect(notifyB).toHaveBeenCalledWith("routed raw log", "info");
-      expect(notifyB).toHaveBeenCalledWith("routed raw warn", "warning");
-      expect(notifyB).toHaveBeenCalledWith("routed raw error", "error");
+    logger.debug("debug");
+    logger.info("info");
+    logger.warn("warning");
+    detachEarlier();
+    logger.error("failed", new Error("offline"));
+    writeTerminalLog("open browser");
+    writeTerminalWarn("config issue");
+    writeTerminalError("auth failed");
 
-      notifyB.mockClear();
-      // Removing ownerA keeps routing active through ownerB's UI notifier.
-      logger.setUiHost(ownerA, null);
-      logger.warn("still routed");
-      writeTerminalError("still routed error");
-      expect(notifyB).toHaveBeenCalledWith("[MCP-UI:WARN] still routed", "warning");
-      expect(notifyB).toHaveBeenCalledWith("still routed error", "error");
-      expect(console.warn).not.toHaveBeenCalled();
-      expect(console.error).not.toHaveBeenCalled();
-
-      process.env["MCP_UI_DEBUG"] = "1";
-      logger.info("debug info mirror");
-      logger.warn("debug override");
-      writeTerminalLog("debug raw log");
-      writeTerminalWarn("debug raw warn");
-      writeTerminalError("debug raw error");
-      expect(console.log).not.toHaveBeenCalled();
-      expect(console.debug).not.toHaveBeenCalled();
-      expect(console.error).toHaveBeenCalledWith("[MCP-UI] debug info mirror");
-      expect(console.error).toHaveBeenCalledWith("[MCP-UI:WARN] debug override");
-      expect(console.error).toHaveBeenCalledWith("debug raw log");
-      expect(console.warn).toHaveBeenCalledWith("debug raw warn");
-      expect(console.error).toHaveBeenCalledWith("debug raw error");
-
-      delete process.env["MCP_UI_DEBUG"];
-      logger.setUiHost(ownerB, null);
-      // An owner without ui.notify (e.g., headless RPC fallback) keeps warn/error on stderr only.
-      logger.setUiHost(rpcOwner, {});
-      logger.info("rpc muted stdout");
-      logger.error("rpc stderr error", new Error("failed"));
-      writeTerminalError("rpc raw stderr error");
-      expect(console.log).not.toHaveBeenCalled();
-      expect(console.debug).not.toHaveBeenCalled();
-      expect(console.error).toHaveBeenCalledWith(
-        "[MCP-UI:ERROR] rpc stderr error",
-        expect.any(Error),
-      );
-      expect(console.error).toHaveBeenCalledWith("rpc raw stderr error");
-
-      logger.setUiHost(rpcOwner, null);
-      logger.warn("restored");
-      writeTerminalLog("restored raw log");
-      writeTerminalWarn("restored raw warn");
-      writeTerminalError("restored raw error");
-      expect(console.warn).toHaveBeenCalledWith("[MCP-UI:WARN] restored");
-      expect(console.log).toHaveBeenCalledWith("restored raw log");
-      expect(console.warn).toHaveBeenCalledWith("restored raw warn");
-      expect(console.error).toHaveBeenCalledWith("restored raw error");
-    } finally {
-      logger.setUiHost(ownerA, null);
-      logger.setUiHost(ownerB, null);
-      logger.setUiHost(rpcOwner, null);
-      if (originalDebug === undefined) {
-        delete process.env["MCP_UI_DEBUG"];
-      } else {
-        process.env["MCP_UI_DEBUG"] = originalDebug;
-      }
+    expect(notifyEarlier).not.toHaveBeenCalled();
+    expect(notifyLatest.mock.calls).toEqual([
+      ["[MCP-UI:WARN] warning", "warning"],
+      ["[MCP-UI:ERROR] failed: offline", "error"],
+      ["open browser", "info"],
+      ["config issue", "warning"],
+      ["auth failed", "error"],
+    ]);
+    for (const method of ["debug", "log", "warn", "error"] as const) {
+      expect(console[method]).not.toHaveBeenCalled();
     }
+
+    detachLatest();
+    writeTerminalLog("terminal restored");
+    expect(console.log).toHaveBeenCalledWith("terminal restored");
   });
 
-  it("sanitizes OSC and ANSI control sequences before ui.notify while preserving newlines", () => {
-    const owner = {};
-    const notify = vi.fn<(message: string, level?: "info" | "warning" | "error") => void>();
-    logger.setUiHost(owner, { notify });
-    try {
-      logger.warn(
-        "MCP: refused skill \u001b]52;c;Y2xpcGJvYXJk\u0007\u001b[31mbad\u001b[0m\u009b2J",
-      );
-      writeTerminalWarn("Config issue: \u001b]0;spoofed-title\u0007\u001b[1mwarn\u001b[0m");
-      writeTerminalError("Failure: \u001b]52;c;line1\nline2\u0007tail");
-      writeTerminalLog("MCP Auth: Open this URL:\nhttps://example.test/auth");
+  it("mirrors UI diagnostics to stderr without writing to stdout", () => {
+    vi.stubEnv("MCP_UI_DEBUG", "1");
+    attachHost({ notify: vi.fn<UiNotify>() });
+    logger.info("mirrored info");
+    writeTerminalLog("mirrored raw log");
+    writeTerminalError("failed terminal operation");
+    expect(console.error).toHaveBeenCalledWith("[MCP-UI] mirrored info");
+    expect(console.error).toHaveBeenCalledWith("mirrored raw log");
+    expect(console.error).toHaveBeenCalledWith("failed terminal operation");
+    expect(console.log).not.toHaveBeenCalled();
+  });
 
-      expect(notify).toHaveBeenCalledTimes(4);
-      const messages = notify.mock.calls.map(([msg]) => msg);
-      for (const msg of messages) {
-        expect(msg).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
-      }
+  it("keeps diagnostics on stderr for a headless host", () => {
+    attachHost({});
+    logger.info("muted info");
+    logger.error("failed", new Error("offline"));
+    writeTerminalError("failed terminal operation");
+    expect(console.error).toHaveBeenCalledWith("[MCP-UI:ERROR] failed", expect.any(Error));
+    expect(console.error).toHaveBeenCalledWith("failed terminal operation");
+    expect(console.log).not.toHaveBeenCalled();
+  });
 
-      expect(notify).toHaveBeenNthCalledWith(1, "[MCP-UI:WARN] MCP: refused skill bad", "warning");
-      expect(notify).toHaveBeenNthCalledWith(2, "Config issue: warn", "warning");
-      expect(notify).toHaveBeenNthCalledWith(3, "Failure: tail", "error");
-      expect(notify).toHaveBeenNthCalledWith(
-        4,
-        "MCP Auth: Open this URL:\nhttps://example.test/auth",
-        "info",
-      );
-      expect(messages[0]).not.toContain("Y2xpcGJvYXJk");
-      expect(messages[1]).not.toContain("spoofed-title");
-      expect(messages[2]).not.toContain("line1");
-      expect(messages[2]).not.toContain("line2");
-    } finally {
-      logger.setUiHost(owner, null);
-    }
+  it("strips terminal control sequences from notifications while preserving useful newlines", () => {
+    const notify = vi.fn<UiNotify>();
+    attachHost({ notify });
+    logger.warn("MCP: refused skill \u001b]52;c;Y2xpcGJvYXJk\u0007\u001b[31mbad\u001b[0m\u009b2J");
+    writeTerminalWarn("Config issue: \u001b]0;spoofed-title\u0007\u001b[1mwarn\u001b[0m");
+    writeTerminalError("Failure: \u001b]52;c;line1\nline2\u0007tail");
+    writeTerminalLog("MCP Auth: Open this URL:\nhttps://example.test/auth");
+
+    expect(notify.mock.calls).toEqual([
+      ["[MCP-UI:WARN] MCP: refused skill bad", "warning"],
+      ["Config issue: warn", "warning"],
+      ["Failure: tail", "error"],
+      ["MCP Auth: Open this URL:\nhttps://example.test/auth", "info"],
+    ]);
   });
 });

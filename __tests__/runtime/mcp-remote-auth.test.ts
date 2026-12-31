@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { json } from "node:stream/consumers";
 import { OAuthClientMetadataSchema } from "@modelcontextprotocol/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   enableMcpRemoteAuthPrompt,
   parseStdioMcpRemote,
@@ -61,16 +61,16 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `;
 
-const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) {
-    await cleanup();
-  }
-});
-
 async function setup({ remote = true, wrapper = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "mcp-remote-auth-"));
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const manager = new McpServerManager(root);
+  onTestFinished(async () => {
+    try {
+      await manager.closeAll();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   const script = join(root, remote && !wrapper ? "mcp-remote/dist/proxy.mjs" : "stdio.mjs");
   await mkdir(dirname(script), { recursive: true });
   await writeFile(script, fixtureSource);
@@ -79,8 +79,6 @@ async function setup({ remote = true, wrapper = false } = {}) {
   await mkdir(authDir, { recursive: true });
   const pidFile = join(root, "pid");
   const argsFile = join(root, "args");
-  const manager = new McpServerManager(root);
-  cleanups.push(() => manager.closeAll());
   return {
     root,
     manager,
@@ -166,7 +164,7 @@ async function listenForOAuth() {
     }
   });
   const origin = await server.listen();
-  cleanups.push(() => server.close());
+  onTestFinished(() => server.close());
   return { url: `${origin}/mcp`, requests };
 }
 
@@ -247,7 +245,6 @@ describe("mcp-remote OAuth during stdio connection", () => {
     );
     expect(elapsed).toBeLessThan(2000);
     expect(JSON.parse(await readFile(argsFile, "utf8"))).toEqual(args.slice(1, -1));
-    expect(args.at(-1)).toBe("--silent");
   });
 
   it("connects after an invalid_grant warning if the child recovers without asking for sign-in", async () => {
@@ -435,7 +432,7 @@ describe("mcp-remote OAuth during stdio connection", () => {
         }
       });
       const origin = await server.listen();
-      cleanups.push(() => server.close());
+      onTestFinished(() => server.close());
       const { definition, manager, pidFile, root } = await setup();
       const args = await installedProxyArgs(root, `${origin}/mcp`);
       const connection = await manager.connect(

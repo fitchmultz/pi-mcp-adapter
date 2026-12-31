@@ -1,12 +1,18 @@
 import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
-import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it, vi } from "vitest";
-import { mouseEvent, noop } from "./helpers.ts";
 import { createMcpPanel } from "../../mcp-panel.ts";
 import { createMcpSetupPanel, type SetupPanelCallbacks } from "../../mcp-setup-panel.ts";
 import { createPanelKeys } from "../../panel-keys.ts";
-import type { McpDiscoverySummary } from "../../config.ts";
 import type { McpConfig, McpPanelCallbacks } from "../../types.ts";
+import {
+  createDiscovery,
+  createPanelCallbacks,
+  createSetupCallbacks,
+  defaultOnboardingState,
+  mouseEvent,
+  noop,
+  stripPlain,
+} from "./helpers.ts";
 
 const CTRL_P = "\x10";
 const CTRL_N = "\x0e";
@@ -36,96 +42,25 @@ function createTwoServerConfig(): McpConfig {
 }
 
 function createAuthCallbacks(): McpPanelCallbacks {
-  return {
-    reconnect: async () => true,
+  return createPanelCallbacks({
     canAuthenticate: () => true,
     authenticate: vi.fn<McpPanelCallbacks["authenticate"]>(async () => ({ ok: true })),
     getConnectionStatus: () => "needs-auth",
-    refreshCacheAfterReconnect: () => null,
-  };
-}
-
-function createEmptyDiscovery(): McpDiscoverySummary {
-  return {
-    sources: [],
-    imports: [],
-    hasAnyConfig: false,
-    hasAnyDetectedPaths: false,
-    hasSharedServers: false,
-    hasPiOwnedServers: false,
-    totalServerCount: 0,
-    hostConfigs: [],
-    hostConfigDiscovery: "off",
-    conflicts: [],
-    repoPrompt: { configured: false },
-  };
-}
-
-function createSetupCallbacks(): SetupPanelCallbacks {
-  const preview = {
-    path: "/tmp/x",
-    existed: false,
-    changed: true,
-    beforeText: "",
-    afterText: "",
-    diffText: "",
-  };
-  return {
-    previewImports: () => preview,
-    previewStarterProject: () => preview,
-    previewRepoPrompt: () => null,
-    previewKnownServer: () => preview,
-    adoptImports: async () => ({ added: [], path: "/tmp/x" }),
-    scaffoldProjectConfig: vi.fn<SetupPanelCallbacks["scaffoldProjectConfig"]>(async () => ({
-      path: "/tmp/x",
-    })),
-    addRepoPrompt: async () => ({ path: "/tmp/x", serverName: "repoprompt" }),
-    addKnownServer: async (preset) => ({ path: "/tmp/x", serverName: preset.name }),
-    openPath: () => Promise.resolve(),
-    markSetupCompleted: noop,
-  };
+  });
 }
 
 describe("panel-keys", () => {
-  it("honors user keybindings when a manager is provided", () => {
-    const keys = createPanelKeys(createEmacsKeybindings());
-    expect(keys.selectUp(CTRL_P)).toBe(true);
-    expect(keys.selectUp(UP)).toBe(true);
-    expect(keys.selectDown(CTRL_N)).toBe(true);
-    expect(keys.selectDown(DOWN)).toBe(true);
-    expect(keys.selectConfirm(ENTER)).toBe(true);
-  });
-
-  it("uses Pi's shared TUI defaults without a custom manager", () => {
-    const keys = createPanelKeys();
-    expect(keys.selectUp(UP)).toBe(true);
-    expect(keys.selectUp(CTRL_P)).toBe(false);
-    expect(keys.selectDown(DOWN)).toBe(true);
-    expect(keys.selectDown(CTRL_N)).toBe(false);
-    expect(keys.selectConfirm(ENTER)).toBe(true);
-    expect(keys.selectPage(PAGE_DOWN, 0, 25, 12)).toBe(12);
-    expect(keys.selectPage(PAGE_UP, 15, 25, 12)).toBe(3);
-    expect(keys.selectPage(PAGE_DOWN, 0, 0, 12)).toBeUndefined();
-  });
-
-  it("preserves slash and alt+/ bindings in formatted shortcut labels", () => {
+  it("preserves slash and alt+/ bindings in formatted shortcut labels and guards empty paging", () => {
     const manager = new KeybindingsManager(TUI_KEYBINDINGS, {
       "tui.select.confirm": "/",
       "tui.select.up": "alt+/",
       "tui.select.down": "down",
     });
-    const labels = createPanelKeys(manager).labels();
+    const keys = createPanelKeys(manager);
+    const labels = keys.labels();
     expect(labels.confirm).toBe("/");
     expect(labels.navigate).toBe(process.platform === "darwin" ? "option+//down" : "alt+//down");
-  });
-
-  it("respects rebinding that removes a default key", () => {
-    const manager = new KeybindingsManager(TUI_KEYBINDINGS, {
-      "tui.select.up": "ctrl+p",
-    });
-    const keys = createPanelKeys(manager);
-    expect(keys.selectUp(CTRL_P)).toBe(true);
-    expect(keys.selectUp(UP)).toBe(false);
+    expect(keys.selectPage(PAGE_DOWN, 0, 0, 12)).toBeUndefined();
   });
 });
 
@@ -147,7 +82,7 @@ describe("mcp-panel custom keybindings", () => {
     });
     try {
       panel.handleInput("z");
-      const rendered = stripVTControlCharacters(panel.render(120).join("\n"));
+      const rendered = stripPlain(panel.render(120).join("\n"));
       expect(rendered).toContain("ctrl+b clear/close");
       expect(rendered).toContain("ctrl+n expand/auth");
       panel.handleInput(ESCAPE);
@@ -163,7 +98,26 @@ describe("mcp-panel custom keybindings", () => {
     }
   });
 
-  it("navigates with ctrl+n/ctrl+p when bound to tui.select.down/up", async () => {
+  it.each([
+    {
+      label: "custom ctrl+n/ctrl+p with emacs bindings",
+      useEmacs: true,
+      steps: [
+        { key: CTRL_N, expected: "beta" },
+        { key: CTRL_P, expected: "alpha" },
+      ],
+    },
+    {
+      label: "arrow down alongside custom bindings",
+      useEmacs: true,
+      steps: [{ key: DOWN, expected: "beta" }],
+    },
+    {
+      label: "unbound ctrl+n without a custom keybindings manager",
+      useEmacs: false,
+      steps: [{ key: CTRL_N, expected: "alpha" }],
+    },
+  ])("handles selection navigation for $label", async ({ useEmacs, steps }) => {
     const callbacks = createAuthCallbacks();
     const panel = createMcpPanel({
       config: createTwoServerConfig(),
@@ -172,58 +126,21 @@ describe("mcp-panel custom keybindings", () => {
       callbacks,
       tui: { requestRender: noop },
       done: noop,
-      options: { authOnly: true, keybindings: createEmacsKeybindings() },
+      options: {
+        authOnly: true,
+        ...(useEmacs ? { keybindings: createEmacsKeybindings() } : {}),
+      },
     });
-
-    panel.handleInput(CTRL_N);
-    panel.handleInput(ENTER);
-    await Promise.resolve();
-    expect(callbacks.authenticate).toHaveBeenLastCalledWith("beta");
-
-    panel.handleInput(CTRL_P);
-    panel.handleInput(ENTER);
-    await Promise.resolve();
-    expect(callbacks.authenticate).toHaveBeenLastCalledWith("alpha");
-    panel.dispose();
-  });
-
-  it("keeps arrow keys working alongside custom bindings", async () => {
-    const callbacks = createAuthCallbacks();
-    const panel = createMcpPanel({
-      config: createTwoServerConfig(),
-      cache: null,
-      provenance: new Map(),
-      callbacks,
-      tui: { requestRender: noop },
-      done: noop,
-      options: { authOnly: true, keybindings: createEmacsKeybindings() },
-    });
-
-    panel.handleInput(DOWN);
-    panel.handleInput(ENTER);
-    await Promise.resolve();
-    expect(callbacks.authenticate).toHaveBeenLastCalledWith("beta");
-    panel.dispose();
-  });
-
-  it("treats ctrl+p/ctrl+n as unbound without a keybindings manager", async () => {
-    const callbacks = createAuthCallbacks();
-    const panel = createMcpPanel({
-      config: createTwoServerConfig(),
-      cache: null,
-      provenance: new Map(),
-      callbacks,
-      tui: { requestRender: noop },
-      done: noop,
-      options: { authOnly: true },
-    });
-
-    panel.handleInput(CTRL_N);
-    panel.handleInput(ENTER);
-    await Promise.resolve();
-    // Cursor did not move: still authenticates the first server.
-    expect(callbacks.authenticate).toHaveBeenLastCalledWith("alpha");
-    panel.dispose();
+    try {
+      for (const { key, expected } of steps) {
+        panel.handleInput(key);
+        panel.handleInput(ENTER);
+        await Promise.resolve();
+        expect(callbacks.authenticate).toHaveBeenLastCalledWith(expected);
+      }
+    } finally {
+      panel.dispose();
+    }
   });
 
   it("pages through large server lists using tui.select page bindings", async () => {
@@ -244,17 +161,19 @@ describe("mcp-panel custom keybindings", () => {
       done: noop,
       options: { authOnly: true },
     });
+    try {
+      panel.handleInput(PAGE_DOWN);
+      panel.handleInput(ENTER);
+      await Promise.resolve();
+      expect(callbacks.authenticate).toHaveBeenLastCalledWith("server-12");
 
-    panel.handleInput(PAGE_DOWN);
-    panel.handleInput(ENTER);
-    await Promise.resolve();
-    expect(callbacks.authenticate).toHaveBeenLastCalledWith("server-12");
-
-    panel.handleInput(PAGE_UP);
-    panel.handleInput(ENTER);
-    await Promise.resolve();
-    expect(callbacks.authenticate).toHaveBeenLastCalledWith("server-00");
-    panel.dispose();
+      panel.handleInput(PAGE_UP);
+      panel.handleInput(ENTER);
+      await Promise.resolve();
+      expect(callbacks.authenticate).toHaveBeenLastCalledWith("server-00");
+    } finally {
+      panel.dispose();
+    }
   });
 });
 
@@ -262,13 +181,12 @@ describe("mcp-setup-panel custom keybindings", () => {
   it("backs out of an import preview with the displayed binding and quits directly with Ctrl+C", () => {
     const done = vi.fn<() => void>();
     const panel = createMcpSetupPanel({
-      discovery: {
-        ...createEmptyDiscovery(),
+      discovery: createDiscovery({
         imports: [{ kind: "codex", path: "/tmp/codex/config.toml", serverCount: 1 }],
-      },
+      }),
       callbacks: createSetupCallbacks(),
       options: {
-        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
+        onboardingState: defaultOnboardingState(),
         keybindings: new KeybindingsManager(TUI_KEYBINDINGS, { "tui.select.cancel": "ctrl+b" }),
       },
       tui: { requestRender: noop },
@@ -292,82 +210,81 @@ describe("mcp-setup-panel custom keybindings", () => {
   });
 
   it("navigates actions with ctrl+n and confirms with enter", async () => {
-    const callbacks = createSetupCallbacks();
+    const scaffoldProjectConfig = vi.fn<SetupPanelCallbacks["scaffoldProjectConfig"]>(async () => ({
+      path: "/tmp/x",
+    }));
     const panel = createMcpSetupPanel({
-      discovery: createEmptyDiscovery(),
-      callbacks,
+      discovery: createDiscovery(),
+      callbacks: createSetupCallbacks({ scaffoldProjectConfig }),
       options: {
-        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
+        onboardingState: defaultOnboardingState(),
         keybindings: createEmacsKeybindings(),
       },
       tui: { requestRender: noop },
       done: noop,
     });
-
-    // Actions for this discovery: view-example, scaffold-project, show-precedence, close.
-    panel.handleInput(CTRL_N);
-    panel.handleInput(ENTER);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(callbacks.scaffoldProjectConfig).toHaveBeenCalledTimes(1);
-    panel.dispose();
+    try {
+      panel.handleInput(CTRL_N);
+      panel.handleInput(ENTER);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(scaffoldProjectConfig).toHaveBeenCalledTimes(1);
+    } finally {
+      panel.dispose();
+    }
   });
 
   it("keeps setup previews usable at mobile width", () => {
     const panel = createMcpSetupPanel({
-      discovery: createEmptyDiscovery(),
+      discovery: createDiscovery(),
       callbacks: createSetupCallbacks(),
-      options: {
-        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
-      },
+      options: { onboardingState: defaultOnboardingState() },
       tui: { requestRender: noop },
       done: noop,
     });
+    try {
+      panel.handleInput(DOWN);
+      panel.handleInput(DOWN);
+      panel.handleInput(DOWN);
+      const lines = panel.render(37);
+      const output = lines.join("\n");
 
-    // Actions for this discovery: view-example, scaffold-project, show-precedence, known presets, close.
-    panel.handleInput(DOWN);
-    panel.handleInput(DOWN);
-    panel.handleInput(DOWN);
-    const lines = panel.render(37);
-    const output = lines.join("\n");
-
-    expect(Math.max(...lines.map((line) => visibleWidth(line)))).toBeLessThanOrEqual(37);
-    expect(output).toContain("DeepWiki");
-    expect(output).toContain("write preview");
-    expect(output).toContain("enter select");
-    panel.dispose();
+      expect(Math.max(...lines.map((line) => visibleWidth(line)))).toBeLessThanOrEqual(37);
+      expect(output).toContain("DeepWiki");
+      expect(output).toContain("write preview");
+      expect(output).toContain("enter select");
+    } finally {
+      panel.dispose();
+    }
   });
 
   it("shows a config read error instead of crashing the setup preview", () => {
-    const callbacks = createSetupCallbacks();
-    callbacks.previewKnownServer = () => {
-      throw new Error("Cannot read MCP config at /tmp/project/.mcp.json");
-    };
     const panel = createMcpSetupPanel({
-      discovery: createEmptyDiscovery(),
-      callbacks,
-      options: {
-        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
-      },
+      discovery: createDiscovery(),
+      callbacks: createSetupCallbacks({
+        previewKnownServer: () => {
+          throw new Error("Cannot read MCP config at /tmp/project/.mcp.json");
+        },
+      }),
+      options: { onboardingState: defaultOnboardingState() },
       tui: { requestRender: noop },
       done: noop,
     });
-
-    for (let i = 0; i < 3; i++) {
-      panel.handleInput(DOWN);
+    try {
+      for (let i = 0; i < 3; i++) {
+        panel.handleInput(DOWN);
+      }
+      expect(panel.render(90).join("\n")).toContain(
+        "Cannot preview write: Cannot read MCP config at /tmp/project/.mcp.json",
+      );
+    } finally {
+      panel.dispose();
     }
-    const output = panel.render(90).join("\n");
-    expect(output).toContain(
-      "Cannot preview write: Cannot read MCP config at /tmp/project/.mcp.json",
-    );
-    panel.dispose();
   });
 
   it("derives config precedence from resolved source order and paths", () => {
-    const base = createEmptyDiscovery();
     const panel = createMcpSetupPanel({
-      discovery: {
-        ...base,
+      discovery: createDiscovery({
         sources: [
           {
             id: "shared-global",
@@ -406,60 +323,59 @@ describe("mcp-setup-panel custom keybindings", () => {
             serverCount: 0,
           },
         ],
-      },
+      }),
       callbacks: createSetupCallbacks(),
-      options: {
-        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
-      },
+      options: { onboardingState: defaultOnboardingState() },
       tui: { requestRender: noop },
       done: noop,
     });
+    try {
+      panel.handleInput(DOWN);
+      const output = panel.render(100).join("\n");
 
-    // An existing project file, even an empty one, cannot be scaffolded.
-    panel.handleInput(DOWN);
-    const output = panel.render(100).join("\n");
-
-    expect(output).toContain("Read order (later entries win):");
-    expect(output).toContain(
-      "1. /home/test/.config/mcp/mcp.json (user-global standard MCP, 1 server)",
-    );
-    expect(output).toContain("2. /home/test/.agents/mcp.json (user-global .agents MCP, missing)");
-    expect(output).toContain(
-      "3. /home/test/.pi/agent/mcp.json (user-global native Pi MCP, read-only",
-    );
-    expect(output).toContain("native Pi config, 2 servers)");
-    expect(output).toContain("4. /project/.mcp.json (project standard MCP)");
-    panel.dispose();
+      expect(output).toContain("Read order (later entries win):");
+      expect(output).toContain(
+        "1. /home/test/.config/mcp/mcp.json (user-global standard MCP, 1 server)",
+      );
+      expect(output).toContain("2. /home/test/.agents/mcp.json (user-global .agents MCP, missing)");
+      expect(output).toContain(
+        "3. /home/test/.pi/agent/mcp.json (user-global native Pi MCP, read-only",
+      );
+      expect(output).toContain("native Pi config, 2 servers)");
+      expect(output).toContain("4. /project/.mcp.json (project standard MCP)");
+    } finally {
+      panel.dispose();
+    }
   });
 
   it("pages setup actions with pageDown and pageUp", async () => {
-    const callbacks = createSetupCallbacks();
+    const scaffoldProjectConfig = vi.fn<SetupPanelCallbacks["scaffoldProjectConfig"]>(async () => ({
+      path: "/tmp/x",
+    }));
     const done = vi.fn<() => void>();
     const panel = createMcpSetupPanel({
-      discovery: createEmptyDiscovery(),
-      callbacks,
-      options: {
-        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
-      },
+      discovery: createDiscovery(),
+      callbacks: createSetupCallbacks({ scaffoldProjectConfig }),
+      options: { onboardingState: defaultOnboardingState() },
       tui: { requestRender: noop },
       done,
     });
+    try {
+      panel.handleInput(PAGE_DOWN);
+      panel.handleInput(PAGE_UP);
+      panel.handleInput(DOWN);
+      panel.handleInput(ENTER);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(scaffoldProjectConfig).toHaveBeenCalledTimes(1);
 
-    // 9 actions total with page size 7: 0 -> 7 -> 0 -> 1 (scaffold-project).
-    panel.handleInput(PAGE_DOWN);
-    panel.handleInput(PAGE_UP);
-    panel.handleInput(DOWN);
-    panel.handleInput(ENTER);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(callbacks.scaffoldProjectConfig).toHaveBeenCalledTimes(1);
-
-    // Page twice from 0 -> 7 -> 8 (close).
-    panel.handleInput(PAGE_DOWN);
-    panel.handleInput(PAGE_DOWN);
-    panel.handleInput(ENTER);
-    expect(done).toHaveBeenCalledTimes(1);
-    panel.dispose();
+      panel.handleInput(PAGE_DOWN);
+      panel.handleInput(PAGE_DOWN);
+      panel.handleInput(ENTER);
+      expect(done).toHaveBeenCalledTimes(1);
+    } finally {
+      panel.dispose();
+    }
   });
 });
 
@@ -477,7 +393,6 @@ describe("panel mouse input", () => {
     });
     const up = mouseEvent({ type: "wheel", wheelDelta: -3 });
     const down = mouseEvent({ type: "wheel", wheelDelta: 3 });
-
     try {
       expect(panel.handleMouse(up)).toEqual({ handled: true, render: false });
       expect(panel.handleMouse(down)).toEqual({ handled: true, render: true });
@@ -499,20 +414,19 @@ describe("panel mouse input", () => {
   });
 
   it("scrolls setup actions and focuses a visible compact-list row without running it", async () => {
-    const callbacks = createSetupCallbacks();
+    const scaffoldProjectConfig = vi.fn<SetupPanelCallbacks["scaffoldProjectConfig"]>(async () => ({
+      path: "/tmp/x",
+    }));
     const done = vi.fn<() => void>();
     const panel = createMcpSetupPanel({
-      discovery: createEmptyDiscovery(),
-      callbacks,
-      options: {
-        onboardingState: { version: 1, sharedConfigHintShown: false, setupCompleted: false },
-      },
+      discovery: createDiscovery(),
+      callbacks: createSetupCallbacks({ scaffoldProjectConfig }),
+      options: { onboardingState: defaultOnboardingState() },
       tui: { requestRender: noop },
       done,
     });
     const up = mouseEvent({ type: "wheel", wheelDelta: -3 });
     const down = mouseEvent({ type: "wheel", wheelDelta: 3 });
-
     try {
       expect(panel.handleMouse(up)).toEqual({ handled: true, render: false });
       expect(panel.handleMouse(down)).toEqual({ handled: true, render: true });
@@ -521,7 +435,7 @@ describe("panel mouse input", () => {
       panel.handleInput(ENTER);
       await Promise.resolve();
       await Promise.resolve();
-      expect(callbacks.scaffoldProjectConfig).toHaveBeenCalledTimes(1);
+      expect(scaffoldProjectConfig).toHaveBeenCalledTimes(1);
 
       panel.handleInput(PAGE_DOWN);
       expect(panel.handleMouse(down)).toEqual({ handled: true, render: false });

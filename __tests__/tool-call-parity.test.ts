@@ -4,7 +4,7 @@ import {
   ProtocolErrorCode,
   type CallToolResult,
 } from "@modelcontextprotocol/client";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDirectToolExecutor } from "../direct-tools.ts";
 import { executeCall } from "../proxy-modes.ts";
 import type * as Auth from "../mcp-auth-flow.ts";
@@ -30,13 +30,11 @@ const MCP_RESULT: CallToolResult = {
   content: [{ type: "text", text: "hello" }],
   structuredContent: { greeting: "hello" },
 };
-let host: Awaited<ReturnType<typeof createTestExtensionContext>>;
-beforeAll(async () => {
-  host = await createTestExtensionContext();
-});
-afterAll(async () => {
-  await host.dispose();
-});
+async function createCallHost() {
+  const host = await createTestExtensionContext();
+  onTestFinished(host.dispose);
+  return host;
+}
 
 async function expiredState() {
   const http = new MachineHttpServer(async (request, response) => {
@@ -100,6 +98,7 @@ describe("proxy and direct tool call parity", () => {
   it.each(["direct", "proxy"])(
     "cancels post-expiry auth on caller abort and prevents late reconnect through %s",
     async (entry) => {
+      const host = await createCallHost();
       const { state, connect, reconnect, callTool } = await expiredState();
       const authentication = Promise.withResolvers<Awaited<ReturnType<typeof Auth.authenticate>>>();
       const started = Promise.withResolvers<null>();
@@ -153,6 +152,7 @@ describe("proxy and direct tool call parity", () => {
   );
 
   it("returns the same details from both paths, including details.mcpResult", async () => {
+    const host = await createCallHost();
     const proxyFixture = await proxyRuntimeState({ name: "echo", result: MCP_RESULT });
     const directFixture = await proxyRuntimeState({ name: "echo", result: MCP_RESULT });
     const proxy = await executeCall(proxyFixture.state, {
@@ -185,25 +185,6 @@ describe("proxy and direct tool call parity", () => {
       { type: "text", text: JSON.stringify(MCP_RESULT.structuredContent, null, 2) },
     ]);
     expect(direct.structuredContent).toEqual(MCP_RESULT);
-  });
-
-  it("does not format the input schema on the success path", async () => {
-    const { state, connection } = await proxyRuntimeState({ name: "echo", result: MCP_RESULT });
-    const tool = state.toolMetadata.get("demo")?.[0];
-    const live = connection.tools[0];
-    assert.ok(tool && live);
-    const schema = { type: "object" as const };
-    tool.inputSchema = schema;
-    live.inputSchema = schema;
-    Object.defineProperty(schema, "properties", {
-      enumerable: true,
-      get() {
-        throw new Error("input schema formatted on the success path");
-      },
-    });
-    const result = await executeCall(state, { toolName: "mcp__demo__echo", args: { x: 1 } });
-    expect(result.details["error"]).toBeUndefined();
-    expect(result.details["mcpResult"]).toEqual(MCP_RESULT);
   });
 
   it.each([

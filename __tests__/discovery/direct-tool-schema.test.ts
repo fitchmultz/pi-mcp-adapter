@@ -19,26 +19,18 @@ describe("normalizeDirectToolInputSchema", () => {
       additionalProperties: false,
     };
 
-    expect(normalizeDirectToolInputSchema(schema)).toEqual({
-      type: "object",
-      properties: {
-        query: { type: "string" },
-        options: {
-          type: "object",
-          additionalProperties: false,
-        },
-      },
-      required: ["query"],
-      $schema: "https://json-schema.org/draft/2020-12/schema",
-      additionalProperties: false,
-    });
+    const before = structuredClone(schema);
+    expect(normalizeDirectToolInputSchema(schema)).toEqual(before);
+    expect(schema).toEqual(before);
   });
 
-  it("uses an empty object schema when inputSchema is omitted", () => {
-    expect(normalizeDirectToolInputSchema(undefined)).toEqual({
-      type: "object",
-      properties: {},
-    });
+  it.each([
+    { input: undefined, properties: {} },
+    { input: null, properties: {} },
+    { input: { type: "object" }, properties: {} },
+    { input: { properties: { q: { type: "string" } } }, properties: { q: { type: "string" } } },
+  ])("normalizes incomplete input schema $input", ({ input, properties }) => {
+    expect(normalizeDirectToolInputSchema(input)).toEqual({ type: "object", properties });
   });
 
   it("does not reuse ambient cache metadata for a different programmatic server identity", async () => {
@@ -48,7 +40,7 @@ describe("normalizeDirectToolInputSchema", () => {
       directTools: true as const,
     };
     const cache: MetadataCache = {
-      version: 1,
+      version: 2,
       servers: {
         shared: {
           configHash: computeServerHash(ambientDefinition),

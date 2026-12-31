@@ -21,7 +21,7 @@ import {
   testServer,
   within,
 } from "@earendil-works/pi-roam/v1/testing";
-import { afterAll, beforeAll } from "vitest";
+import { afterAll, beforeAll, beforeEach } from "vitest";
 import manifest from "../../package.json" with { type: "json" };
 import { mcpAdapterPlugin } from "../../roam/plugin.ts";
 import {
@@ -314,14 +314,18 @@ export function useRoamSettings(): RoamSettingsFixture {
 
   beforeAll(async () => {
     staged = await stageRoamPlugin();
-    const policyFolder = join(staged.root, "device-policy");
-    await mkdir(policyFolder);
+  }, 30_000);
+
+  beforeEach(async ({ onTestFinished }) => {
+    const policyFolder = await mkdtemp(join(staged.root, "device-policy-"));
     policyPath = join(policyFolder, "pi.json");
     await writeFile(policyPath, "{}", { mode: 0o600 });
-    server = await testServer(
+    const instance = await testServer(
       { plugins: [staged.pluginDir], admin: { folder: policyFolder } },
       context,
     );
+    onTestFinished(() => instance.close(context), 20_000);
+    server = instance;
     adminPrincipal = await owner(server, context);
     seeded = await findSeededSettings(server);
     const created = await server.host.root(async (ctx) => {
@@ -343,11 +347,7 @@ export function useRoamSettings(): RoamSettingsFixture {
   }, 30_000);
 
   afterAll(async () => {
-    try {
-      await server.close(context);
-    } finally {
-      await rm(staged.root, { recursive: true, force: true });
-    }
+    await rm(staged.root, { recursive: true, force: true });
   }, 20_000);
 
   return {

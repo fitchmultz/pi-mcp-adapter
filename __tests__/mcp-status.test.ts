@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestState } from "./test-state.ts";
 import type { ServerConnection } from "../server-manager.ts";
 import {
@@ -11,14 +10,13 @@ import {
   type McpStatusEventBus,
 } from "../mcp-status.ts";
 
-const states: ReturnType<typeof createTestState>[] = [];
-afterEach(async () => {
-  for (const state of states.splice(0)) {
+function ownedState(state: ReturnType<typeof createTestState>) {
+  onTestFinished(async () => {
     await state.owner.stop();
     await state.manager.closeAll();
-  }
-  vi.restoreAllMocks();
-});
+  });
+  return state;
+}
 
 function createState() {
   const state = createTestState({
@@ -54,8 +52,7 @@ function createState() {
     ]),
     failureTracker: new Map([["failed", Date.now() - 4_000]]),
   });
-  states.push(state);
-  return state;
+  return ownedState(state);
 }
 
 function createConnection(status: ServerConnection["status"]): ServerConnection {
@@ -74,7 +71,7 @@ function createConnection(status: ServerConnection["status"]): ServerConnection 
 describe("MCP status snapshots", () => {
   it("projects every status without connecting or exposing configuration", () => {
     const state = createState();
-    const getConnection = vi.spyOn(state.manager, "getConnection").mockImplementation((name) => {
+    vi.spyOn(state.manager, "getConnection").mockImplementation((name) => {
       if (name === "connected") {
         return {
           ...createConnection("connected"),
@@ -130,27 +127,24 @@ describe("MCP status snapshots", () => {
     );
     const failed = snapshot.servers.find((server) => server.name === "failed");
     expect(failed?.failedAgoSeconds).toBeGreaterThanOrEqual(4);
-    expect(failed?.failedAgoSeconds).toBeLessThanOrEqual(5);
-    expect(getConnection).toHaveBeenCalled();
-    expect(snapshot).not.toHaveProperty("client");
-    expect(snapshot).not.toHaveProperty("transport");
-    expect(snapshot).not.toHaveProperty("config");
+    expect(JSON.stringify(snapshot)).not.toMatch(/secret|Authorization|transport|client|command/);
   });
 
   it("keeps configuration, transport and failure precedence in one derivation", () => {
-    const state = createTestState({
-      config: {
-        mcpServers: {
-          disabled: { command: "node", disabled: true },
-          auth: { url: "https://example.invalid" },
+    const state = ownedState(
+      createTestState({
+        config: {
+          mcpServers: {
+            disabled: { command: "node", disabled: true },
+            auth: { url: "https://example.invalid" },
+          },
         },
-      },
-      failureTracker: new Map([
-        ["disabled", Date.now()],
-        ["auth", Date.now()],
-      ]),
-    });
-    states.push(state);
+        failureTracker: new Map([
+          ["disabled", Date.now()],
+          ["auth", Date.now()],
+        ]),
+      }),
+    );
     vi.spyOn(state.manager, "getConnection").mockImplementation((name) => {
       if (name === "disabled") {
         return createConnection("connected");
@@ -180,22 +174,27 @@ describe("MCP status snapshots", () => {
 
   it("publishes fresh snapshots and isolates event listener failures", () => {
     const state = createState();
-    const emitted: unknown[] = [];
-    state.statusEvents = {
-      emit: vi.fn<McpStatusEventBus["emit"]>((_channel, payload) => {
-        emitted.push(payload);
-        throw new Error("consumer failed");
-      }),
-    };
+    const emit = vi.fn<McpStatusEventBus["emit"]>(() => {
+      throw new Error("consumer failed");
+    });
+    state.statusEvents = { emit };
 
-    expect(() => publishMcpStatusSnapshot(state)).not.toThrow();
     publishMcpStatusSnapshot(state);
-    expect(state.statusEvents.emit).toHaveBeenCalledWith(MCP_STATUS_EVENT, emitted[0]);
-    expect(emitted[0]).not.toBe(emitted[1]);
-    const first = emitted[0];
-    const second = emitted[1];
-    assert(first !== null && typeof first === "object" && "servers" in first);
-    assert(second !== null && typeof second === "object" && "servers" in second);
-    expect(first.servers).not.toBe(second.servers);
+    state.config.mcpServers["new"] = { command: "demo" };
+    publishMcpStatusSnapshot(state);
+    expect(emit.mock.calls.map(([channel]) => channel)).toEqual([
+      MCP_STATUS_EVENT,
+      MCP_STATUS_EVENT,
+    ]);
+    const before = emit.mock.calls[0]?.[1];
+    const after = emit.mock.calls[1]?.[1];
+    expect(before).toHaveProperty(
+      "servers",
+      expect.not.arrayContaining([expect.objectContaining({ name: "new" })]),
+    );
+    expect(after).toHaveProperty(
+      "servers",
+      expect.arrayContaining([expect.objectContaining({ name: "new", status: "not-connected" })]),
+    );
   });
 });

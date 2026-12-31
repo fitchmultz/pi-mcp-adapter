@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text as readStreamText } from "node:stream/consumers";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -61,13 +61,6 @@ const TYPED_OUTPUT_SCHEMA = {
   },
   required: ["rows", "summary"],
 };
-
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) {
-    await cleanup();
-  }
-});
 
 function handleToolCall(message: unknown): unknown {
   const { params } = CallToolRequestSchema.parse(message);
@@ -129,18 +122,12 @@ function handleRpcMethod(method: string, unsafeTools: boolean): unknown {
           {
             name: "plain_rows",
             description: "Fetch plain rows",
-            inputSchema: {
-              type: "object",
-              properties: { size: { type: "number" } },
-            },
+            inputSchema: { type: "object", properties: { size: { type: "number" } } },
           },
           {
             name: "typed_rows",
             description: "Fetch typed rows",
-            inputSchema: {
-              type: "object",
-              properties: { fail: { type: "boolean" } },
-            },
+            inputSchema: { type: "object", properties: { fail: { type: "boolean" } } },
             outputSchema: TYPED_OUTPUT_SCHEMA,
           },
           {
@@ -207,7 +194,7 @@ async function startFixtureServer(unsafeTools: boolean): Promise<string> {
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", resolve);
   });
-  cleanups.push(async () => {
+  onTestFinished(async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {
       server.close((error) => {
@@ -361,7 +348,7 @@ async function createCodemodeSession(options?: {
       throw new Error(error.error);
     },
   });
-  cleanups.push(async () => {
+  onTestFinished(async () => {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     await Promise.try(() => session.dispose());
     await rm(root, { recursive: true, force: true });
@@ -545,7 +532,6 @@ describe("Pi codemode MCP CallToolResult parity", () => {
     expect(payload.typedErrIsError).toBe(true);
     expect(payload.typedErrStructured).toEqual(payload.typedStructured);
     expect(payload.gatedError).toMatch(/approval-gated/);
-    // Relocated $defs and definitions must resolve into rendered TypeScript types, not `unknown`.
     expect(payload.decl).toContain("rows: Array<{ id: number; label: string; }>");
     expect(payload.decl).toContain("summary: { total: number; }");
     expect(payload.ns).toEqual({
@@ -564,13 +550,10 @@ describe("Pi codemode MCP CallToolResult parity", () => {
     expect(payload.gatewayLargeOmitted).toBe(false);
     expect(payload.gatewayLargeBodyLength).toBe(25_000);
     expect(payload.gatewayLargeHasRef).toBe(true);
-    // Deduplicated direct display text does not emit a duplicate JSON block.
     expect(payload.gatewayText).toBe(JSON.stringify(payload.typedStructured));
   }, 20_000);
 
   it("keeps model-facing direct calls bounded and deduplicated while preserving details limits", async () => {
-    // Keep codemode inactive so tool_search loads kb_typed_rows into active tools even on fork Pi
-    // where codemode + non-mid-convo-tool models stay inline to preserve prompt cache.
     const { run } = await createCodemodeSession({ enableCodemode: false });
 
     const loaded = await run("tool_search", { query: "typed rows" });

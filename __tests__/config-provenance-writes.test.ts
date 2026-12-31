@@ -1,11 +1,15 @@
-import { useIsolatedConfigEnvironment, writeJson } from "./config-test-harness.ts";
+import {
+  createConfigWorkspace,
+  makeConfigTempDir,
+  useIsolatedConfigEnvironment,
+  writeJson,
+} from "./config-test-harness.ts";
 import assert from "node:assert/strict";
 import { isConfigObject } from "../config-validation.ts";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   chmodSync,
   existsSync,
-  mkdtempSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -13,16 +17,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { tmpdir } from "node:os";
 
 describe("config provenance and writes", () => {
   useIsolatedConfigEnvironment();
 
   it("updates project Pi overrides that were hand-edited as JSONC", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-jsonc-write-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-jsonc-write-project-"));
-    process.env["HOME"] = home;
-    process.chdir(project);
+    const { project } = createConfigWorkspace();
 
     mkdirSync(join(project, ".pi", "fitch-mcp-adapter"), { recursive: true });
     writeFileSync(
@@ -60,7 +60,7 @@ describe("config provenance and writes", () => {
   });
 
   it("preserves a private config's permissions when disabling a server", async () => {
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-private-config-"));
+    const { project } = createConfigWorkspace();
     const filePath = join(project, ".pi", "fitch-mcp-adapter", "mcp.json");
     writeJson(filePath, {
       mcpServers: { private: { url: "https://example.invalid/mcp", bearerToken: "dummy-token" } },
@@ -82,9 +82,7 @@ describe("config provenance and writes", () => {
   });
 
   it("tracks provenance so project servers write locally and shared/imported servers write to Pi config", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-provenance-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-provenance-project-"));
-    process.env["HOME"] = home;
+    const { home, project } = createConfigWorkspace();
     process.chdir(project);
     const realProject = realpathSync(project);
 
@@ -151,9 +149,7 @@ describe("config provenance and writes", () => {
   });
 
   it("writes imported/global changes to Pi config and project changes to the project file", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-write-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-write-project-"));
-    process.env["HOME"] = home;
+    const { home, project } = createConfigWorkspace();
     process.chdir(project);
 
     writeJson(join(home, ".config", "mcp", "mcp.json"), {
@@ -198,9 +194,7 @@ describe("config provenance and writes", () => {
   });
 
   it("builds real diff previews for compatibility imports and shared server writes", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-preview-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-preview-project-"));
-    process.env["HOME"] = home;
+    const { home, project } = createConfigWorkspace();
     process.chdir(project);
 
     writeJson(join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json"), {
@@ -237,7 +231,7 @@ describe("config provenance and writes", () => {
     ["invalid server map", '{"mcpServers":[{"private":{"command":"private"}}]}'],
     ["null server map", '{"mcpServers":null}'],
   ])("does not preview or overwrite an existing config with %s", async (_case, original) => {
-    const filePath = join(mkdtempSync(join(tmpdir(), "pi-mcp-unreadable-")), ".mcp.json");
+    const filePath = join(makeConfigTempDir(), ".mcp.json");
     writeFileSync(filePath, original, "utf-8");
 
     const { previewSharedServerEntry, writeSharedServerEntry } = await import("../config.ts");
@@ -252,9 +246,7 @@ describe("config provenance and writes", () => {
   });
 
   it("writes selected compatibility imports and a starter project config", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-setup-home-"));
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-setup-project-"));
-    process.env["HOME"] = home;
+    const { project } = createConfigWorkspace();
     process.chdir(project);
 
     const { ensureCompatibilityImports, getPiGlobalConfigPath, writeStarterProjectConfig } =
@@ -273,7 +265,7 @@ describe("config provenance and writes", () => {
   });
 
   it("does not replace a project config created after the scaffold preview", async () => {
-    const project = mkdtempSync(join(tmpdir(), "pi-mcp-stale-scaffold-"));
+    const { project } = createConfigWorkspace();
     const { previewStarterProjectConfig, writeStarterProjectConfig } = await import("../config.ts");
     expect(previewStarterProjectConfig(project).existed).toBe(false);
     const filePath = join(project, ".mcp.json");
@@ -288,8 +280,8 @@ describe("config provenance and writes", () => {
   });
 
   it("writes directTools pins directly to an external explicit .mcp.json overridePath", async () => {
-    const extDir = mkdtempSync(join(tmpdir(), "pi-mcp-external-override-"));
-    const cwdDir = mkdtempSync(join(tmpdir(), "pi-mcp-external-cwd-"));
+    const extDir = makeConfigTempDir();
+    const { project: cwdDir } = createConfigWorkspace();
     const overrideFile = join(extDir, ".mcp.json");
     writeJson(overrideFile, {
       mcpServers: {
@@ -317,7 +309,7 @@ describe("config provenance and writes", () => {
   });
 
   it("redirects directTools pins to .pi/fitch-mcp-adapter/mcp.json when --mcp-config aliases project .mcp.json", async () => {
-    const projectDir = mkdtempSync(join(tmpdir(), "pi-mcp-aliased-project-"));
+    const { project: projectDir } = createConfigWorkspace();
     const projectMcpPath = join(projectDir, ".mcp.json");
     const projectAdapterPath = join(projectDir, ".pi", "fitch-mcp-adapter", "mcp.json");
     writeJson(projectMcpPath, {
@@ -344,11 +336,9 @@ describe("config provenance and writes", () => {
   });
 
   it("redirects imported, host-discovered, and compatibility-import writes away from aliased project .mcp.json", async () => {
-    const home = mkdtempSync(join(tmpdir(), "pi-mcp-aliased-imports-home-"));
-    const projectDir = mkdtempSync(join(tmpdir(), "pi-mcp-aliased-imports-proj-"));
+    const { home, project: projectDir } = createConfigWorkspace();
     const projectMcpPath = join(projectDir, ".mcp.json");
     const projectAdapterPath = join(projectDir, ".pi", "fitch-mcp-adapter", "mcp.json");
-    process.env["HOME"] = home;
 
     writeJson(join(home, ".cursor", "mcp.json"), {
       mcpServers: {
@@ -372,58 +362,53 @@ describe("config provenance and writes", () => {
     });
     const beforeBytes = readFileSync(projectMcpPath, "utf-8");
 
-    vi.resetModules();
-    try {
-      const {
-        ensureCompatibilityImports,
-        getServerProvenance,
-        loadMcpConfig,
-        writeDirectToolsConfig,
-      } = await import("../config.ts");
+    const {
+      ensureCompatibilityImports,
+      getServerProvenance,
+      loadMcpConfig,
+      writeDirectToolsConfig,
+    } = await import("../config.ts");
 
-      const compatResult = ensureCompatibilityImports(["vscode"], projectMcpPath, projectDir);
-      expect(compatResult).toEqual({ path: projectAdapterPath, added: ["vscode"] });
+    const compatResult = ensureCompatibilityImports(["vscode"], projectMcpPath, projectDir);
+    expect(compatResult).toEqual({ path: projectAdapterPath, added: ["vscode"] });
 
-      const provenance = getServerProvenance(projectMcpPath, projectDir);
-      expect(provenance.get("fromImport")?.path).toBe(projectAdapterPath);
-      expect(provenance.get("fromDiscovery")?.path).toBe(projectAdapterPath);
-      expect(provenance.get("fromCompat")?.path).toBe(projectAdapterPath);
+    const provenance = getServerProvenance(projectMcpPath, projectDir);
+    expect(provenance.get("fromImport")?.path).toBe(projectAdapterPath);
+    expect(provenance.get("fromDiscovery")?.path).toBe(projectAdapterPath);
+    expect(provenance.get("fromCompat")?.path).toBe(projectAdapterPath);
 
-      writeDirectToolsConfig(
-        new Map([
-          ["fromImport", true],
-          ["fromDiscovery", true],
-          ["fromCompat", true],
-        ]),
-        provenance,
-      );
+    writeDirectToolsConfig(
+      new Map([
+        ["fromImport", true],
+        ["fromDiscovery", true],
+        ["fromCompat", true],
+      ]),
+      provenance,
+    );
 
-      expect(readFileSync(projectMcpPath, "utf-8")).toBe(beforeBytes);
-      expect(readJsonServers(projectAdapterPath)).toEqual({
-        fromImport: { directTools: true },
-        fromDiscovery: { directTools: true },
-        fromCompat: { directTools: true },
-      });
+    expect(readFileSync(projectMcpPath, "utf-8")).toBe(beforeBytes);
+    expect(readJsonServers(projectAdapterPath)).toEqual({
+      fromImport: { directTools: true },
+      fromDiscovery: { directTools: true },
+      fromCompat: { directTools: true },
+    });
 
-      const merged = loadMcpConfig(projectMcpPath, projectDir);
-      expect(merged.mcpServers["fromImport"]).toEqual({
-        command: "cursor-bin",
-        args: [],
-        directTools: true,
-      });
-      expect(merged.mcpServers["fromDiscovery"]).toEqual({
-        command: "windsurf-bin",
-        args: [],
-        directTools: true,
-      });
-      expect(merged.mcpServers["fromCompat"]).toEqual({
-        command: "vscode-bin",
-        args: [],
-        directTools: true,
-      });
-    } finally {
-      vi.resetModules();
-    }
+    const merged = loadMcpConfig(projectMcpPath, projectDir);
+    expect(merged.mcpServers["fromImport"]).toEqual({
+      command: "cursor-bin",
+      args: [],
+      directTools: true,
+    });
+    expect(merged.mcpServers["fromDiscovery"]).toEqual({
+      command: "windsurf-bin",
+      args: [],
+      directTools: true,
+    });
+    expect(merged.mcpServers["fromCompat"]).toEqual({
+      command: "vscode-bin",
+      args: [],
+      directTools: true,
+    });
   });
 });
 

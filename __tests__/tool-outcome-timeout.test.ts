@@ -7,6 +7,7 @@ import { expect, it } from "vitest";
 import { McpServerManager } from "../server-manager.ts";
 import { executeCall } from "../proxy-modes.ts";
 import { buildToolMetadata } from "../tool-metadata.ts";
+import type { ServerDefinition } from "../types.ts";
 import { createTestState } from "./test-state.ts";
 import { fileURLToPath } from "node:url";
 import { createOutcomeResponder } from "./fixtures/outcome-server.ts";
@@ -15,6 +16,22 @@ const outcomeFixture = fileURLToPath(new URL("./fixtures/outcome-server.ts", imp
 const closingWriteFixture = fileURLToPath(
   new URL("./fixtures/closing-write-server.ts", import.meta.url),
 );
+
+async function connectWriter(manager: McpServerManager, definition: ServerDefinition) {
+  const connection = await manager.connect("local", definition);
+  const { metadata } = buildToolMetadata({
+    tools: connection.tools,
+    resources: [],
+    definition,
+    serverName: "local",
+    prefix: "server",
+  });
+  return createTestState({
+    manager,
+    config: { mcpServers: { local: definition }, settings: {} },
+    toolMetadata: new Map([["local", metadata]]),
+  });
+}
 
 it.each(["stdio", "unix"])(
   "reports a committed %s tool's expired deadline without replay",
@@ -51,27 +68,8 @@ it.each(["stdio", "unix"])(
         requestTimeoutMs: 2000,
         retryOnTransportFailure: true,
       };
-      const connection = await manager.connect("local", definition);
+      const state = await connectWriter(manager, definition);
       definition.requestTimeoutMs = 80;
-      const state = createTestState({
-        manager,
-        config: { mcpServers: { local: definition }, settings: {} },
-        toolMetadata: new Map([
-          [
-            "local",
-            buildToolMetadata({
-              tools: connection.tools,
-              resources: [],
-              definition,
-              serverName: "local",
-              prefix: "server",
-            }).metadata,
-          ],
-        ]),
-        failureTracker: new Map(),
-        serverInstructions: new Map(),
-        completedUiSessions: [],
-      });
       const output = await executeCall(state, { toolName: "mcp__local__write", args: {} });
       expect(output.details).toMatchObject({
         error: "ambiguous_outcome",
@@ -108,26 +106,7 @@ it.each([false, true])(
         requestTimeoutMs: 2000,
         retryOnTransportFailure: true,
       };
-      const connection = await manager.connect("local", definition);
-      const state = createTestState({
-        manager,
-        config: { mcpServers: { local: definition }, settings: {} },
-        toolMetadata: new Map([
-          [
-            "local",
-            buildToolMetadata({
-              tools: connection.tools,
-              resources: [],
-              definition,
-              serverName: "local",
-              prefix: "server",
-            }).metadata,
-          ],
-        ]),
-        failureTracker: new Map(),
-        serverInstructions: new Map(),
-        completedUiSessions: [],
-      });
+      const state = await connectWriter(manager, definition);
       const output = await executeCall(state, { toolName: "mcp__local__write", args: {} });
       expect(await readFile(marker, "utf8")).toBe("committed\n");
       expect(output.details).toMatchObject({

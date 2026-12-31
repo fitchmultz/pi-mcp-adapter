@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import metadataDocument from "../docs/client-metadata.json" with { type: "json" };
 import { clearAllCredentials, saveAuthEntry } from "../mcp-auth.ts";
 import {
@@ -12,18 +12,8 @@ import { callbackUri, CimdFixture } from "./fixtures/oauth-cimd.ts";
 
 const browser = vi.hoisted(() => ({ open: vi.fn<(_url: string) => Promise<void>>() }));
 vi.mock("open", () => ({ default: browser.open }));
-const cleanups: Array<() => Promise<void>> = [];
-
-afterEach(async () => {
-  try {
-    for (const cleanup of cleanups.toReversed()) {
-      await cleanup();
-    }
-  } finally {
-    cleanups.length = 0;
-    browser.open.mockReset();
-    vi.unstubAllEnvs();
-  }
+afterEach(() => {
+  browser.open.mockReset();
 });
 
 function metadataConfig(clientMetadataUrl: OAuthConfig["clientMetadataUrl"]): OAuthConfig {
@@ -37,7 +27,7 @@ async function fixture(oauth: OAuthConfig = {}): Promise<CimdFixture> {
     const callback = await server.authorize(url);
     expect((await fetch(callback)).status).toBe(200);
   });
-  cleanups.push(() => server.close(expect.getState().currentTestName));
+  onTestFinished(() => server.close(expect.getState().currentTestName));
   return server;
 }
 
@@ -480,7 +470,7 @@ it('succeeds with clientRegistration: "cimd" when CIMD is supported and ignores 
       clientInfo: {
         clientId: "stale-dcr-client",
         issuer: f.origin,
-        redirectUris: [callbackUri()],
+        redirectUris: [await callbackUri()],
       },
     },
   );

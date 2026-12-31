@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import type { authenticate, removeAuth } from "../../mcp-auth-flow.ts";
 import { authenticateServer, logoutServer, openMcpAuthPanel } from "../../commands.ts";
@@ -17,27 +17,25 @@ vi.mock(import("../../mcp-auth-flow.ts"), async (importOriginal) => ({
   removeAuth: mocks.removeAuth,
 }));
 
-let host: Awaited<ReturnType<typeof createPanelHost>>;
-const originalMcpAuthUrl = process.env["MCP_AUTH_URL"];
+async function createAuthHost() {
+  const host = await createPanelHost();
+  onTestFinished(host.dispose);
+  return host;
+}
+
 beforeAll(() => initTheme());
-beforeEach(async () => {
-  host = await createPanelHost();
+beforeEach(() => {
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
   mocks.authenticate.mockReset();
   mocks.removeAuth.mockReset();
-});
-afterEach(async () => {
-  await host.dispose();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  if (originalMcpAuthUrl === undefined) {
-    delete process.env["MCP_AUTH_URL"];
-  } else {
-    process.env["MCP_AUTH_URL"] = originalMcpAuthUrl;
-  }
 });
 
 describe("authenticateServer", () => {
   it("does not mistake inherited Object properties for auth or logout targets", async () => {
+    const host = await createAuthHost();
     const state = createTestState({ programmaticConfig: true, config: { mcpServers: {} } });
     const missing = { ok: false, message: 'Server "constructor" not found in config' };
     await expect(
@@ -55,6 +53,7 @@ describe("authenticateServer", () => {
   });
 
   it("keeps the server and OAuth errors on a single notification line", async () => {
+    const host = await createAuthHost();
     const name = "docs\x1b[2J\nserver";
     mocks.authenticate.mockRejectedValueOnce(
       new Error("OAuth denied\x1b]0;forged title\x07\nby server"),
@@ -80,6 +79,7 @@ describe("authenticateServer", () => {
   });
 
   it("does not open an empty auth panel for disabled-only OAuth config", async () => {
+    const host = await createAuthHost();
     const { ui } = host.context;
     const custom = vi.spyOn(ui, "custom");
     await openMcpAuthPanel(
@@ -102,6 +102,7 @@ describe("authenticateServer", () => {
   });
 
   it("interpolates the server URL before OAuth authentication", async () => {
+    const host = await createAuthHost();
     vi.stubEnv("MCP_AUTH_URL", "https://mcp.sentry.dev/mcp");
     mocks.authenticate.mockResolvedValueOnce("authenticated");
     const definition = { url: "${MCP_AUTH_URL}", auth: "oauth" as const };
@@ -125,7 +126,8 @@ describe("authenticateServer", () => {
   });
 
   it("fails OAuth authentication before requests when URL variables are missing", async () => {
-    delete process.env["MCP_AUTH_URL"];
+    const host = await createAuthHost();
+    vi.stubEnv("MCP_AUTH_URL", undefined);
     const { ui } = host.context;
     const result = await authenticateServer({
       serverName: "sentry",
@@ -144,6 +146,7 @@ describe("authenticateServer", () => {
   });
 
   it("reports only bearer credentials that remain configured after logout", async () => {
+    const host = await createAuthHost();
     const url = "https://example.test/mcp";
     vi.stubEnv("PI_MCP_LOGOUT_MISSING_TOKEN", "");
     const state = createTestState({
@@ -180,6 +183,7 @@ describe("authenticateServer", () => {
   });
 
   it("uses the HTTP URL when local transport fields are empty", async () => {
+    const host = await createAuthHost();
     const url = "https://example.test/mcp";
     const cases = [
       {
@@ -209,6 +213,7 @@ describe("authenticateServer", () => {
   });
 
   it("explains why an invalid server is unavailable for logout", async () => {
+    const host = await createAuthHost();
     const state = createTestState({
       programmaticConfig: true,
       configErrors: [
@@ -227,6 +232,7 @@ describe("authenticateServer", () => {
   });
 
   it("reports credential removal failures without escaping the logout command boundary", async () => {
+    const host = await createAuthHost();
     mocks.removeAuth.mockRejectedValueOnce(
       new Error("simulated secure credential store unavailable"),
     );
@@ -245,6 +251,7 @@ describe("authenticateServer", () => {
   });
 
   it("reports a close failure accurately after credentials were removed", async () => {
+    const host = await createAuthHost();
     const state = createTestState({
       config: { mcpServers: { sentry: { url: "https://mcp.sentry.dev/mcp", auth: "oauth" } } },
     });
@@ -259,6 +266,7 @@ describe("authenticateServer", () => {
   });
 
   it("surfaces the exact OAuth URL through UI notification", async () => {
+    const host = await createAuthHost();
     const authorizationUrl =
       "https://auth.example.com/authorize?resource=https%3A%2F%2Fmcp.sentry.dev%2Fmcp";
     const callback: unknown = expect.any(Function);

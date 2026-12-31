@@ -1,43 +1,66 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
+  allow,
   BACKGROUND_CONTEXT as context,
   constant,
   createHost,
-  type defineFacet,
+  defineFacet,
   type KindName,
   memoryLinkPair,
   type NativeWatchable,
+  NO_KIND,
   type PluginName,
   type RefState,
   Server,
   Session,
   type SessionId,
+  ThingKindsView,
 } from "@earendil-works/pi-roam/v1";
+import { McpServerKind } from "@earendil-works/pi-roam/v1/mcp";
 import { FileError, type ServerRuntime } from "@earendil-works/pi-roam/v1/server";
-import type { ExecutionEnv, Extension, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
-import type { MachineProcess } from "@earendil-works/pi-roam/v1/worker/environments";
-import type {
-  HeldThing,
-  Holding,
-  OpenHarness,
-  SessionObjects,
+import { ids } from "@earendil-works/pi-roam/v1/testing";
+import {
+  type ExecutionEnv,
+  type Extension,
+  WorkerBusy,
+  WorkerRuntime,
+} from "@earendil-works/pi-roam/v1/worker";
+import {
+  MachineFetches,
+  type MachineProcess,
+  MachineProcesses,
+} from "@earendil-works/pi-roam/v1/worker/environments";
+import {
+  HarnessPlugins,
+  type HeldThing,
+  type Holding,
+  type OpenHarness,
+  type SessionObjects,
+  ThingHarnessParts,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { afterAll, expect } from "vitest";
 import type {
   DurableContext,
   DurableExtension,
   DurableMcpAdapter,
+  DurableMcpAdapterOptions,
   DurableServerInfo,
   DurableStdioTransportInput,
   DurableToolExecutionResult,
 } from "../../durable-types.ts";
 import type { Ownership } from "../../roam/coexistence.ts";
+import { McpAdapterSettingsKind, type McpAdapterSettingsId } from "../../roam/settings-contract.ts";
+import { type AdapterStatus, McpAdapterReport } from "../../roam/status-contract.ts";
+import { StatusWorker } from "../../roam/status-worker.ts";
+
+type FacetHost = Parameters<Parameters<typeof defineFacet>[0]>[0];
 
 export async function createRoamCoreTempRoot(): Promise<string> {
-  const tempRoot = await mkdtemp(join(tmpdir(), "roam-core-hardening-"));
+  const tempRoot = await mkdtemp(join(tmpdir(), "roam-core-"));
   afterAll(async () => {
     await rm(tempRoot, { recursive: true, force: true });
   });
@@ -128,12 +151,12 @@ function isPluginName(value: unknown): value is PluginName {
   return typeof value === "string";
 }
 
-export function asKindName(value: string): KindName {
+function asKindName(value: string): KindName {
   assert(isKindName(value));
   return value;
 }
 
-export function asPluginName(value: string): PluginName {
+function asPluginName(value: string): PluginName {
   assert(isPluginName(value));
   return value;
 }
@@ -148,7 +171,7 @@ function isRoamHost(value: unknown): value is RoamHost {
   return isObject(value);
 }
 
-export function asWorkerRuntime(stub: object): WorkerRuntime {
+function asWorkerRuntime(stub: object): WorkerRuntime {
   assert(isWorkerRuntime(stub));
   return stub;
 }
@@ -240,7 +263,7 @@ export function makeServerHost(): RoamHost {
   return host;
 }
 
-export function composePlugins(
+function composePlugins(
   table: readonly { readonly plugin: string; readonly value: readonly Extension[] }[],
 ): ReadonlyMap<string, { readonly plugin: string; readonly value: Extension }> {
   const result = new Map<string, { readonly plugin: string; readonly value: Extension }>();
@@ -252,11 +275,11 @@ export function composePlugins(
   return result;
 }
 
-export function composeBusy(table: readonly { readonly value: number }[]): number {
+function composeBusy(table: readonly { readonly value: number }[]): number {
   return table.reduce((sum, entry) => sum + entry.value, 0);
 }
 
-export function makeSettingsRef(revision: NativeWatchable<number>): HeldThing["ref"] {
+function makeSettingsRef(revision: NativeWatchable<number>): HeldThing["ref"] {
   const ref: Record<string, unknown> = {
     state: makeConstantWatchable<RefState>({ kind: "live" }),
     granted: new Set(["read"]),
@@ -268,6 +291,56 @@ export function makeSettingsRef(revision: NativeWatchable<number>): HeldThing["r
     ref[key] = constant(null);
   }
   return asHeldRef(ref);
+}
+
+export function makeSettingsHeldThing(
+  settingId: McpAdapterSettingsId,
+  revision: NativeWatchable<number>,
+): HeldThing {
+  return {
+    thing: settingId,
+    workspace: ids.workspace("ws"),
+    depth: 0,
+    kind: McpAdapterSettingsKind.name,
+    implements: NO_KIND,
+    ref: makeSettingsRef(revision),
+    granted: new Set(["read"]),
+  };
+}
+
+export function makeHolding(
+  entries: readonly (readonly [string, readonly HeldThing[]])[],
+): Holding {
+  const liveRefState = makeConstantWatchable<RefState>({ kind: "live" });
+  return {
+    here: asHoldingHere({ state: liveRefState }),
+    agent: asHoldingAgent({ state: liveRefState }),
+    things: new Map(entries),
+  };
+}
+
+export function makeFilesHolding(options: {
+  readonly machineFile: boolean;
+  readonly projectFile: boolean;
+  readonly extraThings?: readonly (readonly [string, readonly HeldThing[]])[];
+}): Holding {
+  const liveRefState = makeConstantWatchable<RefState>({ kind: "live" });
+  const filesRef = asHeldRef({
+    state: liveRefState,
+    granted: new Set(["read"]),
+    machineFile: constant(options.machineFile),
+    projectFile: constant(options.projectFile),
+  });
+  const filesThing: HeldThing = {
+    thing: ids.thing("files", McpServerKind),
+    workspace: ids.workspace("ws"),
+    depth: 0,
+    kind: asKindName("pi.mcp.files"),
+    implements: NO_KIND,
+    ref: filesRef,
+    granted: new Set(["read"]),
+  };
+  return makeHolding([["pi.mcp.files", [filesThing]], ...(options.extraThings ?? [])]);
 }
 
 export function makeStdioInput(
@@ -481,4 +554,161 @@ export async function linkServerHost(
   workerHost.connect(up, { principal: { kind: "server" }, trusted: true }, context);
   serverHost.accept(down, { principal: { kind: "worker", session }, trusted: true }, context);
   return serverHost;
+}
+
+export function serveMcpServerKind(host: FacetHost): void {
+  host.serve(ThingKindsView, (_p, _pr, self) => ({
+    kinds: self.derive([], () => ({
+      [McpServerKind.name]: {
+        name: McpServerKind.name,
+        plugin: asPluginName("pi.mcp"),
+        version: 1,
+        ticks: [],
+        make: null,
+        roles: [],
+        override: false,
+        appliesOnlyBelow: false,
+        implements: NO_KIND,
+        served: [],
+      },
+    })),
+    workspaceKinds: self.derive([], () => ({})),
+    interfaces: self.derive([], () => ({})),
+    policies: self.derive([], () => ({})),
+  }));
+}
+
+export function serveMcpAdapterReport(
+  host: FacetHost,
+  onReport: (value: {
+    readonly status: AdapterStatus;
+    readonly signInLinks: Record<string, string>;
+  }) => Promise<null>,
+): void {
+  host.serve(
+    McpAdapterReport,
+    (_params, _principal, _admitted, self) => ({
+      missing: self.derive([], () => false),
+      report: onReport,
+    }),
+    { admit: () => constant(allow({})) },
+  );
+}
+
+export function serveWorkerRuntime(
+  host: FacetHost,
+  options: {
+    readonly session: SessionId;
+    readonly dir: string;
+    readonly workerHost: object;
+    readonly atEnd?: (cb: () => Promise<void>) => () => void;
+  },
+): void {
+  host.serve(WorkerRuntime, {
+    compose: () =>
+      asWorkerRuntime({
+        session: options.session,
+        dir: options.dir,
+        ending: false,
+        host: options.workerHost,
+        atEnd: options.atEnd ?? (() => () => undefined),
+      }),
+  });
+}
+
+export function serveBaseWorkerRegistries(host: FacetHost): void {
+  host.serve(HarnessPlugins, { compose: composePlugins });
+  host.serve(WorkerBusy, { compose: composeBusy });
+}
+
+export function serveNoopMachines(host: FacetHost): void {
+  host.serve(MachineFetches, {
+    compose: () => ({ fetch: () => globalThis.fetch }),
+  });
+  host.serve(MachineProcesses, {
+    compose: () => ({
+      start: async () => {
+        throw new Error("unused");
+      },
+    }),
+  });
+}
+
+export function serveThingHarnessParts(host: FacetHost): void {
+  host.serve(ThingHarnessParts, {
+    compose: (table) =>
+      new Map(
+        table.flatMap((entry) => entry.value.map((item) => [item.kind, { ...entry, value: item }])),
+      ),
+  });
+}
+
+export async function createFakeDurableManifest(
+  tempRoot: string,
+  factory: (options: DurableMcpAdapterOptions) => DurableMcpAdapter,
+): Promise<{
+  readonly manifestPath: string;
+  readonly dispose: () => void;
+}> {
+  const dir = await mkdtemp(join(tempRoot, "fake-plugin-"));
+  await mkdir(join(dir, "roam"), { recursive: true });
+  await mkdir(join(dir, "dist"), { recursive: true });
+  await symlink(resolve("node_modules"), join(dir, "node_modules"), "dir");
+  const manifestPath = join(dir, "roam", "plugin.json");
+  await writeFile(manifestPath, JSON.stringify({ name: "fake" }));
+  const load = createRequire(manifestPath);
+  const file = join(dir, "dist", "durable.js");
+  await writeFile(file, "module.exports = { hasAdapterSpecificServerConfig: () => false };");
+  const adapter: unknown = load(file);
+  if (typeof adapter !== "object" || adapter === null) {
+    throw new Error("Expected a CommonJS adapter");
+  }
+  Object.assign(adapter, { createDurableMcpAdapter: factory });
+  return {
+    manifestPath,
+    dispose: () => {
+      delete load.cache[load.resolve(file)];
+    },
+  };
+}
+
+export async function withStatusWorker(
+  options: {
+    readonly tempRoot: string;
+    readonly sessionId: string;
+    readonly onReport: (value: {
+      readonly status: AdapterStatus;
+      readonly signInLinks: Record<string, string>;
+    }) => Promise<null>;
+  },
+  run: (subject: {
+    readonly session: SessionId;
+    readonly workerHost: ReturnType<typeof makeWorkerHost>;
+    readonly statusWorker: StatusWorker;
+  }) => Promise<void>,
+): Promise<void> {
+  const session = ids.session(options.sessionId);
+  const workerHost = makeWorkerHost(session);
+  const dir = await mkdtemp(join(options.tempRoot, `status-${options.sessionId}-`));
+  const serverHost = await linkServerHost(
+    workerHost,
+    session,
+    defineFacet((host) => {
+      serveMcpAdapterReport(host, options.onReport);
+    }),
+  );
+  let statusWorker: StatusWorker | undefined;
+  const facet = defineFacet((host) => {
+    serveWorkerRuntime(host, { session, dir, workerHost });
+    statusWorker = new StatusWorker(host);
+  });
+  const loaded = await workerHost.load([{ name: "test", facet }], context);
+  expect(loaded.failed).toEqual([]);
+  try {
+    assert(statusWorker !== undefined);
+    await run({ session, workerHost, statusWorker });
+  } finally {
+    await workerHost.close(context);
+    await serverHost.close(context);
+  }
 }

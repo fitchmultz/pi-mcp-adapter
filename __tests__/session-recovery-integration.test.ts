@@ -1,14 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  afterAll,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-  type MockInstance,
-} from "vitest";
+import { describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 import { type Client, ProtocolErrorCode } from "@modelcontextprotocol/client";
 import type { ServerConnection } from "../server-manager.ts";
 import { executeCall } from "../proxy-modes.ts";
@@ -27,13 +18,11 @@ import {
   readMachineBody,
 } from "./fixtures/oauth-machine-wire.ts";
 
-let host: Awaited<ReturnType<typeof createTestExtensionContext>>;
-beforeAll(async () => {
-  host = await createTestExtensionContext();
-});
-afterAll(async () => {
-  await host.dispose();
-});
+async function createRecoveryHost() {
+  const host = await createTestExtensionContext();
+  onTestFinished(host.dispose);
+  return host;
+}
 
 async function recoveryFixture(
   kind: "terminated" | "uninitialized" | "invalid-arguments" | "rate-limited",
@@ -105,14 +94,14 @@ async function recoveryFixture(
     machineJson(response, { jsonrpc: "2.0", id: message.id, result });
   });
   const origin = await http.listen();
-  const definition = { url: `${origin}/mcp`, protocolVersion: "legacy" as const };
-  const state = createTestState({ config: { settings: {}, mcpServers: { demo: definition } } });
-  onTestFinished(async () => {
-    await state.owner.stop();
-    await state.manager.closeAll();
-    await http.close();
+  onTestFinished(() => {
     vi.restoreAllMocks();
   });
+  onTestFinished(() => http.close());
+  const definition = { url: `${origin}/mcp`, protocolVersion: "legacy" as const };
+  const state = createTestState({ config: { settings: {}, mcpServers: { demo: definition } } });
+  onTestFinished(() => state.manager.closeAll());
+  onTestFinished(() => state.owner.stop());
   const stale = await state.manager.connect("demo", definition);
   const staleCall = vi.spyOn(stale.client, "callTool");
   let freshCall: MockInstance<Client["callTool"]> | undefined;
@@ -138,6 +127,7 @@ async function recoveryFixture(
 }
 
 async function directCall(
+  host: Awaited<ReturnType<typeof createTestExtensionContext>>,
   state: ReturnType<typeof createTestState>,
   args: Record<string, unknown>,
 ) {
@@ -232,6 +222,7 @@ describe("session recovery — Streamable HTTP wire path", () => {
   });
 
   it("publishes replacement metadata from the live definition after a filter change during recovery", async () => {
+    const host = await createRecoveryHost();
     let reconcileResult: ReconcileSessionResult | undefined;
     const fixture = await recoveryFixture("terminated", false, undefined, async (state) => {
       const previousConfig = state.config;
@@ -349,15 +340,17 @@ describe("session recovery — direct-tools path (direct-tools.ts createDirectTo
       kind: "uninitialized" as const,
     },
   ])("$label", async ({ kind }) => {
+    const host = await createRecoveryHost();
     const fixture = await recoveryFixture(kind);
-    const result = await directCall(fixture.state, { q: "hello" });
+    const result = await directCall(host, fixture.state, { q: "hello" });
     assertOneRecovery(fixture);
     assertRecoveryArguments(fixture);
     expect(firstText(result)).toContain("ok");
   });
   it("gives up after one reconnect attempt: a second terminated session propagates as call_failed", async () => {
+    const host = await createRecoveryHost();
     const fixture = await recoveryFixture("terminated", true);
-    const result = await directCall(fixture.state, {});
+    const result = await directCall(host, fixture.state, {});
     assertOneRecovery(fixture);
     expect(result.details).toMatchObject({ error: "call_failed", server: "demo" });
   });

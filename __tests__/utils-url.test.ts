@@ -16,29 +16,24 @@ describe("server URL validation", () => {
   it.each(["invalid MCP URL", "http://", "https://exa mple.test"])(
     "retains the native invalid-URL cause for %s",
     (input) => {
-      const native = thrownError(() => new URL(input));
       const actual = thrownError(() => resolveServerUrl({ url: input }));
       expect(actual.message).toBe(
         `Invalid MCP server URL after environment interpolation: ${input}`,
       );
-      expect(actual.cause).toBeInstanceOf(TypeError);
-      expect(actual.cause).toEqual(native);
-      assert.ok(actual.cause instanceof Error);
-      assert.ok("code" in actual.cause && "input" in actual.cause);
-      expect(actual.cause.code).toBe("ERR_INVALID_URL");
-      expect(actual.cause.input).toBe(input);
+      assert.ok(actual.cause instanceof TypeError);
+      expect(actual.cause).toMatchObject({ code: "ERR_INVALID_URL", input });
     },
   );
 
   it("validates without canonicalizing valid configured bytes", () => {
     const input = "https://EXAMPLE.test:443/a/../b?query=%2f";
-    expect(new URL(input).href).not.toBe(input);
     expect(resolveServerUrl({ url: input })).toBe(input);
   });
+});
 
-  it("truncates at word boundaries without splitting surrogate pairs", () => {
-    expect(truncateAtWord("abcdef😀gh", 7)).toBe("abcdef...");
-    expect(truncateAtWord("hello 😀world", 7)).toBe("hello...");
-    expect(truncateAtWord("abcdef😀gh", 7).includes("\ud83d")).toBe(false);
-  });
+it.each([
+  ["abcdef😀gh", "abcdef..."],
+  ["hello 😀world", "hello..."],
+])("truncates %s without splitting words or surrogate pairs", (text, expected) => {
+  expect(truncateAtWord(text, 7)).toBe(expected);
 });

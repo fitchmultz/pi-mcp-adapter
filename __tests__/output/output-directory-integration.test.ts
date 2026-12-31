@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { createMcpAdapter } from "../../index.ts";
 import type { McpAdapterOptions } from "../../host-types.ts";
@@ -17,20 +17,20 @@ const spillDetails = z.object({
   }),
 });
 
-let root: string;
-beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "mcp-output-test-"));
+async function setupOutputEnv(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "mcp-output-test-"));
   await mkdir(join(root, "tmp"));
   vi.stubEnv("HOME", root);
   vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"));
   vi.stubEnv("TMPDIR", join(root, "tmp"));
   vi.stubEnv("MCP_DIRECT_TOOLS", "output/echo");
   vi.stubEnv("MCP_OUTPUT_GUARD", "1");
-});
-afterEach(async () => {
-  vi.unstubAllEnvs();
-  await rm(root, { recursive: true, force: true });
-});
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+  return root;
+}
 
 async function startAdapter(outputDirectory?: string) {
   const options: McpAdapterOptions = {
@@ -87,6 +87,7 @@ async function startAdapter(outputDirectory?: string) {
 
 describe("factory output directory", () => {
   it("keeps concurrently used adapters in separate directories", async () => {
+    const root = await setupOutputEnv();
     const directories = [join(root, "first"), join(root, "second")];
     const adapters = await Promise.all(directories.map(startAdapter));
     try {
@@ -110,6 +111,7 @@ describe("factory output directory", () => {
   it.each([true, false])(
     "routes every spill through the factory option (configured=%s)",
     async (configured) => {
+      const root = await setupOutputEnv();
       const outputDirectory = configured
         ? join(root, "workspace", "internal output", "mcp")
         : undefined;

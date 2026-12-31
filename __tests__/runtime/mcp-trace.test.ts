@@ -1,25 +1,46 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { Client, InMemoryTransport, type MessageExtraInfo } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   createMcpTraceEvent,
+  createMcpTraceWriter,
   isMcpTraceEnabled,
   McpTraceWriter,
   redactTraceText,
-  type McpTraceWriterOptions,
+  type McpTraceEvent,
   type McpTraceObserver,
+  type McpTraceWriterOptions,
   wrapTransportWithMcpTrace,
 } from "../../mcp-trace.ts";
 import type { ServerDefinition } from "../../types.ts";
 
-async function tracePath(): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), "pi-mcp-trace-"));
+async function makeTempDir(prefix = "pi-mcp-trace-"): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), prefix));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  return join(directory, "trace.jsonl");
+  return directory;
+}
+
+async function tracePath(): Promise<string> {
+  return join(await makeTempDir(), "trace.jsonl");
+}
+
+function makeSampleEvent(overrides: Partial<McpTraceEvent> = {}): McpTraceEvent {
+  return {
+    version: 1,
+    timestamp: new Date().toISOString(),
+    direction: "outbound",
+    server: "s1",
+    transport: "stdio",
+    kind: "notification",
+    status: "sent",
+    method: "notifications/initialized",
+    ...overrides,
+  };
 }
 
 async function observedClient(observer: McpTraceObserver) {
@@ -41,6 +62,10 @@ async function observedClient(observer: McpTraceObserver) {
 }
 
 describe("MCP protocol tracing", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("is disabled unless global or per-server tracing is explicitly enabled", () => {
     const debugDefinition: ServerDefinition = { command: "node", debug: true };
     expect(isMcpTraceEnabled({})).toBe(false);
@@ -91,20 +116,89 @@ describe("MCP protocol tracing", () => {
     expect(JSON.stringify(sensitiveMetadata)).not.toContain("private/path");
   });
 
-  it("preserves existing events in a reused destination instead of truncating across session inits", async () => {
-    const filePath = await tracePath();
-    await writeFile(filePath, "previous session\n", "utf8");
-    const writer = new McpTraceWriter({ filePath });
-    const event = createMcpTraceEvent({
-      direction: "inbound",
-      server: "s",
-      transport: "stdio",
-      message: { jsonrpc: "2.0", method: "notifications/ping", params: {} },
-      status: "received",
+  it("appends without truncating shared explicit trace files and rotates pre-existing over-budget files", async () => {
+    const dir = await makeTempDir("pi-mcp-trace-shared-");
+    const explicitFile = join(dir, "shared-trace.jsonl");
+    await writeFile(explicitFile, "", "utf8");
+
+    const writerOne = createMcpTraceWriter(dir, { enabled: true, file: explicitFile });
+    writerOne.write(makeSampleEvent({ server: "s1" }));
+    await writerOne.flush(true);
+
+    const writerTwo = createMcpTraceWriter(dir, { enabled: true, file: explicitFile });
+    writerTwo.write(
+      makeSampleEvent({
+        direction: "inbound",
+        server: "s2",
+        status: "received",
+        method: "notifications/tools/list_changed",
+      }),
+    );
+    await writerTwo.flush(true);
+
+    const lines = (await readFile(explicitFile, "utf8")).trim().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({ server: "s1" });
+    expect(JSON.parse(lines[1] ?? "{}")).toMatchObject({ server: "s2" });
+
+    const defaultNoTruncate = new McpTraceWriter({ filePath: explicitFile });
+    await defaultNoTruncate.flush(true);
+    expect((await readFile(explicitFile, "utf8")).trim().split("\n")).toHaveLength(2);
+
+    const cappedFile = join(dir, "capped-trace.jsonl");
+    const priorContent = `${"x".repeat(400)}\n`;
+    await writeFile(cappedFile, priorContent, "utf8");
+    const rotatedWriter = createMcpTraceWriter(dir, {
+      enabled: true,
+      file: cappedFile,
+      maxBytes: 256,
     });
-    writer.write(event);
+    rotatedWriter.write(makeSampleEvent({ server: "fresh" }));
+    await rotatedWriter.flush(true);
+    expect(rotatedWriter.isDisabled).toBe(false);
+    expect(rotatedWriter.stats.events).toBe(1);
+    expect(await readFile(`${cappedFile}.1`, "utf8")).toBe(priorContent);
+    const rotatedLines = (await readFile(cappedFile, "utf8")).trim().split("\n");
+    expect(rotatedLines).toHaveLength(1);
+    expect(JSON.parse(rotatedLines[0] ?? "{}")).toMatchObject({ server: "fresh" });
+  });
+
+  it("sets private trace file modes without changing directories and emits one sanitized diagnostic", async () => {
+    const root = await makeTempDir("ws5-trace-");
+    const directory = join(root, "traces");
+    const filePath = join(directory, "trace.jsonl");
+    await mkdir(directory, { mode: 0o755 });
+    await chmod(directory, 0o755);
+    await writeFile(filePath, "previous\n", { mode: 0o644 });
+    await chmod(filePath, 0o644);
+
+    const writer = new McpTraceWriter({ filePath });
+    writer.write(
+      createMcpTraceEvent({
+        direction: "inbound",
+        server: "srv",
+        transport: "stdio",
+        message: { jsonrpc: "2.0", method: "notifications/ping", params: {} },
+        status: "received",
+      }),
+    );
     await writer.flush(true);
-    expect(await readFile(filePath, "utf8")).toBe(`previous session\n${JSON.stringify(event)}\n`);
+    expect((await stat(directory)).mode & 0o777).toBe(0o755);
+    expect((await stat(filePath)).mode & 0o777).toBe(0o600);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const failing = new McpTraceWriter({
+      filePath: join(root, "unused", "trace.jsonl"),
+      writeFile: async () => {
+        throw new Error("disk \u001b[31mfull\u001b[0m\r\nfailed");
+      },
+    });
+    await failing.flush();
+    await failing.flush();
+    expect(warn).toHaveBeenCalledTimes(1);
+    const diagnostic = String(warn.mock.calls[0]?.[0]);
+    expect(diagnostic).toContain("MCP trace persistence failed");
+    expect(diagnostic).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
   });
 
   it("bounds metadata strings and rejects events over the file limit", async () => {
@@ -200,7 +294,101 @@ describe("MCP protocol tracing", () => {
     expect(await readFile(budgetPath, "utf8")).toBe(`${JSON.stringify(first)}\n`);
   });
 
-  it("redacts snake_case and camelCase sensitive words, guards non-positive maxLength, and preserves surrogate pairs", () => {
+  it("measures real RPC round-trip durationMs, propagates relatedRequestId, and records send errors", async () => {
+    const server = new McpServer(
+      { name: "trace-timing", version: "1" },
+      { capabilities: { prompts: {} } },
+    );
+    server.registerTool("slow", { inputSchema: z.object({}) }, async () => {
+      await delay(30);
+      return { content: [{ type: "text", text: "done" }] };
+    });
+    server.server.setRequestHandler("prompts/get", async () => {
+      await delay(30);
+      throw new Error("boom");
+    });
+
+    const events: McpTraceEvent[] = [];
+    const client = new Client({ name: "trace-client", version: "1" });
+    onTestFinished(async () => {
+      await client.close();
+      await server.close();
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(
+      wrapTransportWithMcpTrace(clientTransport, "timed", "stdio", {
+        record: (event) => events.push(event),
+      }),
+    );
+
+    const result = await client.callTool({ name: "slow", arguments: {} });
+    expect(result.content).toEqual([{ type: "text", text: "done" }]);
+
+    const callReq = events.find(
+      (e) => e.direction === "outbound" && e.kind === "request" && e.method === "tools/call",
+    );
+    const callRes = events.find(
+      (e) => e.direction === "inbound" && e.kind === "response" && e.id === callReq?.id,
+    );
+    expect(callReq).toBeDefined();
+    expect(callReq?.durationMs).toBeUndefined();
+    expect(callRes?.durationMs).toBeGreaterThanOrEqual(20);
+
+    await expect(client.getPrompt({ name: "missing" })).rejects.toThrow("boom");
+    const errRes = events.find(
+      (e) => e.direction === "inbound" && e.kind === "response" && e.status === "error",
+    );
+    expect(errRes?.durationMs).toBeGreaterThanOrEqual(20);
+
+    const pair = InMemoryTransport.createLinkedPair();
+    onTestFinished(async () => {
+      await pair[0].close();
+      await pair[1].close();
+    });
+    const standaloneEvents: McpTraceEvent[] = [];
+    const standalone = wrapTransportWithMcpTrace(pair[0], "standalone", "stdio", {
+      record: (event) => standaloneEvents.push(event),
+    });
+    Reflect.set(standalone, "onmessage", () => {});
+    const inboundExtra: MessageExtraInfo = Object.assign(
+      { request: new Request("https://unused.invalid/mcp") } satisfies MessageExtraInfo,
+      { relatedRequestId: "parent-req-1" },
+    );
+    standalone.onmessage?.(
+      { jsonrpc: "2.0", id: "srv-req-77", method: "sampling/createMessage", params: {} },
+      inboundExtra,
+    );
+    const serverInbound = standaloneEvents.find(
+      (e) => e.direction === "inbound" && e.id === "srv-req-77",
+    );
+    expect(serverInbound?.relatedRequestId).toBe("parent-req-1");
+    expect(JSON.stringify(serverInbound)).not.toContain("[REDACTED_ID]");
+
+    await delay(20);
+    await standalone.send(
+      { jsonrpc: "2.0", id: "srv-req-77", result: {} },
+      { relatedRequestId: "srv-req-77" },
+    );
+    const serverOutbound = standaloneEvents.find(
+      (e) => e.direction === "outbound" && e.id === "srv-req-77",
+    );
+    expect(serverOutbound?.relatedRequestId).toBe("srv-req-77");
+    expect(serverOutbound?.durationMs).toBeGreaterThanOrEqual(15);
+
+    const [closedTransport, peer] = InMemoryTransport.createLinkedPair();
+    const errorEvents: McpTraceEvent[] = [];
+    wrapTransportWithMcpTrace(closedTransport, "srv", "unknown", {
+      record: (event) => errorEvents.push(event),
+    });
+    await peer.close();
+    await expect(
+      closedTransport.send({ jsonrpc: "2.0", id: "srv-1", method: "ping" }),
+    ).rejects.toThrow("Not connected");
+    expect(errorEvents).toMatchObject([{ direction: "outbound", id: "srv-1", status: "error" }]);
+  });
+
+  it("redacts sensitive words, guards non-positive maxLength, and preserves surrogate pairs", () => {
     expect(redactTraceText("anything", 0)).toBe("");
     expect(redactTraceText("secret", 0)).toBe("");
     expect(redactTraceText("anything", -4)).toBe("");
@@ -223,10 +411,9 @@ describe("MCP protocol tracing", () => {
       expect(redactTraceText(sensitive)).toBe("[REDACTED]");
     }
 
-    expect(redactTraceText("tokenizer")).toBe("tokenizer");
-    expect(redactTraceText("secretariat")).toBe("secretariat");
-    expect(redactTraceText("IDTokenizer")).toBe("IDTokenizer");
-    expect(redactTraceText("opaque-sensitive-id")).toBe("opaque-sensitive-id");
+    for (const safe of ["tokenizer", "secretariat", "IDTokenizer", "opaque-sensitive-id"]) {
+      expect(redactTraceText(safe)).toBe(safe);
+    }
 
     const truncated = redactTraceText("ab😀cd", 4);
     expect(truncated).toBe("ab…");

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -21,6 +21,8 @@ function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf-8"));
 }
 
+const defaultPanelResult = (): McpPanelResult => ({ cancelled: true, changes: new Map() });
+
 const mocks = vi.hoisted(() => ({
   createMcpPanel: vi.fn<typeof PanelModule.createMcpPanel>(),
   createMcpSetupPanel: vi.fn<typeof SetupModule.createMcpSetupPanel>(),
@@ -30,12 +32,17 @@ vi.mock(import("../../mcp-panel.ts"), async (importOriginal) => {
   const panels = await importOriginal();
   return {
     ...panels,
-    createMcpPanel: mocks.createMcpPanel.mockImplementation((input) => {
-      const panel = panels.createMcpPanel(input);
-      panel.dispose();
-      input.done(panelResult);
-      return panel;
-    }),
+    createMcpPanel: (input: Parameters<typeof PanelModule.createMcpPanel>[0]) => {
+      if (mocks.createMcpPanel.getMockImplementation() === undefined) {
+        mocks.createMcpPanel.mockImplementation((next) => {
+          const panel = panels.createMcpPanel(next);
+          panel.dispose();
+          next.done(defaultPanelResult());
+          return panel;
+        });
+      }
+      return mocks.createMcpPanel(input);
+    },
   };
 });
 vi.mock(import("../../mcp-setup-panel.ts"), async (importOriginal) => {
@@ -51,50 +58,49 @@ vi.mock(import("../../mcp-setup-panel.ts"), async (importOriginal) => {
   };
 });
 
-const directories: string[] = [];
-const states: ReturnType<typeof createTestState>[] = [];
-let host: Awaited<ReturnType<typeof createPanelHost>>;
-let panelResult: McpPanelResult;
-const originalCwd = process.cwd();
-
 function temporaryDirectory(prefix: string): string {
   const directory = mkdtempSync(join(tmpdir(), prefix));
-  directories.push(directory);
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
+}
+
+function enterDirectory(directory: string): void {
+  const previous = process.cwd();
+  process.chdir(directory);
+  onTestFinished(() => process.chdir(previous));
+}
+
+async function createOnboardingHost() {
+  const host = await createPanelHost();
+  onTestFinished(host.dispose);
+  return host;
 }
 
 async function createState(overrides: Parameters<typeof createTestState>[0] = {}) {
   const { createTestState: createCurrentState } = await import("../test-state.ts");
   const state = createCurrentState(overrides);
-  states.push(state);
+  onTestFinished(() => state.owner.stop());
   return state;
 }
 
 beforeAll(() => initTheme());
-beforeEach(async () => {
+beforeEach(() => {
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    mocks.createMcpPanel.mockReset();
+    mocks.createMcpSetupPanel.mockReset();
+  });
   vi.resetModules();
   vi.stubEnv("PI_CODING_AGENT_DIR", "");
   vi.stubEnv("PI_MCP_ADAPTER_TEST_AUTH_STORE", "memory");
-  host = await createPanelHost();
-  panelResult = { cancelled: true, changes: new Map() };
-  mocks.createMcpPanel.mockClear();
-  mocks.createMcpSetupPanel.mockClear();
-});
-afterEach(async () => {
-  for (const state of states.splice(0)) {
-    await state.owner.stop();
-  }
-  await host.dispose();
-  process.chdir(originalCwd);
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  for (const directory of directories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  mocks.createMcpPanel.mockReset();
+  mocks.createMcpSetupPanel.mockReset();
 });
 
 describe("commands onboarding", () => {
   it("returns OAuth storage diagnostics without requiring a preceding status read", async () => {
+    const host = await createOnboardingHost();
     vi.stubEnv("PI_MCP_ADAPTER_TEST_AUTH_STORE", "unavailable");
     const native = await vi.importActual<typeof PanelModule>("../../mcp-panel.ts");
     const diagnostics: Array<string | null | undefined> = [];
@@ -104,7 +110,7 @@ describe("commands onboarding", () => {
       diagnostics.push(input.callbacks.getFailureMessage?.("oauth"));
       const panel = native.createMcpPanel(input);
       panel.dispose();
-      input.done(panelResult);
+      input.done(defaultPanelResult());
       return panel;
     });
     const { openMcpPanel } = await import("../../commands.ts");
@@ -120,6 +126,7 @@ describe("commands onboarding", () => {
   });
 
   it("opens /mcp with pending metadata cache updates before disk persistence", async () => {
+    const host = await createOnboardingHost();
     vi.stubEnv("HOME", temporaryDirectory("pi-mcp-commands-home-"));
     const definition = { url: "https://example.test/mcp", directTools: true };
     const state = await createState({
@@ -142,7 +149,7 @@ describe("commands onboarding", () => {
       observedCache = input.cache;
       const panel = native.createMcpPanel(input);
       panel.dispose();
-      input.done(panelResult);
+      input.done(defaultPanelResult());
       return panel;
     });
     const { openMcpPanel } = await import("../../commands.ts");
@@ -156,6 +163,7 @@ describe("commands onboarding", () => {
   });
 
   it("opens setup mode when no MCP servers are configured", async () => {
+    const host = await createOnboardingHost();
     vi.stubEnv("HOME", temporaryDirectory("pi-mcp-commands-home-"));
     const { openMcpPanel } = await import("../../commands.ts");
     await openMcpPanel({
@@ -168,6 +176,7 @@ describe("commands onboarding", () => {
   });
 
   it("does not open custom panels outside TUI mode", async () => {
+    const host = await createOnboardingHost();
     const custom = vi.spyOn(host.context.ui, "custom");
     const { openMcpAuthPanel, openMcpPanel, openMcpSetup } = await import("../../commands.ts");
     const state = await createState();
@@ -191,6 +200,7 @@ describe("commands onboarding", () => {
   });
 
   it("uses the resolved config override without re-reading Pi flags", async () => {
+    const host = await createOnboardingHost();
     vi.stubEnv("HOME", temporaryDirectory("pi-mcp-commands-home-"));
     const getFlag = vi.spyOn(host.api, "getFlag").mockReturnValue("/flag/mcp.json");
     const state = await createState({
@@ -205,10 +215,11 @@ describe("commands onboarding", () => {
   });
 
   it("shows a one-time shared-config notice in the MCP panel", async () => {
+    const host = await createOnboardingHost();
     const home = temporaryDirectory("pi-mcp-commands-home-");
     const project = temporaryDirectory("pi-mcp-commands-project-");
     vi.stubEnv("HOME", home);
-    process.chdir(project);
+    enterDirectory(project);
     writeJson(join(home, ".config", "mcp", "mcp.json"), {
       mcpServers: { sharedServer: { command: "shared" } },
     });
@@ -238,10 +249,11 @@ describe("commands onboarding", () => {
   ])(
     "saves directTools without copying inherited definitions from %s",
     async (kind, sourceFile) => {
+      const host = await createOnboardingHost();
       const home = temporaryDirectory("pi-mcp-save-home-");
       const project = temporaryDirectory("pi-mcp-save-project-");
       vi.stubEnv("HOME", home);
-      process.chdir(project);
+      enterDirectory(project);
       const sourcePath = join(home, sourceFile);
       const piPath = join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json");
       const projectPath = join(project, ".mcp.json");
@@ -284,7 +296,13 @@ describe("commands onboarding", () => {
         ["projectOwned", ["search"]],
         ["projectPiOwned", true],
       ]);
-      panelResult = { cancelled: false, changes };
+      const native = await vi.importActual<typeof PanelModule>("../../mcp-panel.ts");
+      mocks.createMcpPanel.mockImplementation((input) => {
+        const panel = native.createMcpPanel(input);
+        panel.dispose();
+        input.done({ cancelled: false, changes });
+        return panel;
+      });
       const save = async () =>
         openMcpPanel({
           state: await createState({ config: loadMcpConfig() }),
@@ -353,6 +371,7 @@ describe("commands onboarding", () => {
   it.each(["https://${FITCH_LOGOUT_HOST}/mcp", "https://$env:FITCH_LOGOUT_HOST/mcp"])(
     "logs out the resolved URL without clearing another URL: %s",
     async (url) => {
+      const host = await createOnboardingHost();
       vi.stubEnv("FITCH_LOGOUT_HOST", "resolved.example.com");
       vi.stubEnv("FITCH_MCP_OAUTH_DIR", temporaryDirectory("pi-mcp-resolved-logout-"));
       const { getAuthEntry, saveAuthEntry } = await import("../../mcp-auth.ts");
@@ -376,6 +395,7 @@ describe("commands onboarding", () => {
   it.each([undefined, "https://${FITCH_MISSING_LOGOUT_HOST}/mcp"])(
     "reports logout failure without a resolvable URL: %s",
     async (url) => {
+      const host = await createOnboardingHost();
       vi.stubEnv("FITCH_MISSING_LOGOUT_HOST", "");
       delete process.env["FITCH_MISSING_LOGOUT_HOST"];
       vi.stubEnv("FITCH_MCP_OAUTH_DIR", temporaryDirectory("pi-mcp-unresolved-logout-"));
@@ -400,6 +420,7 @@ describe("commands onboarding", () => {
   );
 
   it("clears OAuth credentials, cancels pending auth, and closes the server on logout", async () => {
+    const host = await createOnboardingHost();
     vi.stubEnv("FITCH_MCP_OAUTH_DIR", temporaryDirectory("pi-mcp-commands-logout-"));
     const { getAuthEntry, saveAuthEntry } = await import("../../mcp-auth.ts");
     const { waitForCallback } = await import("../../mcp-callback-server.ts");
@@ -429,6 +450,7 @@ describe("commands onboarding", () => {
   });
 
   it("marks explicit OAuth servers as needs-auth when only stale URL tokens exist", async () => {
+    const host = await createOnboardingHost();
     vi.stubEnv("FITCH_MCP_OAUTH_DIR", temporaryDirectory("pi-mcp-commands-oauth-"));
     const { updateTokens } = await import("../../mcp-auth.ts");
     const { openMcpPanel } = await import("../../commands.ts");
@@ -458,6 +480,7 @@ describe("commands onboarding", () => {
   });
 
   it("panel reconnect force-clears stale needs-auth state", async () => {
+    const host = await createOnboardingHost();
     vi.stubEnv("HOME", temporaryDirectory("pi-mcp-commands-reconnect-"));
     const { updateTokens } = await import("../../mcp-auth.ts");
     await updateTokens(
@@ -517,6 +540,7 @@ describe("commands onboarding", () => {
   });
 
   it("skips the interactive panel when hasUI is false", async () => {
+    const host = await createOnboardingHost();
     const state = await createState({
       config: { mcpServers: { demo: { url: "https://example.com/mcp" } } },
     });

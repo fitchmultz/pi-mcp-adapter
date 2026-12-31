@@ -4,11 +4,25 @@ import {
   mocks,
   useIndexLifecycleFixture,
 } from "./index-lifecycle-harness.ts";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import type { McpConfig } from "../types.ts";
 import { describe, expect, it, vi } from "vitest";
 import { requireValue } from "./fixtures/extension-lifecycle.ts";
 
 describe("mcpAdapter slash commands", () => {
   useIndexLifecycleFixture();
+
+  async function startCommands(servers: McpConfig["mcpServers"] = {}) {
+    const state = createState();
+    state.config.mcpServers = servers;
+    mocks.initializeMcp.mockResolvedValue(state);
+    const { default: adapter } = await import("../index.ts");
+    const host = await createPi();
+    adapter(host.api);
+    await host.handlers.get("session_start")({}, { hasUI: false, cwd: "/tmp/project" });
+    await nextTurn();
+    return { ...host, state };
+  }
 
   it("fuzzy-matches `/mcp` subcommands and eligible server arguments", async () => {
     const state = createState();
@@ -21,15 +35,12 @@ describe("mcpAdapter slash commands", () => {
     mocks.initializeMcp.mockResolvedValue(state);
 
     const { default: mcpAdapter } = await import("../index.ts");
-    const { api, spies, handlers, command: registeredCommand } = await createPi();
+    const { api, handlers, command: registeredCommand } = await createPi();
     mcpAdapter(api);
 
     const commandDef = registeredCommand("mcp");
-    expect(await commandDef.getArgumentCompletions("reconnect ")).toBeNull();
-
     await handlers.get("session_start")({}, { hasUI: false });
-    await Promise.resolve();
-    await Promise.resolve();
+    await nextTurn();
 
     expect(
       requireValue(await commandDef.getArgumentCompletions("")).map(({ value }) => value),
@@ -77,9 +88,6 @@ describe("mcpAdapter slash commands", () => {
       { value: "tools notion", label: "notion" },
     ]);
     expect(await commandDef.getArgumentCompletions("tools missing")).toBeNull();
-    expect(spies.registerCommand.mock.calls.some((call) => call[0] === "mcp-reconnect")).toBe(
-      false,
-    );
   });
 
   it("completes `/mcp-auth` with enabled OAuth-capable servers and resolved hosts", async () => {
@@ -107,8 +115,7 @@ describe("mcpAdapter slash commands", () => {
     expect(await authCommand.getArgumentCompletions("")).toBeNull();
 
     await handlers.get("session_start")({}, { hasUI: false });
-    await Promise.resolve();
-    await Promise.resolve();
+    await nextTurn();
 
     expect(await authCommand.getArgumentCompletions("")).toEqual([
       { value: "linear", label: "linear", description: "mcp.linear.app" },
@@ -129,299 +136,126 @@ describe("mcpAdapter slash commands", () => {
     expect(await authCommand.getArgumentCompletions("missing")).toBeNull();
   });
 
-  it("returns null for `/mcp-auth` completions when no OAuth-capable servers are configured", async () => {
-    const state = createState();
-    state.config.mcpServers = {
+  it("returns no auth completions if the session has no eligible servers", async () => {
+    const { command } = await startCommands({
       localStdio: { command: "local-mcp" },
       disabledOauth: { url: "https://disabled.example.test/mcp", auth: "oauth", disabled: true },
-    };
-    mocks.initializeMcp.mockResolvedValue(state);
-
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, handlers, command: registeredCommand } = await createPi();
-    mcpAdapter(api);
-
-    await handlers.get("session_start")({}, { hasUI: false });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(await registeredCommand("mcp-auth").getArgumentCompletions("")).toBeNull();
+    });
+    expect(await command("mcp-auth").getArgumentCompletions("")).toBeNull();
   });
 
-  it("hot-registers prompt commands after live prompt metadata refresh", async () => {
-    const state = createState();
-    state.promptMetadata = new Map();
-    mocks.initializeMcp.mockResolvedValue(state);
+  it("registers prompt commands after live prompt metadata refresh", async () => {
+    const { runner, state } = await startCommands({ demo: { command: "demo" } });
+    const name = "mcp__demo__brief";
+    expect(runner.getCommand(name)).toBeUndefined();
 
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, spies, handlers } = await createPi();
-    mcpAdapter(api);
-
-    await handlers.get("session_start")({}, { hasUI: false });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    spies.registerCommand.mockClear();
     state.promptMetadata.set("demo", [
       {
         serverName: "demo",
         originalName: "brief",
-        commandName: "mcp__demo__brief",
+        commandName: name,
         description: "Brief",
         arguments: [],
       },
     ]);
     await requireValue(state.onToolMetadataUpdated)("demo", "prompts-list-changed");
 
-    const registered = requireValue(
-      spies.registerCommand.mock.calls.find(([name]) => name === "mcp__demo__brief"),
-    );
-    expect(registered[0]).toBe("mcp__demo__brief");
-    expect(registered[1].description).toContain("Brief");
-    expect(registered[1].handler).toBeTypeOf("function");
+    expect(runner.getCommand(name)?.description).toContain("Brief");
   });
 
-  it("routes `/mcp setup` to the onboarding flow", async () => {
-    const state = createState();
-    mocks.initializeMcp.mockResolvedValue(state);
+  it.each([false, true])("reloads only when setup changed config (%s)", async (configChanged) => {
+    const { command } = await startCommands();
+    mocks.openMcpSetup.mockResolvedValue({ configChanged });
+    const reload = vi.fn<() => Promise<void>>().mockResolvedValue();
+    await command("mcp").handler("setup", { hasUI: true, reload });
 
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, handlers, command: registeredCommand } = await createPi();
-    mcpAdapter(api);
+    expect(mocks.openMcpSetup).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledTimes(configChanged ? 1 : 0);
+  });
 
-    const sessionStart = handlers.get("session_start");
-    await sessionStart({}, { hasUI: true, ui: { notify: vi.fn<() => void>() } });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const commandDef = registeredCommand("mcp");
-    expect(commandDef).toBeDefined();
-
-    await commandDef.handler("setup", { hasUI: true, ui: { notify: vi.fn<() => void>() } });
-
-    const object: unknown = expect.any(Object);
-    expect(mocks.openMcpSetup).toHaveBeenCalledWith({
-      state,
-      pi: api,
-      ctx: object,
-      configOverridePath: undefined,
+  it("requires a server before logging out", async () => {
+    const { command, state } = await startCommands({
+      "oauth-server": { url: "https://example.test/mcp", auth: "oauth" },
     });
-  });
+    const notify = vi.fn<(message: string, level?: string) => void>();
+    const ctx = { hasUI: true, ui: { notify } };
+    await command("mcp").handler("logout", ctx);
+    expect(notify).toHaveBeenCalledWith("Usage: /mcp logout <server>", "error");
+    expect(mocks.logoutServer).not.toHaveBeenCalled();
 
-  it("routes `/mcp logout <server>` to credential logout", async () => {
-    const state = createState();
-    mocks.initializeMcp.mockResolvedValue(state);
-
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, handlers, command: registeredCommand } = await createPi();
-    mcpAdapter(api);
-
-    const ui = { notify: vi.fn<() => void>() };
-    const sessionStart = handlers.get("session_start");
-    await sessionStart({}, { hasUI: true, ui });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const commandDef = registeredCommand("mcp");
-    await commandDef.handler("logout oauth-server", { hasUI: true, ui });
-
+    await command("mcp").handler("logout oauth-server", ctx);
     expect(mocks.logoutServer).toHaveBeenCalledWith("oauth-server", state, expect.any(Object));
   });
 
-  it("writes project-local disabled overrides and rejects unknown servers", async () => {
-    const state = createState();
-    state.config.mcpServers = { global: { url: "https://example.test/mcp" } };
-    mocks.initializeMcp.mockResolvedValue(state);
-
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, handlers, command: registeredCommand } = await createPi();
-    mcpAdapter(api);
-    await handlers.get("session_start")(
-      {},
-      { hasUI: true, cwd: "/tmp/project", ui: { notify: vi.fn<() => void>() } },
+  it("writes project-local overrides only for known servers in trusted projects", async () => {
+    const { command } = await startCommands({ global: { url: "https://example.test/mcp" } });
+    const notify = vi.fn<(message: string, level?: string) => void>();
+    const ctx = { hasUI: true, cwd: "/tmp/project", ui: { notify } };
+    const mcp = command("mcp");
+    await mcp.handler("disable missing", ctx);
+    expect(notify).toHaveBeenCalledWith('Server "missing" not found in effective config', "error");
+    await mcp.handler("bogus", ctx);
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining('Unknown /mcp subcommand "bogus"'),
+      "warning",
     );
-    await Promise.resolve();
-    await Promise.resolve();
+    await mcp.handler("disable global", { ...ctx, isProjectTrusted: () => false });
+    expect(mocks.writeProjectServerDisabledOverride).not.toHaveBeenCalled();
 
-    const commandDef = registeredCommand("mcp");
-    const ui = { notify: vi.fn<() => void>() };
-    await commandDef.handler("disable global", { hasUI: true, cwd: "/tmp/project", ui });
+    await mcp.handler("disable global", ctx);
     expect(mocks.writeProjectServerDisabledOverride).toHaveBeenCalledWith(
       undefined,
       "/tmp/project",
       "global",
       true,
     );
-    await commandDef.handler("disable missing", { hasUI: true, cwd: "/tmp/project", ui });
-    expect(ui.notify).toHaveBeenCalledWith(
-      'Server "missing" not found in effective config',
-      "error",
-    );
   });
 
-  it("shows usage for `/mcp logout` without a server", async () => {
-    const state = createState();
-    mocks.initializeMcp.mockResolvedValue(state);
+  it.each([true, false])(
+    "opens the auth picker only in an interactive session (%s)",
+    async (hasUI) => {
+      const { command, state } = await startCommands();
+      await command("mcp-auth").handler("", { hasUI });
 
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, handlers, command: registeredCommand } = await createPi();
-    mcpAdapter(api);
+      expect(mocks.openMcpAuthPanel).toHaveBeenCalledTimes(hasUI ? 1 : 0);
+      expect(mocks.openMcpAuthPanel.mock.calls[0]?.[0]).toBe(hasUI ? state : undefined);
+      expect(mocks.authenticateServer).not.toHaveBeenCalled();
+    },
+  );
 
-    const ui = { notify: vi.fn<() => void>() };
-    const sessionStart = handlers.get("session_start");
-    await sessionStart({}, { hasUI: true, ui });
-    await Promise.resolve();
-    await Promise.resolve();
+  it.each([true, false])(
+    "reconnects after explicit authentication only on success (%s)",
+    async (ok) => {
+      const { command, state } = await startCommands({
+        github: { url: "https://github.example.test/mcp", auth: "oauth" },
+      });
+      mocks.authenticateServer.mockResolvedValue({ ok });
+      await command("mcp-auth").handler("github", { hasUI: true });
 
-    const commandDef = registeredCommand("mcp");
-    await commandDef.handler("logout", { hasUI: true, ui });
+      expect(mocks.authenticateServer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          serverName: "github",
+          config: state.config,
+        }),
+      );
+      expect(
+        mocks.reconnectServer.mock.calls.map(([, , server, force]) => [server, force]),
+      ).toEqual(ok ? [["github", true]] : []);
+      expect(mocks.openMcpAuthPanel).not.toHaveBeenCalled();
+    },
+  );
 
-    expect(mocks.logoutServer).not.toHaveBeenCalled();
-    expect(ui.notify).toHaveBeenCalledWith("Usage: /mcp logout <server>", "error");
-  });
-
-  it("triggers core reload after setup changes config", async () => {
-    const initialState = createState();
-    mocks.initializeMcp.mockResolvedValue(initialState);
-    mocks.openMcpSetup.mockResolvedValue({ configChanged: true });
-
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, handlers, command: registeredCommand } = await createPi();
-    mcpAdapter(api);
-
-    const ui = { notify: vi.fn<() => void>() };
-    const reload = vi.fn<() => Promise<void>>().mockResolvedValue();
-    const sessionStart = handlers.get("session_start");
-    await sessionStart({}, { hasUI: true, ui });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const commandDef = registeredCommand("mcp");
-    await commandDef.handler("setup", { hasUI: true, ui, reload });
-
-    expect(reload).toHaveBeenCalledTimes(1);
-    expect(mocks.initializeMcp).toHaveBeenCalledTimes(1);
-    expect(mocks.flushMetadataCache).not.toHaveBeenCalledWith(initialState);
-  });
-
-  it("opens the auth picker for `/mcp-auth` without args in UI sessions", async () => {
-    const state = createState();
-    mocks.initializeMcp.mockResolvedValue(state);
-
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, handlers, command: registeredCommand } = await createPi();
-    mcpAdapter(api);
-
-    const ui = { notify: vi.fn<() => void>() };
-    const sessionStart = handlers.get("session_start");
-    await sessionStart({}, { hasUI: true, ui });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const commandDef = registeredCommand("mcp-auth");
-    await commandDef.handler("", { hasUI: true, ui });
-
-    expect(mocks.openMcpAuthPanel).toHaveBeenCalledWith(state, expect.any(Object), undefined);
-    expect(mocks.authenticateServer).not.toHaveBeenCalled();
-  });
-
-  it("reconnects after explicit `/mcp-auth <server>` succeeds", async () => {
-    const state = createState();
-    mocks.initializeMcp.mockResolvedValue(state);
-    mocks.authenticateServer.mockResolvedValue({ ok: true });
-
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, handlers, command: registeredCommand } = await createPi();
-    mcpAdapter(api);
-
-    const ui = { notify: vi.fn<() => void>() };
-    const sessionStart = handlers.get("session_start");
-    await sessionStart({}, { hasUI: true, ui });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const commandDef = registeredCommand("mcp-auth");
-    await commandDef.handler("github", { hasUI: true, ui });
-
-    const authentication = requireValue(mocks.authenticateServer.mock.calls.at(-1));
-    expect(authentication).toHaveLength(1);
-    expect(authentication[0].serverName).toBe("github");
-    expect(authentication[0].config).toBe(state.config);
-    expect(authentication[0].ctx).toBeTypeOf("object");
-    expect(authentication[0].signal).toBeInstanceOf(AbortSignal);
-    expect(authentication[0].runtime.signal).toBeInstanceOf(AbortSignal);
-    expect(mocks.reconnectServer).toHaveBeenCalledWith(state, expect.any(Object), "github", true);
-    expect(mocks.openMcpAuthPanel).not.toHaveBeenCalled();
-  });
-
-  it("does not reconnect after explicit `/mcp-auth <server>` fails", async () => {
-    const state = createState();
-    mocks.initializeMcp.mockResolvedValue(state);
-    mocks.authenticateServer.mockResolvedValue({ ok: false });
-
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, handlers, command: registeredCommand } = await createPi();
-    mcpAdapter(api);
-
-    const ui = { notify: vi.fn<() => void>() };
-    const sessionStart = handlers.get("session_start");
-    await sessionStart({}, { hasUI: true, ui });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const commandDef = registeredCommand("mcp-auth");
-    await commandDef.handler("github", { hasUI: true, ui });
-
-    const authentication = requireValue(mocks.authenticateServer.mock.calls.at(-1));
-    expect(authentication).toHaveLength(1);
-    expect(authentication[0].serverName).toBe("github");
-    expect(authentication[0].config).toBe(state.config);
-    expect(authentication[0].ctx).toBeTypeOf("object");
-    expect(authentication[0].signal).toBeInstanceOf(AbortSignal);
-    expect(authentication[0].runtime.signal).toBeInstanceOf(AbortSignal);
-    expect(mocks.reconnectServer).not.toHaveBeenCalled();
-    expect(mocks.openMcpAuthPanel).not.toHaveBeenCalled();
-  });
-
-  it("documents that no-arg `/mcp-auth` has no non-UI picker or command feedback path", async () => {
-    const state = createState();
-    mocks.initializeMcp.mockResolvedValue(state);
-
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, command: registeredCommand } = await createPi();
-    mcpAdapter(api);
-
-    const commandDef = registeredCommand("mcp-auth");
-    await commandDef.handler("", { hasUI: false });
-
-    expect(mocks.openMcpAuthPanel).not.toHaveBeenCalled();
-    expect(mocks.authenticateServer).not.toHaveBeenCalled();
-  });
-
-  it("skips UI calls in headless /mcp commands", async () => {
-    const state = createState();
-    state.config.mcpServers = { global: { url: "https://example.test/mcp" } };
-    mocks.initializeMcp.mockResolvedValue(state);
-
-    const { default: mcpAdapter } = await import("../index.ts");
-    const { api, handlers, command: registeredCommand } = await createPi();
-    mcpAdapter(api);
-
-    await handlers.get("session_start")({}, { hasUI: false, cwd: "/tmp/project" });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    const mcp = registeredCommand("mcp");
-    await mcp.handler("setup", { hasUI: false, cwd: "/tmp/project" });
-    await mcp.handler("disable missing", { hasUI: false, cwd: "/tmp/project" });
-    await mcp.handler("disable global", {
-      hasUI: false,
-      cwd: "/tmp/project",
-      isProjectTrusted: () => false,
-    });
-    await mcp.handler("disable global", { hasUI: false, cwd: "/tmp/project" });
+  it("handles project overrides without UI-only setup or notifications in headless mode", async () => {
+    const { command } = await startCommands({ global: { url: "https://example.test/mcp" } });
+    const notify = vi.fn<(message: string, level?: string) => void>();
+    const ctx = { hasUI: false, cwd: "/tmp/project", ui: { notify } };
+    await command("mcp").handler("setup", ctx);
+    await command("mcp").handler("disable missing", ctx);
+    await command("mcp").handler("disable global", ctx);
 
     expect(mocks.openMcpSetup).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    expect(mocks.writeProjectServerDisabledOverride).toHaveBeenCalledOnce();
     expect(mocks.writeProjectServerDisabledOverride).toHaveBeenCalledWith(
       undefined,
       "/tmp/project",

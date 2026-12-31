@@ -227,6 +227,47 @@ describe.runIf(process.platform !== "win32")("npm launch boundary", () => {
     ).resolves.toMatchObject({ binPath: local });
   });
 
+  it.each([false, true])("reads npm config and populates a cache miss: %s", async (miss) => {
+    const root = fixtureRoot();
+    const cache = join(root, "cache");
+    const install = join(cache, "_npx", "fixture");
+    const seed = miss ? join(root, "seed") : install;
+    packageEntry(seed, "1.0.0", "");
+    const shim = join(seed, "node_modules", ".bin", pkg);
+    rmSync(shim);
+    symlinkSync(`../${pkg}/cli.mjs`, shim);
+    mkdirSync(join(cache, "_npx"), { recursive: true });
+    const receipt = join(root, "npm-commands");
+    const program = join(root, "npm");
+    writeFileSync(
+      program,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(receipt)}, args[0] + '\\n');
+if (args.join(' ') === 'config get cache') {
+  console.log(${JSON.stringify(cache)});
+} else if (args[0] === 'exec' && args[args.indexOf('--package') + 1] === ${JSON.stringify(pkg)}) {
+  fs.renameSync(${JSON.stringify(seed)}, ${JSON.stringify(install)});
+} else {
+  process.exitCode = 1;
+}
+`,
+      { mode: 0o755 },
+    );
+    const result = await resolveNpxBinary(
+      program,
+      ["exec", "--package", pkg, "--", pkg],
+      undefined,
+      {
+        cwd: root,
+        env: { PATH: process.env["PATH"], HOME: root },
+      },
+    );
+    expect(result?.binPath).toBe(join(install, "node_modules", pkg, "cli.mjs"));
+    expect(readFileSync(receipt, "utf8")).toBe(miss ? "config\nexec\n" : "config\n");
+  });
+
   it.each([
     "directory",
     "non-executable",

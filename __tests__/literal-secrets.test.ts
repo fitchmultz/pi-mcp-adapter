@@ -1,72 +1,51 @@
-import { describe, expect, it } from "vitest";
-import {
-  copyLiteralSecretFields,
-  getLiteralRecordKeys,
-  getLiteralSecretFingerprint,
-  isLiteralBearerToken,
-  setLiteralSecretFields,
-} from "../literal-secrets.ts";
+import assert from "node:assert/strict";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cloneMcpConfig } from "../config.ts";
+import { copyLiteralSecretFields, setLiteralSecretFields } from "../literal-secrets.ts";
+import { interpolateEnvRecord, resolveBearerToken } from "../utils.ts";
+
+const placeholder = "${MCP_LITERAL_SECRET}";
 
 function makeEntry() {
   return {
-    bearerToken: "${TOKEN}",
-    headers: { "X-Key": "${KEY}" },
-    env: { API_KEY: "${API_KEY}" },
+    url: "https://mcp.example.test",
+    bearerToken: placeholder,
+    headers: { "X-Key": placeholder },
+    env: { API_KEY: placeholder },
   };
 }
 
-describe("literal secret provenance", () => {
-  it("removes record keys omitted from partial updates and clears", () => {
+describe("vaulted secrets remain literal", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("preserves literal bytes when a loaded server config is cloned", () => {
+    vi.stubEnv("MCP_LITERAL_SECRET", "expanded");
+    const source = setLiteralSecretFields(makeEntry(), {
+      bearerToken: true,
+      headers: ["X-Key"],
+      env: ["API_KEY"],
+    });
+    const entry = cloneMcpConfig({ mcpServers: { demo: source } }).mcpServers["demo"];
+    assert(entry);
+    expect(resolveBearerToken(entry)).toBe(placeholder);
+    expect(interpolateEnvRecord(entry.headers)).toEqual({ "X-Key": placeholder });
+    expect(interpolateEnvRecord(entry.env)).toEqual({ API_KEY: placeholder });
+  });
+
+  it.each(["replace", "copy"])("stops treating removed fields as literal after %s", (operation) => {
+    vi.stubEnv("MCP_LITERAL_SECRET", "expanded");
     const entry = makeEntry();
-    setLiteralSecretFields(entry, { headers: ["X-Key"], bearerToken: true });
-    expect(getLiteralRecordKeys(entry.headers)).toEqual(new Set(["X-Key"]));
-
-    setLiteralSecretFields(entry, { env: ["API_KEY"] });
-    expect(isLiteralBearerToken(entry)).toBe(false);
-    expect(getLiteralRecordKeys(entry.headers)).toBeUndefined();
-    expect(getLiteralRecordKeys(entry.env)).toEqual(new Set(["API_KEY"]));
-
-    setLiteralSecretFields(entry, {});
-    expect(getLiteralRecordKeys(entry.env)).toBeUndefined();
-    expect(getLiteralSecretFingerprint(entry)).toBeUndefined();
-  });
-
-  it("replaces record and entry provenance when copying from a partial or plain source", () => {
-    const target = makeEntry();
-    setLiteralSecretFields(target, { headers: ["X-Key"], env: ["API_KEY"] });
-    const partial = setLiteralSecretFields(makeEntry(), { headers: ["X-Key"], bearerToken: true });
-    copyLiteralSecretFields(target, partial);
-    expect(isLiteralBearerToken(target)).toBe(true);
-    expect(getLiteralRecordKeys(target.headers)).toEqual(new Set(["X-Key"]));
-    expect(getLiteralRecordKeys(target.env)).toBeUndefined();
-
-    copyLiteralSecretFields(target, makeEntry());
-    expect(getLiteralRecordKeys(target.headers)).toBeUndefined();
-    expect(getLiteralSecretFingerprint(target)).toBeUndefined();
-    expect(isLiteralBearerToken(partial)).toBe(true);
-    expect(getLiteralRecordKeys(partial.headers)).toEqual(new Set(["X-Key"]));
-  });
-
-  it("merges literal header and environment keys when both use one record", () => {
-    const record = { Header: "!literal", Env: "${LITERAL}" };
-    const entry = { headers: record, env: record };
-    setLiteralSecretFields(entry, { headers: ["Header"], env: ["Env"] });
-    expect(getLiteralRecordKeys(record)).toEqual(new Set(["Header", "Env"]));
-
-    setLiteralSecretFields(entry, { headers: ["Header"] });
-    expect(getLiteralRecordKeys(record)).toEqual(new Set(["Header"]));
-  });
-
-  it("does not clear provenance on shared records it never registered", () => {
-    const owner = makeEntry();
-    setLiteralSecretFields(owner, { headers: ["X-Key"], env: ["API_KEY"] });
-    const borrower = { ...owner };
-    setLiteralSecretFields(borrower, { bearerToken: true });
-    expect(getLiteralRecordKeys(owner.headers)).toEqual(new Set(["X-Key"]));
-    expect(getLiteralRecordKeys(owner.env)).toEqual(new Set(["API_KEY"]));
-
-    copyLiteralSecretFields(borrower, makeEntry());
-    expect(getLiteralRecordKeys(owner.headers)).toEqual(new Set(["X-Key"]));
-    expect(getLiteralRecordKeys(owner.env)).toEqual(new Set(["API_KEY"]));
+    setLiteralSecretFields(entry, { bearerToken: true, headers: ["X-Key"], env: ["API_KEY"] });
+    const replacement = { env: ["API_KEY"] };
+    if (operation === "replace") {
+      setLiteralSecretFields(entry, replacement);
+    } else {
+      copyLiteralSecretFields(entry, setLiteralSecretFields(makeEntry(), replacement));
+    }
+    expect(resolveBearerToken(entry)).toBe("expanded");
+    expect(interpolateEnvRecord(entry.headers)).toEqual({ "X-Key": "expanded" });
+    expect(interpolateEnvRecord(entry.env)).toEqual({ API_KEY: placeholder });
   });
 });

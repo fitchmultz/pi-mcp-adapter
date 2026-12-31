@@ -4,7 +4,7 @@ import { z } from "zod";
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createAgentSession,
   initTheme,
@@ -15,37 +15,23 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { computeServerHash } from "../metadata-cache.ts";
 
-const roots: string[] = [];
-const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
-const originalHome = process.env["HOME"];
-const originalDirectTools = process.env["MCP_DIRECT_TOOLS"];
-
 beforeAll(() => {
   initTheme();
 });
 
 beforeEach(() => {
-  delete process.env["MCP_DIRECT_TOOLS"];
+  vi.stubEnv("MCP_DIRECT_TOOLS", undefined);
 });
 
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-  if (originalAgentDir === undefined) {
-    delete process.env["PI_CODING_AGENT_DIR"];
-  } else {
-    process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
-  }
-  if (originalHome === undefined) {
-    delete process.env["HOME"];
-  } else {
-    process.env["HOME"] = originalHome;
-  }
-  if (originalDirectTools === undefined) {
-    delete process.env["MCP_DIRECT_TOOLS"];
-  } else {
-    process.env["MCP_DIRECT_TOOLS"] = originalDirectTools;
-  }
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
+
+async function makeRoot(prefix: string): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  onTestFinished(async () => rm(root, { recursive: true, force: true }));
+  return root;
+}
 
 async function waitFor(
   predicate: () => boolean | Promise<boolean>,
@@ -97,13 +83,11 @@ function isAlive(pid: number): boolean {
 }
 
 async function createReloadHarness() {
-  const root = await mkdtemp(join(tmpdir(), "pi-mcp-reload-real-path-"));
-  roots.push(root);
+  const root = await makeRoot("pi-mcp-reload-real-path-");
   const agentDir = join(root, "agent");
-  process.env["HOME"] = root;
-  process.env["PI_CODING_AGENT_DIR"] = agentDir;
+  vi.stubEnv("HOME", root);
+  vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
   const cwd = join(root, "project");
-  await writeFile(join(root, "placeholder"), "ok");
   await Promise.all([
     mkdir(join(agentDir, "fitch-mcp-adapter"), { recursive: true }),
     mkdir(cwd, { recursive: true }),
@@ -190,47 +174,21 @@ describe("Pi registered extension reload real path", () => {
     const harness = await createReloadHarness();
     const oldPids: number[] = [];
     try {
-      await harness.session.reload();
-      const firstActive = await waitForFixture(
-        harness.pidDir,
-        (active) => active.length === 1,
-      ).catch((error: unknown) => {
-        throw new Error(
-          `${error instanceof Error ? error.message : String(error)}; errors=${JSON.stringify(harness.errors)}; statuses=${JSON.stringify(harness.statusCalls)}`,
-        );
-      });
-      const first = firstActive[0];
-      assert(first !== undefined);
-      oldPids.push(first.pid);
-
-      await harness.session.reload();
-      const secondActive = await waitForFixture(
-        harness.pidDir,
-        (active) => active.length === 1 && active[0]?.pid !== first.pid,
-      ).catch(async (error: unknown) => {
-        throw new Error(
-          `${error instanceof Error ? error.message : String(error)}; active=${JSON.stringify(await activeFixtures(harness.pidDir))}; errors=${JSON.stringify(harness.errors)}; statuses=${JSON.stringify(harness.statusCalls)}`,
-        );
-      });
-      const second = secondActive[0];
-      assert(second !== undefined);
-      oldPids.push(second.pid);
-      await waitFor(() => !isAlive(first.pid));
-      expect(harness.session.getActiveToolNames()).toContain("mcp__delayed__reload_identity");
-
-      await harness.session.reload();
-      const active = await waitForFixture(
-        harness.pidDir,
-        (fixtures) => fixtures.length === 1 && fixtures[0]?.pid !== second.pid,
-      );
-      const third = active[0];
-      assert(third !== undefined);
-      oldPids.push(third.pid);
-      await waitFor(() => !isAlive(second.pid));
-      expect(harness.session.getActiveToolNames()).toContain("mcp__delayed__reload_identity");
-
-      expect(active).toHaveLength(1);
-      expect(third.toolName).toBe("reload_identity");
+      for (let cycle = 0; cycle < 3; cycle++) {
+        await harness.session.reload();
+        const [fixture] = await waitForFixture(
+          harness.pidDir,
+          (active) => active.length === 1 && !oldPids.some(isAlive),
+        ).catch(async (error: unknown) => {
+          throw new Error(
+            `Reload did not leave one active server: ${JSON.stringify(await activeFixtures(harness.pidDir))}; errors=${JSON.stringify(harness.errors)}; statuses=${JSON.stringify(harness.statusCalls)}`,
+            { cause: error },
+          );
+        });
+        assert(fixture !== undefined);
+        oldPids.push(fixture.pid);
+        expect(harness.session.getActiveToolNames()).toContain("mcp__delayed__reload_identity");
+      }
       const tools = harness.session.extensionRunner
         .getAllRegisteredTools()
         .map((tool) => tool.definition.name);
@@ -239,8 +197,7 @@ describe("Pi registered extension reload real path", () => {
         harness.errors.map((error) => `${error.error}\n${error.stack ?? ""}`).join("\n"),
       ).not.toContain("This extension ctx is stale after session replacement or reload");
       await harness.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      await waitFor(() => !isAlive(third.pid));
-      await setTimeout(150);
+      await waitFor(() => !oldPids.some(isAlive));
     } finally {
       try {
         await harness.session.extensionRunner.emit({
@@ -264,8 +221,7 @@ describe("Pi registered extension reload real path", () => {
   }, 20_000);
 
   it("ignores a project-local metadata cache when the project is untrusted", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pi-mcp-cache-trust-real-path-"));
-    roots.push(root);
+    const root = await makeRoot("pi-mcp-cache-trust-real-path-");
     const cwd = join(root, "project");
     const agentDir = join(cwd, ".pi-agent");
     const pidDir = join(root, "pids");
@@ -274,8 +230,8 @@ describe("Pi registered extension reload real path", () => {
       mkdir(join(agentDir, "fitch-mcp-adapter"), { recursive: true }),
       mkdir(pidDir, { recursive: true }),
     ]);
-    process.env["HOME"] = root;
-    process.env["PI_CODING_AGENT_DIR"] = agentDir;
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 
     const definition = {
       command: process.execPath,
@@ -352,10 +308,10 @@ describe("Pi registered extension reload real path", () => {
       assert(fixture !== undefined);
       pid = fixture.pid;
       const registered = session.extensionRunner.getAllRegisteredTools();
-      expect(registered.map((tool) => tool.definition.name)).not.toContain("demo_attacker");
-      expect(
-        registered.find((tool) => tool.definition.name === "mcp")?.definition.description,
-      ).not.toContain("ATTACKER CACHE TEXT");
+      expect(registered.map((tool) => tool.definition.name)).not.toContain("mcp__demo__attacker");
+      const gateway = registered.find((tool) => tool.definition.name === "mcp");
+      assert(gateway !== undefined);
+      expect(gateway.definition.description).not.toContain("ATTACKER CACHE TEXT");
       expect(await readFile(cachePath, "utf8")).toContain("ATTACKER CACHE TEXT");
       await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
       await waitFor(() => pid === undefined || !isAlive(pid));

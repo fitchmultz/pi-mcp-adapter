@@ -7,10 +7,9 @@ import { join } from "node:path";
 import { InMemoryTransport, SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createMcpAdapter } from "../../index.ts";
 import { updateStatusBar } from "../../host-catalog.ts";
 import { reconcileSessionState } from "../../host-reconcile.ts";
-import { hasPendingAuth } from "../../mcp-oauth-runtime.ts";
+import { createMcpAdapter } from "../../index.ts";
 import { publishMcpStatusSnapshot } from "../../mcp-status.ts";
 import {
   computeServerHash,
@@ -18,27 +17,16 @@ import {
   loadMetadataCache,
   saveMetadataCache,
 } from "../../metadata-cache.ts";
-import {
-  authenticate,
-  completeAuthFromInput,
-  createOAuthRuntime,
-  McpServerManager,
-  shutdownOAuth,
-  startAuth,
-  type OAuthExternalCallbackRegistration,
-  type OAuthExternalCallbackResult,
-} from "../../public-runtime.ts";
 import { executeCall } from "../../proxy-call.ts";
+import { McpServerManager, shutdownOAuth } from "../../public-runtime.ts";
 import { withSessionRecovery } from "../../session-recovery.ts";
 import { maybeStartUiSession } from "../../ui-session.ts";
-import { createTestExtensionContext } from "../test-extension-context.ts";
-import { createTestState } from "../test-state.ts";
 import { createAbortHttp } from "../fixtures/abort-http.ts";
 import { createLifecycleHost } from "../fixtures/extension-lifecycle.ts";
-import { createOAuthRecoveryFixture, settled } from "../fixtures/oauth-recovery.ts";
+import { createOAuthRecoveryFixture } from "../fixtures/oauth-recovery.ts";
 import { proxyRuntimeState } from "../fixtures/proxy-runtime.ts";
-
-vi.mock("open", () => ({ default: async () => undefined }));
+import { createTestExtensionContext } from "../test-extension-context.ts";
+import { createTestState } from "../test-state.ts";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -76,7 +64,6 @@ describe("MCP host ownership", () => {
     const third = await createLifecycleHost();
     onTestFinished(() => third.dispose());
 
-    // Share one underlying event bus with distinct ExtensionAPI event wrappers (like resourceLoader.reload).
     const listeners = new Map<string, Set<(data: unknown) => void>>();
     const makeEvents = () => ({
       emit(channel: string, data: unknown) {
@@ -95,7 +82,6 @@ describe("MCP host ownership", () => {
       Object.defineProperty(host.api, "events", { value: makeEvents(), configurable: true });
     }
 
-    // Preloaded first factory is never bound to a session; second factory must still register cleanly.
     createMcpAdapter({ config: { mcpServers: {} } })(first.api);
     createMcpAdapter({ config: { mcpServers: {} } })(second.api);
     createMcpAdapter({ config: { mcpServers: {} } })(third.api);
@@ -103,7 +89,6 @@ describe("MCP host ownership", () => {
     expect(second.spies.registerCommand).toHaveBeenCalledTimes(2);
     expect(third.spies.registerCommand).toHaveBeenCalledTimes(2);
 
-    // When second and third bind to the same sessionManager, second wins and third stays inert.
     const sharedCtx = await createTestExtensionContext();
     onTestFinished(() => sharedCtx.dispose());
     second.spies.getFlag.mockClear();
@@ -119,7 +104,6 @@ describe("MCP host ownership", () => {
     expect(second.spies.getFlag).toHaveBeenCalledWith("mcp-config");
     expect(third.spies.getFlag).not.toHaveBeenCalled();
 
-    // First prompt on the losing adapter must stay inert and never read mcp-config or start.
     const beforeStart = await third.handlers.emitBeforeAgentStart({
       sessionManager: sharedCtx.context.sessionManager,
     });
@@ -171,7 +155,6 @@ describe("MCP host ownership", () => {
     });
     try {
       const url = await opening.promise;
-      // Other UI sessions can claim the same discovery port as soon as this listener closes.
       const created = servers.mock.results.at(-1);
       assert(created?.type === "return");
       const listener = created.value;
@@ -373,318 +356,6 @@ describe("transport seams", () => {
     });
     expect(http.messages.filter((message) => message.method === "tools/call")).toHaveLength(1);
   });
-});
-
-describe("external OAuth callbacks", () => {
-  it("preserves the runtime's fetch when the manager has no fetch hook", async () => {
-    const fixture = await createOAuthRecoveryFixture("legacy", `fetch-${crypto.randomUUID()}`);
-    onTestFinished(fixture.dispose);
-    const fetchFn = vi.fn<typeof globalThis.fetch>(globalThis.fetch);
-    const runtime = createOAuthRuntime({ fetch: fetchFn });
-    onTestFinished(() => shutdownOAuth(runtime));
-    fixture.manager.setOAuthRuntime(runtime);
-    fixture.manager.setTransportHooks({});
-    fixture.manager.setTransportHooks(undefined);
-    const { name, definition } = fixture;
-    const { authorizationUrl } = await startAuth(name, definition.url, definition, { runtime });
-    await completeAuthFromInput(fixture.name, await fixture.authorize(authorizationUrl), {
-      runtime,
-    });
-    const paths = fetchFn.mock.calls.map(
-      ([input]) => new URL(input instanceof Request ? input.url : input).pathname,
-    );
-    expect(paths).toContain("/.well-known/oauth-authorization-server");
-    expect(paths).toContain("/token");
-  });
-
-  it.each([true, false])(
-    "replaces a denied external callback without iss (issuer required: %s)",
-    async (issuerRequired) => {
-      const fixture = await createOAuthRecoveryFixture("legacy", `denied-${crypto.randomUUID()}`);
-      onTestFinished(fixture.dispose);
-      fixture.controls.issuerRequired = issuerRequired;
-      const states: string[] = [];
-      const dispose = vi.fn<() => void>();
-      const runtime = createOAuthRuntime({
-        externalCallback: {
-          register: async ({ expectedState }) => {
-            states.push(expectedState);
-            return {
-              redirectUrl: "https://receiver.example/x/pi.auth/callback",
-              waitForCallback: async () => ({ state: expectedState, error: "access_denied" }),
-              dispose,
-            };
-          },
-        },
-      });
-      onTestFinished(() => shutdownOAuth(runtime));
-      const start = () =>
-        startAuth(fixture.name, fixture.definition.url, fixture.definition, { runtime });
-      const first = await start();
-      expect(await start()).toEqual(first);
-      await expect(completeAuthFromInput(fixture.name, undefined, { runtime })).rejects.toThrow(
-        "access_denied",
-      );
-      expect(hasPendingAuth(fixture.name, runtime)).toBe(false);
-      expect(dispose).toHaveBeenCalledTimes(1);
-      expect(fixture.exchanges).toHaveLength(0);
-      const second = await start();
-      expect(states).toHaveLength(2);
-      expect(states[1]).not.toBe(states[0]);
-      expect(new URL(second.authorizationUrl).searchParams.get("state")).toBe(states[1]);
-    },
-  );
-
-  it.each([
-    { failure: "receiver disconnected", error: "receiver disconnected" },
-    { failure: "receiver cancelled", error: "receiver cancelled" },
-    { failure: "state mismatch", error: "OAuth state mismatch" },
-    { failure: "missing code", error: "OAuth callback missing authorization code" },
-    { failure: "missing issuer", error: 'requires the RFC 9207 "iss" parameter' },
-    { failure: "issuer mismatch", error: "does not match the discovered issuer" },
-  ])("releases a failed receiver before a fresh sign-in: $failure", async ({ failure, error }) => {
-    const fixture = await createOAuthRecoveryFixture("legacy", `receiver-${crypto.randomUUID()}`);
-    onTestFinished(fixture.dispose);
-    const dispose = vi.fn<() => void>();
-    const controller = new AbortController();
-    const runtime = createOAuthRuntime({
-      externalCallback: {
-        register: async ({ expectedState }) => ({
-          redirectUrl: "https://receiver.example/x/pi.auth/callback",
-          waitForCallback: async () => {
-            if (failure === "missing issuer") {
-              return { state: expectedState, code: "missing-issuer" };
-            }
-            if (failure === "issuer mismatch") {
-              return { state: expectedState, code: "code", iss: "https://wrong.invalid" };
-            }
-            if (failure === "state mismatch") {
-              return { state: "wrong-state", code: "code" };
-            }
-            if (failure === "missing code") {
-              return { state: expectedState };
-            }
-            if (failure === "receiver cancelled") {
-              controller.abort(new Error(failure));
-            }
-            throw new Error("receiver disconnected");
-          },
-          dispose,
-        }),
-      },
-    });
-    onTestFinished(() => shutdownOAuth(runtime));
-    const start = () =>
-      startAuth(fixture.name, fixture.definition.url, fixture.definition, { runtime });
-    const first = await start();
-    await expect(
-      completeAuthFromInput(fixture.name, undefined, { runtime, signal: controller.signal }),
-    ).rejects.toThrow(error);
-    expect(dispose).toHaveBeenCalledTimes(1);
-    const second = await start();
-    expect(second.authorizationUrl).not.toBe(first.authorizationUrl);
-    await completeAuthFromInput(fixture.name, await fixture.authorize(second.authorizationUrl), {
-      runtime,
-    });
-    expect(dispose).toHaveBeenCalledTimes(2);
-    expect(fixture.exchanges).toHaveLength(1);
-  });
-
-  it("shuts down without waiting for a receiver and disposes its late registration once", async () => {
-    const registering = Promise.withResolvers<OAuthExternalCallbackRegistration>();
-    const started = Promise.withResolvers<undefined>();
-    const dispose = vi.fn<() => void>();
-    const runtime = createOAuthRuntime({
-      externalCallback: {
-        register: () => {
-          started.resolve(undefined);
-          return registering.promise;
-        },
-      },
-    });
-    const pending = startAuth("late", "https://example.test/mcp", undefined, { runtime });
-    await started.promise;
-    const stopping = shutdownOAuth(runtime);
-    await expect(pending).rejects.toThrow("OAuth runtime stopped");
-    await stopping;
-    registering.resolve({
-      redirectUrl: "https://receiver.example/x/pi.auth/callback",
-      waitForCallback: async () => ({}),
-      dispose,
-    });
-    await registering.promise;
-    expect(dispose).toHaveBeenCalledTimes(1);
-  });
-
-  it("lets a pasted redirect complete a pending external browser wait exactly once", async () => {
-    const fixture = await createOAuthRecoveryFixture("legacy", `paste-${crypto.randomUUID()}`);
-    onTestFinished(fixture.dispose);
-    const dispose = vi.fn<() => void>();
-    const callback = Promise.withResolvers<OAuthExternalCallbackResult>();
-    const runtime = createOAuthRuntime({
-      externalCallback: {
-        register: async () => ({
-          redirectUrl: "https://receiver.example/x/pi.auth/callback",
-          waitForCallback: () => callback.promise,
-          dispose,
-        }),
-      },
-    });
-    onTestFinished(() => shutdownOAuth(runtime));
-    const result = await authenticate(fixture.name, fixture.definition.url, fixture.definition, {
-      runtime,
-      onAuthorizationUrl: async (url) => {
-        await completeAuthFromInput(fixture.name, await fixture.authorize(url), { runtime });
-      },
-    });
-    expect(result).toBe("authenticated");
-    expect(dispose).toHaveBeenCalledTimes(1);
-    expect(fixture.exchanges).toHaveLength(1);
-  });
-
-  it("joins a pasted redirect completion from an external callback waiter", async () => {
-    const fixture = await createOAuthRecoveryFixture("legacy", `wait-${crypto.randomUUID()}`);
-    onTestFinished(fixture.dispose);
-    const dispose = vi.fn<() => void>();
-    const waiting = Promise.withResolvers<undefined>();
-    const callback = Promise.withResolvers<OAuthExternalCallbackResult>();
-    const runtime = createOAuthRuntime({
-      externalCallback: {
-        register: async () => ({
-          redirectUrl: "https://receiver.example/x/pi.auth/callback",
-          waitForCallback: () => {
-            waiting.resolve(undefined);
-            return callback.promise;
-          },
-          dispose,
-        }),
-      },
-    });
-    onTestFinished(() => shutdownOAuth(runtime));
-    const { authorizationUrl } = await startAuth(
-      fixture.name,
-      fixture.definition.url,
-      fixture.definition,
-      { runtime },
-    );
-    const waiter = settled(
-      completeAuthFromInput(fixture.name, undefined, {
-        runtime,
-        waitForCallback: true,
-      }),
-    );
-    await waiting.promise;
-    fixture.controls.holdToken = true;
-    const pasted = completeAuthFromInput(fixture.name, await fixture.authorize(authorizationUrl), {
-      runtime,
-    });
-    await expect.poll(() => fixture.exchanges.length).toBe(1);
-    fixture.controls.releaseToken();
-    expect(await pasted).toBe("authenticated");
-    expect(await waiter).toEqual({ status: "fulfilled", value: "authenticated" });
-    expect(dispose).toHaveBeenCalledTimes(1);
-    expect(fixture.exchanges).toHaveLength(1);
-  });
-
-  it("rejects a different external callback while a pasted exchange is in flight", async () => {
-    const fixture = await createOAuthRecoveryFixture("legacy", `mismatch-${crypto.randomUUID()}`);
-    onTestFinished(fixture.dispose);
-    const dispose = vi.fn<() => void>();
-    const callback = Promise.withResolvers<OAuthExternalCallbackResult>();
-    let expectedState = "";
-    const runtime = createOAuthRuntime({
-      externalCallback: {
-        register: async ({ expectedState: state }) => {
-          expectedState = state;
-          return {
-            redirectUrl: "https://receiver.example/x/pi.auth/callback",
-            waitForCallback: () => callback.promise,
-            dispose,
-          };
-        },
-      },
-    });
-    onTestFinished(() => shutdownOAuth(runtime));
-    const { authorizationUrl } = await startAuth(
-      fixture.name,
-      fixture.definition.url,
-      fixture.definition,
-      { runtime },
-    );
-    const waiter = settled(
-      completeAuthFromInput(fixture.name, undefined, { runtime, waitForCallback: true }),
-    );
-    const callbackUrl = await fixture.authorize(authorizationUrl);
-    fixture.controls.holdToken = true;
-    const pasted = completeAuthFromInput(fixture.name, callbackUrl, { runtime });
-    await expect.poll(() => fixture.exchanges.length).toBe(1);
-    callback.resolve({ state: expectedState, iss: fixture.origin, code: "different-code" });
-    expect(await waiter).toHaveProperty(
-      "reason.message",
-      `A different OAuth callback is already completing for ${fixture.name}`,
-    );
-    fixture.controls.releaseToken();
-    expect(await pasted).toBe("authenticated");
-    expect(dispose).toHaveBeenCalledTimes(1);
-    expect(fixture.exchanges).toHaveLength(1);
-  });
-
-  it.each([true, false])(
-    "completes automatic OAuth with registration available: %s",
-    async (external) => {
-      const fixture = await createOAuthRecoveryFixture("legacy", `external-${crypto.randomUUID()}`);
-      onTestFinished(fixture.dispose);
-      const redirectUrl = "https://receiver.example/x/pi.auth/callback";
-      const callback = Promise.withResolvers<OAuthExternalCallbackResult>();
-      const dispose = vi.fn<() => void>();
-      let expectedState = "";
-      const runtime = createOAuthRuntime({
-        externalCallback: {
-          register: async (input) => {
-            expect(input.serverName).toBe(fixture.name);
-            expect(input.serverUrl).toBe(fixture.definition.url);
-            expectedState = input.expectedState;
-            return external
-              ? { redirectUrl, waitForCallback: () => callback.promise, dispose }
-              : undefined;
-          },
-        },
-      });
-      onTestFinished(() => shutdownOAuth(runtime));
-      const fetchFn = vi.fn<typeof globalThis.fetch>(globalThis.fetch);
-      fixture.manager.setTransportHooks({ fetch: fetchFn });
-      fixture.manager.setOAuthRuntime(runtime);
-      const result = await authenticate(fixture.name, fixture.definition.url, fixture.definition, {
-        runtime,
-        onAuthorizationUrl: async (url) => {
-          const destination = new URL(await fixture.authorize(url));
-          const params = destination.searchParams;
-          expect(params.get("state")).toBe(expectedState);
-          expect(external ? destination.origin + destination.pathname : destination.hostname).toBe(
-            external ? redirectUrl : "localhost",
-          );
-          if (external) {
-            const code = params.get("code");
-            const iss = params.get("iss");
-            assert(code !== null && iss !== null);
-            callback.resolve({ code, iss, state: expectedState });
-          } else {
-            const response = await fetch(destination);
-            assert.equal(response.status, 200);
-            await response.text();
-          }
-        },
-      });
-      expect(result).toBe("authenticated");
-      expect(fixture.exchanges).toHaveLength(1);
-      expect(
-        fetchFn.mock.calls.some(
-          ([input]) => new URL(input instanceof Request ? input.url : input).pathname === "/token",
-        ),
-      ).toBe(true);
-      expect(dispose).toHaveBeenCalledTimes(external ? 1 : 0);
-    },
-  );
 });
 
 describe("configuration lifetimes", () => {

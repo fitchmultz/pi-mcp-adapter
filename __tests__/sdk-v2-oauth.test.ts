@@ -8,7 +8,7 @@ import {
 } from "./fixtures/oauth-machine-wire.ts";
 import { createTestState } from "./test-state.ts";
 import { requireValue } from "./fixtures/extension-lifecycle.ts";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { IssuerMismatchError } from "@modelcontextprotocol/client";
 import {
   createOAuthRuntime,
@@ -21,14 +21,6 @@ import { clearAllCredentials, getAuthForUrl } from "../mcp-auth.ts";
 import { McpServerManager } from "../server-manager.ts";
 import { executeCall } from "../proxy-modes.ts";
 import type { OAuthConfig, ServerEntry } from "../types.ts";
-
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.reverse()) {
-    await cleanup();
-  }
-  cleanups.length = 0;
-});
 
 async function oauthFixture() {
   let origin = "";
@@ -121,12 +113,6 @@ async function oauthFixture() {
   const runtime = createOAuthRuntime();
   const manager = new McpServerManager();
   manager.setOAuthRuntime(runtime);
-  cleanups.push(async () => {
-    await manager.closeAll();
-    await shutdownOAuth(runtime);
-    await clearAllCredentials({ serverName: name, serverUrl: definition.url });
-    await server.close();
-  });
   const oauth = {
     clientId: "fixture-client",
     clientSecret: "fixture-secret",
@@ -138,6 +124,12 @@ async function oauthFixture() {
     retryOnTransportFailure: true,
     oauth,
   } satisfies ServerEntry;
+  onTestFinished(async () => {
+    await manager.closeAll();
+    await shutdownOAuth(runtime);
+    await clearAllCredentials({ serverName: name, serverUrl: definition.url });
+    await server.close();
+  });
   const start = (skip?: boolean, signal?: AbortSignal) =>
     startAuth(
       name,

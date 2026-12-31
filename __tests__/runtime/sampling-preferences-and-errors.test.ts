@@ -1,151 +1,138 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Api, Model } from "@earendil-works/pi-ai";
-import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { describe, expect, it } from "vitest";
 import { Client, InMemoryTransport, ProtocolErrorCode } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type {
-  handleSamplingRequest as HandleSamplingRequest,
-  SamplingHandlerOptions,
-} from "../../sampling-handler.ts";
-import { createTestExtensionContext } from "../test-extension-context.ts";
+import { handleSamplingRequest, registerSamplingHandler } from "../../sampling-handler.ts";
 import { requireValue } from "../fixtures/extension-lifecycle.ts";
+import { createSamplingRuntime, samplingRequest, sonnet } from "./fixtures/sampling-runtime.ts";
 
-type SamplingRequest = Parameters<typeof HandleSamplingRequest>[1];
-type SamplingPreferences = NonNullable<SamplingRequest["params"]["modelPreferences"]>;
-
-const mocks = {
-  complete: vi.fn<ModelRegistry["complete"]>(),
-};
-let native: Awaited<ReturnType<typeof createTestExtensionContext>>;
-
-const baseCost = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 };
-const cheapFastModel = {
-  provider: "anthropic",
+const haiku = {
+  ...sonnet,
   id: "claude-haiku-fast",
-  api: "anthropic-messages",
   name: "Claude Haiku Fast",
-  baseUrl: "https://api.anthropic.com",
-  input: ["text"],
-  reasoning: false,
-  cost: { input: 0.1, output: 0.2, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 64000,
-  maxTokens: 4096,
-} satisfies Model<"anthropic-messages">;
-
-const smartReasoningModel = {
-  ...cheapFastModel,
+  cost: { input: 0.1, output: 0.2 },
+  contextWindow: 64_000,
+};
+const opus = {
+  ...sonnet,
   id: "claude-opus-smart",
   name: "Claude Opus Smart",
   reasoning: true,
-  cost: { input: 15, output: 75, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 1000000,
-  maxTokens: 16384,
-} satisfies Model<"anthropic-messages">;
+  cost: { input: 15, output: 75 },
+  contextWindow: 1_000_000,
+};
+const gemini = {
+  ...sonnet,
+  provider: "google",
+  id: "gemini-2.5-flash",
+  api: "google-generative-ai",
+  name: "Gemini 2.5 Flash",
+};
 
-const midModel = {
-  ...cheapFastModel,
-  id: "claude-sonnet-mid",
-  name: "Claude Sonnet Mid",
-  reasoning: false,
-  cost: baseCost,
-  contextWindow: 200000,
-  maxTokens: 8192,
-} satisfies Model<"anthropic-messages">;
-
-function makeOptions(
-  available: Model<Api>[],
-  current?: Model<Api>,
-): SamplingHandlerOptions<Model<Api>> {
-  const modelRegistry = native.context.modelRegistry;
-  vi.spyOn(modelRegistry, "getAvailable").mockReturnValue(available);
-  vi.spyOn(modelRegistry, "getApiKeyAndHeaders").mockResolvedValue({
-    ok: true,
-    apiKey: "test-key",
-  });
-  return {
-    serverName: "prefs-test",
-    autoApprove: true,
-    modelRegistry,
-    getCurrentModel: () => current,
-    getSignal: () => native.context.signal,
-  };
-}
-
-function samplingRequest(overrides: Partial<SamplingRequest["params"]> = {}): SamplingRequest {
-  return {
-    method: "sampling/createMessage",
-    params: {
-      messages: [{ role: "user", content: { type: "text", text: "Hello" } }],
-      maxTokens: 32,
-      ...overrides,
+describe("MCP sampling model preferences", () => {
+  it.each([
+    { label: "cost", modelPreferences: { costPriority: 1 }, current: opus, selected: haiku },
+    { label: "speed", modelPreferences: { speedPriority: 1 }, current: opus, selected: haiku },
+    {
+      label: "intelligence",
+      modelPreferences: { intelligencePriority: 1 },
+      current: haiku,
+      selected: opus,
     },
-  };
-}
+    {
+      label: "intelligence among hinted models",
+      modelPreferences: { hints: [{ name: "claude" }], intelligencePriority: 1 },
+      current: haiku,
+      selected: opus,
+    },
+  ])(
+    "prioritizes $label when choosing a model",
+    async ({ modelPreferences, current, selected }) => {
+      const { options, complete } = createSamplingRuntime({
+        models: [sonnet, haiku, opus],
+        getCurrentModel: () => current,
+      });
 
-async function expectModelForPreferences(
-  models: Model<Api>[],
-  modelPreferences: SamplingPreferences,
-  current?: Model<Api>,
-) {
-  const { handleSamplingRequest } = await import("../../sampling-handler.ts");
-  await handleSamplingRequest(makeOptions(models, current), samplingRequest({ modelPreferences }));
-  return requireValue(mocks.complete.mock.calls.at(-1))[0];
-}
+      await handleSamplingRequest(options, samplingRequest({ modelPreferences }));
 
-describe("MCP sampling preferences and ProtocolError boundaries", () => {
-  beforeEach(async () => {
-    native = await createTestExtensionContext();
-    vi.spyOn(native.context.modelRegistry, "complete").mockImplementation(mocks.complete);
-    mocks.complete.mockReset().mockResolvedValue({
-      role: "assistant",
-      content: [{ type: "text", text: "ok" }],
-      api: "anthropic-messages",
-      provider: "anthropic",
-      model: "claude-sonnet-mid",
-      usage: {
-        input: 1,
-        output: 1,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 2,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-      stopReason: "stop",
-      timestamp: Date.now(),
+      expect(requireValue(complete.mock.calls[0])[0].id).toBe(selected.id);
+    },
+  );
+
+  it.each([
+    {
+      label: "trimmed case-insensitive model ID",
+      names: [" HAIKU "],
+      current: opus,
+      selected: haiku,
+    },
+    { label: "display name", names: ["2.5 Flash"], current: opus, selected: gemini },
+    { label: "provider and model ID", names: ["google/gemini"], current: opus, selected: gemini },
+    {
+      label: "first of several matching hints",
+      names: ["gemini", "haiku"],
+      current: opus,
+      selected: gemini,
+    },
+    {
+      label: "a hinted current model absent from the registry",
+      names: ["opus"],
+      current: opus,
+      selected: opus,
+    },
+    { label: "the current model without hints", names: [], current: opus, selected: opus },
+  ])("uses $label for sampling", async ({ names, current, selected }) => {
+    const { options, complete } = createSamplingRuntime({
+      models: [haiku, gemini],
+      getCurrentModel: () => current,
     });
+
+    await handleSamplingRequest(
+      options,
+      samplingRequest(
+        names.length > 0 ? { modelPreferences: { hints: names.map((name) => ({ name })) } } : {},
+      ),
+    );
+
+    expect(requireValue(complete.mock.calls[0])[0].id).toBe(selected.id);
   });
 
-  afterEach(async () => {
-    vi.restoreAllMocks();
-    await native.dispose();
-  });
-
-  it("scores candidate models by costPriority, speedPriority, and intelligencePriority", async () => {
-    const pool = [midModel, smartReasoningModel, cheapFastModel];
-
-    expect(await expectModelForPreferences(pool, { costPriority: 1 }, smartReasoningModel)).toBe(
-      cheapFastModel,
-    );
-    expect(await expectModelForPreferences(pool, { speedPriority: 1 }, smartReasoningModel)).toBe(
-      cheapFastModel,
-    );
-    expect(await expectModelForPreferences(pool, { intelligencePriority: 1 }, cheapFastModel)).toBe(
-      smartReasoningModel,
-    );
-  });
-
-  it("orders hinted matches using modelPreferences priorities before unhinted models", async () => {
-    const pool = [smartReasoningModel, cheapFastModel, midModel];
-    const selected = await expectModelForPreferences(pool, {
-      hints: [{ name: "claude" }],
-      intelligencePriority: 1,
+  it("falls back to an authenticated model when the preferred one has no credentials", async () => {
+    const { options, complete, getApiKeyAndHeaders } = createSamplingRuntime({
+      models: [haiku, opus],
+      getCurrentModel: () => opus,
     });
-    expect(selected).toBe(smartReasoningModel);
+    getApiKeyAndHeaders.mockImplementation(async (candidate) =>
+      candidate.id === haiku.id ? { ok: false, error: "missing key" } : { ok: true },
+    );
+
+    await handleSamplingRequest(
+      options,
+      samplingRequest({ modelPreferences: { hints: [{ name: "haiku" }] } }),
+    );
+
+    expect(getApiKeyAndHeaders.mock.calls.map(([model]) => model.id)).toEqual([haiku.id, opus.id]);
+    expect(requireValue(complete.mock.calls[0])[0].id).toBe(opus.id);
+  });
+
+  it("reports a protocol error without retrying identical unauthenticated models", async () => {
+    const { options, complete, getApiKeyAndHeaders } = createSamplingRuntime({
+      getCurrentModel: () => sonnet,
+    });
+    getApiKeyAndHeaders.mockResolvedValue({ ok: false, error: "no key" });
+
+    await expect(
+      handleSamplingRequest(
+        options,
+        samplingRequest({ modelPreferences: { hints: [{ name: "sonnet" }] } }),
+      ),
+    ).rejects.toMatchObject({ code: ProtocolErrorCode.InternalError });
+    expect(getApiKeyAndHeaders).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
   });
 
   it("throws ProtocolError with standard JSON-RPC codes over a real MCP server wire", async () => {
-    const { handleSamplingRequest } = await import("../../sampling-handler.ts");
+    const { options, complete } = createSamplingRuntime();
     const server = new McpServer(
       { name: "sampling-wire", version: "1.0.0" },
       { capabilities: { tools: {} } },
@@ -173,9 +160,7 @@ describe("MCP sampling preferences and ProtocolError boundaries", () => {
       { name: "sampling-client", version: "1.0.0" },
       { capabilities: { sampling: {} } },
     );
-    client.setRequestHandler("sampling/createMessage", (req) =>
-      handleSamplingRequest(makeOptions([midModel], midModel), req),
-    );
+    registerSamplingHandler(client, options);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     try {
@@ -187,9 +172,7 @@ describe("MCP sampling preferences and ProtocolError boundaries", () => {
       expect(parsed.code).toBe(ProtocolErrorCode.InvalidParams);
       expect(parsed.message).toContain("MCP sampling tool use is not supported");
 
-      await expect(handleSamplingRequest(makeOptions([]), samplingRequest())).rejects.toMatchObject(
-        { code: ProtocolErrorCode.InternalError },
-      );
+      expect(complete).not.toHaveBeenCalled();
     } finally {
       await Promise.all([client.close(), server.close()]);
     }

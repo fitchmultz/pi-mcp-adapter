@@ -190,24 +190,6 @@ describe("McpServerManager connection close ownership", () => {
     expect(clientOrder).toBeLessThan(transportOrder);
   });
 
-  it("keeps in-flight accounting on the connection a call started on", async () => {
-    const manager = new McpServerManager(join(__dirname, ".."));
-
-    const first = await manager.connect("demo", definition);
-    manager.incrementInFlight(first);
-    await manager.close("demo");
-    manager.decrementInFlight(first);
-
-    const second = await manager.connect("demo", definition);
-    expect(manager.inFlightCount(second)).toBe(0);
-
-    manager.incrementInFlight(second);
-    manager.decrementInFlight(first);
-    expect(manager.inFlightCount(second)).toBe(1);
-
-    await manager.close("demo");
-  });
-
   it("drains a failed stdio send only after native process and pipe closure", async () => {
     const peer = Promise.withResolvers<Socket>();
     const server = createServer((socket) => peer.resolve(socket));

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import type * as Native from "@modelcontextprotocol/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { abortable } from "../abort.ts";
 import { createDirectToolExecutor } from "../direct-tools.ts";
 import { executeCall, executeConnect } from "../proxy-modes.ts";
@@ -11,7 +11,7 @@ import { createTestState } from "./test-state.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import { createAbortHttp } from "./fixtures/abort-http.ts";
 
-const caches = vi.hoisted(() => new Map<Native.Client, Native.ResponseCacheStore>());
+const caches = vi.hoisted(() => new WeakMap<Native.Client, Native.ResponseCacheStore>());
 vi.mock("@modelcontextprotocol/client", async (importOriginal) => {
   const sdk = await importOriginal<typeof Native>();
   class ObservedClient extends sdk.Client {
@@ -24,7 +24,12 @@ vi.mock("@modelcontextprotocol/client", async (importOriginal) => {
   return { ...sdk, Client: ObservedClient };
 });
 
-const cleanups: Array<() => Promise<void>> = [];
+beforeEach(() => {
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+});
+
 function holdCacheRead(client: Native.Client) {
   const store = caches.get(client);
   assert(store !== undefined);
@@ -35,24 +40,17 @@ function holdCacheRead(client: Native.Client) {
     await released.promise;
     return store.get(key);
   });
-  cleanups.push(async () => {
+  onTestFinished(() => {
     released.resolve(null);
   });
   return { entered: entered.promise, release: () => released.resolve(null) };
 }
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) {
-    await cleanup();
-  }
-  vi.restoreAllMocks();
-  caches.clear();
-});
 
 async function createState(hold?: string, connected = true) {
   const http = await createAbortHttp(hold);
-  cleanups.push(() => http.close());
+  onTestFinished(() => http.close());
   const manager = new McpServerManager();
-  cleanups.push(async () => {
+  onTestFinished(async () => {
     http.release();
     await manager.closeAll();
   });
@@ -112,7 +110,7 @@ describe("AbortSignal propagation", () => {
     const decrement = vi.spyOn(manager, "decrementInFlight");
     const cache = holdCacheRead(connection.client);
     const host = await createTestExtensionContext();
-    cleanups.push(host.dispose);
+    onTestFinished(host.dispose);
     const execute = createDirectToolExecutor(
       () => state,
       () => null,

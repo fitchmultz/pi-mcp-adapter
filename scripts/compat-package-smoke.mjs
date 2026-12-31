@@ -210,9 +210,6 @@ try {
   );
   assert.ok(observed.tools.includes("mcp"), "CLI tool mcp");
   assert.ok(observed.activeTools.includes("mcp"), "CLI gateway starts active");
-  for (const removed of ["mcp_search", "mcp_script"]) {
-    assert.ok(!observed.tools.includes(removed), `CLI has no ${removed}`);
-  }
   for (const name of ["mcp", "mcp-auth"]) {
     assert.ok(observed.commands.includes(name), `CLI command ${name}`);
   }

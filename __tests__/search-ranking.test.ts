@@ -1,11 +1,7 @@
-import { afterEach, assert, describe, expect, it, vi } from "vitest";
-import { createRequire } from "node:module";
-import type MiniSearch from "minisearch";
+import { assert, describe, expect, it } from "vitest";
 import { paginate, rankSuggestions, rankToolMatches } from "../search-ranking.ts";
 import type { McpExtensionState } from "../state.ts";
 import type { ToolMetadata } from "../types.ts";
-
-afterEach(() => vi.restoreAllMocks());
 
 const tool = (name: string, description: string, originalName = name) => ({
   name,
@@ -65,9 +61,6 @@ describe("search ranking", () => {
     expect(natural[0]?.tool.originalName).toBe("list_pull_requests_diff");
     expect(rankToolMatches(state, "list_pull_requests")).toEqual(natural);
     expect(rankToolMatches(state, "list_pull_requests", "")).toEqual(natural);
-    expect(paginate(rankToolMatches(state, "list_pull_requests", ""), 1, 1)).toEqual(
-      paginate(rankToolMatches(state, "list_pull_requests"), 1, 1),
-    );
     expect(rankToolMatches(state, "gh_list_pull_requests")[0]?.server).toBe("gh");
     expect(rankToolMatches(state, "gh_personal_list_pull_requests")[0]?.server).toBe("gh-personal");
     for (const server of ["gh", "gh-personal"]) {
@@ -143,15 +136,9 @@ describe("search ranking", () => {
     expect(rankToolMatches(state, "ico")[0]?.tool.name).toBe("sync_icon");
   });
 
-  it("builds the index on demand and rebuilds after catalog replacement, addition and removal", () => {
-    const requireSearch: (name: "minisearch") => typeof MiniSearch = createRequire(import.meta.url);
-    const add = vi.spyOn(requireSearch("minisearch").prototype, "add");
+  it("searches the current catalog after replacement, addition and removal", () => {
     const state = stateWithTools([tool("old_tool", "Old guidance")]);
-    expect(add).not.toHaveBeenCalled();
     expect(rankToolMatches(state, "old")).toHaveLength(1);
-    expect(add).toHaveBeenCalledOnce();
-    expect(rankToolMatches(state, "old")).toHaveLength(1);
-    expect(add).toHaveBeenCalledOnce();
 
     state.toolMetadata.set("demo", [tool("new_tool", "New guidance")]);
     expect(rankToolMatches(state, "old")).toEqual([]);

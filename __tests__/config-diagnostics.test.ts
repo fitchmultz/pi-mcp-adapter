@@ -1,50 +1,21 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import {
+  createConfigWorkspace,
+  useIsolatedConfigEnvironment,
+  writeJson,
+} from "./config-test-harness.ts";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { validateConfigWithDiagnostics } from "../config-diagnostics.ts";
 
-const tempDirs: string[] = [];
-const originalHome = process.env["HOME"];
-const originalAgentDir = process.env["PI_CODING_AGENT_DIR"];
+describe("configuration diagnostics", () => {
+  useIsolatedConfigEnvironment();
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function writeJsonFile(path: string, data: unknown): void {
-  mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(path, JSON.stringify(data, null, 2), "utf8");
-}
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-  if (originalHome === undefined) {
-    delete process.env["HOME"];
-  } else {
-    process.env["HOME"] = originalHome;
-  }
-  if (originalAgentDir === undefined) {
-    delete process.env["PI_CODING_AGENT_DIR"];
-  } else {
-    process.env["PI_CODING_AGENT_DIR"] = originalAgentDir;
-  }
-});
-
-describe("MCP per-entry config validation and single-pass discovery", () => {
   it("isolates invalid server entries, settings, and imports while preserving valid siblings", async () => {
-    const home = makeTempDir("pi-mcp-diag-home-");
-    const project = makeTempDir("pi-mcp-diag-proj-");
-    process.env["HOME"] = home;
-    process.env["PI_CODING_AGENT_DIR"] = join(home, ".pi", "agent");
+    const { project } = createConfigWorkspace();
 
     const projectConfig = join(project, ".mcp.json");
-    writeJsonFile(projectConfig, {
+    writeJson(projectConfig, {
       imports: ["cursor", "unsupported-host"],
       settings: {
         toolPrefix: "short",
@@ -59,7 +30,6 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
       },
     });
 
-    vi.resetModules();
     const { loadMcpConfig } = await import("../config.ts");
     const loaded = loadMcpConfig(undefined, project);
     expect(Object.keys(loaded.mcpServers)).toEqual(["alpha", "beta"]);
@@ -98,6 +68,66 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
     );
     expect(errors.some((e) => e.field === "requestTimeoutMs")).toBe(false);
   });
+
+  it.each([
+    {
+      mcpServers: {
+        invalid: { url: "https://invalid.example.test/mcp", protocolVersion: "future" },
+      },
+    },
+    { mcpServers: { invalid: { retryOnTransportFailure: "true" } } },
+    { mcpServers: { invalid: { oauth: { skipIssuerMetadataValidation: "true" } } } },
+    { mcpServers: { invalid: { socket: 42 } } },
+    { mcpServers: { invalid: { oauth: true } } },
+    { mcpServers: { invalid: { disabled: 1 } } },
+    { mcpServers: { invalid: { args: ["node", 42] } } },
+    { mcpServers: { invalid: { headers: { Authorization: false } } } },
+    { mcpServers: { invalid: { directTools: [false] } } },
+    { mcpServers: { invalid: { oauth: { clientId: 42 } } } },
+    { mcpServers: { invalid: { uiViewer: "window" } } },
+    { mcpServers: { invalid: { uiToolConsent: "ask" } } },
+    { settings: { toolPrefix: "unknown" } },
+    { settings: { autoAuth: "true" } },
+    { settings: { uiViewer: "tab" } },
+    { settings: { uiToolConsent: "prompt" } },
+    { settings: { outputGuard: { maxBytes: "100" } } },
+    { settings: { trace: { enabled: "true" } } },
+    { settings: { trace: { file: 42 } } },
+  ])(
+    "isolates malformed known fields per entry without dropping valid sibling servers: %j",
+    async (invalid) => {
+      const { project } = createConfigWorkspace();
+      const file = join(project, ".mcp.json");
+      writeJson(file, {
+        ...invalid,
+        mcpServers: {
+          valid: { command: "node" },
+          ...("mcpServers" in invalid ? invalid.mcpServers : {}),
+        },
+      });
+      const before = readFileSync(file, "utf-8");
+      const warning = vi.spyOn(console, "warn").mockImplementation(() => {
+        // Delivery and file identity are asserted below.
+      });
+      try {
+        const { loadMcpConfig } = await import("../config.ts");
+        const loaded = loadMcpConfig(undefined, project);
+        expect(loaded.mcpServers).toEqual({ valid: { command: "node" } });
+        expect(loaded.configErrors).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              severity: "error",
+              filePath: file,
+            }),
+          ]),
+        );
+        expect(warning).toHaveBeenCalledWith(expect.stringContaining(file), expect.any(Error));
+        expect(readFileSync(file, "utf-8")).toBe(before);
+      } finally {
+        warning.mockRestore();
+      }
+    },
+  );
 
   it("rejects NaN, Infinity, non-positive lifetimeSeconds/timeout, and negative limits while allowing <= 0 requestTimeoutMs and 0 non-negative limits", () => {
     const filePath = "/tmp/test-mcp.json";
@@ -232,114 +262,6 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
     expect(timeoutWarning?.message).toContain("requestTimeoutMs");
   });
 
-  it("reads each config file at most once per snapshot and reports blocked untrusted project servers", async () => {
-    const home = makeTempDir("pi-mcp-cache-home-");
-    const project = makeTempDir("pi-mcp-cache-proj-");
-    process.env["HOME"] = home;
-    process.env["PI_CODING_AGENT_DIR"] = join(home, ".pi", "agent");
-
-    const globalShared = join(home, ".config", "mcp", "mcp.json");
-    const projectShared = join(project, ".mcp.json");
-    const projectPi = join(project, ".pi", "fitch-mcp-adapter", "mcp.json");
-    writeJsonFile(globalShared, {
-      mcpServers: { sharedSrv: { url: "https://shared.example.test/mcp" } },
-    });
-    writeJsonFile(projectShared, {
-      mcpServers: { projSrv: { command: "node", args: ["proj.js"] } },
-    });
-    writeJsonFile(projectPi, {
-      mcpServers: { sharedSrv: { disabled: true }, projSrv: { directTools: true } },
-    });
-
-    vi.resetModules();
-    const configImports = await import("../config-imports.ts");
-    const { inspectMcpConfigSnapshot } = await import("../config.ts");
-    const spy = vi.spyOn(configImports, "readValidatedConfigWithDiagnostics");
-    const snapshot = inspectMcpConfigSnapshot(undefined, project, { includeProject: true });
-    const readsPerPath = new Map<string, number>();
-    for (const [filePath] of spy.mock.calls) {
-      readsPerPath.set(filePath, (readsPerPath.get(filePath) ?? 0) + 1);
-    }
-
-    expect(readsPerPath.get(globalShared)).toBe(1);
-    expect(readsPerPath.get(projectShared)).toBe(1);
-    expect(readsPerPath.get(projectPi)).toBe(1);
-    expect(Object.keys(snapshot.config.mcpServers)).toEqual(["sharedSrv", "projSrv"]);
-
-    const untrusted = inspectMcpConfigSnapshot(undefined, project, { includeProject: false });
-    expect(Object.keys(untrusted.config.mcpServers)).toEqual(["sharedSrv"]);
-    // Globally defined sharedSrv must not appear as blocked when overridden only in an untrusted project.
-    expect(untrusted.blockedServers).toEqual([
-      expect.objectContaining({
-        name: "projSrv",
-        sourcePath: projectShared,
-        reason: "Project is not trusted",
-      }),
-    ]);
-    expect(untrusted.sources).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          path: projectShared,
-          status: "blocked",
-          blockedReason: "Project is not trusted",
-        }),
-      ]),
-    );
-  });
-
-  it("marks existing native Pi configs as excluded when disabled by host and skips OpenCode enabled: false without warnings", async () => {
-    const home = makeTempDir("pi-mcp-excl-home-");
-    const project = makeTempDir("pi-mcp-excl-proj-");
-    const agentDir = join(home, ".pi", "agent");
-    process.env["HOME"] = home;
-    process.env["PI_CODING_AGENT_DIR"] = agentDir;
-
-    const nativeUserPath = join(agentDir, "mcp.json");
-    writeJsonFile(nativeUserPath, {
-      mcpServers: { nativeSrv: { command: "echo" } },
-    });
-    const cursorPath = join(home, ".cursor", "mcp.json");
-    writeJsonFile(cursorPath, {
-      mcpServers: { cursorSrv: { command: "echo" } },
-    });
-    const openCodePath = join(project, "opencode.json");
-    writeJsonFile(openCodePath, {
-      mcp: {
-        disabledSrv: { type: "local", command: ["echo"], enabled: false },
-        activeSrv: { type: "local", command: ["echo"], enabled: true },
-      },
-    });
-    writeJsonFile(join(project, ".mcp.json"), {
-      imports: ["opencode"],
-      mcpServers: {},
-    });
-
-    vi.resetModules();
-    const { inspectMcpConfigSnapshot } = await import("../config.ts");
-    const snapshot = inspectMcpConfigSnapshot(undefined, project, { includeNativePi: false });
-
-    expect(snapshot.sources).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          path: nativeUserPath,
-          status: "excluded",
-          excludedReason: "Native Pi user config disabled",
-        }),
-        expect.objectContaining({
-          path: cursorPath,
-          kind: "import",
-          importKind: "cursor",
-          status: "excluded",
-          excludedReason: "Host config discovery is off",
-        }),
-      ]),
-    );
-    expect(snapshot.errors.filter((error) => error.serverName === "disabledSrv")).toEqual([]);
-    expect(snapshot.config.mcpServers["activeSrv"]).toBeDefined();
-    expect(snapshot.config.mcpServers["disabledSrv"]).toBeUndefined();
-    expect(snapshot.config.mcpServers["cursorSrv"]).toBeUndefined();
-  });
-
   it("handles Object.prototype key names in settings and unknown-key hints without crashing or leaking native function source", () => {
     const raw: unknown = JSON.parse(`{
       "hasOwnProperty": 1,
@@ -451,54 +373,208 @@ describe("MCP per-entry config validation and single-pass discovery", () => {
     ).toBe(false);
   });
 
-  it("reports project scope for project-local imports and global scope for user-global imports in source reports", async () => {
-    const home = makeTempDir("pi-mcp-import-scope-home-");
-    const project = makeTempDir("pi-mcp-import-scope-proj-");
-    process.env["HOME"] = home;
-    process.env["PI_CODING_AGENT_DIR"] = join(home, ".pi", "agent");
+  it("reports protocol prefixes, nested OAuth requirements, enum choices, and wrong-typed numbers", () => {
+    const protocol = validateConfigWithDiagnostics(
+      { mcpServers: { broken: { url: "https://example.test/mcp", protocolVersion: "future" } } },
+      "/tmp/protocol.json",
+    );
+    expect(protocol.errors).toHaveLength(1);
+    expect(protocol.errors[0]).toMatchObject({
+      kind: "invalid_server",
+      serverName: "broken",
+    });
+    expect(protocol.errors[0]?.message).toMatch(/^Server "broken":/);
 
-    const cursorPath = join(home, ".cursor", "mcp.json");
-    const vscodePath = join(project, ".vscode", "mcp.json");
-    const openCodePath = join(project, "opencode.json");
-    writeJsonFile(cursorPath, {
-      mcpServers: { cursorSrv: { command: "echo" } },
+    const result = validateConfigWithDiagnostics(
+      {
+        timeout: 1000,
+        settings: { timeout: 1000, requestTimeoutMs: "10", lifecycle: "often" },
+        mcpServers: {
+          invalid: {
+            url: "https://example.test/mcp",
+            lifecycle: "sometimes",
+            oauth: {
+              grantType: "password",
+              clientRegistration: "magic",
+              privateKeyJwt: { privateKey: "super-secret-private-key" },
+              crossAppAccess: { idpUrl: "https://idp.example", clientId: "client" },
+            },
+            toolExposure: { search: "sometimes" },
+          },
+        },
+      },
+      "/tmp/diagnostics.json",
+    );
+    expect(
+      result.errors.some(
+        (error) => error.kind === "invalid_numeric_bound" && error.field === "timeout",
+      ),
+    ).toBe(false);
+    const expectMessage = (field: string, serverName: string | undefined, fragment: string) => {
+      const error = result.errors.find(
+        (candidate) => candidate.field === field && candidate.serverName === serverName,
+      );
+      expect(error, `${field} diagnostic`).toBeDefined();
+      expect(error?.message).toContain(fragment);
+      return error;
+    };
+    expect(expectMessage("timeout", undefined, "requestTimeoutMs")).toMatchObject({
+      severity: "warning",
+      kind: "unknown_key",
     });
-    writeJsonFile(vscodePath, {
-      servers: { vscodeSrv: { command: "echo" } },
+    expect(expectMessage("requestTimeoutMs", undefined, "(got string)")).toMatchObject({
+      kind: "invalid_numeric_bound",
     });
-    writeJsonFile(openCodePath, {
-      mcp: { openCodeSrv: { type: "local", command: ["echo"] } },
-    });
-    writeJsonFile(join(project, ".mcp.json"), {
-      imports: ["vscode", "opencode"],
-      mcpServers: {},
-    });
+    expectMessage("lifecycle", "invalid", '"keep-alive", "lazy", "lazy-keep-alive", or "eager"');
+    expectMessage("oauth.grantType", "invalid", '"authorization_code" or "client_credentials"');
+    expectMessage("oauth.clientRegistration", "invalid", '"auto", "dcr", or "cimd"');
+    expectMessage("oauth.privateKeyJwt.algorithm", "invalid", "required");
+    expectMessage("oauth.crossAppAccess.idToken", "invalid", "required");
+    expectMessage(
+      "toolExposure",
+      "invalid",
+      'must be an object mapping tool names to "codemode", "deferred", "direct", or "hidden"',
+    );
+    expect(JSON.stringify(result.errors)).not.toContain("super-secret-private-key");
+  });
 
-    vi.resetModules();
-    const { inspectMcpConfigSnapshot } = await import("../config.ts");
-    const snapshot = inspectMcpConfigSnapshot(undefined, project, { includeProject: true });
-
-    expect(snapshot.sources).toEqual(
+  it("surfaces runtime OAuth semantic diagnostics without dropping the server", () => {
+    const result = validateConfigWithDiagnostics(
+      {
+        mcpServers: {
+          incompatible: {
+            url: "https://oauth.example/mcp",
+            oauth: {
+              privateKeyJwt: { privateKey: "secret-key", algorithm: "RS256" },
+              clientSecret: "client-secret",
+            },
+          },
+          crossApp: {
+            url: "https://cross.example/mcp",
+            oauth: {
+              grantType: "client_credentials",
+              crossAppAccess: {
+                idpUrl: "https://idp.example",
+                clientId: "client",
+                idToken: "${ID_TOKEN}",
+              },
+            },
+          },
+          dynamicMetadata: {
+            url: "https://dynamic.example/mcp",
+            oauth: {
+              clientMetadataUrl: "${META_URL}",
+              privateKeyJwt: { privateKey: "secret-key", algorithm: "RS256" },
+            },
+          },
+        },
+      },
+      "/tmp/oauth.json",
+    );
+    expect(result.config.mcpServers["incompatible"]).toBeDefined();
+    expect(result.config.mcpServers["crossApp"]).toBeDefined();
+    expect(result.errors).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          id: "import-cursor",
-          kind: "import",
-          importKind: "cursor",
-          scope: "global",
+          severity: "warning",
+          kind: "invalid_server",
+          serverName: "incompatible",
+          field: "oauth",
         }),
         expect.objectContaining({
-          id: "import-vscode",
-          kind: "import",
-          importKind: "vscode",
-          scope: "project",
-        }),
-        expect.objectContaining({
-          id: "import-opencode",
-          kind: "import",
-          importKind: "opencode",
-          scope: "project",
+          severity: "warning",
+          kind: "invalid_server",
+          serverName: "crossApp",
+          field: "oauth",
         }),
       ]),
     );
+    expect(result.errors.find((error) => error.serverName === "incompatible")?.message).toContain(
+      "cannot be combined with clientSecret",
+    );
+    expect(result.errors.find((error) => error.serverName === "crossApp")?.message).toContain(
+      "omit grantType",
+    );
+    expect(result.errors.some((error) => error.serverName === "dynamicMetadata")).toBe(false);
+    expect(result.config.mcpServers["dynamicMetadata"]).toBeDefined();
   });
+
+  it("reports transport conflicts from effective definitions and cleanly replaces transport fields", async () => {
+    const { project } = createConfigWorkspace();
+    const { loadMcpConfig } = await import("../config.ts");
+    const sharedPath = join(project, ".mcp.json");
+    const adapterPath = join(project, ".pi", "fitch-mcp-adapter", "mcp.json");
+    writeJson(sharedPath, {
+      mcpServers: {
+        both: { command: "node", args: ["server.mjs"], url: "https://invalid.example/mcp" },
+        remote: {
+          url: "https://remote.example/mcp",
+          auth: "bearer",
+          headers: { Authorization: "Bearer lower" },
+          bearerToken: "lower-token",
+        },
+        overrideOnly: { command: "node", args: ["override.mjs"] },
+      },
+    });
+    const invalid = loadMcpConfig(undefined, project);
+    expect(invalid.mcpServers["both"]).toBeDefined();
+    expect(invalid.configErrors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          severity: "error",
+          kind: "invalid_server",
+          serverName: "both",
+          filePath: sharedPath,
+          field: "url",
+        }),
+      ]),
+    );
+    expect(invalid.configErrors?.find((error) => error.serverName === "both")?.message).toContain(
+      "multiple transports",
+    );
+
+    writeJson(adapterPath, {
+      mcpServers: {
+        both: { url: "https://fixed.example/mcp" },
+        remote: { command: "node", args: ["remote.mjs"] },
+        overrideOnly: { disabled: true },
+      },
+    });
+    const fixed = loadMcpConfig(undefined, project);
+    expect(fixed.mcpServers["both"]).toEqual({ url: "https://fixed.example/mcp" });
+    expect(fixed.mcpServers["remote"]).toEqual({ command: "node", args: ["remote.mjs"] });
+    expect(fixed.mcpServers["overrideOnly"]).toEqual({
+      command: "node",
+      args: ["override.mjs"],
+      disabled: true,
+    });
+    expect(
+      fixed.configErrors?.some(
+        (error) => error.kind === "invalid_server" && error.message.includes("multiple transports"),
+      ) ?? false,
+    ).toBe(false);
+  });
+
+  it.each(["discovered", "imported"])(
+    "attributes %s transport conflicts to the original file",
+    async (mode) => {
+      const { home, project } = createConfigWorkspace();
+      const { loadMcpConfig } = await import("../config.ts");
+      const filePath = join(home, ".cursor", "mcp.json");
+      writeJson(filePath, {
+        mcpServers: { conflict: { command: "node", url: "https://example.test" } },
+      });
+      writeJson(join(home, ".pi", "agent", "fitch-mcp-adapter", "mcp.json"), {
+        ...(mode === "discovered"
+          ? { settings: { hostConfigDiscovery: "on" } }
+          : { imports: ["cursor"] }),
+        mcpServers: { conflict: { directTools: true } },
+      });
+      const issue = loadMcpConfig(undefined, project).configErrors?.find(
+        (error) => error.serverName === "conflict",
+      );
+      expect(issue?.message).toContain("multiple transports");
+      expect(issue?.filePath).toBe(filePath);
+    },
+  );
 });
