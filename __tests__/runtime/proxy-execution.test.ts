@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { createDirectToolExecutor } from "../../direct-tools.ts";
 import {
   DEFAULT_MCP_DETAILS_MAX_BYTES,
@@ -19,16 +19,10 @@ import { proxyRuntimeState } from "../fixtures/proxy-runtime.ts";
 import { createTestExtensionContext } from "../test-extension-context.ts";
 import { createTestState } from "../test-state.ts";
 
-async function tempDir(prefix: string): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  return directory;
-}
-
 async function echoRuntime(
   initialResult: CallToolResult = { content: [{ type: "text", text: "ok" }] },
 ) {
-  const directory = await tempDir("mcp-proxy-exec-");
+  const directory = await makeTempDir("mcp-proxy-exec-");
   const runtime = await proxyRuntimeState({
     name: "echo",
     description: "Echo",
@@ -289,7 +283,7 @@ describe("MCP proxy and direct call execution", () => {
     const image = { type: "image" as const, data: "abc", mimeType: "image/png" };
     expect((await guardMcpOutput([image])).content).toEqual([image]);
 
-    const outputDirectory = await tempDir("resource-summary-");
+    const outputDirectory = await makeTempDir("resource-summary-");
     const longValue = "x".repeat(DEFAULT_MCP_DETAILS_MAX_BYTES);
     const retained = await retainMcpResult(
       {

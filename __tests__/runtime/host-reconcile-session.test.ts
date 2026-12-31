@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { setGlobalServerDefinition } from "../../config-server-scope.ts";
 import { restoreCachedMetadata, verifiedCatalogCache } from "../../host-catalog.ts";
 import { applyLiveServerDisabledToggle } from "../../host-live-toggle.ts";
@@ -36,12 +36,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
-
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 function createStubUiHandle(serverName: string, close: (reason?: string) => void): UiServerHandle {
   return {

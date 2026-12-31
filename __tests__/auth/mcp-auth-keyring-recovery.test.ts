@@ -1,12 +1,4 @@
-import {
-  copyFileSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -16,6 +8,7 @@ import {
   inspectAuthForUrl,
   saveAuthEntry,
 } from "../../mcp-auth.ts";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 
 const identity = { serverName: "recovered", serverUrl: "https://example.com/mcp" };
 const entry = { tokens: { accessToken: "x".repeat(5000) } };
@@ -25,9 +18,8 @@ if [ "$1" != "session" ] || [ "$2" != "-" ]; then exit 64; fi
 shift 2
 `;
 
-function recoveryFixture() {
-  const directory = mkdtempSync(join(tmpdir(), "pi-mcp-keyring-recovery-"));
-  onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+async function recoveryFixture() {
+  const directory = await makeTempDir("pi-mcp-keyring-recovery-");
   const keyctl = join(directory, "keyctl");
   const helper = join(directory, "helper.cjs");
   const store = join(directory, "store.json");
@@ -54,7 +46,7 @@ describe.skipIf(process.platform === "win32")("Linux session keyring recovery", 
   afterEach(() => vi.unstubAllEnvs());
 
   it("round-trips and removes large credentials through the recovery subprocess", async () => {
-    const { readStore } = recoveryFixture();
+    const { readStore } = await recoveryFixture();
     await saveAuthEntry(identity, entry);
     expect(await getAuthForUrl(identity)).toEqual({ ...entry, serverUrl: identity.serverUrl });
     await clearAllCredentials(identity);
@@ -63,7 +55,7 @@ describe.skipIf(process.platform === "win32")("Linux session keyring recovery", 
   });
 
   it("reports missing stored chunks as unavailable instead of signed out", async () => {
-    const { store, readStore } = recoveryFixture();
+    const { store, readStore } = await recoveryFixture();
     await saveAuthEntry(identity, entry);
     const records = readStore();
     const chunk = z
@@ -79,7 +71,7 @@ describe.skipIf(process.platform === "win32")("Linux session keyring recovery", 
   });
 
   it("lets the event loop run while waiting for keyctl", async () => {
-    const { directory, keyctl } = recoveryFixture();
+    const { directory, keyctl } = await recoveryFixture();
     const marker = join(directory, "event-loop-ticked");
     vi.stubEnv("PI_MCP_TEST_RECOVERY_TICK", marker);
     writeFileSync(
@@ -99,7 +91,7 @@ exit 77
   });
 
   it("does not run keyctl for generic secure-store failures", async () => {
-    const { keyctl, store } = recoveryFixture();
+    const { keyctl, store } = await recoveryFixture();
     vi.stubEnv("PI_MCP_ADAPTER_TEST_AUTH_STORE", "unavailable");
     writeFileSync(
       keyctl,

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   allow,
@@ -43,6 +42,7 @@ import {
   ThingHarnessParts,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { afterAll, expect } from "vitest";
+import { tempDir } from "../fixtures/temp-dir.ts";
 import type {
   DurableContext,
   DurableExtension,
@@ -60,11 +60,9 @@ import { StatusWorker } from "../../roam/status-worker.ts";
 type FacetHost = Parameters<Parameters<typeof defineFacet>[0]>[0];
 
 export async function createRoamCoreTempRoot(): Promise<string> {
-  const tempRoot = await mkdtemp(join(tmpdir(), "roam-core-"));
-  afterAll(async () => {
-    await rm(tempRoot, { recursive: true, force: true });
-  });
-  return tempRoot;
+  const root = await tempDir("roam-core-");
+  afterAll(() => root.remove());
+  return root.path;
 }
 
 export const activeOwnership: Ownership = {

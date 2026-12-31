@@ -5,8 +5,8 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import assert from "node:assert";
 import { validateAuthorizationResponseIssuer } from "@modelcontextprotocol/client";
-import { createServer } from "node:http";
-import { createConnection } from "node:net";
+import { once } from "node:events";
+import { createConnection, createServer, type Server } from "node:net";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -19,20 +19,17 @@ import {
 } from "../../mcp-callback-server.ts";
 import { getOAuthCallbackPath, getOAuthCallbackPort } from "../../mcp-oauth-provider.ts";
 
-async function getFreePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve, reject) => {
-    probe.once("error", reject);
-    probe.listen(0, "localhost", resolve);
-  });
-  const address = probe.address();
-  await new Promise<void>((resolve) => {
-    probe.close(() => resolve());
-  });
-  if (address === null || typeof address === "string") {
-    throw new Error("Failed to reserve a free test port");
-  }
+async function listenOnLocalhost(server: Server): Promise<number> {
+  server.listen(0, "localhost");
+  await once(server, "listening");
+  const address = server.address();
+  assert(address !== null && typeof address !== "string");
   return address.port;
+}
+
+async function getFreePort(): Promise<number> {
+  await using probe = createServer();
+  return await listenOnLocalhost(probe);
 }
 
 describe("mcp-callback-server", () => {
@@ -75,18 +72,9 @@ describe("mcp-callback-server", () => {
     });
 
     it("should release reserved callback state when strict binding fails", async () => {
-      const port = await getFreePort();
-      const blocker = createServer((_req, res) => {
-        res.writeHead(200);
-        res.end("blocked");
-      });
-
-      await new Promise<void>((resolve, reject) => {
-        blocker.once("error", reject);
-        blocker.listen(port, "localhost", resolve);
-      });
-
-      try {
+      {
+        await using blocker = createServer();
+        const port = await listenOnLocalhost(blocker);
         await assert.rejects(
           async () =>
             await ensureCallbackServer({
@@ -97,10 +85,6 @@ describe("mcp-callback-server", () => {
             }),
           /already in use/,
         );
-      } finally {
-        await new Promise<void>((resolve) => {
-          blocker.close(() => resolve());
-        });
       }
 
       await ensureCallbackServer({ callbackPath: "/after-failure" });
@@ -134,63 +118,33 @@ describe("mcp-callback-server", () => {
     });
 
     it("should reject an occupied explicit strict port", async () => {
-      const port = await getFreePort();
-      const blocker = createServer((_req, res) => {
-        res.writeHead(200);
-        res.end("blocked");
-      });
-
-      await new Promise<void>((resolve, reject) => {
-        blocker.once("error", reject);
-        blocker.listen(port, "localhost", resolve);
-      });
-
-      try {
-        await assert.rejects(
-          async () => await ensureCallbackServer({ strictPort: true, port }),
-          /already in use/,
-        );
-      } finally {
-        await new Promise<void>((resolve) => {
-          blocker.close(() => resolve());
-        });
-      }
+      await using blocker = createServer();
+      const port = await listenOnLocalhost(blocker);
+      await assert.rejects(
+        async () => await ensureCallbackServer({ strictPort: true, port }),
+        /already in use/,
+      );
     });
 
     it("should use an OS-assigned port when the requested non-strict port is occupied", async () => {
-      const requestedPort = await getFreePort();
-      const blocker = createServer((_req, res) => {
-        res.writeHead(200);
-        res.end("blocked");
-      });
+      await using blocker = createServer();
+      const requestedPort = await listenOnLocalhost(blocker);
+      await ensureCallbackServer({ port: requestedPort });
+      const callbackPort = getOAuthCallbackPort();
+      assert.notStrictEqual(callbackPort, requestedPort);
 
-      await new Promise<void>((resolve, reject) => {
-        blocker.once("error", reject);
-        blocker.listen(requestedPort, "localhost", resolve);
-      });
+      const state = "occupied-port-state";
+      const callbackPromise = waitForCallback(state);
+      const response = await fetch(
+        `http://localhost:${callbackPort}/callback?code=ok&state=${state}`,
+      );
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual((await callbackPromise).code, "ok");
 
-      try {
-        await ensureCallbackServer({ port: requestedPort });
-        const callbackPort = getOAuthCallbackPort();
-        assert.notStrictEqual(callbackPort, requestedPort);
-
-        const state = "occupied-port-state";
-        const callbackPromise = waitForCallback(state);
-        const response = await fetch(
-          `http://localhost:${callbackPort}/callback?code=ok&state=${state}`,
-        );
-        assert.strictEqual(response.status, 200);
-        assert.strictEqual((await callbackPromise).code, "ok");
-
-        await assert.rejects(
-          async () => await ensureCallbackServer({ strictPort: true, port: requestedPort }),
-          /already in use/,
-        );
-      } finally {
-        await new Promise<void>((resolve) => {
-          blocker.close(() => resolve());
-        });
-      }
+      await assert.rejects(
+        async () => await ensureCallbackServer({ strictPort: true, port: requestedPort }),
+        /already in use/,
+      );
     });
 
     it("should rebind across loopback hosts on the same strict port after prior callbacks complete", async () => {

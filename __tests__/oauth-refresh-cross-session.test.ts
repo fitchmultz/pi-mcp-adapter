@@ -7,6 +7,7 @@ import { createOAuthRuntime, getOAuthRequest } from "../mcp-oauth-runtime.ts";
 import { prepareMcpConnection } from "../proxy-connection.ts";
 import { withSessionRecovery } from "../session-recovery.ts";
 import { StorageLockBusyError, withAsyncStorageLock, withStorageLock } from "../storage-lock.ts";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 import { createTestState } from "./test-state.ts";
 import {
   cacheWorkerResultSchema,
@@ -32,7 +33,7 @@ describe("OAuth cross-process refresh locking and cross-session recovery", () =>
         tokenDelayMs: 150,
         tokenExpiresInSeconds: 30,
       });
-      const { home, env } = harness.createFakeKeyringEnv("mcp-204-cross-proc-");
+      const { home, env } = await harness.createFakeKeyringEnv("mcp-204-cross-proc-");
 
       await seedFakeKeyring(
         env,
@@ -96,7 +97,7 @@ describe("OAuth cross-process refresh locking and cross-session recovery", () =>
   );
 
   it("refuses to run unlocked when the async SQLite refresh lock stays busy past its wait budget", async () => {
-    const dir = harness.createTempDir("mcp-204-lock-busy-");
+    const dir = await makeTempDir("mcp-204-lock-busy-");
     const lockPath = join(dir, "refresh-busy.sqlite");
     const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
     const holder = new DatabaseSync(lockPath);
@@ -134,7 +135,7 @@ describe("OAuth cross-process refresh locking and cross-session recovery", () =>
     { timeout: 15_000 },
     async () => {
       const { server, url } = await harness.startServer();
-      const { env } = harness.createFakeKeyringEnv("mcp-204-token-cache-");
+      const { env } = await harness.createFakeKeyringEnv("mcp-204-token-cache-");
 
       await seedFakeKeyring(
         env,

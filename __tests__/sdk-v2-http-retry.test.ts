@@ -3,12 +3,12 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 import { createDirectToolExecutor } from "../direct-tools.ts";
 import { executeCall } from "../proxy-modes.ts";
 import type { McpToolCallEvent, ServerEntry } from "../types.ts";
 import {
   createHttpFixture,
-  createTempDir,
   defaultTool,
   invokeEcho,
   requireValue,
@@ -397,7 +397,7 @@ describe("published SDK v2 transport retry and cancellation over local HTTP", ()
   });
 
   it("preserves streaming cancellation and trace identity without a cancellation POST", async () => {
-    const directory = await createTempDir("mcp-v2-trace-");
+    const directory = await makeTempDir("mcp-v2-trace-");
     let closed = false;
     const f = await createHttpFixture((e) => {
       if (e.body.method !== "tools/call") {
@@ -432,7 +432,7 @@ describe("published SDK v2 transport retry and cancellation over local HTTP", ()
   });
 
   it("settles and traces a pending SSE send on intentional manager shutdown without retry", async () => {
-    const directory = await createTempDir("mcp-v2-close-trace-");
+    const directory = await makeTempDir("mcp-v2-close-trace-");
     const f = await createHttpFixture((e) => {
       if (e.body.method !== "tools/call") {
         return;

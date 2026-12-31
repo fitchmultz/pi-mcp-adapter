@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
+import { makeTempDir, tempDir } from "../fixtures/temp-dir.ts";
 import { createUiMessageHistory } from "../../ui-message-history.ts";
 import {
   guardMcpOutput,
@@ -16,15 +16,10 @@ import { summarizeMcpResult } from "../../mcp-output-summary.ts";
 import { roundTripsThroughJson, sliceWholeCodePoints } from "../../mcp-output-values.ts";
 import { nativeMcpResult, withMcpScriptOutput } from "../../mcp-script-output.ts";
 
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
-
 describe("retained output directory", () => {
   it("shares one private directory across concurrent artifacts and history, then recovers if removed", async () => {
-    const outputDirectory = await tempDir("mcp-guard-shared-");
+    await using temp = await tempDir("mcp-guard-shared-");
+    const outputDirectory = temp.path;
     const save = (value: string) => retainMcpResult(value, { outputDirectory });
     const pending = Promise.all([save("first"), save("second")]);
     const history = createUiMessageHistory(outputDirectory);
@@ -63,7 +58,7 @@ describe("retained output directory", () => {
   });
 
   it("sweeps only stale empty directories on the first default directory use", async () => {
-    const root = await tempDir("mcp-guard-sweep-");
+    const root = await makeTempDir("mcp-guard-sweep-");
     const stale = join(root, "pi-mcp-output-stale");
     const recent = join(root, "pi-mcp-output-recent");
     const occupied = join(root, "pi-mcp-output-occupied");
@@ -96,7 +91,8 @@ describe("retained output directory", () => {
 
 describe("guardMcpOutput", () => {
   it("includes readback notices in the output budget and returned byte count", async () => {
-    const outputDirectory = await tempDir("mcp-guard-budget-");
+    await using temp = await tempDir("mcp-guard-budget-");
+    const outputDirectory = temp.path;
     const text = "x".repeat(3000);
     const guarded = await guardMcpOutput([{ type: "text", text }], {
       outputDirectory,
@@ -113,7 +109,8 @@ describe("guardMcpOutput", () => {
   });
 
   it("leaves small and borderline responses untruncated and footer-free", async () => {
-    const outputDirectory = await tempDir("mcp-guard-small-");
+    await using temp = await tempDir("mcp-guard-small-");
+    const outputDirectory = temp.path;
     const rawMcpResult = {
       content: [{ type: "text", text: "small result" }],
       isError: false,
@@ -149,7 +146,8 @@ describe("guardMcpOutput", () => {
   it.each(["vendor-field", "retained-oversized", "malformed-envelope"] as const)(
     "emits an inline result reference for untruncated %s responses",
     async (kind) => {
-      const outputDirectory = await tempDir("mcp-guard-vendor-");
+      await using temp = await tempDir("mcp-guard-vendor-");
+      const outputDirectory = temp.path;
       const rawMcpResult =
         kind === "malformed-envelope"
           ? "malformed-envelope"
@@ -176,7 +174,8 @@ describe("guardMcpOutput", () => {
   it.each([true, false])(
     "keeps the save-failure notice inline when retaining an untruncated response fails (enabled=%s)",
     async (enabled) => {
-      const blockingFile = join(await tempDir("mcp-guard-write-err-"), "not-a-directory");
+      await using temp = await tempDir("mcp-guard-write-err-");
+      const blockingFile = join(temp.path, "not-a-directory");
       await writeFile(blockingFile, "occupied", "utf8");
       const guarded = await guardMcpOutput([{ type: "text", text: "small result" }], {
         enabled,
@@ -198,7 +197,8 @@ describe("guardMcpOutput", () => {
   );
 
   it("pairs unsupported and empty image placeholders with the retained reference and readback", async () => {
-    const outputDirectory = await tempDir("mcp-guard-image-ref-");
+    await using temp = await tempDir("mcp-guard-image-ref-");
+    const outputDirectory = temp.path;
     const tiff = {
       type: "image" as const,
       mimeType: "image/tiff",
@@ -239,7 +239,8 @@ describe("guardMcpOutput", () => {
   });
 
   it("keeps the neutral image placeholder without a retained result or on retention failure", async () => {
-    const blockingFile = join(await tempDir("mcp-guard-image-write-err-"), "not-a-directory");
+    await using temp = await tempDir("mcp-guard-image-write-err-");
+    const blockingFile = join(temp.path, "not-a-directory");
     await writeFile(blockingFile, "occupied", "utf8");
     const tiff = {
       type: "image" as const,
@@ -291,7 +292,8 @@ describe("guardMcpOutput", () => {
   });
 
   it("bounds duplicated payload metadata when the guard is active without changing disabled output", async () => {
-    const outputDirectory = await tempDir("mcp-guard-payload-meta-");
+    await using temp = await tempDir("mcp-guard-payload-meta-");
+    const outputDirectory = temp.path;
     const bytes = Buffer.from([1, 2, 3]);
     const longUri = `https://example.test/objects/${"a".repeat(8500)}.bin`;
     const rawMcpResult = {
@@ -336,7 +338,8 @@ describe("guardMcpOutput", () => {
   });
 
   it("applies emptyTextFallback, prefix, and suffix across small, image-only, and spilled outputs", async () => {
-    const outputDirectory = await tempDir("mcp-guard-affixes-");
+    await using temp = await tempDir("mcp-guard-affixes-");
+    const outputDirectory = temp.path;
     const small = await guardMcpOutput([{ type: "text", text: "server failed" }], {
       prefix: "Error: ",
       suffix: "\n\nExpected parameters:\n{}",
@@ -377,7 +380,8 @@ describe("guardMcpOutput", () => {
   });
 
   it("truncates large text into one compact retained artifact and summarizes details only above detailsMaxBytes", async () => {
-    const outputDirectory = await tempDir("mcp-guard-single-spill-");
+    await using temp = await tempDir("mcp-guard-single-spill-");
+    const outputDirectory = temp.path;
     const text = Array.from({ length: 20 }, (_, i) => `line-${i} ${"x".repeat(40)}`).join("\n");
     const rawMcpResult = {
       content: [{ type: "text", text }],
@@ -441,7 +445,8 @@ describe("guardMcpOutput", () => {
   });
 
   it("passes image blocks through untouched for both small and truncated text outputs", async () => {
-    const outputDirectory = await tempDir("mcp-guard-images-");
+    await using temp = await tempDir("mcp-guard-images-");
+    const outputDirectory = temp.path;
     const largeImage = { type: "image" as const, data: "A".repeat(100_000), mimeType: "image/png" };
     const untouched = await guardMcpOutput([largeImage, { type: "text", text: "caption" }], {
       outputDirectory,
@@ -467,7 +472,8 @@ describe("guardMcpOutput", () => {
   });
 
   it("truncates on line count alone", async () => {
-    const outputDirectory = await tempDir("mcp-guard-lines-");
+    await using temp = await tempDir("mcp-guard-lines-");
+    const outputDirectory = temp.path;
     const text = Array.from({ length: 30 }, (_, i) => `entry-${i}`).join("\n");
     const guarded = await guardMcpOutput([{ type: "text", text }], {
       outputDirectory,
@@ -482,7 +488,8 @@ describe("guardMcpOutput", () => {
   });
 
   it.each(["", "OK\n"])("keeps a byte-bounded single-line head after prefix %j", async (prefix) => {
-    const outputDirectory = await tempDir("mcp-guard-single-line-");
+    await using temp = await tempDir("mcp-guard-single-line-");
+    const outputDirectory = temp.path;
     const text = prefix + JSON.stringify({ a: "x".repeat(20_000) });
     const guarded = await guardMcpOutput([{ type: "text", text }], {
       outputDirectory,
@@ -496,7 +503,8 @@ describe("guardMcpOutput", () => {
   });
 
   it("cuts a single-line head on a UTF-8 character boundary", async () => {
-    const outputDirectory = await tempDir("mcp-guard-single-line-utf8-");
+    await using temp = await tempDir("mcp-guard-single-line-utf8-");
+    const outputDirectory = temp.path;
     const text = "€".repeat(5_000);
     const guarded = await guardMcpOutput([{ type: "text", text }], {
       outputDirectory,
@@ -511,7 +519,8 @@ describe("guardMcpOutput", () => {
   });
 
   it("can be disabled to return raw output, raw details, and affixes", async () => {
-    const outputDirectory = await tempDir("mcp-guard-disabled-");
+    await using temp = await tempDir("mcp-guard-disabled-");
+    const outputDirectory = temp.path;
     const text = "x".repeat(1000);
     const rawMcpResult = { content: [{ type: "text", text }], isError: false };
     const guarded = await guardMcpOutput([{ type: "text", text }], {

@@ -1,8 +1,7 @@
-import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { realpath } from "node:fs/promises";
 import { onTestFinished, vi } from "vitest";
 import { McpServerManager } from "../../../server-manager.ts";
+import { makeTempDir } from "../../fixtures/temp-dir.ts";
 import {
   createCallbackHttpFixture,
   type CallbackFixtureOptions,
@@ -17,7 +16,7 @@ export interface ConnectionTestContext {
 }
 
 export async function connectionTestContext(): Promise<ConnectionTestContext> {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "mcp-connection-test-")));
+  const directory = await realpath(await makeTempDir("mcp-connection-test-"));
   const cleanup: Array<() => Promise<unknown>> = [];
   vi.stubEnv("HOME", directory);
   vi.stubEnv("PI_CODING_AGENT_DIR", directory);
@@ -31,7 +30,6 @@ export async function connectionTestContext(): Promise<ConnectionTestContext> {
       }
     } finally {
       vi.unstubAllEnvs();
-      await rm(directory, { recursive: true, force: true });
     }
   });
   return {

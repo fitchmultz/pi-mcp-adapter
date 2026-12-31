@@ -1,5 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import type { DurableExtension } from "../../durable.ts";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -8,7 +9,6 @@ import {
   OUTPUT_SCHEMA_SERVER,
   findTool,
   isolateHome,
-  makeTempDir,
   makeToolApi,
   resetDurableTestGlobals,
   startHttpMcpServer,
@@ -427,8 +427,8 @@ describe("Durable connection lifecycle", () => {
   it("honors context.abortSignal in resolveListingScope when explicit signal is undefined (connectBootServers)", async () => {
     await isolateHome();
     const srv = await startHttpMcpServer({ serverLabel: "boot-abort" });
-    let hooksBlocked = false;
-    let releaseHooks: (() => void) | undefined;
+    const hooksBlocked = Promise.withResolvers<undefined>();
+    const releaseHooks = Promise.withResolvers<undefined>();
     const files = new Map<string, string>([
       [
         "/srv/workspace/.mcp.json",
@@ -441,10 +441,8 @@ describe("Durable connection lifecycle", () => {
       env: makeRemoteEnv(files),
       projectTrusted: true,
       resolveTransportHooks: async () => {
-        hooksBlocked = true;
-        await new Promise<void>((resolve) => {
-          releaseHooks = resolve;
-        });
+        hooksBlocked.resolve(undefined);
+        await releaseHooks.promise;
         return { fetch };
       },
     });
@@ -461,14 +459,12 @@ describe("Durable connection lifecycle", () => {
     const reconcilePromise = adapter.reconcile({
       context: withAbortSignal(ctxController.signal, BACKGROUND_CONTEXT),
     });
-    await vi.waitFor(() => {
-      expect(hooksBlocked).toBe(true);
-    });
+    await hooksBlocked.promise;
     const abortReason = new Error("boot context aborted");
     ctxController.abort(abortReason);
     // connectBootServers must observe the abort promptly even while resolveTransportHooks is still blocked.
     await expect(reconcilePromise).resolves.toBeUndefined();
     expect(adapter.status().connectedCount).toBe(0);
-    releaseHooks?.();
+    releaseHooks.resolve(undefined);
   });
 });

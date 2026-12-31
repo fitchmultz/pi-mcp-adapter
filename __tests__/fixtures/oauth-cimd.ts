@@ -43,15 +43,7 @@ async function listen(server: Server, port: number, host: string): Promise<void>
 
 async function close(server: Server): Promise<void> {
   server.closeAllConnections();
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    });
-  });
+  await server[Symbol.asyncDispose]();
 }
 
 export async function callbackUri(template = "http://127.0.0.1:PORT/callback"): Promise<string> {

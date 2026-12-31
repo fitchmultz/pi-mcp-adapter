@@ -62,11 +62,7 @@ async function serveEvents(stream: UiEventStream): Promise<string> {
   onTestFinished(async () => {
     stream.close();
     server.closeAllConnections();
-    await new Promise<void>((resolve) => {
-      server.close(() => {
-        resolve();
-      });
-    });
+    await server[Symbol.asyncDispose]();
   });
   const address = server.address();
   assert(address !== null && typeof address !== "string");

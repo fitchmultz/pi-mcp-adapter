@@ -92,9 +92,7 @@ describe("McpServerManager connection close ownership", () => {
       } finally {
         socket?.end("release");
         await manager.closeAll();
-        await new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        });
+        await server[Symbol.asyncDispose]();
       }
     },
   );
@@ -239,9 +237,7 @@ describe("McpServerManager connection close ownership", () => {
     } finally {
       socket?.destroy();
       unsubscribe("child_process", observeChild);
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
+      await server[Symbol.asyncDispose]();
     }
   });
 
@@ -296,9 +292,7 @@ describe("McpServerManager connection close ownership", () => {
     } finally {
       socket?.destroy();
       unsubscribe("child_process", observeChild);
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
+      await server[Symbol.asyncDispose]();
     }
   });
 });

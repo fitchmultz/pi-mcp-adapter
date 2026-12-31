@@ -12,10 +12,7 @@ let uncaught = 0;
 process.on("uncaughtException", () => {
   uncaught += 1;
 });
-let entered!: () => void;
-const started = new Promise<void>((resolve) => {
-  entered = resolve;
-});
+const started = Promise.withResolvers<undefined>();
 const server = new MachineHttpServer(async (request, response) => {
   if (request.method !== "POST") {
     response.writeHead(405).end();
@@ -23,7 +20,7 @@ const server = new MachineHttpServer(async (request, response) => {
   }
   const message = machineMessageSchema.parse(JSON.parse(await readMachineBody(request)));
   if (message.method === "tools/call") {
-    entered();
+    started.resolve(undefined);
     return;
   }
   if (message.method.startsWith("notifications/")) {
@@ -58,7 +55,7 @@ const controller = new AbortController();
 const pending = connection.client
   .callTool({ name: "hold" }, { signal: controller.signal })
   .catch((error: unknown) => error);
-await started;
+await started.promise;
 await shutdownOAuth(runtime);
 controller.abort();
 await new Promise<void>((resolve) => {

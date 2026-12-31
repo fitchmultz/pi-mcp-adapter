@@ -1,27 +1,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { requireValue, type createLifecycleHost } from "../fixtures/extension-lifecycle.ts";
-
-function makeWorkspace(prefix: string): { home: string; project: string } {
-  const root = mkdtempSync(join(tmpdir(), prefix));
-  onTestFinished(() => {
-    vi.unstubAllEnvs();
-    rmSync(root, { recursive: true, force: true });
-  });
-  const home = join(root, "home");
-  const project = join(root, "project");
-  mkdirSync(join(home, ".pi", "agent"), { recursive: true });
-  mkdirSync(project, { recursive: true });
-  vi.stubEnv("HOME", home);
-  vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
-  return { home, project };
-}
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 
 function writeJson(path: string, data: unknown): void {
   mkdirSync(join(path, ".."), { recursive: true });
@@ -112,11 +97,7 @@ async function startStatefulHttpMcpServer(): Promise<string> {
     for (const { server } of sessions.values()) {
       await server.close();
     }
-    await new Promise<void>((resolve) => {
-      httpServer.close(() => {
-        resolve();
-      });
-    });
+    await httpServer[Symbol.asyncDispose]();
   });
   const addr = httpServer.address();
   if (addr === null || typeof addr === "string") {
@@ -154,7 +135,17 @@ function makeCmdContext(project: string, ui: UiSpies, trusted = true) {
 }
 
 async function bootWorkspaceHost(prefix: string) {
-  const { home, project } = makeWorkspace(prefix);
+  const root = await makeTempDir(prefix);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const home = join(root, "home");
+  const project = join(root, "project");
+  const agentDir = join(home, ".pi", "agent");
+  mkdirSync(agentDir, { recursive: true });
+  mkdirSync(project, { recursive: true });
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
   vi.resetModules();
   const { initTheme } = await import("@earendil-works/pi-coding-agent");
   initTheme();

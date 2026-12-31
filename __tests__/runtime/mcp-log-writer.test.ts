@@ -1,12 +1,12 @@
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, open, readFile, rm, stat, type FileHandle } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, open, readFile, stat, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { logger } from "../../logger.ts";
 import {
   MAX_MCP_LOG_BYTES,
@@ -15,12 +15,6 @@ import {
   getDefaultMcpLogPath,
 } from "../../mcp-log.ts";
 import { createTestState } from "../test-state.ts";
-
-async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 describe("MCP server logging (mcp.log) and structured logger", () => {
   afterEach(() => {

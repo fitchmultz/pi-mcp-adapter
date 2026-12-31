@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 import { createTestExtensionContext } from "./test-extension-context.ts";
 import {
   connectInMemory,
@@ -87,8 +85,7 @@ describe("prompt gateway actions and slash-command boundaries", () => {
       });
     });
 
-    const outDir = mkdtempSync(join(tmpdir(), "mcp-210-prompt-guard-"));
-    onTestFinished(() => rmSync(outDir, { recursive: true, force: true }));
+    const outDir = await makeTempDir("mcp-210-prompt-guard-");
     const { state } = await connectInMemory("board", server, undefined, {
       outputDirectory: outDir,
     });
@@ -222,7 +219,7 @@ describe("prompt gateway actions and slash-command boundaries", () => {
   });
 
   it("fails closed when live discovery removes a cached prompt and retains cache on prompts/list failure", async () => {
-    useTempAgentDir("pi-mcp-prompt-regression-");
+    await useTempAgentDir("pi-mcp-prompt-regression-");
 
     // Live discovery with no prompts fails closed for stale cached slash commands.
     const toolsOnlyServer = createInMemoryServer("tools-only", {}, () => {});

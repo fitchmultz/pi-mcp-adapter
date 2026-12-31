@@ -23,9 +23,9 @@ import {
   createStubUiServer,
   FIXTURE_SEARCH_CATALOG_SERVER,
   FIXTURE_TOOLS_SERVER,
+  HOST_PARITY_WAIT,
   saveCachedCatalog,
   useHostParityWorkspace,
-  waitFor,
   writeJson,
 } from "./host-parity-harness.ts";
 
@@ -54,7 +54,10 @@ describe("Pi host parity reconcile recovery and deselected pins", () => {
     runtime.install();
     try {
       await host.handlers.get("session_start")({}, { cwd: projectA });
-      await waitFor(() => runtime.state?.manager.getConnection("proj-a")?.status === "connected");
+      await vi.waitUntil(
+        () => runtime.state?.manager.getConnection("proj-a")?.status === "connected",
+        HOST_PARITY_WAIT,
+      );
       const state = requireValue(runtime.state);
 
       // Simulate a failing manager.close() on the first change_dir attempt.
@@ -77,7 +80,10 @@ describe("Pi host parity reconcile recovery and deselected pins", () => {
       // The next turn in projectB retries reconcile cleanly and connects proj-b.
       closeSpy.mockRestore();
       await host.handlers.emitBeforeAgentStart({ cwd: projectB });
-      await waitFor(() => state.manager.getConnection("proj-b")?.status === "connected");
+      await vi.waitUntil(
+        () => state.manager.getConnection("proj-b")?.status === "connected",
+        HOST_PARITY_WAIT,
+      );
       expect(state.config.mcpServers["proj-b"]).toBeDefined();
       expect(state.config.mcpServers["proj-a"]).toBeUndefined();
       expect(state.manager.getConnection("proj-a")).toBeUndefined();
@@ -118,7 +124,10 @@ describe("Pi host parity reconcile recovery and deselected pins", () => {
     runtime.install();
     try {
       await host.handlers.get("session_start")({}, { cwd: projectA });
-      await waitFor(() => runtime.state?.manager.getConnection("docs")?.status === "connected");
+      await vi.waitUntil(
+        () => runtime.state?.manager.getConnection("docs")?.status === "connected",
+        HOST_PARITY_WAIT,
+      );
       const state = requireValue(runtime.state);
 
       state.consentManager.registerDecision("docs", true);
@@ -137,7 +146,10 @@ describe("Pi host parity reconcile recovery and deselected pins", () => {
       };
 
       await host.handlers.emitBeforeAgentStart({ cwd: projectB });
-      await waitFor(() => state.manager.getConnection("docs")?.status === "connected");
+      await vi.waitUntil(
+        () => state.manager.getConnection("docs")?.status === "connected",
+        HOST_PARITY_WAIT,
+      );
 
       expect(state.consentManager.requiresPrompt("docs")).toBe(true);
       expect(closeUi).toHaveBeenCalledWith("server_reconfigured");
@@ -188,13 +200,13 @@ describe("Pi host parity reconcile recovery and deselected pins", () => {
     const healthController = new AbortController();
     try {
       await host.handlers.get("session_start")({}, { cwd: projectA });
-      await waitFor(() => {
+      await vi.waitUntil(() => {
         const current = runtime.state;
         return (
           current?.manager.getConnection("ka-drop")?.status === "connected" &&
           current.manager.getConnection("ka-keep")?.status === "connected"
         );
-      });
+      }, HOST_PARITY_WAIT);
       const state = requireValue(runtime.state);
       const origClose = state.manager.close.bind(state.manager);
       const origConnect = state.manager.connect.bind(state.manager);
@@ -225,7 +237,7 @@ describe("Pi host parity reconcile recovery and deselected pins", () => {
         10,
       );
       const reconcilePromise = host.handlers.emitBeforeAgentStart({ cwd: projectB });
-      await waitFor(() => closedNames.length >= 1);
+      await vi.waitUntil(() => closedNames.length >= 1, HOST_PARITY_WAIT);
       expect(closedNames[0]).toMatch(/^ka-(drop|keep)$/);
       expect(state.manager.getConnection(closedNames[0] ?? "")).toBeUndefined();
       await new Promise<void>((resolveDelay) => {
@@ -236,7 +248,10 @@ describe("Pi host parity reconcile recovery and deselected pins", () => {
       closing = false;
       closeGate.resolve(undefined);
       await reconcilePromise;
-      await waitFor(() => state.manager.getConnection("ka-keep")?.status === "connected");
+      await vi.waitUntil(
+        () => state.manager.getConnection("ka-keep")?.status === "connected",
+        HOST_PARITY_WAIT,
+      );
       expect(state.manager.getConnection("ka-drop")).toBeUndefined();
       expect(state.manager.getConnection("ka-keep")?.definition.cwd).toBe(projectB);
     } finally {
@@ -274,7 +289,10 @@ describe("Pi host parity reconcile recovery and deselected pins", () => {
     runtime.install();
     try {
       await host.handlers.get("session_start")({}, { cwd: project });
-      await waitFor(() => runtime.state?.manager.getConnection("beta")?.status === "connected");
+      await vi.waitUntil(
+        () => runtime.state?.manager.getConnection("beta")?.status === "connected",
+        HOST_PARITY_WAIT,
+      );
       const state = requireValue(runtime.state);
       await state.manager.connect("alpha", requireValue(state.config.mcpServers["alpha"]));
       const runnerErrors: ExtensionError[] = [];
@@ -302,10 +320,11 @@ describe("Pi host parity reconcile recovery and deselected pins", () => {
       expect(state.config.mcpServers["alpha"]?.env?.["MARK"]).toBe("1");
       closeSpy.mockRestore();
       await host.handlers.emitBeforeAgentStart({ cwd: project });
-      await waitFor(
+      await vi.waitUntil(
         () =>
           state.manager.getConnection("alpha")?.status === "connected" &&
           state.manager.getConnection("beta")?.status === "connected",
+        HOST_PARITY_WAIT,
       );
       expect(state.manager.getConnection("alpha")?.definition.env?.["MARK"]).toBe("2");
       expect(state.manager.getConnection("beta")?.definition.env?.["MARK"]).toBe("2");
@@ -317,10 +336,11 @@ describe("Pi host parity reconcile recovery and deselected pins", () => {
       closeSpy.mockRestore();
       writeMark("2");
       await host.handlers.emitBeforeAgentStart({ cwd: project });
-      await waitFor(
+      await vi.waitUntil(
         () =>
           state.manager.getConnection("alpha")?.status === "connected" &&
           state.manager.getConnection("beta")?.status === "connected",
+        HOST_PARITY_WAIT,
       );
       expect(state.config.mcpServers["alpha"]?.env?.["MARK"]).toBe("2");
       expect(state.manager.getConnection("alpha")?.definition.env?.["MARK"]).toBe("2");

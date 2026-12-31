@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { describe, expect, it, onTestFinished } from "vitest";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { readFile, stat } from "node:fs/promises";
+import { dirname } from "node:path";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 import {
   DEFAULT_MCP_OUTPUT_MAX_BYTES,
   DEFAULT_MCP_OUTPUT_MAX_LINES,
@@ -15,12 +15,6 @@ import { buildToolMetadata } from "../tool-metadata.ts";
 import type { McpExtensionState } from "../state.ts";
 import { firstText } from "./fixtures/proxy-runtime.ts";
 import { createTestState } from "./test-state.ts";
-
-async function makeOutputDirectory(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "mcp-readback-review-"));
-  onTestFinished(async () => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 describe("saved-result readback", () => {
   it.each([
@@ -46,7 +40,7 @@ describe("saved-result readback", () => {
   ])(
     "includes notices and consumed newlines in page caps ($maxBytes bytes, $maxLines lines, limit $limit)",
     async ({ maxBytes, maxLines, limit, rows }) => {
-      const outputDirectory = await makeOutputDirectory();
+      const outputDirectory = await makeTempDir("mcp-readback-review-");
       const saved = await retainMcpResult({ structuredContent: { rows } }, { outputDirectory });
       const ref = saved.resultRef;
       assert.ok(ref !== undefined);
@@ -79,7 +73,7 @@ describe("saved-result readback", () => {
   );
 
   it("never splits surrogate pairs at the character limit", async () => {
-    const outputDirectory = await makeOutputDirectory();
+    const outputDirectory = await makeTempDir("mcp-readback-review-");
     const saved = await retainMcpResult({ value: "a😀Z" }, { outputDirectory });
     const ref = saved.resultRef;
     assert.ok(ref !== undefined);
@@ -103,7 +97,7 @@ describe("saved-result readback", () => {
   });
 
   it("pages plain output across read chunks with exact offsets, totals, caps and pair boundaries", async () => {
-    const outputDirectory = await makeOutputDirectory();
+    const outputDirectory = await makeTempDir("mcp-readback-review-");
     // 64 KiB file reads split this pair's UTF-8 bytes; later pairs land inside later reads.
     const expected = `${"a".repeat(65_535)}😀${"é\n".repeat(40_000)}${"😀b".repeat(30_000)}tail`;
     const saved = await saveMcpOutputStream(
@@ -166,7 +160,7 @@ describe("saved-result readback", () => {
   });
 
   it("keeps tiny-cap pages progressing with complete characters and recovery notices", async () => {
-    const outputDirectory = await makeOutputDirectory();
+    const outputDirectory = await makeTempDir("mcp-readback-review-");
     const expected = "a\n😀\nb";
     const saved = await retainMcpResult({ value: expected }, { outputDirectory });
     const ref = saved.resultRef;
@@ -197,7 +191,7 @@ describe("saved-result readback", () => {
   });
 
   it("rejects array properties as JSON Pointer tokens while preserving object keys", async () => {
-    const outputDirectory = await makeOutputDirectory();
+    const outputDirectory = await makeTempDir("mcp-readback-review-");
     const saved = await retainMcpResult(
       { rows: ["first"], object: { length: 7, "01": 8, "a/b~c": 9 } },
       { outputDirectory },
@@ -222,7 +216,7 @@ describe("saved-result readback", () => {
   });
 
   it("preserves private binary payload artifacts", async () => {
-    const outputDirectory = await makeOutputDirectory();
+    const outputDirectory = await makeTempDir("mcp-readback-review-");
     const bytes = Buffer.from([0, 128, 255]);
     const saved = await retainMcpResult(
       { content: [{ type: "audio", data: bytes.toString("base64"), mimeType: "audio/wav" }] },

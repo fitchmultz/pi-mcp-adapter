@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server, type ServerResponse } from "node:http";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
+import { createServer, type ServerResponse } from "node:http";
+import { createServer as createTcpServer, type Server } from "node:net";
 import { join } from "node:path";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { ConnectionCallbacks } from "../../connection-callbacks.ts";
 import { extractStdioCallbackPort } from "../../connection-stdio.ts";
 import { showDoctor } from "../../mcp-doctor.ts";
@@ -29,17 +30,9 @@ async function listenLoopback(server: Server, port = 0): Promise<number> {
   return address.port;
 }
 
-function closeHttpServer(server: Server): Promise<void> {
-  return new Promise((resolveClose) => {
-    server.close(() => resolveClose());
-  });
-}
-
 async function reserveFreePort(): Promise<number> {
-  const probe = createServer();
-  const port = await listenLoopback(probe);
-  await closeHttpServer(probe);
-  return port;
+  await using probe = createTcpServer();
+  return await listenLoopback(probe);
 }
 
 const MCP_REMOTE_CALLBACK_FIXTURE_SOURCE = `
@@ -76,7 +69,7 @@ rl.on("line", async (line) => {
       }
       // mcp-remote releases the OAuth listener before serving stdio.
       if (callbackListener) {
-        await new Promise((resolve) => callbackListener.close(resolve));
+        await callbackListener[Symbol.asyncDispose]();
       }
       if (progressUrl) await (await fetch(progressUrl + ":end")).text();
     } catch (err) {
@@ -101,7 +94,7 @@ rl.on("line", async (line) => {
       if (response.status === 401) {
         try {
           const callback = await bindCallbackPort();
-          await new Promise((resolve) => callback.close(resolve));
+          await callback[Symbol.asyncDispose]();
         } catch (error) {
           if (error.code !== "EADDRINUSE") throw error;
           if (process.env.MCP_REMOTE_FIXTURE_EXIT_ON_COLLISION === "1") {
@@ -131,8 +124,7 @@ rl.on("line", async (line) => {
 async function writeCallbackFixture(
   prefix: string,
 ): Promise<{ root: string; fixtureScript: string }> {
-  const root = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const root = await makeTempDir(prefix);
   const fixtureScript = join(root, "mcp-remote-fixture.mjs");
   await writeFile(fixtureScript, MCP_REMOTE_CALLBACK_FIXTURE_SOURCE);
   return { root, fixtureScript };
@@ -143,9 +135,9 @@ async function startLateOAuthDiscovery({ externalHolder = false, proxyExit = fal
   const portHolder = createServer();
   const callbackPort = await listenLoopback(portHolder);
   if (externalHolder) {
-    onTestFinished(() => closeHttpServer(portHolder));
+    onTestFinished(() => portHolder[Symbol.asyncDispose]());
   } else {
-    await closeHttpServer(portHolder);
+    await portHolder[Symbol.asyncDispose]();
   }
 
   const firstListing = Promise.withResolvers<ServerResponse>();
@@ -166,7 +158,7 @@ async function startLateOAuthDiscovery({ externalHolder = false, proxyExit = fal
     }
   });
   const origin = `http://127.0.0.1:${await listenLoopback(barrier)}`;
-  onTestFinished(() => closeHttpServer(barrier));
+  onTestFinished(() => barrier[Symbol.asyncDispose]());
   const manager = new McpServerManager(root);
   onTestFinished(() => manager.closeAll());
   const signal = AbortSignal.timeout(4_000);
@@ -318,7 +310,7 @@ describe("stdio OAuth callback port extraction, queueing, and diagnostics", () =
         }
       });
       const holdPort = await listenLoopback(holdServer);
-      onTestFinished(() => closeHttpServer(holdServer));
+      onTestFinished(() => holdServer[Symbol.asyncDispose]());
 
       const manager = new McpServerManager(root);
       onTestFinished(() => manager.closeAll());
@@ -387,7 +379,7 @@ describe("stdio OAuth callback port extraction, queueing, and diagnostics", () =
     const listing = Promise.withResolvers<ServerResponse>();
     const barrier = createServer((_req, res) => listing.resolve(res));
     const port = await listenLoopback(barrier);
-    onTestFinished(() => closeHttpServer(barrier));
+    onTestFinished(() => barrier[Symbol.asyncDispose]());
 
     const manager = new McpServerManager(root);
     onTestFinished(() => manager.closeAll());
@@ -488,7 +480,7 @@ describe("stdio OAuth callback port extraction, queueing, and diagnostics", () =
 
     const externalHolder = createServer();
     await listenLoopback(externalHolder, sharedPort);
-    onTestFinished(() => closeHttpServer(externalHolder));
+    onTestFinished(() => externalHolder[Symbol.asyncDispose]());
 
     const oauthHost = createServer((_req, res) => {
       res.writeHead(401, {
@@ -497,7 +489,7 @@ describe("stdio OAuth callback port extraction, queueing, and diagnostics", () =
       res.end();
     });
     const oauthPort = await listenLoopback(oauthHost);
-    onTestFinished(() => closeHttpServer(oauthHost));
+    onTestFinished(() => oauthHost[Symbol.asyncDispose]());
 
     const oauthState = createTestState({
       config: {

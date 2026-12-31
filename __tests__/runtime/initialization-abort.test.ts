@@ -1,5 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import {
@@ -11,11 +10,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { createMcpAdapter } from "../../index.ts";
 import { computeServerHash } from "../../metadata-cache.ts";
 
 async function startInitAbortFixture(options: { pendingDirectToolStartup?: boolean } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "pi-mcp-init-abort-"));
+  const root = await makeTempDir("pi-mcp-init-abort-");
   const agentDir = join(root, "agent");
   await mkdir(join(agentDir, "fitch-mcp-adapter"), { recursive: true });
   vi.stubEnv("HOME", root);
@@ -135,7 +135,6 @@ async function startInitAbortFixture(options: { pendingDirectToolStartup?: boole
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
-    await rm(root, { recursive: true, force: true });
   });
 
   const binding = session.bindExtensions({

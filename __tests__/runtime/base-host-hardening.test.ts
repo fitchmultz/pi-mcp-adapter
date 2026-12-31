@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import nodeHttp from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport, SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { updateStatusBar } from "../../host-catalog.ts";
 import { reconcileSessionState } from "../../host-reconcile.ts";
 import { createMcpAdapter } from "../../index.ts";
@@ -205,15 +206,12 @@ describe("transport seams", () => {
     ["", "project"],
     [undefined, "project"],
   ])("launches local stdio cwd %j relative to the session or home", async (cwd, expected) => {
-    const home = await mkdtemp(join(tmpdir(), "local-stdio-"));
+    const home = await makeTempDir("local-stdio-");
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
     const project = join(home, "project");
     const manager = new McpServerManager(project);
-    onTestFinished(async () => {
-      await manager.closeAll();
-      await rm(home, { recursive: true, force: true });
-    });
+    onTestFinished(() => manager.closeAll());
     await mkdir(join(project, "sub"), { recursive: true });
     const { client } = await manager.connect("local", {
       command: process.execPath,
@@ -226,17 +224,14 @@ describe("transport seams", () => {
   });
 
   it("diagnoses missing environment variables in an explicit local stdio cwd", async () => {
-    const home = await mkdtemp(join(tmpdir(), "local-stdio-"));
+    const home = await makeTempDir("local-stdio-");
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
     vi.stubEnv("UNSET_CWD_VAR", undefined);
     const project = join(home, "project");
     await mkdir(project, { recursive: true });
     const manager = new McpServerManager(project);
-    onTestFinished(async () => {
-      await manager.closeAll();
-      await rm(home, { recursive: true, force: true });
-    });
+    onTestFinished(() => manager.closeAll());
     for (const cwd of ["${UNSET_CWD_VAR}", "${UNSET_CWD_VAR}/sub"]) {
       await expect(
         manager.connect("missing-cwd", {
@@ -362,8 +357,7 @@ describe("configuration lifetimes", () => {
   it.each(["$env:CACHE_SCOPE", "{env:CACHE_SCOPE}"])(
     "rechecks %s before reusing a frozen catalog",
     async (expression) => {
-      const root = await mkdtemp(join(tmpdir(), "mcp-dynamic-cache-"));
-      onTestFinished(() => rm(root, { recursive: true, force: true }));
+      const root = await makeTempDir("mcp-dynamic-cache-");
       vi.stubEnv("PI_CODING_AGENT_DIR", root);
       vi.stubEnv("CACHE_SCOPE", "one");
       const definition = { url: "https://example.test/mcp", headers: { scope: expression } };

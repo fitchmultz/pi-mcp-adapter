@@ -1,9 +1,8 @@
-import { onTestFinished } from "vitest";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { makeTempDirSync } from "./fixtures/temp-dir.ts";
 
 export { writeJson as writeConfig } from "./config-test-harness.ts";
 
@@ -35,8 +34,7 @@ interface InstallFixture {
 }
 
 export function fixture(configuredAgentDir: string | null = "agent"): InstallFixture {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-mcp-example-install-")));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync(makeTempDirSync("pi-mcp-example-install-"));
   const home = join(root, "home");
   const cwd = join(root, "project");
   mkdirSync(home);

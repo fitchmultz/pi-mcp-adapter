@@ -1,15 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { guardMcpOutput, readMcpResult, saveMcpOutputStream } from "../../mcp-output-guard.ts";
-
-async function root(): Promise<string> {
-  const path = await mkdtemp(join(tmpdir(), "mcp-retention-"));
-  onTestFinished(async () => rm(path, { recursive: true, force: true }));
-  return path;
-}
 
 async function listArtifacts(path: string): Promise<string[]> {
   const dirs = await readdir(path, { withFileTypes: true });
@@ -27,7 +21,7 @@ it.each([
 ] as const)(
   "reports a bounded retention failure on %s without saving an artifact",
   async (failure, error) => {
-    const outputDirectory = await root();
+    const outputDirectory = await makeTempDir("mcp-retention-");
     const cycle: Record<string, unknown> = {};
     cycle["self"] = cycle;
     const throwing = {
@@ -53,7 +47,7 @@ it.each([
 );
 
 it("returns bounded details and a visible notice even if writing disabled-guard output fails", async () => {
-  const rootDir = await root();
+  const rootDir = await makeTempDir("mcp-retention-");
   const outputDirectory = join(rootDir, "not-a-directory");
   await writeFile(outputDirectory, "keep this");
   const result = await guardMcpOutput([{ type: "text", text: "small" }], {
@@ -68,7 +62,7 @@ it("returns bounded details and a visible notice even if writing disabled-guard 
 });
 
 it("does not publish a reference for an interrupted plain stream", async () => {
-  const outputDirectory = await root();
+  const outputDirectory = await makeTempDir("mcp-retention-");
   async function* chunks(): AsyncGenerator<string> {
     yield "valid first chunk";
     throw new Error("stream interrupted");
@@ -80,7 +74,7 @@ it("does not publish a reference for an interrupted plain stream", async () => {
 });
 
 it("spills and reads back a result over the details byte limit with a bounded preview", async () => {
-  const outputDirectory = await root();
+  const outputDirectory = await makeTempDir("mcp-retention-");
   const repetitions = 180_000;
   const text = "😀\n".repeat(repetitions);
   const content = [{ type: "text" as const, text }];
@@ -118,7 +112,7 @@ it("spills and reads back a result over the details byte limit with a bounded pr
 });
 
 it("counts and spills split surrogate affixes as the same joined UTF-8 text", async () => {
-  const outputDirectory = await root();
+  const outputDirectory = await makeTempDir("mcp-retention-");
   const text = "\ude00" + "\nline".repeat(1800) + "\ud83d";
   const expected = `\ud83d${text}\ude00`;
   const result = await guardMcpOutput([{ type: "text", text }], {
@@ -136,7 +130,7 @@ it("counts and spills split surrogate affixes as the same joined UTF-8 text", as
 });
 
 it("does not split a surrogate pair when bounding a retention error message", async () => {
-  const outputDirectory = await root();
+  const outputDirectory = await makeTempDir("mcp-retention-");
   const throwing = {
     toJSON() {
       throw new RangeError(`${"e".repeat(199)}😀tail`);

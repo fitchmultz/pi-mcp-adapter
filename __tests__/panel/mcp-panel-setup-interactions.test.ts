@@ -10,6 +10,7 @@ import {
   type SetupPanelOptions,
 } from "../../mcp-setup-panel.ts";
 import { SetupPreview, wrapSetupText } from "../../mcp-setup-preview.ts";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import {
   createDiscovery,
   createSetupCallbacks,
@@ -18,7 +19,6 @@ import {
   mouseEvent,
   noop,
   stripPlain,
-  withTempDir,
 } from "./helpers.ts";
 
 afterEach(() => {
@@ -740,80 +740,79 @@ describe("setup sanitization, lifecycle, refresh, and import selection", () => {
   });
 
   it("refreshes scaffold and preset actions after writes without overwriting existing servers", async () => {
-    await withTempDir("pi-mcp-setup-", async (directory) => {
-      const configPath = join(directory, ".mcp.json");
-      const callbacks = createSetupCallbacks({
-        refreshDiscovery: () => projectDiscovery(configPath),
-        scaffoldProjectConfig: async () => {
-          writeFileSync(configPath, JSON.stringify({ mcpServers: {} }));
-          return { path: configPath };
-        },
-        addKnownServer: async (preset) => {
-          writeFileSync(
-            configPath,
-            JSON.stringify({
-              mcpServers: { ...readSavedServers(configPath), [preset.id]: preset.entry },
-            }),
-          );
-          return { path: configPath, serverName: preset.name };
-        },
-      });
-      const scaffoldPanel = createMcpSetupPanel({
-        discovery: projectDiscovery(configPath),
-        callbacks,
-        options: { onboardingState: defaultOnboardingState() },
-        tui: { requestRender: noop },
-        done: noop,
-      });
-      try {
-        scaffoldPanel.handleInput("\x1b[B");
-        scaffoldPanel.handleInput("\r");
-        await flushMicrotasks();
-        expect(renderText(scaffoldPanel, 100)).not.toContain("Scaffold project");
-        expect(
-          getSetupActions(projectDiscovery(configPath)).some((a) => a.id === "scaffold-project"),
-        ).toBe(false);
-      } finally {
-        scaffoldPanel.dispose();
-      }
-
-      const presetDiscovery = projectDiscovery(configPath);
-      const terminal = { rows: 6, columns: 100 };
-      const presetPanel = createMcpSetupPanel({
-        discovery: presetDiscovery,
-        callbacks,
-        options: { onboardingState: defaultOnboardingState() },
-        tui: { requestRender: noop, terminal },
-        done: noop,
-      });
-      try {
-        pressDown(
-          presetPanel,
-          getSetupActions(presetDiscovery).findIndex(
-            (action) => action.id === "add-known-server" && action.preset?.id === "deepwiki",
-          ),
+    const directory = await makeTempDir("pi-mcp-setup-");
+    const configPath = join(directory, ".mcp.json");
+    const callbacks = createSetupCallbacks({
+      refreshDiscovery: () => projectDiscovery(configPath),
+      scaffoldProjectConfig: async () => {
+        writeFileSync(configPath, JSON.stringify({ mcpServers: {} }));
+        return { path: configPath };
+      },
+      addKnownServer: async (preset) => {
+        writeFileSync(
+          configPath,
+          JSON.stringify({
+            mcpServers: { ...readSavedServers(configPath), [preset.id]: preset.entry },
+          }),
         );
-        expect(renderText(presetPanel, 100)).toContain("Ask questions");
-        presetPanel.handleInput("\x04");
-        expect(renderText(presetPanel, 100)).not.toContain("Ask questions");
-        presetPanel.handleInput("\r");
-        await flushMicrotasks();
-        const refreshed = projectDiscovery(configPath);
-        expect(
-          getSetupActions(refreshed).some(
-            (action) => action.id === "add-known-server" && action.preset?.id === "deepwiki",
-          ),
-        ).toBe(false);
-        const afterWrite = renderText(presetPanel, 100);
-        expect(afterWrite).toContain("› Add Context7");
-        expect(afterWrite).toContain("Look up current library");
-        terminal.rows = 40;
-        expect(renderText(presetPanel, 100).match(/DeepWiki/g)?.length).toBe(1);
-        expect(Object.keys(readSavedServers(configPath))).toEqual(["deepwiki"]);
-      } finally {
-        presetPanel.dispose();
-      }
+        return { path: configPath, serverName: preset.name };
+      },
     });
+    const scaffoldPanel = createMcpSetupPanel({
+      discovery: projectDiscovery(configPath),
+      callbacks,
+      options: { onboardingState: defaultOnboardingState() },
+      tui: { requestRender: noop },
+      done: noop,
+    });
+    try {
+      scaffoldPanel.handleInput("\x1b[B");
+      scaffoldPanel.handleInput("\r");
+      await flushMicrotasks();
+      expect(renderText(scaffoldPanel, 100)).not.toContain("Scaffold project");
+      expect(
+        getSetupActions(projectDiscovery(configPath)).some((a) => a.id === "scaffold-project"),
+      ).toBe(false);
+    } finally {
+      scaffoldPanel.dispose();
+    }
+
+    const presetDiscovery = projectDiscovery(configPath);
+    const terminal = { rows: 6, columns: 100 };
+    const presetPanel = createMcpSetupPanel({
+      discovery: presetDiscovery,
+      callbacks,
+      options: { onboardingState: defaultOnboardingState() },
+      tui: { requestRender: noop, terminal },
+      done: noop,
+    });
+    try {
+      pressDown(
+        presetPanel,
+        getSetupActions(presetDiscovery).findIndex(
+          (action) => action.id === "add-known-server" && action.preset?.id === "deepwiki",
+        ),
+      );
+      expect(renderText(presetPanel, 100)).toContain("Ask questions");
+      presetPanel.handleInput("\x04");
+      expect(renderText(presetPanel, 100)).not.toContain("Ask questions");
+      presetPanel.handleInput("\r");
+      await flushMicrotasks();
+      const refreshed = projectDiscovery(configPath);
+      expect(
+        getSetupActions(refreshed).some(
+          (action) => action.id === "add-known-server" && action.preset?.id === "deepwiki",
+        ),
+      ).toBe(false);
+      const afterWrite = renderText(presetPanel, 100);
+      expect(afterWrite).toContain("› Add Context7");
+      expect(afterWrite).toContain("Look up current library");
+      terminal.rows = 40;
+      expect(renderText(presetPanel, 100).match(/DeepWiki/g)?.length).toBe(1);
+      expect(Object.keys(readSavedServers(configPath))).toEqual(["deepwiki"]);
+    } finally {
+      presetPanel.dispose();
+    }
   });
 
   it.each(["quit", "back", "dispose"])(

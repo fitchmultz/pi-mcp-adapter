@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 import { executeUiMessages } from "../proxy-ui-messages.ts";
 import type { McpExtensionState } from "../state.ts";
 import { createUiMessageHistory } from "../ui-message-history.ts";
@@ -12,12 +12,6 @@ import { ConsentManager } from "../consent-manager.ts";
 import { McpServerManager } from "../server-manager.ts";
 import { createTestState } from "./test-state.ts";
 import { firstText } from "./fixtures/proxy-runtime.ts";
-
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 function completedSession(state: McpExtensionState) {
   const session = state.completedUiSessions[0];
@@ -72,7 +66,7 @@ describe("executeUiMessages", () => {
   it.each(["inline", "paged"] as const)(
     "delivers disk-backed %s sessions only once to concurrent callers",
     async (mode) => {
-      const root = await tempDir("mcp-ui-concurrent-");
+      const root = await makeTempDir("mcp-ui-concurrent-");
       const { state, history } = createDiskSessionState(root, mode, (h) => {
         h.append("prompts", "deliver once");
         h.append("notifications", "one receipt");
@@ -105,7 +99,7 @@ describe("executeUiMessages", () => {
   it.each(["inline", "paged"] as const)(
     "leaves sessions completed during %s I/O for the next queued caller",
     async (mode) => {
-      const root = await tempDir("mcp-ui-arrival-");
+      const root = await makeTempDir("mcp-ui-arrival-");
       const { state } = createDiskSessionState(root, mode, (h) => {
         h.append("prompts", "first session");
       });
@@ -130,7 +124,7 @@ describe("executeUiMessages", () => {
   ] as const)(
     "retains %s sessions when accepted history is truncated to %s",
     async (mode, truncation) => {
-      const root = await tempDir("mcp-ui-truncated-");
+      const root = await makeTempDir("mcp-ui-truncated-");
       const { state, history } = createDiskSessionState(root, mode, (h) => {
         h.append("prompts", "accepted first");
         h.append("prompts", "accepted second");
@@ -167,7 +161,7 @@ describe("executeUiMessages", () => {
   );
 
   it("keeps small disk-backed histories inline with category order and private permissions", async () => {
-    const root = await tempDir("mcp-ui-history-");
+    const root = await makeTempDir("mcp-ui-history-");
     const { state, history } = createDiskSessionState(root, "inline", (h) => {
       h.append("prompts", "first");
       h.append("notifications", "notice");
@@ -191,7 +185,7 @@ describe("executeUiMessages", () => {
   });
 
   it("streams >1 MiB of retained events and pages the complete receipt without draining on failed delivery", async () => {
-    const root = await tempDir("mcp-ui-large-");
+    const root = await makeTempDir("mcp-ui-large-");
     const eventCount = 500;
     const { state, history } = createDiskSessionState(root, "inline", (h) => {
       for (let i = 0; i < eventCount; i++) {
@@ -224,7 +218,7 @@ describe("executeUiMessages", () => {
   }, 30_000);
 
   it("retains failed history writes in memory and truthfully reports recovery", async () => {
-    const blocked = join(await tempDir("mcp-ui-failure-"), "blocked");
+    const blocked = join(await makeTempDir("mcp-ui-failure-"), "blocked");
     await writeFile(blocked, "file");
     const history = createUiMessageHistory(blocked);
     expect(history.append("prompts", "recover me")).toContain("remain in memory");
@@ -275,7 +269,7 @@ describe("executeUiMessages", () => {
   });
 
   it("snapshots messages from an active open UI session without closing it or losing messages", async () => {
-    const root = await tempDir("mcp-ui-active-messages-");
+    const root = await makeTempDir("mcp-ui-active-messages-");
     const state = createTestState({ outputDirectory: root });
     const handle = await startUiServer({
       port: 0,

@@ -84,9 +84,7 @@ it.each(["stdio", "unix"])(
     } finally {
       await manager.closeAll();
       if (server) {
-        await new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        });
+        await server[Symbol.asyncDispose]();
       }
       await rm(directory, { recursive: true, force: true });
     }

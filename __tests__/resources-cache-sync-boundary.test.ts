@@ -35,7 +35,7 @@ describe("resource and template cache sync, list_changed invalidation, and refre
   });
 
   it("keeps cached resources and templates when tools/list_changed follows empty resource discovery", async () => {
-    useTempAgentDir("mcp-resource-cache-");
+    await useTempAgentDir("mcp-resource-cache-");
     const definition: ServerDefinition = { url: "https://docs.invalid/mcp", auth: false };
     const resources = [{ name: "guide", uri: "docs://guide" }];
     const resourceTemplates = [{ name: "template", uriTemplate: "docs://{id}" }];
@@ -76,7 +76,7 @@ describe("resource and template cache sync, list_changed invalidation, and refre
   });
 
   it("ignores MethodNotFound for resources/templates/list, caches templates, and reflects live changes", async () => {
-    useTempAgentDir("mcp-210-cache-");
+    await useTempAgentDir("mcp-210-cache-");
 
     // Server A advertises resources capability without implementing resources/templates/list.
     const noTemplatesServer = createInMemoryServer("no-templates", { resources: {} }, (s) => {
@@ -164,7 +164,7 @@ describe("resource and template cache sync, list_changed invalidation, and refre
   });
 
   it("retries transient template refresh failures atomically while updating skills once", async () => {
-    useTempAgentDir("mcp-210-transient-cache-");
+    await useTempAgentDir("mcp-210-transient-cache-");
 
     let version = 1;
     let failTemplateList = false;
@@ -439,11 +439,11 @@ describe("resource and template cache sync, list_changed invalidation, and refre
   });
 
   it("drops stale overlapping executeResourceList template refreshes when a newer resources/list_changed arrives", async () => {
-    useTempAgentDir("mcp-210-overlap-cache-");
+    await useTempAgentDir("mcp-210-overlap-cache-");
 
     let version = 1;
     let holdTemplates = false;
-    const heldResolvers: Array<() => void> = [];
+    const heldTemplates: Array<PromiseWithResolvers<undefined>> = [];
     const server = createInMemoryServer(
       "overlap-templates",
       { resources: { listChanged: true } },
@@ -454,9 +454,9 @@ describe("resource and template cache sync, list_changed invalidation, and refre
         s.setRequestHandler("resources/templates/list", async () => {
           const captured = version;
           if (holdTemplates) {
-            await new Promise<void>((resolve) => {
-              heldResolvers.push(resolve);
-            });
+            const held = Promise.withResolvers<undefined>();
+            heldTemplates.push(held);
+            await held.promise;
           }
           return {
             resourceTemplates: [
@@ -474,19 +474,19 @@ describe("resource and template cache sync, list_changed invalidation, and refre
     version = 2;
     holdTemplates = true;
     await server.server.sendResourceListChanged();
-    await expect.poll(() => heldResolvers.length).toBe(1);
+    await expect.poll(() => heldTemplates.length).toBe(1);
 
     const refreshSpy = vi.spyOn(state.manager, "refreshStaleResourceCatalogs");
     const inFlightList = executeResourceList(state, { server: "overlap" });
     await expect.poll(() => refreshSpy.mock.calls.length).toBe(1);
-    expect(heldResolvers).toHaveLength(1);
+    expect(heldTemplates).toHaveLength(1);
 
     version = 3;
     await server.server.sendResourceListChanged();
-    await expect.poll(() => heldResolvers.length).toBe(2);
+    await expect.poll(() => heldTemplates.length).toBe(2);
 
     // Resolving v2 first must not mix index-v3 with v2 templates in live state or disk cache.
-    heldResolvers[0]?.();
+    heldTemplates[0]?.resolve(undefined);
     const listResult = await inFlightList;
     expect(listResult.details).toMatchObject({
       items: [{ name: "index_v1", uri: "docs://index-v1" }],
@@ -498,7 +498,7 @@ describe("resource and template cache sync, list_changed invalidation, and refre
     });
 
     // Resolving v3 commits (index-v3, v3) atomically to live state and disk cache.
-    heldResolvers[1]?.();
+    heldTemplates[1]?.resolve(undefined);
     await expect
       .poll(() => state.resourceTemplates.get("overlap")?.[0]?.uriTemplate)
       .toBe("docs://v3/{slug}");

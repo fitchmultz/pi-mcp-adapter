@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { text as readStreamText } from "node:stream/consumers";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -196,15 +196,7 @@ async function startFixtureServer(unsafeTools: boolean): Promise<string> {
   });
   onTestFinished(async () => {
     server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => {
-        if (error === undefined) {
-          resolve();
-        } else {
-          reject(error);
-        }
-      });
-    });
+    await server[Symbol.asyncDispose]();
   });
   const address = server.address();
   assert.ok(address !== null && typeof address === "object");
@@ -261,7 +253,7 @@ async function createCodemodeSession(options?: {
 }) {
   const unsafeTools = options?.unsafeTools === true;
   const url = await startFixtureServer(unsafeTools);
-  const root = await mkdtemp(join(tmpdir(), "mcp-208-codemode-"));
+  const root = await makeTempDir("mcp-208-codemode-");
   const agentDir = join(root, "agent");
   await mkdir(agentDir);
   const settingsManager = SettingsManager.inMemory();
@@ -351,7 +343,6 @@ async function createCodemodeSession(options?: {
   onTestFinished(async () => {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     await Promise.try(() => session.dispose());
-    await rm(root, { recursive: true, force: true });
   });
 
   const run = async (name: string, args: JsonObject): Promise<ToolResultMessage> => {

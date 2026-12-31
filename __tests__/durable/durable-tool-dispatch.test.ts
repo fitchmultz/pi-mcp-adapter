@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { asObjectRecord } from "../../mcp-output-values.ts";
 import {
   OUTPUT_SCHEMA_SERVER,
   findTool,
-  makeTempDir,
   makeToolApi,
   startHttpMcpServer,
   trackAdapter,

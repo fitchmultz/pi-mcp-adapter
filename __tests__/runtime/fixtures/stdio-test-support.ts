@@ -1,12 +1,9 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { onTestFinished, vi } from "vitest";
+import { realpathSync } from "node:fs";
+import { vi } from "vitest";
+import { makeTempDirSync } from "../../fixtures/temp-dir.ts";
 
 export function fixtureRoot(): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "mcp-stdio-")));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+  return realpathSync(makeTempDirSync("mcp-stdio-"));
 }
 
 export function frame(method: string): { jsonrpc: "2.0"; method: string } {

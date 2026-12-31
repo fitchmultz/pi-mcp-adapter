@@ -4,30 +4,28 @@ import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveStdioCommand } from "../connection-stdio.ts";
 import { resolveNpxBinary } from "../npx-resolver.ts";
 import { McpServerManager } from "../server-manager.ts";
 import { terminateChildProcess } from "../utils.ts";
+import { makeTempDirSync } from "./fixtures/temp-dir.ts";
 
 const serverFixture = new URL("./fixtures/tools-only-server.mjs", import.meta.url).href;
 const pkg = "pi-audit-test-bin";
 
 function fixtureRoot(): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "npx-launch-")));
+  const root = realpathSync(makeTempDirSync("npx-launch-"));
   vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"));
   onTestFinished(() => {
     vi.unstubAllEnvs();
-    rmSync(root, { recursive: true, force: true });
   });
   return root;
 }

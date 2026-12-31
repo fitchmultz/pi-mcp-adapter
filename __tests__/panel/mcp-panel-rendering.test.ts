@@ -9,6 +9,7 @@ import {
   type MetadataCache,
 } from "../../metadata-cache.ts";
 import type { McpConfig, McpPanelCallbacks, McpPanelResult } from "../../types.ts";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import {
   createPanelCallbacks,
   createServerCacheEntry,
@@ -18,7 +19,6 @@ import {
   stripCursorMarkers,
   stripPlain,
   stripSgr,
-  withTempDirSync,
 } from "./helpers.ts";
 
 afterEach(() => {
@@ -122,26 +122,25 @@ function createPinnedPanel({
 }
 
 describe("mcp-panel rendering", () => {
-  it("leaves a null server entry from the disk cache undiscovered", () => {
-    withTempDirSync("pi-mcp-panel-null-cache-", (directory) => {
-      vi.stubEnv("PI_CODING_AGENT_DIR", directory);
-      const path = getMetadataCachePath();
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, JSON.stringify({ version: 2, servers: { atlassian: null } }));
-      const panel = createMcpPanel({
-        config: createConfig(),
-        cache: loadMetadataCache(),
-        provenance: new Map(),
-        callbacks: createPanelCallbacks(),
-        tui: { requestRender: noop },
-        done: noop,
-      });
-      try {
-        expect(stripSgr(panel.render(100).join("\n"))).toContain("atlassian  (undiscovered)");
-      } finally {
-        panel.dispose();
-      }
+  it("leaves a null server entry from the disk cache undiscovered", async () => {
+    const directory = await makeTempDir("pi-mcp-panel-null-cache-");
+    vi.stubEnv("PI_CODING_AGENT_DIR", directory);
+    const path = getMetadataCachePath();
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ version: 2, servers: { atlassian: null } }));
+    const panel = createMcpPanel({
+      config: createConfig(),
+      cache: loadMetadataCache(),
+      provenance: new Map(),
+      callbacks: createPanelCallbacks(),
+      tui: { requestRender: noop },
+      done: noop,
     });
+    try {
+      expect(stripSgr(panel.render(100).join("\n"))).toContain("atlassian  (undiscovered)");
+    } finally {
+      panel.dispose();
+    }
   });
 
   it("renders MCP metadata as single-line display text", () => {

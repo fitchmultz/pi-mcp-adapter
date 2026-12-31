@@ -1,10 +1,10 @@
 import http from "node:http";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { loadMcpConfig } from "../../config.ts";
 import { McpServerManager } from "../../server-manager.ts";
 
@@ -37,12 +37,6 @@ function stubAuthStore(value: string): void {
   });
 }
 
-async function makeTempDir(prefix: string): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  return directory;
-}
-
 function createManager(cwd?: string): McpServerManager {
   const manager = new McpServerManager(cwd);
   onTestFinished(() => manager.closeAll());
@@ -67,9 +61,7 @@ async function startHttpServer(
     });
   });
   onTestFinished(async () => {
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
+    await server[Symbol.asyncDispose]();
     if (handlerErrors.length > 0) {
       throw new AggregateError(handlerErrors, "HTTP fixture handlers failed");
     }
@@ -329,7 +321,8 @@ describe("McpServerManager StreamableHTTP transport", () => {
 
   it("observes live trace enable, disable, and redirection for an existing transport", async () => {
     let holdNextToolCall = false;
-    let releaseHeldToolCall: (() => void) | undefined;
+    const heldToolCallStarted = Promise.withResolvers<undefined>();
+    const releaseHeldToolCall = Promise.withResolvers<undefined>();
     const directory = await makeTempDir("pi-mcp-trace-live-");
     const { port } = await startHttpServer(async (req, res) => {
       if (req.method !== "POST") {
@@ -353,9 +346,8 @@ describe("McpServerManager StreamableHTTP transport", () => {
       }
       if (message.method === "tools/call" && holdNextToolCall) {
         holdNextToolCall = false;
-        await new Promise<void>((resolve) => {
-          releaseHeldToolCall = resolve;
-        });
+        heldToolCallStarted.resolve(undefined);
+        await releaseHeldToolCall.promise;
       }
       let result: unknown = { content: [{ type: "text", text: "ok" }] };
       if (message.method === "initialize") {
@@ -372,7 +364,7 @@ describe("McpServerManager StreamableHTTP transport", () => {
         .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
     });
     onTestFinished(() => {
-      releaseHeldToolCall?.();
+      releaseHeldToolCall.resolve(undefined);
     });
     const firstTrace = join(directory, "first.jsonl");
     const secondTrace = join(directory, "second.jsonl");
@@ -384,14 +376,12 @@ describe("McpServerManager StreamableHTTP transport", () => {
     const transport = connection.transport;
     holdNextToolCall = true;
     const inFlight = connection.client.callTool({ name: "echo", arguments: {} });
-    await vi.waitFor(() => {
-      expect(releaseHeldToolCall).toBeDefined();
-    });
+    await heldToolCallStarted.promise;
     expect(await readdir(directory)).toEqual([]);
     await expect(readFile(firstTrace, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 
     manager.setTraceConfig({ enabled: true, file: firstTrace });
-    releaseHeldToolCall?.();
+    releaseHeldToolCall.resolve(undefined);
     await expect(inFlight).resolves.toMatchObject({ content: [{ type: "text", text: "ok" }] });
     expect(manager.getConnection("traced")).toBe(connection);
     expect(connection.transport).toBe(transport);

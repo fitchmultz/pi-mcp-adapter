@@ -204,17 +204,11 @@ describe("mcp-auth-flow explicit auth", () => {
   });
 
   it("deduplicates concurrent authentication attempts for the same server", async () => {
-    let entered!: () => void;
-    let release!: () => void;
-    const started = new Promise<void>((resolve) => {
-      entered = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const started = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
     mocks.sdkAuth.mockImplementationOnce(async () => {
-      entered();
-      await gate;
+      started.resolve(undefined);
+      await gate.promise;
       return "AUTHORIZED";
     });
     const runtime = scope.createRuntime();
@@ -231,8 +225,8 @@ describe("mcp-auth-flow explicit auth", () => {
 
     const first = authenticate(id.serverName, id.serverUrl, definition, { runtime });
     const second = authenticate(id.serverName, id.serverUrl, definition, { runtime });
-    await started;
-    release();
+    await started.promise;
+    gate.resolve(undefined);
 
     expect(await Promise.all([first, second])).toEqual(["authenticated", "authenticated"]);
     expect(mocks.sdkAuth).toHaveBeenCalledTimes(1);
@@ -319,7 +313,7 @@ describe("mcp-auth-flow explicit auth", () => {
   it("clears a pending manual flow on cancellation after callback registration", async () => {
     mockRedirectOnce(mocks.sdkAuth);
     mocks.waitForCallback.mockReturnValueOnce(
-      new Promise<CallbackServer.OAuthCallbackResult>(() => {}),
+      Promise.withResolvers<CallbackServer.OAuthCallbackResult>().promise,
     );
     const controller = new AbortController();
     const reason = new Error("request cancelled");
@@ -342,18 +336,12 @@ describe("mcp-auth-flow explicit auth", () => {
   });
 
   it("blocks a detached SDK token write after authentication cancellation", async () => {
-    let releaseTokenExchange!: () => void;
-    let markTokenExchangeStarted!: () => void;
-    const tokenExchange = new Promise<void>((resolve) => {
-      releaseTokenExchange = resolve;
-    });
-    const tokenExchangeStarted = new Promise<void>((resolve) => {
-      markTokenExchangeStarted = resolve;
-    });
+    const tokenExchange = Promise.withResolvers<undefined>();
+    const tokenExchangeStarted = Promise.withResolvers<undefined>();
     mockRedirectOnce(mocks.sdkAuth);
     mocks.sdkAuth.mockImplementationOnce(async (provider) => {
-      markTokenExchangeStarted();
-      await tokenExchange;
+      tokenExchangeStarted.resolve(undefined);
+      await tokenExchange.promise;
       await provider.saveTokens({ access_token: "late-token", token_type: "Bearer" });
       return "AUTHORIZED";
     });
@@ -369,11 +357,11 @@ describe("mcp-auth-flow explicit auth", () => {
       { url: id.serverUrl, auth: "oauth" },
       { runtime, signal: controller.signal },
     );
-    await tokenExchangeStarted;
+    await tokenExchangeStarted.promise;
     controller.abort(reason);
     await expect(authentication).rejects.toBe(reason);
 
-    releaseTokenExchange();
+    tokenExchange.resolve(undefined);
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });

@@ -87,18 +87,15 @@ describe("glimpse-ui async availability detection", () => {
       const { isGlimpseAvailable } = await loadFreshGlimpseUi();
 
       // Coalesce concurrent negative probes into one single-flight npm root -g call.
-      let releaseProbe: (() => void) | undefined;
-      mocks.execFileAsync.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            releaseProbe = () => resolve({ stdout: `${globalRoot}\n`, stderr: "" });
-          }),
-      );
-      const inflight = Promise.all([isGlimpseAvailable(), isGlimpseAvailable()]);
-      await vi.waitFor(() => {
-        expect(releaseProbe).toBeDefined();
+      const probeStarted = Promise.withResolvers<undefined>();
+      const probe = Promise.withResolvers<{ stdout: string; stderr: string }>();
+      mocks.execFileAsync.mockImplementationOnce(() => {
+        probeStarted.resolve(undefined);
+        return probe.promise;
       });
-      releaseProbe?.();
+      const inflight = Promise.all([isGlimpseAvailable(), isGlimpseAvailable()]);
+      await probeStarted.promise;
+      probe.resolve({ stdout: `${globalRoot}\n`, stderr: "" });
       await expect(inflight).resolves.toEqual([false, false]);
       expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
 

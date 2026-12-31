@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text as readStreamText } from "node:stream/consumers";
 import { setImmediate as nextTick } from "node:timers/promises";
@@ -27,6 +26,7 @@ import {
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { RESOLVE_EXECUTION_CWD_EVENT } from "../../host-contract.ts";
 import type { McpAdapterOptions } from "../../host-types.ts";
 import { createMcpAdapter } from "../../index.ts";
@@ -155,12 +155,6 @@ async function listenLoopback(server: Server): Promise<number> {
   return address.port;
 }
 
-function closeHttpServer(server: Server): Promise<void> {
-  return new Promise((resolveClose) => {
-    server.close(() => resolveClose());
-  });
-}
-
 async function startCountingMcpHttpServer(
   label: string,
   tools: ReadonlyArray<{ name: string; description: string }>,
@@ -174,7 +168,7 @@ async function startCountingMcpHttpServer(
     });
   });
   const port = await listenLoopback(server);
-  onTestFinished(() => closeHttpServer(server));
+  onTestFinished(() => server[Symbol.asyncDispose]());
   return { url: `http://127.0.0.1:${port}/mcp`, connects: () => count };
 }
 
@@ -320,8 +314,7 @@ rl.on("line", (line) => {
 
 describe("stale cache discoverability and active execution cwd", () => {
   it("keeps stale tools deferred until discovery, then activates configured pins even with freezing enabled", async () => {
-    const root = await mkdtemp(join(tmpdir(), "mcp-224-stale-cache-"));
-    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const root = await makeTempDir("mcp-224-stale-cache-");
     const agentDir = join(root, "agent");
     const adapterDir = join(agentDir, "fitch-mcp-adapter");
     await mkdir(adapterDir, { recursive: true });
@@ -456,9 +449,7 @@ describe("stale cache discoverability and active execution cwd", () => {
   }, 20_000);
 
   it("honors the directory owner's errors, target project trust, and one cwd snapshot per invocation", async () => {
-    const rawRoot = await mkdtemp(join(tmpdir(), "mcp-224-exec-cwd-"));
-    const root = await realpath(rawRoot);
-    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const root = await realpath(await makeTempDir("mcp-224-exec-cwd-"));
     const agentDir = join(root, "agent");
     const launchDir = join(root, "launch");
     const projectA = join(root, "project-a");
@@ -491,7 +482,7 @@ describe("stale cache discoverability and active execution cwd", () => {
       }
     });
     const port = await listenLoopback(barrier);
-    onTestFinished(() => closeHttpServer(barrier));
+    onTestFinished(() => barrier[Symbol.asyncDispose]());
     await writeFile(cwdFixture, CWD_STDIO_FIXTURE_SOURCE);
     await writeFile(
       join(projectA, ".mcp.json"),

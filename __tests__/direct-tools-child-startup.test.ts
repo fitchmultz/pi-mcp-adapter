@@ -1,17 +1,16 @@
 import { execFile } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it } from "vitest";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 
 const execFileAsync = promisify(execFile);
 
 describe("direct tools in child Pi processes", () => {
   it("registers an env-selected cold-cache tool before agent_start", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pi-mcp-direct-tool-child-"));
-    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const root = await makeTempDir("pi-mcp-direct-tool-child-");
     const agentDir = join(root, "agent");
     const projectDir = join(root, "project");
     await Promise.all([

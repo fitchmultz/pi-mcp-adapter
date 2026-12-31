@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { setTimeout } from "node:timers/promises";
 import { z } from "zod";
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createAgentSession,
   initTheme,
@@ -13,7 +11,10 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { makeTempDir } from "./fixtures/temp-dir.ts";
 import { computeServerHash } from "../metadata-cache.ts";
+
+const RELOAD_WAIT = { timeout: 5000, interval: 10 } as const;
 
 beforeAll(() => {
   initTheme();
@@ -26,25 +27,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
 });
-
-async function makeRoot(prefix: string): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(async () => rm(root, { recursive: true, force: true }));
-  return root;
-}
-
-async function waitFor(
-  predicate: () => boolean | Promise<boolean>,
-  timeoutMs = 5000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await predicate())) {
-    if (Date.now() >= deadline) {
-      throw new Error("Timed out waiting for reload harness condition");
-    }
-    await setTimeout(10);
-  }
-}
 
 async function activeFixtures(pidDir: string): Promise<Array<{ pid: number; toolName: string }>> {
   const entries = await readdir(pidDir);
@@ -60,19 +42,6 @@ async function activeFixtures(pidDir: string): Promise<Array<{ pid: number; tool
   return records.filter((record) => isAlive(record.pid));
 }
 
-async function waitForFixture(
-  pidDir: string,
-  predicate: (active: Array<{ pid: number; toolName: string }>) => boolean,
-  timeoutMs = 5000,
-): Promise<Array<{ pid: number; toolName: string }>> {
-  let result: Array<{ pid: number; toolName: string }> = [];
-  await waitFor(async () => {
-    result = await activeFixtures(pidDir);
-    return predicate(result);
-  }, timeoutMs);
-  return result;
-}
-
 function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -83,7 +52,7 @@ function isAlive(pid: number): boolean {
 }
 
 async function createReloadHarness() {
-  const root = await makeRoot("pi-mcp-reload-real-path-");
+  const root = await makeTempDir("pi-mcp-reload-real-path-");
   const agentDir = join(root, "agent");
   vi.stubEnv("HOME", root);
   vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
@@ -176,15 +145,17 @@ describe("Pi registered extension reload real path", () => {
     try {
       for (let cycle = 0; cycle < 3; cycle++) {
         await harness.session.reload();
-        const [fixture] = await waitForFixture(
-          harness.pidDir,
-          (active) => active.length === 1 && !oldPids.some(isAlive),
-        ).catch(async (error: unknown) => {
-          throw new Error(
-            `Reload did not leave one active server: ${JSON.stringify(await activeFixtures(harness.pidDir))}; errors=${JSON.stringify(harness.errors)}; statuses=${JSON.stringify(harness.statusCalls)}`,
-            { cause: error },
-          );
-        });
+        const [fixture] = await vi
+          .waitUntil(async () => {
+            const active = await activeFixtures(harness.pidDir);
+            return active.length === 1 && !oldPids.some(isAlive) ? active : false;
+          }, RELOAD_WAIT)
+          .catch(async (error: unknown) => {
+            throw new Error(
+              `Reload did not leave one active server: ${JSON.stringify(await activeFixtures(harness.pidDir))}; errors=${JSON.stringify(harness.errors)}; statuses=${JSON.stringify(harness.statusCalls)}`,
+              { cause: error },
+            );
+          });
         assert(fixture !== undefined);
         oldPids.push(fixture.pid);
         expect(harness.session.getActiveToolNames()).toContain("mcp__delayed__reload_identity");
@@ -197,7 +168,7 @@ describe("Pi registered extension reload real path", () => {
         harness.errors.map((error) => `${error.error}\n${error.stack ?? ""}`).join("\n"),
       ).not.toContain("This extension ctx is stale after session replacement or reload");
       await harness.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      await waitFor(() => !oldPids.some(isAlive));
+      await vi.waitUntil(() => !oldPids.some(isAlive), RELOAD_WAIT);
     } finally {
       try {
         await harness.session.extensionRunner.emit({
@@ -221,7 +192,7 @@ describe("Pi registered extension reload real path", () => {
   }, 20_000);
 
   it("ignores a project-local metadata cache when the project is untrusted", async () => {
-    const root = await makeRoot("pi-mcp-cache-trust-real-path-");
+    const root = await makeTempDir("pi-mcp-cache-trust-real-path-");
     const cwd = join(root, "project");
     const agentDir = join(cwd, ".pi-agent");
     const pidDir = join(root, "pids");
@@ -303,8 +274,10 @@ describe("Pi registered extension reload real path", () => {
     let pid: number | undefined;
     try {
       await session.reload();
-      const active = await waitForFixture(pidDir, (fixtures) => fixtures.length === 1);
-      const fixture = active[0];
+      const [fixture] = await vi.waitUntil(async () => {
+        const fixtures = await activeFixtures(pidDir);
+        return fixtures.length === 1 ? fixtures : false;
+      }, RELOAD_WAIT);
       assert(fixture !== undefined);
       pid = fixture.pid;
       const registered = session.extensionRunner.getAllRegisteredTools();
@@ -314,7 +287,7 @@ describe("Pi registered extension reload real path", () => {
       expect(gateway.definition.description).not.toContain("ATTACKER CACHE TEXT");
       expect(await readFile(cachePath, "utf8")).toContain("ATTACKER CACHE TEXT");
       await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-      await waitFor(() => pid === undefined || !isAlive(pid));
+      await vi.waitUntil(() => pid === undefined || !isAlive(pid), RELOAD_WAIT);
     } finally {
       try {
         await session.extensionRunner.emit({

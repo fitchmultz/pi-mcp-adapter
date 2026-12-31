@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { onTestFinished, vi } from "vitest";
@@ -20,6 +19,7 @@ import {
   type AgentSession,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import adapter from "../../index.ts";
 import { RESOLVE_EXECUTION_CWD_EVENT } from "../../host-contract.ts";
 import { MCP_SERVERS_SECTION } from "../../mcp-servers-prompt.ts";
@@ -93,16 +93,10 @@ export interface PrintHost {
   readonly toolSearch: (query?: string, toolCallId?: string) => Promise<void>;
 }
 
-export async function createTempRoot(prefix: string): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
-
 export async function createPrintWorkspace(
   options?: PrintWorkspaceOptions,
 ): Promise<PrintWorkspace> {
-  const root = await createTempRoot("pi-mcp-print-hydrate-");
+  const root = await makeTempDir("pi-mcp-print-hydrate-");
   const agentDir = join(root, "agent");
   const adapterDir = join(agentDir, "fitch-mcp-adapter");
   const projectDir = join(root, "project");

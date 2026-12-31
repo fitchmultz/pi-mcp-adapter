@@ -1,7 +1,7 @@
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
+import { makeTempDirSync } from "./fixtures/temp-dir.ts";
 
 export function useNpxFixtures(): void {
   beforeEach(() => {
@@ -18,11 +18,10 @@ export function useNpxFixtures(): void {
 }
 
 export function npxFixture(): { root: string; home: string; agentDir: string; npmCache: string } {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-mcp-npx-")));
+  const root = realpathSync(makeTempDirSync("pi-mcp-npx-"));
   const home = join(root, "home");
   const agentDir = join(root, "agent");
   const npmCache = join(root, "npm");
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   vi.stubEnv("HOME", home);
   vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
   vi.stubEnv("NPM_CONFIG_CACHE", npmCache);

@@ -133,14 +133,6 @@ export function sseMessageFrame(payload: unknown): string {
   return `event: message\ndata: ${JSON.stringify(payload)}\n\n`;
 }
 
-export async function createTempDir(prefix: string): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), prefix));
-  onTestFinished(async () => {
-    await rm(directory, { recursive: true, force: true });
-  });
-  return directory;
-}
-
 function serveDefault(exchange: Exchange, nextSessionId: () => string): void {
   const { req, res, body } = exchange;
   if (req.method === "GET") {
@@ -227,15 +219,7 @@ export async function createHttpFixture(
       await manager.closeAll();
     } finally {
       server.closeAllConnections();
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error === undefined) {
-            resolve();
-          } else {
-            reject(error);
-          }
-        });
-      });
+      await server[Symbol.asyncDispose]();
     }
     expect(failures).toEqual([]);
   });

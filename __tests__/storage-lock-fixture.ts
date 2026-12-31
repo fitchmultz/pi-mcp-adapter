@@ -1,19 +1,17 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { expect, onTestFinished, vi } from "vitest";
+import { expect, vi } from "vitest";
+import { makeTempDirSync } from "./fixtures/temp-dir.ts";
 
 export const workerPath = fileURLToPath(
   new URL("./fixtures/storage-lock-worker.ts", import.meta.url),
 );
 
 export function storageRoot(): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "storage-lock-")));
+  const root = realpathSync(makeTempDirSync("storage-lock-"));
   vi.stubEnv("PI_CODING_AGENT_DIR", root);
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
 

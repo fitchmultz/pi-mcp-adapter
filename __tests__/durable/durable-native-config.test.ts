@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { getNativeOAuthCallbackUrl } from "../../config-native-pi-oauth.ts";
 import type { ServerEntry } from "../../config-types.ts";
 import type { DurableContext } from "../../durable.ts";
@@ -9,7 +10,6 @@ import { resolveToolExposure } from "../../tool-names.ts";
 import {
   findTool,
   isolateHome,
-  makeTempDir,
   makeToolApi,
   resetDurableTestGlobals,
   startHttpMcpServer,

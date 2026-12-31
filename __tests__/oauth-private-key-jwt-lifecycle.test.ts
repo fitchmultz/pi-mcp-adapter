@@ -20,19 +20,13 @@ function holdNativeSigning(
 ) {
   const events: string[] = [];
   const sends = new Set<Promise<void>>();
-  let began!: () => void;
-  let release!: () => void;
-  const started = new Promise<void>((resolve) => {
-    began = resolve;
-  });
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const started = Promise.withResolvers<undefined>();
+  const gate = Promise.withResolvers<undefined>();
   const sign = crypto.subtle.sign.bind(crypto.subtle);
   const signer = vi.spyOn(crypto.subtle, "sign").mockImplementation(async (...args) => {
     events.push("sign-start");
-    began();
-    await gate;
+    started.resolve(undefined);
+    await gate.promise;
     const signature = await sign(...args);
     events.push("sign-finished");
     return signature;
@@ -53,11 +47,11 @@ function holdNativeSigning(
     }
   });
   return {
-    started,
+    started: started.promise,
     events,
     pending: () => sends.size,
     finish: async () => {
-      release();
+      gate.resolve(undefined);
       // Public connect/call promises may reject before the detached native auth exchange finishes.
       while (sends.size > 0) {
         await Promise.allSettled(sends);
@@ -251,13 +245,10 @@ it("drains accepted auth before retiring its transport and leaves replacement us
   f.expire();
   const signing = holdNativeSigning();
   const closeTransport = stale.transport.close.bind(stale.transport);
-  let closed!: () => void;
-  const didClose = new Promise<void>((resolve) => {
-    closed = resolve;
-  });
+  const didClose = Promise.withResolvers<undefined>();
   const closing = vi.spyOn(stale.transport, "close").mockImplementation(async () => {
     await closeTransport();
-    closed();
+    didClose.resolve(undefined);
   });
   try {
     const accepted = stale.client.callTool({ name: "echo" });
@@ -266,7 +257,7 @@ it("drains accepted auth before retiring its transport and leaves replacement us
     expect(closing).not.toHaveBeenCalled();
     await signing.finish();
     expect(await accepted).toMatchObject({ content: [{ text: "signed tool" }] });
-    await didClose;
+    await didClose.promise;
     expect(closing).toHaveBeenCalledTimes(1);
     const fresh = await f.connect();
     expect(fresh).not.toBe(stale);

@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { getMetadataCachePath } from "../../agent-dir.ts";
 import type { ServerEntry } from "../../config-types.ts";
 import type { DurableOAuthReturnResult } from "../../durable.ts";
@@ -11,7 +12,6 @@ import { OAuthRecoveryHttp } from "../fixtures/oauth-recovery-http.ts";
 import {
   findTool,
   isolateHome,
-  makeTempDir,
   makeToolApi,
   resetDurableTestGlobals,
   startHttpMcpServer,

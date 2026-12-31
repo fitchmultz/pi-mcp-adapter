@@ -1,11 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 
 const worker = fileURLToPath(new URL("../fixtures/credential-lock-worker.ts", import.meta.url));
 const firstUrl = "https://first.invalid/mcp";
@@ -24,9 +24,8 @@ const other = {
   serverUrl: secondUrl,
 };
 
-function lockFixture() {
-  const home = mkdtempSync(join(tmpdir(), "credential-lock-"));
-  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+async function lockFixture() {
+  const home = await makeTempDir("credential-lock-");
   const store = join(home, "keyring.json");
   writeFileSync(store, "{}");
   const env = {
@@ -117,7 +116,7 @@ describe("cross-process OAuth credential locking", () => {
     "serves HTTP handshakes and tool calls while another process reads the same credential",
     { timeout: 15_000 },
     async () => {
-      const { start } = lockFixture();
+      const { start } = await lockFixture();
       const http = start("http");
       const announcement = await http.ready();
       const { url } = z.object({ url: z.string() }).parse(JSON.parse(announcement));
@@ -139,7 +138,7 @@ describe("cross-process OAuth credential locking", () => {
     "protects a chunked read from field updates and logout, then permits writes after release",
     { timeout: 30_000 },
     async () => {
-      const { start, run, snapshot } = lockFixture();
+      const { start, run, snapshot } = await lockFixture();
       expect(run("seed")).toEqual({ entry: original, other });
       const before = snapshot();
       const reader = start("read", { pause: true });
@@ -173,7 +172,7 @@ describe("cross-process OAuth credential locking", () => {
     "reads the replacement after a brief concurrent token rotation finishes",
     { timeout: 15_000 },
     async () => {
-      const { start, run } = lockFixture();
+      const { start, run } = await lockFixture();
       expect(run("seed")).toEqual({ entry: original, other });
       const writer = start("update", { pause: true });
       expect(await writer.ready()).toBe(reading);
@@ -191,8 +190,7 @@ it(
   "does not keep Node alive waiting for a contended unreferenced async lock",
   { timeout: 10_000 },
   async () => {
-    const home = mkdtempSync(join(tmpdir(), "credential-unref-lock-"));
-    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    const home = await makeTempDir("credential-unref-lock-");
     const path = join(home, "wait.sqlite");
     const workerPath = fileURLToPath(
       new URL("../fixtures/storage-lock-worker.ts", import.meta.url),

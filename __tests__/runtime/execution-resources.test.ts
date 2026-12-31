@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeTempDir } from "../fixtures/temp-dir.ts";
 import { executeGateway } from "../../host-gateway.ts";
 import { updateServerMetadata } from "../../init-metadata.ts";
 import { executeCall } from "../../proxy-modes.ts";
@@ -18,8 +16,7 @@ const joinedText = (result: Pick<AgentToolResult<unknown>, "content">) =>
     .join("\n");
 
 async function resourceRuntime(options: Parameters<typeof proxyRuntimeState>[0] = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "mcp-resource-exec-"));
-  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const directory = await makeTempDir("mcp-resource-exec-");
   const runtime = await proxyRuntimeState({
     name: "echo",
     description: "Echo",

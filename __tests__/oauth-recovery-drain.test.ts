@@ -26,19 +26,18 @@ async function startAcceptedEffect() {
   f.settings.autoAuth = true;
   f.state.ui = f.ui;
   const nativeFetch = globalThis.fetch;
-  const accepted = new Promise<void>((resolve) => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (...args) => {
-      const response = await nativeFetch(...args);
-      if (response.headers.has("x-accepted-effect")) {
-        resolve();
-      }
-      return response;
-    });
+  const accepted = Promise.withResolvers<undefined>();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (...args) => {
+    const response = await nativeFetch(...args);
+    if (response.headers.has("x-accepted-effect")) {
+      accepted.resolve(undefined);
+    }
+    return response;
   });
   const old = await f.connect();
   const close = vi.spyOn(old.client, "close");
   const effect = f.call("effect");
-  await accepted;
+  await accepted.promise;
   return { f, old, close, effect };
 }
 
