@@ -7,7 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 9.0.41 - 2026-12-31
+
+<!-- npm-release:unreleased:start -->
+
 - Node projects can import `/runtime` and `/durable` with strict TypeScript checks without adding browser globals.
+
+<!-- npm-release:unreleased:end -->
+
+- chore(standards): adopt FitchHub Agentic Engineering Baseline v1.8 and Oxlint/Oxfmt v6.4 (#414) ([97d351c](https://github.com/fitchmultz/pi-mcp-adapter/commit/97d351cdc95b1def100473911c4a77fe9c4a0ac6))
+
+### What's Changed
+
+- chore(standards): adopt FitchHub Agentic Engineering Baseline v1.8 and Oxlint/Oxfmt v6.4 by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/414
+- fix(policy): use standard parsers for workflows, shell, and versions by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/415
+- fix(release): await shared development host selection by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/416
+- fix(types): keep Node consumers browser-free and pin release automation under Baseline 1.9 by @fitchmultz in https://github.com/fitchmultz/pi-mcp-adapter/pull/417
+
+**Full Changelog**: https://github.com/fitchmultz/pi-mcp-adapter/compare/v9.0.40...v9.0.41
 
 ## 9.0.40 - 2026-12-30
 
