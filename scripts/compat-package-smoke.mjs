@@ -92,7 +92,7 @@ function installConsumer() {
       dependencies: { "@fitchmultz/pi-mcp-adapter": `file:${join(root, pack.filename)}` },
     }),
   );
-  run("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], consumer);
+  run("npm", ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], consumer);
   verifyStandaloneRuntime(consumer, env);
   // Ordinary ESM consumers supply peers from the exact host graph, not private runtime copies.
   linkHostPeers(consumer);

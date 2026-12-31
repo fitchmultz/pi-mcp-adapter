@@ -5,6 +5,7 @@ import {
   contribute,
   createHost,
   defineFacet,
+  memberNames,
   NO_KIND,
   Server,
   Session,
@@ -13,6 +14,7 @@ import {
   type Contract,
   type FollowAttachment,
   type HostError,
+  type Implementation,
   type JsonValue,
   type ListOf,
   type NativeWatchable,
@@ -43,6 +45,21 @@ type Releasable = { readonly release: () => void };
 
 function unusedMethod(): never {
   throw new Error("The ownership lifecycle fixture does not call remote methods");
+}
+
+// Chord requires the exact member set. Official and Fitch Pi expose different contract revisions.
+function currentMembers<C extends Contract>(
+  contract: C,
+  implementation: Implementation<NoInfer<C>>,
+): Implementation<C> {
+  const { state, methods, events } = memberNames(contract);
+  const declared = new Set([...state, ...methods, ...events]);
+  for (const name of Object.keys(implementation)) {
+    if (!declared.has(name)) {
+      Reflect.deleteProperty(implementation, name);
+    }
+  }
+  return implementation;
 }
 
 function holdingWith(pair: Pair, workspace: WorkspaceId, server: HeldThing["ref"]): Holding {
@@ -81,7 +98,7 @@ async function createLifecycleHost() {
           self.follow((): Promise<FollowAttachment<ListOf<T>>> =>
             Promise.resolve({ value: { rows: [], moreAfter: false }, detach: () => {} }),
           );
-        return {
+        const agent = {
           conversations: emptyList<ConversationInfo>(),
           model: self.derive([], () => null),
           location: self.derive([], () => null),
@@ -93,39 +110,47 @@ async function createLifecycleHost() {
           setModel: unusedMethod,
           moveLocation: unusedMethod,
           setCompaction: unusedMethod,
+          setMaxTurns: unusedMethod,
           setMain: unusedMethod,
           addAgent: unusedMethod,
           setTools: unusedMethod,
           archiveAgent: unusedMethod,
         };
+        return currentMembers(AgentKind.contract, agent);
       },
       { admit: () => constant(allow({ caller: { kind: "server" }, granted: [] })) },
     );
     fh.serve(
       McpServerKind.contract,
-      (_params, _principal, _admitted, self) => ({
-        name: self.derive([], () => "Radius"),
-        alias: () => self.derive([], () => "work_api"),
-        status: () => self.derive([], (): McpStatus => ({ kind: "connected" })),
-        tools: () => self.derive([], (): McpTool[] => []),
-        source: () => self.derive([], () => null),
-        inputSchemas: () => self.derive([], (): Record<string, JsonValue> => ({})),
-        signedIn: () => self.derive([], () => false),
-        instructions: () => self.derive([], () => ""),
-        outputSchemas: () => self.derive([], (): Record<string, JsonValue> => ({})),
-        transport: () =>
-          self.derive([], (): { readonly kind: "http"; readonly url: string } => ({
-            kind: "http",
-            url: "https://mcp.example",
-          })),
-        setTransport: unusedMethod,
-        reconnect: unusedMethod,
-        call: unusedMethod,
-        startSignIn: unusedMethod,
-        signIn: unusedMethod,
-        signOut: unusedMethod,
-        setAlias: unusedMethod,
-      }),
+      (_params, _principal, _admitted, self) => {
+        const server = {
+          name: self.derive([], () => "Radius"),
+          alias: () => self.derive([], () => "work_api"),
+          status: () => self.derive([], (): McpStatus => ({ kind: "connected" })),
+          tools: () => self.derive([], (): McpTool[] => []),
+          source: () => self.derive([], () => null),
+          inputSchemas: () => self.derive([], (): Record<string, JsonValue> => ({})),
+          signedIn: () => self.derive([], () => false),
+          hasResources: () => self.derive([], () => false),
+          listResources: unusedMethod,
+          readResource: unusedMethod,
+          instructions: () => self.derive([], () => ""),
+          outputSchemas: () => self.derive([], (): Record<string, JsonValue> => ({})),
+          transport: () =>
+            self.derive([], (): { readonly kind: "http"; readonly url: string } => ({
+              kind: "http",
+              url: "https://mcp.example",
+            })),
+          setTransport: unusedMethod,
+          reconnect: unusedMethod,
+          call: unusedMethod,
+          startSignIn: unusedMethod,
+          signIn: unusedMethod,
+          signOut: unusedMethod,
+          setAlias: unusedMethod,
+        };
+        return currentMembers(McpServerKind.contract, server);
+      },
       { admit: () => constant(allow({ caller: { kind: "server" }, granted: ["use"] })) },
     );
   });

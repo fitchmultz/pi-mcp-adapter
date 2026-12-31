@@ -16,6 +16,7 @@ const projects = [
   { name: "root", args: ["--noEmit"] },
   ...(skipBuild ? [] : [{ name: "build", args: ["--noEmit", "--project", "tsconfig.build.json"] }]),
   { name: "declarations", args: ["--noEmit", "--project", "tsconfig.declarations.json"] },
+  { name: "roam", args: ["--noEmit", "--project", "roam/tsconfig.json"] },
   {
     name: "interactive-visualizer",
     args: ["--noEmit", "--project", "examples/interactive-visualizer/tsconfig.json"],

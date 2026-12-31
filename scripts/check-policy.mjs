@@ -5,11 +5,7 @@ import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { gte, parse as parseVersion } from "semver";
 import { z } from "zod";
-import {
-  readStandardsRecord,
-  verifyStandardsRecord,
-  verifyWorkflowPinsAndHeredocs,
-} from "./policy-workflow-checks.mjs";
+import { verifyStandardsRecord, verifyWorkflowPinsAndHeredocs } from "./policy-workflow-checks.mjs";
 
 const root = process.cwd();
 const recordSchema = z.record(z.string(), z.unknown());
@@ -93,32 +89,30 @@ function isMaintainedSource(file) {
 function verifySamplingAllowance(rootRules, overrides) {
   // QX-017 is the only configuration exception to the deprecation rule.
   const sampling = overrides.filter(({ rules }) => rules["typescript/no-deprecated"] !== undefined);
-  const [profile] = sampling;
-  if (rootRules["typescript/no-deprecated"] !== "deny" || sampling.length !== 1 || !profile) {
+  const names = ["CreateMessageRequest", "ModelPreferences"];
+  const handlerNames = [
+    "CreateMessageRequest",
+    "CreateMessageResult",
+    "ModelPreferences",
+    "SamplingMessage",
+    "SamplingMessageContentBlock",
+  ];
+  if (rootRules["typescript/no-deprecated"] !== "deny" || sampling.length !== 2) {
     throw new Error("QX-017 must leave deprecation checks active outside the sampling allowance");
   }
-  requireEqual("QX-017 sampling files", [...profile.files].sort(), [
-    "__tests__/runtime/sampling-handler.test.ts",
-    "sampling-handler.ts",
-  ]);
-  requireEqual("QX-017 sampling declarations", profile.rules["typescript/no-deprecated"], [
-    "deny",
-    {
-      allow: [
-        {
-          from: "package",
-          package: "@modelcontextprotocol/client",
-          name: [
-            "CreateMessageRequest",
-            "CreateMessageResult",
-            "ModelPreferences",
-            "SamplingMessage",
-            "SamplingMessageContentBlock",
-          ],
-        },
-      ],
-    },
-  ]);
+  requireEqual(
+    "QX-017 sampling files",
+    sampling.map((profile) => profile.files),
+    [["sampling-handler.ts"], ["__tests__/runtime/sampling-handler.test.ts"]],
+  );
+  requireEqual(
+    "QX-017 sampling declarations",
+    sampling.map((profile) => profile.rules["typescript/no-deprecated"]),
+    [handlerNames, names].map((name) => [
+      "deny",
+      { allow: [{ from: "package", package: "@modelcontextprotocol/client", name }] },
+    ]),
+  );
   if (!readFileSync(join(root, "docs/quality-exceptions.md"), "utf8").includes("## QX-017:")) {
     throw new Error("Missing quality exception record: QX-017");
   }
@@ -302,23 +296,11 @@ function verifyIgnoredSources() {
   }
 }
 
-function verifyRootSkipLibCheckWaiver() {
-  const { waivers } = readStandardsRecord(root);
-  if (
-    !waivers.some(
-      ({ id, rule, scope }) =>
-        (scope === "tsconfig.json" || scope === ".") &&
-        (/\bskipLibCheck\b/iu.test(rule) || id === "tsconfig-root-skiplibcheck"),
-    )
-  ) {
-    throw new Error("tsconfig.json compilerOptions.skipLibCheck requires a standing waiver");
-  }
-}
-
 /** @param {string[]} files */
 function verifyCompilerCoverage(files) {
   const projects = [
-    { path: "tsconfig.json", javascript: true, requireNoSkipLibCheck: false },
+    { path: "tsconfig.json", javascript: true, requireNoSkipLibCheck: true },
+    { path: "roam/tsconfig.json", javascript: true, requireNoSkipLibCheck: false },
     { path: "tsconfig.build.json", javascript: false, requireNoSkipLibCheck: true },
     {
       path: "examples/interactive-visualizer/tsconfig.json",
@@ -337,8 +319,6 @@ function verifyCompilerCoverage(files) {
         config.compilerOptions["skipLibCheck"],
         false,
       );
-    } else if (config.compilerOptions["skipLibCheck"] === true) {
-      verifyRootSkipLibCheckWaiver();
     }
     for (const file of resolvedProjectFiles(path)) {
       covered.add(file);
@@ -397,12 +377,13 @@ function verifyAcceptanceScripts() {
     build: "npm run check:cache-schema && node ./scripts/build.mjs",
     "check:cache-schema": "node scripts/generate-metadata-cache-schema.mts --check",
     "check:browser": "node ./scripts/build-host-browser.mjs --check",
-    typecheck: "node ./scripts/tsc.mjs --noEmit",
+    typecheck:
+      "node ./scripts/tsc.mjs --noEmit && node ./scripts/tsc.mjs --noEmit --project roam/tsconfig.json",
     "typecheck:all": "node ./scripts/typecheck-all.mjs",
     lint: "oxlint --deny-warnings .",
     "lint:shell": "shellcheck conformance/*.sh scripts/check-size.sh",
     "lint:workflows":
-      'bash -euo pipefail -c \'sc="$(command -v shellcheck)"; strict=(); for f in .github/workflows/*.yml; do [[ "$f" == ".github/workflows/npm-version.yml" ]] || strict+=("$f"); done; actionlint -shellcheck "$sc" "${strict[@]}"; actionlint -shellcheck "$sc" -ignore \'\\\'\'unexpected key "queue" for "concurrency" section\'\\\'\' .github/workflows/npm-version.yml\'',
+      'bash -euo pipefail -c \'sc="$(command -v shellcheck)"; strict=(); for f in .github/workflows/*.yml; do [[ "$f" == ".github/workflows/npm-version.yml" ]] || strict+=("$f"); done; actionlint -shellcheck "$sc" "${strict[@]}"; actionlint -shellcheck "$sc" -ignore \'\\\'\'^unexpected key "queue" for "concurrency" section[.] expected one of "cancel-in-progress", "group"$\'\\\'\' .github/workflows/npm-version.yml\'',
     "format:check": "oxfmt --check .",
     "check:directives": "node scripts/check-directives.mjs",
     "check:policy": "node scripts/check-policy.mjs",
@@ -436,7 +417,11 @@ function verifyAcceptanceWorkflow() {
       "${{ !cancelled() && steps.gate.outcome == 'success' && needs.changes.outputs.code == 'true' }}",
     ],
     [
-      "run: npm audit --omit=dev --audit-level=moderate",
+      "npm audit --audit-level=moderate",
+      "${{ !cancelled() && needs.changes.outputs.code == 'true' && steps.install.outcome == 'success' }}",
+    ],
+    [
+      "npm audit --prefix examples/interactive-visualizer --audit-level=moderate",
       "${{ !cancelled() && needs.changes.outputs.code == 'true' && steps.install.outcome == 'success' }}",
     ],
     ["run: npm run check:quality", "${{ !cancelled() && steps.host.outcome == 'success' }}"],

@@ -166,7 +166,7 @@ const extension = createMcpAdapter({
 // Register `extension` with the host SDK.
 ```
 
-The package exports compiled ESM and declarations from `dist/`, so a standalone Node process can import it directly.
+The package exports compiled ESM and declarations from `dist/`, so a standalone Node process can import it directly. The `/runtime` and `/durable` entry points type-check with Node globals alone, without Pi peers or the TypeScript DOM library.
 
 A supplied `config` is a complete, isolated snapshot. It is not merged with files, imports, global config, project config, or `--mcp-config`, and it is never mutated. Each adapter factory and session receives its own clone, so separate integrations can use different servers and settings safely. In this mode, server status, reconnect, explicit `/mcp-auth <server>`, proxy calls, and direct tools continue to work; setup and no-argument auth/status panels report the limitation instead of discovering or writing ambient config.
 

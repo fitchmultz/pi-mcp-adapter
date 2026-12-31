@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Node projects can import `/runtime` and `/durable` with strict TypeScript checks without adding browser globals.
+
 ## 9.0.40 - 2026-12-30
 
 <!-- npm-release:unreleased:start -->

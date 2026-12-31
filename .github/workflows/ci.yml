@@ -73,7 +73,7 @@ jobs:
           echo "code=false" >> "$GITHUB_OUTPUT"
 
   resolve:
-    uses: fitchmultz/.github/.github/workflows/resolve-hosts.yml@main
+    uses: fitchmultz/.github/.github/workflows/resolve-hosts.yml@63f87eb29a342d2751a7579a45035077687bc426
     with:
       automation-ref: ${{ inputs.automation-ref }}
       official-version: ${{ inputs.official-version }}
@@ -461,7 +461,9 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Dependency vulnerability audit
         if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && steps.install.outcome == 'success' }}
-        run: npm audit --omit=dev --audit-level=moderate
+        run: |
+          npm audit --audit-level=moderate
+          npm audit --prefix examples/interactive-visualizer --audit-level=moderate
       - name: Docs-only formatting check
         if: ${{ !cancelled() && needs.changes.outputs.code != 'true' && steps.install.outcome == 'success' }}
         run: npm run format:check

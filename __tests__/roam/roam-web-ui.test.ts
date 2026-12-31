@@ -218,10 +218,19 @@ async function withStatus(
                   machine: ids.thing("device", Machine),
                   folder: ids.folder(directory),
                 };
+                function unusedConversation(): never {
+                  throw new Error("No conversation needed");
+                }
                 host.serve(SessionHarness, {
                   compose: () => ({
                     get durable(): never {
-                      throw new Error("No conversation needed");
+                      return unusedConversation();
+                    },
+                    get models(): never {
+                      return unusedConversation();
+                    },
+                    get media(): never {
+                      return unusedConversation();
                     },
                     closing: false,
                     active: constant(false),
@@ -231,9 +240,10 @@ async function withStatus(
                     location: async () => location,
                     env: machineEnv,
                     ready: async () => {},
-                    submit: async () => {
-                      throw new Error("No conversation needed");
-                    },
+                    submit: unusedConversation,
+                    continueRun: unusedConversation,
+                    compactionPolicy: unusedConversation,
+                    moveLocation: unusedConversation,
                   }),
                 });
               }),

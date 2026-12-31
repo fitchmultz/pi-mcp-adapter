@@ -14,7 +14,7 @@ import {
   serverStreamResultPatchNotificationSchema,
 } from "../ui-stream-types.ts";
 import { UiBoundaryWire, connectUiBoundaryWire } from "./fixtures/strict-ui-boundaries-wire.ts";
-import type { UiResourceContent } from "../types.ts";
+import type { UiResourceContent } from "../ui-resource-meta.ts";
 import { createTestState } from "./test-state.ts";
 import { executeUiMessages } from "../proxy-ui-messages.ts";
 import {

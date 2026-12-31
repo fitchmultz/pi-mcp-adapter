@@ -17,7 +17,8 @@ import { startUiServer, type UiServerHandle } from "../ui-server.ts";
 import { UiResourceHandler } from "../ui-resource-handler.ts";
 import { ConsentManager } from "../consent-manager.ts";
 import type { McpServerManager } from "../server-manager.ts";
-import type { UiResourceContent, UiSessionMessages } from "../types.ts";
+import type { UiSessionMessages } from "../types.ts";
+import type { UiResourceContent } from "../ui-resource-meta.ts";
 
 // Simulate browser behavior
 class BrowserSimulator {

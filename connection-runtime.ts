@@ -232,10 +232,14 @@ export class ManagedClient extends Client {
   override setLoggingLevel(
     ...args: Parameters<Client["setLoggingLevel"]>
   ): ReturnType<Client["setLoggingLevel"]> {
+    const [level, options] = args;
     return this.track(
-      // oxlint-disable-next-line typescript/no-deprecated -- QX-024: own the supported native logging operation through settlement.
-      (signal) => super.setLoggingLevel(args[0], { ...args[1], ...(signal ? { signal } : {}) }),
-      args[1]?.signal,
+      (signal) =>
+        this.request(
+          { method: "logging/setLevel", params: { level } },
+          { ...options, ...(signal ? { signal } : {}) },
+        ),
+      options?.signal,
     );
   }
 
